@@ -2788,7 +2788,7 @@ def make_app(control: Control):
             titles = {}
         for m in ms:
             m["kind"] = KIND.get(m["role"], m["role"])
-            m["part_titles"] = [titles.get(n) or n for n in m["modules"]]
+            m["part_titles"] = [titles.get(n) or n for n in machtable.parts_first(m["modules"])]
         t = machtable.table(ms, request.query_params.get("q") or "", titles)
         return page("machines.html", request, "/machines", live=True, machines=ms, t=t, fresh=machtable.FRESH,
                     looked=st.get("time"), looking=control.looking,

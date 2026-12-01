@@ -38,6 +38,17 @@ def kind(role, standby_of=""):
     return ("Standby of %s" % standby_of) if standby_of else KIND.get(role, role or "")
 
 
+# the parts nearly every machine has: they say least about what a machine is for
+EVERYWHERE = ("vpn-client", "reverse-proxy", "backup")
+
+
+def parts_first(modules):
+    """A machine's parts with the telling ones first. The table's column shows the start of the
+    list: in the order they are set up, every row began with "VPN connection, Web address"."""
+    modules = list(modules or [])
+    return [m for m in modules if m not in EVERYWHERE] + [m for m in modules if m in EVERYWHERE]
+
+
 def is_master(m):
     return m.get("role") == "master" or bool(m.get("standby_of"))
 

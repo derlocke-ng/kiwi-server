@@ -27,6 +27,9 @@
     it now*; the hint for an old backup named the wrong one of the two ("Save it now") and now
     says "Save now at this machine". "the defaults" in three help texts (page and app) is
     *Settings for every machine*.
+- **The Machines table's Parts column starts with what tells most** (page and app): the parts
+  nearly every machine has (VPN connection, Web addresses, Backups) come last. Every row began
+  with "VPN connection, Web a…", cut there.
 - **The app, Access rules: a machine's row says what its group gives it.** With *Every app* on, each
   machine's row said "nothing" (it named only what was switched on for that machine alone). It says
   "its pages, with Every app" or "all of it, with Everything on the VPN" now, and follows the

@@ -108,5 +108,14 @@ class TestMachineTable(unittest.TestCase):
         self.assertLess(time.time() - t0, 0.5)
 
 
+class TestParts(unittest.TestCase):
+    def test_the_parts_every_machine_has_come_last(self):
+        """The column shows the start of the list: it began with "VPN connection, Web address" in every row."""
+        self.assertEqual(mt.parts_first(["vpn-client", "reverse-proxy", "cloud", "vault", "backup", "control"]),
+                         ["cloud", "vault", "control", "vpn-client", "reverse-proxy", "backup"])
+        self.assertEqual(mt.parts_first(["vpn-client", "backup"]), ["vpn-client", "backup"])
+        self.assertEqual(mt.parts_first(None), [])
+
+
 if __name__ == "__main__":
     unittest.main()

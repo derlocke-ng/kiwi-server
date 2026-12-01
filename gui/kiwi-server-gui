@@ -6647,10 +6647,11 @@ class Window(Adw.ApplicationWindow):
         state.append(pill("secrets locked" if self.locked() else machtable.WORDS[m["st"]], "dim" if self.locked() else level,
                           "\n".join(t for _l, t in problems) or self.machine_line(name)))
         titles = self.part_titles()
-        parts = caption(", ".join(titles.get(x) or x for x in m["modules"]) or "–")
+        said = ", ".join(titles.get(x) or x for x in machtable.parts_first(m["modules"]))   # (what tells most first)
+        parts = caption(said or "–")
         parts.set_max_width_chars(22)
         parts.set_width_chars(22)
-        parts.set_tooltip_text(", ".join(titles.get(x) or x for x in m["modules"]) or None)
+        parts.set_tooltip_text(said or None)
         use = Gtk.Box(spacing=3, valign=Gtk.Align.CENTER)
         use.set_size_request(96, -1)
         bars = []

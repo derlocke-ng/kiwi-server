@@ -2150,10 +2150,10 @@ class AccessDialog(Area):
                 r["apps"] = Adw.SwitchRow(title="Every app", active=w["open"].get("apps", False),
                                           subtitle="The pages of every machine: no admin pages, nothing else of the machines")
                 g.add(r["apps"])
+            shown = {}
             for m in self.machines:
                 o = w["open"]["machines"].get(m["name"]) or {"whole": False, "services": [], "ports": []}
-                exp = Adw.ExpanderRow(title=m["name"], subtitle="all of it" if o["whole"] else
-                                      (", ".join(o["services"] + [":" + x for x in o["ports"]]) or "nothing"))
+                exp = Adw.ExpanderRow(title=m["name"])
                 whole = Adw.SwitchRow(title="All of it", active=o["whole"])
                 exp.add_row(whole)
                 svc = {}
@@ -2163,7 +2163,25 @@ class AccessDialog(Area):
                         else "only this page"))
                     exp.add_row(svc[name])
                 r["machines"][m["name"]] = (whole, svc)
+                shown[m["name"]] = (exp, [":" + x for x in o["ports"]], [s for s in m["services"] if s not in m.get("admin", [])])
                 g.add(exp)
+
+            def says(*_a, r=r, shown=shown):
+                """Each machine's row, from the switches as they stand: with Every app on, a row said
+                "nothing" for a machine whose every page the group opens."""
+                everything = bool(r["all"] and r["all"].get_active())
+                apps = bool(r["apps"] and r["apps"].get_active())
+                for name, (exp, ports, pages) in shown.items():
+                    whole, svc = r["machines"][name]
+                    if everything or whole.get_active():
+                        exp.set_subtitle("all of it" + ("" if whole.get_active() else ", with Everything on the VPN"))
+                        continue
+                    single = [s for s, row in svc.items() if row.get_active() and not (apps and s in pages)] + ports
+                    exp.set_subtitle(", ".join((["its pages, with Every app"] if apps and pages else []) + single) or "nothing")
+            says()
+            for row in [r["all"], r["apps"]] + [x for whole, svc in r["machines"].values() for x in [whole] + list(svc.values())]:
+                if row is not None:
+                    row.connect("notify::active", says)
             extra = ["%s:%s" % (n, x) for n, o in w["open"]["machines"].items() for x in o["ports"]] + w["open"]["other"]
             r["extra"] = Adw.EntryRow(title="Single ports, like lychee:22" + (", or a linked network by its name" if group else ""),
                                       text=" ".join(extra))

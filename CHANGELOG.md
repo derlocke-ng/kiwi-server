@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **The app, Access rules: a machine's row says what its group gives it.** With *Every app* on, each
+  machine's row said "nothing" (it named only what was switched on for that machine alone). It says
+  "its pages, with Every app" or "all of it, with Everything on the VPN" now, and follows the
+  switches as they are flipped.
 - **The app: a machine that is asleep** (its window, or one that runs only on demand and is
   off) has a word and a dot of its own. The app had none: its look at every machine stopped
   with an error on the first such machine, and the sidebar and the Overview stayed on

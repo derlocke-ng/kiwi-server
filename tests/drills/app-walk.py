@@ -266,6 +266,24 @@ def script(win):
         if not again or again[0].get_active() != want:
             raise RuntimeError("the access rule that was saved is not what the page shows afterwards")
         BASE[0] = threading.active_count()
+    else:               # the made-up rules: a machine's row says what its group's switches give it, as they stand
+        at("Access rules: what a machine's row says")
+        win.select_scope(":access")
+        yield from settled(900)
+        area = win.area_bins["access"].get_child()
+        r = area.rows["family"]                 # Every app is on there (madeup.py), and family is the first group
+        row = next(x for x in walk(area) if isinstance(x, Adw.ExpanderRow) and x.get_title() == node)
+        said = [row.get_subtitle()]
+        r["apps"].set_active(False)
+        said.append(row.get_subtitle())
+        r["all"].set_active(True)
+        said.append(row.get_subtitle())
+        if said != ["its pages, with Every app", "nothing", "all of it, with Everything on the VPN"]:
+            raise RuntimeError("Access rules: %s's row said %s" % (node, said))
+        win.area_discard("access")
+        yield from settled(900)
+        if win.area_dirty or win.changes.get_visible():
+            raise RuntimeError("Discard left the changed access rules, or the bar")
 
     at("the first set-up: what the app runs")   # never a command that could make media or install at a hoster
     ran, real = [], win.spawn

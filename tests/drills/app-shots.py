@@ -6,7 +6,8 @@ is built on it (the owner, 1 Dec 2026: each step of the app's restructure as pic
 
 The window is drawn into PNG files without a screen: every area of the sidebar, the Machines
 table (filtered, ticked), a machine's page with its menu and its settings, and the
-main menu. `*-whole.png` is a page's whole content, however long. KIWI_SHOTS_SIZE=480x820 makes
+main menu. `*-whole.png` is a page's whole content, however long. KIWI_SHOTS_DARK=1 takes them in
+the dark style. KIWI_SHOTS_SIZE=480x820 makes
 the pictures of a narrow window instead (a second run). Like app-walk.py it runs only through
 app-preview.sh (a private session, Broadway) and asks nothing real.
 """
@@ -299,6 +300,8 @@ def main():
             return True
         state["win"] = win
         Gtk.Settings.get_default().set_property("gtk-enable-animations", False)
+        if os.environ.get("KIWI_SHOTS_DARK"):       # the same pictures in the dark style
+            Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
         drive((narrow if SIZE and SIZE[0] < 760 else script)(win))
         return False
     if SIZE:                    # the window's size from its start

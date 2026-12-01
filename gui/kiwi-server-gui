@@ -1296,6 +1296,10 @@ class Form:
                 g.set_visible(any_fits)
         find.connect("search-changed", found)
         self.parts_find, self.parts_rows = find, rows
+        find.connect("search-changed", lambda *_: setattr(self, "parts_query", find.get_text()))
+        if getattr(self, "parts_query", ""):        # a part was switched: the list is new, what was looked for is not
+            find.set_text(self.parts_query)
+            found()
         return groups
 
     def _field(self, path, s, default):
@@ -1448,11 +1452,13 @@ class Area(Adw.Bin):
             if isinstance(w, Adw.HeaderBar):
                 w.set_show_start_title_buttons(False)
                 w.set_show_end_title_buttons(False)
-                if w.get_ancestor(Adw.NavigationView) is not None:  # (a step inside the area keeps its name and its way back)
-                    continue
-                w.set_show_title(False)
+                steps = w.get_ancestor(Adw.NavigationView)
+                if steps is not None and steps.is_ancestor(self):   # a step inside the area keeps its name and its way back
+                    continue                # (the window's own split view is a navigation view too when it is narrow)
+                own_title = w.get_title_widget()                    # Activity's filter is its bar's title: that stays
+                w.set_show_title(own_title is not None)
                 w.add_css_class("ks-areabar")
-                mine = []                   # what the area packed into its bar: not the bar's own back button
+                mine = [own_title] if own_title is not None else []     # what the area put into its bar: not the bar's own back button
                 for x in below(w):
                     if isinstance(x, (Gtk.Button, Gtk.MenuButton)):
                         above = x.get_parent()
@@ -4601,6 +4607,14 @@ class DeviceDialog(Area):
         self.note = Gtk.Label(wrap=True, xalign=0, visible=False, css_classes=["error"])
         box.append(self.note)
         box.append(self.go)
+        here = Adw.PreferencesGroup(title="This computer")
+        row = plain_row("Connect this computer", "Its place on your VPN: your services open from here. Only your network "
+                                                 "goes through it.")
+        connect = Gtk.Button(label="Connect…", valign=Gtk.Align.CENTER)
+        connect.connect("clicked", lambda *_: win.connect_dialog())
+        row.add_suffix(connect)
+        here.add(row)
+        box.append(here)
         self.have_rows = []
         self.fill()
         scroll = Gtk.ScrolledWindow(child=Adw.Clamp(child=box, maximum_size=640), hscrollbar_policy=Gtk.PolicyType.NEVER,
@@ -5036,7 +5050,8 @@ class Window(Adw.ApplicationWindow):
                          ("stack-host", self.show_stack), ("folder-host", self.open_folder),
                          ("remove-host", self.remove_host_dialog),
                          ("access", lambda: self.doc.path and self.select_scope(":access")), ("take-in", self.take_in_dialog),
-                         ("add-host", self.add_host_dialog), ("help", lambda: self.select_scope(":help")),
+                         ("add-host", self.add_host_dialog),
+                         ("help", lambda: self.select_scope(":help") if self.doc.path else self.help_dialog()),
                          ("machines", lambda: self.doc.path and self.select_scope(":machines")),
                          ("accounts", lambda: self.doc.path and self.select_scope(":accounts")),
                          ("activity", lambda: self.doc.path and self.select_scope(":activity")),
@@ -5182,6 +5197,7 @@ class Window(Adw.ApplicationWindow):
         self.pages.add_named(self.defaults_bin, "defaults")
         self.wanted_scope = None
         self.area_dirty = {}                # the staged areas with changes not saved: {key: the area}
+        self.areas_stale = set()            # areas to read again when the running job has ended
         self.pages.add_named(self.build_machines_page(), "machines")
         self.area_columns = {key: Column() for key in AREA_DRAWN + AREA_STILL}
         self.area_bins = {key: Adw.Bin(vexpand=True) for key in AREA_CLASSES}
@@ -5698,6 +5714,8 @@ class Window(Adw.ApplicationWindow):
         return False
 
     def open_path(self, path, sync=True):
+        # the same network read again (Access rules or Module sources wrote into its file): one stays where one was
+        was = self.current_scope if self.doc.path and os.path.abspath(self.doc.path) == os.path.abspath(path) else None
         try:
             self.doc = FleetDoc(path)
         except Exception as e:  # noqa: BLE001
@@ -5713,7 +5731,12 @@ class Window(Adw.ApplicationWindow):
         save_recent(recent)
         self.rebuild_recent(recent)
         self.title.set_subtitle(tilde(path))
-        self.rebuild_sidebar(FLEET)
+        if was is None:                     # another network: what was changed and not saved in the one before is not its
+            self.area_dirty.clear()
+            for holder in self.area_bins.values():
+                holder.set_child(None)
+            self.update_changes()
+        self.rebuild_sidebar(was if was is not None and self.is_place(was) else FLEET)
         self.mark_dirty()
         self.set_actions_sensitive()
         if (self.doc.data or {}).get("module_sources"):     # their modules belong in the settings too
@@ -5810,7 +5833,7 @@ class Window(Adw.ApplicationWindow):
             title = next(t for k, t, _p, _g in areasmod.keys() if k == key)
             line("%s: changes are not saved yet." % title, "Nothing reaches a machine before it is saved and applied.",
                  [("Discard", lambda key=key: self.area_discard(key), None),
-                  ("Save", lambda area=area: area.save(), "suggested-action")])
+                  ("Save", lambda area=area: self.area_save(area), "suggested-action")])
         changed = [] if not self.doc.path or self.locked() else self.fleet_info.get("changed") or []
         if changed:             # settings saved and not applied, here or reaching other machines
             names = ", ".join(changed)
@@ -5876,7 +5899,7 @@ class Window(Adw.ApplicationWindow):
         if self.busy:
             self.toast("A build is running — wait for it to finish")
             return True
-        if self.doc.dirty:
+        if self.doc.dirty or self.area_dirty:
             self.confirm_discard(lambda: (self.stop_watch(), self.destroy()))
             return True
         self.stop_watch()
@@ -6054,7 +6077,14 @@ class Window(Adw.ApplicationWindow):
             scope = ":machines"
         return next((row for row in self.rows() if row.scope == scope), None)
 
+    def is_place(self, scope):
+        """An area, or a machine this network has. A name from elsewhere (a standby in the picture, a
+        machine that was discarded) is none: shown as a machine it would be written into the file, empty."""
+        return scope in (FLEET, "defaults") or self.area_of(scope) is not None or scope in self.doc.hosts()
+
     def select_scope(self, scope):
+        if scope is not None and not self.is_place(scope):
+            scope = FLEET
         row = self.row_of(scope)
         if row is None:
             scope, row = FLEET, self.listbox.get_row_at_index(0)
@@ -6092,6 +6122,8 @@ class Window(Adw.ApplicationWindow):
 
     # ---- pages ----
     def show_scope(self, scope):
+        if scope is not None and self.doc.path and not self.is_place(scope):
+            return self.select_scope(FLEET)
         self.current_scope = scope
         self.form_scope = self.history_scope = None
         key = self.area_of(scope)
@@ -6434,7 +6466,9 @@ class Window(Adw.ApplicationWindow):
             out.append({"name": h, "role": role, "standby_of": st.get("standby_of") or "",
                         "kind": machtable.kind(role, st.get("standby_of") or ""), "site": st.get("site") or "home",
                         "modules": st.get("modules") or [], "phase": self.phase_of(h), "stage": live.get("stage") or "",
-                        "state": "unknown" if self.locked() else live.get("state") or "unknown", "locked": bool(live.get("locked"))})
+                        # (it runs and its settings are not in order: "has a problem", as its page says, not "fine")
+                        "state": "unknown" if self.locked() else "bad" if self.phase_of(h) == "invalid" and not self.is_new(h)
+                        else live.get("state") or "unknown", "locked": bool(live.get("locked"))})
         return out
 
     def render_machines(self):
@@ -6700,9 +6734,13 @@ class Window(Adw.ApplicationWindow):
         for title, fields in BASE_GROUPS:
             section = "base:Advanced" if title in ADVANCED_SECTIONS else "base:" + title
             for f in fields:
+                kind = f.get("scope", "all")
+                if kind == "host" and here == "defaults":
+                    continue                # a machine's own (its hostname): found when one looks at a machine
+                where = "defaults" if kind == "defaults" else here
                 out.append(("setting", f["label"], "%s, %s" % (SECTION_LABELS.get(title, title),
-                                                               "of %s" % here if here != "defaults" else "for every machine"),
-                            lambda section=section: self.open_settings(here, section)))
+                                                               "of %s" % where if where != "defaults" else "for every machine"),
+                            lambda section=section, where=where: self.open_settings(where, section)))
         return out
 
     def find_changed(self):
@@ -6785,7 +6823,7 @@ class Window(Adw.ApplicationWindow):
             b.connect("clicked", lambda *_: then())
             page.set_child(b)
             holder.set_child(page)
-        if self.locked():
+        if key == "recovery" and self.locked():
             return instead("changes-prevent-symbolic", "The secret store is locked",
                            "%s needs the network's secrets. Unlock them and it is here." % title, "Unlock", self.toggle_store)
         if key == "access" and self.doc.dirty:
@@ -6794,11 +6832,15 @@ class Window(Adw.ApplicationWindow):
         holder.set_child(AREA_CLASSES[key](self).in_window())
 
     def area_again(self, area):
-        """An area said it is done (saved, or closed): it shows what is there now."""
+        """An area said it is done (saved, or closed): it shows what is there now. When it started a job on
+        its way out (Linked networks' card, Disk unlock's switch), that is after the job: before, it read the old state."""
         for key, holder in self.area_bins.items():
             if holder.get_child() is area:
                 was = self.area_dirty.pop(key, None)
-                self.fill_area(key)
+                if self.busy:
+                    self.areas_stale.add(key)
+                else:
+                    self.fill_area(key)
                 if was is not None:         # saved: the look says which machines wait for an apply
                     self.update_changes()
                     self.poll()
@@ -6809,6 +6851,13 @@ class Window(Adw.ApplicationWindow):
             if holder.get_child() is area and key not in self.area_dirty:
                 self.area_dirty[key] = area
                 self.update_changes()
+
+    def area_save(self, area):
+        """An area's changes into the network's file. Settings changed meanwhile go first: the area's
+        command writes the file and the app reads it again, which would drop them without a word."""
+        if self.doc.dirty and not self.save():
+            return
+        area.save()
 
     def area_discard(self, key):
         self.area_dirty.pop(key, None)
@@ -6936,6 +6985,17 @@ class Window(Adw.ApplicationWindow):
         pick.connect("activated", sign)
         s.add(pick)
         return [g, s]
+
+    def help_dialog(self):
+        """Help where no network is open (the Welcome page): the same rows, as a dialog."""
+        page = Adw.PreferencesPage()
+        for g in self.help_parts():
+            page.add(g)
+        tb = Adw.ToolbarView(content=page)
+        tb.add_top_bar(Adw.HeaderBar())
+        dlg = Adw.Dialog(title="Help", content_width=560, content_height=640)
+        dlg.set_child(tb)
+        dlg.present(self)
 
     def help_parts(self):
         g = Adw.PreferencesGroup(title="Read", description="The documentation; a page opens in your browser.")
@@ -8032,14 +8092,24 @@ class Window(Adw.ApplicationWindow):
                                                  "Applying %s…" % ", ".join([host] + others))))
         dlg.present(self)
 
+    def first_setup(self, host, address):
+        """The first set-up of a machine, where it answers: `next … --set-up`, as the page's Set it up.
+        A machine installed encrypted waits at its first start for the one-time key of its media and
+        gets it first; then, or when it runs already, its role (`apply --ssh … --new-host-key`: a key
+        remembered for this address is from an older install). `apply` alone, which this was, has no
+        first step for a waiting machine. --set-up: this never makes media and never installs at a
+        hoster; without it `next --yes` installs a rented server anew when it does not answer."""
+        self.spawn(["next", self.doc.path, host, "--yes", "--set-up"] + (["--at", address] if address else []),
+                   "Setting up %s…" % host)
+
     def install_at(self, host, provider):
         """A server at a hoster kiwi-server can drive: installed there in one go (`kiwi-server next`), asked first."""
         if not self.ensure_saved():
             return
         dlg = Adw.AlertDialog(heading="Install %s at %s now?" % (host, provider),
                               body="Everything on that server is erased. Kiwi Server makes its install media, installs "
-                                   "the server from them and starts it. If you are not signed in at %s yet, a page of "
-                                   "your browser asks for it first." % provider)
+                                   "the server from them and starts it. If you are not signed in at %s yet, its sign-in "
+                                   "page opens in your browser first." % provider)
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", "Install")
         dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
@@ -8049,17 +8119,20 @@ class Window(Adw.ApplicationWindow):
         dlg.present(self)
 
     def set_up_in_a_minute(self, args):
-        """`next` gave a machine its disk's key and it starts now: its set-up is the same command
-        again, a minute later, without anyone pressing a button (three times at most)."""
+        """`next` gave a machine its disk's key, or installed it at its hoster, and it starts now: its
+        set-up follows a minute later without anyone pressing a button (three times at most). Always
+        with --set-up: the follow-up must never install anything (a server that is slow to start
+        would be erased and installed again)."""
+        args = [a for a in args if a != "--set-up"] + ["--set-up"]
         host = args[2]
         tries = getattr(self, "_setup_tries", {})
         tries[host] = tries.get(host, 0) + 1
         self._setup_tries = tries
         if tries[host] > 3:
-            self.toast("%s got its disk's key and does not come up" % host, "warn",
-                       "Look at its screen, then press Set it up again.")
+            tries.pop(host, None)
+            self.toast("%s does not come up" % host, "warn", "Look at its screen, then press Set it up again.")
             return
-        self.toast("%s got its disk's key and starts. Its set-up follows in a minute." % host)
+        self.toast("%s starts now. Its set-up follows in a minute." % host)
         gen = self.generation
 
         def again():
@@ -8096,13 +8169,7 @@ class Window(Adw.ApplicationWindow):
             if not address:
                 self.toast("Its address is needed for the first setup")
                 return
-            # `next`, as the page's Set it up: a machine installed encrypted waits at its first start for
-            # the one-time key of its media, and gets it first; then, or when it runs already, its role
-            # (`apply --ssh … --new-host-key`: a key remembered for this address is from an older install).
-            # `apply` alone, which this was, has no first step for a waiting machine.
-            known = self.first_address(host)
-            self.spawn(["next", self.doc.path, host, "--yes"] + ([] if address == known else ["--at", address]),
-                       "Setting up %s…" % host)
+            self.first_setup(host, address)
         dlg.connect("response", go)
         dlg.present(self)
 
@@ -8202,7 +8269,7 @@ class Window(Adw.ApplicationWindow):
 
         def worker():
             GLib.idle_add(self.append_log, "\n$ %s\n" % " ".join(shlex.quote(c) for c in cmd))
-            rc, said = 1, []
+            rc, said, sign_in = 1, [], False
             try:
                 proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         text=True, stdin=subprocess.DEVNULL, start_new_session=True)
@@ -8210,6 +8277,11 @@ class Window(Adw.ApplicationWindow):
                 for line in proc.stdout:
                     said.append(line)
                     GLib.idle_add(self.append_log, line)
+                    # a hoster's sign-in ("Open this page and sign in to netcup:" and its link on the next
+                    # line): nobody reads the closed output, so the page is opened, as the wizard does
+                    if sign_in and line.strip().startswith("https://"):
+                        GLib.idle_add(self.open_sign_in, line.strip())
+                    sign_in = line.startswith("Open this page and sign in to ")
                     if self.jobs and self._job_steps and re.match(r":: \S+: applied\s*$", line):
                         GLib.idle_add(self.jobs.step)
                 rc = proc.wait()
@@ -8218,6 +8290,12 @@ class Window(Adw.ApplicationWindow):
             self._proc = None
             GLib.idle_add(self.after_spawn, rc, "".join(said[-40:]), list(args))
         threading.Thread(target=worker, daemon=True).start()
+
+    def open_sign_in(self, url):
+        Gtk.UriLauncher.new(url).launch(self, None, None)
+        self.toast("Sign in at your hoster: its page is open in your browser", None,
+                   "The job waits for it. The link is in the output too.")
+        return False
 
     def stop_task(self):
         """Stop what is running: the command and everything it started. A second press does not ask."""
@@ -8238,11 +8316,22 @@ class Window(Adw.ApplicationWindow):
         self.set_busy(False, "")
         if rc != 0 and args[:1] == ["apply"] and "host key is not the one on record" in said:
             self.other_host_key(args, said)
-        elif rc == 0 and args[:1] == ["next"] and "Run this again in a minute to set it up" in said:
+        elif rc == 0 and args[:1] == ["next"] and len(args) > 2 and "Run this again in a minute to set it up" in said:
             self.set_up_in_a_minute(args)
+        elif rc != 0 and args[:1] == ["next"] and "--set-up" in args and getattr(self, "_setup_tries", {}).get(args[2]) \
+                and "does not answer" in said:
+            self.set_up_in_a_minute(args)       # still starting: once more in a minute (three times at most)
         else:
+            if args[:1] == ["next"] and len(args) > 2:
+                getattr(self, "_setup_tries", {}).pop(args[2], None)
             self.toast("Done" if rc == 0 else "Failed — see the output")
         self.poll()
+        for key in list(self.areas_stale):      # what a job changed under an area
+            self.areas_stale.discard(key)
+            if self.area_of(self.current_scope) == key:
+                self.fill_area(key)
+            else:
+                self.area_bins[key].set_child(None)
         after, self._after_spawn = getattr(self, "_after_spawn", None), None
         if after:
             after()

@@ -108,9 +108,14 @@ tabs, the same as on the control page:
   service (a password shows as dots until you reveal it; see
   [Sign in to a service](machines.md#sign-in-to-a-service)); under them the
   containers with *Restart*, *Stop* and their log.
-- **Settings** has a page per section (machine, role, each part, admin,
-  network, updates, the target). Every field shows what it inherits; its "?"
-  says what it is for. Changing the parts or the target changes the pages.
+- **Settings** has two lists. *This machine*: Machine, Role (what kind of
+  machine it is, and that role's own settings), Network, Updates, Disk unlock
+  and Advanced. *Its parts*: first *Add or remove…*, then one entry for each
+  part that is on. *Add or remove…* lists every part the machine's role can
+  run, by what it is for (for people, files and backups, network, safety,
+  games, the network's own), each with its whole description, what it needs and
+  a switch; a field finds one by a word. Every field shows what it inherits;
+  its "?" says what it is for.
 - **Backups**: its last backup, *Back up now*, *Snapshots* with *Restore*, and
   its parts on other machines (*Move…*, *Switch*).
 - **History**: what was done to it and what it did itself, newest first:

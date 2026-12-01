@@ -15,6 +15,12 @@
   the setup wizard. No test had ever started it; both errors above were found the first time
   a script did (the review of 1 Dec 2026). CI runs it in a Fedora
   container; `tools/private-session.sh` works where there is no `/run/user/$UID`.
+- **The app: a machine's settings are two lists, and parts are added in one place.** The list beside
+  the settings was: Machine, an entry named after the role ("kiwi-node") that held a switch for
+  each of the 33 modules, three lines of text each, then "Modules", then "System". Now: *This
+  machine* (Machine, Role, Network, Updates, Disk unlock, Advanced) and *Its parts*, which starts
+  with *Add or remove…*: every part the role can run, by what it is for, with its whole
+  description and a field that finds one ("backup", "photos").
 - **The app: a machine's page has the control page's five tabs.** It was one column four windows
   long, with *Restart* at its very end. On top now stands who the machine is and how it is: its
   state, what kind of machine it is and what it is for the others, and a line that tells its story

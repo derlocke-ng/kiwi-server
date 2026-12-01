@@ -5582,6 +5582,11 @@ class Window(Adw.ApplicationWindow):
 
         def done(rc, text):
             if generation != self.generation and rc == 0:
+                # (what came was shown by came(), which reads the file again: nothing to say. `then` still
+                # runs: without it follow_there stayed "following" for good after the first pull that
+                # brought something, and the app no longer fetched on the control node's word)
+                if then:
+                    then()
                 return False
             if rc != 0 and "changed on both sides" in text:
                 self.both_changed(path, text)
@@ -7664,6 +7669,9 @@ class Window(Adw.ApplicationWindow):
             self.fleet_info = {k: listing.get(k) or "" for k in ("domain", "mesh", "master_ip")}
             self.fleet_info["play"] = listing.get("play") or {}      # the game page, if the network has one
             self.fleet_info["groups"] = listing.get("groups") or {}      # where a new device may go
+            # (the group a new device is offered first: one without the admin pages. It was left out here,
+            # so the form offered the first group by alphabet: "devices", with everything and the admin pages)
+            self.fleet_info["default_group"] = listing.get("default_group") or ""
             self.fleet_info["changed"] = listing.get("changed") or []    # changes not applied yet
             self.fleet_info["linked"] = listing.get("linked") or []      # networks linked to this one: in the picture
         if err:

@@ -3276,6 +3276,92 @@ class TestSetup(Base):
         self.assertEqual(calls, [["apply", dest, "mango", "--ssh", "core@192.168.2.30", "--new-host-key"]])
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
+    def test_next_is_told_where_a_machine_on_dhcp_answers(self):
+        """A machine at home whose address the router gives: nobody knows it but its owner, who says
+        it (--at; the app asks for it). The same steps then: its disk's key first when it waits for
+        it at boot, the set-up when it runs. The app's Set it up ran `apply` there, which has no
+        first step for a waiting machine (the review of 1 Dec 2026)."""
+        answers = os.path.join(self.tmp, "answers.json")
+        write(answers, json.dumps(self.ANSWERS))
+        dest = os.path.join(self.tmp, "fleet.yaml")
+        self.assertEqual(self.run_cli("init", dest, "--answers", answers, "--no-store")[0], 0)
+        data = yaml.safe_load(util.read_text(dest))
+        data["hosts"]["mango"]["network"] = {"dhcp": True}
+        data["hosts"]["mango"]["unlock"] = dict(data["hosts"]["mango"].get("unlock") or {}, ssh=True)
+        write(dest, yaml.safe_dump(data, sort_keys=False))
+        calls, real_main = [], cli.main
+
+        def phases(fleet, roles, host, errors, out):
+            return ("install", "x") if host.name == "mango" else ("applied", "")
+
+        def run(*argv, waits=False):
+            del calls[:]
+            err = io.StringIO()
+            asked = iter([True, False])         # its boot system answers on its port, its own system does not yet
+            with mock.patch.object(cli, "next_step", phases), mock.patch.object(remote, "_answers", lambda *a, **k: True), \
+                    mock.patch.object(cli.luks, "at_first_boot", lambda h: waits), \
+                    mock.patch.object(remote, "speaks_ssh", lambda addr, port: waits and next(asked)), \
+                    mock.patch.object(cli, "main", lambda argv: calls.append(argv) or 0), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                rc = real_main(["next", dest, "mango", "--yes"] + list(argv))
+            return rc, err.getvalue()
+        self.assertEqual(run("--at", "192.168.2.77")[0], 0)
+        self.assertEqual(calls, [["apply", dest, "mango", "--ssh", "core@192.168.2.77", "--new-host-key"]])
+        # installed encrypted and waiting at boot: its key goes to the same address, and nothing is applied yet
+        self.assertEqual(run("--at", "192.168.2.77", waits=True)[0], 0)
+        self.assertEqual(calls, [["unlock", dest, "mango", "--manual", "--address", "192.168.2.77"]])
+        # its name on the home network, as apply --ssh takes one
+        self.assertEqual(run("--at", "mango.fritz.box")[0], 0)
+        self.assertEqual(calls, [["apply", dest, "mango", "--ssh", "core@mango.fritz.box", "--new-host-key"]])
+        rc, err = run("--at", "not an address")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("--at takes an address", err)
+        self.assertEqual(calls, [])
+
+    @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
+    def test_next_set_up_only_never_builds_or_installs(self):
+        """--set-up: the machine's key and its set-up, and nothing that erases anything. With --yes alone a
+        rented server that does not answer at this moment is installed anew at its hoster: the app's
+        Set it up ran exactly that, and its follow-up a minute later would have done it again (found by a
+        review on 1 Dec 2026, before it was merged)."""
+        answers = os.path.join(self.tmp, "answers.json")
+        write(answers, json.dumps(self.ANSWERS))
+        dest = os.path.join(self.tmp, "fleet.yaml")
+        self.assertEqual(self.run_cli("init", dest, "--answers", answers, "--no-store")[0], 0)
+        data = yaml.safe_load(util.read_text(dest))
+        data["hosts"]["trifle"]["vps"] = {"provider": "netcup", "server": "123"}      # a server kiwi-server installs itself
+        write(dest, yaml.safe_dump(data, sort_keys=False))
+        calls, real_main = [], cli.main
+
+        def run(*argv, phase="install", answers_=False):
+            del calls[:]
+            err = io.StringIO()
+            with mock.patch.object(cli, "next_step", lambda f, r, host, e, o: (phase, "x") if host.name == "trifle" else ("applied", "")), \
+                    mock.patch.object(remote, "_answers", lambda *a, **k: answers_), \
+                    mock.patch.object(remote, "speaks_ssh", lambda *a, **k: False), \
+                    mock.patch.object(cli, "main", lambda argv: calls.append(argv) or 0), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                rc = real_main(["next", dest, "trifle", "--yes"] + list(argv))
+            return rc, err.getvalue()
+        for phase in ("install", "build"):          # it does not answer: said, and nothing made, signed in to or installed
+            rc, err = run("--set-up", phase=phase)
+            self.assertNotEqual(rc, 0, phase)
+            self.assertIn("trifle does not answer", err)
+            self.assertIn("set it up again in a minute", err)
+            self.assertEqual(calls, [], phase)
+        self.assertEqual(run("--set-up", answers_=True)[0], 0)         # it answers: set up, as without the option
+        self.assertEqual([c[0] for c in calls], ["apply"])
+        # and without the option, the same server not answering IS installed anew: what --set-up is for
+        self.assertEqual(run()[0], 0)
+        self.assertIn(["vps", "install", dest, "trifle", "--yes"], calls)
+        del calls[:]
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            rc = real_main(["next", dest, "--yes", "--set-up"])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("are about one machine", err.getvalue())
+
+    @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_next_sends_a_machine_at_home_to_the_master_first(self):
         """Its place on the VPN comes from the master: before it is set up, `next` says so instead of
         an SSH error about the master's name (a dry run of the first steps, 17 Nov 2026)."""
@@ -15148,8 +15234,19 @@ class TestFirstRunPage(StoreBase):
         self.assertFalse(os.path.exists(iso))
         # the next step is `next` for that machine; one the router gave an address is set up at the address typed
         self.assertEqual(self.c.argv("setup", ["fig"])[-4:], ["next", os.path.join(self.dir, "fleet.yaml"), "fig", "--yes"])
-        self.assertEqual(self.c.argv("setup", ["fig"], "192.168.1.77")[-5:],
-                         ["apply", os.path.join(self.dir, "fleet.yaml"), "fig", "--ssh", "core@192.168.1.77", "--new-host-key"][-5:])
+        # (next there too, with --set-up: a machine that waits at its first start gets its key at that
+        # address first, and nothing is ever made or installed by a button that says "Set it up")
+        self.assertEqual(self.c.argv("setup", ["fig"], "192.168.1.77")[-7:],
+                         ["next", os.path.join(self.dir, "fleet.yaml"), "fig", "--yes", "--set-up", "--at", "192.168.1.77"])
+        self.assertEqual(self.c.argv("setup", ["fig"], only=True)[-5:],
+                         ["next", os.path.join(self.dir, "fleet.yaml"), "fig", "--yes", "--set-up"])
+        # both forms that say "Set it up" ask for that; "Install it at …" and "Give it its place on the VPN" do not
+        from kiwiserver import web as webmod
+        self.assertEqual(webmod.STEP.count('<input type="hidden" name="only" value="1">'), 2)
+        for form in webmod.STEP.split("<form ")[1:]:
+            form = form.split("</form>")[0]
+            if 'value="setup"' in form:
+                self.assertEqual('name="only"' in form, ">Set it up</button>" in form, form[:160])
         with self.assertRaises(KiwiError):
             self.c.argv("setup", ["fig"], "not an address; rm -rf")
 

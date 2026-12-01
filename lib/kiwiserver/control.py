@@ -1090,7 +1090,7 @@ class Control:
         return out[::-1]
 
     # ---- jobs -----------------------------------------------------------------------
-    def argv(self, action, hosts=(), at="", module=""):
+    def argv(self, action, hosts=(), at="", module="", only=False):
         if action not in ACTIONS:
             raise KiwiError("unknown action %r" % action)
         if action == "update":              # every machine, one after the other: the maintenance button
@@ -1163,18 +1163,20 @@ class Control:
         if action == "setup":               # a machine's next step, as `kiwi-server next` takes it
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
+            # `only` (the page's "Set it up"): the machine's key and its set-up, nothing made and nothing
+            # installed (next --set-up). Without it next --yes installs a rented server anew when it does
+            # not answer at that moment: right behind "Install it at …", wrong behind "Set it up".
             if at:      # it got its address from the router: the person at the page says which
                 import ipaddress
                 try:
                     ipaddress.ip_address(at)
                 except ValueError:
                     raise KiwiError("An address looks like 192.168.1.30.")
-                row = next((h for h in (self.fleet_info() or {}).get("hosts") or [] if h["name"] == hosts[0]), None)
-                if not row:
+                if not any(h["name"] == hosts[0] for h in (self.fleet_info() or {}).get("hosts") or []):
                     raise KiwiError("no such machine: %s" % hosts[0])
-                return list(self.kiwi) + ["apply", self.fleet_path, hosts[0], "--ssh",
-                                          "%s@%s" % (row.get("admin_user") or "core", at), "--new-host-key"]
-            return list(self.kiwi) + ["next", self.fleet_path, hosts[0], "--yes"]
+                # (next, not apply: a machine that waits at its first start gets its disk's key at that address first)
+                return list(self.kiwi) + ["next", self.fleet_path, hosts[0], "--yes", "--set-up", "--at", at]
+            return list(self.kiwi) + ["next", self.fleet_path, hosts[0], "--yes"] + (["--set-up"] if only else [])
         if action == "restore":             # a part of a machine back to a snapshot, or all of it to the newest
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -1225,7 +1227,7 @@ class Control:
             argv.append("--once")
         return argv
 
-    def start(self, action, hosts=(), user="admin", wait=False, at="", module=""):
+    def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False):
         """A job in a thread; its id. The jobs wait for each other."""
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
@@ -1234,7 +1236,7 @@ class Control:
                 raise KiwiError("not a host name: %r" % h)
         me = os.environ.get("KIWI_CONTROL_HOST")    # this node last: its own apply may restart this page
         hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
-        argv = self.argv(action, hosts, at.strip(), module.strip())
+        argv = self.argv(action, hosts, at.strip(), module.strip(), only)
         if action == "update" and not hosts:    # every machine: each one's History says so, and how it went for it
             hosts = argv[argv.index("--update") + 1:]
         jid = time.strftime("%Y%m%d-%H%M%S-") + pysecrets.token_hex(3)

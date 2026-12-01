@@ -64,6 +64,26 @@
   report of its agent a machine is asked only where one of its addresses answers, a
   connection to a machine switched off under it ends within half a minute (SSH keepalives),
   and a login of the look has 90 seconds.
+- **The control page's *Set it up* never installs.** It ran `kiwi-server next --yes` for every
+  step, and `--yes` is the only guard before a hoster's server is erased: pressing *Set it up* for
+  a rented server that was installed a moment ago and did not answer yet installed it again,
+  without a question (*Install it at …* asks). New: `kiwi-server next FLEET HOST --set-up`, the
+  machine's disk key and its set-up only; it makes no install media and installs nothing, and
+  says "does not answer yet" instead. The page's *Set it up* runs it; the control node's API takes
+  `{"only": true}` with the action `setup`. *Install it at …* and *Give it its place on the VPN*
+  are as they were. Found by a review on 1 Dec 2026, by reading; no server was lost.
+- **`kiwi-server next FLEET HOST --at ADDRESS`**: where a machine at home answers whose address
+  the router gives (an address, or its name on the home network). A machine installed encrypted
+  that waits at its first start gets the one-time key of its media at that address first. The
+  page's *Set it up* for such a machine ran `apply --ssh`, which has no such step.
+- **The app: a new phone or laptop is offered the group without the admin pages.** The form took
+  the first group by alphabet, in a new network "devices", which reaches everything and the admin
+  pages: the listing's default group never reached the form (since 2.159.0, which made it). Whoever
+  added a device in the app without looking at *Who is it for?* gave it that group; Access rules
+  shows where each device is. The control page was not affected.
+- **The app follows the control node again after a sync that brought something.** The first such
+  sync left the app waiting for its own end: from then on it no longer fetched when the control
+  node said something had changed, until it was started anew.
 
 ## 2.332.0 — people's computers: install media, managed computers, the kill switch's policy
 

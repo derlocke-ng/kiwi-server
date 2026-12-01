@@ -1,45 +1,31 @@
 # kiwi-server
 
-Build the machines of a [Kiwi Network](https://kiwi-network.eu): write one
-`fleet.yaml`, get an **unattended install ISO** per host. Boot it, walk away,
-and the machine comes back as a `kiwi-node` or `kiwi-master` on Fedora CoreOS,
-uCore or Debian stable. A board (Odroid, Banana Pi) gets its own Armbian image
-with the first boot written in ([Boards](docs/boards.md)). It updates itself and
-reboots only in the window you chose.
+kiwi-server sets up and looks after your own private network: a few machines
+of your own with your files, photos and passwords on them, reachable from
+anywhere over your own VPN. It is the network part of
+[Kiwi Network](https://kiwi-network.eu), for people who want to run this
+themselves and know what an IP address is, or will look it up.
 
-- **`kiwi-server`**: the command-line tool
-- **Kiwi Server** (`kiwi-server-gui`): the desktop app
-- **One file for the fleet**: roles, modules, names, certificates, the mesh,
-  backups
-- **No root on your computer**: installed into `~/.local`; the ISO tools run
-  in a container when they are missing
-- **The master only routes**: the one machine on the Internet, usually a rented server, passes
-  traffic on and keeps none of your data; your services run on machines at home, reached over
-  your VPN or, for what you open, through the master without it reading along
-- **Services for others too**: a start page for everyone on the network, a
-  front page for strangers, accounts with invite codes or requests you accept
-  (no email) that sign people in to Forgejo, Nextcloud, Paperless, Vaultwarden
-  and Immich, Jabber sign-up, and Tor
-- **A part moves**: a part (a module on a machine) goes to
-  [another machine](docs/backups.md#moving-a-part-to-another-machine) with its
-  data, its secrets and its name
-- **A standby for a part**: a second machine fetches the part's data every
-  minute and [takes the part over](docs/backups.md#a-standby-for-a-part) within
-  a minute, when you say so or by itself when the first machine is gone
-- **Names by service**: a part can be
-  [named for itself](docs/network.md#names-by-service), `paste.home` instead of
-  `paste.quince.home`
-- **An agent on every machine**: once a minute it
-  [reports to the control node](docs/control.md#the-agent-machines-report-by-themselves)
-  how the machine is
+You describe the network once, in one file (the *fleet file*): which machines
+there are and what each one does. kiwi-server then makes install media for
+every machine that install it without asking, sets it up over SSH, and keeps
+it going: updates in a window you choose, a backup every night, an encrypted
+disk that opens at boot, and a way back when a machine is lost.
 
-```
-fleet.yaml ──render──▶ <host>.role.sh            the role, as one bash script
-                       <host>.bu / .ign          CoreOS, uCore: Butane → Ignition
-                       <host>.preseed.cfg        Debian: preseed + /kiwi-server files
-           ──build───▶ <host>.iso                installs to the given disk WITHOUT ASKING,
-                                                 reboots, runs the role script once
-```
+- **A master and nodes**: the *master* is the one machine reachable from the
+  Internet, usually a small rented server. It only passes traffic on and keeps
+  none of your data. The *nodes* at home run your services; you reach them
+  over your VPN.
+- **What a node can run**: Nextcloud, Immich, Paperless, Vaultwarden, Forgejo,
+  an ad blocker, a gateway for your home network, Jabber, game servers and
+  more, each as a *module* ([Roles and modules](docs/roles.md)).
+- **Systems**: Fedora CoreOS, uCore or Debian stable on a PC or a rented
+  server; Armbian on a board such as an Odroid ([Boards](docs/boards.md)).
+- **Three ways to work**: the desktop app (**Kiwi Server**), the command line
+  (`kiwi-server`), and a page on one of your machines for the phone
+  ([The control node](docs/control.md)).
+- **No root on your computer**: installed into `~/.local`; the tools that make
+  install media run in a container when they are missing.
 
 ## Install
 
@@ -53,20 +39,25 @@ kiwi install kiwi-server
 Or from the checkout: `./install.sh install`. What it needs, and the ISO
 tools: [docs/install.md](docs/install.md).
 
-## Use
+## Quick start
+
+Take the way that fits what you have. All three ask the same questions and lead
+through the same steps: the master first, then one machine after the other.
+
+| You have | Start with |
+|---|---|
+| a Linux desktop | **Kiwi Server** in the app grid (`kiwi-server-gui`): *Start a new network* |
+| a terminal | `kiwi-server init`, then `kiwi-server next` until it says that every machine is set up |
+| only a phone or a Windows PC | the [starter stick](docs/getting-started.md#without-a-linux-computer-the-starter-stick): a machine started from it shows a page that asks the questions |
 
 ```bash
 kiwi-server init                             # a new network: a few questions, into ~/kiwi
 kiwi-server next ~/kiwi/fleet.yaml           # does the next step; run it again until all runs
-kiwi-server list fleet.yaml                  # every host and what comes next
-kiwi-server build fleet.yaml                 # the ISOs, in ./output/<host>/
-kiwi-server apply fleet.yaml sh3             # set up or change a running machine
-kiwi-server status fleet.yaml                # how every machine is doing
-kiwi-server logins fleet.yaml                # the address, user name and password of every service
-kiwi-server-gui                              # the desktop app
+kiwi-server status ~/kiwi/fleet.yaml         # how every machine is doing
+kiwi-server logins ~/kiwi/fleet.yaml         # the address, user name and password of every service
 ```
 
-Step by step: [docs/getting-started.md](docs/getting-started.md).
+What the machines need, and each step: [docs/getting-started.md](docs/getting-started.md).
 
 ## Documentation
 

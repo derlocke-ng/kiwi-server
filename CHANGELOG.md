@@ -15,25 +15,19 @@
   the setup wizard. No test had ever started it; both errors above were found the first time
   a script did (the review of 1 Dec 2026). CI runs it in a Fedora
   container; `tools/private-session.sh` works where there is no `/run/user/$UID`.
-- **The app's *Getting started* does what `kiwi-server next` does** (the page's *Set it up* is
-  `next` already). It ran `apply` for the first set-up, which has no step for a machine that was
+- **The app's *Getting started* does what `kiwi-server next` does** (as the page's *Set it up*
+  does). It ran `apply` for the first set-up, which has no step for a machine that was
   installed encrypted and waits at its first start for the one-time key of its media: found by
   reading the code (the review of 1 Dec 2026), not tried on a machine yet. Now: a master at a
   hoster kiwi-server installs at is installed there from the list (*Install it at netcup…*; the
   guide spoke of a USB stick for every machine); *Set it up* gives a waiting machine its key
   first and sets it up a minute later by itself; a machine whose address the router gives is
-  asked for as before and reached with the new `kiwi-server next FLEET HOST --at ADDRESS` (an
-  address, or its name on the home network). *Set it up* and its follow-up run `next` with the
-  new `--set-up`: the machine's key and its set-up only. Without it `next --yes` installs a rented
+  asked for as before and reached with `kiwi-server next FLEET HOST --at ADDRESS` (an
+  address, or its name on the home network). *Set it up* and its follow-up run `next` with
+  `--set-up`: the machine's key and its set-up only (both further down). Without it `next --yes` installs a rented
   server anew when it does not answer at that moment, which is right for *Install it at …* and
   wrong for a button that says *Set it up*. A hoster's sign-in page opens in the browser instead
   of its link standing unread in the output.
-- **The control page's *Set it up* never installs either.** It ran `next --yes` for every step, so
-  pressing *Set it up* for a rented server that was installed a moment ago and did not answer yet
-  installed it again. It runs `next --set-up` now (*Install it at …* and *Give it its place on the
-  VPN* are as they were), also for a machine whose address the router gave: that one gets its
-  disk's key at the address typed first, where `apply --ssh` had no such step. The control node's
-  API takes `{"only": true}` with the action `setup` for the same.
 - **The app is also walked with a network nobody has installed yet** (`KIWI_PREVIEW=fresh
   tests/drills/app-preview.sh WALK`): made by `init --answers`, every command the real one, the
   whole of it without any network (bwrap). The made-up network has no machine that is not set up,
@@ -98,6 +92,18 @@
   report of its agent a machine is asked only where one of its addresses answers, a
   connection to a machine switched off under it ends within half a minute (SSH keepalives),
   and a login of the look has 90 seconds.
+- **The control page's *Set it up* never installs.** It ran `kiwi-server next --yes` for every
+  step, and `--yes` is the only guard before a hoster's server is erased: pressing *Set it up* for
+  a rented server that was installed a moment ago and did not answer yet installed it again,
+  without a question (*Install it at …* asks). New: `kiwi-server next FLEET HOST --set-up`, the
+  machine's disk key and its set-up only; it makes no install media and installs nothing, and
+  says "does not answer yet" instead. The page's *Set it up* runs it; the control node's API takes
+  `{"only": true}` with the action `setup`. *Install it at …* and *Give it its place on the VPN*
+  are as they were. Found by a review on 1 Dec 2026, by reading; no server was lost.
+- **`kiwi-server next FLEET HOST --at ADDRESS`**: where a machine at home answers whose address
+  the router gives (an address, or its name on the home network). A machine installed encrypted
+  that waits at its first start gets the one-time key of its media at that address first. The
+  page's *Set it up* for such a machine ran `apply --ssh`, which has no such step.
 
 ## 2.332.0 — people's computers: install media, managed computers, the kill switch's policy
 

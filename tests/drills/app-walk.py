@@ -222,8 +222,20 @@ def script(win):
                     at("Devices: Add a computer")
                     area.add_computer_page()
                     yield from settled(400)
-                    if area.nav.get_visible_page().get_title() != "Add a computer":
-                        raise RuntimeError("Add a computer… opens %r" % area.nav.get_visible_page().get_title())
+                    form = area.nav.get_visible_page()
+                    if form.get_title() != "Add a computer":
+                        raise RuntimeError("Add a computer… opens %r" % form.get_title())
+                    # a name that exists: said in the form, and the button is there again (it stayed on "Adding…")
+                    name = next(x for x in walk(form) if isinstance(x, Adw.EntryRow))
+                    go = next(x for x in walk(form) if isinstance(x, Gtk.Button) and x.get_label() == "Add it")
+                    name.set_text("annas-laptop")
+                    go.emit("clicked")
+                    yield from settled(400)
+                    notes = [x.get_label() for x in walk(form) if isinstance(x, Gtk.Label) and "error" in x.get_css_classes()
+                             and x.get_visible()]
+                    if go.get_label() != "Add it" or not go.get_sensitive() or notes != ["annas-laptop is a computer of the network already."]:
+                        raise RuntimeError("Add a computer refused: the button says %r (usable: %s), the form says %s"
+                                           % (go.get_label(), go.get_sensitive(), notes))
                     area.nav.pop()
                     yield 300
 
@@ -338,6 +350,13 @@ def script(win):
         yield from settled(900)
         area = win.area_bins["access"].get_child()
         r = area.rows["family"]                 # Every app is on there (madeup.py), and family is the first group
+        if r["apps"].get_mapped() or not area.rows["guests"].get("fold"):   # five to choose from: each folded to its line
+            raise RuntimeError("Access rules with five groups and networks: a group's switches stand open")
+        r["fold"].set_active(True)
+        yield 300
+        if not r["apps"].get_mapped() or area.rows["guests"]["apps"].get_mapped():
+            raise RuntimeError("Access rules: opening family shows its switches %s, guests' %s"
+                               % (r["apps"].get_mapped(), area.rows["guests"]["apps"].get_mapped()))
         row = next(x for x in walk(area) if isinstance(x, Adw.ExpanderRow) and x.get_title() == node)
         said = [row.get_subtitle()]
         r["apps"].set_active(False)
@@ -407,7 +426,9 @@ def script(win):
         tiles["to look at"].emit("clicked")
         yield from settled(500)
         shown = [x.get_label() for x in walk(win.m_body.widget) if isinstance(x, Gtk.Label) and "heading" in x.get_css_classes()]
-        if win.current_scope != ":machines" or "state:warn" not in win.m_filter.get_text() or "medlar" not in shown or "papaya" in shown:
+        # (the filter is made from the states the counted machines are in: quince and lime want a look, medlar is down)
+        if win.current_scope != ":machines" or win.m_filter.get_text() != "state:down state:warn" or "medlar" not in shown \
+                or "papaya" in shown:
             raise RuntimeError("the tile 'to look at' leads to %r, filter %r, machines %s"
                                % (win.current_scope, win.m_filter.get_text(), shown))
         win.m_filter.set_text("")
@@ -468,12 +489,33 @@ def script(win):
                                % (sorted(win.area_dirty), win.current_scope))
         BASE[0] = threading.active_count()
         win.writing = "adding walk-laptop"      # one of the app's own commands writes the file: no save over it
+        quiet = list(win.doc.get("lime", ("quiet",)) or [])
         try:
             kept = win.save()
+            win.leave_out("lime", "disk-plain")     # (Leave it out saves by itself: the same)
         finally:
             win.writing = ""
-        if kept is not False:
-            raise RuntimeError("the app saved while one of its commands was writing the network's file")
+        if kept is not False or list(win.doc.get("lime", ("quiet",)) or []) != quiet:
+            raise RuntimeError("the app saved while one of its commands was writing the network's file (Save: %r, Leave it out: %s)"
+                               % (kept, win.doc.get("lime", ("quiet",))))
+        win.doc.set(node, ("hostname",), "walk.example")    # Discard's Undo ends with a save: it would undo that too
+        win.mark_dirty()
+        win.discard_changes()
+        undo = win.undo_discard
+        saved_now = win.save()
+        if not saved_now or win.undo_discard is not None:
+            raise RuntimeError("after a save, Discard's Undo is still offered (saved: %s)" % saved_now)
+        undo()
+        if win.doc.dirty or win.doc.get(node, ("hostname",)) == "walk.example":
+            raise RuntimeError("Undo after a save brought the discarded change back")
+        yield from settled(900)
+        win.last_seen["ghost"] = 1              # the same network read again forgets a machine that is gone from its file
+        win.open_path(FLEET, sync=False)
+        yield from settled(1500)
+        if "ghost" in win.last_seen or not win.status:
+            raise RuntimeError("the network read again: a machine that is gone is still known (%s), or nothing is (%d)"
+                               % ("ghost" in win.last_seen, len(win.status)))
+        BASE[0] = threading.active_count()
     if FRESH:               # a person's computer, for real: into the network's file and out again (no VPN: no master runs)
         at("Devices: a computer added and removed")
         win.select_scope(":devices")

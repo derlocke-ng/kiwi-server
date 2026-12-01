@@ -153,7 +153,7 @@ tabs, the same as on the control page:
 | Services | every machine's services, each opened with a click; hidden-service addresses; *Logins…* |
 | Devices | the phones and laptops on your VPN, each with its code again and *Remove*; *Add a phone or laptop*; *People's computers*: how each is, and in its row *Update now*, *Apply its profile*, *Join command* and *Remove*; *Add a computer…*; *This computer* |
 | Accounts | the people of the network's services |
-| Access rules | which group of devices may reach what |
+| Access rules | which group of devices and which linked network may reach what: each with what it reaches now, opening to its switches |
 | Linked networks | other networks linked to this one, and what each side opens |
 | Backups | *The network itself* (save it now, save a copy, bring one back from a copy), then each machine's last backup with *Save now* and *Snapshots* |
 | Recovery | what would be lost if something broke today, and what to do about each gap |

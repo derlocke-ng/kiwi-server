@@ -2266,6 +2266,23 @@ class AccessDialog(Area):
                     g.add(r["flags"][key])
             self.rows[w["name"]] = r
             page.add(g)
+            # With several groups the page ran to five windows of switches. Each group stands as its name and
+            # what it reaches now ("Now: every app."), and opens to its switches; what was open stays open.
+            body = next((x for x in below(g) if isinstance(x, Gtk.ListBox)), None)
+            if body is not None and len(self.who) > 2:
+                opened = self.win.access_open if hasattr(self.win, "access_open") else set()
+                self.win.access_open = opened
+                fold = Gtk.ToggleButton(icon_name="pan-down-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
+                                        active=w["name"] in opened, tooltip_text="What %s may open" % w["name"])
+
+                def turned(b, body=body, name=w["name"]):
+                    body.set_visible(b.get_active())
+                    b.set_icon_name("pan-up-symbolic" if b.get_active() else "pan-down-symbolic")
+                    (opened.add if b.get_active() else opened.discard)(name)
+                fold.connect("toggled", turned)
+                turned(fold)
+                g.set_header_suffix(fold)
+                r["fold"] = fold
         # hidden services: a site for anyone with Tor Browser, or for named people (kiwi-server onion)
         rc, out = onion
         try:
@@ -2423,22 +2440,28 @@ class AccessDialog(Area):
             return
         path, cli, steps = self.win.doc.path, self.win.cli, [("access", a) for a in calls] + [("onion", a) for a in tor]
         self.win.toast("Saving…")
+        self.win.writing = "saving the access rules"    # (the app does not save its older copy over the file meanwhile)
 
         def work():
             for cmd, args in steps:
                 rc, out, err = run_cli(cli, [cmd, path] + args)
                 if rc != 0:
                     why = "%s: %s" % (args[0], (err.strip().splitlines() or ["not saved"])[-1].replace("error: ", ""))
-                    GLib.idle_add(lambda: (self.win.toast(why), False)[1])
+                    GLib.idle_add(lambda: (setattr(self.win, "writing", ""), self.win.toast(why), False)[2])
                     return
             GLib.idle_add(saved)
 
         def saved():
             here = self.win.current_scope               # (saved from the bar or with Ctrl+S, one may be anywhere)
+            self.win.writing = ""
             self.close()
+            if self.win.doc.dirty:                      # typed in the seconds this took: said, not dropped without a word
+                self.win.toast("The settings changed meanwhile were not saved", "warn",
+                               "The access rules are saved; the network's file was read again with them.")
             self.win.open_path(path, sync=False)        # the fleet file changed under the app
             if self.as_page:                            # and one stays where one was; the bar says what to apply
                 self.win.area_dirty.pop("access", None)
+                self.win.update_changes()
                 self.win.select_scope(here if here is not None and self.win.is_place(here) else ":access")
                 self.win.toast("Saved")
             else:
@@ -2476,6 +2499,7 @@ class SourcesDialog(Area):
             return
         path = self.win.doc.path
         self.set_child(Adw.StatusPage(title=what, child=Gtk.Spinner(spinning=True, halign=Gtk.Align.CENTER)))
+        self.win.writing = what.rstrip("… ").lower() if what else "changing the module sources"
 
         def work():
             rc, out, err = run_cli(self.win.cli, ["sources", path] + args, timeout=600)
@@ -2483,6 +2507,7 @@ class SourcesDialog(Area):
                               for line in (out + err).strip().splitlines())
 
             def done():
+                self.win.writing = ""
                 if rc == 0:
                     self.win.open_path(path, sync=False)
                     self.win.sync(False, True)
@@ -4897,7 +4922,7 @@ class DeviceDialog(Area):
 
             def failed(why):
                 adding.clear()
-                if not note.get_mapped():   # the page was made anew meanwhile: said where one sees it
+                if not go.get_mapped():     # the page was made anew meanwhile: said where one sees it
                     self.win.toast(why)
                     return
                 note.set_label(why)
@@ -6188,6 +6213,12 @@ class Window(Adw.ApplicationWindow):
             # made in it (Devices after a computer was added) kept the gap: no "Who is it for?"
             self.status, self.fleet_info, self.live, self.last_seen, self.store = {}, {}, {}, {}, {}
             self.checked = None
+        else:                   # (a machine removed and added again under its name is a new one, not the one seen before)
+            hosts = set(self.doc.hosts())
+            for known in (self.status, self.live, self.last_seen):
+                for name in [x for x in known if x not in hosts]:
+                    del known[name]
+        self.undo_discard = None        # what Discard kept for its Undo belongs to the file as it was
         self.current_scope = None
         recent = [path] + [p for p in load_recent() if p != path]
         save_recent(recent)
@@ -6228,6 +6259,7 @@ class Window(Adw.ApplicationWindow):
         if getattr(self, "writing", ""):    # a command of the app writes the file right now: saving would put the older copy over it
             self.toast("The network's file is being changed (%s). Save again when that is done." % self.writing)
             return False
+        self.undo_discard = None        # (what was saved now would be undone with it)
         try:
             self.doc.save()
         except OSError as e:
@@ -6339,8 +6371,9 @@ class Window(Adw.ApplicationWindow):
         fresh = self.doc
 
         def back(*_a):
-            if self.doc is not fresh or self.doc.dirty:
-                return                      # the file was read again meanwhile, or changed anew: that counts
+            if self.undo_discard is not back or self.doc is not fresh or self.doc.dirty:
+                return                      # saved or read again meanwhile, or changed anew: that counts
+            self.undo_discard = None
             self.doc = was
             self.form_scope = None
             self.mark_dirty()
@@ -6854,10 +6887,14 @@ class Window(Adw.ApplicationWindow):
         if self.doc.dirty:
             self.toast("Save your other changes first")
             return
+        if getattr(self, "writing", ""):
+            self.toast("The network's file is being changed (%s). Try again when that is done." % self.writing)
+            return
         now = list(self.doc.get(host, ("quiet",)) or [])
         if key in now:
             return
         self.doc.set(host, ("quiet",), now + [key])
+        self.undo_discard = None
         try:
             self.doc.save()
         except OSError as e:
@@ -7589,19 +7626,22 @@ class Window(Adw.ApplicationWindow):
             store = ("plain files", "secrets on disk", "warn")
         else:
             store = ("locked", "secrets", "warn") if self.locked() else ("open", self.store_detail() or "secrets", None)
-        def machines(q=""):         # a tile leads to where its number comes from: the table, filtered
-            self.m_filter.set_text(q)
+        def machines(names=()):     # a tile leads to where its number comes from: the table, filtered for the
+            # states its machines are in there (one that waits for its key or is being installed is not "down")
+            states = {m["name"]: machtable.state(m) for m in self.table_machines()}
+            self.m_filter.set_text(" ".join("state:%s" % s for s in sorted({states[h] for h in names if h in states})))
             self.select_scope(":machines")
         down = n["answers"] and n["online"] < n["hosts"]
+        away = [h for h in self.doc.hosts() if not self.is_new(h) and h in self.live
+                and self.live[h].get("state") != "asleep" and not self.live[h]["ok"]]
         parts.append(flow([
             tile("%d/%d" % (n["online"], n["hosts"]) if n["answers"] else "–", "machines online", "bad" if down else None,
-                 lambda: machines("state:down" if down else ""), "The machines" + (" that are not reachable" if down else "")),
+                 lambda: machines(away if down else ()), "The machines" + (" that do not answer" if down else "")),
             tile("%d/%d" % (n["running"], n["expected"]) if n["answers"] else "–", "services running",
                  "bad" if n["running"] < n["expected"] else None, lambda: self.select_scope(":services"), "The services"),
             tile(str(len(n["attention"])) if n["answers"] else "–", "to look at",
                  "warn" if n["attention"] else "ok" if n["answers"] else None,
-                 lambda: machines("state:bad state:down state:unlock state:warn" if n["attention"] else ""),
-                 "The machines that want a look"),
+                 lambda: machines([h for h, _level, _text in n["attention"]]), "The machines that want a look"),
         ] + ([tile(*n["backup"], lambda: self.select_scope(":backups"), "Backups")] if n["backup"] else [])
             + [tile(store[0], store[1], store[2])], 5 if n["backup"] else 4))
         if self.store and not self.store.get("store"):
@@ -8192,7 +8232,7 @@ class Window(Adw.ApplicationWindow):
         if not (self.store or {}).get("store"):
             return self.protect()
         action = "unlock" if self.locked() else "lock"
-        path, gen = self.doc.path, self.generation
+        path = self.doc.path
 
         def worker(password=None):
             args = ["secrets", action, path] + (["--password-stdin"] if password is not None else [])
@@ -8200,7 +8240,7 @@ class Window(Adw.ApplicationWindow):
             GLib.idle_add(done, rc, err or out)
 
         def done(rc, text):
-            if gen != self.generation:
+            if self.doc.path != path:       # another network meanwhile (the same one read again is still it)
                 return False
             if rc != 0 and action == "unlock" and ("has a password" in text or "does not open this computer" in text):
                 ask_password("does not open" in text)       # this computer's key wants its password too
@@ -8707,11 +8747,11 @@ class Window(Adw.ApplicationWindow):
             self.toast("%s does not come up" % host, "warn", "Look at its screen, then press Set it up again.")
             return
         self.toast("%s starts now. Its set-up follows in a minute." % host)
-        gen = self.generation
+        path = self.doc.path
 
         def again():
-            if gen != self.generation:
-                return False
+            if self.doc.path != path or host not in self.doc.hosts():
+                return False                    # another network meanwhile (the same one read again is still it)
             if self.busy:
                 return True                     # something else runs: a little later
             self.spawn(list(args), "Setting up %s…" % host)

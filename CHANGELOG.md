@@ -47,6 +47,15 @@
   The same network read again keeps what is known until the new answers come (Devices lost *Who
   is it for?* that way). Refresh on Controllers asks for the SSH certificates again. Access rules
   saved from another place leaves one there.
+- **The app, Access rules: each group folds** to its name and what it reaches now ("Now: every
+  app."), and opens to its switches; what was open stays open. With five groups and networks the
+  page ran to five windows of switches. With one or two, they stand open as before.
+- **The app, after a third review** (of the fixes above): a refused *Add a computer* left its
+  button on "Adding…"; Home's numbers lead to the machines they count (one that waits for its key
+  is not "not reachable"); a machine removed and added again under its name is new again; *Leave
+  it out* and the saves of Access rules and Module sources respect each other; Discard's *Undo*
+  ends with the next save; an unlock's answer and a set-up that follows in a minute survive the
+  network's file being read again.
 - **The app: *Only what papaya sets itself*** at the foot of a machine's settings, as on the page:
   the settings the machine sets, the others hidden with the sections that then hold nothing. A
   value it does not set reads "Every machine: off" in a chooser ("Inherit (off)" before) and

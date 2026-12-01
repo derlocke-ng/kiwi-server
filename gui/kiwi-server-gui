@@ -7278,7 +7278,8 @@ class Window(Adw.ApplicationWindow):
                     out.append(("to do", "Restart %s" % h, "asks first", lambda h=h: self.power_ask(h, "restart", "Restart")))
                     out.append(("to do", "Switch off %s" % h, "asks first", lambda h=h: self.power_ask(h, "off", "Switch off")))
                     if (live.get("facts") or {}).get("backup"):
-                        out.append(("to do", "Back up %s now" % h, "", lambda h=h: self.spawn(
+                        # (found by "back up" and by "save": its button on the page is Save now)
+                        out.append(("to do", "Back up %s now" % h, "saves its data now", lambda h=h: self.spawn(
                             ["backups", self.doc.path, h, "--now"], "Backing up %s…" % h)))
                         out.append(("to do", "Snapshots of %s…" % h, "bring something back",
                                     lambda h=h: SnapshotsDialog(self, h).present(self)))

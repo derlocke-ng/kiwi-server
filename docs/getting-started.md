@@ -1,5 +1,15 @@
 # Getting started
 
+A network starts in one of three ways. All three ask the same questions and
+lead through the same steps: the master first, then one machine after the
+other.
+
+| You have | Start with |
+|---|---|
+| a Linux desktop | the app, **Kiwi Server**: *Start a new network* ([The desktop app](gui.md)) |
+| a terminal | `kiwi-server init` and `kiwi-server next` ([Make a fleet](#make-a-fleet)) |
+| only a phone or a Windows PC | [the starter stick](#without-a-linux-computer-the-starter-stick) |
+
 To see first what a network can look like and what each machine in it does:
 [Example setups](examples.md).
 
@@ -119,7 +129,14 @@ master first, and does its next step (its place on the VPN, the install
 media, the setup once the machine answers). Where a person has to act, such
 as writing a USB stick, it says exactly what to do. `next fleet.yaml papaya`
 takes that machine even when it was set up before: for one you installed
-anew. By hand, the steps are:
+anew. A machine at home that gets its address from the router answers where
+only you can look it up (the router's page lists it):
+`next fleet.yaml papaya --at 192.168.1.50`. With `--set-up` it only gives the
+machine its key and sets it up, and never makes install media or installs
+anything (with `--yes` alone, a rented server that does not answer is
+installed anew at its hoster). A machine installed encrypted waits at its
+first start for the one-time key of its install media; `next` gives it that
+key first, and its next run sets the machine up. By hand, the steps are:
 
 ```bash
 kiwi-server list fleet.yaml     # every host, where it stands and what comes next

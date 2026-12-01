@@ -35,6 +35,9 @@ from gi.repository import Adw, GLib, Gtk  # noqa: E402
 ERRORS, SEEN, WHERE, BASE = [], [], ["starting"], [0]
 # KIWI_PREVIEW=fresh: a network as the first run leaves it (app-preview.sh), nothing installed
 FRESH = os.environ.get("KIWI_PREVIEW") == "fresh"
+# what says so in a message instead of a dialog: this network is on no other computer yet; and
+# in a network nobody has installed yet there is nothing to update
+NO_DIALOG = {"Compare with the other copy"} | ({"Update everything"} if os.environ.get("KIWI_PREVIEW") == "fresh" else set())
 
 
 def caught(kind, value, tb):
@@ -138,7 +141,11 @@ def script(win):
             if not isinstance(area, gui.AREA_CLASSES[key]):
                 raise RuntimeError("the area %s holds %r" % (title, area))
             if isinstance(area, gui.ActivityDialog):    # each of its filters: one of them has nothing to show
-                for chip in [x for x in walk(area) if isinstance(x, Gtk.ToggleButton)]:
+                chips = [x for x in walk(area) if isinstance(x, Gtk.ToggleButton)]
+                if len(chips) < 2 or not all(x.get_mapped() for x in chips):
+                    raise RuntimeError("Activity as a page has lost its filter: %d shown of %d"
+                                       % (sum(x.get_mapped() for x in chips), len(chips)))
+                for chip in chips:
                     at("the area %s, filtered by %s" % (title, chip.get_label()))
                     chip.set_active(True)
                     yield from settled(200)
@@ -205,6 +212,17 @@ def script(win):
         said = [x.get_label() for x in walk(win.changes) if isinstance(x, (Gtk.Button, Gtk.Label))]
         if "access" not in win.area_dirty or "Access rules: changes are not saved yet." not in said or "Save" not in said:
             raise RuntimeError("a changed access rule does not show in the bar: %s" % said)
+        said = []                                   # settings changed meanwhile are saved before the area is
+        real_save, real_area = win.save, area.save
+        win.save = lambda: said.append("settings") or True
+        area.save = lambda: said.append("area")
+        win.doc.dirty = True
+        try:
+            win.area_save(area)
+        finally:
+            win.save, area.save, win.doc.dirty = real_save, real_area, False
+        if said != ["settings", "area"]:
+            raise RuntimeError("the bar's Save for an area with unsaved settings beside it did %s" % said)
         win.select_scope(gui.FLEET)                 # away and back: the change is still there
         yield from settled(300)
         win.select_scope(":access")
@@ -364,11 +382,14 @@ def script(win):
         ("The network's folder", lambda: gui.FolderDialog(win).present(win)),
         ("Apply, asked first", lambda: win.confirm_apply(node)),
     ]
+    nothing = []
     for name, opener in dialogs:
         at("the dialog %s" % name)
         opener()
         yield from settled(500)
         d = win.get_visible_dialog()
+        if d is None:                               # (this passed with nothing opened: the review of this walk)
+            nothing.append(name)
         if d is not None and isinstance(d.get_child(), gui.ActivityDialog):   # a machine's History: each of its filters
             for chip in [x for x in walk(d) if isinstance(x, Gtk.ToggleButton)]:
                 at("the dialog %s, filtered by %s" % (name, chip.get_label()))
@@ -376,6 +397,10 @@ def script(win):
                 yield from settled(200)
         close_dialogs(win)
         yield 250
+
+    at("the dialogs: each one opened")
+    if set(nothing) != NO_DIALOG:
+        raise RuntimeError("opened nothing: %s; expected to open nothing: %s" % (sorted(nothing), sorted(NO_DIALOG)))
 
     at("the setup wizard")
     win.new_dialog()
@@ -394,13 +419,27 @@ def script(win):
     close_dialogs(win)
     yield 300
 
-    at("a narrow window")
-    win.set_default_size(480, 820)
-    yield 700
-    for scope in (":machines", node, ":services", ":controllers", gui.FLEET):
-        at("a narrow window, %s" % scope)
-        win.select_scope(scope)
-        yield from settled()
+    # A smaller window: what the app does when it gets one (a window without a screen keeps the size
+    # it started with, so the two sizes are said to it; tests/drills/app-shots.py draws a narrow one).
+    def shown(text):
+        return [x for x in walk(win.m_body.widget) if isinstance(x, Gtk.Label) and x.get_label() == text and x.get_visible()]
+    win.select_scope(":machines")
+    yield from settled()
+    for size, medium, compact, columns in (("medium", True, False, {"PARTS": False, "USE": True}),
+                                           ("narrow", True, True, {"PARTS": False, "USE": False}),
+                                           ("wide", False, False, {"PARTS": True, "USE": True})):
+        at("a %s window: the table's columns" % size)
+        win.set_medium(medium)
+        win.set_compact(compact)
+        yield from settled(300)
+        for text, there in columns.items():
+            if bool(shown(text)) != there:
+                raise RuntimeError("a %s window: the column %s is %s" % (size, text, "shown" if shown(text) else "not shown"))
+        if compact:
+            for scope in (node, ":services", ":controllers", ":devices", gui.FLEET, ":machines"):
+                at("a narrow window, %s" % scope)
+                win.select_scope(scope)
+                yield from settled()
 
 
 def main():

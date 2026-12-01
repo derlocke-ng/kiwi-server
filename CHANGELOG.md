@@ -38,6 +38,10 @@
   whole of it without any network (bwrap). The made-up network has no machine that is not set up,
   and a fresh start begins exactly there. `tests/test_app_starts.py` runs both walks, CI too (its
   `app` job is a privileged container for it: bwrap makes the empty network namespace there).
+- **The made-up network answers for Accounts and Access rules** (`tests/drills/madeup.py`): people,
+  who asked for an account, invite codes; three groups of the VPN with their devices and the linked
+  network, drawn by the real `access.view()`. Both pages showed "could not be read" in the app's
+  preview and pictures; the walk now fails when they show no content.
 - **The app: one bar for changes**, at the window's foot from any place: what is changed and not
   saved (*Save*, *Discard*), and which machines have changes that are saved and not applied
   (*Apply*). It replaces the Save icon that appeared top left and the reminder on the Overview;

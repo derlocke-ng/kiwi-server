@@ -43,7 +43,8 @@ if [ "${KIWI_PREVIEW:-madeup}" = fresh ]; then
            {"preset": "gateway", "address": "192.168.1.31", "name": "cherry"}]}
 ANSWERS
     # (what init says is kept out of sight: it shows the new network's recovery key)
-    HOME="$r/home" PYTHONUSERBASE="$base" "$root/bin/kiwi-server" init "$r/fleet/fleet.yaml" --answers "$r/answers.json" \
+    # (the same runtime folder as the app gets below: the open store's RAM folder is looked for there)
+    HOME="$r/home" PYTHONUSERBASE="$base" XDG_RUNTIME_DIR="$r/rt" "$root/bin/kiwi-server" init "$r/fleet/fleet.yaml" --answers "$r/answers.json" \
         > "$r/init.log" 2>&1 || { grep -i 'error' "$r/init.log" | head -n 3 >&2; rm -rf "$r"; exit 1; }
 else
 python3 -c "import sys; sys.path.insert(0, '$here'); import madeup; print(madeup.fleet_yaml(), end='')" > "$r/fleet/fleet.yaml"
@@ -64,7 +65,7 @@ else
 cat > "$r/bin/kiwi-server" <<STAND
 #!/bin/bash
 case "\${1:-}" in
-    list|status|secrets|onion|history) exec python3 "$here/madeup.py" "\$@" ;;
+    list|status|secrets|onion|history|accounts|access) exec python3 "$here/madeup.py" "\$@" ;;
     control) if [ "\${2:-}" = activity ]; then exec python3 "$here/madeup.py" "\$@"; else exec "$root/bin/kiwi-server" "\$@"; fi ;;
     agent) exit 1 ;;     # no resident one: every read goes to the made-up answers above
     *) exec "$root/bin/kiwi-server" "\$@" ;;

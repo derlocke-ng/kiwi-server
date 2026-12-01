@@ -94,7 +94,7 @@ BASE_GROUPS = [
         dict(path=("role",), type="enum", label="Role", options=[], default="bare",
              help="What the machine becomes on first boot"),
         dict(path=("disk",), type="string", label="Install disk", default="",
-             help="WIPED by the ISO without asking — /dev/sda, /dev/nvme0n1, /dev/vda"),
+             help="WIPED by the install media without asking — /dev/sda, /dev/nvme0n1, /dev/vda"),
         dict(path=("mounts",), type="lines", label="Data disks", scope="host", default=[],
              help="A second disk for the data, one per line: the disk, then where it goes, like LABEL=data /mnt/data. "
                   "The disk by its label (LABEL=…), its UUID=… or /dev/disk/by-id/…; kiwi-server disks <fleet> <machine> "
@@ -117,7 +117,7 @@ BASE_GROUPS = [
                   "onto the VPN, it comes onto it by itself, and its first setup comes over the VPN; then that way is "
                   "removed. Its stick carries that key until then: keep it safe"),
         dict(path=("domain",), type="string", label="Domain", scope="defaults", default="home",
-             help="Hosts are <name>.<domain>, services <service>.<name>.<domain>. .home, .internal, .corp, .mail stay private; not .local, not a public TLD"),
+             help="Machines are <name>.<domain>, services <service>.<name>.<domain>. .home, .internal, .corp, .mail stay private; not .local, not a public TLD"),
         dict(path=("names",), type="enum", label="Names of its parts", options=["machine", "service"], default="machine",
              help="machine: a part is named after its machine (paste.quince.home). service: a part that runs on one machine only "
                   "is named for itself (paste.home) and keeps that name when it moves to another machine. The control page and "
@@ -169,7 +169,7 @@ BASE_GROUPS = [
                   "default route; a name of a group of the home network makes that group's rules hold there",
              doc="docs/design/lans.md"),
         dict(path=("network", "iprange"), type="string", label="Address range", scope="defaults", default="",
-             help="192.168.1.20-192.168.1.99 — static hosts without an address get the next free one"),
+             help="192.168.1.20-192.168.1.99 — machines without an address of their own get the next free one"),
         dict(path=("network", "mask"), type="string", label="Prefix length for the range", scope="defaults",
              default="", help="Empty: the smallest network covering the range"),
     ]),
@@ -200,7 +200,7 @@ BASE_GROUPS = [
     ]),
     ("Disk unlock", [
         dict(path=("unlock", "rings"), type="list", label="Rings that open its disk", default=[],
-             help="The unlock rings (the tang module on other machines) that open this machine's encrypted disk at boot, "
+             help="The unlock rings (the tang part on other machines) that open this machine's encrypted disk at boot, "
                   "by name, space separated. Empty: someone types the passphrase or presses Unlock",
              doc="docs/security.md"),
         dict(path=("unlock", "switch"), type="string", label="Its own ring", default="",
@@ -279,8 +279,8 @@ BASE_GROUPS = [
         dict(path=("debian", "mirror"), type="string", label="Mirror", default="deb.debian.org", help="Where packages come from; deb.debian.org picks a near one"),
         dict(path=("debian", "partitioning"), type="enum", label="Partitioning", options=["regular", "lvm", "crypto"],
              default="lvm", help="lvm: volumes that can grow later. regular: plain partitions. crypto: LVM inside LUKS, as Encrypt does"),
-        dict(path=("debian", "encrypt"), type="bool", label="Encrypt the disk (LUKS)", default=False, help="Full-disk encryption with a one-time key the first apply replaces; unlocked at boot by the fleet (Tang) or by hand"),
-        dict(path=("debian", "passphrase"), type="secret", label="Disk passphrase", default="", help="Empty: a one-time key from the fleet, replaced at the first apply. Set: this passphrase stays a way in"),
+        dict(path=("debian", "encrypt"), type="bool", label="Encrypt the disk (LUKS)", default=False, help="Full-disk encryption with a one-time key the first apply replaces; unlocked at boot by the network's rings (Tang) or by hand"),
+        dict(path=("debian", "passphrase"), type="secret", label="Disk passphrase", default="", help="Empty: a one-time key from the network, replaced at the first apply. Set: this passphrase stays a way in"),
         dict(path=("debian", "packages"), type="list", label="Extra packages", default=[], help="Space separated"),
         dict(path=("debian", "proxy"), type="string", label="APT proxy", default="", help="An HTTP proxy for the installer's downloads, e.g. http://192.168.1.5:3142. Empty: none"),
     ]),
@@ -794,7 +794,7 @@ class Form:
         rings = self.known_rings()
         chosen = set(row.get_text().split())
         if not rings:
-            box.append(Gtk.Label(label="No machine holds a ring yet (the tang module)", css_classes=["dim-label"]))
+            box.append(Gtk.Label(label="No machine holds a ring yet (the tang part)", css_classes=["dim-label"]))
         for ring, machine in rings.items():
             check = Gtk.CheckButton(label="%s  (on %s)" % (ring, machine), active=ring in chosen)
 
@@ -925,7 +925,7 @@ class Form:
         name_row = Adw.EntryRow(title="Name", text=name or "")
         subnet = Adw.EntryRow(title="Addresses (a /24 of the VPN)", text=str(g.get("subnet", "")))
         reach = Adw.EntryRow(title="May reach", text=" ".join(g.get("reach", ["all"])))
-        reach.add_suffix(help_button("all, nodes (every node), host names of the fleet, addresses or subnets, "
+        reach.add_suffix(help_button("all, nodes (every node), names of the network's machines, addresses or subnets, "
                                      "separated by spaces. Empty: only the server (its DNS)."))
         switches = {}
         for key, title, default in (("peers", "Reach other VPN clients", True), ("internet", "Use the internet exit", True),
@@ -1322,7 +1322,7 @@ class Form:
                     mdefaults[m] = {**(mdefaults.get(m) or {}), **d}
             mods = [m for m in self.effective_modules(role) if self.win.module_schemas.get(m)]
             if mods:
-                add(self.heading("Modules", at=at[0]))
+                add(self.heading("Its parts", at=at[0]))
             for m in mods:
                 schema = self.win.module_schemas[m]
                 g = Adw.PreferencesGroup(title=schema["title"])
@@ -1528,7 +1528,7 @@ class UnlockDialog(Area):
         super().__init__(title="Disk unlock", content_width=620, content_height=640)
         self.win = win
         self.page = Adw.PreferencesPage()
-        self.status = Adw.StatusPage(title="Looking at the fleet…", child=Adw.Spinner())
+        self.status = Adw.StatusPage(title="Looking at the network…", child=Adw.Spinner())
         self.stack = Gtk.Stack()
         self.stack.add_named(self.status, "wait")
         self.stack.add_named(self.page, "list")
@@ -1712,7 +1712,7 @@ class RebuildDialog(Adw.Dialog):
         if "backup" in (st.get("modules") or []):
             data = "Once it is set up, it finds itself in its backups and brings its data back by itself."
         elif role == "master":
-            data = "It keeps no data of its own; its place on the VPN comes back from the fleet's copy, when there is one."
+            data = "It keeps no data of its own; its place on the VPN comes back from the network's copy, when there is one."
         else:
             data = "It has no backups: after the set-up it starts empty."
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
@@ -2801,8 +2801,8 @@ class AccountsDialog(Area):
         intro = Adw.PreferencesGroup(description=(
             "Who may sign in to the network's services, and who asked to. People sign up at the accounts' /join page, with an "
             "invite code or by asking. No email: a new account comes with a link that sets its password."
-            if people is not None else "The accounts could not be asked: %s" % (perr or "no machine runs the accounts module")))
-        intro.set_header_suffix(help_button("The accounts module (Kanidm) keeps the people. Forgejo, Nextcloud, Paperless, "
+            if people is not None else "The accounts could not be asked: %s" % (perr or "no machine has the accounts part")))
+        intro.set_header_suffix(help_button("The accounts part (Kanidm) keeps the people. Forgejo, Nextcloud, Paperless, "
                                             "Vaultwarden and Immich sign them in once connected (below) and applied.",
                                             DOCS + "docs/roles.md#accounts"))
         page.add(intro)
@@ -4358,17 +4358,17 @@ class ControlSetupDialog(Adw.Dialog):
     the password of its page, and every step runs by itself (what docs/control.md does by hand)."""
 
     def __init__(self, win):
-        super().__init__(title="A home server that looks after the network", content_width=560)
+        super().__init__(title="The control node", content_width=560)
         self.win = win
         self.nav = Adw.NavigationView()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
-        box.append(Gtk.Label(label="One home server checks every machine day and night, and gets a page for your phone: "
+        box.append(Gtk.Label(label="The control node is one of your machines at home. It checks every machine day and night and has a page for your phone: "
                                    "see how everything is, bring a machine up to date, add a device. This computer "
                                    "can then be off.", wrap=True, xalign=0))
         self.hosts = [h for h in win.doc.hosts() if win.group_of(h) != "Masters" and not win.is_new(h)]
         g = Adw.PreferencesGroup()
-        self.host = Adw.ComboRow(title="Which home server?", subtitle="One that is always on",
+        self.host = Adw.ComboRow(title="Which machine?", subtitle="One that is always on",
                                  model=Gtk.StringList.new(self.hosts or ["(none is set up yet)"]))
         g.add(self.host)
         # rings other machines serve: one of them can open this node's keys by itself after a restart
@@ -4399,7 +4399,7 @@ class ControlSetupDialog(Adw.Dialog):
                              sensitive=False)
         self.go.connect("clicked", lambda *_: self.start())
         box.append(self.go)
-        self.nav.add(Adw.NavigationPage(title="A home server that looks after the network", child=box))
+        self.nav.add(Adw.NavigationPage(title="The control node", child=box))
         self.set_child(self.nav)
 
     def offer_rings(self):
@@ -4803,7 +4803,7 @@ class JoinDialog(Adw.Dialog):
     """Join a fleet that exists: paste the invite link from its control page. One field."""
 
     def __init__(self, win):
-        super().__init__(title="Join a fleet", content_width=520)
+        super().__init__(title="Join a network", content_width=520)
         self.win = win
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
@@ -5021,7 +5021,7 @@ class Window(Adw.ApplicationWindow):
         side_scroll = Gtk.ScrolledWindow(child=self.listbox, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         side_tb = Adw.ToolbarView(content=side_scroll)
         side_hb = Adw.HeaderBar(show_title=True)
-        self.title = Adw.WindowTitle(title="Kiwi Server", subtitle="no fleet open")
+        self.title = Adw.WindowTitle(title="Kiwi Server", subtitle="no network open")
         side_hb.set_title_widget(self.title)
         side_hb.pack_start(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, tooltip_text="Menu", primary=True))
         b_prefs = Gtk.Button(icon_name="emblem-system-symbolic", tooltip_text="Preferences")
@@ -5851,11 +5851,11 @@ class Window(Adw.ApplicationWindow):
         n = self.numbers()
         if not n["hosts"]:
             fresh = [h for h in self.doc.hosts() if self.is_new(h)]
-            return "%d to install" % len(fresh) if fresh else "no hosts yet"
+            return "%d to install" % len(fresh) if fresh else "no machines yet"
         if self.locked():
             return "secret store locked"
         if not n["answers"]:
-            return "checking…" if self.polling else "%d hosts" % n["hosts"]
+            return "checking…" if self.polling else "%d machines" % n["hosts"]
         line = "%d of %d online" % (n["online"], n["hosts"]) + (" · %d asleep" % n["asleep"] if n["asleep"] else "")
         return line + (" · %d to look at" % len(n["attention"]) if n["attention"] else " · all good")
 
@@ -6108,10 +6108,10 @@ class Window(Adw.ApplicationWindow):
         if not backed:
             rows.append(("Nothing is backed up yet", "Give the machines with your data the backup part, and one "
                          "machine the backup-server part: they then save themselves every night.",
-                         "Open the defaults", lambda: self.select_scope("defaults")))
+                         "Open the settings", lambda: self.select_scope("defaults")))
         if not self.control_host():
-            rows.append(("Let the network look after itself", "A home server can check and manage everything while "
-                         "this computer is off, with a page for your phone. Give one home server the control part.",
+            rows.append(("Let the network look after itself", "A control node checks and manages everything while this "
+                         "computer is off, with a page for your phone. Give one machine at home the control part.",
                          "Set it up…", lambda: ControlSetupDialog(self).present(self)))
         if not rows:
             return None
@@ -6549,7 +6549,7 @@ class Window(Adw.ApplicationWindow):
         self.go_row(g, "Without a control node: a synced folder",
                     "Nextcloud, Syncthing, a stick: the encrypted network in a folder", "Open…",
                     lambda: FolderDialog(self).present(self))
-        self.go_row(g, "The control node", "a home server that looks after the network, with a page of its own", "Open…", lambda: ControlSetupDialog(self).present(self))
+        self.go_row(g, "The control node", "one of your machines at home looks after the network, with a page of its own", "Open…", lambda: ControlSetupDialog(self).present(self))
         parts.append(g)
         g = Adw.PreferencesGroup(title="In step")
         self.go_row(g, "Sync now", "fetch what is newer there, send what was saved here", "Sync", lambda: self.sync(True))
@@ -6912,8 +6912,8 @@ class Window(Adw.ApplicationWindow):
         if not b and not store:
             return None
         g = Adw.PreferencesGroup(title="Backups")
-        g.set_header_suffix(help_button("Every night each module goes to the backup servers. "
-                                        "Snapshots lists them; Restore brings a module back as it was then.",
+        g.set_header_suffix(help_button("Every night each part goes to the backup servers. "
+                                        "Snapshots lists them; Restore brings a part back as it was then.",
                                         DOCS + "modules/backup/module.yaml"))
         if b:
             last = "%s ago" % duration(b["age"]) if b.get("last") and b.get("age") is not None else "never"
@@ -6930,7 +6930,7 @@ class Window(Adw.ApplicationWindow):
                 row = plain_row("Rebuilt: waiting", b["held"])
                 row.add_suffix(self.action_button(
                     "Restore all", ["backups", self.doc.path, name, "--restore"], "Restoring %s…" % name,
-                    ("Restore everything?", "Every module of %s comes back from its newest snapshot." % name, "Restore")))
+                    ("Restore everything?", "Every part of %s comes back from its newest snapshot." % name, "Restore")))
                 row.add_suffix(self.action_button(
                     "Start new", ["backups", self.doc.path, name, "--new"], "Backing up %s…" % name,
                     ("Start a new history?", "%s keeps what it has now and backs that up; the old snapshots stay "
@@ -7120,11 +7120,11 @@ class Window(Adw.ApplicationWindow):
             g.add(info_row("Role applied", when(f.get("applied"))))
         g.add(info_row("System and role", "%s, %s" % (self.value_of(name, "target", "ucore"), self.value_of(name, "role", "bare"))))
         if st.get("modules"):
-            g.add(info_row("Modules", ", ".join(st["modules"])))
+            g.add(info_row("Parts", ", ".join(st["modules"])))
         if st.get("disk"):
             g.add(info_row("Install disk", str(st["disk"])))
         built = st.get("status") or {}
-        g.add(info_row("Install media", "ISO built" if built.get("iso") else "scripts rendered" if built.get("script") else "nothing built yet"))
+        g.add(info_row("Install media", "made" if built.get("iso") else "scripts rendered" if built.get("script") else "nothing built yet"))
         up = st.get("updates") or {}
         if up:
             g.add(info_row("Automatic updates", "off" if not up.get("enabled", True) else
@@ -7403,7 +7403,7 @@ class Window(Adw.ApplicationWindow):
         """A machine started from the starter stick waits at home with an address and a setup code on its
         screen: taken in and set up (`kiwi-server take-in`), as the control page does."""
         if not self.doc.path:
-            self.toast("Open or create a fleet first")
+            self.toast("Open or start a network first")
             return
         if self.doc.dirty and not self.save():
             return
@@ -7438,9 +7438,9 @@ class Window(Adw.ApplicationWindow):
 
     def add_host_dialog(self):
         if not self.doc.path:
-            self.toast("Open or create a fleet first")
+            self.toast("Open or start a network first")
             return
-        dlg = Adw.AlertDialog(heading="Add a host", body="Masters are named after fruit dishes, everything else after "
+        dlg = Adw.AlertDialog(heading="Add a machine", body="Masters are named after fruit dishes, everything else after "
                               "fruits; any short name works: letters, digits, dashes. It becomes <name>.<domain>.")
         rc, out, _err = run_cli(self.cli, ["names"])
         pools = json.loads(out) if rc == 0 else {}
@@ -7473,10 +7473,10 @@ class Window(Adw.ApplicationWindow):
             if r != "add" or not name:
                 return
             if not re.match(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", name, re.I):
-                self.toast("A host name is a DNS label: letters, digits and dashes, 63 at most")
+                self.toast("A machine's name is a DNS label: letters, digits and dashes, 63 at most")
                 return
             if name in self.doc.hosts() or name == "defaults":
-                self.toast("There is already a host called %s" % name)
+                self.toast("There is already a machine called %s" % name)
                 return
             # docs/design/no-master.md: a network without a master keeps its machines off the VPN
             alone = bool(self.doc.hosts()) and not any(self.doc.get(h, ("role",)) == "master" for h in self.doc.hosts())
@@ -7554,7 +7554,7 @@ class Window(Adw.ApplicationWindow):
 
     def ensure_saved(self):
         if not self.doc.path:
-            self.toast("Open or create a fleet first")
+            self.toast("Open or start a network first")
             return False
         if self.doc.dirty and not self.save():
             return False
@@ -7564,7 +7564,7 @@ class Window(Adw.ApplicationWindow):
         if not self.ensure_saved():
             return
         args = ["render", self.doc.path] + ([host] if host else [])
-        self.spawn(args, "Rendering %s…" % (host or "every host"))
+        self.spawn(args, "Rendering %s…" % (host or "every machine"))
 
     def confirm_build(self, host):
         if not self.ensure_saved():
@@ -7575,17 +7575,17 @@ class Window(Adw.ApplicationWindow):
             disk = self.doc.get(n, ("disk",)) or self.doc.get("defaults", ("disk",))
             lines.append("%s  →  %s" % (n, disk or "(no disk set — the build will refuse)"))
         dlg = Adw.AlertDialog(
-            heading="Build unattended ISO%s?" % ("" if len(names) == 1 else "s"),
-            body="Each ISO installs WITHOUT ASKING and wipes the disk it is told to:\n\n%s\n\n"
-                 "Base images are downloaded once into the cache. The ISO carries the base "
-                 "system only; Apply brings the host's role and its secrets afterwards." % "\n".join(lines))
+            heading="Make install media%s?" % ("" if len(names) == 1 else " for %d machines" % len(names)),
+            body="Install media install WITHOUT ASKING and wipe the disk they are told to:\n\n%s\n\n"
+                 "Base images are downloaded once into the cache. The media carry the base "
+                 "system only; Apply brings the machine's role and its secrets afterwards." % "\n".join(lines))
         dlg.add_response("cancel", "Cancel")
-        dlg.add_response("build", "Build")
+        dlg.add_response("build", "Make them")
         dlg.set_response_appearance("build", Adw.ResponseAppearance.DESTRUCTIVE)
         dlg.set_close_response("cancel")
         dlg.connect("response", lambda _d, r: r == "build" and
                     self.spawn(["build", self.doc.path] + ([host] if host else []),
-                               "Building %s…" % (host or "every host")))
+                               "Making install media for %s…" % (host or "every machine")))
         dlg.present(self)
 
     def first_address(self, host):
@@ -7729,7 +7729,7 @@ class Window(Adw.ApplicationWindow):
         st = self.status.get(self.current_scope) or {}
         p = os.path.join(st.get("dir") or "", "%s.stack" % self.current_scope, "docker-compose.yml")
         if not st.get("dir") or not os.path.isfile(p):
-            self.toast("Render this host first — the stack is written next to its script")
+            self.toast("Render this machine first: the stack is written next to its script")
             return
         with open(p, encoding="utf-8") as f:
             TextDialog("%s — docker-compose.yml" % self.current_scope, f.read()).present(self)
@@ -7738,7 +7738,7 @@ class Window(Adw.ApplicationWindow):
         st = self.status.get(self.current_scope) or {}
         d = st.get("dir")
         if not d or not os.path.isdir(d):
-            self.toast("Nothing rendered for this host yet")
+            self.toast("Nothing rendered for this machine yet")
             return
         Gio.AppInfo.launch_default_for_uri(Gio.File.new_for_path(d).get_uri(), None)
 
@@ -7869,7 +7869,7 @@ class Window(Adw.ApplicationWindow):
             self._pulse = None
         self.set_actions_sensitive()
         self.store_button.set_sensitive(not busy)
-        self.title.set_subtitle(msg if msg else (tilde(self.doc.path) if self.doc.path else "no fleet open"))
+        self.title.set_subtitle(msg if msg else (tilde(self.doc.path) if self.doc.path else "no network open"))
 
     def _do_pulse(self):
         self.progress.pulse()
@@ -7969,7 +7969,7 @@ class Application(Adw.Application):
                   version=version, website="https://github.com/derlocke-ng/kiwi-server",
                   issue_url="https://github.com/derlocke-ng/kiwi-server/issues",
                   license_type=Gtk.License.GPL_3_0,
-                  comments="Create and manage a kiwi-network: unattended install ISOs and first-boot scripts "
+                  comments="Create and manage a kiwi-network: unattended install media and first-boot scripts "
                            "for kiwi-master and kiwi-node machines, applied and enrolled over SSH. "
                            "Part of the Kiwi Network.")
         dlg = Adw.AboutDialog(**kw) if hasattr(Adw, "AboutDialog") else Adw.AboutWindow(transient_for=win, **kw)

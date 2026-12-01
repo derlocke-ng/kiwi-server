@@ -34,6 +34,10 @@
     *Controllers*, with SSH certificates; the build tools under *Help*; *Render every machine* and
     *Make install media for every machine…* on *Machines*.
   - **Devices** lists the devices first, then *Add a phone or laptop*.
+  - **One word per thing** in the app's texts: machine (not host), network (not fleet; the file is
+    still the fleet file), part for a module on a machine (module stays for *Module sources*),
+    install media (not ISO), control node (not home server). The settings' help texts say the same
+    on the page.
   `tests/drills/app-shots.py` draws every place of the app into pictures, without a screen.
 - **The app, small things from the review:** help of a base setting and of *SSH certificates*
   opens a docs page that exists (`docs/fleet.md`, `docs/security.md#ssh`); six texts name the

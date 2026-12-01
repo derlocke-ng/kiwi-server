@@ -128,6 +128,14 @@ def script(win):
         yield from shot("%02d-%s" % (n, key), win)
         if key in ("home", "machines", "services", "devices", "accounts", "access", "backups", "controllers"):
             whole("%02d-%s" % (n, key), win.pages.get_visible_child())
+        if key == "access":                         # one group opened to its switches
+            folds = [r.get("fold") for r in getattr(win.area_bins[key].get_child(), "rows", {}).values() if r.get("fold")]
+            if folds:
+                folds[0].set_active(True)
+                yield from settled(400)
+                yield from shot("%02d-%s-a-group-opened" % (n, key), win)
+                folds[0].set_active(False)
+                yield 300
         if key == "devices" and os.environ.get("KIWI_PREVIEW") != "fresh":     # a person's computer: its join command, the form to add one
             area = win.area_bins[key].get_child()
             area.join_command("annas-laptop")

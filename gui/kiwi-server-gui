@@ -620,9 +620,21 @@ class Form:
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, hexpand=True)
         self.side = Gtk.ListBox(css_classes=["navigation-sidebar"])
         self.side.connect("row-selected", self.on_section)
-        side = Gtk.ScrolledWindow(child=self.side, hscrollbar_policy=Gtk.PolicyType.NEVER, width_request=180)
+        side = Gtk.ScrolledWindow(child=self.side, hscrollbar_policy=Gtk.PolicyType.NEVER, width_request=180, vexpand=True)
+        column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        column.append(side)
+        self.only = None
+        if scope != "defaults":             # the page's "Only what papaya sets itself"
+            self.only = Gtk.CheckButton(active=bool(getattr(win, "settings_only_set", False)), margin_start=10, margin_end=6,
+                                        margin_top=6, margin_bottom=8,
+                                        tooltip_text="Hides what this machine takes from Settings for every machine")
+            self.only.set_child(Gtk.Label(label="Only what %s sets itself" % scope, wrap=True, xalign=0, max_width_chars=18,
+                                          css_classes=["caption"]))
+            self.only.connect("toggled", lambda *_: self.show_only(True))
+            column.append(Gtk.Separator())
+            column.append(self.only)
         self.page = Gtk.Box()               # what the window shows: the sections beside their pages
-        self.page.append(side)
+        self.page.append(column)
         self.page.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
         self.page.append(self.stack)
         self.role_parts = []
@@ -775,7 +787,56 @@ class Form:
                 row.add_suffix(row.ks_switch)
             else:
                 row.add_suffix(btn)
+        row.ks_set = self.scope != "defaults" and self.current(field) is not None     # (for "Only what it sets itself")
         return row
+
+    def show_only(self, said=False):
+        """With "Only what it sets itself" ticked: the settings this machine sets, the others hidden, and with
+        them the groups and sections that then hold nothing. Unticked: everything again."""
+        if self.only is None:
+            return
+        only = self.only.get_active()
+        self.win.settings_only_set = only
+        sections, row = [], self.side.get_first_child()
+        while row is not None:
+            if getattr(row, "ks_name", None):
+                sections.append(row)
+            row = row.get_next_sibling()
+        if only and not any(getattr(x, "ks_set", False) for s in sections for x in below(self.stack.get_child_by_name(s.ks_name))):
+            if said:
+                self.win.toast("%s sets nothing itself: all of it is as for every machine" % self.scope)
+            self.only.set_active(False)     # (comes back here with everything shown)
+            return
+        for s in sections:
+            page, any_group = self.stack.get_child_by_name(s.ks_name), False
+            for g in [x for x in below(page) if isinstance(x, Adw.PreferencesGroup)]:
+                fields = [x for x in below(g) if hasattr(x, "ks_set")]
+                for x in fields:
+                    x.set_visible(not only or x.ks_set)
+                for fold in [x for x in below(g) if isinstance(x, Adw.ExpanderRow) and not hasattr(x, "ks_set")]:
+                    inner = [x for x in below(fold) if hasattr(x, "ks_set")]
+                    if inner:               # rows folded away ("For its next install"): the fold goes with them
+                        fold.set_visible(not only or any(x.ks_set for x in inner))
+                shown = not only or any(x.ks_set for x in fields)
+                g.set_visible(shown)
+                any_group = any_group or shown
+            s.set_visible(any_group)
+        row, heading, under = self.side.get_first_child(), None, False
+        while True:                         # a heading ("Its parts") with no section left under it goes too
+            if row is None or not getattr(row, "ks_name", None):
+                if heading is not None:
+                    heading.set_visible(under)
+                if row is None:
+                    break
+                heading, under = row, False
+            elif row.get_visible():
+                under = True
+            row = row.get_next_sibling()
+        picked = self.side.get_selected_row()
+        if picked is None or not picked.get_visible():
+            first = next((s for s in sections if s.get_visible()), None)
+            if first is not None:
+                self.side.select_row(first)
 
     def known_rings(self):
         """{ring: machine} of the network: every machine with the tang module, its rings (the
@@ -1003,7 +1064,8 @@ class Form:
             row.ks_switch = sw
             return row
         row = Adw.ComboRow(title=field["label"])
-        row.set_model(Gtk.StringList.new(["Inherit (%s)" % ("on" if inh else "off"), "On", "Off"]))
+        # ("every machine": the page's words for a value the machine does not set itself, short enough for the chooser)
+        row.set_model(Gtk.StringList.new(["Every machine: %s" % ("on" if inh else "off"), "On", "Off"]))
         row.set_selected(0 if cur is None else (1 if cur else 2))
         row.connect("notify::selected",
                     lambda r, _p: self.write(field, {0: None, 1: True, 2: False}[r.get_selected()]))
@@ -1019,7 +1081,7 @@ class Form:
         cur = self.current(field)
         labels = list(opts)
         if self.scope != "defaults":
-            labels = ["Inherit (%s)" % inh] + labels
+            labels = ["Every machine: %s" % inh] + labels
         row = Adw.ComboRow(title=field["label"])
         row.set_model(Gtk.StringList.new(labels))
         if cur in opts:
@@ -1085,6 +1147,7 @@ class Form:
         self.rebuild_role_group()
         self.loading = False
         self.select(getattr(self.win, "settings_section", None))
+        self.show_only()
 
     def test_message(self):
         """One message on every channel that is set, as the control page's button does (saved first:
@@ -1391,6 +1454,8 @@ class Form:
         self.loading = was
         if current and self.stack.get_child_by_name(current):
             self.select(current)
+        if not was:                         # (called by itself, after a part was switched on or off: the filter holds)
+            self.show_only()
 
 
 # ---------------------------------------------------------------------------

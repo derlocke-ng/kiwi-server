@@ -152,6 +152,8 @@ def script(win):
     yield from settled()
     yield from shot("42-changes-bar", win)
     win.discard_changes()
+    if hasattr(win.toasts, "dismiss_all"):      # (its message with Undo would stand in the next pictures)
+        win.toasts.dismiss_all()
     win.fleet_info["changed"] = []
     win.update_changes()
     win.select_scope(gui.FLEET)
@@ -192,6 +194,12 @@ def script(win):
     win.host_stack.set_visible_child_name("settings")
     yield from settled(900)
     yield from shot("32-machine-settings", win)
+    if win.form.only is not None:               # only what the machine sets itself
+        win.form.only.set_active(True)
+        yield from settled(400)
+        yield from shot("32-machine-settings-only-its-own", win)
+        win.form.only.set_active(False)
+        yield from settled(300)
     win.form.select("parts")
     yield from settled(700)
     yield from shot("39-machine-settings-parts", win)

@@ -22,7 +22,7 @@ shown as pictures first (pull requests 448 to 453, drafts):
 |---|---|---|
 | The app | *Let log in* per account | the page's Accounts |
 | The app | Take in a board that runs Debian (`adopt`) | the page's Machines; the command |
-| The app | Where a setting's value comes from, *As for every machine*, *Only what it sets itself* | the page's settings |
+| The app | The chip *set here* on a setting (the app says "Every machine: …" where a machine sets nothing, and has *Only what it sets itself* since 2 Dec) | the page's settings |
 | The app | Devices as a table with filters | the page |
 | The page | Find over everything | the app |
 | The page | Restoring a copy saved with a passphrase; a synced folder | the app (as on 20 November) |

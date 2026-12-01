@@ -135,8 +135,10 @@ tabs, the same as on the control page:
   part that is on. *Add or remove…* lists every part the machine's role can
   run, by what it is for (for people, files and backups, network, safety,
   games, the network's own), each with its whole description, what it needs and
-  a switch; a field finds one by a word. Every field shows what it inherits;
-  its "?" says what it is for.
+  a switch; a field finds one by a word. A setting the machine does not set
+  itself shows what it takes from *Settings for every machine* ("every
+  machine: UTC"); *Only what papaya sets itself*, at the foot of the list,
+  hides those. A field's "?" says what it is for.
 - **Backups**: its last backup, *Save now*, *Snapshots* with *Restore*, and
   its parts on other machines (*Move…*, *Switch*).
 - **History**: what was done to it and what it did itself, newest first:

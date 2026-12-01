@@ -47,6 +47,10 @@
   The same network read again keeps what is known until the new answers come (Devices lost *Who
   is it for?* that way). Refresh on Controllers asks for the SSH certificates again. Access rules
   saved from another place leaves one there.
+- **The app: *Only what papaya sets itself*** at the foot of a machine's settings, as on the page:
+  the settings the machine sets, the others hidden with the sections that then hold nothing. A
+  value it does not set reads "Every machine: off" in a chooser ("Inherit (off)" before) and
+  "every machine: UTC" beside a field.
 - **The app: the sidebar's counts by state are buttons** that lead to those machines, and stand in
   two columns in a large network (nine states in one column covered the last areas). A value a
   machine does not set itself is marked "every machine: …" in its settings, in the page's words

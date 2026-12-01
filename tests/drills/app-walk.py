@@ -351,6 +351,35 @@ def script(win):
         if win.area_dirty or win.changes.get_visible():
             raise RuntimeError("Discard left the changed access rules, or the bar")
 
+    at("a machine's settings: only what it sets itself")
+    win.open_settings(node, "")
+    yield from settled(700)
+    form = win.form
+
+    def fields():
+        return [x for x in walk(form.page) if hasattr(x, "ks_set")]
+    every = fields()
+    if form.only is None or not any(x.ks_set for x in every) or all(x.ks_set for x in every):
+        raise RuntimeError("%s's settings: %d rows, %d set by itself" % (node, len(every), sum(x.ks_set for x in every)))
+    form.only.set_active(True)
+    yield from settled(300)
+    hidden = [x for x in fields() if not x.ks_set and x.get_visible()]
+    lost = [x for x in fields() if x.ks_set and not x.get_visible()]
+    sides = [s for s in sections(form.side) if s.get_visible()]
+    if hidden or lost or not sides or len(sides) >= len(sections(form.side)):
+        raise RuntimeError("only what %s sets itself: %d other rows shown, %d of its own hidden, %d of %d sections"
+                           % (node, len(hidden), len(lost), len(sides), len(sections(form.side))))
+    win.select_scope(master)                    # the choice holds for the next machine, and goes away again
+    win.host_stack.set_visible_child_name("settings")
+    yield from settled(700)
+    if not win.form.only.get_active():
+        raise RuntimeError("only what it sets itself did not hold for the next machine")
+    win.form.only.set_active(False)
+    yield from settled(300)
+    if [x for x in walk(win.form.page) if hasattr(x, "ks_set") and not x.get_visible()]:
+        raise RuntimeError("with the filter off some settings stay hidden")
+    win.host_stack.set_visible_child_name("overview")
+
     at("what the audit of 1 Dec found")         # each of these did nothing, or something else than it said
     from kiwiserver import facts as factsmod
     for name in sorted({a["app"] for todo in factsmod.ACTIONS.values() for a in todo if a.get("app")}):

@@ -154,6 +154,29 @@ def script(win):
     if win.side_stack.get_visible_child_name() != "areas":
         raise RuntimeError("the areas do not come back when Find is empty")
 
+    at("the bar for changes")                   # not saved: Save and Discard; saved and not applied: Apply
+    if win.changes.get_visible():
+        raise RuntimeError("the bar for changes shows with nothing changed")
+    win.select_scope("papaya")
+    win.host_stack.set_visible_child_name("settings")
+    yield from settled(600)
+    # (looked at in one go, without waiting in between: the app's own look at the machines, once a
+    # minute, writes the list of changed machines anew and would take the made-up one away)
+    win.doc.set("papaya", ("hostname",), "papaya.example")
+    win.mark_dirty()
+    win.fleet_info["changed"] = ["sorbet", "lime"]
+    win.update_changes()
+    said = [x.get_label() for x in walk(win.changes) if isinstance(x, Gtk.Button)]
+    if said != ["Discard", "Save", "Apply both"]:
+        raise RuntimeError("the bar for changes offers %s" % said)
+    win.discard_changes()
+    win.fleet_info["changed"] = []
+    win.update_changes()
+    if win.doc.dirty or win.changes.get_visible() or win.doc.get("papaya", ("hostname",)):
+        raise RuntimeError("Discard left the change, or the bar")
+    yield from settled(400)
+    win.host_stack.set_visible_child_name("overview")
+
     at("Machines: the table")
     win.select_scope(":machines")
     yield from settled()

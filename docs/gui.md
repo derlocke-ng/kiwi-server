@@ -18,6 +18,10 @@ menu of the control page ([control.md](control.md)): *Home*, *Machines* and
 *Help*. Each is a page of the window. At the sidebar's foot the machines are
 counted by their state, and the secret store has its lock.
 
+**Changes** stand in a bar at the window's foot, from any place: what is
+changed and not saved yet, with *Save* (Ctrl+S) and *Discard*, and which
+machines have changes that are saved and not applied yet, with *Apply*.
+
 **Find** (the field on top of the sidebar, Ctrl+K) takes a word and lists what
 has it: a machine or one of its tabs, an area, a part on a machine, a service
 to open, a setting (it leads to the section that holds it), or something to do

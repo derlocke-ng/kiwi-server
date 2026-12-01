@@ -123,6 +123,18 @@ def script(win):
         if key in ("home", "machines", "services", "backups", "controllers"):
             whole("%02d-%s" % (n, key), win.pages.get_visible_child())
 
+    win.doc.set("papaya", ("hostname",), "papaya.example")      # something changed and not saved, two machines not applied
+    win.mark_dirty()
+    win.fleet_info["changed"] = ["sorbet", "lime"]
+    win.update_changes()
+    win.select_scope(":services")
+    yield 300
+    win.select_scope(":machines")
+    yield from settled()
+    yield from shot("42-changes-bar", win)
+    win.discard_changes()
+    win.fleet_info["changed"] = []
+    win.update_changes()
     win.select_scope(gui.FLEET)
     yield 300
     win.find.set_text("back")

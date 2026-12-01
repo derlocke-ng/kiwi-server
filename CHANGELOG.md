@@ -15,6 +15,10 @@
   the setup wizard. No test had ever started it; both errors above were found the first time
   a script did (the review of 1 Dec 2026). CI runs it in a Fedora
   container; `tools/private-session.sh` works where there is no `/run/user/$UID`.
+- **The app: one bar for changes**, at the window's foot from any place: what is changed and not
+  saved (*Save*, *Discard*), and which machines have changes that are saved and not applied
+  (*Apply*). It replaces the Save icon that appeared top left and the reminder on the Overview;
+  *Discard* is new. Access rules and Linked networks still have their own *Save* (the next step).
 - **The app: Find (Ctrl+K).** One field on top of the sidebar for a machine or one of its tabs, an
   area, a part on a machine, a service to open, a setting (it leads to the section that holds it)
   or something to do ("update everything", "restart papaya", "back up lime", "add a phone"). The

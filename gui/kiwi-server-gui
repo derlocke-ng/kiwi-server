@@ -74,6 +74,7 @@ CSS = b"""
 .ks-count.warn { color: @warning_color; } .ks-count.bad { color: @error_color; } .ks-count.ok { color: @success_color; }
 .ks-thead label { font-size: .7em; font-weight: 700; opacity: .55; letter-spacing: .04em; }
 .ks-areabar { min-height: 0; background: none; box-shadow: none; }
+.ks-changes { background: alpha(@warning_color, .13); border-top: 1px solid alpha(@warning_color, .35); }
 levelbar block.ks-ok   { background: @accent_bg_color; }
 levelbar block.ks-warn { background: @warning_bg_color; }
 levelbar block.ks-bad  { background: @error_bg_color; }
@@ -5168,10 +5169,6 @@ class Window(Adw.ApplicationWindow):
         self.b_back = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text="Machines", visible=False)
         self.b_back.connect("clicked", lambda *_: self.select_scope(":machines"))
         self.content_hb.pack_start(self.b_back)
-        self.b_save = Gtk.Button(icon_name="document-save-symbolic", tooltip_text="Save (Ctrl+S)", visible=False)
-        self.b_save.add_css_class("suggested-action")
-        self.b_save.connect("clicked", lambda *_: self.save())
-        self.content_hb.pack_start(self.b_save)
         self.b_refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Ask the machines again", visible=False)
         self.b_refresh.connect("clicked", lambda *_: self.refresh())
         self.content_hb.pack_start(self.b_refresh)
@@ -5244,6 +5241,10 @@ class Window(Adw.ApplicationWindow):
         body.append(self.progress)
         self.split.set_vexpand(True)
         body.append(self.split)
+        # one bar for what is not saved and what is not applied: it stands at the window's foot from
+        # any place, where there was a Save icon top left, a reminder on the Overview and messages that vanished
+        self.changes = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ks-changes"], visible=False)
+        body.append(self.changes)
         if self.jobs:                       # the kit's strip (the filling kiwi) and its output pane
             self.logbuf, self.logview = self.jobs.buffer, self.jobs.view
             body.append(self.jobs)
@@ -5750,8 +5751,51 @@ class Window(Adw.ApplicationWindow):
 
     def mark_dirty(self):
         self.title.set_title("Kiwi Server" + (" •" if self.doc.dirty else ""))
-        self.b_save.set_visible(bool(self.doc.path) and self.doc.dirty)
+        self.update_changes()
         self.update_rows()
+
+    def update_changes(self):
+        """The bar at the window's foot: what is changed and not saved (Save, Discard), and which
+        machines have changes that are saved and not applied (Apply)."""
+        child = self.changes.get_first_child()
+        while child is not None:
+            self.changes.remove(child)
+            child = self.changes.get_first_child()
+
+        def line(text, tip, buttons):
+            row = Gtk.Box(spacing=8, margin_top=6, margin_bottom=6, margin_start=14, margin_end=10)
+            row.append(dot("warn"))
+            row.append(Gtk.Label(label=text, xalign=0, hexpand=True, wrap=True, tooltip_text=tip))
+            for label, then, style in buttons:
+                b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=[style] if style else [],
+                               sensitive=not self.busy)
+                b.connect("clicked", lambda _b, then=then: then())
+                row.append(b)
+            self.changes.append(row)
+        if self.doc.path and self.doc.dirty:
+            line("Changes are not saved yet.", "Nothing reaches a machine before it is saved and applied.",
+                 [("Discard", self.discard_changes, None), ("Save", self.save, "suggested-action")])
+        changed = [] if not self.doc.path or self.locked() else self.fleet_info.get("changed") or []
+        if changed:             # settings saved and not applied, here or reaching other machines
+            names = ", ".join(changed)
+            line("%s: changes not applied yet." % names,
+                 "Their settings changed, a new kiwi-server release changes what they get, or something elsewhere "
+                 "reaches them: a new name the DNS must know, a public name the master hands on.",
+                 [("Apply it" if len(changed) == 1 else "Apply both" if len(changed) == 2 else "Apply all %d" % len(changed),
+                   lambda: self.spawn(["apply", self.doc.path, "--changed"], "Applying %s…" % names), "suggested-action")])
+        self.changes.set_visible(self.changes.get_first_child() is not None)
+
+    def discard_changes(self):
+        """What was changed and not saved is gone: the network as its file has it."""
+        path = self.doc.path
+        if not path:
+            return
+        self.doc = FleetDoc(path)
+        self.form_scope = None
+        self.mark_dirty()
+        if self.current_scope is not None:
+            self.show_scope(self.current_scope)
+        self.toast("Changes discarded")
 
     def confirm_discard(self, then):
         if not self.doc.dirty:
@@ -6095,6 +6139,7 @@ class Window(Adw.ApplicationWindow):
 
     def render_current(self):
         self.update_header()
+        self.update_changes()
         key = self.area_of(self.current_scope)
         if self.current_scope == FLEET:
             self.render_fleet()
@@ -6865,19 +6910,6 @@ class Window(Adw.ApplicationWindow):
                                          "through it; everything else on this computer stays as it is.", subtitle_lines=4)
             b = Gtk.Button(label="Connect", valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
             b.connect("clicked", lambda *_: self.connect_dialog())
-            row.add_suffix(b)
-            g.add(row)
-            parts.append(g)
-        changed = self.fleet_info.get("changed") or []
-        if changed:             # settings saved and not applied, here or reaching other machines
-            g = Adw.PreferencesGroup(title="Changes not applied yet")
-            row = plain_row(", ".join(changed), "Their settings changed, a new kiwi-server release changes what they get, or something "
-                                                "elsewhere that reaches them (a new "
-                                                "name the DNS must know, a public name the master hands on)")
-            row.add_prefix(dot("warn"))
-            b = Gtk.Button(label="Apply %s" % ("it" if len(changed) == 1 else "all %d" % len(changed)),
-                           valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
-            b.connect("clicked", lambda *_: self.spawn(["apply", self.doc.path, "--changed"], "Applying %s…" % ", ".join(changed)))
             row.add_suffix(b)
             g.add(row)
             parts.append(g)
@@ -8113,6 +8145,7 @@ class Window(Adw.ApplicationWindow):
 
     def set_busy(self, busy, msg):
         self.busy = busy
+        self.update_changes()
         if self.jobs:                       # the kit's strip: the kiwi fills, or goes round with nothing to count
             if busy:
                 self.jobs.start(msg or "Working…", getattr(self, "_job_steps", 0))

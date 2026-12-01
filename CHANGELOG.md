@@ -38,14 +38,6 @@
   machines meant. **Discard** of changed settings can be taken back for a few seconds (*Undo* in
   its message); one click dropped everything not saved. **Snapshots** names a part by what it is
   ("Files (Nextcloud)"), not by its technical name.
-- **The app: a new phone or laptop is offered the group without the admin pages.** The form took
-  the first group by alphabet, in a new network "devices", which reaches everything and the admin
-  pages: the listing's default group never reached the form (since 2.159.0, which made it). Whoever added a device
-  in the app without looking at *Who is it for?* gave it that group; Access rules and Devices show
-  where each device is.
-- **The app follows the control node again after a sync that brought something.** The first such
-  sync left the app waiting for its own end: from then on it no longer fetched when the control
-  node said something had changed, until it was started anew.
 - **The app, people's computers, after a review of the new code:** a place on the VPN that could
   not be taken away is said (the command only warns); a name that exists is refused before
   anything runs; while a computer is added or removed the app does not save over the network's
@@ -178,6 +170,14 @@
   the router gives (an address, or its name on the home network). A machine installed encrypted
   that waits at its first start gets the one-time key of its media at that address first. The
   page's *Set it up* for such a machine ran `apply --ssh`, which has no such step.
+- **The app: a new phone or laptop is offered the group without the admin pages.** The form took
+  the first group by alphabet, in a new network "devices", which reaches everything and the admin
+  pages: the listing's default group never reached the form (since 2.159.0, which made it). Whoever
+  added a device in the app without looking at *Who is it for?* gave it that group; Access rules
+  shows where each device is. The control page was not affected.
+- **The app follows the control node again after a sync that brought something.** The first such
+  sync left the app waiting for its own end: from then on it no longer fetched when the control
+  node said something had changed, until it was started anew.
 
 ## 2.332.0 — people's computers: install media, managed computers, the kill switch's policy
 

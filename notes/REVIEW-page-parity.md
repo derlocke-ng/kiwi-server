@@ -5,6 +5,30 @@ run included. Compared command by command and setting by setting, first on 14 No
 at kiwi-server 2.80.2. The first section is the state today; the sections after it are the
 review as it grew.
 
+## State on 1 December 2026 (after 2.332.0; the app's restructure, built on branches, not released)
+
+The review of 1 December 2026 (the owner: "people won't find shit, even I don't") found the app's
+window with places for machines only. The app takes the page's structure, step by step, each step
+shown as pictures first (pull requests 448 to 453, drafts):
+
+| What | The page | The app, with the drafts |
+|---|---|---|
+| The areas | a menu of fifteen | the same fifteen in the sidebar, from one list (`lib/kiwiserver/areas.py`) |
+| Machines | a table by site, counts, a filter, ticks | the same table (`machtable`), drawn in GTK |
+| A machine | five tabs | the same five; Logins and Snapshots still open as dialogs |
+| Saving | *Save*, *Save & apply* per form | one bar at the window's foot (Settings, Access rules, Linked networks) |
+| Finding | the menu | Find (Ctrl+K) over machines, areas, parts, services, settings, things to do |
+
+| Who lacks it | What | Where it is |
+|---|---|---|
+| The app | People's computers: *Add a computer*, *Computers that report* | the page's Devices; `kiwi-server client` |
+| The app | *Let log in* per account | the page's Accounts |
+| The app | Take in a board that runs Debian (`adopt`) | the page's Machines; the command |
+| The app | Where a setting's value comes from, *As for every machine*, *Only what it sets itself* | the page's settings |
+| The app | Devices as a table with filters | the page |
+| The page | Find over everything | the app |
+| The page | Restoring a copy saved with a passphrase; a synced folder | the app (as on 20 November) |
+
 ## State on 20 November 2026 (2.267.0 and 2.268.0)
 
 Checked by searching the page's code (`lib/kiwiserver/web.py`) and the app's

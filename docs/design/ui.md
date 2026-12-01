@@ -171,6 +171,16 @@ node to do everything, and can start a new network with the install media.
 7. A kit release with pills, chips, list, item page and timeline; the app uses them; linked
    networks as a choice.
 
+Steps 6 and 7 said where the machines go in the app and not where the network's other areas go;
+step 6 even said "no new screens", and step 7 waited for a kit release. The review of 1 December
+2026 found the result: the app's window had places for machines only, and everything else sat in
+two submenus and in Preferences. Decided that day (the owner's answers to the review's ten
+questions): the app takes the page's structure, built in kiwi-server itself and moved to the kit
+when a second app wants the parts. Built on branches, each step shown as pictures before the next:
+the fifteen areas in the sidebar from one list (`lib/kiwiserver/areas.py`), the Machines table
+(`machtable`), a machine's five tabs, its settings in two lists with one place to add a part,
+Find (Ctrl+K), and one bar for what is not saved and not applied.
+
 ## Decided (the owner, 19 November 2026)
 
 - **A site is where machines stand** (`network.site`): a building, a part of one, a remote

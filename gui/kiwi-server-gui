@@ -6270,7 +6270,8 @@ class Window(Adw.ApplicationWindow):
     def render_machines(self):
         ms = self.table_machines()
         t = machtable.table(ms, self.m_filter.get_text(), self.part_titles())
-        self.ticked &= {m["name"] for m in ms if m["phase"] not in machtable.FRESH}
+        # what is ticked is what one sees: a machine the filter hides is not acted on behind one's back
+        self.ticked &= {m["name"] for g in t["groups"] for m in g["machines"] if m["phase"] not in machtable.FRESH}
         child = self.m_counts.get_first_child()
         while child is not None:
             self.m_counts.remove(child)

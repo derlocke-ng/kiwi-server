@@ -3310,10 +3310,56 @@ class TestSetup(Base):
         # installed encrypted and waiting at boot: its key goes to the same address, and nothing is applied yet
         self.assertEqual(run("--at", "192.168.2.77", waits=True)[0], 0)
         self.assertEqual(calls, [["unlock", dest, "mango", "--manual", "--address", "192.168.2.77"]])
-        rc, err = run("--at", "the-router-knows")
+        # its name on the home network, as apply --ssh takes one
+        self.assertEqual(run("--at", "mango.fritz.box")[0], 0)
+        self.assertEqual(calls, [["apply", dest, "mango", "--ssh", "core@mango.fritz.box", "--new-host-key"]])
+        rc, err = run("--at", "not an address")
         self.assertNotEqual(rc, 0)
         self.assertIn("--at takes an address", err)
         self.assertEqual(calls, [])
+
+    @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
+    def test_next_set_up_only_never_builds_or_installs(self):
+        """--set-up: the machine's key and its set-up, and nothing that erases anything. With --yes alone a
+        rented server that does not answer at this moment is installed anew at its hoster: the app's
+        Set it up ran exactly that, and its follow-up a minute later would have done it again (found by a
+        review on 1 Dec 2026, before it was merged)."""
+        answers = os.path.join(self.tmp, "answers.json")
+        write(answers, json.dumps(self.ANSWERS))
+        dest = os.path.join(self.tmp, "fleet.yaml")
+        self.assertEqual(self.run_cli("init", dest, "--answers", answers, "--no-store")[0], 0)
+        data = yaml.safe_load(util.read_text(dest))
+        data["hosts"]["trifle"]["vps"] = {"provider": "netcup", "server": "123"}      # a server kiwi-server installs itself
+        write(dest, yaml.safe_dump(data, sort_keys=False))
+        calls, real_main = [], cli.main
+
+        def run(*argv, phase="install", answers_=False):
+            del calls[:]
+            err = io.StringIO()
+            with mock.patch.object(cli, "next_step", lambda f, r, host, e, o: (phase, "x") if host.name == "trifle" else ("applied", "")), \
+                    mock.patch.object(remote, "_answers", lambda *a, **k: answers_), \
+                    mock.patch.object(remote, "speaks_ssh", lambda *a, **k: False), \
+                    mock.patch.object(cli, "main", lambda argv: calls.append(argv) or 0), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                rc = real_main(["next", dest, "trifle", "--yes"] + list(argv))
+            return rc, err.getvalue()
+        for phase in ("install", "build"):          # it does not answer: said, and nothing made, signed in to or installed
+            rc, err = run("--set-up", phase=phase)
+            self.assertNotEqual(rc, 0, phase)
+            self.assertIn("trifle does not answer", err)
+            self.assertIn("set it up again in a minute", err)
+            self.assertEqual(calls, [], phase)
+        self.assertEqual(run("--set-up", answers_=True)[0], 0)         # it answers: set up, as without the option
+        self.assertEqual([c[0] for c in calls], ["apply"])
+        # and without the option, the same server not answering IS installed anew: what --set-up is for
+        self.assertEqual(run()[0], 0)
+        self.assertIn(["vps", "install", dest, "trifle", "--yes"], calls)
+        del calls[:]
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            rc = real_main(["next", dest, "--yes", "--set-up"])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("are about one machine", err.getvalue())
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_next_sends_a_machine_at_home_to_the_master_first(self):

@@ -1577,6 +1577,8 @@ def cmd_next(args):
     """The next step of building the network, done: the master first, then one machine after the
     other. Run it again until it says that everything runs. The app's Getting started list
     is the same steps as buttons."""
+    if not args.host and (getattr(args, "at", None) or getattr(args, "set_up", False)):
+        raise KiwiError("--at and --set-up are about one machine: kiwi-server next FLEET HOST …")
     fleet, roles, ms = load(args)
     out_dir = out_dir_for(args, fleet)
     path = args.fleet
@@ -1645,8 +1647,14 @@ def cmd_next(args):
             run("enroll", path, h.name)
             util.say("done. Run this again for the next step")
         return
+    # --set-up: this machine's key and its set-up, and nothing that erases anything. With --yes alone
+    # a rented server that does not answer at this moment is installed anew at its hoster below: right
+    # for "install it", wrong for a button that says "set it up" (the app, 1 Dec 2026).
+    only = bool(getattr(args, "set_up", False))
     if phase == "build":
-        if go("Make the install media for %s (a file of about 1 GB; this takes a few minutes)?" % h.name):
+        if only:
+            phase = "install"           # its media were made elsewhere, or it runs already: only looked for
+        elif go("Make the install media for %s (a file of about 1 GB; this takes a few minutes)?" % h.name):
             run("build", path, h.name)
             phase, built = "install", True
         else:
@@ -1673,14 +1681,16 @@ def cmd_next(args):
     if joinmod.joined_at(fleet, h):
         # install.over_vpn: at another site, it comes onto the VPN by itself with its media's join peer
         addr = joinmod.joined_at(fleet, h)
-    given = getattr(args, "at", None) if args.host else None
+    given = (getattr(args, "at", None) or "").strip()
     if given:
         # a machine at home on DHCP: nobody knows its address but its owner (the app asks for it). The
         # same steps then: its disk's key first when it waits for it, the set-up when it runs.
         try:
-            addr = str(ipaddress.ip_address(given.strip()))
-        except ValueError:
-            raise KiwiError("--at takes an address like 192.168.1.50, not %r" % given)
+            addr = str(ipaddress.ip_address(given))
+        except ValueError:              # or its name on the home network (plum.fritz.box), as `apply --ssh` takes one
+            if not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?", given):
+                raise KiwiError("--at takes an address like 192.168.1.50 or a name like plum.fritz.box, not %r" % given)
+            addr = given
     tgt = "%s@%s" % (h.admin["user"], addr) if addr else None
     if addr and luks.at_first_boot(h) and h.cfg["unlock"].get("ssh") and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
             and not remote.speaks_ssh(addr, remote.ssh_port(h)):
@@ -1697,6 +1707,11 @@ def cmd_next(args):
             util.say("%s is set up. Run this again for the next machine" % h.name)
         return
     where = (h.cfg.get("vps") or {}).get("provider")
+    if only:
+        raise KiwiError("%s does not answer%s yet. %s" % (
+            h.name, " at %s" % addr if addr else "",
+            "It may still be starting: set it up again in a minute." if where in providers.PROVIDERS else
+            "Start it from its install media, wait until it is on again, then set it up."))
     if args.host and not built and not sys.stdin.isatty() and where not in providers.PROVIDERS:
         # asked for by a page or a script, with nobody to read the steps below: it is not there
         raise KiwiError("%s does not answer%s yet. Start it from its install media, wait until it is on again, then set it up"
@@ -7350,6 +7365,9 @@ def build_parser():
     s.add_argument("--yes", action="store_true", help="do the step without asking first")
     s.add_argument("--at", metavar="ADDR", help="where HOST answers right now, for a machine at home whose address the "
                                                 "router gives (your router's page lists it)")
+    s.add_argument("--set-up", action="store_true", dest="set_up",
+                   help="HOST's disk key and its set-up only: makes no install media and installs nothing at a hoster "
+                        "(what the app's Set it up does; --yes alone would erase a rented server that does not answer)")
     s = sub("show", cmd_show); s.add_argument("fleet"); s.add_argument("host")
     s = sub("logins", cmd_logins); s.add_argument("fleet"); s.add_argument("hosts", nargs="*")
     s = sub("ssh-config", cmd_ssh_config); s.add_argument("fleet")

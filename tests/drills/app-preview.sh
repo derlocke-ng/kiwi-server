@@ -17,6 +17,8 @@ r=$(mktemp -d "$XDG_RUNTIME_DIR/kiwi-app-preview.XXXXXX")
 mkdir -p "$r/rt" "$r/home" "$r/fleet" "$r/bin"
 chmod 700 "$r/rt"
 python3 -c "import sys; sys.path.insert(0, '$here'); import madeup; print(madeup.fleet_yaml(), end='')" > "$r/fleet/fleet.yaml"
+# two devices on its VPN, by name only (Devices lists the files; these are empty)
+mkdir -p "$r/fleet/secrets/devices" && : > "$r/fleet/secrets/devices/annas-phone.conf" && : > "$r/fleet/secrets/devices/laptop.conf"
 cat > "$r/bin/kiwi-server" <<STAND
 #!/bin/bash
 case "\${1:-}" in

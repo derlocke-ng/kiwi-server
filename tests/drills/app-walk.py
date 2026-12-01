@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The app, started for real and walked through without a person: the made-up network opened,
-every machine's page and settings, the menus, Preferences, every dialog, the setup wizard, a
-narrow window. It ends with 1 and the errors when Python raised anywhere on the way.
+every area of the sidebar, the Machines table with its filter and ticks, every machine's page and
+settings, the menus, Preferences, every dialog, the setup wizard, a narrow window. It ends with 1
+and the errors when Python raised anywhere on the way.
 
 GTK goes on after an error in a callback, so a broken place is a blank dialog or a list that
 stays on "Checking…", found by a person weeks later: the review of 1 Dec 2026 found two that
@@ -107,8 +108,47 @@ def script(win):
     for want in ("ok", "warn", "down", "asleep"):
         if want not in states.values():
             raise RuntimeError("the made-up network has no machine that is %s: %s" % (want, states))
-    at("the overview")
+    at("Home")
     yield from settled()
+
+    for key, title, _picture, _group in gui.areasmod.keys():      # every area of the sidebar: a page of its own
+        at("the area %s" % title)
+        win.select_scope(gui.FLEET if key == "home" else "defaults" if key == "settings" else ":" + key)
+        yield from settled(600)
+        shown = win.pages.get_visible_child_name()
+        want = {"home": "fleet", "settings": "defaults"}.get(key, key)
+        if shown != want:
+            raise RuntimeError("the area %s shows the page %r, not %r" % (title, shown, want))
+        if key in win.area_bins:
+            area = win.area_bins[key].get_child()
+            if not isinstance(area, gui.AREA_CLASSES[key]):
+                raise RuntimeError("the area %s holds %r" % (title, area))
+            if isinstance(area, gui.ActivityDialog):    # each of its filters: one of them has nothing to show
+                for chip in [x for x in walk(area) if isinstance(x, Gtk.ToggleButton)]:
+                    at("the area %s, filtered by %s" % (title, chip.get_label()))
+                    chip.set_active(True)
+                    yield from settled(200)
+
+    at("Machines: the table")
+    win.select_scope(":machines")
+    yield from settled()
+    rows = [x for x in walk(win.m_body.widget) if getattr(x, "ks_host", None)]
+    if sorted(r.ks_host for r in rows) != sorted(hosts):
+        raise RuntimeError("the table lists %s, the network has %s" % (sorted(r.ks_host for r in rows), sorted(hosts)))
+    for text in ("state:down", "site:home part:dns", "role:node pap", "nothing-of-that-name", ""):
+        at("Machines: filtered by %r" % text)
+        win.m_filter.set_text(text)
+        win.render_machines()
+        yield 250
+    at("Machines: ticked")
+    for box in [x for x in walk(win.m_body.widget) if isinstance(x, Gtk.CheckButton) and x.get_sensitive()][:3]:
+        box.set_active(True)
+    yield from settled(300)
+    if not win.ticked or not win.m_bar.get_visible():
+        raise RuntimeError("ticking machines shows no bar for them (%s)" % sorted(win.ticked))
+    win.ticked.clear()
+    win.render_machines()
+    yield 200
 
     at("the main menu")
     mb = next((x for x in walk(win) if isinstance(x, Gtk.MenuButton) and x.get_icon_name() == "open-menu-symbolic"), None)
@@ -166,17 +206,9 @@ def script(win):
     yield 300
 
     dialogs = [
-        ("Devices", lambda: gui.DeviceDialog(win).present(win)),
         ("Take in a waiting machine", win.take_in_dialog),
         ("Add a machine", win.add_host_dialog),
-        ("Access rules", lambda: gui.AccessDialog(win).present(win)),
-        ("Accounts", lambda: gui.AccountsDialog(win).present(win)),
-        ("Linked networks", lambda: gui.FederationDialog(win).present(win)),
-        ("Module sources", lambda: gui.SourcesDialog(win).present(win)),
-        ("SSH certificates", lambda: gui.SshCaDialog(win).present(win)),
-        ("Activity", lambda: gui.ActivityDialog(win).present(win)),
-        ("Recovery", lambda: gui.RecoveryDialog(win).present(win)),
-        ("Disk unlock", lambda: gui.UnlockDialog(win).present(win)),
+        ("Compare with the other copy", lambda: win.activate_action("win.diff", None)),
         ("Save a copy", lambda: gui.CopyDialog(win).present(win)),
         ("Restore", lambda: gui.CopyDialog(win, restore=True).present(win)),
         ("Join", lambda: gui.JoinDialog(win).present(win)),
@@ -199,7 +231,7 @@ def script(win):
         opener()
         yield from settled(500)
         d = win.get_visible_dialog()
-        if isinstance(d, gui.ActivityDialog):   # each of its filters: one of them has nothing to show
+        if d is not None and isinstance(d.get_child(), gui.ActivityDialog):   # a machine's History: each of its filters
             for chip in [x for x in walk(d) if isinstance(x, Gtk.ToggleButton)]:
                 at("the dialog %s, filtered by %s" % (name, chip.get_label()))
                 chip.set_active(True)
@@ -227,10 +259,10 @@ def script(win):
     at("a narrow window")
     win.set_default_size(480, 820)
     yield 700
-    win.select_scope("papaya")
-    yield from settled()
-    win.select_scope(gui.FLEET)
-    yield 400
+    for scope in (":machines", "papaya", ":services", ":controllers", gui.FLEET):
+        at("a narrow window, %s" % scope)
+        win.select_scope(scope)
+        yield from settled()
 
 
 def main():

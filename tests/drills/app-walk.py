@@ -125,6 +125,12 @@ def script(win):
             area = win.area_bins[key].get_child()
             if not isinstance(area, gui.AREA_CLASSES[key]):
                 raise RuntimeError("the area %s holds %r" % (title, area))
+            if key == "devices" and area.groups:
+                # a new device is offered the group without the admin pages, not the first by alphabet (the
+                # made-up network's first is "admins"; the app dropped the listing's default group until 1 Dec 2026)
+                if area.groups[:1] != ["admins"] or area.groups[area.group.get_selected()] != "family":
+                    raise RuntimeError("Add a phone or laptop offers the group %r of %s"
+                                       % (area.groups[area.group.get_selected()], area.groups))
             if isinstance(area, gui.ActivityDialog):    # each of its filters: one of them has nothing to show
                 chips = [x for x in walk(area) if isinstance(x, Gtk.ToggleButton)]
                 if len(chips) < 2 or not all(x.get_mapped() for x in chips):
@@ -254,6 +260,28 @@ def script(win):
                 yield from settled(200)
         close_dialogs(win)
         yield 250
+
+    at("a sync that brought something")         # what follows it still runs (it did not: the app stopped following the control node)
+    real_run, real_joined = gui.run_cli, win.joined
+
+    def pulled(cli, args, *more, **kw):
+        if args[:1] == ["control"]:
+            os.utime(FLEET)                     # the file is another now, as after a pull that brought something
+            return 0, "", ""
+        return real_run(cli, args, *more, **kw)
+    gui.run_cli, win.joined, win.following = pulled, (lambda: True), False
+    try:
+        win.follow_there()
+        waited = 0
+        while win.following and waited < 15000:
+            yield 300
+            waited += 300
+    finally:
+        gui.run_cli, win.joined = real_run, real_joined
+    if win.following:
+        raise RuntimeError("after a pull that brought something the app still waits for it: it follows the control node no more")
+    yield from settled(900)
+    BASE[0] = threading.active_count()
 
     at("the setup wizard")
     win.new_dialog()

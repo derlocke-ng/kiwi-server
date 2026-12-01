@@ -278,7 +278,7 @@ takes a few minutes; it downloads what it runs.</p>
 <p><strong>This page moves then.</strong> Like every service of your network it opens on your VPN only, at
 <code>https://control.{{ m.hostname }}</code>: put the phone or computer you hold on the VPN first
 (<a href="/devices">Devices</a>), and log in there again when the machine is set up.</p>
-<div class="actions"><form class="inline" method="post" action="/run" onsubmit="return confirm('Set up {{ m.name }} now? This page moves to https://control.{{ m.hostname }}, on your VPN.')">{{ tok }}<input type="hidden" name="action" value="setup">
+<div class="actions"><form class="inline" method="post" action="/run" onsubmit="return confirm('Set up {{ m.name }} now? This page moves to https://control.{{ m.hostname }}, on your VPN.')">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
 <input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Set it up</button></form></div>
 {% elif m.phase == "install" %}{% if m.media %}<p><strong>1.</strong> Fetch its install media ({{ (m.media / 1048576) | round | int }} MB)
 {% if m.role == "master" %}and upload them as an ISO at your hoster (a master at home: write them to a USB stick).
@@ -292,7 +292,7 @@ from your computer afterwards.</span></p>
 <p><strong>3.</strong> When it is on again:</p>{% else %}<p>Its install media are not here any more (they are kept in memory
 only). When the machine is installed and on:</p>{% endif %}
 <div class="actions"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup">
-<input type="hidden" name="host" value="{{ m.name }}">{% if m.address == "dhcp" and m.role != "master" %}
+<input type="hidden" name="only" value="1"><input type="hidden" name="host" value="{{ m.name }}">{% if m.address == "dhcp" and m.role != "master" %}
 <label for="at-{{ m.name }}">Its address right now</label><p class="muted" style="margin:0 0 4px">Your router gave it one;
 the router's page lists it under the name {{ m.name }}.</p><input id="at-{{ m.name }}" name="at" required>{% endif %}
 <button class="primary" style="margin-top:8px">Set it up</button></form>
@@ -3265,7 +3265,7 @@ def make_app(control: Control):
 
     @app.post("/run")
     def run(request: Request, action: str = Form(...), host: str = Form(""), csrf: str = Form(""), at: str = Form(""),
-            module: str = Form("")):
+            module: str = Form(""), only: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -3273,7 +3273,8 @@ def make_app(control: Control):
             return JSONResponse({"error": "unknown action"}, status_code=400)
         try:
             jid = control.start(action, [host] if host else [], user=u, at=at if action in ("setup", "restore", "service") else "",
-                                module=module if action in ("restore", "service", "rotate-ring", "switch") else "")
+                                module=module if action in ("restore", "service", "rotate-ring", "switch") else "",
+                                only=bool(only) and action == "setup")
         except KiwiError as e:
             if action == "backup":              # said where the button is
                 ms, _st, _info = machines()
@@ -3344,7 +3345,8 @@ def make_app(control: Control):
         at, module = str(body.get("at") or ""), str(body.get("module") or "")
         try:
             jid = control.start(action, hosts, user=who, at=at if action in ("setup", "restore", "service") else "",
-                                module=module if action in ("restore", "service", "rotate-ring", "move", "switch") else "")
+                                module=module if action in ("restore", "service", "rotate-ring", "move", "switch") else "",
+                                only=bool(body.get("only")) and action == "setup")      # {"only": true}: set up, never install
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"job": jid}

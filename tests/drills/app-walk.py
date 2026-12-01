@@ -141,11 +141,12 @@ def script(win):
             if not isinstance(area, gui.AREA_CLASSES[key]):
                 raise RuntimeError("the area %s holds %r" % (title, area))
             if key == "devices" and area.groups:
-                # a new device is offered the group without the admin pages, not the first by alphabet (the
-                # made-up network's first is "admins"; the app dropped the listing's default group until 1 Dec 2026)
-                if area.groups[:1] != ["admins"] or area.groups[area.group.get_selected()] != "family":
-                    raise RuntimeError("Add a phone or laptop offers the group %r of %s"
-                                       % (area.groups[area.group.get_selected()], area.groups))
+                # a new device is offered the group without the admin pages, not the first by alphabet (in both
+                # networks of this walk another group sorts first; the app dropped the listing's default until 1 Dec 2026)
+                want = win.fleet_info.get("default_group")
+                if not want or area.groups[0] == want or area.groups[area.group.get_selected()] != want:
+                    raise RuntimeError("Add a phone or laptop offers the group %r of %s; the network's default is %r"
+                                       % (area.groups[area.group.get_selected()], area.groups, want))
             if isinstance(area, gui.ActivityDialog):    # each of its filters: one of them has nothing to show
                 chips = [x for x in walk(area) if isinstance(x, Gtk.ToggleButton)]
                 if len(chips) < 2 or not all(x.get_mapped() for x in chips):

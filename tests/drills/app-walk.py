@@ -33,6 +33,8 @@ loader.exec_module(gui)
 from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
 ERRORS, SEEN, WHERE, BASE = [], [], ["starting"], [0]
+# KIWI_PREVIEW=fresh: a network as the first run leaves it (app-preview.sh), nothing installed
+FRESH = os.environ.get("KIWI_PREVIEW") == "fresh"
 
 
 def caught(kind, value, tb):
@@ -105,9 +107,21 @@ def script(win):
     BASE[0] = threading.active_count()
     hosts = list(win.doc.hosts())
     states = {h: win.state_of(h) for h in hosts}
-    for want in ("ok", "warn", "down", "asleep"):
+    for want in () if FRESH else ("ok", "warn", "down", "asleep"):
         if want not in states.values():
             raise RuntimeError("the made-up network has no machine that is %s: %s" % (want, states))
+    if FRESH and set(states.values()) != {"new"}:
+        raise RuntimeError("a network nobody has installed yet shows %s" % states)
+    # a node and the master to look at closely, and a machine that is asleep (the made-up network has one)
+    node = "papaya" if "papaya" in hosts else next(h for h in hosts if win.group_of(h) == "Nodes")
+    master = "sorbet" if "sorbet" in hosts else next(h for h in hosts if win.group_of(h) == "Masters")
+    asleep = "guava" if "guava" in hosts else hosts[-1]
+    if FRESH:
+        at("Home: Getting started")
+        yield from settled()
+        titles = [x.get_title() for x in walk(win.fleet_column.widget) if isinstance(x, Adw.PreferencesGroup)]
+        if "Getting started" not in titles:
+            raise RuntimeError("Home of a network nobody has installed yet has no Getting started: %s" % titles)
     at("Home")
     yield from settled()
 
@@ -129,7 +143,7 @@ def script(win):
                     chip.set_active(True)
                     yield from settled(200)
 
-    for typed, lands in (("time zone", "defaults"), ("papaya", "papaya"), ("recov", ":recovery"), ("pap hist", "papaya")):
+    for typed, lands in (("time zone", "defaults"), (node, node), ("recov", ":recovery"), ("%s hist" % node[:3], node)):
         at("Find: %r" % typed)                  # Ctrl+K: one field for a machine, an area, a part, a setting, something to do
         win.find.set_text(typed)
         win.find_changed()
@@ -157,14 +171,15 @@ def script(win):
     at("the bar for changes")                   # not saved: Save and Discard; saved and not applied: Apply
     if win.changes.get_visible():
         raise RuntimeError("the bar for changes shows with nothing changed")
-    win.select_scope("papaya")
+    win.select_scope(node)
     win.host_stack.set_visible_child_name("settings")
     yield from settled(600)
+    named = win.doc.get(node, ("hostname",))
     # (looked at in one go, without waiting in between: the app's own look at the machines, once a
     # minute, writes the list of changed machines anew and would take the made-up one away)
-    win.doc.set("papaya", ("hostname",), "papaya.example")
+    win.doc.set(node, ("hostname",), "walk.example")
     win.mark_dirty()
-    win.fleet_info["changed"] = ["sorbet", "lime"]
+    win.fleet_info["changed"] = [master, node]
     win.update_changes()
     said = [x.get_label() for x in walk(win.changes) if isinstance(x, Gtk.Button)]
     if said != ["Discard", "Save", "Apply both"]:
@@ -172,7 +187,7 @@ def script(win):
     win.discard_changes()
     win.fleet_info["changed"] = []
     win.update_changes()
-    if win.doc.dirty or win.changes.get_visible() or win.doc.get("papaya", ("hostname",)):
+    if win.doc.dirty or win.changes.get_visible() or win.doc.get(node, ("hostname",)) != named:
         raise RuntimeError("Discard left the change, or the bar")
     yield from settled(400)
     win.host_stack.set_visible_child_name("overview")
@@ -192,7 +207,10 @@ def script(win):
     for box in [x for x in walk(win.m_body.widget) if isinstance(x, Gtk.CheckButton) and x.get_sensitive()][:3]:
         box.set_active(True)
     yield from settled(300)
-    if not win.ticked or not all(b.get_sensitive() for b in win.m_bar_buttons):
+    if FRESH:                                   # nothing to tick: a machine that is not set up is not applied from the table
+        if win.ticked:
+            raise RuntimeError("a machine that is not set up yet could be ticked: %s" % sorted(win.ticked))
+    elif not win.ticked or not all(b.get_sensitive() for b in win.m_bar_buttons):
         raise RuntimeError("ticking machines does not offer Check, Preview and Apply for them (%s)" % sorted(win.ticked))
     win.ticked.clear()
     win.render_machines()
@@ -231,7 +249,7 @@ def script(win):
         at("%s (%s): its settings" % (host, states[host]))
         win.host_stack.set_visible_child_name("settings")
         yield from settled(700)
-        if host in ("papaya", "sorbet"):        # a node and the master: every section of the settings
+        if host in (node, master):              # a node and the master: every section of the settings
             for row in sections(win.form.side):
                 at("%s: its settings, %s" % (host, row.ks_name))
                 win.form.select(row.ks_name)
@@ -285,14 +303,16 @@ def script(win):
         ("A lost computer", win.rotate_dialog),
         ("Use another computer", win.move_dialog),
         ("Connect this computer", win.connect_dialog),
-        ("Move a part", lambda: gui.MoveDialog(win, "papaya").present(win)),
-        ("Logins of papaya", lambda: gui.LoginsDialog(win, "papaya").present(win)),
-        ("History of papaya", lambda: gui.ActivityDialog(win, "papaya").present(win)),
-        ("History of guava (asleep)", lambda: gui.ActivityDialog(win, "guava").present(win)),
-        ("Rebuild", lambda: gui.RebuildDialog(win, "papaya").present(win)),
+        ("Move a part", lambda: gui.MoveDialog(win, node).present(win)),
+        ("Logins of a node", lambda: gui.LoginsDialog(win, node).present(win)),
+        ("History of a node", lambda: gui.ActivityDialog(win, node).present(win)),
+        ("History of a machine that is asleep", lambda: gui.ActivityDialog(win, asleep).present(win)),
+        ("Rebuild", lambda: gui.RebuildDialog(win, node).present(win)),
+        ("Make its install media, asked first", lambda: win.confirm_build(master)),
+        ("The first set-up of a machine", lambda: win.first_apply(node)),
         ("Update everything", win.update_all),
         ("The network's folder", lambda: gui.FolderDialog(win).present(win)),
-        ("Apply, asked first", lambda: win.confirm_apply("papaya")),
+        ("Apply, asked first", lambda: win.confirm_apply(node)),
     ]
     for name, opener in dialogs:
         at("the dialog %s" % name)
@@ -327,7 +347,7 @@ def script(win):
     at("a narrow window")
     win.set_default_size(480, 820)
     yield 700
-    for scope in (":machines", "papaya", ":services", ":controllers", gui.FLEET):
+    for scope in (":machines", node, ":services", ":controllers", gui.FLEET):
         at("a narrow window, %s" % scope)
         win.select_scope(scope)
         yield from settled()

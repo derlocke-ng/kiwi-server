@@ -28,6 +28,12 @@
   server anew when it does not answer at that moment, which is right for *Install it at …* and
   wrong for a button that says *Set it up*. A hoster's sign-in page opens in the browser instead
   of its link standing unread in the output.
+- **The control page's *Set it up* never installs either.** It ran `next --yes` for every step, so
+  pressing *Set it up* for a rented server that was installed a moment ago and did not answer yet
+  installed it again. It runs `next --set-up` now (*Install it at …* and *Give it its place on the
+  VPN* are as they were), also for a machine whose address the router gave: that one gets its
+  disk's key at the address typed first, where `apply --ssh` had no such step. The control node's
+  API takes `{"only": true}` with the action `setup` for the same.
 - **The app is also walked with a network nobody has installed yet** (`KIWI_PREVIEW=fresh
   tests/drills/app-preview.sh WALK`): made by `init --answers`, every command the real one, the
   whole of it without any network (bwrap). The made-up network has no machine that is not set up,

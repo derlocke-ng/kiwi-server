@@ -34,7 +34,7 @@ kiwi-server doctor              # python, pyyaml, build tools, container runtime
 - `openssl`
 - `ssh`: `apply`, `status`, `enroll` and the fleet backup reach the machines
   over it
-- the GUI: python3-gobject, GTK 4 and libadwaita
+- the GUI: python3-gobject, GTK 4 and libadwaita 1.6 or newer
 - building ISOs: `butane`, `coreos-installer` and `xorriso` (see below)
 
 ## The toolchain

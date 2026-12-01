@@ -758,7 +758,7 @@ class Form:
         else:
             row = self.entry_row(field)
         if field.get("help"):
-            btn = help_button(field["help"], DOCS + field.get("doc", "README.md#the-fleet-file"))
+            btn = help_button(field["help"], DOCS + field.get("doc", "docs/fleet.md"))
             if isinstance(row, Adw.ExpanderRow):
                 row.add_suffix(btn)
             elif hasattr(row, "ks_switch"):         # the (?) before the switch, not after it
@@ -1252,8 +1252,11 @@ class Form:
                 bits.append("comes along for " + ", ".join(needed_by[m]))
             if sch.get("source"):
                 bits.append("from the module source " + sch["source"])
-            row = Adw.SwitchRow(title=sch.get("title") or m, subtitle=" · ".join(b for b in bits if b), active=m in on, use_markup=False,
-                                subtitle_lines=3, tooltip_text=m)
+            # the texts after use_markup: given together, GTK read "<hostname>" in a description as
+            # markup first and warned once per module
+            row = Adw.SwitchRow(use_markup=False, active=m in on, subtitle_lines=3, tooltip_text=m)
+            row.set_title(sch.get("title") or m)
+            row.set_subtitle(" · ".join(b for b in bits if b))
             row.connect("notify::active", toggled, m)
             g.add(row)
         return g
@@ -3052,7 +3055,7 @@ class SshCaDialog(Adw.Dialog):
         g = Adw.PreferencesGroup()
         g.set_header_suffix(help_button("With the CA every apply gives the machine a host certificate, and keys signed "
                                         "by it log in on every machine for as long as they were signed.",
-                                        DOCS + "README.md#mind"))
+                                        DOCS + "docs/security.md#ssh"))
         if rc != 0:
             g.set_title("No SSH CA yet")
             row = Adw.ButtonRow(title="Make the CA")
@@ -4541,7 +4544,8 @@ class ControlSetupDialog(Adw.Dialog):
         name = (self.win.status.get(host) or {}).get("hostname") or host
         text = ("Done. From a device on your VPN, open https://control.%s and log in with the password.\n"
                 "After a restart of %s it unlocks by itself if you chose that; otherwise log in there once." % (name, host)) if ok else (
-            "It stopped here: %s\nNothing is broken; fix that and start again from the menu." % why)
+            "It stopped here: %s\nNothing is broken; fix that and start again: Preferences, Sharing, "
+            "A home server that looks after it." % why)
         if recovery:
             text += ("\n\nWrite this recovery key down now, on paper or in a password manager. It is shown only "
                      "once, and it opens the network's keys if this computer is lost:\n%s" % recovery)
@@ -4856,7 +4860,7 @@ class JoinDialog(Adw.Dialog):
         self.win = win
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
-        box.append(Gtk.Label(label="With a link: on the network's control page, Computers, Add a computer. Paste the "
+        box.append(Gtk.Label(label="With a link: on the network's control page, Controllers, Add a computer. Paste the "
                                    "link here.\nWithout a control page: name the synced folder the network is kept in.",
                              wrap=True, xalign=0))
         g = Adw.PreferencesGroup()
@@ -5019,7 +5023,7 @@ class Window(Adw.ApplicationWindow):
                          ("sources", lambda: self.doc.path and SourcesDialog(self).present(self)),
                          ("preferences", lambda: PreferencesDialog(self).present(self)),
                          ("diff", lambda: self.doc.path and (DiffDialog(self).present(self) if self.joined()
-                                                              else self.toast("This network is not shared yet: Use another computer… in the menu"))),
+                                                              else self.toast("This network is not shared yet: Preferences, Sharing, Use another computer"))),
                          ("federation", lambda: self.doc.path and FederationDialog(self).present(self)),
                          ("sshca", lambda: self.doc.path and SshCaDialog(self).present(self)),
                          ("locking", lambda: self.doc.path and LockDialog(self).present(self)),
@@ -5328,7 +5332,7 @@ class Window(Adw.ApplicationWindow):
             name = (self.status.get(control) or {}).get("hostname") or control
             dlg.set_body("Add a computer makes a link. Paste it into Kiwi Server on the other computer (Join a "
                          "network): it fetches the network and both stay in step by themselves. The control "
-                         "page makes the same link: Computers, Add a computer.")
+                         "page makes the same link: Controllers, Add a computer.")
             dlg.add_response("page", "Open the control page")
             dlg.add_response("invite", "Add a computer")
             dlg.set_response_appearance("invite", Adw.ResponseAppearance.SUGGESTED)
@@ -5412,7 +5416,7 @@ class Window(Adw.ApplicationWindow):
                 "A machine that is off waits until you do this again.")
         if control:
             name = (self.status.get(control) or {}).get("hostname") or control
-            body += ("\n\nFirst remove that computer on the control page (Computers), and change the page's "
+            body += ("\n\nFirst remove that computer on the control page (Controllers), and change the page's "
                      "password there.")
             dlg.add_response("page", "Open the control page")
         pending = self.rotation_pending()
@@ -5499,7 +5503,7 @@ class Window(Adw.ApplicationWindow):
         `then`: called when it is done, whatever came of it."""
         if not self.joined():
             if say:
-                self.toast("This network is not shared yet: Use another computer… in the menu")
+                self.toast("This network is not shared yet: Preferences, Sharing, Use another computer")
             if then:
                 then()
             return
@@ -5552,7 +5556,7 @@ class Window(Adw.ApplicationWindow):
             elif rc != 0:
                 self.toast("Not in step with the other computers: %s" % (text.splitlines() or ["?"])[-1][:140], "warn",
                            "Your changes stay on this computer and go to the others with the next sync (menu: Sync now). "
-                           "Menu, Compare with the other copy… shows what differs and who changed it.")
+                           "Preferences, Sharing, Compare with the other copy shows what differs and who changed it.")
             elif say:
                 self.toast("In step")
             if then:
@@ -5677,35 +5681,6 @@ class Window(Adw.ApplicationWindow):
             return
         os.makedirs(folder, mode=0o700, exist_ok=True)
         SetupWizard(self, os.path.join(folder, "fleet.yaml"), json.loads(out)).present(self)
-
-    def ask_domain(self, then):
-        dlg = Adw.AlertDialog(
-            heading="The fleet's domain",
-            body="Hosts are named <name>.<domain>, services <service>.<name>.<domain>: sh3.home, cloud.sh3.home.\n\n"
-                 ".home can never become a public top-level domain; .internal, .corp and .mail are the other "
-                 "safe choices. Not .local (that is mDNS) and not a public one like .dev or .kiwi, which anyone "
-                 "can register names under.")
-        entry = Gtk.Entry(text="home", placeholder_text="home")
-        dlg.set_extra_child(entry)
-        dlg.add_response("cancel", "Cancel")
-        dlg.add_response("create", "Create")
-        dlg.set_response_appearance("create", Adw.ResponseAppearance.SUGGESTED)
-        dlg.set_default_response("create")
-        dlg.set_close_response("cancel")
-        dlg.connect("response", lambda _d, r: r == "create" and then(entry.get_text().strip() or "home"))
-        dlg.present(self)
-
-    def create_fleet(self, path, domain):
-        if os.path.exists(path):
-            os.unlink(path)
-        rc, out, err = run_cli(self.cli, ["init", path, "--domain", domain])
-        if rc != 0:
-            self.alert("Could not create the fleet", err or out)
-            return
-        if err.strip():
-            self.append_log(err)
-        self.open_path(path)
-        self.toast("Example fleet written — edit the hosts and their secrets")
 
     def save(self):
         if not self.doc.path:
@@ -6075,7 +6050,9 @@ class Window(Adw.ApplicationWindow):
                     "gets its place on the VPN (Connect it) and is set up.", "Open its settings",
                     lambda: self.select_scope(h))
         errors = (self.status.get(h) or {}).get("errors") or []
-        why = errors[0].split(": ", 1)[-1] if errors else "something is missing or wrong"
+        why = errors[0] if errors else "something is missing or wrong"
+        if why.startswith(h + ": "):        # its own name only: "riseup: its API…" keeps who it is about
+            why = why[len(h) + 2:]
         return ("Its settings are not complete yet: %s." % why.rstrip("."), "Open its settings",
                 lambda: self.select_scope(h))
 

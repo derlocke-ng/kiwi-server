@@ -13,11 +13,13 @@ link** takes a link from a network's control page ([control.md](control.md)).
 overview, one row per host and the defaults. Each host row says whether the
 machine answers, how long it has been up and how many of its services run.
 
-## A new fleet
+## A new network
 
-**New fleet** in the menu asks a few pages of questions (the fleet, logging
-in, the master, the machines at home, secrets), each with a (?) that explains
-it, then shows the fleet with its next steps.
+**Start a new network…**, on the welcome page and in the menu, asks in four
+steps: *Before you start* (what you need), *The master* (where it runs, its
+address, how your devices reach the Internet), *At home* (your machines and
+what each does) and *Your keys*. Each step is checked before the next one
+opens. `kiwi-server init` asks the same questions in a terminal.
 
 ## The overview
 
@@ -36,7 +38,7 @@ it may reach here (`share` in `federation.yaml`). What a linked network opens to
 this one stands under it in a violet zone: its master's DNS says so over the
 link, and the status asks it. Pointing at a machine or a linked network shows
 its lines and dims the rest; a click on a machine opens it, on a linked network
-Federation. The control page draws the same picture. The overview also lists what comes next for every machine not installed yet: enroll, build,
+*Linked networks*. The control page draws the same picture. The overview also lists what comes next for every machine not installed yet: enroll, build,
 install, apply. *+* adds a host with the next free fruit (or fruit dish, for a
 master) as its name.
 

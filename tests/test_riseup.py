@@ -80,6 +80,14 @@ class RiseupTest(unittest.TestCase):
         self.assertTrue(self.calls)
         self.assertGreater(riseup.days_left(open(full).read()), 30)
 
+    def test_no_network_is_said_in_plain_words(self):
+        import urllib.error
+
+        def get(url, accept):
+            raise urllib.error.URLError(OSError(101, "Network is unreachable"))
+        with self.assertRaisesRegex(KiwiError, r"^riseup: its API does not answer \(Network is unreachable\)$"):
+            riseup.fetch(get=get)
+
     def test_riseup_down_keeps_a_good_one_and_says_so_without(self):
         full = os.path.join(self.d, "r.ovpn")
         with self.assertRaisesRegex(KiwiError, "its API does not answer"):

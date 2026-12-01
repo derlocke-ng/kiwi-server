@@ -48,6 +48,10 @@ class TestAppStarts(unittest.TestCase):
         said = r.stdout[-8000:] + "\n" + r.stderr[-2000:]
         self.assertEqual(r.returncode, 0, said)
         self.assertIn("nothing broke", r.stdout, said)
+        # a text GTK could not read as markup ("<hostname>" in a module's description): shown, but
+        # with a warning per row; 119 of them went unseen until the output was counted
+        marked = [line for line in (r.stdout + r.stderr).splitlines() if "Failed to set text" in line]
+        self.assertEqual(marked, [], "\n".join(marked[:5]))
 
 
 if __name__ == "__main__":

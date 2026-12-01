@@ -88,7 +88,10 @@ def fetch(location="", proto="tcp", get=_get, answers=_answers):
         ca = get(CA, "text/html")
         service = json.loads(get(API + "/config/eip-service.json", "application/json"))
     except (OSError, ValueError) as e:
-        raise KiwiError("riseup: its API does not answer (%s)" % e)
+        # the reason as a person reads it: the app shows this as a machine's first step when the
+        # computer is offline ("<urlopen error [Errno 101] Network is unreachable>" before)
+        why = getattr(getattr(e, "reason", None), "strerror", None) or getattr(e, "reason", None) or e
+        raise KiwiError("riseup: its API does not answer (%s)" % why)
     key = re.search(r"-----BEGIN (?:RSA )?PRIVATE KEY-----.*?-----END (?:RSA )?PRIVATE KEY-----", key_cert, re.S)
     cert = re.search(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", key_cert, re.S)
     if not (key and cert and "BEGIN CERTIFICATE" in ca):

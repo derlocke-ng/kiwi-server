@@ -88,22 +88,33 @@ Ticking machines shows *Check*, *Preview* and *Apply* for the ticked ones.
 
 ## A machine
 
-A machine opens from the table; the arrow at the top left leads back. Beside
-*Apply*, *Preview* shows what Apply would change and changes nothing. The dots
-hold *Install media* (make it, open the output folder), *Look inside* (the role
-script, the compose file, the full status, render), *This machine was lost or
-replaced…* and *Remove…*. It has two tabs:
+A machine opens from the table; the arrow at the top left leads back. On top
+stands who it is and how it is: its state in a word, what kind of machine it is
+and what it is for the others, and a line that tells its story (when it was
+last applied, its last backup, how many of its services run). *Apply* is in the
+header; the dots beside it hold *Install media* (make it, open the output
+folder), *Look inside* (the role script, the compose file, the full status,
+render), *This machine was lost or replaced…* and *Remove…*. Under that, five
+tabs, the same as on the control page:
 
-- *Overview* is what the machine says about itself: system, load, memory,
-  disks, every service with its state, the tunnel, and the web interfaces to
-  open from the mesh. *Logins…* opens the address, the user name and the
-  password of each service. A password shows as dots until you reveal it, and
-  a button copies it. See
-  [Sign in to a service](machines.md#sign-in-to-a-service).
-- *Settings* has a page per section (machine, role, each module, admin,
+- **Overview**: what needs attention and what comes next; four numbers (how
+  long it has been on, processor, memory, the fullest disk); *What you can do*,
+  each with a sentence that says what it does: *Check now*, *Preview* (shows
+  what Apply would change, changes nothing), *Apply*, *Restart*, *Switch off*;
+  and, folded, the details: its system, its addresses, what is installed, what
+  happens to its parts when it stops.
+- **Services**: every service to open with a click, hidden-service addresses,
+  and *Logins…* with the address, the user name and the password of each
+  service (a password shows as dots until you reveal it; see
+  [Sign in to a service](machines.md#sign-in-to-a-service)); under them the
+  containers with *Restart*, *Stop* and their log.
+- **Settings** has a page per section (machine, role, each part, admin,
   network, updates, the target). Every field shows what it inherits; its "?"
-  says what it is for. Changing the `modules` list or the target changes the
-  pages.
+  says what it is for. Changing the parts or the target changes the pages.
+- **Backups**: its last backup, *Back up now*, *Snapshots* with *Restore*, and
+  its parts on other machines (*Move…*, *Switch*).
+- **History**: what was done to it and what it did itself, newest first:
+  applies, backups, updates, starts.
 
 ## The other areas
 

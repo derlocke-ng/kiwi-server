@@ -4647,6 +4647,11 @@ def status_from_control(fleet, args):
     return {"hosts": rows, "from": "control", "time": when, "emergencies": seen.get("emergencies") or []}
 
 
+# a machine's look ends: one that hangs (switched off under an open connection) is unreachable after
+# this, and the control page's look over every machine finishes (1 Dec 2026: it stayed on "Checking")
+STATUS_TIMEOUT = 90
+
+
 def cmd_status(args):
     """What a running machine says: when its role was applied, what its stack
     is doing, and what is wrong with it. Every host at once, so one that is
@@ -4663,12 +4668,17 @@ def cmd_status(args):
     applied, media = fleet_state(fleet).get("applied") or {}, media_dir_for(args, fleet)
 
     def ask(h):
-        tgt = remote.reach(h, args.ssh)
+        got = agentmod.fresh_report_at(getattr(args, "reports", None), h.name) if not args.ssh else None
+        # its agent's report of the last minutes is enough; without one a login, but only where it
+        # answers: a machine that is off is said at once, no login waits for it (1 Dec 2026)
+        found = remote.reach(h, args.ssh) if args.ssh else (remote.target(h) if got else remote.answering(h))
+        tgt = found or remote.target(h)
         try:
-            got = agentmod.fresh_report_at(getattr(args, "reports", None), h.name) if not args.ssh else None
             said, came = got if got else (None, None)
+            if said is None and not found:
+                raise KiwiError("%s does not answer (%s)" % (h.name, ", ".join(remote.addresses(h))))
             if said is None:            # no report of its agent from the last minutes: log in and ask
-                said = remote.run(tgt, facts.SCRIPT).decode(errors="replace")
+                said = remote.run(tgt, facts.SCRIPT, timeout=STATUS_TIMEOUT).decode(errors="replace")
             human, data = facts.split(said)
         except KiwiError as e:
             if asleepmod.now_asleep(h):         # sleeping, as it should by its window: no problem, no message

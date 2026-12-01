@@ -19,7 +19,12 @@ from .util import KiwiError
 # channel-less `ssh -N -L` through an existing mux master ended with "Broken pipe"
 # and exit 0 — the enroll tunnel died silently (found on hardware). Every
 # connection kiwi-server opens is its own.
-SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ControlMaster=no", "-o", "ControlPath=none"]
+#
+# ServerAlive: a machine switched off while a connection to it is open (a kept one above all,
+# _reused) is noticed within half a minute; without it a call through that connection waited
+# forever, and the control page stayed on "Checking your machines…" (lemonaide, 1 Dec 2026).
+SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ControlMaster=no", "-o", "ControlPath=none",
+            "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]
 KNOWN_HOSTS = ""   # the fleet's own known_hosts (secrets/known_hosts): set by configure()
 IDENTITIES = []    # private keys of the fleet's admin.ssh_keys that exist next to their .pub
 
@@ -185,6 +190,12 @@ def reach(host, override=None):
     """
     if override:
         return target(host, override) if remote_port_answers(override, ssh_port(host)) else override
+    return answering(host) or target(host)
+
+
+def answering(host):
+    """reach() without the last resort: user@address where the machine answers now, or None when
+    none of its addresses does (a machine that is off: no login is tried, it costs no minute)."""
     user, port = host.admin["user"], ssh_port(host)
     for p in ([port, 22] if port != 22 else [22]):      # 22 still, while a move to another port is under way
         for address in addresses(host):
@@ -193,7 +204,10 @@ def reach(host, override=None):
         for address in addresses(host)[1:]:     # met nowhere yet: one whose certificate the fleet's CA signed
             if _ca_known() and _answers(address, p) and _certified(with_port("%s@%s" % (user, address), p)):
                 return with_port("%s@%s" % (user, address), p)
-    return target(host)
+    if not any(_on_record(a, p) for a in addresses(host) for p in {port, 22}):
+        # met nowhere: its name is still worth a login (a fresh machine whose key is not on record)
+        return target(host) if any(_answers(a, port) for a in addresses(host)[:1]) else None
+    return None
 
 
 def remote_port_answers(override, port):
@@ -274,15 +288,18 @@ def _timed(tgt, script, began):
             print("[times] %5.1f s  %s  %s" % (time.time() - began, tgt, first[:90]), file=sys.stderr, flush=True)
 
 
-def run(tgt, script, data=None, runner=subprocess.run, options=()):
-    """A shell script as root on the machine; stdout as bytes. `options` are more for ssh."""
+def run(tgt, script, data=None, runner=subprocess.run, options=(), timeout=None):
+    """A shell script as root on the machine; stdout as bytes. `options` are more for ssh.
+    `timeout`: seconds for all of it, then a KiwiError (a look at a machine must end)."""
     # with options of its own (a forward of a ring): a connection of its own, the forward ends with it
     argv = ["ssh"] + (ssh_opts() if options else _reused(ssh_opts())) + list(options) + [tgt, "sudo sh -c " + shlex.quote(script)]
     began = time.time()
     try:
-        r = runner(argv, input=data, capture_output=True)
+        r = runner(argv, input=data, capture_output=True, **({"timeout": timeout} if timeout else {}))
     except FileNotFoundError:
         raise KiwiError("ssh is not installed")
+    except subprocess.TimeoutExpired:
+        raise KiwiError("%s did not answer within %d s" % (tgt, timeout))
     _timed(tgt, script, began)
     if r.returncode != 0:
         _fail(tgt, r)

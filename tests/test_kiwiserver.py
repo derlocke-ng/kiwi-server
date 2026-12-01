@@ -3541,8 +3541,8 @@ class TestSetup(Base):
             remote.run = keep
         rows = {r["host"]: r for r in (json.loads(x) for x in out.splitlines() if x.startswith("{"))}
         self.assertTrue(rows["quince"]["ok"])                                   # from its report: nobody logged in to it
-        self.assertEqual(rows["mango"]["state"], "down")                        # no report: asked, and it does not answer
-        self.assertEqual(len(asked), 1)
+        self.assertEqual(rows["mango"]["state"], "down")                        # no report, no address answers: down
+        self.assertEqual(len(asked), 0)                                         # and no login waited for it (1 Dec 2026)
         # a report's clock is measured against the time it came, not the time it is read: one that came a
         # minute ago from a machine whose clock is right is not "a minute off"
         came = int(time.time()) - 60
@@ -3986,7 +3986,7 @@ class TestSshCa(Base):
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
         scripts = []
 
-        def fake_run(tgt, script, data=None, runner=None):
+        def fake_run(tgt, script, data=None, runner=None, **kw):
             scripts.append(script)
             if not script.startswith("cat "):
                 return b""
@@ -4275,7 +4275,7 @@ class TestCheck(Base):
             "gate": {"role": "master", "target": "debian", "master": self.master()}}})
         seen = []
 
-        def fake_run(tgt, script, data=None, runner=None):
+        def fake_run(tgt, script, data=None, runner=None, **kw):
             seen.append(script)
             return (b"https wg.gate.kiwi 403\nhttps pihole.gate.kiwi 000\ndns gate.kiwi 10.8.0.1\n"
                     b"dns quad9.net none\nexit km-vpn-client 198.51.100.4\n")
@@ -5949,7 +5949,7 @@ class TestAsleep(Base):
     def test_asleep_in_its_window_is_no_problem_in_the_status(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "fig": {"role": "bare", "asleep": {"from": "00:00", "until": "23:59"}}}})
-        def gone(tgt, script, data=None, runner=None):
+        def gone(tgt, script, data=None, runner=None, **kw):
             raise KiwiError("ssh: connect to host fig: No route to host")
         with mock.patch.object(remote, "run", gone), mock.patch.object(remote, "reach", lambda h, o=None: "core@fig"), \
                 mock.patch.object(unlock, "waiting_at", lambda h: None), \
@@ -6929,7 +6929,7 @@ class TestPrune(Base):
         f = self.prune_fleet()
         calls = []
 
-        def fake_run(tgt, script, data=None, runner=None):
+        def fake_run(tgt, script, data=None, runner=None, **kw):
             calls.append((tgt, script, data))
             return self.FORGET if " forget " in script else b"total prune:  3 blobs / 1.5 MiB\n"
         with mock.patch.object(remote, "run", fake_run):
@@ -6950,7 +6950,7 @@ class TestPrune(Base):
         write(f.path, yaml.safe_dump(data))
         scripts = []
 
-        def fake_run(tgt, script, data=None, runner=None):
+        def fake_run(tgt, script, data=None, runner=None, **kw):
             scripts.append(script)
             return self.FORGET if " forget " in script else b""
         with mock.patch.object(remote, "run", fake_run):
@@ -7034,7 +7034,7 @@ class TestUnlock(Base):
     def fake_remote(self, listing="device /dev/vda5\n"):
         calls = []
 
-        def fake_run(tgt, script, data=None, runner=None):
+        def fake_run(tgt, script, data=None, runner=None, **kw):
             if unlock.RINGS_ANSWER_PATH in script:       # the check before an update restart: looked at by its own test
                 self.guard = (tgt, data)
                 return b""
@@ -7262,7 +7262,7 @@ class TestUnlock(Base):
         f, h = self.tunnel_host()
         self.addCleanup(lambda: None)
 
-        def fake_run(tgt, script, data=None, runner=None):
+        def fake_run(tgt, script, data=None, runner=None, **kw):
             return b"ssh-ed25519 AAAAhostkey\n"
         with mock.patch.object(remote, "run", fake_run):
             unlock._initramfs_ssh(h, "core@lychee")
@@ -8107,7 +8107,7 @@ class TestManage(Base):
             write(self.luks_file("once"), self.ONCE)
         calls = []
 
-        def fake_run(tgt, script, data=None, runner=None):
+        def fake_run(tgt, script, data=None, runner=None, **kw):
             if wakemod.LEARN in script or script in (unlock.BOUND_SCRIPT, unlock.UNBIND_SCRIPT) or "kiwi-asleep" in script:   # their own tests
                 return b""
             if script == luks.DISKS_SCRIPT:
@@ -8242,7 +8242,7 @@ class TestManage(Base):
         f = self.manage_fleet()
         calls = []
 
-        def fake_run(tgt, script, data=None, runner=None):
+        def fake_run(tgt, script, data=None, runner=None, **kw):
             if wakemod.LEARN in script or script in (unlock.BOUND_SCRIPT, unlock.UNBIND_SCRIPT) or "kiwi-asleep" in script:   # their own tests
                 return b""
             calls.append(("run", tgt, script, data))
@@ -8257,7 +8257,9 @@ class TestManage(Base):
         def fake_stream(tgt, script, runner=None, prefix=""):
             calls.append(("stream", tgt, script))
             return 0 if "--force" in script else 2
-        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "run_stream", fake_stream):
+        # both machines answer (a stand-in for the TCP probe): the login is what tells them apart
+        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "run_stream", fake_stream), \
+                mock.patch.object(remote, "answering", lambda h: remote.target(h)):
             rc, out, err = self.run_cli("apply", f.path, "sh3", "--no-run")
             self.assertEqual(rc, 0, err)
             kind, tgt, script, data = calls[-1]
@@ -8692,7 +8694,7 @@ class TestMtu(Base):
     def measure(self, f, *args, whole_up_to=1376, split_above=None, answers=True, outside=1452):
         calls = []
 
-        def fake_run(tgt, script, data=None, runner=None):
+        def fake_run(tgt, script, data=None, runner=None, **kw):
             if 'echo "path=$lo"' in script:          # the path outside the tunnel, to the master's public address
                 return ("path=%s\n" % (outside or "none")).encode()
             size = int(re.search(r"-s (\d+) ", script).group(1)) + 28

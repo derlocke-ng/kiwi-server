@@ -67,7 +67,8 @@ class TestAppStarts(unittest.TestCase):
         """The same walk through a network as the first run leaves it (`init --answers`, this
         checkout's kiwi-server for every command, no network at all): Getting started on Home, a
         machine that is not set up on every page. The made-up network has no such machine.
-        Skipped where bwrap cannot make a network namespace (a container in CI)."""
+        Skipped where bwrap cannot make a network namespace (a container that is not privileged);
+        CI's job is privileged for it, and KIWI_APP_TEST=must makes the skip a failure there."""
         why = missing()
         if why:
             if os.environ.get("KIWI_APP_TEST") == "must":
@@ -75,6 +76,8 @@ class TestAppStarts(unittest.TestCase):
             self.skipTest(why)
         if subprocess.run(["bwrap", "--dev-bind", "/", "/", "--unshare-net", "--", "true"], capture_output=True).returncode != 0 \
                 if shutil.which("bwrap") else True:
+            if os.environ.get("KIWI_APP_TEST") == "must":
+                self.fail("bwrap cannot make a network namespace here (is the container privileged, is bubblewrap installed?)")
             self.skipTest("bwrap cannot make a network namespace here")
         env = dict(os.environ, KIWI_BROADWAY=os.environ.get("KIWI_BROADWAY", "17"), KIWI_PREVIEW="fresh")
         for _again in range(6):

@@ -2369,11 +2369,12 @@ class AccessDialog(Area):
             GLib.idle_add(saved)
 
         def saved():
+            here = self.win.current_scope               # (saved from the bar or with Ctrl+S, one may be anywhere)
             self.close()
             self.win.open_path(path, sync=False)        # the fleet file changed under the app
             if self.as_page:                            # and one stays where one was; the bar says what to apply
                 self.win.area_dirty.pop("access", None)
-                self.win.select_scope(":access")
+                self.win.select_scope(here if here is not None and self.win.is_place(here) else ":access")
                 self.win.toast("Saved")
             else:
                 self.win.toast("Saved — apply the master, and the machines whose services are named")
@@ -4630,16 +4631,11 @@ class DeviceDialog(Area):
         self.name.connect("changed", lambda *_: self.go.set_sensitive(bool(self.clean())))
         self.name.connect("entry-activated", lambda *_: self.add())
         g.add(self.name)
-        self.groups = sorted((win.fleet_info.get("groups") or {}))
-        self.group = None
-        if self.groups:
-            self.group = Adw.ComboRow(title="Who is it for?", subtitle="The group decides what it may reach",
-                                      model=Gtk.StringList.new(self.groups))
-            # a group without the admin pages, unless someone chooses another (kiwiserver.access.default_group)
-            pick = win.fleet_info.get("default_group")
-            if pick in self.groups:
-                self.group.set_selected(self.groups.index(pick))
-            g.add(self.group)
+        # (made also while the listing is not there yet: set_groups fills it when it comes)
+        self.groups = None
+        self.group = Adw.ComboRow(title="Who is it for?", subtitle="The group decides what it may reach", visible=False)
+        g.add(self.group)
+        self.set_groups()
         # a laptop at home keeps its own Internet: only the network (and the linked ones) through the tunnel
         self.split = Adw.SwitchRow(title="Only the network through the VPN",
                                    subtitle="A laptop at home, say: its own Internet stays as it is. Off: everything goes through the VPN")
@@ -4673,6 +4669,19 @@ class DeviceDialog(Area):
                                     propagate_natural_height=True)
         self.nav.add(Adw.NavigationPage(title="Devices", child=scroll))
         self.set_child(self.nav)
+
+    def set_groups(self):
+        """The VPN's groups into "Who is it for?", with the one chosen that a new device should get: a group
+        without the admin pages (kiwiserver.access.default_group), unless someone chooses another."""
+        groups = sorted(self.win.fleet_info.get("groups") or {})
+        if groups == self.groups:
+            return
+        self.groups = groups
+        self.group.set_model(Gtk.StringList.new(groups))
+        self.group.set_visible(bool(groups))
+        pick = self.win.fleet_info.get("default_group")
+        if pick in groups:
+            self.group.set_selected(groups.index(pick))
 
     def fill(self):
         """The devices this network has, each with its code again and a way off the VPN."""
@@ -4733,6 +4742,9 @@ class DeviceDialog(Area):
             self.people.remove(row)
         self.people_rows = []
         have = self.clients()
+        self.people_locked = self.win.locked()      # (the window fills this again when the store opens or closes)
+        if self.people_locked and not why:
+            why = "the network's secrets are locked: unlock them and its state shows"
         for name in sorted(have):
             row = Adw.ActionRow(use_markup=False, title=name, subtitle_lines=3,
                                 subtitle=self.computer_line(have[name], (reports or {}).get(name) if reports is not None else None,
@@ -4754,7 +4766,7 @@ class DeviceDialog(Area):
             path, cli = self.win.doc.path, self.win.cli
 
             def work():
-                rc, out, err = run_cli(cli, ["client", "list", path, "--porcelain"], timeout=60)
+                rc, out, err = run_cli(cli, ["client", "list", path, "--porcelain"], timeout=180)
                 try:
                     got = {r["name"]: r for r in json.loads(out)["clients"]} if rc == 0 else None
                 except (ValueError, KeyError, TypeError):
@@ -4796,19 +4808,25 @@ class DeviceDialog(Area):
         def clean():
             n = name.get_text().strip().lower().replace(" ", "-")
             return n if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", n) else ""
-        name.connect("changed", lambda *_: go.set_sensitive(bool(clean())))
+        adding = []
+        name.connect("changed", lambda *_: go.set_sensitive(bool(clean()) and not adding))
 
         def start(*_a):
-            if not clean():
+            if not clean() or adding:       # (Enter a second time, or typing on while it is added)
                 return
+            adding.append(True)
             go.set_sensitive(False)
             go.set_label("Adding…")
 
             def failed(why):
+                adding.clear()
+                if not note.get_mapped():   # the page was made anew meanwhile: said where one sees it
+                    self.win.toast(why)
+                    return
                 note.set_label(why)
                 note.set_visible(True)
                 go.set_label("Add it")
-                go.set_sensitive(True)
+                go.set_sensitive(bool(clean()))
             self.add_computer(clean(), vpn.get_active(), full.get_active(),
                               self.groups[group.get_selected()] if group is not None else None, failed)
         go.connect("clicked", start)
@@ -4816,38 +4834,72 @@ class DeviceDialog(Area):
         box.append(go)
         self.nav.push(Adw.NavigationPage(title="Add a computer", child=Adw.Clamp(child=box, maximum_size=640)))
 
-    def add_computer(self, name, vpn, full, group, failed=None):
-        """`kiwi-server client add`: into the network's file (and onto the VPN), then its join command."""
+    def client_command(self, args, name, added, then):
+        """`kiwi-server client add` or `remove`, beside the window. Both write the network's file, and with
+        a place on the VPN they can take minutes. Meanwhile the app does not save over the file
+        (Window.writing). Afterwards the app has what the file has: it reads it again, or, when settings
+        were changed meanwhile and are not saved, makes the same change to them, so that nothing typed
+        is lost and nothing written is overwritten later. then(rc, last line said, stderr, written)."""
         win, path = self.win, self.win.doc.path
-        if win.doc.dirty:               # the command writes the file, and the app reads it again
-            (failed or win.toast)("Save your changes first.")
-            return
-        args = ["client", "add", path, name] + ((["--vpn"] + (["--full"] if full else []) + (["--group", group] if group else []))
-                                                if vpn else [])
+        had = name in self.clients()
+        win.writing = "%s %s" % ("adding" if added else "removing", name)
 
         def work():
             rc, out, err = run_cli(win.cli, args, timeout=180)
 
             def done():
-                why = ((err or out).replace("error: ", "").strip().splitlines() or ["It did not work."])[-1]
-                try:                    # (it can be in the file and still have failed: its place on the VPN)
-                    written = name in (FleetDoc(path).data.get("clients") or {})
+                win.writing = ""
+                try:                    # (it can have written the file and still have failed: its place on the VPN)
+                    has = name in (FleetDoc(path).data.get("clients") or {})
                 except Exception:       # noqa: BLE001
-                    written = rc == 0
-                if rc != 0 and not written:
-                    (failed or win.toast)(why)
-                    return False
-                win.open_path(path, sync=False)         # the network's file changed under the app
-                if rc != 0:
-                    win.sync(after_save=True)
-                    win.toast("%s is a computer of the network, without its place on the VPN" % name, "warn", why)
-                    return False
-                win.toast("%s is a computer of the network" % name)
-                # the control node learns the new computer first: its join command comes from there
-                win.sync(after_save=True, then=lambda: win.joined() and ComputerJoinDialog(win, name).present(win))
+                    has = added if rc == 0 else had
+                written = has != had
+                if written and win.doc.path == path:
+                    if win.doc.dirty:
+                        now = dict(win.doc.data.get("clients") or {}) if isinstance(win.doc.data.get("clients"), dict) else {}
+                        if added:
+                            now[name] = {}
+                        else:
+                            now.pop(name, None)
+                        if now:
+                            win.doc.data["clients"] = now
+                        else:
+                            win.doc.data.pop("clients", None)
+                        if win.area_bins["devices"].get_child() is self:
+                            self.fill_people()
+                    else:
+                        win.open_path(path, sync=False)
+                then(rc, ((err or out).replace("error: ", "").strip().splitlines() or ["It did not work."])[-1], err, written)
                 return False
             GLib.idle_add(done)
         threading.Thread(target=work, daemon=True).start()
+
+    def add_computer(self, name, vpn, full, group, failed=None):
+        """`kiwi-server client add`: into the network's file (and onto the VPN), then its join command."""
+        win, path = self.win, self.win.doc.path
+        failed = failed or win.toast
+        if win.doc.dirty:               # the command writes the file, and the app reads it again
+            return failed("Save your changes first.")
+        if getattr(win, "writing", ""):
+            return failed("Wait a moment: %s." % win.writing)
+        if name in self.clients():
+            return failed("%s is a computer of the network already." % name)
+        if name in win.doc.hosts():
+            return failed("%s is a machine of the network: a computer needs another name." % name)
+        args = ["client", "add", path, name] + ((["--vpn"] + (["--full"] if full else []) + (["--group", group] if group else []))
+                                                if vpn else [])
+
+        def then(rc, why, _err, written):
+            if rc != 0 and not written:
+                return failed(why)
+            if rc != 0:
+                win.sync(after_save=True)
+                return win.toast("%s is a computer of the network, without its place on the VPN" % name, "warn", why)
+            win.toast("%s is a computer of the network" % name)
+            # the control node learns the new computer first: its join command comes from there. Without a
+            # control node the same dialog says where the command comes from, and what to do instead.
+            win.sync(after_save=True, then=lambda: win.doc.path == path and ComputerJoinDialog(win, name).present(win))
+        self.client_command(args, name, True, then)
 
     def join_command(self, name):
         ComputerJoinDialog(self.win, name).present(self.win)
@@ -4867,22 +4919,21 @@ class DeviceDialog(Area):
     def remove_computer(self, name):
         win, path = self.win, self.win.doc.path
         if win.doc.dirty:
-            win.toast("Save your changes first")
-            return
+            return win.toast("Save your changes first")
+        if getattr(win, "writing", ""):
+            return win.toast("Wait a moment: %s." % win.writing)
 
-        def work():
-            rc, out, err = run_cli(win.cli, ["client", "remove", path, name], timeout=180)
-
-            def done():
-                if rc != 0:
-                    win.toast(((err or out).replace("error: ", "").strip().splitlines() or ["It did not work."])[-1])
-                    return False
-                win.open_path(path, sync=False)
-                win.sync(after_save=True)
-                win.toast("%s is no computer of the network any more" % name)
-                return False
-            GLib.idle_add(done)
-        threading.Thread(target=work, daemon=True).start()
+        def then(rc, why, err, written):
+            if rc != 0 and not written:
+                return win.toast(why)
+            win.sync(after_save=True)
+            # (its place on the VPN is taken away by a second step, whose failure the command only warns of)
+            still = next((x.replace("warning: ", "").strip() for x in err.splitlines() if "place on the VPN is still there" in x), "")
+            if still or rc != 0:
+                return win.toast("%s is no computer of the network any more, but its place on the VPN is still there" % name,
+                                 "warn", still or why)
+            win.toast("%s is no computer of the network any more" % name)
+        self.client_command(["client", "remove", path, name], name, False, then)
 
     def ask_remove(self, name):
         dlg = Adw.AlertDialog(heading="Remove %s?" % name,
@@ -4925,7 +4976,7 @@ class DeviceDialog(Area):
         self.go.set_sensitive(False)
         self.go.set_label("Adding…")
         args = ["enroll", self.win.doc.path, name]
-        if self.group is not None:
+        if self.groups:
             args += ["--group", self.groups[self.group.get_selected()]]
         if self.split.get_active():
             args.append("--split")
@@ -5050,7 +5101,7 @@ class ComputerJoinDialog(Adw.Dialog):
         self.other.set_sensitive(False)
 
         def work():
-            rc, out, err = run_cli(cli, ["client", "invite", path, name] + (["--link"] if link else []), timeout=60)
+            rc, out, err = run_cli(cli, ["client", "invite", path, name] + (["--link"] if link else []), timeout=180)
             GLib.idle_add(self.show_answer, rc, out, err, link)
         threading.Thread(target=work, daemon=True).start()
 
@@ -5924,6 +5975,11 @@ class Window(Adw.ApplicationWindow):
 
         def done(rc, text):
             if generation != self.generation and rc == 0:
+                # (what came was shown by came(), which reads the file again: nothing to say. `then` still
+                # runs: without it follow_there stayed "following" for good after the first pull that
+                # brought something, and the app no longer fetched on the control node's word)
+                if then:
+                    then()
                 return False
             if rc != 0 and "changed on both sides" in text:
                 self.both_changed(path, text)
@@ -6034,8 +6090,11 @@ class Window(Adw.ApplicationWindow):
         path = os.path.abspath(path)
         self.generation += 1
         self.polling = False
-        self.status, self.fleet_info, self.live, self.last_seen, self.store = {}, {}, {}, {}, {}
-        self.checked = None
+        if was is None:         # another network. The same one read again keeps what is known until the new answers
+            # come: emptied, every page stood without its groups, states and counts for that moment, and a page
+            # made in it (Devices after a computer was added) kept the gap: no "Who is it for?"
+            self.status, self.fleet_info, self.live, self.last_seen, self.store = {}, {}, {}, {}, {}
+            self.checked = None
         self.current_scope = None
         recent = [path] + [p for p in load_recent() if p != path]
         save_recent(recent)
@@ -6072,6 +6131,9 @@ class Window(Adw.ApplicationWindow):
 
     def save(self):
         if not self.doc.path:
+            return False
+        if getattr(self, "writing", ""):    # a command of the app writes the file right now: saving would put the older copy over it
+            self.toast("The network's file is being changed (%s). Save again when that is done." % self.writing)
             return False
         try:
             self.doc.save()
@@ -6591,6 +6653,9 @@ class Window(Adw.ApplicationWindow):
             self.render_area(key)
         elif key == "controllers" and getattr(self, "_controllers_locked", None) != self.locked():
             self.render_area(key)           # the store opened or closed: its SSH certificates section says so
+        elif key == "devices" and isinstance(self.area_bins[key].get_child(), DeviceDialog) \
+                and self.area_bins[key].get_child().people_locked != self.locked():
+            self.area_bins[key].get_child().fill_people()       # the same for the people's computers
         elif key in self.area_bins and isinstance(self.area_bins[key].get_child(), Adw.StatusPage):
             self.fill_area(key)             # it waited for the store to open, or for a save
         elif self.is_host():
@@ -7165,6 +7230,8 @@ class Window(Adw.ApplicationWindow):
         if key in self.area_bins:
             self.fill_area(key)
         elif key in AREA_STILL:
+            if key == "controllers":
+                self._sshca_asked = False
             self.render_area(key)
         elif self.is_host():
             self.history_scope = None       # its History is asked again too
@@ -8199,6 +8266,12 @@ class Window(Adw.ApplicationWindow):
             self.fleet_info = {k: listing.get(k) or "" for k in ("domain", "mesh", "master_ip")}
             self.fleet_info["play"] = listing.get("play") or {}      # the game page, if the network has one
             self.fleet_info["groups"] = listing.get("groups") or {}      # where a new device may go
+            # (the group a new device is offered first: one without the admin pages. It was left out here,
+            # so the form offered the first group by alphabet: "devices", with everything and the admin pages)
+            self.fleet_info["default_group"] = listing.get("default_group") or ""
+            devices = self.area_bins["devices"].get_child() if "devices" in getattr(self, "area_bins", {}) else None
+            if isinstance(devices, DeviceDialog):
+                devices.set_groups()        # the listing came after the page was made
             self.fleet_info["changed"] = listing.get("changed") or []    # changes not applied yet
             self.fleet_info["linked"] = listing.get("linked") or []      # networks linked to this one: in the picture
         if err:

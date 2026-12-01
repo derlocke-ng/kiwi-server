@@ -77,7 +77,8 @@ def many(hosts, said):
             n += 1
 
 
-GROUPS = (("family", "10.9.3.0/24"), ("guests", "10.9.4.0/24"), ("staff", "10.9.8.0/22"))
+# (admins sorts first and is not the group a new device should get: answers() names family for that)
+GROUPS = (("admins", "10.9.2.0/24"), ("family", "10.9.3.0/24"), ("guests", "10.9.4.0/24"), ("staff", "10.9.8.0/22"))
 
 
 def devices():
@@ -298,7 +299,8 @@ def access(listed):
     ranges = dict(GROUPS)
     groups = {"family": {"subnet": ranges["family"], "reach": ["apps"]},
               "guests": {"subnet": ranges["guests"], "reach": ["cloud.papaya", "photos.papaya"], "peers": False},
-              "staff": {"subnet": ranges["staff"], "reach": ["all"], "admin": True}}
+              "staff": {"subnet": ranges["staff"], "reach": ["all"]},
+              "admins": {"subnet": ranges["admins"], "reach": ["all"], "admin": True}}
     partners = {x["name"]: {"share": list(x["reach"]), "mesh": x["mesh"]} for x in listed.get("linked") or []}
     addresses = {}
     for name, text in devices():

@@ -184,7 +184,30 @@ def script(win):
                                          "Add a computer…")}[key]:
                     if not any(word in s for s in said):
                         raise RuntimeError("the area %s does not show %r: %s" % (title, word, [s for s in said if s][:16]))
-                if key == "devices":                            # its join command, and the form to add one
+                if key == "devices":
+                    # a new device is offered the group without the admin pages, not the first by alphabet
+                    # (the made-up network's first is "admins"; the app dropped the listing's default until 1 Dec)
+                    if area.groups[:1] != ["admins"] or area.groups[area.group.get_selected()] != "family":
+                        raise RuntimeError("Add a phone or laptop offers the group %r of %s"
+                                           % (area.groups[area.group.get_selected()] if area.groups else None, area.groups))
+                    said = []
+                    area.add_computer("annas-laptop", False, False, None, said.append)
+                    if said != ["annas-laptop is a computer of the network already."]:
+                        raise RuntimeError("a computer added under a name that exists: %s" % said)
+                    real_locked = win.locked       # the secrets locked: said in the rows, and asked again when they open
+                    win.locked = lambda: True
+                    try:
+                        area.fill_people()
+                        rows = [x.get_subtitle() or "" for x in walk(area) if isinstance(x, Adw.ActionRow)]
+                    finally:
+                        win.locked = real_locked
+                    if not any("secrets are locked" in s for s in rows):
+                        raise RuntimeError("Devices with the secrets locked says %s" % rows)
+                    win.render_current()
+                    yield from settled(900)
+                    rows = [x.get_subtitle() or "" for x in walk(area) if isinstance(x, Adw.ActionRow)]
+                    if not any(s.startswith("on · Bluefin") for s in rows):
+                        raise RuntimeError("Devices after the secrets opened again says %s" % rows)
                     at("Devices: a computer's join command")
                     area.join_command("annas-laptop")
                     yield from settled(700)
@@ -400,8 +423,47 @@ def script(win):
             win.save, area.save = real_save, real_area
         if saved != ["access"] or grey:
             raise RuntimeError("Ctrl+S with a changed access rule saved %s; greyed while a job runs: %s" % (saved, grey))
-        win.area_discard("access")
+        win.select_scope(gui.FLEET)             # and for real, from Home: saved, and one is still on Home
+        yield from settled(400)
+        win.save_all()
+        waited = 0
+        while "access" in win.area_dirty and waited < 30000:
+            yield 500
+            waited += 500
         yield from settled(900)
+        if "access" in win.area_dirty or win.current_scope != gui.FLEET:
+            raise RuntimeError("Ctrl+S on Home with a changed access rule: still changed %s, one is at %r"
+                               % (sorted(win.area_dirty), win.current_scope))
+        BASE[0] = threading.active_count()
+        win.writing = "adding walk-laptop"      # one of the app's own commands writes the file: no save over it
+        try:
+            kept = win.save()
+        finally:
+            win.writing = ""
+        if kept is not False:
+            raise RuntimeError("the app saved while one of its commands was writing the network's file")
+        at("a sync that brought something")     # what follows it still runs (it did not: the app stopped following the control node)
+        real_run, real_joined = gui.run_cli, win.joined
+
+        def pulled(cli, args, *more, **kw):
+            if args[:1] == ["control"]:
+                os.utime(FLEET)                 # the file is another now, as after a pull that brought something
+                return 0, "", ""
+            return real_run(cli, args, *more, **kw)
+        gui.run_cli, win.joined, win.following = pulled, (lambda: True), False
+        try:
+            win.follow_there()
+            waited = 0
+            while win.following and waited < 15000:
+                yield 300
+                waited += 300
+        finally:
+            gui.run_cli, win.joined = real_run, real_joined
+        if win.following:
+            raise RuntimeError("after a pull that brought something the app still waits for it: it follows the control node no more")
+        win.following = False
+        yield from settled(900)
+        BASE[0] = threading.active_count()
     if FRESH:               # a person's computer, for real: into the network's file and out again (no VPN: no master runs)
         at("Devices: a computer added and removed")
         win.select_scope(":devices")
@@ -440,6 +502,7 @@ def script(win):
         raise RuntimeError("a job started while another runs said %s" % said)
     del real_toast
 
+    at("the first set-up: what the app runs")   # never a command that could make media or install at a hoster
     ran, real = [], win.spawn
     win.spawn = lambda args, msg: ran.append(list(args))
     try:

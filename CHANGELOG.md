@@ -38,6 +38,22 @@
   machines meant. **Discard** of changed settings can be taken back for a few seconds (*Undo* in
   its message); one click dropped everything not saved. **Snapshots** names a part by what it is
   ("Files (Nextcloud)"), not by its technical name.
+- **The app: a new phone or laptop is offered the group without the admin pages.** The form took
+  the first group by alphabet, in a new network "devices", which reaches everything and the admin
+  pages: the listing's default group never reached the form (since 2.159.0, which made it). Whoever added a device
+  in the app without looking at *Who is it for?* gave it that group; Access rules and Devices show
+  where each device is.
+- **The app follows the control node again after a sync that brought something.** The first such
+  sync left the app waiting for its own end: from then on it no longer fetched when the control
+  node said something had changed, until it was started anew.
+- **The app, people's computers, after a review of the new code:** a place on the VPN that could
+  not be taken away is said (the command only warns); a name that exists is refused before
+  anything runs; while a computer is added or removed the app does not save over the network's
+  file, and settings changed meanwhile are kept; the join command's step also comes when the sync
+  read the file again; with the secrets locked the rows say so and are asked again when they open.
+  The same network read again keeps what is known until the new answers come (Devices lost *Who
+  is it for?* that way). Refresh on Controllers asks for the SSH certificates again. Access rules
+  saved from another place leaves one there.
 - **The app: the sidebar's counts by state are buttons** that lead to those machines, and stand in
   two columns in a large network (nine states in one column covered the last areas). A value a
   machine does not set itself is marked "every machine: …" in its settings, in the page's words

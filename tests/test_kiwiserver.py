@@ -15234,8 +15234,19 @@ class TestFirstRunPage(StoreBase):
         self.assertFalse(os.path.exists(iso))
         # the next step is `next` for that machine; one the router gave an address is set up at the address typed
         self.assertEqual(self.c.argv("setup", ["fig"])[-4:], ["next", os.path.join(self.dir, "fleet.yaml"), "fig", "--yes"])
-        self.assertEqual(self.c.argv("setup", ["fig"], "192.168.1.77")[-5:],
-                         ["apply", os.path.join(self.dir, "fleet.yaml"), "fig", "--ssh", "core@192.168.1.77", "--new-host-key"][-5:])
+        # (next there too, with --set-up: a machine that waits at its first start gets its key at that
+        # address first, and nothing is ever made or installed by a button that says "Set it up")
+        self.assertEqual(self.c.argv("setup", ["fig"], "192.168.1.77")[-7:],
+                         ["next", os.path.join(self.dir, "fleet.yaml"), "fig", "--yes", "--set-up", "--at", "192.168.1.77"])
+        self.assertEqual(self.c.argv("setup", ["fig"], only=True)[-5:],
+                         ["next", os.path.join(self.dir, "fleet.yaml"), "fig", "--yes", "--set-up"])
+        # both forms that say "Set it up" ask for that; "Install it at …" and "Give it its place on the VPN" do not
+        from kiwiserver import web as webmod
+        self.assertEqual(webmod.STEP.count('<input type="hidden" name="only" value="1">'), 2)
+        for form in webmod.STEP.split("<form ")[1:]:
+            form = form.split("</form>")[0]
+            if 'value="setup"' in form:
+                self.assertEqual('name="only"' in form, ">Set it up</button>" in form, form[:160])
         with self.assertRaises(KiwiError):
             self.c.argv("setup", ["fig"], "not an address; rm -rf")
 

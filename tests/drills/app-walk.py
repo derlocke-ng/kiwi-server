@@ -247,6 +247,12 @@ def script(win):
     win.update_changes()
     if win.doc.dirty or win.changes.get_visible() or win.doc.get(node, ("hostname",)) != named:
         raise RuntimeError("Discard left the change, or the bar")
+    win.undo_discard()                          # its toast's Undo: the change is back, and the bar with it
+    if not win.doc.dirty or win.doc.get(node, ("hostname",)) != "walk.example" or not win.changes.get_visible():
+        raise RuntimeError("Undo after Discard did not bring the change back")
+    win.discard_changes()
+    if win.doc.dirty or win.doc.get(node, ("hostname",)) != named:
+        raise RuntimeError("Discard after Undo left the change")
     yield from settled(400)
     win.host_stack.set_visible_child_name("overview")
 
@@ -336,6 +342,21 @@ def script(win):
             raise RuntimeError("Needs attention ▸ %s leads to %r" % (label, win.current_scope))
     if not win.b_add.get_visible():
         raise RuntimeError("no + in the sidebar's header to add a machine with one click")
+    if not FRESH:           # Home's tiles lead to where their numbers come from
+        win.select_scope(gui.FLEET)
+        yield from settled(500)
+        tiles = {next((c.get_label() for c in walk(b) if isinstance(c, Gtk.Label) and "dim-label" in c.get_css_classes()), ""): b
+                 for b in walk(win.fleet_column.widget) if isinstance(b, Gtk.Button) and "ks-tile-button" in b.get_css_classes()}
+        if not {"machines online", "services running", "to look at"} <= set(tiles):
+            raise RuntimeError("Home's tiles to click: %s" % sorted(tiles))
+        tiles["to look at"].emit("clicked")
+        yield from settled(500)
+        shown = [x.get_label() for x in walk(win.m_body.widget) if isinstance(x, Gtk.Label) and "heading" in x.get_css_classes()]
+        if win.current_scope != ":machines" or "state:warn" not in win.m_filter.get_text() or "medlar" not in shown or "papaya" in shown:
+            raise RuntimeError("the tile 'to look at' leads to %r, filter %r, machines %s"
+                               % (win.current_scope, win.m_filter.get_text(), shown))
+        win.m_filter.set_text("")
+        yield 300
     found = {title for _kind, title, _where, _then in win.find_index()}
     # (a machine nobody has installed yet has no logins, snapshots or parts to move; Preview it has)
     for want in ("Preview %s" % node,) + (() if FRESH else ("Logins of %s…" % node, "Snapshots of %s…" % node,

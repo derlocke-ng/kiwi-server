@@ -63,6 +63,7 @@ CSS = b"""
 .ks-pill.new { background: alpha(@accent_bg_color, .24); color: @accent_color; }
 .ks-help { min-width: 22px; min-height: 22px; padding: 0; }
 .ks-tile { padding: 12px 16px; }
+button.ks-tile-button { padding: 0; font-weight: inherit; }
 .ks-picture { padding: 12px; }
 .ks-tile-value { font-size: 1.7em; font-weight: 700; font-feature-settings: "tnum"; }
 .ks-tile-value.ok   { color: @success_color; }
@@ -1539,8 +1540,10 @@ class SnapshotsDialog(Adw.Dialog):
             g = Adw.PreferencesGroup()
             g.add(plain_row("Nothing found on %s" % ", ".join(missed), "Not reached, or it keeps no repository of this machine"))
             self.page.add(g)
+        titles = self.win.part_titles()        # a part by what it is ("Files (Nextcloud)"), its technical name small
         for module in sorted(times):
-            g = Adw.PreferencesGroup(title=module)
+            g = Adw.PreferencesGroup(title=titles.get(module) or module,
+                                     description=module if titles.get(module) not in (None, module) else "")
             for key in sorted(times[module], reverse=True)[:30]:
                 at, servers = times[module][key]
                 row = plain_row(local_time(at), " · ".join(sorted(servers)))
@@ -1557,8 +1560,9 @@ class SnapshotsDialog(Adw.Dialog):
         return False
 
     def ask(self, _b, module, at):
-        dlg = Adw.AlertDialog(heading="Restore %s?" % module,
-                              body="%s on %s goes back to %s. What it has now is replaced." % (module, self.host, local_time(at)))
+        what = self.win.part_titles().get(module) or module
+        dlg = Adw.AlertDialog(heading="Restore %s?" % what,
+                              body="%s on %s goes back to %s. What it has now is replaced." % (what, self.host, local_time(at)))
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", "Restore")
         dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
@@ -3592,11 +3596,16 @@ def meter_row(title, fraction, text):
     return row
 
 
-def tile(value, label, kind=None):
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, css_classes=["card", "ks-tile"])
+def tile(value, label, kind=None, then=None, tip=None):
+    """A number with what it counts. With `then` it is a button: a click goes where the number comes from."""
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, css_classes=["ks-tile"] + ([] if then else ["card"]))
     box.append(Gtk.Label(label=value, xalign=0, css_classes=["ks-tile-value"] + ([kind] if kind else [])))
     box.append(caption(label))
-    return box
+    if not then:
+        return box
+    b = Gtk.Button(child=box, css_classes=["card", "ks-tile-button"], tooltip_text=tip)
+    b.connect("clicked", lambda *_: then())
+    return b
 
 
 def flow(children, most):
@@ -6162,12 +6171,28 @@ class Window(Adw.ApplicationWindow):
         path = self.doc.path
         if not path:
             return
+        was = self.doc
         self.doc = FleetDoc(path)
         self.form_scope = None
         self.mark_dirty()
         if self.current_scope is not None:
             self.show_scope(self.current_scope)
-        self.toast("Changes discarded")
+        # (one click dropped everything that was not saved: for a few seconds it can be taken back)
+        toast = Adw.Toast(title="Changes discarded", button_label="Undo", timeout=8)
+        fresh = self.doc
+
+        def back(*_a):
+            if self.doc is not fresh or self.doc.dirty:
+                return                      # the file was read again meanwhile, or changed anew: that counts
+            self.doc = was
+            self.form_scope = None
+            self.mark_dirty()
+            if self.current_scope is not None:
+                self.show_scope(self.current_scope)
+        toast.connect("button-clicked", back)
+        self.undo_discard = back
+        self.toasts.add_toast(toast)
+        self.remember("Changes discarded")
 
     def confirm_discard(self, then):
         if self.area_dirty and not self.doc.dirty:
@@ -7388,14 +7413,21 @@ class Window(Adw.ApplicationWindow):
             store = ("plain files", "secrets on disk", "warn")
         else:
             store = ("locked", "secrets", "warn") if self.locked() else ("open", self.store_detail() or "secrets", None)
+        def machines(q=""):         # a tile leads to where its number comes from: the table, filtered
+            self.m_filter.set_text(q)
+            self.select_scope(":machines")
+        down = n["answers"] and n["online"] < n["hosts"]
         parts.append(flow([
-            tile("%d/%d" % (n["online"], n["hosts"]) if n["answers"] else "–", "machines online",
-                 "bad" if n["answers"] and n["online"] < n["hosts"] else None),
+            tile("%d/%d" % (n["online"], n["hosts"]) if n["answers"] else "–", "machines online", "bad" if down else None,
+                 lambda: machines("state:down" if down else ""), "The machines" + (" that are not reachable" if down else "")),
             tile("%d/%d" % (n["running"], n["expected"]) if n["answers"] else "–", "services running",
-                 "bad" if n["running"] < n["expected"] else None),
+                 "bad" if n["running"] < n["expected"] else None, lambda: self.select_scope(":services"), "The services"),
             tile(str(len(n["attention"])) if n["answers"] else "–", "to look at",
-                 "warn" if n["attention"] else "ok" if n["answers"] else None),
-        ] + ([tile(*n["backup"])] if n["backup"] else []) + [tile(store[0], store[1], store[2])], 5 if n["backup"] else 4))
+                 "warn" if n["attention"] else "ok" if n["answers"] else None,
+                 lambda: machines("state:bad state:down state:unlock state:warn" if n["attention"] else ""),
+                 "The machines that want a look"),
+        ] + ([tile(*n["backup"], lambda: self.select_scope(":backups"), "Backups")] if n["backup"] else [])
+            + [tile(store[0], store[1], store[2])], 5 if n["backup"] else 4))
         if self.store and not self.store.get("store"):
             g = Adw.PreferencesGroup(title="Protect your network's keys")
             row = Adw.ActionRow(use_markup=False, title="The keys lie on this computer as plain files",

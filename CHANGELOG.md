@@ -33,6 +33,11 @@
   VPN, its group). It was the one everyday task the app did not have. *Update now* and *Apply its
   profile* stay on the control page. Tried with a network nobody has installed yet (a computer
   into the file and out again) and with made-up reports; not with a control node.
+- **The app: Home's numbers are buttons** (machines online, services running, to look at, the
+  oldest backup): a click goes where the number comes from, the Machines table filtered for the
+  machines meant. **Discard** of changed settings can be taken back for a few seconds (*Undo* in
+  its message); one click dropped everything not saved. **Snapshots** names a part by what it is
+  ("Files (Nextcloud)"), not by its technical name.
 - **The Machines table's Parts column starts with what tells most** (page and app): the parts
   nearly every machine has (VPN connection, Web addresses, Backups) come last. Every row began
   with "VPN connection, Web a…", cut there.

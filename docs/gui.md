@@ -22,7 +22,8 @@ counted by their state, and the secret store has its lock.
 changed and not saved yet, with *Save* and *Discard*, and which
 machines have changes that are saved and not applied yet, with *Apply*.
 Settings, Access rules and Linked networks all save there, each on its own
-line; Ctrl+S saves all of them at once. *Save* and *Discard* also work while
+line; Ctrl+S saves all of them at once. After *Discard* of changed settings,
+*Undo* in the message brings them back for a few seconds. *Save* and *Discard* also work while
 a job runs; *Apply* waits for it. Disk unlock's switches, Locking and the
 app's Preferences take effect at once.
 
@@ -46,7 +47,8 @@ opens. `kiwi-server init` asks the same questions in a terminal.
 ## Home
 
 It counts machines, services and what needs a look, and says how old the oldest
-last backup is.
+last backup is. A click on a number goes where it comes from: the Machines table
+with the machines that are not reachable or want a look, Services, Backups.
 *How they are linked* is a picture of the network as a family tree. The masters
 stand on top: this network's master, its standby beside it (dashed) and every
 network linked to it (dotted, named with its master). Under them the machines

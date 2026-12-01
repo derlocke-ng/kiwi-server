@@ -21,6 +21,8 @@ counted by their state, and the secret store has its lock.
 **Changes** stand in a bar at the window's foot, from any place: what is
 changed and not saved yet, with *Save* (Ctrl+S) and *Discard*, and which
 machines have changes that are saved and not applied yet, with *Apply*.
+Settings, Access rules and Linked networks all save there. Disk unlock's
+switches, Locking and the app's Preferences take effect at once.
 
 **Find** (the field on top of the sidebar, Ctrl+K) takes a word and lists what
 has it: a machine or one of its tabs, an area, a part on a machine, a service

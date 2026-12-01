@@ -192,6 +192,46 @@ def script(win):
     yield from settled(400)
     win.host_stack.set_visible_child_name("overview")
 
+    if FRESH:           # Access rules with something to switch (the made-up network's file cannot be read by the real command)
+        at("Access rules: a change, and the window's bar")
+        win.select_scope(":access")
+        yield from settled(900)
+        area = win.area_bins["access"].get_child()
+        switches = [x for x in walk(area) if isinstance(x, Adw.SwitchRow)]
+        own = [x for x in walk(area) if isinstance(x, Gtk.Button) and x.get_label() == "Save" and x.get_visible()]
+        if not switches or own:
+            raise RuntimeError("Access rules: %d switches, its own Save shown: %s" % (len(switches), bool(own)))
+        switches[0].set_active(not switches[0].get_active())
+        said = [x.get_label() for x in walk(win.changes) if isinstance(x, (Gtk.Button, Gtk.Label))]
+        if "access" not in win.area_dirty or "Access rules: changes are not saved yet." not in said or "Save" not in said:
+            raise RuntimeError("a changed access rule does not show in the bar: %s" % said)
+        win.select_scope(gui.FLEET)                 # away and back: the change is still there
+        yield from settled(300)
+        win.select_scope(":access")
+        yield from settled(300)
+        if win.area_bins["access"].get_child() is not area:
+            raise RuntimeError("Access rules lost a change that was not saved when one looked elsewhere")
+        win.area_discard("access")
+        yield from settled(900)
+        if win.area_dirty or win.changes.get_visible() or win.area_bins["access"].get_child() is area:
+            raise RuntimeError("Discard left the changed access rules, or the bar")
+        at("Access rules: saved from the bar")      # the real command writes the rule into the network's file
+        first = [x for x in walk(win.area_bins["access"].get_child()) if isinstance(x, Adw.SwitchRow)][0]
+        want = not first.get_active()
+        first.set_active(want)
+        win.area_dirty["access"].save()
+        waited = 0
+        while "access" in win.area_dirty and waited < 40000:
+            yield 500
+            waited += 500
+        yield from settled(1500)
+        if "access" in win.area_dirty or win.current_scope != ":access":
+            raise RuntimeError("after saving the access rules: still not saved, or one is at %r" % win.current_scope)
+        again = [x for x in walk(win.area_bins["access"].get_child()) if isinstance(x, Adw.SwitchRow)]
+        if not again or again[0].get_active() != want:
+            raise RuntimeError("the access rule that was saved is not what the page shows afterwards")
+        BASE[0] = threading.active_count()
+
     at("Machines: the table")
     win.select_scope(":machines")
     yield from settled()

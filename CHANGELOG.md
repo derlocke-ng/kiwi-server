@@ -30,7 +30,10 @@
 - **The app: one bar for changes**, at the window's foot from any place: what is changed and not
   saved (*Save*, *Discard*), and which machines have changes that are saved and not applied
   (*Apply*). It replaces the Save icon that appeared top left and the reminder on the Overview;
-  *Discard* is new. Access rules and Linked networks still have their own *Save* (the next step).
+  *Discard* is new. Access rules and Linked networks save through it too: a change there shows in
+  the bar ("Access rules: changes are not saved yet"), stays while one looks elsewhere, and after
+  *Save* the page stays where it was. Their own Save buttons and the messages that vanished
+  ("Saved — apply the master and the nodes") are gone: the bar says which machines to apply.
 - **The app: Find (Ctrl+K).** One field on top of the sidebar for a machine or one of its tabs, an
   area, a part on a machine, a service to open, a setting (it leads to the section that holds it)
   or something to do ("update everything", "restart papaya", "back up lime", "add a phone"). The

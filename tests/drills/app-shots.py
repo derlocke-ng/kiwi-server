@@ -29,7 +29,7 @@ gui = importlib.util.module_from_spec(spec)
 loader.exec_module(gui)
 import gi  # noqa: E402
 gi.require_version("Gsk", "4.0")
-from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, GLib, Graphene, Gsk, Gtk  # noqa: E402
 
 SIZE = tuple(int(x) for x in os.environ["KIWI_SHOTS_SIZE"].split("x")) if os.environ.get("KIWI_SHOTS_SIZE") else None
 BASE, MADE = [0], []
@@ -121,6 +121,10 @@ def script(win):
         n += 1
         win.select_scope(gui.FLEET if key == "home" else "defaults" if key == "settings" else ":" + key)
         yield from settled(1200 if key in win.area_bins else 700)
+        if key == "devices":                        # a person's computer opened: what one can do with it
+            for row in [x for x in walk(win.area_bins[key].get_child()) if isinstance(x, Adw.ExpanderRow)][:1]:
+                row.set_expanded(True)
+            yield 400
         yield from shot("%02d-%s" % (n, key), win)
         if key in ("home", "machines", "services", "devices", "accounts", "access", "backups", "controllers"):
             whole("%02d-%s" % (n, key), win.pages.get_visible_child())

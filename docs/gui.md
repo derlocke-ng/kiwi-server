@@ -202,11 +202,13 @@ every machine with the disk it will wipe before it starts.
 
 *People's computers* (on *Devices*) lists the computers of people that are clients of the
 network ([machines.md](machines.md#peoples-computers)), each with what the control node
-last heard of it: on or away, its system, its VPN, its disk, its updates. *Add a computer…*
-asks for a name and whether it gets a place on the VPN, and then shows the one-time command
-that puts the network's agent on it; *Join command…* shows a new one, or the link for *Kiwi
-Agent*. The command and the reports come from the control node: without one, the computers
-are listed by name. *Update now* and *Apply its profile* are on the control page.
+last heard of it: on or away, its system, its VPN, its disk, its updates. A computer's row
+opens to what one can do with it: *Update now* and *Apply its profile* (orders its agent
+takes within a minute), *Join command* (a new one-time command that puts the network's
+agent on it, or the link for *Kiwi Agent*) and *Remove*. *Add a computer…* asks for a name
+and whether it gets a place on the VPN, and then shows the join command. The command, the
+orders and the reports go through the control node: without one, the computers are listed
+by name.
 
 *Add a phone or laptop* (on *Devices*) asks for a name and a group and shows the QR code
 and the file to import. *Only the network

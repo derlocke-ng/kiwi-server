@@ -183,12 +183,13 @@ def script(win):
             if not FRESH and key in ("accounts", "access", "devices"):  # the made-up network answers for them (madeup.py):
                 said = words(area)                              # people and who asked; groups, devices, a linked network;
                 if key == "devices":                            # people's computers and how the control node sees them
-                    said += [x.get_subtitle() or "" for x in walk(area) if isinstance(x, Adw.ActionRow)]
+                    said += [x.get_subtitle() or "" for x in walk(area) if isinstance(x, (Adw.ActionRow, Adw.ExpanderRow))]
+                    said += [x.get_title() or "" for x in walk(area) if isinstance(x, Adw.ActionRow)]
                 for word in {"accounts": ("The accounts", "anna", "Asked for an account", "emil"),
                              "access": ("family", "guests", "kiwi2", "annas-phone"),
                              "devices": ("People's computers", "annas-laptop", "on · Bluefin 43 · VPN kiwi-home · encrypted, opens by rings",
                                          "runs on annas-laptop's hardware", "a company's computer · has not joined yet",
-                                         "Add a computer…")}[key]:
+                                         "Add a computer…", "Update now", "Apply its profile", "Join command", "Remove")}[key]:
                     if not any(word in s for s in said):
                         raise RuntimeError("the area %s does not show %r: %s" % (title, word, [s for s in said if s][:16]))
                 if key == "devices":
@@ -200,14 +201,14 @@ def script(win):
                     win.locked = lambda: True
                     try:
                         area.fill_people()
-                        rows = [x.get_subtitle() or "" for x in walk(area) if isinstance(x, Adw.ActionRow)]
+                        rows = [x.get_subtitle() or "" for x in walk(area) if isinstance(x, Adw.ExpanderRow)]
                     finally:
                         win.locked = real_locked
                     if not any("secrets are locked" in s for s in rows):
                         raise RuntimeError("Devices with the secrets locked says %s" % rows)
                     win.render_current()
                     yield from settled(900)
-                    rows = [x.get_subtitle() or "" for x in walk(area) if isinstance(x, Adw.ActionRow)]
+                    rows = [x.get_subtitle() or "" for x in walk(area) if isinstance(x, Adw.ExpanderRow)]
                     if not any(s.startswith("on · Bluefin") for s in rows):
                         raise RuntimeError("Devices after the secrets opened again says %s" % rows)
                     at("Devices: a computer's join command")
@@ -456,7 +457,7 @@ def script(win):
             waited += 500
         yield from settled(900)
         area = win.area_bins["devices"].get_child()
-        rows = {x.get_title(): x.get_subtitle() for x in walk(area) if isinstance(x, Adw.ActionRow)}
+        rows = {x.get_title(): x.get_subtitle() for x in walk(area) if isinstance(x, Adw.ExpanderRow)}
         if "walk-laptop" not in rows or "control node" not in rows["walk-laptop"]:
             raise RuntimeError("a computer added: the file has %s, Devices shows %s" % (win.doc.data.get("clients"), rows))
         area.remove_computer("walk-laptop")

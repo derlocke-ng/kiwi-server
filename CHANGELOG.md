@@ -30,9 +30,10 @@
 - **The app: people's computers**, under Devices as on the page: each with what the control node
   last heard of it (on or away, system, VPN, disk, updates), *Join command…* (the one-time
   command, or the link for Kiwi Agent), *Remove*, and *Add a computer…* (a name, a place on the
-  VPN, its group). It was the one everyday task the app did not have. *Update now* and *Apply its
-  profile* stay on the control page. Tried with a network nobody has installed yet (a computer
-  into the file and out again) and with made-up reports; not with a control node.
+  VPN, its group). A computer's row opens to *Update now* and *Apply its profile* (orders through
+  the control node), *Join command* and *Remove*. It was the one everyday task the app did not
+  have. Tried with a network nobody has installed yet (a computer into the file and out again)
+  and with made-up reports; not with a control node.
 - **The app: Home's numbers are buttons** (machines online, services running, to look at, the
   oldest backup): a click goes where the number comes from, the Machines table filtered for the
   machines meant. **Discard** of changed settings can be taken back for a few seconds (*Undo* in

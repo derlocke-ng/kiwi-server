@@ -4746,16 +4746,28 @@ class DeviceDialog(Area):
         if self.people_locked and not why:
             why = "the network's secrets are locked: unlock them and its state shows"
         for name in sorted(have):
-            row = Adw.ActionRow(use_markup=False, title=name, subtitle_lines=3,
-                                subtitle=self.computer_line(have[name], (reports or {}).get(name) if reports is not None else None,
-                                                            why or ("no report of it yet" if reports is not None else "")))
-            join = Gtk.Button(label="Join command…", valign=Gtk.Align.CENTER, css_classes=["flat"],
-                              tooltip_text="A new one-time command that puts the network's agent on it")
-            join.connect("clicked", lambda _b, n=name: self.join_command(n))
-            drop = Gtk.Button(label="Remove", valign=Gtk.Align.CENTER, css_classes=["flat"])
-            drop.connect("clicked", lambda _b, n=name: self.ask_remove_computer(n))
-            row.add_suffix(join)
-            row.add_suffix(drop)
+            report = (reports or {}).get(name) if reports is not None else None
+            # a computer opens to what one can do with it, each with a sentence (four buttons do not fit its row)
+            row = Adw.ExpanderRow(use_markup=False, title=name, subtitle_lines=3,
+                                  subtitle=self.computer_line(have[name], report,
+                                                              why or ("no report of it yet" if reports is not None else "")))
+
+            def do(title, text, label, then, row=row):
+                r = Adw.ActionRow(use_markup=False, title=title, subtitle=text, subtitle_lines=3)
+                b = Gtk.Button(label=label, valign=Gtk.Align.CENTER)
+                b.connect("clicked", lambda *_: then())
+                r.add_suffix(b)
+                row.add_row(r)
+            agent = str(((report or {}).get("facts") or {}).get("agent") or "0")
+            if agent.isdigit() and int(agent) >= 2:     # (an older agent takes no orders: as on the page)
+                do("Update now", "Its system's update, now: rpm-ostree or apt. A new system image counts from its next start.",
+                   "Update", lambda n=name: self.order(n, "update"))
+                do("Apply its profile", "The network's CA and its VPN connection, set up again as the network says.",
+                   "Apply", lambda n=name: self.order(n, "profile"))
+            do("Join command", "A new one-time command that puts the network's agent on it: for a computer that has not "
+                               "joined, or whose agent is too old to renew itself.", "Show…", lambda n=name: self.join_command(n))
+            do("Remove", "The network refuses its reports from now on, and its place on the VPN goes.",
+               "Remove…", lambda n=name: self.ask_remove_computer(n))
             self.people.add(row)
             self.people_rows.append(row)
         add = Adw.ButtonRow(title="Add a computer…", start_icon_name="list-add-symbolic")
@@ -4903,6 +4915,22 @@ class DeviceDialog(Area):
 
     def join_command(self, name):
         ComputerJoinDialog(self.win, name).present(self.win)
+
+    def order(self, name, what):
+        """An order for a computer's agent, through the control node (`kiwi-server control order`): its
+        system's update now, or its profile applied again. The agent takes it with its next report, within
+        a minute; the command waits for what came of it, beside the window."""
+        win, path = self.win, self.win.doc.path
+        win.toast("Telling the control node: %s for %s…" % ("an update" if what == "update" else "its profile again", name))
+
+        def work():
+            rc, out, err = run_cli(win.cli, ["control", "order", path, name, what], timeout=300)
+            lines = [x.replace(":: ", "", 1).replace("error: ", "", 1) for x in (out + err).strip().splitlines() if x.strip()]
+            said = lines[-1] if lines else "%s: the control node did not answer" % name
+            if "join it first" in said or "belongs to no control node" in said:
+                said = "An order goes through the control node, which this network does not have here (Controllers)"
+            GLib.idle_add(lambda: (win.toast(said, None if rc == 0 else "warn"), False)[1])
+        threading.Thread(target=work, daemon=True).start()
 
     def ask_remove_computer(self, name):
         dlg = Adw.AlertDialog(heading="Remove %s?" % name,

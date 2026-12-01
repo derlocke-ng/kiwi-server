@@ -1,5 +1,15 @@
 # Getting started
 
+A network starts in one of three ways. All three ask the same questions and
+lead through the same steps: the master first, then one machine after the
+other.
+
+| You have | Start with |
+|---|---|
+| a Linux desktop | the app, **Kiwi Server**: *Start a new network* ([The desktop app](gui.md)) |
+| a terminal | `kiwi-server init` and `kiwi-server next` ([Make a fleet](#make-a-fleet)) |
+| only a phone or a Windows PC | [the starter stick](#without-a-linux-computer-the-starter-stick) |
+
 To see first what a network can look like and what each machine in it does:
 [Example setups](examples.md).
 

@@ -12,9 +12,13 @@
 # KIWI_PRIVATE_SESSION=1. Start broadwayd inside COMMAND, so it shares the folder. Afterwards
 # only what lives in that folder is stopped, unmounted and removed; then the desktop's document
 # portal mount is checked, and the portal restarted (and said) if it went missing.
+# Where there is no /run/user/$UID at all (a CI runner, a container) no desktop is there to keep
+# apart from: the throwaway folder is made under the temporary folder instead.
 set -eu
 uid=$(id -u)
 real=/run/user/$uid
+made=
+[ -d "$real" ] || { made=$(mktemp -d "${TMPDIR:-/tmp}/kiwi-run.XXXXXX"); real=$made; }
 [ $# -gt 0 ] || { echo "usage: tools/private-session.sh COMMAND [ARGS...]" >&2; exit 2; }
 command -v dbus-run-session >/dev/null || { echo "private-session: dbus-run-session is missing" >&2; exit 2; }
 had_doc=0; grep -q " $real/doc " /proc/mounts && had_doc=1
@@ -57,6 +61,7 @@ cleanup() {
         case "$m" in "$real/doc"|"$real/gvfs"|"$real/doc/"*|"$real/gvfs/"*) continue ;; "$rt"/*) fusermount -u -z "$m" 2>/dev/null ;; esac
     done < /proc/mounts
     case "$rt" in "$real"/kiwi-private.?*) rm -rf "$rt" ;; esac
+    case "$made" in "${TMPDIR:-/tmp}"/kiwi-run.?*) rm -rf "$made" ;; esac
     if [ "$had_doc" = 1 ] && ! grep -q " $real/doc " /proc/mounts; then
         systemctl --user restart xdg-document-portal.service
         echo "private-session: the desktop's $real/doc mount was gone: restarted xdg-document-portal.service" >&2

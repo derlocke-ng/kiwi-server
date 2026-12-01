@@ -1,6 +1,7 @@
-"""A made-up network for looking at the control page and the app: five machines that are fine,
-one that wants a look, one that does not answer. What `kiwi-server list` and `status` would say
-about them (`--porcelain`), and a fleet file with the same machines."""
+"""A made-up network for looking at the control page and the app: four machines that are fine,
+two that want a look, one that does not answer, one that is asleep (it runs only on demand).
+What `kiwi-server list` and `status` would say about them (`--porcelain`), and a fleet file
+with the same machines."""
 import os
 import time
 import json
@@ -39,7 +40,11 @@ MACHINES = [
      [{"level": "warn", "text": "the disk is not encrypted: whoever takes it can read everything on it", "key": "disk-plain",
        "hint": "Install it again with encryption when it suits you, or leave this warning out in its settings."}],
      facts(0.05, 4, (2, 0.7), [("/var", 29, 9)], 5, 8 * 3600)),
+    # off on purpose (on_demand): `status` says asleep, with no problem. The app had no word for
+    # that state and its look at every machine stopped on it (1 Dec 2026)
+    ("guava", "node", ["vpn-client", "reverse-proxy", "ai"], ["ai"], "asleep", [], {}),
 ]
+ASLEEP = "off: it runs only when someone starts it (on_demand; Wake starts it)"       # as cli.py's status says it
 
 
 # a company's size (docs/design/ui.md): KIWI_PREVIEW_MANY=1 adds 72 machines at five sites
@@ -130,8 +135,8 @@ def answers():
             f = dict(f, encryption="bound", tunnel={"container": "kn-vpn-client", "running": True, "mtu": 1376, "forward": True},
                      services=[{"name": "kn-" + m, "state": "active", "running": True, "status": "Up 4 days", "image": "",
                                 "health": "", "stack": True} for m in modules[:f["running"]]])
-        said.append({"host": name, "target": "core@%s.home" % name, "ok": state != "down", "state": state, "problems": problems, "notes": [], "facts": f,
-                     "output": ""})
+        said.append({"host": name, "target": "core@%s.home" % name, "ok": state not in ("down", "asleep"), "state": state, "problems": problems,
+                     "notes": [ASLEEP] if state == "asleep" else [], "facts": f, "output": ""})
     # two game servers on lychee: one played on, one asleep until someone joins
     for h, w in zip(hosts, said):
         if h["name"] == "lychee":
@@ -161,7 +166,7 @@ def answers():
             {"hosts": said})
 
 
-LABELS = {"id": "Accounts", "wg": "VPN devices (wg-easy)", "pihole": "Ad blocker (Pi-hole)", "portainer": "Containers (Portainer)",
+LABELS = {"ai": "Local AI", "id": "Accounts", "wg": "VPN devices (wg-easy)", "pihole": "Ad blocker (Pi-hole)", "portainer": "Containers (Portainer)",
           "git": "Git (Forgejo)", "control": "This page", "cloud": "Files (Nextcloud)", "vault": "Passwords (Vaultwarden)", "photos": "Photos", "paperless": "Documents (Paperless)",
           "git": "Git (Forgejo)"}
 
@@ -210,6 +215,8 @@ def fleet_yaml():
             lines += ["    standby:", "      sorbet-b: {address: 192.168.1.70}"]
         if name == "kumquat":                   # at a friend's
             lines += ["    network: {dhcp: true, site: friend}"]
+        if name == "guava":                     # a workstation's AI: on only when someone wants it
+            lines += ["    on_demand: true"]
     return "\n".join(lines) + "\n"
 
 

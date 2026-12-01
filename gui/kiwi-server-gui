@@ -59,6 +59,7 @@ CSS = b"""
 .ks-dot.bad  { background: @error_bg_color; }
 .ks-dot.down { background: none; box-shadow: inset 0 0 0 2px @error_bg_color; }
 .ks-dot.new  { background: none; box-shadow: inset 0 0 0 2px @accent_color; }
+.ks-dot.asleep { background: none; box-shadow: inset 0 0 0 2px alpha(currentColor, .35); }
 .ks-pill.new { background: alpha(@accent_bg_color, .24); color: @accent_color; }
 .ks-help { min-width: 22px; min-height: 22px; padding: 0; }
 .ks-tile { padding: 12px 16px; }
@@ -2689,8 +2690,14 @@ class ActivityDialog(Adw.Dialog):
                 g.add(row)
             page.add(g)
         if not shown:
-            page.add(Adw.StatusPage(title="Nothing here", description="Nothing of this kind in the last 30 days."
-                                    if self.host else "Nothing of this kind since the control node was last unlocked."))
+            words = ("Nothing of this kind in the last 30 days." if self.host
+                     else "Nothing of this kind since the control node was last unlocked.")
+            if not missing:
+                self.scroll.set_child(Adw.StatusPage(title="Nothing here", description=words))
+                return
+            g = Adw.PreferencesGroup()
+            g.add(plain_row("Nothing here", words))
+            page.add(g)
         self.scroll.set_child(page)
 
 
@@ -3241,7 +3248,14 @@ class DoctorDialog(Adw.Dialog):
 FLEET = ":fleet"        # the overview's scope: a colon cannot be in a host name
 POLL_SECONDS = 60
 WORDS = {"ok": "All good", "warn": "Needs a look", "bad": "Something is wrong", "down": "Unreachable",
-         "unknown": "Checking…", "new": "Not installed yet"}
+         "unknown": "Checking…", "new": "Not installed yet", "asleep": "Asleep"}
+
+
+def word_of(state):
+    """A state in words. One this app has no word for (a newer kiwi-server's) goes by its own name:
+    `asleep` had none, and a machine that was off on purpose stopped the app's look at every
+    machine, which then stayed on "Checking…" (1 Dec 2026)."""
+    return WORDS.get(state) or str(state).capitalize()
 NEW_PHASES = ("enroll", "build", "install", "bare")     # `list --porcelain`'s phases before a first apply
 ROLE_GROUPS = (("master", "Masters"), ("node", "Nodes"), ("bare", "Bare machines"))
 RECENT = os.path.join(GLib.get_user_config_dir(), "kiwi-server", "gui.json")
@@ -3859,7 +3873,7 @@ class HostRow(Gtk.ListBoxRow):
         st = win.status.get(name) or {}
         state = win.state_of(name)
         self.dot.set_css_classes(["ks-dot", state])
-        self.dot.set_tooltip_text(WORDS[state])
+        self.dot.set_tooltip_text(word_of(state))
         self.line.set_label(win.machine_line(name))
         self.line.set_tooltip_text(st.get("hostname") or "")
         problems = win.problems_of(name)
@@ -5839,9 +5853,11 @@ class Window(Adw.ApplicationWindow):
 
     def numbers(self):
         hosts = [h for h in self.doc.hosts() if not self.is_new(h)]
-        answers = [self.live[h] for h in hosts if h in self.live]
+        # asleep as it should be (its window, or one that runs only on demand): not expected online
+        awake = [h for h in hosts if (self.live.get(h) or {}).get("state") != "asleep"]
+        answers = [self.live[h] for h in awake if h in self.live]
         good = [a for a in answers if a["ok"]]
-        return {"hosts": len(hosts), "answers": len(answers), "online": len(good),
+        return {"hosts": len(awake), "asleep": len(hosts) - len(awake), "answers": len(answers), "online": len(good),
                 "running": sum(a["facts"]["running"] for a in good),
                 "expected": sum(a["facts"]["expected"] for a in good),
                 "attention": [(h, level, text) for h in hosts for level, text in self.problems_of(h)],
@@ -5902,7 +5918,7 @@ class Window(Adw.ApplicationWindow):
             return "secret store locked"
         if not n["answers"]:
             return "checking…" if self.polling else "%d hosts" % n["hosts"]
-        line = "%d of %d online" % (n["online"], n["hosts"])
+        line = "%d of %d online" % (n["online"], n["hosts"]) + (" · %d asleep" % n["asleep"] if n["asleep"] else "")
         return line + (" · %d to look at" % len(n["attention"]) if n["attention"] else " · all good")
 
     # ---- sidebar ----
@@ -6229,7 +6245,7 @@ class Window(Adw.ApplicationWindow):
                 line(i + 2, "Disk %s" % d["mount"] if len(f["disks"]) > 1 else "Disk", used, "%d %%" % (used * 100))
             body.append(grid)
         body.append(caption(self.machine_line(name)))
-        btn = Gtk.Button(child=body, css_classes=["card"], tooltip_text=WORDS[state])
+        btn = Gtk.Button(child=body, css_classes=["card"], tooltip_text=word_of(state))
         btn.connect("clicked", lambda *_: self.select_scope(name))
         return btn
 
@@ -6339,7 +6355,7 @@ class Window(Adw.ApplicationWindow):
         hero.append(big)
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         col.append(Gtk.Label(label=name, xalign=0, css_classes=["title-1"]))
-        word = "Secret store locked" if self.locked() else WORDS[state]
+        word = "Secret store locked" if self.locked() else word_of(state)
         col.append(caption(" · ".join(x for x in (word, st.get("hostname"), self.checked_line()) if x)))
         chips = [] if self.locked() else machine_chips(self.phase_of(name), st.get("modules"), f, st.get("applied"))
         if chips:                       # the page's chips: one look at the machine, part by part

@@ -4,6 +4,9 @@
 # `status` and `secrets status` are answered by the stand-in, the rest by this checkout.
 #
 #   tests/drills/app-preview.sh        then open http://127.0.0.1:8087   (Ctrl+C ends it)
+#   tests/drills/app-preview.sh WALK.py   the same network, and WALK.py drives the app instead of a
+#                                         person (tests/drills/app-walk.py: tests/test_app_starts.py)
+# KIWI_BROADWAY: Broadway's display number (7; the page is at port 8080 + it).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -24,13 +27,21 @@ case "\${1:-}" in
 esac
 STAND
 chmod +x "$r/bin/kiwi-server"
-XDG_RUNTIME_DIR="$r/rt" gtk4-broadwayd :7 &
+d=${KIWI_BROADWAY:-7}
+XDG_RUNTIME_DIR="$r/rt" gtk4-broadwayd --address 127.0.0.1 ":$d" >/dev/null 2>&1 &
 bw=$!
 trap 'kill $bw 2>/dev/null; rm -rf "$r"' EXIT
 sleep 1
-echo "http://127.0.0.1:8087   (Ctrl+C ends it)"
+walk=${1:-}
+[ -n "$walk" ] || echo "http://127.0.0.1:$((8080 + d))   (Ctrl+C ends it)"
 base=${PYTHONUSERBASE:-$HOME/.local}          # a throwaway HOME hides what pip put into the real one
 # the private session's own bus: the app is single-instance, and on the desktop's bus a running
 # Kiwi Server would be handed the made-up network instead of this one starting
-HOME="$r/home" PYTHONUSERBASE="$base" XDG_RUNTIME_DIR="$r/rt" GDK_BACKEND=broadway BROADWAY_DISPLAY=:7 \
+unset WAYLAND_DISPLAY DISPLAY
+if [ -n "$walk" ]; then     # no person: the walk opens the network itself and ends with 0 when nothing broke
+    HOME="$r/home" PYTHONUSERBASE="$base" XDG_RUNTIME_DIR="$r/rt" GDK_BACKEND=broadway BROADWAY_DISPLAY=":$d" \
+        PYTHONDONTWRITEBYTECODE=1 KIWI_SERVER_CLI="$r/bin/kiwi-server" python3 "$walk" "$root" "$r/fleet/fleet.yaml"
+    exit $?
+fi
+HOME="$r/home" PYTHONUSERBASE="$base" XDG_RUNTIME_DIR="$r/rt" GDK_BACKEND=broadway BROADWAY_DISPLAY=":$d" \
     KIWI_SERVER_CLI="$r/bin/kiwi-server" python3 "$root/gui/kiwi-server-gui" "$r/fleet/fleet.yaml"

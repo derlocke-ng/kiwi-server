@@ -36,7 +36,8 @@
 - **The app is also walked with a network nobody has installed yet** (`KIWI_PREVIEW=fresh
   tests/drills/app-preview.sh WALK`): made by `init --answers`, every command the real one, the
   whole of it without any network (bwrap). The made-up network has no machine that is not set up,
-  and a fresh start begins exactly there. `tests/test_app_starts.py` runs both walks.
+  and a fresh start begins exactly there. `tests/test_app_starts.py` runs both walks, CI too (its
+  `app` job is a privileged container for it: bwrap makes the empty network namespace there).
 - **The app: one bar for changes**, at the window's foot from any place: what is changed and not
   saved (*Save*, *Discard*), and which machines have changes that are saved and not applied
   (*Apply*). It replaces the Save icon that appeared top left and the reminder on the Overview;

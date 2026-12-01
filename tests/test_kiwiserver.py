@@ -12351,6 +12351,11 @@ class TestWeb(WebBase):
         self.assertIn("1 of 3 shown", there)
         self.assertIn("No machine matches", self.ask("/machines?q=site:nowhere")[1])
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+        # The end of this check starts a look of the page's own (Control._run), which writes what the
+        # stand-in for kiwi-server says into status.json: no machine at all. That look ran beside every
+        # line below and mostly ended after them; on CI it once ended before the Backups page was asked,
+        # which had then lost its machine (1 Dec 2026). No look beside the answers this test writes.
+        self.c.look = lambda: None
         status, where = self.ask("/run-many", [("csrf", csrf), ("action", "status"), ("host", "papaya"), ("host", "sorbet")])[:2]
         self.assertEqual(status, 303)
         self.assertEqual(self.c.job(where.rsplit("/", 1)[1])["hosts"], ["papaya", "sorbet"])

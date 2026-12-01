@@ -542,8 +542,8 @@ def script(win):
         BASE[0] = threading.active_count()
 
     at("a job while another runs")              # said, not dropped without a word
-    said, real_toast = [], win.toasts.add_toast
-    win.toasts.add_toast = lambda toast: said.append(toast.get_title())
+    said = []
+    win.toasts.add_toast = lambda toast: said.append(toast.get_title())     # (on the object, in front of its class's)
     win.busy, win._busy_msg = True, "Applying %s…" % node
     try:
         win.spawn(["status", FLEET], "Checking…")
@@ -552,7 +552,6 @@ def script(win):
         del win.toasts.add_toast
     if said != ["Applying %s is still running. Press this again when it is done." % node]:
         raise RuntimeError("a job started while another runs said %s" % said)
-    del real_toast
 
     at("the first set-up: what the app runs")   # never a command that could make media or install at a hoster
     ran, real = [], win.spawn

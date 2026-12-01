@@ -16,7 +16,8 @@ menu of the control page ([control.md](control.md)): *Home*, *Machines* and
 *Linked networks*; under *Safety* the *Backups*, *Recovery*, *Disk unlock* and
 *Controllers*; under *More* the *Activity*, *Settings*, *Module sources* and
 *Help*. Each is a page of the window. At the sidebar's foot the machines are
-counted by their state, and the secret store has its lock.
+counted by their state (a click on a count shows those machines), and the
+secret store has its lock.
 
 **Changes** stand in a bar at the window's foot, from any place: what is
 changed and not saved yet, with *Save* and *Discard*, and which
@@ -64,7 +65,8 @@ its lines and dims the rest; a click on a machine opens it, on a linked network
 *Linked networks*. The control page draws the same picture. Home also lists what
 comes next for every machine not installed yet: enroll, build, install, apply.
 
-*Needs attention* says, under each thing, what to do about it. A warning that is
+*Needs attention* says, under each thing, what to do about it, with a button
+where an area helps: *Recovery*, *Disk unlock*, *Backups*. A warning that is
 so on purpose (a disk left unencrypted, say) has *Leave it out*: the machine's
 setting `quiet` keeps it as a note from then on, and its settings bring it back.
 Something broken never goes quiet.
@@ -79,7 +81,7 @@ A number on the bell counts what came since it was last opened.
 The app runs `kiwi-server` for everything it does. What only reads (the list of machines,
 a machine's logins, the store's state) goes to one `kiwi-server agent` that the app starts
 and that ends with it: no new process for each click, and the list of machines is kept until
-the fleet's folder changes. Everything that changes something runs as a command of its own.
+the network's folder changes. Everything that changes something runs as a command of its own.
 
 ## Machines
 
@@ -149,7 +151,7 @@ tabs, the same as on the control page:
 | Area | What it holds |
 |---|---|
 | Services | every machine's services, each opened with a click; hidden-service addresses; *Logins…* |
-| Devices | the phones and laptops on your VPN, each with its code again and *Remove*; *Add a phone or laptop*; *People's computers*: how each is, its *Join command*, *Remove*, and *Add a computer…*; *This computer* |
+| Devices | the phones and laptops on your VPN, each with its code again and *Remove*; *Add a phone or laptop*; *People's computers*: how each is, and in its row *Update now*, *Apply its profile*, *Join command* and *Remove*; *Add a computer…*; *This computer* |
 | Accounts | the people of the network's services |
 | Access rules | which group of devices may reach what |
 | Linked networks | other networks linked to this one, and what each side opens |
@@ -190,7 +192,7 @@ a job or an apply there changes something, it asks within ten seconds instead
 of at the next minute. Without a
 control node, or when its word on a machine is older than 15 minutes, the
 machines are asked from here, over SSH and read-only. A machine is reached at
-its name, or at another address of it the fleet has already met, so `.home`
+its name, or at another address of it that an apply has met before, so `.home`
 names need not resolve on this computer; `apply --ssh` once introduces a new
 one.
 
@@ -199,8 +201,9 @@ sidebar locks it again.
 
 ## Actions
 
-*Apply*, *Build* and *Render* run the CLI and stream its output. *Build* lists
-every machine with the disk it will wipe before it starts.
+*Apply*, *Make install media* and *Render* run the CLI and stream its output.
+*Make install media* lists every machine with the disk it will wipe before it
+starts.
 
 *People's computers* (on *Devices*) lists the computers of people that are clients of the
 network ([machines.md](machines.md#peoples-computers)), each with what the control node
@@ -213,10 +216,11 @@ orders and the reports go through the control node: without one, the computers a
 by name.
 
 *Add a phone or laptop* (on *Devices*) asks for a name and a group and shows the QR code
-and the file to import. *Only the network
+and the file to import. The group offered first is the one a new device should
+get: one without the admin pages. *Only the network
 through the VPN* makes a split config, as `enroll --split` does; the dialog then shows the
 NetworkManager line that keeps the computer's own names (see
 [Joining the mesh](network.md#joining-the-mesh)).
 
-The GUI writes plain YAML: comments in a hand-written fleet file are not kept
+The app writes plain YAML: comments in a hand-written fleet file are not kept
 when it saves.

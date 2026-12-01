@@ -87,6 +87,17 @@ def close_dialogs(win):
         d.force_close()
 
 
+def words(w):
+    """What a page says in its groups and rows (titles and descriptions)."""
+    out = []
+    for x in walk(w):
+        if isinstance(x, Adw.PreferencesGroup):
+            out += [x.get_title() or "", x.get_description() or ""]
+        elif isinstance(x, Adw.PreferencesRow):
+            out.append(x.get_title() or "")
+    return out
+
+
 def sections(listbox):
     row, out = listbox.get_first_child() if listbox is not None else None, []
     while row is not None:
@@ -149,6 +160,12 @@ def script(win):
                     at("the area %s, filtered by %s" % (title, chip.get_label()))
                     chip.set_active(True)
                     yield from settled(200)
+            if not FRESH and key in ("accounts", "access"):     # the made-up network answers for both (madeup.py):
+                said = words(area)                              # people and who asked; groups, devices, a linked network
+                for word in {"accounts": ("The accounts", "anna", "Asked for an account", "emil"),
+                             "access": ("family", "guests", "kiwi2", "annas-phone")}[key]:
+                    if not any(word in s for s in said):
+                        raise RuntimeError("the area %s does not show %r: %s" % (title, word, [s for s in said if s][:12]))
 
     for typed, lands in (("time zone", "defaults"), (node, node), ("recov", ":recovery"), ("%s hist" % node[:3], node)):
         at("Find: %r" % typed)                  # Ctrl+K: one field for a machine, an area, a part, a setting, something to do
@@ -352,7 +369,9 @@ def script(win):
     prefs = gui.PreferencesDialog(win)
     prefs.present(win)
     yield from settled(500)
-    for page in [x for x in walk(prefs) if isinstance(x, Adw.PreferencesPage)]:
+    # (its own pages only: the dialog keeps one more inside, for what its search finds, which it
+    # refuses to show with a warning)
+    for page in [x for x in walk(prefs) if isinstance(x, Adw.PreferencesPage) and isinstance(x.get_parent(), Adw.ViewStack)]:
         at("Preferences, %s" % page.get_title())
         prefs.set_visible_page(page)
         yield from settled(250)

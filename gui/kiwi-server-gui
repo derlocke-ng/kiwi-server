@@ -1393,11 +1393,13 @@ class Area(Adw.Bin):
             if isinstance(w, Adw.HeaderBar):
                 w.set_show_start_title_buttons(False)
                 w.set_show_end_title_buttons(False)
-                if w.get_ancestor(Adw.NavigationView) is not None:  # (a step inside the area keeps its name and its way back)
-                    continue
-                w.set_show_title(False)
+                steps = w.get_ancestor(Adw.NavigationView)
+                if steps is not None and steps.is_ancestor(self):   # a step inside the area keeps its name and its way back
+                    continue                # (the window's own split view is a navigation view too when it is narrow)
+                own_title = w.get_title_widget()                    # Activity's filter is its bar's title: that stays
+                w.set_show_title(own_title is not None)
                 w.add_css_class("ks-areabar")
-                mine = []                   # what the area packed into its bar: not the bar's own back button
+                mine = [own_title] if own_title is not None else []     # what the area put into its bar: not the bar's own back button
                 for x in below(w):
                     if isinstance(x, (Gtk.Button, Gtk.MenuButton)):
                         above = x.get_parent()
@@ -4537,6 +4539,14 @@ class DeviceDialog(Area):
         self.note = Gtk.Label(wrap=True, xalign=0, visible=False, css_classes=["error"])
         box.append(self.note)
         box.append(self.go)
+        here = Adw.PreferencesGroup(title="This computer")
+        row = plain_row("Connect this computer", "Its place on your VPN: your services open from here. Only your network "
+                                                 "goes through it.")
+        connect = Gtk.Button(label="Connect…", valign=Gtk.Align.CENTER)
+        connect.connect("clicked", lambda *_: win.connect_dialog())
+        row.add_suffix(connect)
+        here.add(row)
+        box.append(here)
         self.have_rows = []
         self.fill()
         scroll = Gtk.ScrolledWindow(child=Adw.Clamp(child=box, maximum_size=640), hscrollbar_policy=Gtk.PolicyType.NEVER,
@@ -4972,7 +4982,8 @@ class Window(Adw.ApplicationWindow):
                          ("stack-host", self.show_stack), ("folder-host", self.open_folder),
                          ("remove-host", self.remove_host_dialog),
                          ("access", lambda: self.doc.path and self.select_scope(":access")), ("take-in", self.take_in_dialog),
-                         ("add-host", self.add_host_dialog), ("help", lambda: self.select_scope(":help")),
+                         ("add-host", self.add_host_dialog),
+                         ("help", lambda: self.select_scope(":help") if self.doc.path else self.help_dialog()),
                          ("machines", lambda: self.doc.path and self.select_scope(":machines")),
                          ("accounts", lambda: self.doc.path and self.select_scope(":accounts")),
                          ("activity", lambda: self.doc.path and self.select_scope(":activity")),
@@ -5104,6 +5115,7 @@ class Window(Adw.ApplicationWindow):
         self.pages.add_named(host_page, "host")
         self.pages.add_named(self.defaults_bin, "defaults")
         self.wanted_scope = None
+        self.areas_stale = set()            # areas to read again when the running job has ended
         self.pages.add_named(self.build_machines_page(), "machines")
         self.area_columns = {key: Column() for key in AREA_DRAWN + AREA_STILL}
         self.area_bins = {key: Adw.Bin(vexpand=True) for key in AREA_CLASSES}
@@ -5618,6 +5630,8 @@ class Window(Adw.ApplicationWindow):
         return False
 
     def open_path(self, path, sync=True):
+        # the same network read again (Access rules or Module sources wrote into its file): one stays where one was
+        was = self.current_scope if self.doc.path and os.path.abspath(self.doc.path) == os.path.abspath(path) else None
         try:
             self.doc = FleetDoc(path)
         except Exception as e:  # noqa: BLE001
@@ -5633,7 +5647,7 @@ class Window(Adw.ApplicationWindow):
         save_recent(recent)
         self.rebuild_recent(recent)
         self.title.set_subtitle(tilde(path))
-        self.rebuild_sidebar(FLEET)
+        self.rebuild_sidebar(was if was is not None and self.is_place(was) else FLEET)
         self.mark_dirty()
         self.set_actions_sensitive()
         if (self.doc.data or {}).get("module_sources"):     # their modules belong in the settings too
@@ -5909,7 +5923,14 @@ class Window(Adw.ApplicationWindow):
             scope = ":machines"
         return next((row for row in self.rows() if row.scope == scope), None)
 
+    def is_place(self, scope):
+        """An area, or a machine this network has. A name from elsewhere (a standby in the picture, a
+        machine that was discarded) is none: shown as a machine it would be written into the file, empty."""
+        return scope in (FLEET, "defaults") or self.area_of(scope) is not None or scope in self.doc.hosts()
+
     def select_scope(self, scope):
+        if scope is not None and not self.is_place(scope):
+            scope = FLEET
         row = self.row_of(scope)
         if row is None:
             scope, row = FLEET, self.listbox.get_row_at_index(0)
@@ -5947,6 +5968,8 @@ class Window(Adw.ApplicationWindow):
 
     # ---- pages ----
     def show_scope(self, scope):
+        if scope is not None and self.doc.path and not self.is_place(scope):
+            return self.select_scope(FLEET)
         self.current_scope = scope
         self.form_scope = self.history_scope = None
         key = self.area_of(scope)
@@ -6277,7 +6300,9 @@ class Window(Adw.ApplicationWindow):
             out.append({"name": h, "role": role, "standby_of": st.get("standby_of") or "",
                         "kind": machtable.kind(role, st.get("standby_of") or ""), "site": st.get("site") or "home",
                         "modules": st.get("modules") or [], "phase": self.phase_of(h), "stage": live.get("stage") or "",
-                        "state": "unknown" if self.locked() else live.get("state") or "unknown", "locked": bool(live.get("locked"))})
+                        # (it runs and its settings are not in order: "has a problem", as its page says, not "fine")
+                        "state": "unknown" if self.locked() else "bad" if self.phase_of(h) == "invalid" and not self.is_new(h)
+                        else live.get("state") or "unknown", "locked": bool(live.get("locked"))})
         return out
 
     def render_machines(self):
@@ -6498,7 +6523,7 @@ class Window(Adw.ApplicationWindow):
             b.connect("clicked", lambda *_: then())
             page.set_child(b)
             holder.set_child(page)
-        if self.locked():
+        if key == "recovery" and self.locked():
             return instead("changes-prevent-symbolic", "The secret store is locked",
                            "%s needs the network's secrets. Unlock them and it is here." % title, "Unlock", self.toggle_store)
         if key == "access" and self.doc.dirty:
@@ -6507,9 +6532,14 @@ class Window(Adw.ApplicationWindow):
         holder.set_child(AREA_CLASSES[key](self).in_window())
 
     def area_again(self, area):
+        """An area said it is done: it shows what is there now. When it started a job on its way out
+        (Linked networks' card, Disk unlock's switch), that is after the job: before, it read the old state."""
         for key, holder in self.area_bins.items():
             if holder.get_child() is area:
-                self.fill_area(key)
+                if self.busy:
+                    self.areas_stale.add(key)
+                else:
+                    self.fill_area(key)
         return False
 
     def go_row(self, group, title, subtitle, label, then, style=None):
@@ -6630,6 +6660,17 @@ class Window(Adw.ApplicationWindow):
         pick.connect("activated", sign)
         s.add(pick)
         return [g, s]
+
+    def help_dialog(self):
+        """Help where no network is open (the Welcome page): the same rows, as a dialog."""
+        page = Adw.PreferencesPage()
+        for g in self.help_parts():
+            page.add(g)
+        tb = Adw.ToolbarView(content=page)
+        tb.add_top_bar(Adw.HeaderBar())
+        dlg = Adw.Dialog(title="Help", content_width=560, content_height=640)
+        dlg.set_child(tb)
+        dlg.present(self)
 
     def help_parts(self):
         g = Adw.PreferencesGroup(title="Read", description="The documentation; a page opens in your browser.")
@@ -7905,6 +7946,12 @@ class Window(Adw.ApplicationWindow):
         else:
             self.toast("Done" if rc == 0 else "Failed — see the output")
         self.poll()
+        for key in list(self.areas_stale):      # what a job changed under an area
+            self.areas_stale.discard(key)
+            if self.area_of(self.current_scope) == key:
+                self.fill_area(key)
+            else:
+                self.area_bins[key].set_child(None)
         after, self._after_spawn = getattr(self, "_after_spawn", None), None
         if after:
             after()

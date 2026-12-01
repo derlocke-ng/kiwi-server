@@ -31,9 +31,11 @@ MACHINES = [
      facts(0.1, 2, (4, 1.1), [("/var", 480, 395)], 6, 6 * 3600)),
     ("quince", "node", ["vpn-client", "reverse-proxy", "vault", "gateway", "backup"], ["vault"], "warn",
      [{"level": "warn", "text": "Its last backup is 3 days old.", "key": "backup-old",
-       "hint": "Backups: Save it now, and look whether the backup machine answers."}], facts(0.4, 2, (4, 3.5), [("/var", 60, 51)], 5, 3 * 86400 + 4000)),
+       "hint": "Backups: Save now at this machine, and look whether the backup machine answers.",
+       "actions": [{"label": "Backups", "page": "/backups", "app": "backups"}]}], facts(0.4, 2, (4, 3.5), [("/var", 60, 51)], 5, 3 * 86400 + 4000)),
     ("medlar", "node", ["vpn-client", "reverse-proxy", "git", "onion", "tang"], ["git"], "down",
-     [{"level": "bad", "text": "It does not answer."}], {}),
+     [{"level": "bad", "text": "It does not answer.", "key": "unreachable",       # (with its button, as the real look says it)
+       "actions": [{"label": "Recovery", "page": "/recovery", "app": "recovery"}]}], {}),
     ("kumquat", "node", ["vpn-client", "reverse-proxy", "backup"], [], "ok", [],
      facts(0.2, 2, (2, 0.9), [("/var", 40, 12)], 3, 4 * 3600)),
     ("lime", "node", ["vpn-client", "dns", "reverse-proxy", "gateway", "tang", "backup"], ["pihole"], "warn",

@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- **The app, after an audit of the rebuilt window against the old one** (every action of the old
+  app looked up in the new one: none is gone; these were worse off, dead or misleading):
+  - *Needs attention* ▸ **Recovery** and **Disk unlock** did nothing (also before the rebuild: the
+    window was asked for an action under a name it does not have). They open their areas, and a
+    backup problem has its **Backups** button in the app too.
+  - **Ctrl+S** said "Saved" and left a changed access rule or linked network unsaved. It saves all
+    of them. *Save* and *Discard* in the bar stay usable while a job runs.
+  - **A button pressed while a job runs** did nothing and said nothing. It says which job is still
+    running.
+  - **Preview** ended in "Done" with nothing to read: its answer is the output, which now opens.
+    It is offered for a machine that is not set up again, and Find knows *Logins of …*,
+    *Snapshots of …* and *Move a part of …*.
+  - **In a narrow window every page was cut on the right**, buttons included: all pages were as
+    wide as the widest one (Machines). Each is as wide as itself; the walk measures every page
+    against the 480 px the app asks for.
+  - **SSH certificates** were left out of Controllers while the secrets were locked, and the window
+    waited for the command at every visit. The section is always there (locked: with *Unlock the
+    secrets*), is asked beside the window and follows the lock.
+  - **+** on top of the sidebar adds a machine with one click from any place, as before.
+  - *Open its settings* opens the settings (it opened the tab shown last). Module sources says
+    what Add, Update and Remove did. The control page is no longer listed as "This page".
+  - Words: a machine's backup is *Save now* in the app as on the page, the network's own *Save
+    it now*; the hint for an old backup named the wrong one of the two ("Save it now") and now
+    says "Save now at this machine". "the defaults" in three help texts (page and app) is
+    *Settings for every machine*.
 - **The app, Access rules: a machine's row says what its group gives it.** With *Every app* on, each
   machine's row said "nothing" (it named only what was switched on for that machine alone). It says
   "its pages, with Every app" or "all of it, with Everything on the VPN" now, and follows the

@@ -98,6 +98,19 @@ def words(w):
     return out
 
 
+def widest(top, limit):
+    """What makes a page too wide: the innermost widgets that need more than `limit` px, with what they say."""
+    out = []
+    for x in walk(top):
+        if not x.get_mapped() or x.measure(Gtk.Orientation.HORIZONTAL, -1)[0] <= limit:
+            continue
+        if any(c.get_mapped() and c.measure(Gtk.Orientation.HORIZONTAL, -1)[0] > limit for c in list(walk(x))[1:]):
+            continue
+        said = [c.get_label() for c in walk(x) if isinstance(c, (Gtk.Label, Gtk.Button)) and c.get_label()]
+        out.append("%s (%d px): %s" % (type(x).__name__, x.measure(Gtk.Orientation.HORIZONTAL, -1)[0], " | ".join(said)[:160]))
+    return out
+
+
 def sections(listbox):
     row, out = listbox.get_first_child() if listbox is not None else None, []
     while row is not None:
@@ -285,7 +298,70 @@ def script(win):
         if win.area_dirty or win.changes.get_visible():
             raise RuntimeError("Discard left the changed access rules, or the bar")
 
-    at("the first set-up: what the app runs")   # never a command that could make media or install at a hoster
+    at("what the audit of 1 Dec found")         # each of these did nothing, or something else than it said
+    from kiwiserver import facts as factsmod
+    for name in sorted({a["app"] for todo in factsmod.ACTIONS.values() for a in todo if a.get("app")}):
+        if win.lookup_action(name) is None:     # a button under Needs attention (Recovery, Disk unlock, Backups)
+            raise RuntimeError("Needs attention offers the action %r, which the window does not have" % name)
+    for label, lands in () if FRESH else (("Recovery", ":recovery"), ("Backups", ":backups")):
+        win.select_scope(gui.FLEET)             # Home ▸ Needs attention: the button leads to its area
+        yield from settled(500)
+        button = [x for x in walk(win.fleet_column.widget) if isinstance(x, Gtk.Button) and x.get_label() == label]
+        if not button:
+            raise RuntimeError("Needs attention has no button %s" % label)
+        button[0].emit("clicked")
+        yield from settled(500)
+        if win.current_scope != lands:
+            raise RuntimeError("Needs attention ▸ %s leads to %r" % (label, win.current_scope))
+    if not win.b_add.get_visible():
+        raise RuntimeError("no + in the sidebar's header to add a machine with one click")
+    found = {title for _kind, title, _where, _then in win.find_index()}
+    # (a machine nobody has installed yet has no logins, snapshots or parts to move; Preview it has)
+    for want in ("Preview %s" % node,) + (() if FRESH else ("Logins of %s…" % node, "Snapshots of %s…" % node,
+                                                           "Move a part of %s…" % node)):
+        if want not in found:
+            raise RuntimeError("Find does not know %r" % want)
+    real_locked = win.locked
+    win.locked = lambda: True
+    try:
+        groups = win.sshca_groups()
+    finally:
+        win.locked = real_locked
+    said = [x for g in groups for x in words(g)]
+    if [g.get_title() for g in groups] != ["SSH certificates"] or "Unlock the secrets" not in said:
+        raise RuntimeError("Controllers with the secrets locked: SSH certificates shows %s" % said)
+    if not FRESH:           # Ctrl+S saves an area's changes too (it said Saved and left a changed access rule)
+        win.select_scope(":access")
+        yield from settled(900)
+        area = win.area_bins["access"].get_child()
+        area.rows["family"]["apps"].set_active(False)
+        saved, real_save, real_area = [], win.save, area.save
+        win.save, area.save = (lambda: saved.append("settings") or True), (lambda: saved.append("access"))
+        win.busy = True
+        win.update_changes()
+        grey = [x.get_label() for x in walk(win.changes) if isinstance(x, Gtk.Button) and not x.get_sensitive()]
+        win.busy = False
+        try:
+            win.save_all()
+        finally:
+            win.save, area.save = real_save, real_area
+        if saved != ["access"] or grey:
+            raise RuntimeError("Ctrl+S with a changed access rule saved %s; greyed while a job runs: %s" % (saved, grey))
+        win.area_discard("access")
+        yield from settled(900)
+    at("a job while another runs")              # said, not dropped without a word
+    said, real_toast = [], win.toasts.add_toast
+    win.toasts.add_toast = lambda toast: said.append(toast.get_title())
+    win.busy, win._busy_msg = True, "Applying %s…" % node
+    try:
+        win.spawn(["status", FLEET], "Checking…")
+    finally:
+        win.busy, win._busy_msg = False, ""
+        del win.toasts.add_toast
+    if said != ["Applying %s is still running. Press this again when it is done." % node]:
+        raise RuntimeError("a job started while another runs said %s" % said)
+    del real_toast
+
     ran, real = [], win.spawn
     win.spawn = lambda args, msg: ran.append(list(args))
     try:
@@ -473,10 +549,27 @@ def script(win):
             if bool(shown(text)) != there:
                 raise RuntimeError("a %s window: the column %s is %s" % (size, text, "shown" if shown(text) else "not shown"))
         if compact:
-            for scope in (node, ":services", ":controllers", ":devices", gui.FLEET, ":machines"):
-                at("a narrow window, %s" % scope)
-                win.select_scope(scope)
-                yield from settled()
+            # every place fits the narrowest window the app asks for (480): a page wider than that is cut
+            # on the right, its buttons with it (one wide page once cut all of them: the stack of pages
+            # was as wide as its widest)
+            places = [gui.FLEET if key == "home" else "defaults" if key == "settings" else ":" + key
+                      for key, _t, _p, _g in gui.areasmod.keys()] + [node, master]
+            for scope in places:
+                for tab in ("overview", "services", "settings", "backups", "history") if scope in (node, master) else (None,):
+                    at("a narrow window, %s%s" % (scope, " " + tab if tab else ""))
+                    win.select_scope(scope)
+                    if tab:
+                        win.host_stack.set_visible_child_name(tab)
+                    yield from settled()
+                    # (the page beside the sidebar: in a window that narrow the sidebar is folded away,
+                    # which this window, said to be narrow, is not)
+                    least = win.content_page.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+                    if least > 480:
+                        raise RuntimeError("a narrow window: %s%s needs %d px, the window may be 480. Too wide: %s"
+                                           % (scope, " " + tab if tab else "", least, "; ".join(widest(win.content_page, 440)[:5])))
+            win.host_stack.set_visible_child_name("overview")
+            win.select_scope(":machines")
+            yield from settled()
 
 
 def main():
@@ -488,6 +581,8 @@ def main():
         if win is not None:                     # no "unsaved changes" question on the way out
             win.doc.dirty = False
             win.busy = False
+        if os.environ.get("KIWI_WALK_PLACES"):      # each place by name: to see what a change to the walk added
+            print("\n".join("  " + s for s in SEEN))
         print("app-walk: %d places" % len(SEEN))
         for e in ERRORS:
             print("\nERROR %s" % e)

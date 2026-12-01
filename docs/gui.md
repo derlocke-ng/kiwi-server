@@ -6,7 +6,7 @@ need, asks where the master runs and what your machine at home does, and
 checks each answer before it goes on. What has an answer that works sits
 under **More settings**. Then **Getting started** lists your machines, the master first, with one sentence
 and one button each. When they run, **What next** offers the phone, backups
-and a home server that looks after everything. **Join one with an invite
+and a control node that looks after everything. **Join one with an invite
 link** takes a link from a network's control page ([control.md](control.md)).
 
 **Kiwi Server** in the app grid opens the network you had last. The sidebar on
@@ -19,10 +19,15 @@ menu of the control page ([control.md](control.md)): *Home*, *Machines* and
 counted by their state, and the secret store has its lock.
 
 **Changes** stand in a bar at the window's foot, from any place: what is
-changed and not saved yet, with *Save* (Ctrl+S) and *Discard*, and which
+changed and not saved yet, with *Save* and *Discard*, and which
 machines have changes that are saved and not applied yet, with *Apply*.
-Settings, Access rules and Linked networks all save there. Disk unlock's
-switches, Locking and the app's Preferences take effect at once.
+Settings, Access rules and Linked networks all save there, each on its own
+line; Ctrl+S saves all of them at once. *Save* and *Discard* also work while
+a job runs; *Apply* waits for it. Disk unlock's switches, Locking and the
+app's Preferences take effect at once.
+
+One job runs at a time. A button pressed while one runs says which job is
+still running; press it again when that one is done.
 
 **Find** (the field on top of the sidebar, Ctrl+K) takes a word and lists what
 has it: a machine or one of its tabs, an area, a part on a machine, a service
@@ -63,7 +68,7 @@ setting `quiet` keeps it as a note from then on, and its settings bring it back.
 Something broken never goes quiet.
 
 **Messages.** The bell at the top right keeps everything the app said, with its
-time and fleet, also after the app is closed: its short messages at the bottom
+time and network, also after the app is closed: its short messages at the bottom
 vanish after a few seconds. New and gone warnings of the machines go there too.
 A number on the bell counts what came since it was last opened.
 
@@ -94,7 +99,8 @@ Above the table:
 - **Update everything…**, **Add a machine** (a new one with the next free fruit,
   or fruit dish for a master, as its name; or one that waits to be taken in)
   and, behind the dots, *Render every machine* and *Make install media for
-  every machine…*.
+  every machine…*. The **+** on top of the sidebar adds a new machine from
+  any place.
 
 Ticking machines shows *Check*, *Preview* and *Apply* for the ticked ones.
 
@@ -112,7 +118,8 @@ tabs, the same as on the control page:
 - **Overview**: what needs attention and what comes next; four numbers (how
   long it has been on, processor, memory, the fullest disk); *What you can do*,
   each with a sentence that says what it does: *Check now*, *Preview* (shows
-  what Apply would change, changes nothing), *Apply*, *Restart*, *Switch off*;
+  what Apply would change in the output at the window's foot, changes
+  nothing), *Apply*, *Restart*, *Switch off*;
   and, folded, the details: its system, its addresses, what is installed, what
   happens to its parts when it stops.
 - **Services**: every service to open with a click, hidden-service addresses,
@@ -128,7 +135,7 @@ tabs, the same as on the control page:
   games, the network's own), each with its whole description, what it needs and
   a switch; a field finds one by a word. Every field shows what it inherits;
   its "?" says what it is for.
-- **Backups**: its last backup, *Back up now*, *Snapshots* with *Restore*, and
+- **Backups**: its last backup, *Save now*, *Snapshots* with *Restore*, and
   its parts on other machines (*Move…*, *Switch*).
 - **History**: what was done to it and what it did itself, newest first:
   applies, backups, updates, starts.
@@ -142,7 +149,7 @@ tabs, the same as on the control page:
 | Accounts | the people of the network's services |
 | Access rules | which group of devices may reach what |
 | Linked networks | other networks linked to this one, and what each side opens |
-| Backups | *The network itself* (save it now, save a copy, bring one back from a copy), then each machine's last backup with *Back up now* and *Snapshots* |
+| Backups | *The network itself* (save it now, save a copy, bring one back from a copy), then each machine's last backup with *Save now* and *Snapshots* |
 | Recovery | what would be lost if something broke today, and what to do about each gap |
 | Disk unlock | which machine opens whose disk, and what happens after a power cut |
 | Controllers | the computers that manage the network: add one, a synced folder, the control node; *Sync now* and *Compare with the other copy*; this computer's *Locking*; a lost or stolen computer; SSH certificates |
@@ -189,7 +196,7 @@ sidebar locks it again.
 ## Actions
 
 *Apply*, *Build* and *Render* run the CLI and stream its output. *Build* lists
-every host with the disk it will wipe before it starts.
+every machine with the disk it will wipe before it starts.
 
 *Add a phone or laptop* (on *Devices*) asks for a name and a group and shows the QR code
 and the file to import. *Only the network

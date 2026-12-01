@@ -144,8 +144,8 @@ def script(win):
     for box in [x for x in walk(win.m_body.widget) if isinstance(x, Gtk.CheckButton) and x.get_sensitive()][:3]:
         box.set_active(True)
     yield from settled(300)
-    if not win.ticked or not win.m_bar.get_visible():
-        raise RuntimeError("ticking machines shows no bar for them (%s)" % sorted(win.ticked))
+    if not win.ticked or not all(b.get_sensitive() for b in win.m_bar_buttons):
+        raise RuntimeError("ticking machines does not offer Check, Preview and Apply for them (%s)" % sorted(win.ticked))
     win.ticked.clear()
     win.render_machines()
     yield 200

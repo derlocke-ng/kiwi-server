@@ -1296,6 +1296,10 @@ class Form:
                 g.set_visible(any_fits)
         find.connect("search-changed", found)
         self.parts_find, self.parts_rows = find, rows
+        find.connect("search-changed", lambda *_: setattr(self, "parts_query", find.get_text()))
+        if getattr(self, "parts_query", ""):        # a part was switched: the list is new, what was looked for is not
+            find.set_text(self.parts_query)
+            found()
         return groups
 
     def _field(self, path, s, default):
@@ -6721,9 +6725,13 @@ class Window(Adw.ApplicationWindow):
         for title, fields in BASE_GROUPS:
             section = "base:Advanced" if title in ADVANCED_SECTIONS else "base:" + title
             for f in fields:
+                kind = f.get("scope", "all")
+                if kind == "host" and here == "defaults":
+                    continue                # a machine's own (its hostname): found when one looks at a machine
+                where = "defaults" if kind == "defaults" else here
                 out.append(("setting", f["label"], "%s, %s" % (SECTION_LABELS.get(title, title),
-                                                               "of %s" % here if here != "defaults" else "for every machine"),
-                            lambda section=section: self.open_settings(here, section)))
+                                                               "of %s" % where if where != "defaults" else "for every machine"),
+                            lambda section=section, where=where: self.open_settings(where, section)))
         return out
 
     def find_changed(self):

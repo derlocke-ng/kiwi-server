@@ -22,7 +22,12 @@
   hoster kiwi-server installs at is installed there from the list (*Install it at netcup…*; the
   guide spoke of a USB stick for every machine); *Set it up* gives a waiting machine its key
   first and sets it up a minute later by itself; a machine whose address the router gives is
-  asked for as before and reached with the new `kiwi-server next FLEET HOST --at ADDRESS`.
+  asked for as before and reached with the new `kiwi-server next FLEET HOST --at ADDRESS` (an
+  address, or its name on the home network). *Set it up* and its follow-up run `next` with the
+  new `--set-up`: the machine's key and its set-up only. Without it `next --yes` installs a rented
+  server anew when it does not answer at that moment, which is right for *Install it at …* and
+  wrong for a button that says *Set it up*. A hoster's sign-in page opens in the browser instead
+  of its link standing unread in the output.
 - **The app is also walked with a network nobody has installed yet** (`KIWI_PREVIEW=fresh
   tests/drills/app-preview.sh WALK`): made by `init --answers`, every command the real one, the
   whole of it without any network (bwrap). The made-up network has no machine that is not set up,

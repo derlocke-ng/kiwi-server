@@ -232,6 +232,16 @@ def script(win):
             raise RuntimeError("the access rule that was saved is not what the page shows afterwards")
         BASE[0] = threading.active_count()
 
+    at("the first set-up: what the app runs")   # never a command that could make media or install at a hoster
+    ran, real = [], win.spawn
+    win.spawn = lambda args, msg: ran.append(list(args))
+    try:
+        win.first_setup(node, "192.168.1.50")
+    finally:
+        win.spawn = real
+    if ran != [["next", FLEET, node, "--yes", "--set-up", "--at", "192.168.1.50"]]:
+        raise RuntimeError("Set it up runs %s" % ran)
+
     at("Machines: the table")
     win.select_scope(":machines")
     yield from settled()

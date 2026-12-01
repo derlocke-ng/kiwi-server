@@ -8032,14 +8032,24 @@ class Window(Adw.ApplicationWindow):
                                                  "Applying %s…" % ", ".join([host] + others))))
         dlg.present(self)
 
+    def first_setup(self, host, address):
+        """The first set-up of a machine, where it answers: `next … --set-up`, as the page's Set it up.
+        A machine installed encrypted waits at its first start for the one-time key of its media and
+        gets it first; then, or when it runs already, its role (`apply --ssh … --new-host-key`: a key
+        remembered for this address is from an older install). `apply` alone, which this was, has no
+        first step for a waiting machine. --set-up: this never makes media and never installs at a
+        hoster; without it `next --yes` installs a rented server anew when it does not answer."""
+        self.spawn(["next", self.doc.path, host, "--yes", "--set-up"] + (["--at", address] if address else []),
+                   "Setting up %s…" % host)
+
     def install_at(self, host, provider):
         """A server at a hoster kiwi-server can drive: installed there in one go (`kiwi-server next`), asked first."""
         if not self.ensure_saved():
             return
         dlg = Adw.AlertDialog(heading="Install %s at %s now?" % (host, provider),
                               body="Everything on that server is erased. Kiwi Server makes its install media, installs "
-                                   "the server from them and starts it. If you are not signed in at %s yet, a page of "
-                                   "your browser asks for it first." % provider)
+                                   "the server from them and starts it. If you are not signed in at %s yet, its sign-in "
+                                   "page opens in your browser first." % provider)
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", "Install")
         dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
@@ -8049,17 +8059,20 @@ class Window(Adw.ApplicationWindow):
         dlg.present(self)
 
     def set_up_in_a_minute(self, args):
-        """`next` gave a machine its disk's key and it starts now: its set-up is the same command
-        again, a minute later, without anyone pressing a button (three times at most)."""
+        """`next` gave a machine its disk's key, or installed it at its hoster, and it starts now: its
+        set-up follows a minute later without anyone pressing a button (three times at most). Always
+        with --set-up: the follow-up must never install anything (a server that is slow to start
+        would be erased and installed again)."""
+        args = [a for a in args if a != "--set-up"] + ["--set-up"]
         host = args[2]
         tries = getattr(self, "_setup_tries", {})
         tries[host] = tries.get(host, 0) + 1
         self._setup_tries = tries
         if tries[host] > 3:
-            self.toast("%s got its disk's key and does not come up" % host, "warn",
-                       "Look at its screen, then press Set it up again.")
+            tries.pop(host, None)
+            self.toast("%s does not come up" % host, "warn", "Look at its screen, then press Set it up again.")
             return
-        self.toast("%s got its disk's key and starts. Its set-up follows in a minute." % host)
+        self.toast("%s starts now. Its set-up follows in a minute." % host)
         gen = self.generation
 
         def again():
@@ -8096,13 +8109,7 @@ class Window(Adw.ApplicationWindow):
             if not address:
                 self.toast("Its address is needed for the first setup")
                 return
-            # `next`, as the page's Set it up: a machine installed encrypted waits at its first start for
-            # the one-time key of its media, and gets it first; then, or when it runs already, its role
-            # (`apply --ssh … --new-host-key`: a key remembered for this address is from an older install).
-            # `apply` alone, which this was, has no first step for a waiting machine.
-            known = self.first_address(host)
-            self.spawn(["next", self.doc.path, host, "--yes"] + ([] if address == known else ["--at", address]),
-                       "Setting up %s…" % host)
+            self.first_setup(host, address)
         dlg.connect("response", go)
         dlg.present(self)
 
@@ -8202,7 +8209,7 @@ class Window(Adw.ApplicationWindow):
 
         def worker():
             GLib.idle_add(self.append_log, "\n$ %s\n" % " ".join(shlex.quote(c) for c in cmd))
-            rc, said = 1, []
+            rc, said, sign_in = 1, [], False
             try:
                 proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         text=True, stdin=subprocess.DEVNULL, start_new_session=True)
@@ -8210,6 +8217,11 @@ class Window(Adw.ApplicationWindow):
                 for line in proc.stdout:
                     said.append(line)
                     GLib.idle_add(self.append_log, line)
+                    # a hoster's sign-in ("Open this page and sign in to netcup:" and its link on the next
+                    # line): nobody reads the closed output, so the page is opened, as the wizard does
+                    if sign_in and line.strip().startswith("https://"):
+                        GLib.idle_add(self.open_sign_in, line.strip())
+                    sign_in = line.startswith("Open this page and sign in to ")
                     if self.jobs and self._job_steps and re.match(r":: \S+: applied\s*$", line):
                         GLib.idle_add(self.jobs.step)
                 rc = proc.wait()
@@ -8218,6 +8230,12 @@ class Window(Adw.ApplicationWindow):
             self._proc = None
             GLib.idle_add(self.after_spawn, rc, "".join(said[-40:]), list(args))
         threading.Thread(target=worker, daemon=True).start()
+
+    def open_sign_in(self, url):
+        Gtk.UriLauncher.new(url).launch(self, None, None)
+        self.toast("Sign in at your hoster: its page is open in your browser", None,
+                   "The job waits for it. The link is in the output too.")
+        return False
 
     def stop_task(self):
         """Stop what is running: the command and everything it started. A second press does not ask."""
@@ -8238,9 +8256,14 @@ class Window(Adw.ApplicationWindow):
         self.set_busy(False, "")
         if rc != 0 and args[:1] == ["apply"] and "host key is not the one on record" in said:
             self.other_host_key(args, said)
-        elif rc == 0 and args[:1] == ["next"] and "Run this again in a minute to set it up" in said:
+        elif rc == 0 and args[:1] == ["next"] and len(args) > 2 and "Run this again in a minute to set it up" in said:
             self.set_up_in_a_minute(args)
+        elif rc != 0 and args[:1] == ["next"] and "--set-up" in args and getattr(self, "_setup_tries", {}).get(args[2]) \
+                and "does not answer" in said:
+            self.set_up_in_a_minute(args)       # still starting: once more in a minute (three times at most)
         else:
+            if args[:1] == ["next"] and len(args) > 2:
+                getattr(self, "_setup_tries", {}).pop(args[2], None)
             self.toast("Done" if rc == 0 else "Failed — see the output")
         self.poll()
         after, self._after_spawn = getattr(self, "_after_spawn", None), None

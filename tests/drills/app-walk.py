@@ -33,6 +33,8 @@ loader.exec_module(gui)
 from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
 ERRORS, SEEN, WHERE, BASE = [], [], ["starting"], [0]
+# what says so in a message instead of a dialog here: this network is on no other computer yet
+NO_DIALOG = ("Compare with the other copy",)
 
 
 def caught(kind, value, tb):
@@ -124,7 +126,11 @@ def script(win):
             if not isinstance(area, gui.AREA_CLASSES[key]):
                 raise RuntimeError("the area %s holds %r" % (title, area))
             if isinstance(area, gui.ActivityDialog):    # each of its filters: one of them has nothing to show
-                for chip in [x for x in walk(area) if isinstance(x, Gtk.ToggleButton)]:
+                chips = [x for x in walk(area) if isinstance(x, Gtk.ToggleButton)]
+                if len(chips) < 2 or not all(x.get_mapped() for x in chips):
+                    raise RuntimeError("Activity as a page has lost its filter: %d shown of %d"
+                                       % (sum(x.get_mapped() for x in chips), len(chips)))
+                for chip in chips:
                     at("the area %s, filtered by %s" % (title, chip.get_label()))
                     chip.set_active(True)
                     yield from settled(200)
@@ -276,6 +282,8 @@ def script(win):
         opener()
         yield from settled(500)
         d = win.get_visible_dialog()
+        if d is None and name not in NO_DIALOG:     # (a check that passed with nothing opened: the review of this walk)
+            raise RuntimeError("%s opened nothing" % name)
         if d is not None and isinstance(d.get_child(), gui.ActivityDialog):   # a machine's History: each of its filters
             for chip in [x for x in walk(d) if isinstance(x, Gtk.ToggleButton)]:
                 at("the dialog %s, filtered by %s" % (name, chip.get_label()))
@@ -301,13 +309,27 @@ def script(win):
     close_dialogs(win)
     yield 300
 
-    at("a narrow window")
-    win.set_default_size(480, 820)
-    yield 700
-    for scope in (":machines", "papaya", ":services", ":controllers", gui.FLEET):
-        at("a narrow window, %s" % scope)
-        win.select_scope(scope)
-        yield from settled()
+    # A smaller window: what the app does when it gets one (a window without a screen keeps the size
+    # it started with, so the two sizes are said to it; tests/drills/app-shots.py draws a narrow one).
+    def shown(text):
+        return [x for x in walk(win.m_body.widget) if isinstance(x, Gtk.Label) and x.get_label() == text and x.get_visible()]
+    win.select_scope(":machines")
+    yield from settled()
+    for size, medium, compact, columns in (("medium", True, False, {"PARTS": False, "USE": True}),
+                                           ("narrow", True, True, {"PARTS": False, "USE": False}),
+                                           ("wide", False, False, {"PARTS": True, "USE": True})):
+        at("a %s window: the table's columns" % size)
+        win.set_medium(medium)
+        win.set_compact(compact)
+        yield from settled(300)
+        for text, there in columns.items():
+            if bool(shown(text)) != there:
+                raise RuntimeError("a %s window: the column %s is %s" % (size, text, "shown" if shown(text) else "not shown"))
+        if compact:
+            for scope in ("papaya", ":services", ":controllers", ":devices", gui.FLEET, ":machines"):
+                at("a narrow window, %s" % scope)
+                win.select_scope(scope)
+                yield from settled()
 
 
 def main():

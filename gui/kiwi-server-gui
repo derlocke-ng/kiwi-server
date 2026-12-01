@@ -1407,6 +1407,8 @@ class Area(Adw.Bin):
     what a dialog is asked (a title, a size, present, close), so the same class opens as a dialog
     where one is wanted beside a page: a machine's History."""
 
+    staged = False      # its changes wait for Save: as a page, in the window's bar for changes (Access rules, Linked networks)
+
     def __init__(self, title="", content_width=-1, content_height=-1, **_kw):
         super().__init__(hexpand=True, vexpand=True)
         self.area_title, self.area_size, self.area_dialog, self.as_page = title, (content_width, content_height), None, False
@@ -1415,12 +1417,31 @@ class Area(Adw.Bin):
         super().set_child(child)
         if self.as_page:
             self.trim()
+            self.watch()
 
     def in_window(self):
         """As a page: the window's header says where one is, so this one's own bar keeps its buttons only."""
         self.as_page = True
         self.trim()
+        self.watch()
         return self
+
+    def watch(self):
+        """A staged area says so when something in it was changed: the window's bar then offers Save and Discard for it."""
+        if not self.staged:
+            return
+
+        def changed(*_):
+            win = self.get_root()
+            if hasattr(win, "area_changed"):
+                win.area_changed(self)
+        for w in below(self.get_child()):
+            signal = ("notify::active" if isinstance(w, Adw.SwitchRow) else "changed" if isinstance(w, Adw.EntryRow)
+                      else "notify::selected" if isinstance(w, Adw.ComboRow) else "toggled" if isinstance(w, Gtk.CheckButton)
+                      else None)
+            if signal and not getattr(w, "ks_watched", False):
+                w.ks_watched = True
+                w.connect(signal, changed)
 
     def trim(self):
         for w in below(self.get_child()):
@@ -1440,8 +1461,9 @@ class Area(Adw.Bin):
                             above = above.get_parent()
                         if above is w:
                             mine.append(x)
-                for x in mine:              # the window's Refresh asks an area again
-                    if isinstance(x, Gtk.Button) and x.get_icon_name() == "view-refresh-symbolic":
+                for x in mine:              # the window's Refresh asks an area again; a staged area's Save is in the window's bar
+                    if isinstance(x, Gtk.Button) and (x.get_icon_name() == "view-refresh-symbolic"
+                                                      or (self.staged and x.get_label() == "Save")):
                         x.set_visible(False)
                 w.set_visible(any(x.get_visible() for x in mine))
 
@@ -1910,6 +1932,7 @@ class LoginsDialog(Adw.Dialog):
 
 
 class FederationDialog(Area):
+    staged = True
     """The partner networks in federation.yaml and what each may reach here."""
 
     def __init__(self, win):
@@ -2004,7 +2027,8 @@ class FederationDialog(Area):
         with open(self.path, "w") as fh:
             fh.write(text)
         self.close()
-        self.win.toast("Saved — apply the master and the nodes")
+        # (as a page the window's bar says which machines wait for an apply, once the look has seen it)
+        self.win.toast("Saved" if self.as_page else "Saved — apply the master and the nodes")
 
     def save_ca(self, name):
         path = self.win.doc.path
@@ -2073,6 +2097,7 @@ class FederationDialog(Area):
 
 
 class AccessDialog(Area):
+    staged = True
     """Who may reach what: the VPN's groups and the linked networks, ticked per machine and
     service. Reads and writes through `kiwi-server access`, as the control page does."""
 
@@ -2316,7 +2341,12 @@ class AccessDialog(Area):
         def saved():
             self.close()
             self.win.open_path(path, sync=False)        # the fleet file changed under the app
-            self.win.toast("Saved — apply the master, and the machines whose services are named")
+            if self.as_page:                            # and one stays where one was; the bar says what to apply
+                self.win.area_dirty.pop("access", None)
+                self.win.select_scope(":access")
+                self.win.toast("Saved")
+            else:
+                self.win.toast("Saved — apply the master, and the machines whose services are named")
             return False
         threading.Thread(target=work, daemon=True).start()
 
@@ -5151,6 +5181,7 @@ class Window(Adw.ApplicationWindow):
         self.pages.add_named(host_page, "host")
         self.pages.add_named(self.defaults_bin, "defaults")
         self.wanted_scope = None
+        self.area_dirty = {}                # the staged areas with changes not saved: {key: the area}
         self.pages.add_named(self.build_machines_page(), "machines")
         self.area_columns = {key: Column() for key in AREA_DRAWN + AREA_STILL}
         self.area_bins = {key: Adw.Bin(vexpand=True) for key in AREA_CLASSES}
@@ -5775,6 +5806,11 @@ class Window(Adw.ApplicationWindow):
         if self.doc.path and self.doc.dirty:
             line("Changes are not saved yet.", "Nothing reaches a machine before it is saved and applied.",
                  [("Discard", self.discard_changes, None), ("Save", self.save, "suggested-action")])
+        for key, area in list(self.area_dirty.items()):     # Access rules, Linked networks: their Save is here
+            title = next(t for k, t, _p, _g in areasmod.keys() if k == key)
+            line("%s: changes are not saved yet." % title, "Nothing reaches a machine before it is saved and applied.",
+                 [("Discard", lambda key=key: self.area_discard(key), None),
+                  ("Save", lambda area=area: area.save(), "suggested-action")])
         changed = [] if not self.doc.path or self.locked() else self.fleet_info.get("changed") or []
         if changed:             # settings saved and not applied, here or reaching other machines
             names = ", ".join(changed)
@@ -5798,6 +5834,23 @@ class Window(Adw.ApplicationWindow):
         self.toast("Changes discarded")
 
     def confirm_discard(self, then):
+        if self.area_dirty and not self.doc.dirty:
+            names = ", ".join(next(t for k, t, _p, _g in areasmod.keys() if k == key) for key in self.area_dirty)
+            dlg = Adw.AlertDialog(heading="Unsaved changes", body="%s: changes are not saved. Save them in the bar at the "
+                                                                   "window's foot first, or discard them." % names)
+            dlg.add_response("cancel", "Cancel")
+            dlg.add_response("discard", "Discard")
+            dlg.set_response_appearance("discard", Adw.ResponseAppearance.DESTRUCTIVE)
+            dlg.set_close_response("cancel")
+
+            def gone(_d, r):
+                if r == "discard":
+                    for key in list(self.area_dirty):
+                        self.area_discard(key)
+                    then()
+            dlg.connect("response", gone)
+            dlg.present(self)
+            return False
         if not self.doc.dirty:
             return True
         dlg = Adw.AlertDialog(heading="Unsaved changes", body="Save the fleet file first?")
@@ -6712,6 +6765,9 @@ class Window(Adw.ApplicationWindow):
         """An area that asks kiwi-server itself (Accounts, Access rules …): made when one goes there, and
         again when it says it is done; not at every look, which would take what is being typed."""
         holder = self.area_bins[key]
+        if key in self.area_dirty and holder.get_child() is self.area_dirty[key]:
+            return                          # changed and not saved: it stays as it is until Save or Discard
+        self.area_dirty.pop(key, None)
         title = next(t for k, t, _p, _g in areasmod.keys() if k == key)
 
         def instead(icon, heading, text, label, then):
@@ -6729,10 +6785,29 @@ class Window(Adw.ApplicationWindow):
         holder.set_child(AREA_CLASSES[key](self).in_window())
 
     def area_again(self, area):
+        """An area said it is done (saved, or closed): it shows what is there now."""
         for key, holder in self.area_bins.items():
             if holder.get_child() is area:
+                was = self.area_dirty.pop(key, None)
                 self.fill_area(key)
+                if was is not None:         # saved: the look says which machines wait for an apply
+                    self.update_changes()
+                    self.poll()
         return False
+
+    def area_changed(self, area):
+        for key, holder in self.area_bins.items():
+            if holder.get_child() is area and key not in self.area_dirty:
+                self.area_dirty[key] = area
+                self.update_changes()
+
+    def area_discard(self, key):
+        self.area_dirty.pop(key, None)
+        if self.area_of(self.current_scope) == key:
+            self.fill_area(key)
+        else:
+            self.area_bins[key].set_child(None)
+        self.update_changes()
 
     def go_row(self, group, title, subtitle, label, then, style=None):
         """A thing to do, said in a row: what it is, what it does, and its button."""

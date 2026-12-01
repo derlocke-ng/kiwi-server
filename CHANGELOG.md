@@ -27,6 +27,12 @@
     it now*; the hint for an old backup named the wrong one of the two ("Save it now") and now
     says "Save now at this machine". "the defaults" in three help texts (page and app) is
     *Settings for every machine*.
+- **The app: people's computers**, under Devices as on the page: each with what the control node
+  last heard of it (on or away, system, VPN, disk, updates), *Join command…* (the one-time
+  command, or the link for Kiwi Agent), *Remove*, and *Add a computer…* (a name, a place on the
+  VPN, its group). It was the one everyday task the app did not have. *Update now* and *Apply its
+  profile* stay on the control page. Tried with a network nobody has installed yet (a computer
+  into the file and out again) and with made-up reports; not with a control node.
 - **The Machines table's Parts column starts with what tells most** (page and app): the parts
   nearly every machine has (VPN connection, Web addresses, Backups) come last. Every row began
   with "VPN connection, Web a…", cut there.

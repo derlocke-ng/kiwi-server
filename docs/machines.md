@@ -419,7 +419,7 @@ network's CA and VPN on it, and updates it when you ask. A client is the install
 the box: the same SSD booted on two machines is one client on two boxes. The
 [design](design/clients.md) says what comes next.
 
-**Add one on the control page:** Devices, *Add a computer*. Give it a name, and leave *A place on
+**Add one on the control page or in the app:** Devices, *Add a computer*. Give it a name, and leave *A place on
 the VPN* ticked for a computer that goes out of the house. A pentest system belongs in a VPN
 group of its own, which reaches the Internet and nothing at home. The page shows a short link:
 paste it into *Kiwi Agent* on the computer (`kiwi install kiwi-agent`, *Join a Network…*). The app

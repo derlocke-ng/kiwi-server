@@ -4637,6 +4637,17 @@ class DeviceDialog(Area):
         self.note = Gtk.Label(wrap=True, xalign=0, visible=False, css_classes=["error"])
         box.append(self.note)
         box.append(self.go)
+        # people's computers (kiwi-server client): the page's "Add a computer" and "Computers that report"
+        self.people = Adw.PreferencesGroup(
+            title="People's computers",
+            description="A desktop, a laptop, a system on a portable disk: the network sees it run, puts its CA and its "
+                        "VPN on it, and updates it when you ask.")
+        self.people.set_header_suffix(help_button(
+            "A computer gets the network's agent with a one-time command (Join command). From then on it reports to "
+            "the control node every minute, and shows here.", DOCS + "docs/machines.md#peoples-computers"))
+        box.append(self.people)
+        self.people_rows = []
+        self.fill_people()
         here = Adw.PreferencesGroup(title="This computer")
         row = plain_row("Connect this computer", "Its place on your VPN: your services open from here. Only your network "
                                                  "goes through it.")
@@ -4673,6 +4684,194 @@ class DeviceDialog(Area):
             row.add_suffix(drop)
             self.have.add(row)
             self.have_rows.append(row)
+
+    # ---- people's computers ----
+    def clients(self):
+        """{name: its block} from `clients:` in the network's file."""
+        raw = self.win.doc.data.get("clients")
+        return {str(n): (b if isinstance(b, dict) else {}) for n, b in raw.items()} if isinstance(raw, dict) else {}
+
+    @staticmethod
+    def computer_line(block, report, why=""):
+        """How a computer is, in a line: what the page's table has in columns."""
+        parts = ["a company's computer"] if (block or {}).get("kind") == "managed" else []
+        if report is None:
+            return " · ".join(parts + [why or "asking the control node…"])
+        f = report.get("facts") or {}
+        parts.append({"on": "on", "away": "away", "never": "has not joined yet"}.get(report.get("state"), report.get("state") or "?"))
+        if report.get("box_of"):
+            parts.append("runs on %s's hardware" % report["box_of"])
+        if f.get("os"):
+            parts.append(f["os"])
+        if f.get("vpn"):
+            parts.append("VPN " + ", ".join(v.get("link") or "?" for v in f["vpn"]))
+        if f.get("crypt"):
+            parts.append("encrypted" + (", opens by rings" if f.get("clevis") else ""))
+        elif f.get("crypt") == 0:
+            parts.append("not encrypted")
+        u = f.get("updates")
+        if u:
+            parts.append("an update waits for a restart" if u == "staged" else "no updates waiting" if u in ("none-staged", "0")
+                         else "%s updates waiting" % u)
+        return " · ".join(parts)
+
+    def fill_people(self, reports=None, why=""):
+        """The network's people's computers, each with its join command again and a way out; how each is
+        comes from the control node, asked beside the window."""
+        for row in self.people_rows:
+            self.people.remove(row)
+        self.people_rows = []
+        have = self.clients()
+        for name in sorted(have):
+            row = Adw.ActionRow(use_markup=False, title=name, subtitle_lines=3,
+                                subtitle=self.computer_line(have[name], (reports or {}).get(name) if reports is not None else None,
+                                                            why or ("no report of it yet" if reports is not None else "")))
+            join = Gtk.Button(label="Join command…", valign=Gtk.Align.CENTER, css_classes=["flat"],
+                              tooltip_text="A new one-time command that puts the network's agent on it")
+            join.connect("clicked", lambda _b, n=name: self.join_command(n))
+            drop = Gtk.Button(label="Remove", valign=Gtk.Align.CENTER, css_classes=["flat"])
+            drop.connect("clicked", lambda _b, n=name: self.ask_remove_computer(n))
+            row.add_suffix(join)
+            row.add_suffix(drop)
+            self.people.add(row)
+            self.people_rows.append(row)
+        add = Adw.ButtonRow(title="Add a computer…", start_icon_name="list-add-symbolic")
+        add.connect("activated", lambda *_: self.add_computer_page())
+        self.people.add(add)
+        self.people_rows.append(add)
+        if have and reports is None and not why:
+            path, cli = self.win.doc.path, self.win.cli
+
+            def work():
+                rc, out, err = run_cli(cli, ["client", "list", path, "--porcelain"], timeout=60)
+                try:
+                    got = {r["name"]: r for r in json.loads(out)["clients"]} if rc == 0 else None
+                except (ValueError, KeyError, TypeError):
+                    got = None
+                said = (err.strip().replace("error: ", "").splitlines() or ["the control node did not answer"])[-1]
+                if "join it first" in said:     # this copy of the network belongs to no control node
+                    said = "it reports to the control node, which this network does not have here (Controllers)"
+                GLib.idle_add(lambda: (self.fill_people(got, "" if got is not None else said), False)[1])
+            threading.Thread(target=work, daemon=True).start()
+
+    def add_computer_page(self):
+        """Add a computer: its name, and whether it gets a place on the VPN (kiwi-server client add)."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
+                      margin_start=18, margin_end=18)
+        g = Adw.PreferencesGroup(title="Add a computer",
+                                 description="It is written into the network's file. Then it gets the network's agent with "
+                                             "a one-time command, which the next step shows.")
+        name = Adw.EntryRow(title="Name, like annas-laptop")
+        g.add(name)
+        vpn = Adw.SwitchRow(title="A place on the VPN", subtitle="Its connection is set up on it, and kept", active=True)
+        g.add(vpn)
+        group = None
+        if self.groups:
+            group = Adw.ComboRow(title="Who is it for?", model=Gtk.StringList.new(self.groups),
+                                 subtitle="The group decides what it may reach. A pentest system: a group of its own")
+            pick = self.win.fleet_info.get("default_group")
+            if pick in self.groups:
+                group.set_selected(self.groups.index(pick))
+            g.add(group)
+        full = Adw.SwitchRow(title="Everything through the VPN",
+                             subtitle="Off: only the network goes through it, and its Internet stays as it is")
+        g.add(full)
+        vpn.connect("notify::active", lambda *_: [w.set_sensitive(vpn.get_active()) for w in (group, full) if w is not None])
+        box.append(g)
+        note = Gtk.Label(wrap=True, xalign=0, visible=False, css_classes=["error"])
+        box.append(note)
+        go = Gtk.Button(label="Add it", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER, sensitive=False)
+
+        def clean():
+            n = name.get_text().strip().lower().replace(" ", "-")
+            return n if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", n) else ""
+        name.connect("changed", lambda *_: go.set_sensitive(bool(clean())))
+
+        def start(*_a):
+            if not clean():
+                return
+            go.set_sensitive(False)
+            go.set_label("Adding…")
+
+            def failed(why):
+                note.set_label(why)
+                note.set_visible(True)
+                go.set_label("Add it")
+                go.set_sensitive(True)
+            self.add_computer(clean(), vpn.get_active(), full.get_active(),
+                              self.groups[group.get_selected()] if group is not None else None, failed)
+        go.connect("clicked", start)
+        name.connect("entry-activated", start)
+        box.append(go)
+        self.nav.push(Adw.NavigationPage(title="Add a computer", child=Adw.Clamp(child=box, maximum_size=640)))
+
+    def add_computer(self, name, vpn, full, group, failed=None):
+        """`kiwi-server client add`: into the network's file (and onto the VPN), then its join command."""
+        win, path = self.win, self.win.doc.path
+        if win.doc.dirty:               # the command writes the file, and the app reads it again
+            (failed or win.toast)("Save your changes first.")
+            return
+        args = ["client", "add", path, name] + ((["--vpn"] + (["--full"] if full else []) + (["--group", group] if group else []))
+                                                if vpn else [])
+
+        def work():
+            rc, out, err = run_cli(win.cli, args, timeout=180)
+
+            def done():
+                why = ((err or out).replace("error: ", "").strip().splitlines() or ["It did not work."])[-1]
+                try:                    # (it can be in the file and still have failed: its place on the VPN)
+                    written = name in (FleetDoc(path).data.get("clients") or {})
+                except Exception:       # noqa: BLE001
+                    written = rc == 0
+                if rc != 0 and not written:
+                    (failed or win.toast)(why)
+                    return False
+                win.open_path(path, sync=False)         # the network's file changed under the app
+                if rc != 0:
+                    win.sync(after_save=True)
+                    win.toast("%s is a computer of the network, without its place on the VPN" % name, "warn", why)
+                    return False
+                win.toast("%s is a computer of the network" % name)
+                # the control node learns the new computer first: its join command comes from there
+                win.sync(after_save=True, then=lambda: win.joined() and ComputerJoinDialog(win, name).present(win))
+                return False
+            GLib.idle_add(done)
+        threading.Thread(target=work, daemon=True).start()
+
+    def join_command(self, name):
+        ComputerJoinDialog(self.win, name).present(self.win)
+
+    def ask_remove_computer(self, name):
+        dlg = Adw.AlertDialog(heading="Remove %s?" % name,
+                              body="The network refuses its reports from now on, and its place on the VPN goes. On the "
+                                   "computer itself, sudo kiwi-client-agent leave takes away the agent and what it put "
+                                   "there (the VPN connection, the CA, the disk's binding).")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Remove")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: r == "go" and self.remove_computer(name))
+        dlg.present(self)
+
+    def remove_computer(self, name):
+        win, path = self.win, self.win.doc.path
+        if win.doc.dirty:
+            win.toast("Save your changes first")
+            return
+
+        def work():
+            rc, out, err = run_cli(win.cli, ["client", "remove", path, name], timeout=180)
+
+            def done():
+                if rc != 0:
+                    win.toast(((err or out).replace("error: ", "").strip().splitlines() or ["It did not work."])[-1])
+                    return False
+                win.open_path(path, sync=False)
+                win.sync(after_save=True)
+                win.toast("%s is no computer of the network any more" % name)
+                return False
+            GLib.idle_add(done)
+        threading.Thread(target=work, daemon=True).start()
 
     def ask_remove(self, name):
         dlg = Adw.AlertDialog(heading="Remove %s?" % name,
@@ -4799,6 +4998,68 @@ class DeviceDialog(Area):
             os.chmod(dest, 0o600)
             self.win.toast("Saved. Import it in WireGuard on the laptop, then delete the file.")
         dlg.save(self.win, None, chosen)
+
+
+class ComputerJoinDialog(Adw.Dialog):
+    """A person's computer joins: the one-time command from the control node (`kiwi-server client
+    invite`), to run on the computer; or the link for Kiwi Agent there."""
+
+    def __init__(self, win, name):
+        super().__init__(title="%s: join the network" % name, content_width=560)
+        self.win, self.name = win, name
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_bottom=18,
+                      margin_start=18, margin_end=18)
+        self.lead = Gtk.Label(label="Asking the control node…", wrap=True, xalign=0)
+        box.append(self.lead)
+        self.text = Gtk.Label(wrap=True, wrap_mode=2, xalign=0, selectable=True, css_classes=["monospace"],
+                              margin_top=10, margin_bottom=10, margin_start=12, margin_end=12)
+        self.frame = Adw.Bin(child=self.text, css_classes=["card"], visible=False)
+        box.append(self.frame)
+        self.more = Gtk.Label(wrap=True, xalign=0, visible=False, css_classes=["dim-label", "caption"],
+                              label="It asks for the computer's password (sudo), puts the network's agent on it, and from "
+                                    "then on the computer shows under Devices. It works once, within a day. Whoever runs it "
+                                    "makes their computer this one: do not send it around.")
+        box.append(self.more)
+        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        self.copy = Gtk.Button(label="Copy", css_classes=["suggested-action"], visible=False)
+        self.copy.connect("clicked", lambda *_: (self.get_clipboard().set(self.text.get_label()), win.toast("Copied")))
+        buttons.append(self.copy)
+        self.other = Gtk.Button(label="A link for Kiwi Agent instead", visible=False,
+                                tooltip_text="For the app Kiwi Agent on the computer: Join a Network…")
+        self.other.connect("clicked", lambda *_: self.ask(True))
+        buttons.append(self.other)
+        box.append(buttons)
+        tb = Adw.ToolbarView(content=box)
+        tb.add_top_bar(Adw.HeaderBar())
+        self.set_child(tb)
+        self.ask(False)
+
+    def ask(self, link):
+        path, cli, name = self.win.doc.path, self.win.cli, self.name
+        self.other.set_sensitive(False)
+
+        def work():
+            rc, out, err = run_cli(cli, ["client", "invite", path, name] + (["--link"] if link else []), timeout=60)
+            GLib.idle_add(self.show_answer, rc, out, err, link)
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_answer(self, rc, out, err, link):
+        got = "\n".join(x for x in out.strip().splitlines() if not x.startswith(":: "))
+        if rc != 0 or not got:
+            why = (err.strip().replace("error: ", "").splitlines() or ["the control node did not answer"])[-1]
+            if "join it first" in why:
+                why = ("The command comes from the control node, and this copy of the network belongs to none: Controllers, "
+                       "The control node. Without one: kiwi-server client install on the computer itself.")
+            self.lead.set_label(why)
+            return False
+        self.lead.set_label("In Kiwi Agent on the computer, Join a Network…: this link." if link and got.startswith("http") else
+                            "In a terminal on the computer, at home or on the VPN:")
+        self.text.set_label(got)
+        for w in (self.frame, self.more, self.copy):
+            w.set_visible(True)
+        self.other.set_visible(not link)
+        self.other.set_sensitive(True)
+        return False
 
 
 def in_plain_words(text):
@@ -6752,6 +7013,7 @@ class Window(Adw.ApplicationWindow):
                 ("Add a machine…", "a new one", self.add_host_dialog),
                 ("Take in a waiting machine…", "", self.take_in_dialog),
                 ("Add a phone or laptop", "Devices", lambda: self.select_scope(":devices")),
+                ("Add a person's computer", "Devices", lambda: self.select_scope(":devices")),
                 ("Connect this computer…", "its place on your VPN", self.connect_dialog),
                 ("Sync now", "with the other computers", lambda: self.sync(True)),
                 ("Save the network now", "to its backup servers", lambda: self.activate_action("win.backup-now", None)),

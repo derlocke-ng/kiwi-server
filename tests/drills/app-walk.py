@@ -173,12 +173,33 @@ def script(win):
                     at("the area %s, filtered by %s" % (title, chip.get_label()))
                     chip.set_active(True)
                     yield from settled(200)
-            if not FRESH and key in ("accounts", "access"):     # the made-up network answers for both (madeup.py):
-                said = words(area)                              # people and who asked; groups, devices, a linked network
+            if not FRESH and key in ("accounts", "access", "devices"):  # the made-up network answers for them (madeup.py):
+                said = words(area)                              # people and who asked; groups, devices, a linked network;
+                if key == "devices":                            # people's computers and how the control node sees them
+                    said += [x.get_subtitle() or "" for x in walk(area) if isinstance(x, Adw.ActionRow)]
                 for word in {"accounts": ("The accounts", "anna", "Asked for an account", "emil"),
-                             "access": ("family", "guests", "kiwi2", "annas-phone")}[key]:
+                             "access": ("family", "guests", "kiwi2", "annas-phone"),
+                             "devices": ("People's computers", "annas-laptop", "on · Bluefin 43 · VPN kiwi-home · encrypted, opens by rings",
+                                         "runs on annas-laptop's hardware", "a company's computer · has not joined yet",
+                                         "Add a computer…")}[key]:
                     if not any(word in s for s in said):
-                        raise RuntimeError("the area %s does not show %r: %s" % (title, word, [s for s in said if s][:12]))
+                        raise RuntimeError("the area %s does not show %r: %s" % (title, word, [s for s in said if s][:16]))
+                if key == "devices":                            # its join command, and the form to add one
+                    at("Devices: a computer's join command")
+                    area.join_command("annas-laptop")
+                    yield from settled(700)
+                    d = win.get_visible_dialog()
+                    shown = [x.get_label() for x in walk(d) if isinstance(x, Gtk.Label) and x.get_visible()] if d else []
+                    if not any("api/client/join" in s for s in shown):
+                        raise RuntimeError("the join command's dialog shows %s" % shown)
+                    close_dialogs(win)
+                    at("Devices: Add a computer")
+                    area.add_computer_page()
+                    yield from settled(400)
+                    if area.nav.get_visible_page().get_title() != "Add a computer":
+                        raise RuntimeError("Add a computer… opens %r" % area.nav.get_visible_page().get_title())
+                    area.nav.pop()
+                    yield 300
 
     for typed, lands in (("time zone", "defaults"), (node, node), ("recov", ":recovery"), ("%s hist" % node[:3], node)):
         at("Find: %r" % typed)                  # Ctrl+K: one field for a machine, an area, a part, a setting, something to do
@@ -349,6 +370,31 @@ def script(win):
             raise RuntimeError("Ctrl+S with a changed access rule saved %s; greyed while a job runs: %s" % (saved, grey))
         win.area_discard("access")
         yield from settled(900)
+    if FRESH:               # a person's computer, for real: into the network's file and out again (no VPN: no master runs)
+        at("Devices: a computer added and removed")
+        win.select_scope(":devices")
+        yield from settled(700)
+        area = win.area_bins["devices"].get_child()
+        area.add_computer("walk-laptop", False, False, None)
+        waited = 0
+        while "walk-laptop" not in (win.doc.data.get("clients") or {}) and waited < 30000:
+            yield 500
+            waited += 500
+        yield from settled(900)
+        area = win.area_bins["devices"].get_child()
+        rows = {x.get_title(): x.get_subtitle() for x in walk(area) if isinstance(x, Adw.ActionRow)}
+        if "walk-laptop" not in rows or "control node" not in rows["walk-laptop"]:
+            raise RuntimeError("a computer added: the file has %s, Devices shows %s" % (win.doc.data.get("clients"), rows))
+        area.remove_computer("walk-laptop")
+        waited = 0
+        while "walk-laptop" in (win.doc.data.get("clients") or {}) and waited < 30000:
+            yield 500
+            waited += 500
+        yield from settled(900)
+        if "walk-laptop" in (win.doc.data.get("clients") or {}):
+            raise RuntimeError("a computer removed is still in the network's file")
+        BASE[0] = threading.active_count()
+
     at("a job while another runs")              # said, not dropped without a word
     said, real_toast = [], win.toasts.add_toast
     win.toasts.add_toast = lambda toast: said.append(toast.get_title())

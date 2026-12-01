@@ -20,7 +20,7 @@ shown as pictures first (pull requests 448 to 453, drafts):
 
 | Who lacks it | What | Where it is |
 |---|---|---|
-| The app | People's computers: *Add a computer*, *Computers that report* | the page's Devices; `kiwi-server client` |
+| The app | People's computers: *Update now*, *Apply its profile* (the list, *Add a computer…*, *Join command…* and *Remove* are in the app since 1 Dec) | the page's Devices |
 | The app | *Let log in* per account | the page's Accounts |
 | The app | Take in a board that runs Debian (`adopt`) | the page's Machines; the command |
 | The app | Where a setting's value comes from, *As for every machine*, *Only what it sets itself* | the page's settings |
@@ -212,4 +212,4 @@ says the app uses status, machines, activity and the registry only.
 | Link a new network by card | `federate --invite`, `--accept` | not built | *Link a new network* (next release) |
 | Update the control node itself | none | *Update everything…* runs on the control node | *Update everything* (2.265.0) |
 | The agent's reports | `status --reports DIR` | nothing to click | nothing to click (2.264.0) |
-| People's computers that report (clients) | `client add`, `install`, `list`, `remove` | not built | Devices, *Computers that report* (next release) |
+| People's computers that report (clients) | `client add`, `install`, `list`, `remove` | Devices, *People's computers*: the list, *Add a computer…*, *Join command…*, *Remove* (no orders) | Devices, *Computers that report* |

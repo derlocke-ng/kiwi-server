@@ -219,6 +219,8 @@ def fleet_yaml():
             lines += ["    network: {dhcp: true, site: friend}"]
         if name == "guava":                     # a workstation's AI: on only when someone wants it
             lines += ["    on_demand: true"]
+    # people's computers (clients() says how they are)
+    lines += ["clients:", "  annas-laptop: {}", "  pentest-stick: {}", "  office-pc: {kind: managed}"]
     return "\n".join(lines) + "\n"
 
 
@@ -260,6 +262,20 @@ def activity():
             "entries": [{"time": at(0.05), "user": "anna", "what": "move", "hosts": ["papaya", "lychee"], "part": "files"},
                         {"time": at(5.01), "user": "anna", "what": "apply", "hosts": ["papaya"], "result": "ok"},
                         {"time": at(30), "user": "bert", "address": "10.8.0.7", "what": "reboot", "hosts": ["lychee"], "result": "ok"}]}
+
+
+def clients():
+    """What `kiwi-server client list --porcelain` would say: the people's computers of fleet_yaml()
+    as the control node knows them: one on, one a system on a stick that runs on another's hardware, one
+    that has not joined."""
+    now = time.time()
+    return {"clients": [
+        {"name": "annas-laptop", "state": "on", "seen": now - 40,
+         "facts": {"hostname": "annas-laptop", "os": "Bluefin 43", "vpn": [{"link": "kiwi-home"}], "crypt": 1, "clevis": True,
+                   "updates": "none-staged", "agent": "3", "box": "made-up", "profile": "1f3a9c2"}},
+        {"name": "pentest-stick", "state": "away", "seen": now - 3 * 86400, "box_of": "annas-laptop",
+         "facts": {"hostname": "pentest", "os": "Fedora Silverblue 45", "vpn": [], "crypt": 1, "updates": "4", "agent": "3"}},
+        {"name": "office-pc", "state": "never", "facts": {}}]}
 
 
 def access(listed):
@@ -323,6 +339,17 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         sys.exit(0)
     if what == "accounts":              # accounts FLEET list|requests|invites|… : the made-up sign-up below
         print(json.dumps(accounts(*sys.argv[3:])))
+        sys.exit(0)
+    if what == "client":                # client list|invite|add|remove FLEET [NAME]: nothing real is asked or changed
+        action = sys.argv[2] if len(sys.argv) > 2 else ""
+        if action == "list":
+            print(json.dumps(clients()))
+        elif action == "invite":
+            print("https://control.papaya.home/api/client/join/made-up-code-0000" if "--link" in sys.argv else
+                  "sh -c \"$(echo bWFkZS11cA== | base64 -d)\" kiwi https://control.papaya.home/api/client/join/made-up-code-0000")
+        else:
+            print("error: the made-up network: nothing is changed", file=sys.stderr)
+            sys.exit(1)
         sys.exit(0)
     if what == "access":                # access FLEET --porcelain: the rules; anything else would change them
         if "--porcelain" in sys.argv:

@@ -145,7 +145,7 @@ tabs, the same as on the control page:
 | Area | What it holds |
 |---|---|
 | Services | every machine's services, each opened with a click; hidden-service addresses; *Logins…* |
-| Devices | the phones and laptops on your VPN, each with its code again and *Remove*; *Add a phone or laptop* |
+| Devices | the phones and laptops on your VPN, each with its code again and *Remove*; *Add a phone or laptop*; *People's computers*: how each is, its *Join command*, *Remove*, and *Add a computer…*; *This computer* |
 | Accounts | the people of the network's services |
 | Access rules | which group of devices may reach what |
 | Linked networks | other networks linked to this one, and what each side opens |
@@ -197,6 +197,14 @@ sidebar locks it again.
 
 *Apply*, *Build* and *Render* run the CLI and stream its output. *Build* lists
 every machine with the disk it will wipe before it starts.
+
+*People's computers* (on *Devices*) lists the computers of people that are clients of the
+network ([machines.md](machines.md#peoples-computers)), each with what the control node
+last heard of it: on or away, its system, its VPN, its disk, its updates. *Add a computer…*
+asks for a name and whether it gets a place on the VPN, and then shows the one-time command
+that puts the network's agent on it; *Join command…* shows a new one, or the link for *Kiwi
+Agent*. The command and the reports come from the control node: without one, the computers
+are listed by name. *Update now* and *Apply its profile* are on the control page.
 
 *Add a phone or laptop* (on *Devices*) asks for a name and a group and shows the QR code
 and the file to import. *Only the network

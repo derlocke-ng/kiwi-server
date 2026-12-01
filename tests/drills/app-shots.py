@@ -122,8 +122,21 @@ def script(win):
         win.select_scope(gui.FLEET if key == "home" else "defaults" if key == "settings" else ":" + key)
         yield from settled(1200 if key in win.area_bins else 700)
         yield from shot("%02d-%s" % (n, key), win)
-        if key in ("home", "machines", "services", "backups", "controllers"):
+        if key in ("home", "machines", "services", "devices", "accounts", "access", "backups", "controllers"):
             whole("%02d-%s" % (n, key), win.pages.get_visible_child())
+        if key == "devices" and os.environ.get("KIWI_PREVIEW") != "fresh":     # a person's computer: its join command, the form to add one
+            area = win.area_bins[key].get_child()
+            area.join_command("annas-laptop")
+            yield from settled(900)
+            if win.get_visible_dialog() is not None:
+                yield from shot("%02d-%s-join" % (n, key), win)
+                win.get_visible_dialog().force_close()
+                yield 300
+            area.add_computer_page()
+            yield from settled(500)
+            yield from shot("%02d-%s-add-a-computer" % (n, key), win)
+            area.nav.pop()
+            yield 300
 
     win.doc.set(node, ("hostname",), "shots.example")           # something changed and not saved, two machines not applied
     win.mark_dirty()

@@ -75,7 +75,8 @@ def many(hosts, said):
             n += 1
 
 
-GROUPS = (("family", "10.9.3.0/24"), ("guests", "10.9.4.0/24"), ("staff", "10.9.8.0/22"))
+# (admins sorts first and is not the group a new device should get: answers() names family for that)
+GROUPS = (("admins", "10.9.2.0/24"), ("family", "10.9.3.0/24"), ("guests", "10.9.4.0/24"), ("staff", "10.9.8.0/22"))
 
 
 def devices():

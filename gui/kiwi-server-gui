@@ -6245,9 +6245,10 @@ class Window(Adw.ApplicationWindow):
         self.m_menus = (every, small)
         line.append(self.m_every)
         top.append(line)
-        self.m_bar = Gtk.Box(spacing=8, visible=False)
-        self.m_bar_label = Gtk.Label(xalign=0, css_classes=["heading"])
+        self.m_bar = Gtk.Box(spacing=8)          # (always there: when it came and went, the rows jumped under the pointer)
+        self.m_bar_label = Gtk.Label(xalign=0)
         self.m_bar.append(self.m_bar_label)
+        self.m_bar_buttons = []
         for label, tip, then, style in (
                 ("Check", "Ask the machines again", self.poll, None),
                 ("Preview", "Shows what Apply would change on the ticked machines. Changes nothing.", self.preview_ticked, None),
@@ -6255,6 +6256,7 @@ class Window(Adw.ApplicationWindow):
             b = Gtk.Button(label=label, tooltip_text=tip, css_classes=[style] if style else [])
             b.connect("clicked", lambda _b, then=then: then())
             self.m_bar.append(b)
+            self.m_bar_buttons.append(b)
         top.append(self.m_bar)
         self.m_body = Column()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -6425,7 +6427,7 @@ class Window(Adw.ApplicationWindow):
             backup = caption("–")
         applied = caption("%s ago" % " ".join(duration(max(0, time.time() - st["applied"])).split(" ")[:2])
                           if st.get("applied") else "–")
-        row = Gtk.ListBoxRow(activatable=True, selectable=False, tooltip_text="Open %s" % name)
+        row = Gtk.ListBoxRow(activatable=True, selectable=False)
         row.ks_host = name
         for cell in (backup, applied):
             cell.set_width_chars(9)
@@ -6436,8 +6438,10 @@ class Window(Adw.ApplicationWindow):
 
     def update_m_bar(self):
         n = len(self.ticked)
-        self.m_bar.set_visible(bool(n))
-        self.m_bar_label.set_label("%d ticked:" % n)
+        self.m_bar_label.set_label("%d ticked:" % n if n else "Tick machines to check, preview or apply several at once:")
+        self.m_bar_label.set_css_classes(["heading"] if n else ["dim-label"])
+        for b in self.m_bar_buttons:
+            b.set_sensitive(bool(n))
 
     def preview_ticked(self):
         names = sorted(self.ticked)

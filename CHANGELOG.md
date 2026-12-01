@@ -15,6 +15,14 @@
   the setup wizard. No test had ever started it; both errors above were found the first time
   a script did (the review of 1 Dec 2026). CI runs it in a Fedora
   container; `tools/private-session.sh` works where there is no `/run/user/$UID`.
+- **The app's *Getting started* does what `kiwi-server next` does** (the page's *Set it up* is
+  `next` already). It ran `apply` for the first set-up, which has no step for a machine that was
+  installed encrypted and waits at its first start for the one-time key of its media: found by
+  reading the code (the review of 1 Dec 2026), not tried on a machine yet. Now: a master at a
+  hoster kiwi-server installs at is installed there from the list (*Install it at netcup…*; the
+  guide spoke of a USB stick for every machine); *Set it up* gives a waiting machine its key
+  first and sets it up a minute later by itself; a machine whose address the router gives is
+  asked for as before and reached with the new `kiwi-server next FLEET HOST --at ADDRESS`.
 - **The app is also walked with a network nobody has installed yet** (`KIWI_PREVIEW=fresh
   tests/drills/app-preview.sh WALK`): made by `init --answers`, every command the real one, the
   whole of it without any network (bwrap). The made-up network has no machine that is not set up,

@@ -119,7 +119,13 @@ master first, and does its next step (its place on the VPN, the install
 media, the setup once the machine answers). Where a person has to act, such
 as writing a USB stick, it says exactly what to do. `next fleet.yaml papaya`
 takes that machine even when it was set up before: for one you installed
-anew. By hand, the steps are:
+anew. A machine at home that gets its address from the router answers where
+only you can look it up (the router's page lists it):
+`next fleet.yaml papaya --at 192.168.1.50`. A machine installed encrypted
+waits at its first start for the one-time key of its install media; `next`
+gives it that key first, and its next run sets the machine up. The app's
+*Getting started* does the same steps, and follows up by itself a minute
+after the key. By hand, the steps are:
 
 ```bash
 kiwi-server list fleet.yaml     # every host, where it stands and what comes next

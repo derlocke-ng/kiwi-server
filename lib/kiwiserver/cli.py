@@ -1673,13 +1673,21 @@ def cmd_next(args):
     if joinmod.joined_at(fleet, h):
         # install.over_vpn: at another site, it comes onto the VPN by itself with its media's join peer
         addr = joinmod.joined_at(fleet, h)
+    given = getattr(args, "at", None) if args.host else None
+    if given:
+        # a machine at home on DHCP: nobody knows its address but its owner (the app asks for it). The
+        # same steps then: its disk's key first when it waits for it, the set-up when it runs.
+        try:
+            addr = str(ipaddress.ip_address(given.strip()))
+        except ValueError:
+            raise KiwiError("--at takes an address like 192.168.1.50, not %r" % given)
     tgt = "%s@%s" % (h.admin["user"], addr) if addr else None
     if addr and luks.at_first_boot(h) and h.cfg["unlock"].get("ssh") and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
             and not remote.speaks_ssh(addr, remote.ssh_port(h)):
         # installed encrypted, its first start waits for the one-time key of its media (its initramfs
         # answers, its system not yet; that initramfs's key is on record only after the first apply)
         if go("%s waits for its disk's key at %s. Give it the one-time key of its install media?" % (h.name, addr)):
-            run("unlock", path, h.name, "--manual")
+            run("unlock", path, h.name, "--manual", *(["--address", addr] if given else []))
             util.say("%s starts now. Run this again in a minute to set it up" % h.name)
         return
     if addr and (remote._answers(addr, 22) or remote._answers(addr, remote.ssh_port(h))):
@@ -7340,6 +7348,8 @@ def build_parser():
     s = sub("next", cmd_next); s.add_argument("fleet")
     s.add_argument("host", nargs="?", help="this machine, also when it was set up before: it was installed anew")
     s.add_argument("--yes", action="store_true", help="do the step without asking first")
+    s.add_argument("--at", metavar="ADDR", help="where HOST answers right now, for a machine at home whose address the "
+                                                "router gives (your router's page lists it)")
     s = sub("show", cmd_show); s.add_argument("fleet"); s.add_argument("host")
     s = sub("logins", cmd_logins); s.add_argument("fleet"); s.add_argument("hosts", nargs="*")
     s = sub("ssh-config", cmd_ssh_config); s.add_argument("fleet")

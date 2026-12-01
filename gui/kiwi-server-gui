@@ -6158,14 +6158,23 @@ class Window(Adw.ApplicationWindow):
         if phase == "enroll":
             return ("It needs its place on your VPN first. The master has to be running for that.", "Connect it",
                     lambda: self.spawn(["enroll", self.doc.path, h], "Connecting %s to the VPN…" % h))
+        st = self.status.get(h) or {}
+        provider, master = st.get("provider") or "", self.group_of(h) == "Masters"
+        if phase in ("build", "install") and provider:
+            # a hoster kiwi-server installs at by itself: `next` makes the media, installs the server and
+            # starts it. (The guide spoke of a USB stick for every machine: the review of 1 Dec 2026.)
+            return ("Kiwi Server installs it at %s for you: it makes the install media, installs the server from them "
+                    "and starts it. Everything on that server is erased." % provider,
+                    "Install it at %s…" % provider, lambda: self.install_at(h, provider))
         if phase == "build":
-            return ("Make its install media: one file. From a USB stick with it, the machine installs itself.",
-                    "Make install media", lambda: self.confirm_build(h))
+            return ("Make its install media: one file. " + (
+                "Your hoster starts the server from it (uploaded as an ISO), and it installs itself." if master else
+                "From a USB stick with it, the machine installs itself."), "Make install media", lambda: self.confirm_build(h))
         if phase == "install":
             on_done = self.doc.get(h, ("install", "on_done")) or self.doc.get("defaults", ("install", "on_done")) or "poweroff"
             how = ("wait until it has restarted by itself" if on_done == "reboot" else
                    "wait until it turns itself off. Take the install media out and switch it on again")
-            return ("Start the machine from the install media and %s. Then press the button." % how,
+            return ("Start the %s from the install media and %s. Then press the button." % ("server" if master else "machine", how),
                     "Set it up", lambda: self.confirm_apply(h))
         if phase == "bare":
             return ("It has no job yet: choose its role in its settings (node for a gateway or a server). Then it "
@@ -7948,6 +7957,45 @@ class Window(Adw.ApplicationWindow):
                                                  "Applying %s…" % ", ".join([host] + others))))
         dlg.present(self)
 
+    def install_at(self, host, provider):
+        """A server at a hoster kiwi-server can drive: installed there in one go (`kiwi-server next`), asked first."""
+        if not self.ensure_saved():
+            return
+        dlg = Adw.AlertDialog(heading="Install %s at %s now?" % (host, provider),
+                              body="Everything on that server is erased. Kiwi Server makes its install media, installs "
+                                   "the server from them and starts it. If you are not signed in at %s yet, a page of "
+                                   "your browser asks for it first." % provider)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Install")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
+            ["next", self.doc.path, host, "--yes"], "Installing %s at %s…" % (host, provider)))
+        dlg.present(self)
+
+    def set_up_in_a_minute(self, args):
+        """`next` gave a machine its disk's key and it starts now: its set-up is the same command
+        again, a minute later, without anyone pressing a button (three times at most)."""
+        host = args[2]
+        tries = getattr(self, "_setup_tries", {})
+        tries[host] = tries.get(host, 0) + 1
+        self._setup_tries = tries
+        if tries[host] > 3:
+            self.toast("%s got its disk's key and does not come up" % host, "warn",
+                       "Look at its screen, then press Set it up again.")
+            return
+        self.toast("%s got its disk's key and starts. Its set-up follows in a minute." % host)
+        gen = self.generation
+
+        def again():
+            if gen != self.generation:
+                return False
+            if self.busy:
+                return True                     # something else runs: a little later
+            self.spawn(list(args), "Setting up %s…" % host)
+            return False
+        GLib.timeout_add_seconds(60, again)
+
     def first_apply(self, host):
         """The first setup of a machine: it is reached by its address, which the settings know
         (the master's, a fixed one at home) or the owner types (a home machine on DHCP)."""
@@ -7973,9 +8021,13 @@ class Window(Adw.ApplicationWindow):
             if not address:
                 self.toast("Its address is needed for the first setup")
                 return
-            # the first setup: a key remembered for this address is from an older install
-            self.spawn(["apply", self.doc.path, host, "--ssh", "%s@%s" % (self.admin_user(host), address),
-                        "--new-host-key"], "Setting up %s…" % host)
+            # `next`, as the page's Set it up: a machine installed encrypted waits at its first start for
+            # the one-time key of its media, and gets it first; then, or when it runs already, its role
+            # (`apply --ssh … --new-host-key`: a key remembered for this address is from an older install).
+            # `apply` alone, which this was, has no first step for a waiting machine.
+            known = self.first_address(host)
+            self.spawn(["next", self.doc.path, host, "--yes"] + ([] if address == known else ["--at", address]),
+                       "Setting up %s…" % host)
         dlg.connect("response", go)
         dlg.present(self)
 
@@ -8111,6 +8163,8 @@ class Window(Adw.ApplicationWindow):
         self.set_busy(False, "")
         if rc != 0 and args[:1] == ["apply"] and "host key is not the one on record" in said:
             self.other_host_key(args, said)
+        elif rc == 0 and args[:1] == ["next"] and "Run this again in a minute to set it up" in said:
+            self.set_up_in_a_minute(args)
         else:
             self.toast("Done" if rc == 0 else "Failed — see the output")
         self.poll()

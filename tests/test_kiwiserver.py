@@ -3276,6 +3276,46 @@ class TestSetup(Base):
         self.assertEqual(calls, [["apply", dest, "mango", "--ssh", "core@192.168.2.30", "--new-host-key"]])
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
+    def test_next_is_told_where_a_machine_on_dhcp_answers(self):
+        """A machine at home whose address the router gives: nobody knows it but its owner, who says
+        it (--at; the app asks for it). The same steps then: its disk's key first when it waits for
+        it at boot, the set-up when it runs. The app's Set it up ran `apply` there, which has no
+        first step for a waiting machine (the review of 1 Dec 2026)."""
+        answers = os.path.join(self.tmp, "answers.json")
+        write(answers, json.dumps(self.ANSWERS))
+        dest = os.path.join(self.tmp, "fleet.yaml")
+        self.assertEqual(self.run_cli("init", dest, "--answers", answers, "--no-store")[0], 0)
+        data = yaml.safe_load(util.read_text(dest))
+        data["hosts"]["mango"]["network"] = {"dhcp": True}
+        data["hosts"]["mango"]["unlock"] = dict(data["hosts"]["mango"].get("unlock") or {}, ssh=True)
+        write(dest, yaml.safe_dump(data, sort_keys=False))
+        calls, real_main = [], cli.main
+
+        def phases(fleet, roles, host, errors, out):
+            return ("install", "x") if host.name == "mango" else ("applied", "")
+
+        def run(*argv, waits=False):
+            del calls[:]
+            err = io.StringIO()
+            asked = iter([True, False])         # its boot system answers on its port, its own system does not yet
+            with mock.patch.object(cli, "next_step", phases), mock.patch.object(remote, "_answers", lambda *a, **k: True), \
+                    mock.patch.object(cli.luks, "at_first_boot", lambda h: waits), \
+                    mock.patch.object(remote, "speaks_ssh", lambda addr, port: waits and next(asked)), \
+                    mock.patch.object(cli, "main", lambda argv: calls.append(argv) or 0), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                rc = real_main(["next", dest, "mango", "--yes"] + list(argv))
+            return rc, err.getvalue()
+        self.assertEqual(run("--at", "192.168.2.77")[0], 0)
+        self.assertEqual(calls, [["apply", dest, "mango", "--ssh", "core@192.168.2.77", "--new-host-key"]])
+        # installed encrypted and waiting at boot: its key goes to the same address, and nothing is applied yet
+        self.assertEqual(run("--at", "192.168.2.77", waits=True)[0], 0)
+        self.assertEqual(calls, [["unlock", dest, "mango", "--manual", "--address", "192.168.2.77"]])
+        rc, err = run("--at", "the-router-knows")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("--at takes an address", err)
+        self.assertEqual(calls, [])
+
+    @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_next_sends_a_machine_at_home_to_the_master_first(self):
         """Its place on the VPN comes from the master: before it is set up, `next` says so instead of
         an SSH error about the master's name (a dry run of the first steps, 17 Nov 2026)."""

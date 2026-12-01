@@ -64,6 +64,7 @@ CSS = b"""
 .ks-help { min-width: 22px; min-height: 22px; padding: 0; }
 .ks-tile { padding: 12px 16px; }
 button.ks-tile-button { padding: 0; font-weight: inherit; }
+button.ks-side-count { padding: 1px 4px; min-height: 0; font-weight: inherit; }
 .ks-picture { padding: 12px; }
 .ks-tile-value { font-size: 1.7em; font-weight: 700; font-feature-settings: "tnum"; }
 .ks-tile-value.ok   { color: @success_color; }
@@ -823,11 +824,12 @@ class Form:
         if field["type"] == "secret" and cur is None and self.kept(field):
             sub.append("kept in the secret store: type a new one to replace it")
         elif self.scope != "defaults" and inh:
-            sub.append("inherited: %s" % ("••••" if field["type"] == "secret" else inh))
+            # (the page's words, short: this hint stands in the row and is cut after 28 characters)
+            sub.append("every machine: %s" % ("••••" if field["type"] == "secret" else inh))
         elif field.get("placeholder"):
             sub.append("e.g. %s" % field["placeholder"])
         if sub:
-            row.set_tooltip_text(" — ".join(sub))
+            row.set_tooltip_text(" — ".join(("Empty: as for " + s) if s.startswith("every machine: ") else s for s in sub))
             # EntryRow has no subtitle; a dim hint label as suffix keeps it visible
             shown = sub[-1] if (self.scope != "defaults" and inh) or field.get("placeholder") or sub[-1].startswith("kept in") else ""
             if shown:
@@ -888,7 +890,7 @@ class Form:
                 exp.remove(r)
             rows.clear()
             inherited = self.current(field) is None and self.scope != "defaults"
-            exp.set_subtitle("%d groups%s" % (len(groups), ", inherited" if inherited else ""))
+            exp.set_subtitle("%d groups%s" % (len(groups), ", as for every machine" if inherited else ""))
             for name in sorted(groups):
                 g = groups[name] or {}
                 reach = g.get("reach", ["all"])
@@ -975,7 +977,7 @@ class Form:
         tv.get_buffer().set_text(to_text(field["type"], cur) if cur is not None else "")
         inh = self.inherited(field)
         if self.scope != "defaults" and inh:
-            exp.set_subtitle(esc("inherited: %s" % to_text(field["type"], inh).replace("\n", " · ")[:80], -1))
+            exp.set_subtitle(esc("as for every machine: %s" % to_text(field["type"], inh).replace("\n", " · ")[:80], -1))
         if cur is not None:
             exp.set_expanded(True)
 
@@ -5427,7 +5429,7 @@ class Window(Adw.ApplicationWindow):
         side_tb.add_top_bar(self.find)
         # the machines by their state, always in view (as at the foot of the page's menu)
         self.side_counts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_top=8, margin_bottom=4,
-                                   margin_start=14, margin_end=12, visible=False)
+                                   margin_start=10, margin_end=8, visible=False)
         side_tb.add_bottom_bar(self.side_counts)
         foot = Gtk.Box(spacing=8, margin_top=4, margin_bottom=4, margin_start=12, margin_end=6)
         self.store_icon = Gtk.Image(icon_name="changes-prevent-symbolic")
@@ -6441,12 +6443,26 @@ class Window(Adw.ApplicationWindow):
             self.side_counts.remove(child)
             child = self.side_counts.get_first_child()
         counts = [] if self.locked() or not self.doc.path else machtable.table(self.table_machines())["counts"]
-        for c in counts:
+        # (a large network has up to nine states: in two columns then, or the block covers the last areas)
+        grid = Gtk.Grid(column_spacing=14, row_spacing=2, column_homogeneous=True)
+        wide = 2 if len(counts) > 4 else 1
+
+        def go(key):                # a state's line leads to its machines, as the counts on Machines do
+            self.m_filter.set_text("state:%s" % key)
+            self.select_scope(":machines")
+            if self.split.get_collapsed():
+                self.split.set_show_content(True)
+        for i, c in enumerate(counts):
             line = Gtk.Box(spacing=8)
             line.append(dot({"unlock": "warn", "installing": "new"}.get(c["key"], c["key"])))
-            line.append(Gtk.Label(label=c["words"], xalign=0, hexpand=True, css_classes=["caption"]))
+            line.append(Gtk.Label(label=c["words"], xalign=0, hexpand=True, ellipsize=3, css_classes=["caption"]))
             line.append(Gtk.Label(label=str(c["n"]), css_classes=["caption", "dim-label"]))
-            self.side_counts.append(line)
+            b = Gtk.Button(child=line, css_classes=["flat", "ks-side-count"], hexpand=True,
+                           tooltip_text="Show %s" % ("this machine" if c["n"] == 1 else "these %d machines" % c["n"]))
+            b.connect("clicked", lambda _b, key=c["key"]: go(key))
+            grid.attach(b, i % wide, i // wide, 1, 1)
+        if counts:
+            self.side_counts.append(grid)
         self.side_counts.set_visible(bool(counts))
 
     def on_select(self, _lb, row):

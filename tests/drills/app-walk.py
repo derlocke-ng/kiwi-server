@@ -357,6 +357,17 @@ def script(win):
                                % (win.current_scope, win.m_filter.get_text(), shown))
         win.m_filter.set_text("")
         yield 300
+        lines = [b for b in walk(win.side_counts) if isinstance(b, Gtk.Button)]     # the sidebar's counts by state lead there too
+        down = [b for b in lines if any(isinstance(c, Gtk.Label) and c.get_label() == "not reachable" for c in walk(b))]
+        if not down:
+            raise RuntimeError("the sidebar's foot has no line for the machine that is not reachable (%d lines)" % len(lines))
+        win.select_scope(gui.FLEET)
+        down[0].emit("clicked")
+        yield from settled(500)
+        if win.current_scope != ":machines" or win.m_filter.get_text() != "state:down":
+            raise RuntimeError("the sidebar's count 'not reachable' leads to %r, filter %r" % (win.current_scope, win.m_filter.get_text()))
+        win.m_filter.set_text("")
+        yield 300
     found = {title for _kind, title, _where, _then in win.find_index()}
     # (a machine nobody has installed yet has no logins, snapshots or parts to move; Preview it has)
     for want in ("Preview %s" % node,) + (() if FRESH else ("Logins of %s…" % node, "Snapshots of %s…" % node,

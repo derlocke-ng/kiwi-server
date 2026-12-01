@@ -38,6 +38,11 @@
   machines meant. **Discard** of changed settings can be taken back for a few seconds (*Undo* in
   its message); one click dropped everything not saved. **Snapshots** names a part by what it is
   ("Files (Nextcloud)"), not by its technical name.
+- **The app: the sidebar's counts by state are buttons** that lead to those machines, and stand in
+  two columns in a large network (nine states in one column covered the last areas). A value a
+  machine does not set itself is marked "every machine: …" in its settings, in the page's words
+  ("inherited: …" before). The large made-up network (`KIWI_PREVIEW_MANY=1`, 80 machines) reaches
+  the app's preview too.
 - **The Machines table's Parts column starts with what tells most** (page and app): the parts
   nearly every machine has (VPN connection, Web addresses, Backups) come last. Every row began
   with "VPN connection, Web a…", cut there.

@@ -219,6 +219,12 @@ def fleet_yaml():
             lines += ["    network: {dhcp: true, site: friend}"]
         if name == "guava":                     # a workstation's AI: on only when someone wants it
             lines += ["    on_demand: true"]
+    if os.environ.get("KIWI_PREVIEW_MANY"):     # the large network: the same machines many() answers for
+        more = []
+        many(more, [])
+        for h in more:
+            lines += ["  %s:" % h["name"], "    role: node", "    target: ucore", "    modules: [%s]" % ", ".join(h["modules"]),
+                      "    network: {dhcp: true, site: %s}" % json.dumps(h["site"])]
     # people's computers (clients() says how they are)
     lines += ["clients:", "  annas-laptop: {}", "  pentest-stick: {}", "  office-pc: {kind: managed}"]
     return "\n".join(lines) + "\n"

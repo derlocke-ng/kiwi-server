@@ -33,3 +33,17 @@ jobs:
         run: python3 tests/run-parallel.py       # several at once: nine minutes one after the other
       - name: cli smoke test
         run: bash tests/cli.sh
+
+  app:
+    # the app is started and walked through (tests/drills/app-walk.py). It needs libadwaita 1.6
+    # or later (its button rows and spinners), which ubuntu-latest does not have: a Fedora container
+    runs-on: ubuntu-latest
+    container: registry.fedoraproject.org/fedora:45
+    steps:
+      - name: tools
+        run: dnf install -y -q git python3-gobject gtk4 libadwaita python3-pyyaml python3-jinja2 dbus-daemon dejavu-sans-fonts
+      - uses: actions/checkout@v4
+      - name: the app starts, and every place in it opens without an error
+        run: python3 -m unittest -v tests.test_app_starts
+        env:
+          KIWI_APP_TEST: must      # here "cannot be started" is a failure, not a skip

@@ -2,8 +2,9 @@
 """The control page with a made-up network, to look at and click on this computer.
 
 A throwaway fleet in a temporary folder, the page on 127.0.0.1 and machines that exist only
-as the answers of a stand-in for `kiwi-server list` and `status` (madeup.py): five that are
-fine, one that wants a look, one that does not answer. Nothing real is asked or changed.
+as the answers of a stand-in for `kiwi-server list` and `status` (madeup.py): four that are
+fine, two that want a look, one that does not answer, one that is asleep. Nothing real is asked
+or changed.
 
     podman run --rm --network host -v "$PWD":/src:ro,z -w /src --entrypoint python3 -e PYTHONPATH=/src/lib \
         ghcr.io/derlocke-ng/kiwi-server-control:2 tests/drills/page-preview.py [port]

@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""The app, started for real and walked through without a person: the made-up network opened,
+every machine's page and settings, the menus, Preferences, every dialog, the setup wizard, a
+narrow window. It ends with 1 and the errors when Python raised anywhere on the way.
+
+GTK goes on after an error in a callback, so a broken place is a blank dialog or a list that
+stays on "Checking…", found by a person weeks later: the review of 1 Dec 2026 found two that
+way the first time the app was started by a script (Activity without a control node; a machine
+that is asleep).
+
+Never run by itself: tests/drills/app-preview.sh WALK makes the network and the stand-in for
+kiwi-server and starts this in a private session (tests/test_app_starts.py does that). It names
+the app's own parts (win.form, the dialogs' classes): when the app is regrouped, this walk moves
+with it.
+"""
+import importlib.machinery
+import importlib.util
+import os
+import sys
+import threading
+import traceback
+
+if os.environ.get("KIWI_PRIVATE_SESSION") != "1" or os.environ.get("GDK_BACKEND") != "broadway":
+    sys.exit("app-walk: only through tests/drills/app-preview.sh (a private session, drawn by Broadway)")
+ROOT, FLEET = sys.argv[1], sys.argv[2]
+sys.dont_write_bytecode = True
+
+loader = importlib.machinery.SourceFileLoader("ksgui", os.path.join(ROOT, "gui", "kiwi-server-gui"))
+spec = importlib.util.spec_from_loader("ksgui", loader)
+gui = importlib.util.module_from_spec(spec)
+loader.exec_module(gui)
+from gi.repository import Adw, GLib, Gtk  # noqa: E402
+
+ERRORS, SEEN, WHERE, BASE = [], [], ["starting"], [0]
+
+
+def caught(kind, value, tb):
+    """An error anywhere (a callback, an idle function, a worker thread), under the place it came at."""
+    ERRORS.append("at %s:\n%s" % (WHERE[0], "".join(traceback.format_exception(kind, value, tb))))
+
+
+sys.excepthook = caught
+threading.excepthook = lambda a: caught(a.exc_type, a.exc_value, a.exc_traceback)
+sys.unraisablehook = lambda a: caught(a.exc_type, a.exc_value, a.exc_traceback)
+
+
+def at(place):
+    WHERE[0] = place
+    SEEN.append(place)
+
+
+def walk(w):
+    stack = [w] if w is not None else []
+    while stack:
+        x = stack.pop()
+        yield x
+        c = x.get_last_child()
+        while c is not None:
+            stack.append(c)
+            c = c.get_prev_sibling()
+
+
+def settled(least=350, limit=8000):
+    """Until what was just opened has filled itself: a dialog asks kiwi-server in a thread and
+    draws the answer afterwards, which is where it breaks."""
+    yield least
+    waited = 0
+    while threading.active_count() > BASE[0] and waited < limit:
+        yield 200
+        waited += 200
+    if waited >= limit:
+        BASE[0] = threading.active_count()      # one that stays (a watcher): not waited for again
+    yield 200
+
+
+def close_dialogs(win):
+    for _ in range(4):
+        d = win.get_visible_dialog()
+        if d is None:
+            return
+        d.force_close()
+
+
+def sections(listbox):
+    row, out = listbox.get_first_child() if listbox is not None else None, []
+    while row is not None:
+        if getattr(row, "ks_name", None):
+            out.append(row)
+        row = row.get_next_sibling()
+    return out
+
+
+def script(win):
+    at("the welcome page")
+    yield 1200
+    at("opening the network")
+    win.open_path(FLEET, sync=False)
+    waited = 0
+    while (win.polling or not win.live) and waited < 60000:
+        yield 500
+        waited += 500
+    if win.polling or not win.live:
+        raise RuntimeError("the look at the machines did not end in a minute (the sidebar stays on Checking…)")
+    BASE[0] = threading.active_count()
+    hosts = list(win.doc.hosts())
+    states = {h: win.state_of(h) for h in hosts}
+    for want in ("ok", "warn", "down", "asleep"):
+        if want not in states.values():
+            raise RuntimeError("the made-up network has no machine that is %s: %s" % (want, states))
+    at("the overview")
+    yield from settled()
+
+    at("the main menu")
+    mb = next((x for x in walk(win) if isinstance(x, Gtk.MenuButton) and x.get_icon_name() == "open-menu-symbolic"), None)
+    if mb is None:
+        raise RuntimeError("no main menu button")
+    mb.popup()
+    yield 500
+    mb.popdown()
+    at("the bell")
+    win.b_bell.popup()
+    yield 500
+    win.b_bell.popdown()
+    yield 200
+
+    for host in hosts:                          # every machine: fine, wants a look, down, asleep
+        at("%s (%s): its page" % (host, states[host]))
+        win.select_scope(host)
+        win.host_stack.set_visible_child_name("overview")
+        yield from settled()
+        at("%s (%s): its menu" % (host, states[host]))
+        win.b_more.popup()
+        yield 400
+        win.b_more.popdown()
+        at("%s (%s): its settings" % (host, states[host]))
+        win.host_stack.set_visible_child_name("settings")
+        yield from settled(700)
+        if host in ("papaya", "sorbet"):        # a node and the master: every section of the settings
+            for row in sections(win.form.side):
+                at("%s: its settings, %s" % (host, row.ks_name))
+                win.form.select(row.ks_name)
+                yield from settled(250)
+        win.host_stack.set_visible_child_name("overview")
+
+    at("the defaults")
+    win.select_scope("defaults")
+    yield from settled(700)
+    box = win.defaults_bin.get_child()
+    side = next((x for x in walk(box) if isinstance(x, Gtk.ListBox)), None)
+    for row in sections(side):
+        at("the defaults, %s" % row.ks_name)
+        side.select_row(row)
+        yield from settled(250)
+
+    win.select_scope(gui.FLEET)
+    yield 300
+    at("Preferences")
+    prefs = gui.PreferencesDialog(win)
+    prefs.present(win)
+    yield from settled(500)
+    for page in [x for x in walk(prefs) if isinstance(x, Adw.PreferencesPage)]:
+        at("Preferences, %s" % page.get_title())
+        prefs.set_visible_page(page)
+        yield from settled(250)
+    prefs.force_close()
+    yield 300
+
+    dialogs = [
+        ("Devices", lambda: gui.DeviceDialog(win).present(win)),
+        ("Take in a waiting machine", win.take_in_dialog),
+        ("Add a machine", win.add_host_dialog),
+        ("Access rules", lambda: gui.AccessDialog(win).present(win)),
+        ("Accounts", lambda: gui.AccountsDialog(win).present(win)),
+        ("Linked networks", lambda: gui.FederationDialog(win).present(win)),
+        ("Module sources", lambda: gui.SourcesDialog(win).present(win)),
+        ("SSH certificates", lambda: gui.SshCaDialog(win).present(win)),
+        ("Activity", lambda: gui.ActivityDialog(win).present(win)),
+        ("Recovery", lambda: gui.RecoveryDialog(win).present(win)),
+        ("Disk unlock", lambda: gui.UnlockDialog(win).present(win)),
+        ("Save a copy", lambda: gui.CopyDialog(win).present(win)),
+        ("Restore", lambda: gui.CopyDialog(win, restore=True).present(win)),
+        ("Join", lambda: gui.JoinDialog(win).present(win)),
+        ("The control node's setup", lambda: gui.ControlSetupDialog(win).present(win)),
+        ("Locking", lambda: gui.LockDialog(win).present(win)),
+        ("A lost computer", win.rotate_dialog),
+        ("Use another computer", win.move_dialog),
+        ("Connect this computer", win.connect_dialog),
+        ("Move a part", lambda: gui.MoveDialog(win, "papaya").present(win)),
+        ("Logins of papaya", lambda: gui.LoginsDialog(win, "papaya").present(win)),
+        ("History of papaya", lambda: gui.ActivityDialog(win, "papaya").present(win)),
+        ("History of guava (asleep)", lambda: gui.ActivityDialog(win, "guava").present(win)),
+        ("Rebuild", lambda: gui.RebuildDialog(win, "papaya").present(win)),
+        ("Update everything", win.update_all),
+        ("The network's folder", lambda: gui.FolderDialog(win).present(win)),
+        ("Apply, asked first", lambda: win.confirm_apply("papaya")),
+    ]
+    for name, opener in dialogs:
+        at("the dialog %s" % name)
+        opener()
+        yield from settled(500)
+        d = win.get_visible_dialog()
+        if isinstance(d, gui.ActivityDialog):   # each of its filters: one of them has nothing to show
+            for chip in [x for x in walk(d) if isinstance(x, Gtk.ToggleButton)]:
+                at("the dialog %s, filtered by %s" % (name, chip.get_label()))
+                chip.set_active(True)
+                yield from settled(200)
+        close_dialogs(win)
+        yield 250
+
+    at("the setup wizard")
+    win.new_dialog()
+    yield from settled(900)
+    wz = win.get_visible_dialog()
+    if not isinstance(wz, gui.SetupWizard):
+        raise RuntimeError("New network did not open the setup wizard but %r" % wz)
+    for i, page in enumerate(wz.pages):
+        at("the setup wizard, step %d" % (i + 1))
+        if i:
+            wz.nav.push(page)
+        yield from settled(350)
+    at("the setup wizard, a machine added")
+    wz.add_machine(wz.machine_group)
+    yield from settled(350)
+    close_dialogs(win)
+    yield 300
+
+    at("a narrow window")
+    win.set_default_size(480, 820)
+    yield 700
+    win.select_scope("papaya")
+    yield from settled()
+    win.select_scope(gui.FLEET)
+    yield 400
+
+
+def main():
+    app = gui.Application()
+    state = {}
+
+    def finish(code=None):
+        win = state.get("win")
+        if win is not None:                     # no "unsaved changes" question on the way out
+            win.doc.dirty = False
+            win.busy = False
+        print("app-walk: %d places" % len(SEEN))
+        for e in ERRORS:
+            print("\nERROR %s" % e)
+        print("app-walk: %s" % ("%d error(s)" % len(ERRORS) if ERRORS else "nothing broke"), flush=True)
+        os._exit((1 if ERRORS else 0) if code is None else code)
+
+    def drive(gen):
+        try:
+            wait = next(gen)
+        except StopIteration:
+            finish()
+            return False
+        except Exception:  # noqa: BLE001 — the walk itself could not go on: said as an error of that place
+            caught(*sys.exc_info())
+            finish()
+            return False
+        GLib.timeout_add(wait, drive, gen)
+        return False
+
+    def started():
+        win = app.get_active_window()
+        if win is None:
+            return True
+        state["win"] = win
+        Gtk.Settings.get_default().set_property("gtk-enable-animations", False)
+        drive(script(win))
+        return False
+
+    def too_long():
+        ERRORS.append("at %s: the walk did not end in 8 minutes" % WHERE[0])
+        finish()
+    GLib.timeout_add(300, started)
+    GLib.timeout_add_seconds(480, too_long)
+    app.run([sys.argv[0]])
+    finish(2)                                   # the app ended by itself before the walk did
+
+
+if __name__ == "__main__":
+    main()

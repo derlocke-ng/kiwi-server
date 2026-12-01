@@ -1,0 +1,54 @@
+"""The app (gui/kiwi-server-gui) is started for real and walked through: tests/drills/app-walk.py
+opens the made-up network, every machine's page and settings, the menus, Preferences, every
+dialog and the setup wizard, and says where Python raised.
+
+Until 1 Dec 2026 no test started the app. Started once by a script it showed two places that
+were broken for weeks: Activity was blank on a network without a control node, and a machine
+that was asleep stopped the look at every machine (the sidebar stayed on "Checking…").
+
+It needs GTK 4 with libadwaita 1.6 or later, gtk4-broadwayd and dbus-run-session, and is skipped
+where they are missing (the control image, CI's Ubuntu); CI runs it in a job of its own, where
+KIWI_APP_TEST=must turns "skipped" into "failed". On a desktop it only ever runs in a private
+session (tools/private-session.sh): tests/drills/app-preview.sh sees to that.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import unittest
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+PROBE = ("import gi, sys\ngi.require_version('Gtk', '4.0')\ngi.require_version('Adw', '1')\n"
+         "from gi.repository import Adw\nsys.exit(0 if (Adw.MAJOR_VERSION, Adw.MINOR_VERSION) >= (1, 6) else 3)\n")
+
+
+def missing():
+    """What this computer lacks to start the app, or None."""
+    for tool in ("gtk4-broadwayd", "dbus-run-session"):
+        if not shutil.which(tool):
+            return "%s is not installed" % tool
+    rc = subprocess.run([sys.executable, "-c", PROBE], capture_output=True).returncode
+    if rc == 3:
+        return "libadwaita is older than 1.6 (the app's button rows and spinners need it)"
+    return "GTK 4 and libadwaita for Python (gi) are not installed" if rc else None
+
+
+class TestAppStarts(unittest.TestCase):
+    def test_every_place_of_the_app_opens_without_an_error(self):
+        why = missing()
+        if why and os.environ.get("KIWI_APP_TEST") == "must":
+            self.fail("the app cannot be started here: %s" % why)
+        if why:
+            self.skipTest(why)
+        env = dict(os.environ, KIWI_BROADWAY="17")      # a display of its own: a preview may be open on :7
+        env.pop("KIWI_PREVIEW_MANY", None)
+        r = subprocess.run([os.path.join(ROOT, "tests", "drills", "app-preview.sh"),
+                            os.path.join(ROOT, "tests", "drills", "app-walk.py")],
+                           capture_output=True, text=True, timeout=660, env=env)
+        said = r.stdout[-8000:] + "\n" + r.stderr[-2000:]
+        self.assertEqual(r.returncode, 0, said)
+        self.assertIn("nothing broke", r.stdout, said)
+
+
+if __name__ == "__main__":
+    unittest.main()

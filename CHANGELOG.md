@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- **The app: a machine that is asleep** (its window, or one that runs only on demand and is
+  off) has a word and a dot of its own. The app had none: its look at every machine stopped
+  with an error on the first such machine, and the sidebar and the Overview stayed on
+  "Checking…" (seen with lemonaide switched off). A state a newer kiwi-server may add later
+  goes by its own name instead of stopping the look. A machine that is asleep is not counted
+  as missing ("6 of 6 online · 1 asleep").
+- **The app: *Activity…*** with nothing to show (every network without a control node, or a
+  filter with no entry) was a blank dialog; it says "Nothing here" now.
+- **A test starts the app** (`tests/test_app_starts.py`, `tests/drills/app-walk.py`): the
+  made-up network, every machine's page and settings, the menus, Preferences, every dialog,
+  the setup wizard. No test had ever started it; both errors above were found the first time
+  a script did (the review of 1 Dec 2026). CI runs it in a Fedora
+  container; `tools/private-session.sh` works where there is no `/run/user/$UID`.
+- **The control page's look** no longer waits for a machine that is off: without a fresh
+  report of its agent a machine is asked only where one of its addresses answers, a
+  connection to a machine switched off under it ends within half a minute (SSH keepalives),
+  and a login of the look has 90 seconds.
+
 ## 2.332.0 — people's computers: install media, managed computers, the kill switch's policy
 
 - **`kiwi-server client iso FLEET NAME --base INSTALLER.iso`** makes install media from Fedora's

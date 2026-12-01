@@ -15,6 +15,11 @@
   the setup wizard. No test had ever started it; both errors above were found the first time
   a script did (the review of 1 Dec 2026). CI runs it in a Fedora
   container; `tools/private-session.sh` works where there is no `/run/user/$UID`.
+- **The app's walks run on a Wayland compositor without a screen** (`mutter --headless`) when
+  there is one, in the same private session. GTK's Broadway stays for a person who wants to click
+  the preview in a browser, and as the fallback: its daemon crashed in about one walk in three
+  once the pages grew (in its `decode_nodes`; twelve core dumps in half an hour). Pictures from
+  `app-shots.py` are 1280 by 860 now instead of Broadway's 1024 by 768.
 - **The app's *Getting started* does what `kiwi-server next` does** (the page's *Set it up* is
   `next` already). It ran `apply` for the first set-up, which has no step for a machine that was
   installed encrypted and waits at its first start for the one-time key of its media: found by

@@ -21,7 +21,7 @@ import sys
 import threading
 import traceback
 
-if os.environ.get("KIWI_PRIVATE_SESSION") != "1" or os.environ.get("GDK_BACKEND") != "broadway":
+if os.environ.get("KIWI_PRIVATE_SESSION") != "1" or os.environ.get("GDK_BACKEND") not in ("broadway", "wayland"):
     sys.exit("app-walk: only through tests/drills/app-preview.sh (a private session, drawn by Broadway)")
 ROOT, FLEET = sys.argv[1], sys.argv[2]
 sys.dont_write_bytecode = True

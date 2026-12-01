@@ -41,7 +41,8 @@ jobs:
     container: registry.fedoraproject.org/fedora:45
     steps:
       - name: tools
-        run: dnf install -y -q git python3-gobject gtk4 libadwaita python3-pyyaml python3-jinja2 dbus-daemon dejavu-sans-fonts
+        # (mutter: the walk's display, a Wayland compositor without a screen; without it GTK's Broadway, whose daemon crashes now and then)
+        run: dnf install -y -q git python3-gobject gtk4 libadwaita python3-pyyaml python3-jinja2 dbus-daemon dejavu-sans-fonts mutter mesa-dri-drivers
       - uses: actions/checkout@v4
       - name: the app starts, and every place in it opens without an error
         run: python3 -m unittest -v tests.test_app_starts

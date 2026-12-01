@@ -6,7 +6,8 @@ Until 1 Dec 2026 no test started the app. Started once by a script it showed two
 were broken for weeks: Activity was blank on a network without a control node, and a machine
 that was asleep stopped the look at every machine (the sidebar stayed on "Checking…").
 
-It needs GTK 4 with libadwaita 1.6 or later, gtk4-broadwayd and dbus-run-session, and is skipped
+It needs GTK 4 with libadwaita 1.6 or later, a display without a screen (mutter, or GTK's own
+gtk4-broadwayd) and dbus-run-session, and is skipped
 where they are missing (the control image, CI's Ubuntu); CI runs it in a job of its own, where
 KIWI_APP_TEST=must turns "skipped" into "failed". On a desktop it only ever runs in a private
 session (tools/private-session.sh): tests/drills/app-preview.sh sees to that.
@@ -24,9 +25,10 @@ PROBE = ("import gi, sys\ngi.require_version('Gtk', '4.0')\ngi.require_version('
 
 def missing():
     """What this computer lacks to start the app, or None."""
-    for tool in ("gtk4-broadwayd", "dbus-run-session"):
-        if not shutil.which(tool):
-            return "%s is not installed" % tool
+    if not shutil.which("dbus-run-session"):
+        return "dbus-run-session is not installed"
+    if not shutil.which("mutter") and not shutil.which("gtk4-broadwayd"):      # the walk's display: either
+        return "neither mutter nor gtk4-broadwayd is installed"
     rc = subprocess.run([sys.executable, "-c", PROBE], capture_output=True).returncode
     if rc == 3:
         return "libadwaita is older than 1.6 (the app's button rows and spinners need it)"

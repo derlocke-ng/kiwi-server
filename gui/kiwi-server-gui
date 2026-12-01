@@ -5727,6 +5727,11 @@ class Window(Adw.ApplicationWindow):
         save_recent(recent)
         self.rebuild_recent(recent)
         self.title.set_subtitle(tilde(path))
+        if was is None:                     # another network: what was changed and not saved in the one before is not its
+            self.area_dirty.clear()
+            for holder in self.area_bins.values():
+                holder.set_child(None)
+            self.update_changes()
         self.rebuild_sidebar(was if was is not None and self.is_place(was) else FLEET)
         self.mark_dirty()
         self.set_actions_sensitive()
@@ -5824,7 +5829,7 @@ class Window(Adw.ApplicationWindow):
             title = next(t for k, t, _p, _g in areasmod.keys() if k == key)
             line("%s: changes are not saved yet." % title, "Nothing reaches a machine before it is saved and applied.",
                  [("Discard", lambda key=key: self.area_discard(key), None),
-                  ("Save", lambda area=area: area.save(), "suggested-action")])
+                  ("Save", lambda area=area: self.area_save(area), "suggested-action")])
         changed = [] if not self.doc.path or self.locked() else self.fleet_info.get("changed") or []
         if changed:             # settings saved and not applied, here or reaching other machines
             names = ", ".join(changed)
@@ -5890,7 +5895,7 @@ class Window(Adw.ApplicationWindow):
         if self.busy:
             self.toast("A build is running — wait for it to finish")
             return True
-        if self.doc.dirty:
+        if self.doc.dirty or self.area_dirty:
             self.confirm_discard(lambda: (self.stop_watch(), self.destroy()))
             return True
         self.stop_watch()
@@ -6829,6 +6834,13 @@ class Window(Adw.ApplicationWindow):
             if holder.get_child() is area and key not in self.area_dirty:
                 self.area_dirty[key] = area
                 self.update_changes()
+
+    def area_save(self, area):
+        """An area's changes into the network's file. Settings changed meanwhile go first: the area's
+        command writes the file and the app reads it again, which would drop them without a word."""
+        if self.doc.dirty and not self.save():
+            return
+        area.save()
 
     def area_discard(self, key):
         self.area_dirty.pop(key, None)

@@ -35,8 +35,9 @@ from gi.repository import Adw, GLib, Gtk  # noqa: E402
 ERRORS, SEEN, WHERE, BASE = [], [], ["starting"], [0]
 # KIWI_PREVIEW=fresh: a network as the first run leaves it (app-preview.sh), nothing installed
 FRESH = os.environ.get("KIWI_PREVIEW") == "fresh"
-# what says so in a message instead of a dialog here: this network is on no other computer yet
-NO_DIALOG = ("Compare with the other copy",)
+# what says so in a message instead of a dialog: this network is on no other computer yet; and
+# in a network nobody has installed yet there is nothing to update
+NO_DIALOG = {"Compare with the other copy"} | ({"Update everything"} if os.environ.get("KIWI_PREVIEW") == "fresh" else set())
 
 
 def caught(kind, value, tb):
@@ -211,6 +212,17 @@ def script(win):
         said = [x.get_label() for x in walk(win.changes) if isinstance(x, (Gtk.Button, Gtk.Label))]
         if "access" not in win.area_dirty or "Access rules: changes are not saved yet." not in said or "Save" not in said:
             raise RuntimeError("a changed access rule does not show in the bar: %s" % said)
+        said = []                                   # settings changed meanwhile are saved before the area is
+        real_save, real_area = win.save, area.save
+        win.save = lambda: said.append("settings") or True
+        area.save = lambda: said.append("area")
+        win.doc.dirty = True
+        try:
+            win.area_save(area)
+        finally:
+            win.save, area.save, win.doc.dirty = real_save, real_area, False
+        if said != ["settings", "area"]:
+            raise RuntimeError("the bar's Save for an area with unsaved settings beside it did %s" % said)
         win.select_scope(gui.FLEET)                 # away and back: the change is still there
         yield from settled(300)
         win.select_scope(":access")
@@ -360,13 +372,14 @@ def script(win):
         ("The network's folder", lambda: gui.FolderDialog(win).present(win)),
         ("Apply, asked first", lambda: win.confirm_apply(node)),
     ]
+    nothing = []
     for name, opener in dialogs:
         at("the dialog %s" % name)
         opener()
         yield from settled(500)
         d = win.get_visible_dialog()
-        if d is None and name not in NO_DIALOG:     # (a check that passed with nothing opened: the review of this walk)
-            raise RuntimeError("%s opened nothing" % name)
+        if d is None:                               # (this passed with nothing opened: the review of this walk)
+            nothing.append(name)
         if d is not None and isinstance(d.get_child(), gui.ActivityDialog):   # a machine's History: each of its filters
             for chip in [x for x in walk(d) if isinstance(x, Gtk.ToggleButton)]:
                 at("the dialog %s, filtered by %s" % (name, chip.get_label()))
@@ -374,6 +387,10 @@ def script(win):
                 yield from settled(200)
         close_dialogs(win)
         yield 250
+
+    at("the dialogs: each one opened")
+    if set(nothing) != NO_DIALOG:
+        raise RuntimeError("opened nothing: %s; expected to open nothing: %s" % (sorted(nothing), sorted(NO_DIALOG)))
 
     at("the setup wizard")
     win.new_dialog()

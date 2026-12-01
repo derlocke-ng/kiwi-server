@@ -64,6 +64,12 @@ do_install() {
         # kiwi decides KIWI_GUI by the GTK4 typelib alone; say so when the rest is missing
         python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")' 2>/dev/null ||
             warn "the GUI needs python3-gobject, gtk4 and libadwaita (Fedora: python3-gobject libadwaita; Debian: python3-gi gir1.2-gtk-4.0 gir1.2-adw-1) — kiwi-server-gui starts once they are installed"
+        # the app uses parts that came with libadwaita 1.6 (button rows, the spinner): on an older one
+        # it starts, and a window with one of them stays empty
+        adw=$(python3 -c 'import gi; gi.require_version("Adw", "1"); from gi.repository import Adw; print("%d.%d" % (Adw.MAJOR_VERSION, Adw.MINOR_VERSION))' 2>/dev/null || true)
+        if [[ -n $adw && $(printf '%s\n' 1.6 "$adw" | sort -V | head -n1) != 1.6 ]]; then
+            warn "the app needs libadwaita 1.6 or newer and this system has $adw: some of its windows stay empty"
+        fi
         install -Dm755 "$SRC/gui/kiwi-server-gui" "$PREFIX/bin/kiwi-server-gui"
         # Preferences, App icon: kiwi-icons' kiwi_icon.py draws the colourways; the stock icon stays
         # here too, so that "Kiwi Server's own" can be put back over a chosen one

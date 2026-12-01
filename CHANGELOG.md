@@ -15,6 +15,13 @@
   the setup wizard. No test had ever started it; both errors above were found the first time
   a script did (the review of 1 Dec 2026). CI runs it in a Fedora
   container; `tools/private-session.sh` works where there is no `/run/user/$UID`.
+- **The app, small things from the review:** help of a base setting and of *SSH certificates*
+  opens a docs page that exists (`docs/fleet.md`, `docs/security.md#ssh`); six texts name the
+  place a thing is in today (Preferences, Sharing; the page's *Controllers*); a first step that
+  fails keeps who it is about ("riseup: its API does not answer (Network is unreachable)", not
+  "its API does not answer (<urlopen error …>)"); 39 GTK warnings per settings page are gone;
+  two functions nothing called are removed. `install.sh` says when libadwaita is older than
+  the 1.6 the app needs.
 - **The control page's look** no longer waits for a machine that is off: without a fresh
   report of its agent a machine is asked only where one of its addresses answers, a
   connection to a machine switched off under it ends within half a minute (SSH keepalives),

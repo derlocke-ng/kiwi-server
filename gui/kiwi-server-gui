@@ -7348,7 +7348,7 @@ class Window(Adw.ApplicationWindow):
         sp.add(s)
         stack.add_titled_with_icon(sp, "settings", "Settings", "emblem-system-symbolic")
         # History: the orders it got, from the control node
-        h = Adw.PreferencesGroup(title="What it was told", description="Its updates and profiles of the last hours")
+        h = Adw.PreferencesGroup(title="Orders", description="Its updates and profiles of the last hours")
         hp = Adw.PreferencesPage()
         hp.add(h)
         stack.add_titled_with_icon(hp, "history", "History", "document-open-recent-symbolic")
@@ -8578,8 +8578,14 @@ class Window(Adw.ApplicationWindow):
         if f:
             g.add(info_row("Role applied", when(f.get("applied"))))
         g.add(info_row("System and role", "%s, %s" % (self.value_of(name, "target", "ucore"), self.value_of(name, "role", "bare"))))
-        if st.get("modules"):
-            g.add(info_row("Parts", ", ".join(st["modules"])))
+        if st.get("modules"):           # a chip each with the module's name, as in the Machines table
+            row, titles = plain_row("Parts"), self.part_titles()
+            chips = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=4, row_spacing=4, max_children_per_line=12,
+                                valign=Gtk.Align.CENTER, halign=Gtk.Align.END)
+            for m in st["modules"]:
+                chips.append(Gtk.Label(label=m, css_classes=["ks-part"], tooltip_text=titles.get(m) or None))
+            row.add_suffix(chips)
+            g.add(row)
         if st.get("disk"):
             g.add(info_row("Install disk", str(st["disk"])))
         built = st.get("status") or {}

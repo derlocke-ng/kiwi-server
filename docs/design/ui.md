@@ -92,9 +92,10 @@ Overview | Services | History | Backups | Settings
 | unreachable | no answer, and none of the above | when it was last seen |
 | removed | the activity log | its row kept in History |
 
-**One name per thing.** A module's title first, everywhere; its technical name small after it:
-"Ad blocker (Pi-hole) `dns`". A container is named under its part: "Files (Nextcloud):
-nextcloud-aio-apache is not running". "Part" is a module on a machine; "module" stays for
+**One name per thing.** In a list of a machine's parts (the Machines table, a machine's
+*Details*) a part is a chip with its module's name, what runs: `dns`; its title shows when you
+point at it. Titles ("Ad blocker (Pi-hole)") are for Settings, where there is room (2 Dec 2026).
+A container is named under its part: "Files (Nextcloud): nextcloud-aio-apache is not running". "Part" is a module on a machine; "module" stays for
 Module sources. "Linked networks" in the app too.
 
 **Fast.** One store of the machines' state in the page's process. Each machine is asked on its

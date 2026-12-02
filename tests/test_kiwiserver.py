@@ -17135,14 +17135,15 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(sum(1 for a in n if "unlock" in a), 1)
         self.assertEqual(sum(1 for a in n if "recovery" in a), 1)
 
-    def test_a_machines_parts_are_named_by_their_title_first(self):
+    def test_a_machines_parts_are_chips_with_the_module_names(self):
+        """As in the Machines table: what runs, short; the title only when pointed at (2 Dec 2026)."""
         cookie, _csrf = self.made()
         node = self.node()
         util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time(), "hosts": [
             {"host": node, "ok": True, "state": "ok", "notes": ["certificates good for 60 days"], "facts": {}, "problems": []}]}))
         body = self.ask("/hosts/%s" % node, cookie=cookie)[1]
-        self.assertRegex(body, r'<dt>Parts</dt><dd>VPN connection <code class="sm">vpn-client</code>')
-        self.assertNotRegex(body, r"<dt>Parts</dt><dd>vpn-client,")
+        self.assertRegex(body, r'<dt>Parts</dt><dd><span class="pcs"><span class="part" title="VPN connection">vpn-client</span>')
+        self.assertNotIn("VPN connection vpn-client", re.sub(r"<[^>]+>", "", body))
 
     def test_a_problem_shows_what_to_do_as_buttons_and_links(self):
         cookie, _csrf = self.made()

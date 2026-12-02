@@ -222,7 +222,7 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:8px 0}dt{colo
 .tbl th{font-size:.68rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);text-align:left;padding:10px 14px;border-bottom:1px solid var(--line)}
 .tbl td{padding:11px 14px;border-bottom:1px solid var(--line);vertical-align:middle;font-size:.9rem}.tbl tr:last-child td{border-bottom:0}
 .tbl tbody tr:hover td{background:var(--hover)}.tbl .sm{color:var(--muted);font-size:.8rem}
-.tbl.mt th.cp{width:24%}.tbl.mt td.parts{text-overflow:clip}.pcw{display:flex;align-items:center;gap:4px;min-width:0}.pc{display:flex;flex-wrap:wrap;gap:4px;height:21px;overflow:hidden;min-width:0}.pm:empty{display:none}.part.pm{flex-shrink:0;max-width:none;overflow:visible}.part{display:inline-block;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;font:.74rem ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 6px;margin-right:4px;border-radius:5px;background:var(--hover);border:1px solid var(--line);color:var(--fg)}.part.more{background:none;border-color:transparent;color:var(--muted)}
+.tbl.mt th.cp{width:24%}.tbl.mt td.parts{text-overflow:clip}.pcw{display:flex;align-items:center;gap:4px;min-width:0}.pc{display:flex;flex-wrap:wrap;gap:4px;height:21px;overflow:hidden;min-width:0}.pm:empty{display:none}.part.pm{flex-shrink:0;max-width:none;overflow:visible}.part{display:inline-block;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;font:.74rem ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 6px;margin-right:4px;border-radius:5px;background:var(--hover);border:1px solid var(--line);color:var(--fg)}.part.more{background:none;border-color:transparent;color:var(--muted)}.pcs{display:inline-flex;flex-wrap:wrap;gap:4px;vertical-align:middle}.pcs .part{margin:0}
 .badge{display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border-radius:6px;font-size:.78rem;font-weight:600;border:1px solid var(--line);white-space:nowrap}
 .badge::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}.badge.plain::before{display:none}
 .badge.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 40%,transparent);background:var(--okbg)}
@@ -531,7 +531,7 @@ machines at home, then your phone{% endif %}.</p>{% endblock %}""",
 {% for s in silent %}<div class="card"><div class="row"><strong><span class="dot bad"></span>{{ s.label }}</strong>
 <a class="btn" href="/hosts/{{ s.host }}">Open {{ s.host }}</a></div><p>It does not answer at {{ s.site }}, for {{ age(now - s.since) }}.</p>
 <p class="muted">Its machine answers and may say that everything runs: the service itself was asked for a page and gave none.
-<em>Apply</em> on the machine's page sets it up again; what the machine says, word for word, is under Details there.</p></div>{% endfor %}
+<em>Apply</em> on the machine's page sets it up again; its logs are under Details there.</p></div>{% endfor %}
 {% if emergencies %}<span id="emergencies"></span>{% endif %}{% for e in emergencies or [] %}<div class="card"><div class="row"><strong><span class="dot bad"></span>Emergency</strong>
 {% if e.by %}<span class="muted small">{{ e.by }} has it</span>{% else %}<form class="inline" method="post" action="/ack">{{ tok }}
 <input type="hidden" name="key" value="{{ e.key }}"><button class="primary">I have it</button></form>{% endif %}</div>
@@ -746,7 +746,7 @@ without your VPN. <a href="/access#tor">Make a service a hidden service, or say 
 onchange="this.form.submit()"> A managed desktop</label><p class="muted small">A company's computer: its people log in with the network's accounts and are
 no admins on it. Its next profile brings it.</p></form>
 <dl><dt>Its place on the VPN</dt><dd>{{ vpn_place }}</dd><dt>Kill switch</dt><dd>{{ killswitch }}</dd><dt>Its disk opens</dt><dd>{{ opens }}</dd></dl></div>
-{% else %}<div class="card"><h2 style="margin-top:0">What it was told</h2>{% if orders %}<table class="tbl"><tbody>
+{% else %}<div class="card"><h2 style="margin-top:0">Orders</h2>{% if orders %}<table class="tbl"><tbody>
 {% for o in orders %}<tr><td>{{ {"update": "Its system's update", "profile": "Its profile applied again"}.get(o.what, o.what) }}</td>
 <td class="sm">{{ when(o.at) }}</td><td>{{ {"ok": "done", "failed": "failed", "gone": "not taken", "waiting": "waiting", "sent": "sent"}.get(o.state, o.state) }}</td>
 <td class="sm">{{ o.said or "" }}</td></tr>{% endfor %}</tbody></table>{% else %}<p class="muted">Nothing in the last hours.</p>{% endif %}</div>{% endif %}
@@ -880,7 +880,7 @@ and what {{ m.name }} itself remembers of the last 30 days.</p>
 {% if m.vpn_ip %}<dt>VPN address</dt><dd>{{ m.vpn_ip }}</dd>{% endif %}
 <dt>Parts</dt><dd>{{ m.modules|parts }}</dd></dl>
 {% if m.notes %}<ul class="muted">{% for n in m.notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
-{% if m.output %}<details><summary>What the machine said, word for word</summary><pre>{{ m.output }}</pre></details>{% endif %}</div>{% endif %}
+{% if m.output %}<details><summary>Logs</summary><pre>{{ m.output }}</pre></details>{% endif %}</div>{% endif %}
 <form method="post" action="/hosts/{{ m.name }}/script" target="_blank" class="muted small">{{ tok }}<button
 style="padding:2px 8px;font-size:.85rem">The role script</button>: what <em>Apply</em> sends to {{ m.name }} and runs
 there, to read. It holds the machine's passwords.</form>
@@ -960,7 +960,7 @@ while, and when it is fine again. What everyone on your network sees without a l
 <p><a href="{{ back }}">← Back</a></p><h1>{{ title }}</h1>
 <p id="say" class="banner {{ 'ok' if job.state == 'ok' else 'bad' if job.state == 'failed' else 'warn' }}">{{ say[job.state] }}</p>
 <p id="open" class="card" style="display:none">Open this page to go on: <a id="openlink" target="_blank" rel="noopener"></a></p>
-<details {% if job.state == 'failed' or job.action == 'service' %}open{% endif %}><summary>What is happening, line by line</summary><pre id="log"></pre>
+<details {% if job.state == 'failed' or job.action == 'service' %}open{% endif %}><summary>Log</summary><pre id="log"></pre>
 <p class="small"><a href="/api/jobs/{{ job.id }}/log?text=1" target="_blank" rel="noopener">Open as text</a> ·
 <a href="/api/jobs/{{ job.id }}/log?text=1&amp;download=1">Download</a></p></details>
 <script>
@@ -1476,7 +1476,7 @@ without anyone seeing who you are or where you are.</p></div>{% endif %}
 {% if h.join and h.join_public %}<div class="card" style="margin:0"><b>One account for everything</b><p class="muted small">With an invite code,
 or by asking. No email address is needed. <a href="{{ h.join }}">Get one</a>.</p></div>{% endif %}</div>
 <style>.grid3{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;margin-top:22px}</style>{% endif %}
-{% if h.checked %}<h2>What was wrong, the last seven days</h2>
+{% if h.checked %}<h2>Problems, last 7 days</h2>
 {% for i in h.incidents %}<div class="card"><div class="row"><b>{{ i.text }}</b><span class="badge {{ "ok" if i.to else "bad" }}">{{ "fine again" if i.to else "still" }}</span></div>
 <span class="muted small">{{ i.when }} · {% if i.to %}for {{ age(i.to - i.from) }}{% else %}for {{ age(now - i.from) }} so far{% endif %}</span></div>
 {% else %}<p class="muted">Nothing was wrong.</p>{% endfor %}{% endif %}
@@ -2053,16 +2053,16 @@ def make_app(control: Control):
     env.globals.update(quietable=QUIETABLE)
 
     def parts(names):
-        """A machine's parts by one name each (docs/design/ui.md): the module's title first, its
-        technical name small after it: "Ad blocker (Pi-hole) dns"."""
+        """A machine's parts as the Machines table shows them: a chip each with the module's name
+        (what runs), its title only when pointed at; the titles belong to Settings (2 Dec 2026)."""
         try:
             titles = {m["name"]: m.get("title") for m in (control.schema() or {}).get("modules") or []}
         except (KiwiError, OSError, ValueError, KeyError):
             titles = {}
         esc = markupsafe.escape
-        return markupsafe.Markup(", ".join(
-            '%s <code class="sm">%s</code>' % (esc(titles[n]), esc(n)) if titles.get(n) and titles[n] != n else str(esc(n))
-            for n in names or []))
+        chips = "".join('<span class="part"%s>%s</span>' % (' title="%s"' % esc(titles[n]) if titles.get(n) else "", esc(n))
+                        for n in names or [])
+        return markupsafe.Markup('<span class="pcs">%s</span>' % chips) if chips else ""
     env.filters["parts"] = parts
 
     def ptitle(name):

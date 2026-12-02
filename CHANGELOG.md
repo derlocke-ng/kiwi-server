@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A machine's page names its parts and logs shortly.** Its *Details* show the parts as chips
+  with the module names, as the Machines table does (the title when you point at one), in the
+  app and on the control page; what the machine printed is under *Logs*. Other headings say it
+  plainly too: a job's *Log*, a desktop's *Orders*, *Problems, last 7 days*.
 - **A network with a synced folder reaches its first control node.** `kiwi-server control push
   FLEET --ssh ADMIN@ADDRESS` went to the synced folder whatever it was told, so such a network
   could not hand itself to a new control node. With `--ssh` (or `--to`) it goes to the node.

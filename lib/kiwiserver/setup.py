@@ -57,7 +57,23 @@ def add_home_machine(path, preset, address="", name="", target=""):
             ip = ipaddress.ip_interface(address)
         except ValueError:
             raise KiwiError("An address looks like 192.168.1.30.")
-        prefix = ip.network.prefixlen if "/" in address else int(like.rsplit("/", 1)[1]) if like else 24
+        home = None
+        if not gateway:
+            # no machine in the file says where the router is (a network of a master only so far): this
+            # computer's own home network does, when the address is in it. (The block was written
+            # without a gateway, and the file no longer validated: "network: static needs gateway".
+            # Where this computer does not know either, as in a control node's container, it still is:
+            # nothing here asks for the router's address yet.)
+            found = detect(probe=False)
+            try:
+                home = ipaddress.ip_network(found.get("subnet") or "")
+            except ValueError:
+                home = None
+            if home is not None and found.get("gateway") and ip.ip in home:
+                gateway = found["gateway"]
+            else:
+                home = None
+        prefix = ip.network.prefixlen if "/" in address else int(like.rsplit("/", 1)[1]) if like else home.prefixlen if home else 24
         net = "{ dhcp: false, address: %s/%d%s }" % (ip.ip, prefix, ", gateway: %s" % gateway if gateway else "")
     if alone(data):         # no master: off the VPN, so its address at home is where it answers
         if not net:
@@ -70,7 +86,12 @@ def add_home_machine(path, preset, address="", name="", target=""):
     ring = net and ring_at_home(data)
     if net:
         more.append("    network: %s" % net)
-    if ring:
+    if ring and target == "debian":
+        # Debian has no TPM to stand in until the rings are bound: it is installed with a one-time key,
+        # which `next` gives it over SSH in its boot system at its first start, as a master. (Written
+        # with the ring alone the file no longer validated: "debian.encrypt is off".)
+        more += ["    debian: { encrypt: true }", "    unlock: { ssh: true, rings: [%s] }" % ring]
+    elif ring:
         more.append("    unlock: { rings: [%s] }" % ring)
     # (as lines of its block: put at the file's end afterwards, they landed under `clients:` in a network
     # with a person's computer, and the file no longer read)
@@ -643,9 +664,11 @@ def check(a):
                     raise ValueError
             except ValueError:
                 bad["exit_endpoint"] = "The Endpoint line under [Peer] is needed as an address and port, like 185.65.135.1:51820."
-    names = [a.get("master_name") or ""]
-    if not _name_ok(names[0]) and a.get("master_where") != "none":
-        bad["master_name"] = "A name is made of lowercase letters, digits and dashes."
+    names = []          # (without a master its name is no machine's: a machine at home may have it)
+    if a.get("master_where") != "none":
+        names.append(a.get("master_name") or "")
+        if not _name_ok(names[0]):
+            bad["master_name"] = "A name is made of lowercase letters, digits and dashes."
     net = None
     try:
         net = ipaddress.ip_network(str(a.get("lan_subnet") or ""))
@@ -657,6 +680,14 @@ def check(a):
             ipaddress.ip_address(str(a["lan_gateway"]))
         except ValueError:
             bad["lan_gateway"] = "Your router's address looks like 192.168.1.1."
+    if not a.get("lan_gateway"):
+        # (a machine with a fixed address and no gateway was written, and the file did not validate)
+        for i, n in enumerate(a.get("nodes") or []):
+            if n.get("address"):
+                bad.setdefault("lan_gateway", "Your router's address is needed for a machine with a fixed address, like 192.168.1.1.")
+                if a.get("master_where") != "none":
+                    bad.setdefault("nodes.%d.address" % i, "A fixed address needs your router's address, and that one is empty. "
+                                                           "Leave this empty: your router gives the machine an address.")
     seen = set()
     for i, n in enumerate(a.get("nodes") or []):
         name = n.get("name") or ""
@@ -812,6 +843,12 @@ def make(answers, fleet_dir):
                     h["unlock"] = {"rings": ["away"]}
             else:
                 h["unlock"] = {"rings": ["home"]}
+        if h["target"] == "debian" and (h.get("unlock") or {}).get("rings"):
+            # Debian has no TPM to stand in until the rings are bound: it is installed with a one-time
+            # key of its media, which `next` gives it over SSH in its boot system at its first start,
+            # as the master. (With the rings alone the new network did not validate.)
+            h["debian"] = {"encrypt": True}
+            h["unlock"] = dict({"ssh": True}, **h["unlock"])
         hosts[name] = h
     if ring_host and not alone:     # the ring `away` the first machine at home opens with (docs/design/encryption.md)
         master["modules"] = (master.get("modules") or ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy", "fail2ban"]) + ["tang"]

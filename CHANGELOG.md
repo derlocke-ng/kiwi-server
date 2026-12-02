@@ -120,6 +120,18 @@
   (`lime: { role: node }`) can be taken out as well: it was refused, or, as the file's last line,
   ended in an error. Tried on 1,600 layouts of a file: every machine added (both ways) and taken
   out again leaves the rest as it was.
+- **A machine is added only to a file that then reads as before plus that machine.** With `hosts:`
+  as the file's last section the new block was put at the end unchecked: where someone had written
+  the machines on one line (`hosts: { lime: { … } }`) or indented their names by four, the file no
+  longer read afterwards (since 2.47.0). Both are now refused in words, with the block to put in by
+  hand, and nothing is written. And after the last machine was taken out (which leaves
+  `hosts: {}`), no machine could be added any more: it now takes one. Taking a machine out says so
+  when its name is written in a way the text is not found by (in quotes), instead of "there is no
+  host called …".
+- **`kiwi-server mtu --write` reads the file back before it writes.** It puts `wg_mtu:` into a
+  machine's block as one line at six spaces; where the block's settings are indented further, the
+  file no longer read. It now refuses there ("not laid out so that one line can change"), as it
+  did for a block written on one line.
 
 ## 2.332.0 — people's computers: install media, managed computers, the kill switch's policy
 

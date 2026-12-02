@@ -472,7 +472,10 @@ class Renderer:
         return ends if len(ends) > 1 else []
 
     def prepare(self, host):
-        role = self.roles[host.role]
+        role = self.roles.get(host.role)
+        if role is None:        # as validate says it: `list` came here first and ended in a KeyError
+            raise KiwiError("%s: %s" % (host.name, "role is missing" if not host.role else "unknown role %r (known: %s)"
+                                        % (host.role, ", ".join(sorted(self.roles)))))
         with reachmod.own(host.name):       # a machine's own settings, resolved: its own reads
             rolesmod.resolve_settings(role, host, self.ms)
             # its own copy: resolved values can be a module's default or the fleet file's block itself,

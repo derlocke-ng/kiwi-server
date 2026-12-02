@@ -27,6 +27,12 @@ def missing():
     for tool in ("gtk4-broadwayd", "dbus-run-session"):
         if not shutil.which(tool):
             return "%s is not installed" % tool
+    # the preview cuts its real commands off from the network (the wizard's questions ping the home network);
+    # only CI, whose network is nobody's home, may run them without
+    apart = (["bwrap", "--dev-bind", "/", "/", "--unshare-net", "--", "true"], ["unshare", "-r", "-n", "true"])
+    if os.environ.get("CI") != "true" and not any(
+            shutil.which(c[0]) and subprocess.run(c, capture_output=True).returncode == 0 for c in apart):
+        return "neither bwrap nor unshare can cut the preview off from the network"
     rc = subprocess.run([sys.executable, "-c", PROBE], capture_output=True).returncode
     if rc == 3:
         return "libadwaita is older than 1.6 (the app's button rows and spinners need it)"

@@ -46,6 +46,13 @@
 - **The app follows the control node again after a sync that brought something.** The first such
   sync left the app waiting for its own end: from then on it no longer fetched when the control
   node said something had changed, until it was started anew.
+- **The app's preview and its test walk no longer look at the computer's own network.** What the
+  preview does not make up went to the checkout's `kiwi-server` as it was, and the walk opens the
+  setup wizard, whose questions ping each address at home they might suggest: every run of
+  `tests/test_app_starts.py` on a desktop pinged eighteen addresses of that home network. Those
+  commands now run in a network namespace with nothing in it (bwrap, or `unshare`); where neither
+  can make one, the preview refuses and the test is skipped, except in CI. `tools/gui-preview.py`
+  asks the questions the same way.
 
 ## 2.332.0 — people's computers: install media, managed computers, the kill switch's policy
 

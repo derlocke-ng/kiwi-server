@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **A card's field with a line break at its end is refused too.** The check of 2.333.0 let a
+  name, a master's name, a link key or a name ending through when a line break followed it. It
+  could break the link or the render of the master, and run nothing.
+
 ## 2.333.0 — the app in the control page's structure; a partner's card is checked; the first steps tried without machines
 
 - **The app, after an audit of the rebuilt window against the old one** (every action of the old

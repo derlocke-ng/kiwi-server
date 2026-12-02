@@ -510,15 +510,16 @@ def script(win):
             raise RuntimeError("Ctrl+S on Home with a changed access rule: still changed %s, one is at %r"
                                % (sorted(win.area_dirty), win.current_scope))
         BASE[0] = threading.active_count()
-        win.writers.append("adding walk-laptop")    # one of the app's own commands writes the file: no save over it
-        win.writers.append("saving the access rules")      # (two at once: the first to end does not let the app save)
-        win.writers.remove("saving the access rules")
+        adding = win.write_begins("adding walk-laptop")     # one of the app's own commands writes the file: no save over it
+        win.write_ends(win.write_begins("saving the access rules"))    # (two at once: the first to end does not let the app save)
         quiet = list(win.doc.get("lime", ("quiet",)) or [])
         try:
             kept = win.save()
             win.leave_out("lime", "disk-plain")     # (Leave it out saves by itself: the same)
         finally:
-            win.writers.remove("adding walk-laptop")
+            win.write_ends(adding)
+        if win.writing():
+            raise RuntimeError("the app still thinks something writes the network's file: %s" % win.writing())
         if kept is not False or list(win.doc.get("lime", ("quiet",)) or []) != quiet:
             raise RuntimeError("the app saved while one of its commands was writing the network's file (Save: %r, Leave it out: %s)"
                                % (kept, win.doc.get("lime", ("quiet",))))
@@ -564,6 +565,16 @@ def script(win):
         if "walk-laptop" in (win.doc.data.get("clients") or {}):
             raise RuntimeError("a computer removed is still in the network's file")
         BASE[0] = threading.active_count()
+
+    at("install media without the tools")       # offered where it fails, not left in an output nobody has open
+    win.after_spawn(1, "error: xorriso is not installed and the toolchain image x is missing — run: kiwi-server toolchain build\n",
+                    ["build", FLEET, node])
+    yield from settled(400)
+    d = win.get_visible_dialog()
+    if d is None or "tools for install media" not in (d.get_heading() if hasattr(d, "get_heading") else ""):
+        raise RuntimeError("install media failed for lack of the tools: no offer to build them (%r)" % d)
+    close_dialogs(win)
+    yield 300
 
     at("a job while another runs")              # said, not dropped without a word
     said = []

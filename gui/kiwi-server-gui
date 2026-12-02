@@ -2459,21 +2459,20 @@ class AccessDialog(Area):
             return
         path, cli, steps = self.win.doc.path, self.win.cli, [("access", a) for a in calls] + [("onion", a) for a in tor]
         self.win.toast("Saving…")
-        mine = "saving the access rules"                # (the app does not save its older copy over the file meanwhile)
-        self.win.writers.append(mine)
+        mine = self.win.write_begins("saving the access rules")     # (no save of the app's older copy over the file meanwhile)
 
         def work():
             for cmd, args in steps:
                 rc, out, err = run_cli(cli, [cmd, path] + args)
                 if rc != 0:
                     why = "%s: %s" % (args[0], (err.strip().splitlines() or ["not saved"])[-1].replace("error: ", ""))
-                    GLib.idle_add(lambda: (self.win.writers.remove(mine), self.win.toast(why), False)[2])
+                    GLib.idle_add(lambda: (self.win.write_ends(mine), self.win.toast(why), False)[2])
                     return
             GLib.idle_add(saved)
 
         def saved():
             here = self.win.current_scope               # (saved from the bar or with Ctrl+S, one may be anywhere)
-            self.win.writers.remove(mine)
+            self.win.write_ends(mine)
             self.close()
             if self.win.doc.dirty:                      # typed in the seconds this took: said, not dropped without a word
                 self.win.toast("The settings changed meanwhile were not saved", "warn",
@@ -2519,8 +2518,7 @@ class SourcesDialog(Area):
             return
         path = self.win.doc.path
         self.set_child(Adw.StatusPage(title=what, child=Gtk.Spinner(spinning=True, halign=Gtk.Align.CENTER)))
-        mine = what.rstrip("… ").lower() if what else "changing the module sources"
-        self.win.writers.append(mine)
+        mine = self.win.write_begins(what.rstrip("… ").lower() if what else "changing the module sources")
 
         def work():
             rc, out, err = run_cli(self.win.cli, ["sources", path] + args, timeout=600)
@@ -2528,7 +2526,7 @@ class SourcesDialog(Area):
                               for line in (out + err).strip().splitlines())
 
             def done():
-                self.win.writers.remove(mine)
+                self.win.write_ends(mine)
                 if rc == 0 and self.win.doc.dirty and self.win.doc.path == path:
                     # settings changed while it ran: they stay, and get what the command wrote (the sources are
                     # one key of the file); read again, they were gone without a word
@@ -4422,6 +4420,11 @@ class SetupWizard(Adw.Dialog):
         b = Gtk.Button(label="Go to the first step" if ok else "Back", css_classes=["suggested-action", "pill"],
                        halign=Gtk.Align.CENTER)
         b.connect("clicked", lambda *_: (self.close(), ok and self.win.open_path(self.path)))
+        if key:     # the key is shown this once: the way on asks whether it was kept, as the terminal and Protect do
+            kept = Gtk.CheckButton(label="I have written the recovery key down", halign=Gtk.Align.CENTER)
+            kept.connect("toggled", lambda c: b.set_sensitive(c.get_active()))
+            b.set_sensitive(False)
+            box.append(kept)
         box.append(b)
         self.nav.push(Adw.NavigationPage(title="Done" if ok else "Not made", child=box, can_pop=not ok))
         return False
@@ -4980,14 +4983,13 @@ class DeviceDialog(Area):
         is lost and nothing written is overwritten later. then(rc, last line said, stderr, written)."""
         win, path = self.win, self.win.doc.path
         had = name in self.clients()
-        mine = "%s %s" % ("adding" if added else "removing", name)
-        win.writers.append(mine)
+        mine = win.write_begins("%s %s" % ("adding" if added else "removing", name))
 
         def work():
             rc, out, err = run_cli(win.cli, args, timeout=180)
 
             def done():
-                win.writers.remove(mine)
+                win.write_ends(mine)
                 try:                    # (it can have written the file and still have failed: its place on the VPN)
                     has = name in (FleetDoc(path).data.get("clients") or {})
                 except Exception:       # noqa: BLE001
@@ -6295,10 +6297,23 @@ class Window(Adw.ApplicationWindow):
         os.makedirs(folder, mode=0o700, exist_ok=True)
         SetupWizard(self, os.path.join(folder, "fleet.yaml"), json.loads(out)).present(self)
 
+    def write_begins(self, what):
+        """One of the app's own commands starts to write the network's file ("adding annas-laptop"): until
+        write_ends(the mark this returns) the app does not save its older copy over the file."""
+        mark = [what, time.monotonic()]
+        self.writers.append(mark)
+        return mark
+
+    def write_ends(self, mark):
+        self.writers = [m for m in self.writers if m is not mark]
+
     def writing(self):
-        """What writes the network's file right now ("adding annas-laptop"), or "": while one of the app's own
-        commands does, the app does not save its older copy over the file."""
-        return ", ".join(self.writers)
+        """What writes the network's file right now, in words, or "". A command that never came back does not
+        keep the app from saving for good: after a quarter of an hour its mark counts no more (the longest
+        of these commands gives up after ten minutes)."""
+        now = time.monotonic()
+        self.writers = [m for m in self.writers if now - m[1] < 900]
+        return ", ".join(m[0] for m in self.writers)
 
     def save(self):
         if not self.doc.path:
@@ -8994,6 +9009,8 @@ class Window(Adw.ApplicationWindow):
         elif rc != 0 and args[:1] == ["next"] and "--set-up" in args and getattr(self, "_setup_tries", {}).get(args[2]) \
                 and "does not answer" in said:
             self.set_up_in_a_minute(args)       # still starting: once more in a minute (three times at most)
+        elif rc != 0 and args[:1] in (["build"], ["next"]) and "kiwi-server toolchain build" in said:
+            self.offer_tools(list(args))        # the tools for install media are missing: offered here, not in Help
         else:
             if args[:1] == ["next"] and len(args) > 2:
                 getattr(self, "_setup_tries", {}).pop(args[2], None)
@@ -9009,6 +9026,32 @@ class Window(Adw.ApplicationWindow):
         if after:
             after()
         return False
+
+    def offer_tools(self, args):
+        """Making install media failed because butane, coreos-installer and xorriso are not on this computer
+        and their container image is not built: offered right here, and the media are made afterwards. The job
+        ended with "run: kiwi-server toolchain build" in an output nobody had open (the review of 1 Dec 2026)."""
+        dlg = Adw.AlertDialog(
+            heading="The tools for install media are not here yet",
+            body="Making install media needs three tools (butane, coreos-installer, xorriso). Kiwi Server can build "
+                 "them once, as a container image with podman or docker: a few minutes and a download. Then it "
+                 "makes the install media.")
+        dlg.add_response("cancel", "Not now")
+        dlg.add_response("build", "Build them, then go on")
+        dlg.set_response_appearance("build", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_close_response("cancel")
+
+        def answer(_d, r):
+            if r != "build":
+                return self.toast("Failed — see the output")
+
+            def then():
+                if getattr(self, "_job_ok", False):
+                    self.spawn(args, "Making install media…")
+            self._after_spawn = then
+            self.spawn(["toolchain", "build"], "Building the tools for install media…")
+        dlg.connect("response", answer)
+        dlg.present(self)
 
     def other_host_key(self, args, said):
         """A machine answers with another key than the one remembered: right after a new

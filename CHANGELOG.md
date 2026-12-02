@@ -56,6 +56,11 @@
   it out* and the saves of Access rules and Module sources respect each other; Discard's *Undo*
   ends with the next save; an unlock's answer and a set-up that follows in a minute survive the
   network's file being read again.
+- **The app, two stalls of the first run** (from the review's walk through it): the wizard's last page
+  asks whether the recovery key was written down before it goes on, as the terminal and *Protect*
+  do; and when making install media fails because butane, coreos-installer and xorriso are not
+  there, the app offers to build them and then makes the media (the job ended with "run:
+  kiwi-server toolchain build" in an output nobody had open).
 - **The app, after a fourth review** (of the settings filter, the access groups and the orders): a
   setting typed a moment ago counts for *Only what it sets itself*; the filter keeps *Add or
   remove…* for a machine with a list of parts of its own, as the page's does, and no longer
@@ -64,7 +69,8 @@
   order's message is what came of it, not a note the command wrote beside it. Messages are plain
   text (a line with `<fleet>` in it came up empty). Module sources keeps settings changed while
   its command ran. Several of the app's commands may write the file at once, and the app saves
-  again only when all are done. A master's standby stays known when the file is read again.
+  again only when all are done (a command that never comes back holds it for a quarter of an
+  hour at most). A master's standby stays known when the file is read again.
 - **The app: *Only what papaya sets itself*** at the foot of a machine's settings, as on the page:
   the settings the machine sets, the others hidden with the sections that then hold nothing. A
   value it does not set reads "Every machine: off" in a chooser ("Inherit (off)" before) and

@@ -8977,6 +8977,12 @@ class TestMtu(Base):
         self.assertEqual(yaml.safe_load(out)["hosts"]["a"]["node"]["wg_mtu"], 1376)
         self.assertIsNone(mtu.set_wg_mtu(text, "nosuch", "node", 1344))
         self.assertIsNone(mtu.set_wg_mtu("hosts:\n  a:\n    node: { x: 1 }\n", "a", "node", 1344))
+        # a block with nothing in it yet takes the line; keys indented by four more do not (the line
+        # at six went in unchecked until 2 Dec 2026, and the file no longer read)
+        self.assertEqual(yaml.safe_load(mtu.set_wg_mtu("hosts:\n  a:\n    node:\n  b: {}\n", "a", "node", 1344))["hosts"],
+                         {"a": {"node": {"wg_mtu": 1344}}, "b": {}})
+        self.assertIsNone(mtu.set_wg_mtu("hosts:\n  a:\n    node:\n        x: 1\n", "a", "node", 1344))
+        self.assertIsNone(mtu.set_wg_mtu("hosts:\n  a:\n    node:\n        wg_mtu: 1400\n        x: 1\n", "a", "node", 1344))
 
     def test_nobody_answering_says_so(self):
         rc, _out, err, _calls = self.measure(self.mtu_fleet(), "phone", "--ssh", "c@h", answers=False)

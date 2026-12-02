@@ -75,6 +75,10 @@
   `hosts: {}`), no machine could be added any more: it now takes one. Taking a machine out says so
   when its name is written in a way the text is not found by (in quotes), instead of "there is no
   host called …".
+- **`kiwi-server mtu --write` reads the file back before it writes.** It puts `wg_mtu:` into a
+  machine's block as one line at six spaces; where the block's settings are indented further, the
+  file no longer read. It now refuses there ("not laid out so that one line can change"), as it
+  did for a block written on one line.
 
 ## 2.332.0 — people's computers: install media, managed computers, the kill switch's policy
 

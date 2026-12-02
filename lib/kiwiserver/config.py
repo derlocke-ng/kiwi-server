@@ -369,12 +369,19 @@ def deep_merge(base, over, path=()):
     return _deep_merge(base, over, path, EXTEND_LISTS)
 
 
+def _range_ends(spec):
+    """A range's first address as written, and both ends. Said in words when it is no range: a text
+    without a dash, or an end that is no address, ended every command in a Python error."""
+    try:
+        a, b = [s.strip() for s in str(spec or "").split("-", 1)]
+        return a, ipaddress.IPv4Address(a), ipaddress.IPv4Address(b)
+    except ValueError:
+        raise KiwiError("network.iprange must look like 192.168.1.10-192.168.1.100")
+
+
 def ip_range(spec):
     """'192.168.1.10-192.168.1.100' -> iterator of addresses, inclusive."""
-    if not spec or "-" not in str(spec):
-        raise KiwiError("network.iprange must look like 192.168.1.10-192.168.1.100")
-    a, b = [s.strip() for s in str(spec).split("-", 1)]
-    start, end = ipaddress.IPv4Address(a), ipaddress.IPv4Address(b)
+    _a, start, end = _range_ends(spec)
     if end < start:
         raise KiwiError("network.iprange: end is before start")
     cur = int(start)
@@ -384,8 +391,7 @@ def ip_range(spec):
 
 
 def smallest_supernet(spec):
-    a, b = [s.strip() for s in str(spec).split("-", 1)]
-    start, end = ipaddress.IPv4Address(a), ipaddress.IPv4Address(b)
+    a, start, end = _range_ends(spec)
     for prefix in range(32, -1, -1):
         net = ipaddress.IPv4Network("%s/%d" % (a, prefix), strict=False)
         if net.network_address <= start and net.broadcast_address >= end:

@@ -222,9 +222,22 @@ def add_host(path, name, role, preset="", target="", address="", network=True):
     last_top = [line for line in text.splitlines() if line and not line[0].isspace() and not line.startswith("#")]
     if last_top and last_top[-1].startswith("hosts:") and last_top[-1].strip() != "hosts: {}":
         util.write_text(path, text.rstrip("\n") + "\n" + block, 0o600)
-    else:
-        raise KiwiError("hosts: is not the fleet file's last section, so the block cannot be added without losing "
-                        "its comments; add it under hosts: by hand:\n" + block)
+        return
+    # hosts: is not the last section: a person's computer was added (`client add` writes clients: at the
+    # file's end), or someone wrote it so. The block goes to the end of hosts:, where that is plain to see.
+    # (It was refused: a network with one person's computer could take no machine any more.)
+    from .access import _block
+    file_lines = text.split("\n")
+    at = _block(file_lines, ["hosts"])
+    if at and file_lines[at[0]].split("#")[0].strip() == "hosts:":
+        out = file_lines[:at[1]] + block.rstrip("\n").split("\n") + file_lines[at[1]:]
+        changed = "\n".join(out).rstrip("\n") + "\n"
+        want = dict(data, hosts=dict(data.get("hosts") or {}, **(yaml.safe_load("hosts:\n" + block) or {}).get("hosts", {})))
+        if yaml.safe_load(changed) == want:      # (the file says what it said before, and the new machine)
+            util.write_text(path, changed, 0o600)
+            return
+    raise KiwiError("hosts: is written in a way the block cannot be added to without losing the file's comments; "
+                    "add it under hosts: by hand:\n" + block)
 
 
 def _run(argv, timeout=10):

@@ -221,6 +221,13 @@ def script(win):
                 break
             d.force_close()
         yield 300
+        managed = [n for n in desks if (win.clients_of().get(n) or {}).get("kind") == "managed"]
+        if managed:                             # a managed desktop's Settings: the network sets its kill switch
+            win.desk_tab = "settings"
+            win.show_computer(managed[0])
+            yield from settled(900)
+            yield from shot("29-managed-desktop-settings", win)
+            win.desk_tab = "overview"
     win.select_scope(gui.FLEET)            # (ticked before the page shows: without a screen nothing is laid out anew in place)
     yield 300
     win.ticked.update(h for h in ("quince", "lime", "papaya") if h in hosts)

@@ -5,6 +5,12 @@
 - **A node is called Node.** The Machines table, a machine's page and the settings said "Home
   server (node)" where the master is "Master"; with a role of its own, "Node (gateway)" and
   "Node (cloud)".
+- **Desktops are handled like machines.** In the Machines table (app and control page) a desktop
+  is ticked like a machine, and the ticked ones get *Update* and *Apply profile*. Each has a page
+  of its own: *Overview*, *Settings* (*A managed desktop*, saved into the network's file),
+  *History* (the updates and profiles it was told), and its menu: *Install media…* in the app
+  (`client iso`), *Join command…*, *Remove…*. *Add a machine* in the app has *A desktop…*, whose
+  form can make a managed one. Its VPN group, kill switch and unlock are shown, not changed there yet.
 - **Sites are worked out from where machines report from.** Each machine's and each desktop's
   agent reports the router it sees, summed with the network's salt (nothing leaves the network
   that says which router). What sees the same router stands at the same place; what has a

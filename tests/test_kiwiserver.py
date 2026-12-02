@@ -16701,10 +16701,33 @@ class TestFirstRunPage(StoreBase):
         self.assertRegex(there, r'<b>pentest-1</b></a></td>\s*<td><span class="badge[^"]*">(on|away)</span></td><td class="w2">Desktop</td>')
         self.assertIn("Kali GNU/Linux Rolling", there)
         self.assertNotIn("<b>pentest-1</b>", self.ask("/machines?q=state:down", cookie=cookie)[1])     # a filter by state is about the machines
+        # its own page, as a machine has one: Overview, Settings, History, and what is done with it
+        self.assertIn('<a href="/desktops/pentest-1"><b>pentest-1</b></a>', there)
+        mine = self.ask("/desktops/pentest-1", cookie=cookie)[1]
+        for words in ("Kali GNU/Linux Rolling", "%s&#39;s hardware" % machine, "Join command", "client iso", "Remove pentest-1…",
+                      'href="/desktops/pentest-1?tab=settings"', 'href="/desktops/pentest-1?tab=history"'):
+            self.assertIn(words, mine)
+        self.assertNotIn("Update now", mine)                                 # an agent of 2.329.0 takes no orders
+        self.assertIn("A managed desktop", self.ask("/desktops/pentest-1?tab=settings", cookie=cookie)[1])
+        self.assertEqual(self.ask("/desktops/nobody", cookie=cookie)[0], 303)
         clientagent.keep(self.c.reports_dir, "pentest-1", body + b"agent 2\nprofile 0123456789ab\n")
         page = self.ask("/devices", cookie=cookie)[1]
         self.assertIn("Update now", page)
         self.assertIn("profile 0123456", page)
+        # ticked in the Machines table: an order for each one's agent; its page has it in its history
+        csrf_m = re.search(r'name="csrf" value="([^"]+)"', self.ask("/machines", cookie=cookie)[1]).group(1)
+        status, where, _ = self.ask("/run-many", {"csrf": csrf_m, "action": "desk-profile", "desk": "pentest-1"}, cookie=cookie)
+        self.assertEqual(status, 303)
+        self.assertIn("ordered=pentest-1", where)
+        self.assertEqual(self.c.orders("pentest-1")[-1]["what"], "profile")
+        self.assertIn("Its profile applied again", self.ask("/desktops/pentest-1?tab=history", cookie=cookie)[1])
+        self.assertIn("Update now", self.ask("/desktops/pentest-1", cookie=cookie)[1])
+        # made a managed desktop from its Settings, and back
+        status, where, _ = self.ask("/desktops/pentest-1/managed", {"csrf": csrf_m, "managed": "yes"}, cookie=cookie)
+        self.assertEqual(status, 303)
+        self.assertEqual(config.Fleet.load(self.c.fleet_path).raw["clients"]["pentest-1"], {"kind": "managed"})
+        self.ask("/desktops/pentest-1/managed", {"csrf": csrf_m}, cookie=cookie)
+        self.assertEqual(config.Fleet.load(self.c.fleet_path).raw["clients"]["pentest-1"] or {}, {})
         csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
         status, page, _ = self.ask("/devices/computer-update", {"csrf": csrf, "name": "pentest-1"}, cookie=cookie)
         self.assertIn("the system&#39;s update starts", page)

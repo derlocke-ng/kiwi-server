@@ -576,6 +576,7 @@ title="Show only these"><b>{{ c.n }}</b> {{ c.words }}</a>{% endfor %}</div>
 placeholder="Filter: a name, state:down, site:{{ t.sites[0]|slug }}, part:dns, role:node"{% if t.q %} autofocus{% endif %}>
 <button>Filter</button>{% if t.q %}<a class="btn" href="/machines">Show all</a>{% endif %}</form>
 {% if t.filtered %}<p class="muted small" style="margin:0 0 8px">{{ t.shown }} of {{ t.all }} shown. This view has its own address: bookmark it.</p>{% endif %}
+{% if ordered %}<p class="banner ok">Their agents take it with their next report, within a minute: {{ ordered }}.</p>{% endif %}
 {% if not t.shown and not t.desks %}<p class="muted">No machine matches. A filter is words like <code>state:down</code>, <code>site:NAME</code>,
 <code>part:NAME</code>, <code>role:node</code>, or a part of a machine's name; several narrow it down.</p>{% endif %}
 <form method="post" action="/run-many" id="mt">{{ tok }}
@@ -593,14 +594,17 @@ onclick="for(const b of this.closest('table').querySelectorAll('tbody input[type
 <td class="w3">{% set bk = m.facts.backup %}{% if bk and bk.age is not none %}<span class="{{ "warn" if bk.age > 172800 }}">{{ age(bk.age) }} ago</span>{% elif bk %}<span class="bad">never</span>{% else %}<span class="sm">-</span>{% endif %}</td>
 <td class="w4 sm">{% if m.applied %}{{ ago(m.applied) }} ago{% else %}-{% endif %}</td>
 <td class="w4 sm">{% if m.seen %}{{ ago(m.seen) }} ago{% else %}-{% endif %}</td></tr>
-{% endfor %}{% for d in g.desktops or [] %}<tr><td class="tick"></td><td><a href="/devices" title="What is done with it is under Devices"><b>{{ d.name }}</b></a></td>
+{% endfor %}{% for d in g.desktops or [] %}<tr><td class="tick"><input type="checkbox" name="desk" value="{{ d.name }}" aria-label="Tick {{ d.name }}" onclick="mtn()"></td><td><a href="/desktops/{{ d.name }}"><b>{{ d.name }}</b></a></td>
 <td><span class="badge {{ d.level if d.level != "dim" }}">{{ d.state }}</span></td><td class="w2">{{ d.kind }}</td>
 <td class="w3">{{ d.system or "-" }}{% if d.line %} <span class="sm">{{ d.line }}</span>{% endif %}</td><td class="w2"></td><td class="w3"></td><td class="w4"></td><td class="w4"></td></tr>
 {% endfor %}</tbody></table></div></details>{% endfor %}
-<div class="mbar" id="mbar" hidden><span id="mn"></span><button name="action" value="status">Check</button><button name="action" value="plan">Preview</button>
-<button class="primary" name="action" value="apply" onclick="return confirm('Apply to the ticked machines now? Services that changed restart for a moment.')">Apply</button>
+<div class="mbar" id="mbar" hidden><span id="mn"></span><span id="mbm"><button name="action" value="status">Check</button><button name="action" value="plan">Preview</button>
+<button class="primary" name="action" value="apply" onclick="return confirm('Apply to the ticked machines now? Services that changed restart for a moment.')">Apply</button></span>
+<span id="mbd"><button name="action" value="desk-update" title="The ticked desktops' system update, now">Update</button><button name="action" value="desk-profile" title="The network's CA and VPN set up again on the ticked desktops">Apply profile</button></span>
 <span class="muted small">One after the other; one that fails does not stop the others.</span></div></form>
-<script>function mtn(){const n=document.querySelectorAll('#mt tbody input:checked').length,b=document.getElementById('mbar');b.hidden=!n;document.getElementById('mn').textContent=n+' ticked:'}mtn()</script>
+<script>function mtn(){const m=document.querySelectorAll('#mt tbody input[name=host]:checked').length,d=document.querySelectorAll('#mt tbody input[name=desk]:checked').length,b=document.getElementById('mbar');
+b.hidden=!(m||d);document.getElementById('mbm').hidden=!m;document.getElementById('mbd').hidden=!d;
+document.getElementById('mn').textContent=[m?m+(m==1?' machine':' machines'):'',d?d+(d==1?' desktop':' desktops'):''].filter(Boolean).join(' and ')+' ticked:'}mtn()</script>
 {% endif %}
 <details{% if take_error %} open{% endif %}><summary>Take in a machine</summary>
 <form method="post" action="/machines/take-in" class="card">{{ tok }}
@@ -709,6 +713,42 @@ onclick="navigator.clipboard.writeText('http://{{ t.onion.address }}');this.text
 without your VPN. <a href="/access#tor">Make a service a hidden service, or say who may open it.</a> · <a href="/status">What everyone sees: the status page.</a></p>
 {% endblock %}""",
 
+    "desktop.html": """{% extends "base.html" %}{% block main %}
+<p><a href="/machines">← Machines</a></p>
+<h1>{{ d.name }} <span class="badge {{ d.level if d.level != 'dim' }}" style="font-size:1rem">{{ d.state }}</span></h1>
+<p class="muted">{{ d.kind }}{% if f.os %} · {{ f.os }}{% endif %} · at {{ d.site }}{% if d.line %} · {{ d.line }}{% endif %}</p>
+{% if said %}<p class="banner ok">{{ said }}</p>{% endif %}{% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
+{% if join %}<div class="card"><p>Run this once on {{ d.name }}, in a terminal, within a day:</p><pre class="code">{{ join }}</pre></div>{% endif %}
+<div class="actions">{% if takes %}<form class="inline" method="post" action="/desktops/{{ d.name }}/update">{{ tok }}<button title="Its system's update, now: rpm-ostree or apt">Update now</button></form>
+<form class="inline" method="post" action="/desktops/{{ d.name }}/profile">{{ tok }}<button title="The network's CA and its VPN connection, set up again">Apply its profile</button></form>{% endif %}
+<details class="menu"><summary title="Install media, its join command, remove it">⋮</summary><div class="card">
+<form method="post" action="/desktops/{{ d.name }}/join">{{ tok }}<button>Join command</button>
+<span class="muted small">a new one-time command that puts the network's agent on it</span></form>
+<p><b>Install media</b> <span class="muted small">on the computer that keeps the network:
+<code>kiwi-server client iso FLEET {{ d.name }} --system bluefin --base FEDORA-INSTALLER.iso</code>, or the app's Install media…</span></p>
+<form method="post" action="/desktops/{{ d.name }}/remove" onsubmit="return confirm('Remove {{ d.name }}? The network refuses its reports from now on, and its place on the VPN goes.')">{{ tok }}
+<button>Remove {{ d.name }}…</button></form></div></details></div>
+<nav class="tabs">{% for k, label in (("overview", "Overview"), ("settings", "Settings"), ("history", "History")) %}
+<a href="/desktops/{{ d.name }}{{ '' if k == 'overview' else '?tab=' ~ k }}" class="{{ 'on' if tab == k }}">{{ label }}</a>{% endfor %}</nav>
+{% if tab == "overview" %}<div class="card"><dl>
+<dt>State</dt><dd>{{ d.state }}{% if seen %} <span class="muted">(its last report {{ age(seen) }} ago)</span>{% endif %}</dd>
+<dt>Where it is</dt><dd>{{ d.site }}</dd><dt>System</dt><dd>{{ f.os or "-" }}</dd>
+<dt>Runs on the hardware of</dt><dd>{{ box_of or ("its own" if f.box else "-") }}</dd>
+<dt>VPN</dt><dd>{% if f.vpn %}{{ f.vpn | map(attribute="link") | join(", ") }}{% else %}none{% endif %}</dd>
+<dt>Disk</dt><dd>{% if f.crypt %}encrypted{% if f.clevis %}, opens by the network's rings{% else %}, opens with its passphrase{% endif %}{% elif f.crypt == 0 %}not encrypted{% else %}-{% endif %}</dd>
+{% set u = f.updates %}<dt>Updates</dt><dd>{{ "-" if not u else "one waits for a restart" if u == "staged" else "none waiting" if u in ("none-staged", "0") else u ~ " waiting" }}</dd>
+<dt>Its agent</dt><dd>{% if f.agent %}version {{ f.agent }}{% if not takes %} (takes no orders: its join command renews it){% endif %}{% else %}-{% endif %}</dd>
+<dt>Its profile</dt><dd>{{ f.profile or "-" }}</dd></dl></div>
+{% elif tab == "settings" %}<div class="card"><h2 style="margin-top:0">This desktop</h2>
+<form method="post" action="/desktops/{{ d.name }}/managed">{{ tok }}<label><input type="checkbox" name="managed" value="yes"{% if managed %} checked{% endif %}
+onchange="this.form.submit()"> A managed desktop</label><p class="muted small">A company's computer: its people log in with the network's accounts and are
+no admins on it. Its next profile brings it.</p></form>
+<dl><dt>Its place on the VPN</dt><dd>{{ vpn_place }}</dd><dt>Kill switch</dt><dd>{{ killswitch }}</dd><dt>Its disk opens</dt><dd>{{ opens }}</dd></dl></div>
+{% else %}<div class="card"><h2 style="margin-top:0">What it was told</h2>{% if orders %}<table class="tbl"><tbody>
+{% for o in orders %}<tr><td>{{ {"update": "Its system's update", "profile": "Its profile applied again"}.get(o.what, o.what) }}</td>
+<td class="sm">{{ when(o.at) }}</td><td>{{ {"ok": "done", "failed": "failed", "gone": "not taken", "waiting": "waiting", "sent": "sent"}.get(o.state, o.state) }}</td>
+<td class="sm">{{ o.said or "" }}</td></tr>{% endfor %}</tbody></table>{% else %}<p class="muted">Nothing in the last hours.</p>{% endif %}</div>{% endif %}
+{% endblock %}""",
     "host.html": """{% extends "base.html" %}{% block main %}
 <p><a href="/">← Home</a></p>
 <h1><span class="dot {{ m.state }}"></span>{{ m.name }} <span class="state {{ m.state }}" style="font-size:1rem">{{ words(m.state) }}</span></h1>
@@ -2811,6 +2851,7 @@ def make_app(control: Control):
         except (OSError, ValueError, yaml.YAMLError):
             router = "?"
         return page("machines.html", request, "/machines", live=True, machines=ms, t=t, fresh=machtable.FRESH, router=router,
+                    ordered=request.query_params.get("ordered"),
                     looked=st.get("time"), looking=control.looking,
                     presets=setupmod.PRESETS, add_error=request.query_params.get("add_error"),
                     take_error=request.query_params.get("take_error"), master_error=request.query_params.get("master_error"),
@@ -2927,6 +2968,71 @@ def make_app(control: Control):
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return RedirectResponse("/jobs/" + jid, status_code=303)
+
+    def desktop_page(request, name, **kw):
+        """A person's computer, as a machine is shown: who it is and how it is, Overview, Settings,
+        History, and its menu (Join command, Install media, Remove)."""
+        import yaml
+        try:
+            raw = (yaml.safe_load(util.read_text(os.path.realpath(control.fleet_path))) or {}).get("clients") or {}
+        except (OSError, ValueError, yaml.YAMLError):
+            raw = {}
+        if not isinstance(raw, dict) or name not in raw:
+            return RedirectResponse("/machines", status_code=303)
+        block = raw[name] if isinstance(raw[name], dict) else {}
+        try:
+            report = next((r for r in control.clients() if r["name"] == name), None)
+        except (KiwiError, OSError, ValueError):
+            report = None
+        d = machtable.desktops({name: block}, {name: report} if report else None, "no report of it yet")[0]
+        ms, _st, _info = machines()
+        machtable.where(ms, [d])
+        f = (report or {}).get("facts") or {}
+        tab = request.query_params.get("tab", "overview")
+        tab = tab if tab in ("overview", "settings", "history") else "overview"
+        orders = list(reversed(control.orders(name)))[:40] if tab == "history" else []
+        un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
+        links = ", ".join(v.get("link") or "" for v in f.get("vpn") or [] if v.get("link"))
+        conf = os.path.join(control.fleet_dir, "secrets", "devices", name + ".conf")
+        agent = str(f.get("agent") or "0")
+        return page("desktop.html", request, "/machines", d=d, f=f, tab=tab, orders=orders,
+                    when=lambda at: time.strftime("%d %b %H:%M", time.localtime(int(at or 0))),
+                    seen=(time.time() - report["seen"]) if report and report.get("seen") else None, box_of=(report or {}).get("box_of"),
+                    takes=agent.isdigit() and int(agent) >= 2, managed=block.get("kind") == "managed",
+                    vpn_place=("yes, as %s" % name) if os.path.isfile(conf) else ("its report shows the tunnel %s" % links) if links else "none",
+                    killswitch=block.get("killswitch_mode") or ("full: everything through the VPN" if block.get("kind") == "managed"
+                                                                else "as its person sets it"),
+                    opens=("by the rings %s" % ", ".join(str(r) for r in un.get("rings") or [])) if un.get("rings") else "with its passphrase",
+                    **kw)
+
+    @app.get("/desktops/{name}")
+    def desktop(request: Request, name: str):
+        if not user(request):
+            return login_page()
+        return desktop_page(request, name)
+
+    @app.post("/desktops/{name}/{what}")
+    def desktop_do(request: Request, name: str, what: str, managed: str = Form(""), csrf: str = Form("")):
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            if what in ("update", "profile"):
+                control.order(name, what, user=u)
+                return desktop_page(request, name, said="Its agent takes it with its next report, within a minute: %s." % (
+                    "the system's update starts" if what == "update" else "its profile is applied again"))
+            if what == "join":
+                command, _link = control.client_invite(name, u, both=True)
+                return desktop_page(request, name, join=command)
+            if what == "managed":
+                control.set_computer_kind(name, managed == "yes", user=u)
+                return RedirectResponse("/desktops/%s?tab=settings" % urllib.parse.quote(name), status_code=303)
+            if what == "remove":
+                control.remove_computer(name, u)
+                return RedirectResponse("/machines", status_code=303)
+        except KiwiError as e:
+            return desktop_page(request, name, error=str(e))
+        return RedirectResponse("/desktops/" + urllib.parse.quote(name), status_code=303)
 
     @app.get("/hosts/{name}")
     def host(request: Request, name: str):
@@ -3277,6 +3383,16 @@ def make_app(control: Control):
         if not u:
             return login_page()
         action = str(form.get("action") or "")
+        if action in ("desk-update", "desk-profile"):      # the ticked desktops: an order for each one's agent
+            desks = list(dict.fromkeys(str(h) for h in form.getlist("desk")))[:1000]
+            said = []
+            for name in desks:
+                try:
+                    control.order(name, action.split("-", 1)[1], user=u)
+                    said.append(name)
+                except KiwiError as e:
+                    said.append("%s: %s" % (name, e))
+            return RedirectResponse("/machines?" + urllib.parse.urlencode({"ordered": "; ".join(said)}), status_code=303)
         hosts = list(dict.fromkeys(str(h) for h in form.getlist("host")))[:1000]
         if action not in ("status", "plan", "apply") or not hosts:
             return RedirectResponse("/machines", status_code=303)

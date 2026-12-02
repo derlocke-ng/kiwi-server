@@ -2462,6 +2462,49 @@ class Control:
         self.audit(user, "added the computer %s%s" % (name, " with a place on the VPN" if vpn else ""))
         return self.client_invite(name, user, both=True)
 
+    def remove_computer(self, name, user="admin"):
+        """A person's computer out of the network (`kiwi-server client remove`): its reports are refused
+        from now on, and its place on the VPN goes."""
+        if self.locked():
+            raise KiwiError("the fleet is locked: log in")
+        if name not in self._client_keys():
+            raise KiwiError("no computer called %s" % name)
+        with self.lock:
+            r = subprocess.run(list(self.kiwi) + ["client", "remove", self.fleet_path, name], capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL, cwd=self.fleet_dir)
+            if not self._pushed():
+                self.save_fleet()
+        if r.returncode != 0:
+            raise KiwiError(((r.stderr or r.stdout).strip().replace("error: ", "").splitlines()
+                             or ["the computer was not removed"])[-1][:300])
+        self.audit(user, "removed the computer %s" % name)
+
+    def set_computer_kind(self, name, managed, user="admin"):
+        """A person's computer as a managed desktop (a company's: its people log in with the network's
+        accounts and are no admins on it), or as its person's own. Its next profile brings it."""
+        from . import fleettext
+        import yaml
+        if self.locked():
+            raise KiwiError("the fleet is locked: log in")
+        with self.lock:
+            path = os.path.realpath(self.fleet_path)
+            before = util.read_text(path)
+            raw = (yaml.safe_load(before) or {}).get("clients") or {}
+            if not isinstance(raw, dict) or name not in raw:
+                raise KiwiError("no computer called %s" % name)
+            block = dict(raw[name]) if isinstance(raw[name], dict) else {}
+            if managed:
+                block["kind"] = "managed"
+            else:
+                block.pop("kind", None)
+            text = fleettext.put(before, ["clients", name], block)
+            if text is None:
+                raise KiwiError("the network's file could not be changed in place: set kind: managed under clients: %s by hand"
+                                % name)
+            util.write_text(path, text, 0o600)
+            self.save_fleet()
+        self.audit(user, "made the computer %s %s" % (name, "a managed desktop" if managed else "its person's own"))
+
     def _invites_path(self):
         return os.path.join(self.run, "client-invites.json")
 

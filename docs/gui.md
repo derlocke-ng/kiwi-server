@@ -102,10 +102,14 @@ site in their settings. A machine carried elsewhere is listed there, marked
 Under each site's machines are the people's computers that stand there, each
 as *Desktop* or *Managed desktop* (a company's computer), on, away or not
 joined yet, with its system; one at a place no machine stands at is under
-*elsewhere*. A click on a desktop opens its entry under Devices, where it is
-updated, gets its profile again, its join command, or is removed. *Add a
-machine* has *A desktop…* for a new one. `role:desktop` shows the desktops
-alone; a filter by state or part is about the machines.
+*elsewhere*. A desktop is ticked like a machine: the ticked ones get *Update*
+and *Apply profile*. A click opens its own page: *Overview* (state, where it
+is, system, the hardware it runs on, VPN, disk, updates, its agent),
+*Settings* (*A managed desktop*), *History* (its updates and profiles), and
+its menu: *Install media…* (Bluefin, Bluefin-DX, Silverblue or Phoenix, made
+from Fedora's installer), *Join command…*, *Remove…*. *Add a machine* has *A
+desktop…* for a new one. `role:desktop` shows the desktops alone; a filter by
+state or part is about the machines.
 
 Above the table:
 

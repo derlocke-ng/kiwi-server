@@ -272,6 +272,12 @@
   answers, most as the questions offer them, about half with something wrong on purpose. Each
   makes a network that lists and validates or is refused in words, and the check the app and the
   page ask while someone types agrees with what `init` then does.
+- **A drill for the steps after the first run** (`tests/drills/first-steps.py`), on networks those
+  answers make: machines added and taken out (uCore, Debian, a starter's system), a master for a
+  network that had none, people's computers; every field of the settings form sent back with
+  other values, the way the control page saves; `kiwi-server access` with generated commands; and
+  the master's set-up script rendered. Each step must leave a network that validates or be
+  refused in words. It found the address range above.
 
 ## 2.332.0 — people's computers: install media, managed computers, the kill switch's policy
 

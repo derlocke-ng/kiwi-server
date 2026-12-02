@@ -9108,6 +9108,39 @@ class TestStore(StoreBase):
         self.assertEqual(self.read_secret("deep", "key"), "private")
         self.assertEqual(oct(os.stat(os.path.join(self.secrets, "deep", "key")).st_mode & 0o777), "0o600")
 
+    def test_a_store_open_in_one_session_is_open_in_another(self):
+        """Found 1 Dec 2026: opened in one session and used from a process with another
+        XDG_RUNTIME_DIR (a service, `su -`), the store was looked for in that process's own folder:
+        every command warned that secrets were not saved, and lock ended in "No such file"."""
+        self.init()
+        first = store.Store(self.tmp).runtime()
+        other = os.path.join(self.tmp, "other-run")
+        os.makedirs(other)
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": other}):
+            st = store.Store(self.tmp)
+            self.assertTrue(st.is_open())
+            self.assertEqual(st.runtime(), first)                       # where its link points, not here
+            write(os.path.join(self.secrets, "luks", "b.key"), "made by a service")
+            self.assertTrue(st.sync())                                  # saved, no warning
+            rc, out, err = self.run_cli("secrets", "lock", self.f.path)
+            self.assertEqual(rc, 0, err)
+            self.assertFalse(os.path.exists(first))                     # nothing of it stays in RAM
+            self.assertTrue(st.locked())
+            rc, out, err = self.run_cli("secrets", "unlock", self.f.path)
+            self.assertEqual(rc, 0, err)
+            self.assertTrue(st.runtime().startswith(other))             # opened again: in this session's RAM
+        self.assertEqual(self.read_secret("luks", "b.key"), "made by a service")
+        # the first session uses the store the second one opened, and its lock leaves nothing behind
+        st = store.Store(self.tmp)
+        self.assertTrue(st.is_open())
+        self.assertTrue(st.runtime().startswith(other))
+        write(os.path.join(self.secrets, "luks", "c.key"), "changed from the first session")
+        rc, out, err = self.run_cli("secrets", "lock", self.f.path)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(os.listdir(other), [])
+        self.run_cli("secrets", "unlock", self.f.path)
+        self.assertEqual(self.read_secret("luks", "c.key"), "changed from the first session")
+
     def test_the_recovery_key_opens_it_without_the_keyring(self):
         recovery = self.init()
         self.run_cli("secrets", "lock", self.f.path)

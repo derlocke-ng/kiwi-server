@@ -333,6 +333,10 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None):
             opts += ["-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=%s" % remote.KNOWN_HOSTS]
         dest = "/tmp/kiwi-adopt"
         if password is not None:
+            # no terminal: a host key question would go to the helper, which answers with the password, again
+            # and again (the lab, 2 Dec 2026); a new host is taken as it is the first time
+            if not remote.KNOWN_HOSTS:
+                opts += ["-o", "StrictHostKeyChecking=accept-new"]
             opts += ["-o", "NumberOfPasswordPrompts=1", "-o", "BatchMode=no"]
         r = runner(["ssh"] + opts + [login, "rm -rf %s && mkdir -m 0700 %s && tar -xz -C %s" % (dest, dest, dest)],
                    input=bundle(host), env=env)

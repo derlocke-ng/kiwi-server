@@ -3541,7 +3541,10 @@ def cmd_openwrt(args):
         wg = routermod.parse_wireguard(util.read_text(fleet.resolve_path(conf)))
     if wg is None and via is None:
         raise KiwiError("give --wireguard <client config from the master> or --via <gateway node or its LAN address>")
-    script = routermod.openwrt_script(domain, master_ip, mesh, wg=wg, via=via, full=args.full, name=args.name, wg_mtu=wg_mtu)
+    master = next((h.name for h in fleet.hosts.values()
+                   if h.role in roles and roles[h.role].node_type == "master" and not h.standby_of), "")
+    script = routermod.openwrt_script(domain, master_ip, mesh, wg=wg, via=via, full=args.full, name=args.name, wg_mtu=wg_mtu,
+                                      master_name=master)
     if not getattr(args, "apply", None):
         sys.stdout.write(script)
         return

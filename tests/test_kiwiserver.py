@@ -3026,7 +3026,7 @@ class TestRouter(Base):
                      "uci set network.kiwi_peer.endpoint_port='51820'", "uci set network.kiwi_peer.preshared_key='cHNrLXRlc3Q='",
                      "uci add_list network.kiwi_peer.allowed_ips='10.8.0.0/16'", "uci set firewall.kiwi.masq='1'",
                      "uci set firewall.kiwi_fwd.src='lan'", "uci add_list dhcp.@dnsmasq[0].server='/home/10.8.0.1'",
-                     "uci set dhcp.@dnsmasq[0].rebind_domain='home'", "uci commit network"):
+                     "uci add_list dhcp.@dnsmasq[0].rebind_domain='home'", "uci commit network"):
             self.assertIn(line, split)
         self.assertNotIn("0.0.0.0/0", split)
         self.assertNotIn("noresolv", split)
@@ -3041,10 +3041,14 @@ class TestRouter(Base):
         self.assertIn("uci add_list network.kiwi_peer.allowed_ips='0.0.0.0/0'", full)
         self.assertIn("uci add_list dhcp.@dnsmasq[0].server='10.8.0.1'", full)
         self.assertIn("uci set dhcp.@dnsmasq[0].noresolv='1'", full)
+        self.assertIn("uci add_list dhcp.@dnsmasq[0].rebind_domain='home'", full)   # its private answers pass
         via = router.openwrt_script("home", "10.8.0.1", "10.8.0.0/16", via="192.168.1.5")
         self.assertIn("uci set network.kiwi_route.target='10.8.0.0/16'", via)
         self.assertIn("uci set network.kiwi_route.gateway='192.168.1.5'", via)
         self.assertNotIn("wireguard", via)
+        self.assertNotIn("uci set dhcp.@dnsmasq[0].rebind_domain", split + full + via)
+        self.assertIn("then /etc/init.d/network reload; else /etc/init.d/network restart; fi", split)
+        self.assertIn("\n/etc/init.d/network reload\n", via)                 # a route: netifd knows it all
         self.assertIn("server='/home/10.8.0.1'", via)
         p = os.path.join(self.tmp, "kiwi.sh")
         write(p, split)
@@ -3052,6 +3056,26 @@ class TestRouter(Base):
         if have("shellcheck"):
             r = subprocess.run(["shellcheck", "-S", "warning", "-s", "sh", p], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout)
+        # a router that never had it (the lab, 2 Dec 2026): uci's delete of a missing entry exits 1, and the
+        # script (set -e) stopped right after the packages; on a stand-in router every script runs to its end
+        fake = os.path.join(self.tmp, "router-bin")
+        os.makedirs(fake, exist_ok=True)
+        for tool, body in (("uci", 'case "$2" in delete|del_list) exit 1;; esac; exit 0'), ("wg", "exit 0"),
+                           ("ubus", "echo '{}'")):                            # netifd knows no wireguard yet
+            write(os.path.join(fake, tool), "#!/bin/sh\n" + body + "\n")
+            os.chmod(os.path.join(fake, tool), 0o755)
+        etc = os.path.join(self.tmp, "router-etc")
+        for text in (split, full, via):
+            run_on = text.replace("/etc/init.d/", etc + "/")
+            for svc in ("network", "firewall", "dnsmasq"):
+                write(os.path.join(etc, svc), "#!/bin/sh\necho %s $1\n" % svc)
+                os.chmod(os.path.join(etc, svc), 0o755)
+            write(p, run_on)
+            r = subprocess.run(["sh", p], capture_output=True, text=True,
+                               env=dict(os.environ, PATH=fake + os.pathsep + os.environ["PATH"]))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("kiwi: done", r.stdout)
+            self.assertIn("network restart" if "wireguard" in text else "network reload", r.stdout)
         with self.assertRaises(KiwiError):
             router.openwrt_script("home", "10.8.0.1", "10.8.0.0/16", wg=wg, via="192.168.1.5")
         with self.assertRaises(KiwiError):
@@ -3070,6 +3094,7 @@ class TestRouter(Base):
         with contextlib.redirect_stdout(out):
             self.assertEqual(cli.main(["openwrt", f.path, "--wireguard", "secrets/router.conf"]), 0)
         self.assertIn("server='/kiwi/10.8.0.1'", out.getvalue())   # the master's address from the fleet
+        self.assertIn("try: nslookup gate.kiwi", out.getvalue())   # a name that is there: the master's
         self.assertIn("network.kiwi.mtu='1376'", out.getvalue())   # the master's wg_mtu, not the config's 1412
         out = StringIO()
         with contextlib.redirect_stdout(out):

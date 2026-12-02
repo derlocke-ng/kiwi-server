@@ -60,7 +60,7 @@ def _q(v):
     return "'" + str(v).replace("'", "'\\''") + "'"
 
 
-def openwrt_script(domain, master_ip, mesh_subnet, wg=None, via=None, full=False, name="kiwi", wg_mtu=None):
+def openwrt_script(domain, master_ip, mesh_subnet, wg=None, via=None, full=False, name="kiwi", wg_mtu=None, master_name=""):
     """A POSIX sh script of uci commands. Re-runnable: every section it
     creates is named, deleted first and written again. The tunnel's MTU is
     the fleet's wg_mtu (the master's wg0) when known, else the config's."""
@@ -85,8 +85,8 @@ def openwrt_script(domain, master_ip, mesh_subnet, wg=None, via=None, full=False
         mode = "everything (full tunnel)" if full else "the mesh %s (split tunnel)" % mesh_subnet
         L += ["# WireGuard: the router is a mesh client; LAN clients reach %s through it" % mode,
               "command -v wg >/dev/null 2>&1 || opkg install wireguard-tools luci-proto-wireguard 2>/dev/null || apk add wireguard-tools luci-proto-wireguard",
-              "uci -q delete network.%s" % name,
-              "uci -q delete network.%s_peer" % name,
+              "uci -q delete network.%s || true" % name,
+              "uci -q delete network.%s_peer || true" % name,
               "uci set network.%s=interface" % name,
               "uci set network.%s.proto='wireguard'" % name,
               "uci set network.%s.private_key=%s" % (name, _q(i["privatekey"]))]
@@ -109,8 +109,8 @@ def openwrt_script(domain, master_ip, mesh_subnet, wg=None, via=None, full=False
             L.append("uci add_list network.%s_peer.allowed_ips=%s" % (name, _q(a)))
         L += ["",
               "# firewall: the LAN may talk into the tunnel, nothing comes in unasked",
-              "uci -q delete firewall.%s" % name,
-              "uci -q delete firewall.%s_fwd" % name,
+              "uci -q delete firewall.%s || true" % name,
+              "uci -q delete firewall.%s_fwd || true" % name,
               "uci set firewall.%s=zone" % name,
               "uci set firewall.%s.name=%s" % (name, _q(name)),
               "uci add_list firewall.%s.network=%s" % (name, _q(name)),
@@ -130,7 +130,7 @@ def openwrt_script(domain, master_ip, mesh_subnet, wg=None, via=None, full=False
         except ValueError:
             raise KiwiError("the gateway node's LAN address must be an IPv4 address, got %r" % via)
         L += ["# static route: LAN clients reach the mesh %s through the gateway node at %s" % (mesh_subnet, via),
-              "uci -q delete network.%s_route" % name,
+              "uci -q delete network.%s_route || true" % name,
               "uci set network.%s_route=route" % name,
               "uci set network.%s_route.interface='lan'" % name,
               "uci set network.%s_route.target=%s" % (name, _q(mesh_subnet)),
@@ -138,16 +138,27 @@ def openwrt_script(domain, master_ip, mesh_subnet, wg=None, via=None, full=False
     L.append("")
     if dns_line:
         L += ["# DNS: every lookup goes to the master's Pi-hole, through the tunnel",
-              "uci -q del_list dhcp.@dnsmasq[0].server=%s" % _q(dns_line),
+              "uci -q del_list dhcp.@dnsmasq[0].server=%s || true" % _q(dns_line),
               "uci add_list dhcp.@dnsmasq[0].server=%s" % _q(dns_line),
               "uci set dhcp.@dnsmasq[0].noresolv='1'"]
     elif domain and master_ip:
         fwd = "/%s/%s" % (domain, master_ip)
         L += ["# DNS: the fleet's names (*.%s) come from the master's Pi-hole — no per-host overrides needed" % domain,
-              "uci -q del_list dhcp.@dnsmasq[0].server=%s" % _q(fwd),
-              "uci add_list dhcp.@dnsmasq[0].server=%s" % _q(fwd),
-              "uci set dhcp.@dnsmasq[0].rebind_domain=%s" % _q(domain)]
+              "uci -q del_list dhcp.@dnsmasq[0].server=%s || true" % _q(fwd),
+              "uci add_list dhcp.@dnsmasq[0].server=%s" % _q(fwd)]
+    if domain and master_ip:
+        # their private addresses pass the rebind protection: a list (OpenWrt reads rebind_domain only as one;
+        # written as an option it was dropped and every name came back empty, the lab, 2 Dec 2026)
+        L += ["[ \"$(uci -q get dhcp.@dnsmasq[0].rebind_domain)\" = %s ] && uci -q delete dhcp.@dnsmasq[0].rebind_domain || true"
+              % _q(domain),
+              "uci -q del_list dhcp.@dnsmasq[0].rebind_domain=%s || true" % _q(domain),
+              "uci add_list dhcp.@dnsmasq[0].rebind_domain=%s" % _q(domain)]
+    # netifd learns a protocol when it starts: WireGuard installed just now stayed `proto none` under a reload
+    # (the lab, 2 Dec 2026), so the network restarts while netifd does not know it yet
+    net = ("if ubus call network get_proto_handlers 2>/dev/null | grep -q '\"wireguard\"'; then "
+           "/etc/init.d/network reload; else /etc/init.d/network restart; fi") if wg is not None else "/etc/init.d/network reload"
     L += ["", "uci commit network", "uci commit firewall", "uci commit dhcp",
-          "/etc/init.d/network reload", "/etc/init.d/firewall reload", "/etc/init.d/dnsmasq restart",
-          "echo 'kiwi: done — try: nslookup gate.%s' " % (domain or "home"), ""]
+          net, "/etc/init.d/firewall reload", "/etc/init.d/dnsmasq restart",
+          ("echo 'kiwi: done — try: nslookup %s.%s'" % (master_name, domain or "home")) if master_name
+          else "echo 'kiwi: done'", ""]
     return "\n".join(L)

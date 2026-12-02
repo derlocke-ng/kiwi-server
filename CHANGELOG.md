@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Where a machine stands is known without a control node too.** The sums of a machine's router
+  need the agent's salt, which a machine has only where the network has a control node. A machine
+  without it now says its router's card as it is when kiwi-server looks at it over SSH; kiwi-server
+  sums it with the network's salt on its side and keeps only the sum. Tried on kiwi2: damson at
+  home and this computer give the same place, crumble at its hoster another.
 - **The Parts column says each part's module name**, in the app and on the control page alike,
   each a small chip, as many as the width takes, then "+N": git, cloud, reverse-proxy, gateway, dns. The app said the products' names (Forgejo, Nextcloud,
   nginx) where the page said the modules', because the page fell back to them. What runs, what

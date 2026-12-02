@@ -38,12 +38,16 @@ dev=$(ip -o route get 1.1.1.1 2>/dev/null | grep -o 'dev [^ ]*' | cut -d' ' -f2)
 # network's salt, so a sum says nothing outside the network. Machines that see the same router stand
 # at the same place; a machine whose router is a gateway node stands where that node stands. The
 # main table: a VPN that takes all traffic routes it by rules, the home's router stays there.
+gw=$(ip -4 route show default table main 2>/dev/null | awk '$1 == "default" && $2 == "via" {print $3; exit}')
+gm=$([ -n "$gw" ] && ip neigh show "$gw" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "lladdr") {print tolower($(i + 1)); exit}}')
 if [ -r /etc/kiwi-server/agent/salt ]; then
-    gw=$(ip -4 route show default table main 2>/dev/null | awk '$1 == "default" && $2 == "via" {print $3; exit}')
-    gm=$([ -n "$gw" ] && ip neigh show "$gw" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "lladdr") {print tolower($(i + 1)); exit}}')
     [ -n "$gm" ] && kv place "$(printf '%s\n%s' "$(cat /etc/kiwi-server/agent/salt)" "$gm" | sha256sum | cut -c1-16)"
     [ -n "$dev" ] && [ -r "/sys/class/net/$dev/address" ] && \
         kv here "$(printf '%s\n%s' "$(cat /etc/kiwi-server/agent/salt)" "$(tr 'A-F' 'a-f' < "/sys/class/net/$dev/address")" | sha256sum | cut -c1-16)"
+else
+    # no agent (a network without a control node): asked over SSH by kiwi-server, which sums it with the
+    # network's salt itself and keeps only the sum (place_from_raw)
+    [ -n "$gm" ] && kv gwmac "$gm"
 fi
 uuid=$(cat /sys/class/dmi/id/product_uuid 2>/dev/null | tr -d ' \n' | grep -viE '^[0-]*$|^[f-]*$')
 if [ -r /etc/kiwi-server/agent/salt ] && [ -n "$uuid" ]; then
@@ -264,6 +268,24 @@ def lasts_s(seconds):
             else util.count(s // 3600, "hour") if s < 172800 else util.count(s // 86400, "day"))
 
 
+def place_from_raw(measured, salt):
+    """A machine without the agent says its router's card as it is (`gwmac`) and its own (`mac`): they are
+    summed here with the network's salt, as the agent sums them, and the raw router card is dropped.
+    Changes `measured` in place."""
+    import hashlib
+    gm = str(measured.pop("gwmac", "") or "").strip().lower()
+    if not salt:
+        return measured
+    def summed(mac):
+        return hashlib.sha256(("%s\n%s" % (salt, mac)).encode()).hexdigest()[:16]
+    if gm and not measured.get("place"):
+        measured["place"] = summed(gm)
+    own = str(measured.get("mac") or "").strip().lower()
+    if own and not measured.get("here"):
+        measured["here"] = summed(own)
+    return measured
+
+
 def parse(data, local_now=None):
     """The probe's lines as a dict."""
     raw, disks, containers, units, certificates, repos, copies, onion, opened, partner_masters = {}, {}, {}, [], [], [], [], [], {}, {}
@@ -348,6 +370,8 @@ def parse(data, local_now=None):
         "mac": raw.get("mac", ""),
         "place": raw.get("place", "")[:16],     # its router's card, summed (machtable.where)
         "here": raw.get("here", "")[:16],       # its own card, summed: the router of what stands behind it
+        # (and its router's card unsummed, from a machine without the agent: place_from_raw sums it and drops it)
+        **({"gwmac": raw["gwmac"][:17]} if raw.get("gwmac") else {}),
         "kernel": raw.get("kernel", ""),
         "uptime": _int(raw.get("uptime")),
         "load": [float(x) for x in load] if len(load) == 3 else [],

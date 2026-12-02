@@ -102,6 +102,23 @@ class TestMachineTable(unittest.TestCase):
         self.assertEqual((mt.kind("node"), mt.kind("master"), mt.kind("node-gw"), mt.kind("node", "sorbet")),
                          ("Node", "Master", "Node (gateway)", "Standby of sorbet"))
 
+    def test_a_machine_without_the_agent_says_where_it_stands_through_a_direct_look(self):
+        """A network without a control node has no agent and no salt on its machines: they say their
+        router's card as it is, and kiwi-server sums it with the network's salt, as the agent would, and
+        keeps only the sum (2 Dec 2026, tried on kiwi2: damson at home, crumble at the hoster)."""
+        import hashlib
+        from kiwiserver import facts
+        raw = facts.parse("gwmac=AA:BB:CC:DD:EE:FF\nmac=11:22:33:44:55:66\n")
+        self.assertEqual(raw["gwmac"], "AA:BB:CC:DD:EE:FF")
+        m = facts.place_from_raw(dict(raw), "salt")
+        self.assertNotIn("gwmac", m)
+        self.assertEqual(m["place"], hashlib.sha256(b"salt\naa:bb:cc:dd:ee:ff").hexdigest()[:16])     # as the agent sums it
+        self.assertEqual(m["here"], hashlib.sha256(b"salt\n11:22:33:44:55:66").hexdigest()[:16])
+        agent = facts.place_from_raw(dict(raw, place="fromagent", here="agenthere"), "salt")              # the agent's own sums win
+        self.assertEqual((agent["place"], agent["here"]), ("fromagent", "agenthere"))
+        self.assertEqual(facts.place_from_raw(dict(raw), "")["place"], "")                             # no salt: nothing guessed
+        self.assertIn("kv gwmac", facts.PROBE)
+
     def test_what_a_filter_lets_through(self):
         ms = [m("lychee", "down", "Main building", modules=["dns", "cloud"]), m("lime", "down", "Main building", locked=True),
               m("fig", "ok", "CEO", role="master", kind="Master")]

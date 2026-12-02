@@ -4743,6 +4743,12 @@ def cmd_status(args):
         # a report's time is the one it came at, up to a minute ago: measured against now, every clock
         # looked a minute late ("the clock is -38 s off", the control page, 20 Nov 2026)
         measured = facts.parse(data, local_now=came)
+        if measured.get("gwmac"):       # no agent here: where it stands, summed with the network's salt on this side
+            from . import clientagent
+            try:
+                facts.place_from_raw(measured, clientagent.salt(fleet))
+            except (KiwiError, OSError):
+                measured.pop("gwmac", None)
         state, problems, notes = facts.assess(measured, quiet=h.cfg.get("quiet") or [])
         if "backup-server" in (h.modules or []):
             level, text = backupmod.prune_note(fleet, h.name)

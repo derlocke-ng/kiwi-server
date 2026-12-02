@@ -118,6 +118,12 @@ one-time key of its media, which `kiwi-server next` gives it over SSH in its
 initramfs. After a restart the control node gives it its key the same way, by
 itself.
 
+**A Debian machine at home** with a fixed address is written the same way
+(`debian.encrypt` and SSH in its initramfs): `kiwi-server next` gives it the
+one-time key at its first start, and its first apply binds the ring. Without a
+fixed address the first run writes it without `debian.encrypt`, so it is
+installed plain unless you set that.
+
 ### Unlocking at boot
 
 A disk can open itself at boot. The `tang` module on one node serves a

@@ -64,15 +64,17 @@ def add_home_machine(path, preset, address="", name="", target=""):
             raise KiwiError("Without a master, a machine needs its fixed address at home: its services answer there.")
         if preset == "gateway":
             raise KiwiError("A gateway leads your home into the VPN: it comes with a master.")
-    add_host(path, name, "node", preset, target or "ucore", network=not net)
-    disk = "" if target == "coreos" else "\n    disk: auto"        # a starter's system is installed already
-    text = util.read_text(path).rstrip("\n") + disk
+    more = [] if target == "coreos" else ["    disk: auto"]         # a starter's system is installed already
     # encrypted, as every machine: the network's ring at home opens it at boot (both on the LAN with
     # fixed addresses); without, the key for its screen (docs/design/encryption.md)
     ring = net and ring_at_home(data)
-    text += "\n    network: %s" % net if net else ""
-    text += "\n    unlock: { rings: [%s] }" % ring if ring else ""
-    util.write_text(path, text + "\n", 0o600)
+    if net:
+        more.append("    network: %s" % net)
+    if ring:
+        more.append("    unlock: { rings: [%s] }" % ring)
+    # (as lines of its block: put at the file's end afterwards, they landed under `clients:` in a network
+    # with a person's computer, and the file no longer read)
+    add_host(path, name, "node", preset, target or "ucore", network=not net, more=more)
     return name
 
 
@@ -115,7 +117,15 @@ def remove_host(path, name):
         raise KiwiError("%s could not be taken out of %s as text without touching another host: remove its block by hand"
                         % (name, path))
     if not want:                                # hosts: with nothing under it is not a mapping any more
-        new = new.rstrip("\n").rsplit("hosts:", 1)[0] + "hosts: {}\n"
+        kept = new.split("\n")
+        at = next((i for i, x in enumerate(kept) if re.match(r"hosts:\s*(#.*)?$", x)), None)
+        if at is None:
+            raise KiwiError("%s could not be taken out of %s as text: remove its block by hand" % (name, path))
+        kept[at] = "hosts: {}"                  # (only that line: a section after hosts:, as clients:, stays)
+        new = "\n".join(kept).rstrip("\n") + "\n"
+        if (yaml.safe_load(new) or {}) != dict(data, hosts={}):
+            raise KiwiError("%s could not be taken out of %s as text without touching something else: remove its "
+                            "block by hand" % (name, path))
     util.write_text(path, new, 0o600)
 
 
@@ -190,9 +200,10 @@ def onto_the_vpn(path):
     return changed
 
 
-def add_host(path, name, role, preset="", target="", address="", network=True):
-    """A new host block at the end of the fleet file, written as text so its comments stay.
-    `address`: a master's public address or name (its vpn-server.wg_host)."""
+def add_host(path, name, role, preset="", target="", address="", network=True, more=()):
+    """A new host block at the end of `hosts:`, written as text so the file's comments stay.
+    `address`: a master's public address or name (its vpn-server.wg_host). `more`: further lines
+    of its block, at four spaces."""
     text = util.read_text(path)
     import yaml
     data = yaml.safe_load(text) or {}
@@ -218,22 +229,33 @@ def add_host(path, name, role, preset="", target="", address="", network=True):
         domain = (data.get("defaults") or {}).get("domain") or "home"
         lines += ["    node:", "      preset: %s" % (preset or "minimal"),
                   "      vpn-client: { wireguard_config: secrets/%s.%s.conf }" % (name, domain)]
-    block = "\n".join(x for x in lines if x) + "\n"
+    block = "\n".join([x for x in lines if x] + list(more)) + "\n"
     last_top = [line for line in text.splitlines() if line and not line[0].isspace() and not line.startswith("#")]
     if last_top and last_top[-1].startswith("hosts:") and last_top[-1].strip() != "hosts: {}":
         util.write_text(path, text.rstrip("\n") + "\n" + block, 0o600)
         return
     # hosts: is not the last section: a person's computer was added (`client add` writes clients: at the
-    # file's end), or someone wrote it so. The block goes to the end of hosts:, where that is plain to see.
-    # (It was refused: a network with one person's computer could take no machine any more.)
-    from .access import _block
+    # file's end), or someone wrote it so. The block goes to the end of hosts:. (It was refused: a
+    # network with one person's computer could take no machine any more.)
     file_lines = text.split("\n")
-    at = _block(file_lines, ["hosts"])
-    if at and file_lines[at[0]].split("#")[0].strip() == "hosts:":
-        out = file_lines[:at[1]] + block.rstrip("\n").split("\n") + file_lines[at[1]:]
-        changed = "\n".join(out).rstrip("\n") + "\n"
-        want = dict(data, hosts=dict(data.get("hosts") or {}, **(yaml.safe_load("hosts:\n" + block) or {}).get("hosts", {})))
-        if yaml.safe_load(changed) == want:      # (the file says what it said before, and the new machine)
+    start = next((i for i, x in enumerate(file_lines) if re.match(r"hosts:\s*(#.*)?$", x)), None)
+    if start is not None:
+        end = next((i for i in range(start + 1, len(file_lines))
+                    if file_lines[i].strip() and not file_lines[i][0].isspace() and not file_lines[i].startswith("#")),
+                   len(file_lines))
+        # blank lines and comments at the margin lead to the next section; an indented comment is the
+        # last machine's (its settings left commented out) and stays with it
+        while end > start + 1 and (not file_lines[end - 1].strip() or file_lines[end - 1].startswith("#")):
+            end -= 1
+        changed = "\n".join(file_lines[:end] + block.rstrip("\n").split("\n") + file_lines[end:]).rstrip("\n") + "\n"
+        try:        # written only when the file then says what it said before, and the new machine
+            new = (yaml.safe_load("hosts:\n" + block) or {}).get("hosts") or {}
+            hosts = dict(data.get("hosts") or {})
+            hosts.update(new)
+            fits = list(new) == [name] and yaml.safe_load(changed) == dict(data, hosts=hosts)
+        except (yaml.YAMLError, TypeError, ValueError):
+            fits = False
+        if fits:
             util.write_text(path, changed, 0o600)
             return
     raise KiwiError("hosts: is written in a way the block cannot be added to without losing the file's comments; "

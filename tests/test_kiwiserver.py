@@ -3964,7 +3964,9 @@ class TestSetup(Base):
                          ["192.168.1.31/24", "192.168.1.33/24", "192.168.1.34/24"])
 
     def test_the_questions_and_what_is_refused(self):
-        rc, out, err = self.run_cli("init", "--questions")
+        # (the questions ping each address at home they might suggest: not from a test, on whoever's network)
+        with mock.patch.object(setupmod, "free_addresses", lambda subnet, gateway="", want=6, run=None: []):
+            rc, out, err = self.run_cli("init", "--questions")
         self.assertEqual(rc, 0, err)
         d = json.loads(out)
         qs = {q["id"]: q for st in d["steps"] for q in st["questions"]}
@@ -8169,6 +8171,44 @@ class TestManage(Base):
         self.assertEqual(yaml.safe_load(open(path).read())["hosts"], {})
         with self.assertRaises(KiwiError):
             setupmod.remove_host(path, "strudel")
+
+    def test_machines_come_and_go_in_a_file_with_a_section_after_hosts(self):
+        """`client add` writes clients: at the file's end. Until 2 Dec 2026 a machine could not be added
+        then; the first fix put the machine's own block right and left the lines its caller appended
+        (disk, network, unlock) under the last client, where the file no longer read. And the last
+        machine taken out cut clients: off with it."""
+        import yaml
+        path = os.path.join(self.tmp, "f.yaml")
+        head = ("defaults:\n  domain: home\nhosts:\n"
+                "  strudel:\n    role: master\n    master:\n      vpn-server: { wg_host: 203.0.113.10 }\n"
+                "  # the one with the files\n  papaya:\n    role: node\n    network: { dhcp: false, address: 192.168.1.30/24, gateway: 192.168.1.1 }\n"
+                "    node:\n      preset: cloud\n      # downloader: { on: true }\n")
+        tail = "\n# the people's computers\nclients:\n  annas-laptop: {}\n  office-pc: { kind: managed }\n"
+        write(path, head + tail)
+        before = yaml.safe_load(head + tail)
+        name = setupmod.add_home_machine(path, "minimal", "192.168.1.31", "plum")       # as take-in and the page add one
+        text = open(path).read()
+        data = yaml.safe_load(text)
+        self.assertEqual(data["clients"], before["clients"])
+        self.assertEqual(set(data["hosts"]), {"strudel", "papaya", name})
+        self.assertEqual({k: data["hosts"][k] for k in ("strudel", "papaya")}, before["hosts"])
+        plum = data["hosts"]["plum"]
+        self.assertEqual((plum["role"], plum["disk"], plum["network"]["address"]), ("node", "auto", "192.168.1.31/24"))
+        self.assertTrue(text.endswith(tail))                                      # nothing under the clients
+        self.assertLess(text.index("# downloader"), text.index("  plum:"))        # papaya's own comment stays papaya's
+        setupmod.add_host(path, "fig", "node", "minimal")
+        self.assertEqual(set(yaml.safe_load(open(path).read())["hosts"]), {"strudel", "papaya", "plum", "fig"})
+        for gone in ("fig", "plum", "papaya", "strudel"):                         # the last one too: clients: stays
+            setupmod.remove_host(path, gone)
+        left = yaml.safe_load(open(path).read())
+        self.assertEqual((left["hosts"], left["clients"]), ({}, before["clients"]))
+        self.assertIn("# the people's computers", open(path).read())
+        # a file laid out in a way the block does not fit (hosts indented by four): refused in words, nothing written
+        odd = "defaults:\n    domain: home\nhosts:\n    strudel:\n        role: master\nclients:\n    annas-laptop: {}\n"
+        write(path, odd)
+        with self.assertRaises(KiwiError):
+            setupmod.add_host(path, "plum", "node", "minimal")
+        self.assertEqual(open(path).read(), odd)
 
     def test_enroll_refusals(self):
         api = FakeWgEasy("other")

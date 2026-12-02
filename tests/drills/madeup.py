@@ -1,7 +1,11 @@
 """A made-up network for looking at the control page and the app: four machines that are fine,
 two that want a look, one that does not answer, one that is asleep (it runs only on demand).
 What `kiwi-server list` and `status` would say about them (`--porcelain`), and a fleet file
-with the same machines."""
+with the same machines.
+
+Its domain is `.example`, which resolves nowhere: the app and the page look at their network's
+services by name (is this computer on the VPN, does a page answer), and until 2 Dec 2026 this
+network's names were `sorbet.home`, `papaya.home` …, which are real machines where the previews run."""
 import os
 import time
 import json
@@ -64,13 +68,13 @@ def many(hosts, said):
             name = "%s%02d" % ("".join(w[0] for w in site.lower().split())[:2].ljust(2, "x"), i + 1)
             modules = PARTS[n % len(PARTS)]
             state, problems, more = ODD.get(n, ("ok", [], {}))
-            hosts.append({"name": name, "hostname": name + ".home", "role": "node", "modules": modules, "phase": "applied", "site": site,
-                          "sites": ["%s.%s.home" % (m, name) for m in modules if m in ("cloud", "git")], "site_labels": {},
+            hosts.append({"name": name, "hostname": name + ".example", "role": "node", "modules": modules, "phase": "applied", "site": site,
+                          "sites": ["%s.%s.example" % (m, name) for m in modules if m in ("cloud", "git")], "site_labels": {},
                           "vpn_ip": "10.9.1.%d" % (n + 1), "next": "", "errors": [], "target": "ucore", "provider": "",
                           "address": "10.%d.0.%d" % (20 + len(site), 10 + i), "logins": []})
             f = facts(0.2 + (n % 7) / 10, 4, (16, 4 + n % 8), [("/var", 500, 500 * (0.86 if n == 58 else 0.2 + (n % 6) / 10))], len(modules),
                       backup=3600 * (1 + n % 30) if "backup" in modules else None) if state in ("ok", "warn", "bad") else {}
-            said.append(dict({"host": name, "target": "core@%s.home" % name, "ok": state in ("ok", "warn", "bad"), "state": state,
+            said.append(dict({"host": name, "target": "core@%s.example" % name, "ok": state in ("ok", "warn", "bad"), "state": state,
                               "problems": problems, "notes": [], "facts": f, "output": ""}, **more))
             n += 1
 
@@ -109,7 +113,7 @@ def move_plan(part, src, dst):
     """What `move FLEET PART FROM TO --porcelain` says, made up: the plan the Move page shows. A part
     the machine does not have is stopped, as the real plan stops it."""
     parts = next((m for name, _role, m, *_rest in MACHINES if name == src), [])
-    name = "%s.%s.home" % (part, src)
+    name = "%s.%s.example" % (part, src)
     if part not in parts:
         return {"part": part, "from": src, "to": dst, "name": "", "carry": False, "pins": [], "steps": [], "notes": [],
                 "stops": ["%s is not among %s's parts (%s)" % (part, src, ", ".join(parts) or "none")]}
@@ -128,22 +132,22 @@ def move_plan(part, src, dst):
 def answers():
     hosts, said = [], []
     for name, role, modules, sites, state, problems, f in MACHINES:
-        hosts.append({"name": name, "hostname": name + ".home", "role": role, "modules": modules, "phase": "applied",
-                      "sites": ["%s.%s.home" % (s, name) for s in sites],
-                      "site_labels": {"%s.%s.home" % (s, name): LABELS.get(s, s.capitalize()) for s in sites}, "vpn_ip": "10.9.0.%d" % (len(hosts) + 1),
+        hosts.append({"name": name, "hostname": name + ".example", "role": role, "modules": modules, "phase": "applied",
+                      "sites": ["%s.%s.example" % (s, name) for s in sites],
+                      "site_labels": {"%s.%s.example" % (s, name): LABELS.get(s, s.capitalize()) for s in sites}, "vpn_ip": "10.9.0.%d" % (len(hosts) + 1),
                       "next": "", "errors": [], "target": "ucore", "provider": "", "address": "192.168.1.%d" % (30 + len(hosts)), "logins": []})
         if f:           # what a machine that answers always says, from its parts
             f = dict(f, encryption="bound", tunnel={"container": "kn-vpn-client", "running": True, "mtu": 1376, "forward": True},
                      services=[{"name": "kn-" + m, "state": "active", "running": True, "status": "Up 4 days", "image": "",
                                 "health": "", "stack": True} for m in modules[:f["running"]]])
-        said.append({"host": name, "target": "core@%s.home" % name, "ok": state not in ("down", "asleep"), "state": state, "problems": problems,
+        said.append({"host": name, "target": "core@%s.example" % name, "ok": state not in ("down", "asleep"), "state": state, "problems": problems,
                      "notes": [ASLEEP] if state == "asleep" else [], "facts": f, "output": ""})
     # two game servers on lychee: one played on, one asleep until someone joins
     for h, w in zip(hosts, said):
         if h["name"] == "lychee":
             h["modules"].append("games")
-            h["games"] = [{"server": "survival", "title": "Minecraft (Java)", "container": "kn-game-survival", "address": "lychee.home:25565"},
-                          {"server": "doom", "title": "Zandronum", "container": "kn-game-doom", "address": "lychee.home:10666"}]
+            h["games"] = [{"server": "survival", "title": "Minecraft (Java)", "container": "kn-game-survival", "address": "lychee.example:25565"},
+                          {"server": "doom", "title": "Zandronum", "container": "kn-game-doom", "address": "lychee.example:10666"}]
             w["facts"]["services"] += [{"name": "kn-game-survival", "state": "active", "running": True, "status": "Up 2 hours", "image": "",
                                         "health": "", "stack": True},
                                        {"name": "kn-game-doom", "state": "inactive", "running": False, "asleep": True, "status": "", "image": "",
@@ -161,7 +165,7 @@ def answers():
                 "commit": "d8464b8b8ffbe0ba9848fe1e2009c0e6f252204f", "tag": "v0.1.0", "modules": ["smartfritz"]}]
     if os.environ.get("KIWI_PREVIEW_MANY"):
         many(hosts, said)
-    return ({"domain": "home", "mesh": "10.9.0.0/24", "master_ip": "10.9.0.1", "groups": dict(GROUPS), "default_group": "family",
+    return ({"domain": "example", "mesh": "10.9.0.0/24", "master_ip": "10.9.0.1", "groups": dict(GROUPS), "default_group": "family",
              "hosts": hosts, "module_sources": sources,
              "linked": linked},
             {"hosts": said})
@@ -181,7 +185,7 @@ def health(now):
     for h in listed["hosts"]:
         for site in h["sites"]:
             first = site.split(".", 1)[0]
-            ok = h["name"] not in down and site != "paperless.papaya.home"
+            ok = h["name"] not in down and site != "paperless.papaya.example"
             rows.append({"site": site, "label": LABELS.get(first, first.capitalize()), "host": h["name"], "ok": ok,
                          "public": first in ("cloud", "id"),
                          "admin": first in ("control", "portainer", "pihole", "wg"), "since": now - (2400 if not ok else 400000)})
@@ -192,24 +196,24 @@ def health(now):
             day = time.strftime("%Y-%m-%d", time.localtime(now - i * 86400))
             asked = 144 if i else 60
             missed = 0 if (i * 7 + n) % 23 else (2 if i % 2 else 30)
-            if r["site"] == "cloud.papaya.home" and i == 2:
+            if r["site"] == "cloud.papaya.example" and i == 2:
                 missed = 17
             if not r["ok"] and i == 0:
                 missed = 14
             days.setdefault(r["site"], {})[day] = [asked, asked - missed, (asked - missed) * (90 + n * 13), asked - missed]
     return {"checked": now - 180, "machines": {"on": len(status["hosts"]) - len(down), "of": len(status["hosts"])},
             "window": "Sun 03:30", "services": rows, "items": {}, "did": {}, "days": days,
-            "onion": {"cloud.papaya.home": "c3l5ahmvbn2jdqhzw3sc6t3obkzexkojcxy7sqz6bzvwrn7ebtxwqqid.onion"},
-            "join": "https://id.papaya.home/join",
-            "incidents": [{"key": "service:cloud.papaya.home", "text": "Files (Nextcloud) does not answer (cloud.papaya.home)",
+            "onion": {"cloud.papaya.example": "c3l5ahmvbn2jdqhzw3sc6t3obkzexkojcxy7sqz6bzvwrn7ebtxwqqid.onion"},
+            "join": "https://id.papaya.example/join",
+            "incidents": [{"key": "service:cloud.papaya.example", "text": "Files (Nextcloud) does not answer (cloud.papaya.example)",
                            "from": now - 190000, "to": now - 187700},
                           {"key": "machine:medlar", "text": "medlar does not answer", "from": now - 5000, "to": None},
-                          {"key": "service:paperless.papaya.home", "text": "Documents (Paperless) does not answer (paperless.papaya.home)",
+                          {"key": "service:paperless.papaya.example", "text": "Documents (Paperless) does not answer (paperless.papaya.example)",
                            "from": now - 2400, "to": None}]}
 
 
 def fleet_yaml():
-    lines = ["defaults:", "  domain: home", "hosts:"]
+    lines = ["defaults:", "  domain: example", "hosts:"]
     for name, role, modules, _sites, _state, _problems, _f in MACHINES:
         lines += ["  %s:" % name, "    role: %s" % role, "    target: ucore", "    modules: [%s]" % ", ".join(modules)]
         if name == "sorbet":                    # its standby: the same master on a second machine
@@ -224,8 +228,8 @@ def fleet_yaml():
 def hidden():
     """Two hidden services, as `onion --porcelain` lists them: one for anyone, one for a named person."""
     return {"services": [
-        {"host": "papaya", "service": "vault", "site": "vault.papaya.home", "address": "kiwi" + "a2" * 26 + ".onion", "clients": []},
-        {"host": "medlar", "service": "git", "site": "git.medlar.home", "address": "kiwi" + "b3" * 26 + ".onion", "clients": ["anna"]}]}
+        {"host": "papaya", "service": "vault", "site": "vault.papaya.example", "address": "kiwi" + "a2" * 26 + ".onion", "clients": []},
+        {"host": "medlar", "service": "git", "site": "git.medlar.example", "address": "kiwi" + "b3" * 26 + ".onion", "clients": ["anna"]}]}
 
 
 def history(host):
@@ -238,7 +242,7 @@ def history(host):
     return {"host": host, "entries": [
         {"time": at(0.4), "what": "a backup ran", "kind": "backup"},
         {"time": at(0.5), "what": "a backup failed", "kind": "failed",
-         "detail": "create repository at rest:https://backup.lychee.home/%s.home/ failed: unexpected HTTP response (401)" % host},
+         "detail": "create repository at rest:https://backup.lychee.example/%s.example/ failed: unexpected HTTP response (401)" % host},
         {"time": at(5), "what": "applied: kiwi-server 2.306.3, from desk", "kind": "apply"},
         {"time": at(5.2), "what": "started", "kind": "boot"},
         {"time": at(26), "what": "the nightly update ran", "kind": "update"},
@@ -293,7 +297,7 @@ def accounts(*argv, user="admin"):
     if "--jabber" in argv and what == "invites":
         return [{"hint": "77aa", "uses": 5, "used": 2, "until": now + 5 * 86400, "note": "the band", "live": True}]
     if what == "list":
-        return [{"name": [n], "displayname": [d], "memberof": (["jabber@id.papaya.home"] if j else [])}
+        return [{"name": [n], "displayname": [d], "memberof": (["jabber@id.papaya.example"] if j else [])}
                 for n, d, j in (("anna", "Anna Berg", True), ("bert", "Bert", False), ("carla", "Carla from the club", False))]
     if what == "invites":
         return [{"hint": "9c21", "uses": 3, "used": 1, "until": now + 9 * 86400, "note": "the climbing club", "live": True},
@@ -304,7 +308,7 @@ def accounts(*argv, user="admin"):
     if what == "invite":
         return {"code": "kiwi-6350-7b83-4a21"}
     if what in ("create", "link"):
-        return {"name": argv[1], "link": "https://id.papaya.home/ui/reset?token=made-up-token"}
+        return {"name": argv[1], "link": "https://id.papaya.example/ui/reset?token=made-up-token"}
     return {"state": "done"}
 
 

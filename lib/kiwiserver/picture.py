@@ -85,8 +85,43 @@ def target(entry, names):
 def _box(boxes, item, kind, x, y, w, h):
     boxes.append(dict(item, kind=kind, x=int(x), y=int(y), w=int(w), h=int(h), up=item.get("up"), net=item.get("net", ""),
                       reached=list(item.get("reached") or []),
-                      hosts=[item["name"]] if kind in ("master", "standby", "machine") else []))
+                      hosts=[item["name"]] if kind in ("master", "standby", "machine", "partner") else []))
     return boxes[-1]
+
+
+def box_nets(box):
+    """The linked networks a box belongs to: a linked network itself, the one a partner's machine is
+    in, those that may reach a machine here."""
+    if box["kind"] == "linked":
+        return [box["name"]]
+    if box["kind"] == "partner":
+        return [box["net"]] if box.get("net") else []
+    return list(box.get("reached") or [])
+
+
+def related(focus, kind, hosts, nets, link=False):
+    """Does an item of the picture (a box, a line, a site's frame: its kind, its machines, its linked
+    networks; `link`: the line of a link to a linked network) belong to what is pointed at (`focus`,
+    a box)? What does not steps back. The app draws with this; the page's PICTURE_JS (web.py) says
+    the same in JavaScript, rule for rule.
+    The master: everything. A linked network: all it reaches here, what it opens to you, its link.
+    One of its machines: its own lines and group, the linked network and the link. A machine here:
+    its lines, its site, the linked networks that reach it and their link. The master's box always."""
+    if not focus or focus["kind"] == "master" or kind == "master":
+        return True
+    hosts, nets = set(hosts or ()), set(nets or ())
+    if focus["kind"] == "linked":
+        return focus["name"] in nets
+    through = (kind == "linked" or link) and bool(nets & set(box_nets(focus)))
+    return bool(hosts & set(focus.get("hosts") or ())) or through
+
+
+def _nets_of(ms):
+    """The linked networks that may reach any of these machines, once each."""
+    out = []
+    for mm in ms:
+        out += [n for n in mm.get("reached") or [] if n not in out]
+    return out
 
 
 def _line(lines, d, kind, up=None, hosts=(), nets=()):
@@ -206,7 +241,7 @@ def _wide(master, zones, standbys, linked, reach, width):
     for k, ((site, ms), c, zw) in enumerate(zip(zones, cols, widths)):
         net = site[4:] if site.startswith("fed:") else ""
         away = not net and site not in ("", "home")
-        hosts = [mm["name"] for mm in ms] if not net else []
+        hosts = [mm["name"] for mm in ms]
         nets = [net] if net else []
         bar_y = zy + BAR
         drops = []
@@ -217,13 +252,13 @@ def _wide(master, zones, standbys, linked, reach, width):
             if not net:
                 by_name[mm["name"]] = b
             _line(lines, [["M", bx - 14, by_ + BH / 2], ["L", bx, by_ + BH / 2]], "fed" if net else "stub",
-                  None if net else bool(mm.get("up")), [] if net else [mm["name"]], nets or mm.get("reached") or [])
+                  None if net else bool(mm.get("up")), [mm["name"]], nets or mm.get("reached") or [])
             if j == len(drops):
                 drops.append([bx - 14, by_ + BH / 2, []])
             drops[j][1] = by_ + BH / 2
             drops[j][2].append(mm["name"])
         for dx, end, hs in drops:
-            _line(lines, [["M", dx, bar_y], ["L", dx, end]], "fed" if net else "drop", hosts=[] if net else hs, nets=nets)
+            _line(lines, [["M", dx, bar_y], ["L", dx, end]], "fed" if net else "drop", hosts=hs, nets=nets)
         tx = x + zw / 2
         if not net:
             for dx, _end, hs in drops:
@@ -241,7 +276,7 @@ def _wide(master, zones, standbys, linked, reach, width):
         _line(lines, [["M", sx, top], ["C", sx, mid, tx, mid, tx, zy], ["L", tx, bar_y]],
               "fed" if net else "away" if away else "trunk", hosts=hosts + ([] if net else [m["name"]]), nets=nets)
         zlist.append({"label": net + " · opened to you" if net else zone_label(site), "site": site, "away": away, "partner": net,
-                      "x": int(x), "y": int(zy), "w": int(zw), "h": int(zh)})
+                      "x": int(x), "y": int(zy), "w": int(zw), "h": int(zh), "hosts": hosts, "nets": nets or _nets_of(ms)})
         x += zw + ZGAP
     # each linked network to what it may reach here, along the way its traffic goes: over the
     # link into the master, then beside the master's own line to the machine's site, along the
@@ -297,13 +332,14 @@ def _narrow(master, zones, standbys, linked, width):
                 y = zy + 30
                 for mm in ms:
                     pb = _box(boxes, mm, "partner", px + 26, y, x0 + w - (px + 26), BH)
-                    _line(lines, turn(px, y + BH / 2, pb["x"]), "fed", nets=[net])
+                    _line(lines, turn(px, y + BH / 2, pb["x"]), "fed", hosts=[mm["name"]], nets=[net])
                     last = y + BH / 2 - 10
                     y += BH + 10
-                _line(lines, [["M", px, b["y"] + b["h"]], ["L", px, last]], "fed", nets=[net])
+                theirs_here = [mm["name"] for mm in ms]
+                _line(lines, [["M", px, b["y"] + b["h"]], ["L", px, last]], "fed", hosts=theirs_here, nets=[net])
                 zlist.append({"label": net + " · opened to you", "site": "fed:" + net, "away": False, "partner": net,
                               "x": int(zx), "y": int(zy), "w": int(x0 + w + 6 - zx), "h": int(y - 10 + 14 - zy),
-                              "lx": int(px + 12)})          # the label right of the line down
+                              "lx": int(px + 12), "hosts": theirs_here, "nets": [net]})   # the label right of the line down
                 y += 18
     last, everyone = 8 + MH, [m["name"]]
     for site, ms in zones:
@@ -318,7 +354,8 @@ def _narrow(master, zones, standbys, linked, width):
             last = cy - 10
             y += BH + 10
         zlist.append({"label": zone_label(site), "site": site, "away": away, "partner": "",
-                      "x": int(x0 - 6), "y": int(zy), "w": int(w + 12), "h": int(y - 10 + 14 - zy)})
+                      "x": int(x0 - 6), "y": int(zy), "w": int(w + 12), "h": int(y - 10 + 14 - zy),
+                      "hosts": [mm["name"] for mm in ms], "nets": _nets_of(ms)})
         y += 14
     _line(lines, [["M", tx, 8 + MH], ["L", tx, last]], "trunk", hosts=everyone)
     return {"w": int(width), "h": int(y + 4), "boxes": boxes, "lines": lines, "zones": zlist}

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Pointing at something in the picture of the network steps back everything else, the same way
+  each time**, in the app and on the control page. The sites' frames never stepped back, a linked
+  network's machines did even when the master was pointed at, and pointing at one of them lit
+  everything its network reaches here. Now: what belongs to what you point at stays, frames too;
+  one of a linked network's machines shows its own way here. One rule (`picture.related`) the app
+  draws with; the page says the same.
 - **A store open in one session is open in every other.** A process with another
   `XDG_RUNTIME_DIR` than the one that opened the store (a service, `su -`, another session)
   looked for it in its own folder: every command warned that changes in `secrets/` were not

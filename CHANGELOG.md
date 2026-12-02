@@ -17,6 +17,15 @@
   `add FLEET node NAME --home [--modules] [--take-over USER@ADDR --password-stdin] [--target armbian
   --board B]`, `add FLEET standby NAME --address A`; a job of the control node takes a secret on its
   stdin and keeps it nowhere.
+- **The OpenWrt router script works on a router that never had it.** Tried on an OpenWrt 25 router
+  in an isolated lab network: it stopped right after installing WireGuard, because removing an entry
+  that was not there yet failed the script; the WireGuard interface stayed down, because the network
+  only reloaded and did not yet know the protocol just installed; and the network's names came back
+  empty on the LAN, because the router's rebind protection dropped their private addresses (its
+  allowed domain was written in a form OpenWrt does not read). All three are fixed: the LAN behind
+  the router now resolves and reaches the master's names. A refused login is reported as such
+  instead of counting as done, and the router's or a machine's password is never asked through the
+  desktop's own password dialog.
 - **Pointing at something in the picture of the network steps back everything else, the same way
   each time**, in the app and on the control page. The sites' frames never stepped back, a linked
   network's machines did even when the master was pointed at, and pointing at one of them lit

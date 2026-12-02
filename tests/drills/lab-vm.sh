@@ -6,10 +6,12 @@
 # a root password and a sudo user `lab` with the same password). Nothing of it is on the home LAN.
 #
 #   tests/drills/lab-vm.sh up|down|status [VMHOST]
+#   tests/drills/lab-vm.sh router|deb COMMAND [VMHOST]     (a command as root there, by its password)
 #
 # Then, from this computer, through the jump host:
 #   KIWI_SSH_JUMP=sh3 kiwi-server openwrt FLEET --router lab-router --apply root@10.79.0.1 --password-stdin
 #   KIWI_SSH_JUMP=sh3 kiwi-server add FLEET node labdeb --take-over lab@10.79.0.20 --password-stdin --gateway 10.79.0.1
+# Tried 2 Dec 2026: the router onto the VPN (its LAN resolves and reaches the master), the Debian machine taken over.
 # (the password on stdin: LAB_PASSWORD, a test value). `down` removes the VMs, their disks and the network.
 # Downloads, onto the VM host only: OpenWrt's x86-64 image (~12 MB, downloads.openwrt.org) and Debian 13's
 # cloud image (~350 MB, cloud.debian.org), each once.
@@ -31,8 +33,28 @@ down)
 status)
     on "$V net-info kiwi-lab 2>/dev/null | grep -E 'Name|Active'; $V list --all | grep kiwi-lab"
     exit 0 ;;
+router|deb)
+    # a command as root on the lab's router or Debian machine, by its password (LAB_PASSWORD) through the
+    # launcher as askpass: never a terminal prompt, never the desktop's password dialog
+    #   tests/drills/lab-vm.sh router 'wg show' [VMHOST]
+    what=$cmd; cmd=${2:?a command}; VMHOST=${3:-sh3}
+    addr=10.79.0.1; [ "$what" = deb ] && addr=10.79.0.20
+    top=$(cd "$(dirname "$0")/../.." && pwd)
+    printf '%s\n' "$PW" | env -u DISPLAY -u WAYLAND_DISPLAY KIWI_SERVER_BIN="$top/bin/kiwi-server" python3 - "$top" "$VMHOST" "$addr" "$cmd" <<'PY'
+import sys, subprocess, tempfile
+sys.path.insert(0, sys.argv[1] + "/lib")
+from kiwiserver import remote
+pw = sys.stdin.readline().rstrip("\n")
+with tempfile.TemporaryDirectory(dir=remote.ram_folder()) as t:
+    r = subprocess.run(["ssh", "-o", "ConnectTimeout=15", "-o", "ProxyJump=" + sys.argv[2], "-o", "StrictHostKeyChecking=accept-new",
+                        "-o", "UserKnownHostsFile=" + t + "/kh", "-o", "NumberOfPasswordPrompts=1", "-o", "IdentitiesOnly=yes",
+                        "-o", "PubkeyAuthentication=no", "root@" + sys.argv[3], sys.argv[4]],
+                       env=remote.askpass_env(pw, t), stdin=subprocess.DEVNULL, timeout=300)
+sys.exit(r.returncode)
+PY
+    exit $? ;;
 up) ;;
-*) echo "up, down or status" >&2; exit 2 ;;
+*) echo "up, down, status, router or deb" >&2; exit 2 ;;
 esac
 
 on "mkdir -p $D" || exit 1

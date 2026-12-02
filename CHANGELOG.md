@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **The control node's reason is said.** `client list`, `control orders`, `status` through the
+  control node and the fleet's pull said only "the control node did not say (400)" when the
+  control node had answered why, for example "the fleet is locked: log in" after an update. They
+  say its reason now.
+
 ## 2.334.0 — sites from where machines report; desktops handled like machines, their kill switch, rings and settings; parts by their module names
 
 - **A desktop's kill switch and its disk's rings are set on its page** (app and control page).

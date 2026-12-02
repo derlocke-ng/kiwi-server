@@ -5376,6 +5376,21 @@ class TestOlderControlNode(unittest.TestCase):
         self.assertIsNone(controlsync.older_node("/nowhere", "2.97.0", api=api))
 
 
+class TestControlNodeReasons(unittest.TestCase):
+    def test_the_control_nodes_reason_is_said_not_only_its_status(self):
+        """Seen for real (2 Dec 2026): after an update the control node was locked, and `client list`
+        said only "the control node did not say (400)"; its answer had said why."""
+        api = mock.Mock()
+        api.call.return_value = (400, {"error": "the fleet is locked: log in"})
+        with mock.patch.object(controlsync, "api_for", lambda d, k=None: (api, None)):
+            for call in (controlsync.clients_api, controlsync.orders_api, controlsync.status_api, controlsync.activity_api):
+                with self.assertRaisesRegex(KiwiError, "the fleet is locked: log in", msg=call.__name__):
+                    call("/nowhere")
+            api.call.return_value = (502, None)                                   # no reason given: its status
+            with self.assertRaisesRegex(KiwiError, r"\(502\)"):
+                controlsync.clients_api("/nowhere")
+
+
 class TestFirstPushRemembersTheRightWay(unittest.TestCase):
     def test_the_first_push_names_the_way_whose_key_this_computer_holds(self):
         """Seen for real (2 Dec 2026): a computer whose keyring held the store's way `lime` pushed the fleet

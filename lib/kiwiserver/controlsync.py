@@ -559,7 +559,7 @@ def other_copy(fleet_dir, fleet=None, host=None, tgt=None, key=None):
         api, _key = api_for(fleet_dir, key)
         status, out = api.call("GET", "/api/fleet")
         if status != 200 or not out.get("files"):
-            raise KiwiError("the control node holds no fleet, or refused (%d)" % status)
+            raise KiwiError("the control node holds no fleet, or refused (%s)" % _said(status, out))
         return {n: base64.b64decode(b) for n, b in out["files"].items() if n in ON_NODE}
     if folder_of(fleet_dir):
         return _folder_files(folder_of(fleet_dir))
@@ -611,12 +611,18 @@ def older_node(fleet_dir, version, key=None, api=None):
     return theirs if theirs and _numbers(theirs) < _numbers(version) else None
 
 
+def _said(status, out):
+    """What the control node gave as its reason (its `error`), else its status: "the fleet is locked:
+    log in" said more than "400" (2 Dec 2026)."""
+    return (out.get("error") if isinstance(out, dict) and out.get("error") else None) or status
+
+
 def status_api(fleet_dir, key=None):
     """The control node's last look at the machines ({hosts, time}), as its page shows it."""
     api, _key = api_for(fleet_dir, key)
     status, out = api.call("GET", "/api/status")
     if status != 200 or not isinstance(out, dict):
-        raise KiwiError("the control node did not say how the machines are (%s)" % status)
+        raise KiwiError("the control node did not say how the machines are (%s)" % _said(status, out))
     return out
 
 
@@ -650,7 +656,7 @@ def orders_api(fleet_dir, host=None, key=None):
     api, _key = api_for(fleet_dir, key)
     status, out = api.call("GET", "/api/orders" + ("?host=" + host if host else ""))
     if status != 200 or not isinstance(out, dict):
-        raise KiwiError("the control node did not say (%s)" % status)
+        raise KiwiError("the control node did not say (%s)" % _said(status, out))
     return out.get("orders") or []
 
 
@@ -672,7 +678,7 @@ def clients_api(fleet_dir, key=None):
     if status == 404:
         raise KiwiError("the control node is too old to know clients: update it (kiwi-server apply <fleet> <its machine> --update)")
     if status != 200 or not isinstance(out, dict):
-        raise KiwiError("the control node did not say (%s)" % status)
+        raise KiwiError("the control node did not say (%s)" % _said(status, out))
     return out.get("clients") or []
 
 
@@ -684,7 +690,7 @@ def activity_api(fleet_dir, key=None):
         raise KiwiError("the control node is too old to tell its activity: update it (kiwi-server apply <fleet> "
                         "<its machine> --update)")
     if status != 200:
-        raise KiwiError("the control node refused (%d)" % status)
+        raise KiwiError("the control node refused (%s)" % _said(status, out))
     return out
 
 
@@ -816,7 +822,7 @@ def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None)
         api, _key = api_for(fleet_dir, key)
     status, out = api.call("GET", "/api/fleet/revision")
     if status != 200:
-        raise KiwiError("the control node refused (%d)" % status)
+        raise KiwiError("the control node refused (%s)" % _said(status, out))
     there = out.get("revision") or ""
     _here, then = _stamp(fleet_dir)
     if there and there == then and _here and not force and here_digest(fleet_dir, fleet_name) == _here:
@@ -826,7 +832,7 @@ def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None)
         # become one here, file by file, and that one goes there
         status, out = api.call("GET", "/api/fleet")
         if status != 200 or not out.get("files"):
-            raise KiwiError("the control node refused (%d)" % status)
+            raise KiwiError("the control node refused (%s)" % _said(status, out))
         there = out["revision"]
         _reconcile(fleet_dir, fleet_name, st, {n: base64.b64decode(b) for n, b in out["files"].items() if n in ON_NODE},
                    _key, "the control node's copy", keep)
@@ -865,7 +871,7 @@ def _pull_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
             return (None if changed_here else 0), api
     status, out = api.call("GET", "/api/fleet")
     if status != 200 or not out.get("files"):
-        raise KiwiError("the control node holds no fleet, or refused (%d)" % status)
+        raise KiwiError("the control node holds no fleet, or refused (%s)" % _said(status, out))
     if out["revision"] == then and st.exists():
         if changed_here:
             return None, api    # nothing new there, only here: the push sends it (None: this copy is newer)

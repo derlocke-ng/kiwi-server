@@ -171,6 +171,36 @@ class TestConfig(Base):
                                                                 "iprange": "10.0.0.10-10.0.0.10"}),
                         "hosts": {"a": {}, "b": {}}})
 
+    def test_a_section_left_empty_or_written_as_one_value_is_said_in_words(self):
+        """2 Dec 2026: `network:` or `unlock:` with nothing under it (its lines deleted or commented
+        out), or `unlock: away`, ended validate, list and status in a Python error (AttributeError).
+        An empty section counts as not written; any other kind is said in words."""
+        plain = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}})
+        for key in ("admin", "coreos", "debian", "network", "ucore", "unlock", "updates"):
+            f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {key: None}}})
+            self.assertEqual(f.hosts["a"].cfg[key], plain.hosts["a"].cfg[key], key)      # as not written
+            self.assertEqual(f.validate(self.roles), plain.validate(self.roles), key)
+            if key != "admin":      # (the tests' defaults need their admin block)
+                d = self.fleet({"defaults": dict(self.base_defaults(), **{key: None}), "hosts": {"a": {}}})
+                self.assertEqual(d.validate(self.roles), plain.validate(self.roles), key)
+        for key in ("admin", "coreos", "debian", "network", "ucore", "unlock", "updates", "install", "tls"):
+            for wrong in ("away", 5, ["x"], True):
+                with self.assertRaises(KiwiError) as e:
+                    self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {key: wrong}}})
+                self.assertIn("hosts.a.%s holds its settings on lines under it" % key, str(e.exception))
+                with self.assertRaises(KiwiError) as e:
+                    self.fleet({"defaults": dict(self.base_defaults(), **{key: wrong}), "hosts": {"a": {}}})
+                self.assertIn("defaults.%s holds its settings on lines under it" % key, str(e.exception))
+        with self.assertRaises(KiwiError) as e:         # a role's block as one word
+            self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {"role": "node", "node": "cloud"}}})
+        self.assertIn('hosts.a.node holds its settings on lines under it (a mapping); it is written as the value "cloud"', str(e.exception))
+        with self.assertRaises(KiwiError) as e:
+            self.fleet({"defaults": dict(self.base_defaults(), node=["x"]), "hosts": {"a": {"role": "node"}}})
+        self.assertIn("defaults.node holds its settings on lines under it (a mapping); it is written as a list", str(e.exception))
+        with self.assertRaises(KiwiError) as e:
+            self.fleet({"defaults": 5, "hosts": {"a": {}}})
+        self.assertIn("defaults: must be a mapping", str(e.exception))
+
     def test_an_address_range_that_is_none_is_said_in_words(self):
         """2 Dec 2026: "Address range" in the settings takes any text. One without a dash, or with an
         end that is no address, ended every command in a Python error (ValueError), and the page
@@ -3160,6 +3190,25 @@ class TestSetup(Base):
         hosts = yaml.safe_load(util.read_text(path))["hosts"]
         self.assertEqual((hosts["plum"]["network"], hosts["fig"]["network"]),
                          ({"dhcp": False, "address": "10.1.2.3/24"}, {"dhcp": False, "address": "10.1.2.4/16"}))
+
+    @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
+    def test_list_says_a_role_nobody_knows_in_words(self):
+        """2 Dec 2026: a typo in a machine's role (`role: nodes`), or `role:` left empty: validate
+        said so, and list, which the app and the page read, ended in a KeyError."""
+        answers = os.path.join(self.tmp, "answers.json")
+        write(answers, json.dumps(self.ANSWERS))
+        dest = os.path.join(self.tmp, "fleet.yaml")
+        self.assertEqual(self.run_cli("init", dest, "--answers", answers)[0], 0)
+        good = util.read_text(dest)
+        for written, said in (("role: nodes", "unknown role 'nodes'"), ("role:", "role is missing")):
+            before, mango = good.split("  mango:\n", 1)
+            write(dest, before + "  mango:\n" + mango.replace("role: node", written, 1))
+            rc, out, err = self.run_cli("list", dest, "--porcelain")
+            self.assertEqual(rc, 0, err)
+            hosts = {h["name"]: h for h in json.loads(out)["hosts"]}
+            self.assertEqual(hosts["mango"]["phase"], "invalid")
+            self.assertIn(said, " ".join(hosts["mango"]["errors"]))
+            self.assertEqual(hosts["trifle"]["errors"], [])                 # the others are listed as they are
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_answers_make_a_fleet_that_waits_only_for_its_master(self):

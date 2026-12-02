@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A standby is reached only at its own address, never at its master's.** A standby carries its
+  master's name (it takes it over when switched), its master's public address and mesh address.
+  kiwi-server tried those to reach it, so while the master ran, a standby that was off was
+  "reached" on the master: an apply of the standby crumble-b ran its disk-key script on the master
+  crumble and stopped there only because crumble has no encrypted disk; had it gone on, the
+  standby's role would have been applied to the master. Now a standby is reached at its endpoint
+  or its fixed address only, and one without either is refused with a word.
 - **The standing decisions on one page** (`docs/design/decisions.md`): what is decided, since
   when, and the page that explains each. Three of them are now written where they belong too: a
   Debian machine at home is written encrypted (security), only a managed computer is restricted

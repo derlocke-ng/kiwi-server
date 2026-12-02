@@ -101,7 +101,21 @@ def target(host, override=None):
     """user@address: the admin user at the hostname, unless told otherwise; on admin.ssh_port."""
     if override:
         return override if override.startswith("ssh://") else with_port(override, ssh_port(host))
-    return with_port("%s@%s" % (host.admin["user"], host.hostname), ssh_port(host))
+    return with_port("%s@%s" % (host.admin["user"], own_name(host)), ssh_port(host))
+
+
+def own_name(host):
+    """Where a machine is reached by name: its hostname; a standby's own address instead. A standby
+    carries its master's hostname (it takes the master's name over when switched), so while the
+    master runs that name, its public address and its mesh address all reach the master. Seen
+    2 Dec 2026: an apply of the standby crumble-b, which was off, ran crumble-b's disk-key script on
+    the master crumble; had it passed, the standby's role would have gone to the master."""
+    if getattr(host, "standby_of", None):
+        if not getattr(host, "standby_endpoint", ""):
+            raise KiwiError("%s stands by for %s but has no address of its own: give it network.address, or "
+                            "endpoint in its standby block" % (host.name, host.standby_of))
+        return host.standby_endpoint
+    return host.hostname
 
 
 def run_ok(tgt, timeout=30):
@@ -149,11 +163,16 @@ def speaks_ssh(address, port=22, timeout=4):
 
 
 def addresses(host):
-    """Where this machine may answer, its name first."""
-    found = [host.hostname]
+    """Where this machine may answer, its name first. A standby: its own addresses only, never its
+    master's name, public address or mesh address (own_name)."""
     net = host.cfg.get("network") or {}
-    if not net.get("dhcp", True) and net.get("address"):
-        found.append(str(net["address"]).split("/", 1)[0])
+    fixed = str(net["address"]).split("/", 1)[0] if not net.get("dhcp", True) and net.get("address") else ""
+    if getattr(host, "standby_of", None):
+        own = [getattr(host, "standby_endpoint", ""), fixed]
+        return [a for i, a in enumerate(own) if a and a not in own[:i]]
+    found = [host.hostname]
+    if fixed:
+        found.append(fixed)
     found.append((host.role_settings_raw.get("vpn-server") or {}).get("wg_host"))
     found.append((host.role_settings or {}).get("vpn_ip") or _mesh_address(host))
     return [a for i, a in enumerate(found) if a and a not in found[:i]]

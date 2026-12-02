@@ -86,11 +86,11 @@ def add_home_machine(path, preset, address="", name="", target=""):
     ring = net and ring_at_home(data)
     if net:
         more.append("    network: %s" % net)
-    if ring and target == "debian":
-        # Debian has no TPM to stand in until the rings are bound: it is installed with a one-time key,
-        # which `next` gives it over SSH in its boot system at its first start, as a master. (Written
-        # with the ring alone the file no longer validated: "debian.encrypt is off".)
-        more += ["    debian: { encrypt: true }", "    unlock: { ssh: true, rings: [%s] }" % ring]
+    if target == "debian":
+        # encrypted, as every machine. Debian has no TPM to stand in: it is installed with a one-time
+        # key, which `next` gives it over SSH in its boot system at its first start, as a master.
+        # (Written with the ring alone the file no longer validated; without a ring it was plain.)
+        more += ["    debian: { encrypt: true }", "    unlock: { ssh: true%s }" % (", rings: [%s]" % ring if ring else "")]
     elif ring:
         more.append("    unlock: { rings: [%s] }" % ring)
     # (as lines of its block: put at the file's end afterwards, they landed under `clients:` in a network
@@ -807,6 +807,10 @@ def make(answers, fleet_dir):
     except ValueError:
         prefix = 24
     ring_host = None    # the first machine at home with a fixed address: it serves the ring `home`
+    # A ring on the master for that first machine (`away`), only when the answers ask for it
+    # (`master_ring: true`): a master is usually rented, and it then holds a key to the home. The first
+    # run gave it to every network (2.169.0 to 2.332.0); the questions do not offer it.
+    master_ring = bool(a.get("master_ring")) and not alone
     for n in a.get("nodes") or []:
         name = n["name"]
         node = {"preset": n.get("preset") or "cloud",
@@ -839,18 +843,19 @@ def make(answers, fleet_dir):
                 node["modules"] = (node.get("modules") or [x for x in preset_modules(node["preset"])
                                                            if not (alone and x == "vpn-client")]) + ["tang"]
                 node["tang"] = {"rings": {"home": "7500"}}
-                if not alone:       # the master's ring `away` opens it, answering the home's address only
+                if master_ring:     # the master's ring `away` opens it, answering the home's address only
                     h["unlock"] = {"rings": ["away"]}
             else:
                 h["unlock"] = {"rings": ["home"]}
-        if h["target"] == "debian" and (h.get("unlock") or {}).get("rings"):
-            # Debian has no TPM to stand in until the rings are bound: it is installed with a one-time
-            # key of its media, which `next` gives it over SSH in its boot system at its first start,
-            # as the master. (With the rings alone the new network did not validate.)
+        if h["target"] == "debian":
+            # encrypted, as every machine. Debian has no TPM to stand in: it is installed with a one-time
+            # key of its media, which `next` gives it over SSH in its boot system at its first start, as
+            # the master. (With a ring and no encrypted disk the new network did not validate; without
+            # a ring it was installed plain.)
             h["debian"] = {"encrypt": True}
-            h["unlock"] = dict({"ssh": True}, **h["unlock"])
+            h["unlock"] = dict({"ssh": True}, **(h.get("unlock") or {}))
         hosts[name] = h
-    if ring_host and not alone:     # the ring `away` the first machine at home opens with (docs/design/encryption.md)
+    if ring_host and master_ring:   # the ring `away` the first machine at home opens with (docs/design/encryption.md)
         master["modules"] = (master.get("modules") or ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy", "fail2ban"]) + ["tang"]
         master["tang"] = {"rings": {"away": "7501"}}
     return {"defaults": defaults, "hosts": hosts}, made

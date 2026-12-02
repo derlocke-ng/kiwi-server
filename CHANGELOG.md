@@ -91,6 +91,15 @@
   only its master so far): the block was written without a gateway and did not validate. The
   router of this computer's own home network is now taken when the address is in it. Where this
   computer knows none (a control node's container), the block is written as before.
+- **A new network's master holds no key to the home.** Since 2.169.0 the first run gave the
+  master a ring (`away`) that opens the first machine at home after a power cut. A master is
+  usually a rented server. The first run now writes that ring only when its answers ask for it
+  (`master_ring: true` with `init --answers`); the questions do not offer it. Without it the first
+  machine at home opens with its key (at its screen, or `kiwi-server unlock`), and the others open
+  with the ring that machine serves, as before. Networks that have the ring keep it.
+- **A Debian machine at home is always written encrypted**, as the master is (`debian.encrypt`,
+  SSH in its initramfs for its first key). One that gets its address from the router, or is the
+  first machine at home, was written without encryption.
 - **A partner's card is looked at before it is taken.** A card comes from someone else. Its
   name, its master's address, its link key, its mesh, its name ending, its DNS address and its
   groups were taken as written, and they go into the master's VPN server and into the network's

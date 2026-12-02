@@ -104,7 +104,10 @@ and Debian machines at home. Both built: the ring `away` below; a Debian machine
 rings as a CoreOS one does (damson on kiwi2, 17 November 2026).
 
 **The ring `away` (2.169.0).** The first run gives the master the tang module with the ring
-`away` (port 7501) when there is a first machine at home; that machine binds it. On the master
+`away` (port 7501) when there is a first machine at home; that machine binds it. (Since 2.333.0
+only when the answers say `master_ring: true`, and the questions do not offer it: a master is
+usually rented and holds no key to the home unless its owner wants that. Without it the first
+machine at home opens with its key.) On the master
 the ring lives in the VPN server's namespace, which publishes its port behind the unlock relay's
 gate: only the addresses enrolled machines last connected from get through, so the home's own
 address does and a box carried elsewhere does not. A RAM master keeps the ring's keys with the

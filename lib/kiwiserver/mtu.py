@@ -125,6 +125,16 @@ def set_wg_mtu(text, host, block, value):
         m = re.match(r"(\s+wg_mtu:\s*)[^#\s]+(.*)$", lines[i])
         if m and len(lines[i]) - len(lines[i].lstrip()) == 6:
             lines[i] = "%s%d%s" % (m.group(1), value, m.group(2))
-            return "\n".join(lines)
-    lines.insert(head + 1, "      wg_mtu: %d" % value)
-    return "\n".join(lines)
+            break
+    else:
+        lines.insert(head + 1, "      wg_mtu: %d" % value)
+    out = "\n".join(lines)
+    # only when the file then says what it said before, and this value (a block whose keys are
+    # indented by more than two took the line at six and no longer read)
+    import yaml
+    try:
+        want = yaml.safe_load(text)
+        want["hosts"][host][block] = dict(want["hosts"][host][block] or {}, wg_mtu=value)
+        return out if yaml.safe_load(out) == want else None
+    except (yaml.YAMLError, KeyError, TypeError, ValueError):
+        return None

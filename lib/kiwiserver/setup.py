@@ -95,8 +95,11 @@ def remove_host(path, name):
     lines = text.splitlines(keepends=True)
     start = next((i for i, x in enumerate(lines) if x.rstrip() == "  %s:" % name or x.startswith("  %s: " % name)), None)
     data = yaml.safe_load(text) or {}
-    if start is None or name not in (data.get("hosts") or {}):
+    if not isinstance(data, dict) or not isinstance(data.get("hosts") or {}, dict) or name not in (data.get("hosts") or {}):
         raise KiwiError("there is no host called %s in %s" % (name, path))
+    if start is None:       # its name in quotes, indented otherwise, or hosts: on one line
+        raise KiwiError("%s is written in %s in a way it cannot be taken out as text: remove its block by hand"
+                        % (name, path))
     at = start                                  # its name's line; what is under it is its block
     while start > 0 and lines[start - 1].startswith("  #"):     # the comment right above a host is that host's
         start -= 1
@@ -114,7 +117,8 @@ def remove_host(path, name):
     new = "".join(lines[:start] + lines[end:])
     left = yaml.safe_load(new) or {}
     want = {k: v for k, v in (data.get("hosts") or {}).items() if k != name}
-    if (left.get("hosts") or {}) != want:
+    rest = lambda d: {k: v for k, v in d.items() if k != "hosts"}       # noqa: E731
+    if not isinstance(left, dict) or (left.get("hosts") or {}) != want or rest(left) != rest(data):
         raise KiwiError("%s could not be taken out of %s as text without touching another host: remove its block by hand"
                         % (name, path))
     if not want:                                # hosts: with nothing under it is not a mapping any more
@@ -208,6 +212,8 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
     text = util.read_text(path)
     import yaml
     data = yaml.safe_load(text) or {}
+    if not isinstance(data, dict) or not isinstance(data.get("hosts") or {}, dict):
+        raise KiwiError("hosts: in %s does not hold machines by name; write it as\nhosts:\n  NAME:\n    role: node" % path)
     off = alone(data)       # a network without a master: a new node is off the VPN too
     if name in (data.get("hosts") or {}):
         raise KiwiError("there is already a host called %s" % name)
@@ -231,14 +237,35 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
         lines += ["    node:", "      preset: %s" % (preset or "minimal"),
                   "      vpn-client: { wireguard_config: secrets/%s.%s.conf }" % (name, domain)]
     block = "\n".join([x for x in lines if x] + list(more)) + "\n"
+
+    def fits(changed):      # the file then says what it said before, and the new machine
+        try:
+            new = (yaml.safe_load("hosts:\n" + block) or {}).get("hosts") or {}
+            hosts = dict(data.get("hosts") or {})
+            hosts.update(new)
+            return list(new) == [name] and yaml.safe_load(changed) == dict(data, hosts=hosts)
+        except (yaml.YAMLError, TypeError, ValueError):
+            return False
+
+    file_lines = text.split("\n")
+    if not data.get("hosts"):
+        # an empty section, as taking the last machine out leaves it (`hosts: {}`): the block is its
+        # first. (It was refused: after the last machine no machine could be added any more.)
+        at = next((i for i, x in enumerate(file_lines) if re.match(r"hosts:\s*\{\s*\}\s*(#.*)?$", x)), None)
+        if at is not None:
+            file_lines[at] = re.sub(r"\s*\{\s*\}", "", file_lines[at], count=1)
+            text = "\n".join(file_lines)
     last_top = [line for line in text.splitlines() if line and not line[0].isspace() and not line.startswith("#")]
-    if last_top and last_top[-1].startswith("hosts:") and last_top[-1].strip() != "hosts: {}":
-        util.write_text(path, text.rstrip("\n") + "\n" + block, 0o600)
-        return
+    if last_top and last_top[-1].startswith("hosts:"):
+        # (checked like the other way since 2 Dec 2026: with hosts: on one line, or its names indented by
+        # four, the block was put under it as it was and the file no longer read)
+        changed = text.rstrip("\n") + "\n" + block
+        if fits(changed):
+            util.write_text(path, changed, 0o600)
+            return
     # hosts: is not the last section: a person's computer was added (`client add` writes clients: at the
     # file's end), or someone wrote it so. The block goes to the end of hosts:. (It was refused: a
     # network with one person's computer could take no machine any more.)
-    file_lines = text.split("\n")
     start = next((i for i, x in enumerate(file_lines) if re.match(r"hosts:\s*(#.*)?$", x)), None)
     if start is not None:
         end = next((i for i in range(start + 1, len(file_lines))
@@ -249,14 +276,7 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
         while end > start + 1 and (not file_lines[end - 1].strip() or file_lines[end - 1].startswith("#")):
             end -= 1
         changed = "\n".join(file_lines[:end] + block.rstrip("\n").split("\n") + file_lines[end:]).rstrip("\n") + "\n"
-        try:        # written only when the file then says what it said before, and the new machine
-            new = (yaml.safe_load("hosts:\n" + block) or {}).get("hosts") or {}
-            hosts = dict(data.get("hosts") or {})
-            hosts.update(new)
-            fits = list(new) == [name] and yaml.safe_load(changed) == dict(data, hosts=hosts)
-        except (yaml.YAMLError, TypeError, ValueError):
-            fits = False
-        if fits:
+        if fits(changed):
             util.write_text(path, changed, 0o600)
             return
     raise KiwiError("hosts: is written in a way the block cannot be added to without losing the file's comments; "

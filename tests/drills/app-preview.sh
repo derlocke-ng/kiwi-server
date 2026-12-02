@@ -13,6 +13,20 @@ root=$(cd "$here/../.." && pwd)
 # only in a private session: a throwaway runtime folder and a bus that starts nothing (the
 # owner's rules, 19 Nov 2026; tools/private-session.sh says why)
 [ "${KIWI_PRIVATE_SESSION:-}" = 1 ] || exec "$root/tools/private-session.sh" "$0" "$@"
+# A walk or pictures (nobody at a browser): all of it, the app too, in a network namespace with nothing
+# in it. The app itself looks at the network (is this computer on the VPN? it opens port 443 of the
+# network's first services by name), and a preview never looks at a real one. For a person at a
+# browser the app has to be reached, so there it is the made-up network's names that lead nowhere
+# (madeup.py: the domain .example).
+if [ -n "${1:-}" ] && [ "${KIWI_NONET:-}" != 1 ]; then
+    if bwrap --dev-bind / / --unshare-net -- true 2>/dev/null; then
+        exec bwrap --dev-bind / / --unshare-net -- env KIWI_NONET=1 "$0" "$@"
+    elif unshare -r -n true 2>/dev/null; then
+        exec unshare -r -n env KIWI_NONET=1 "$0" "$@"
+    elif [ "${CI:-}" != true ]; then    # (a CI container that may make no namespace: its network is nobody's home)
+        echo "app-preview: neither bwrap nor unshare can cut the walk off from the network here" >&2; exit 77
+    fi
+fi
 r=$(mktemp -d "$XDG_RUNTIME_DIR/kiwi-app-preview.XXXXXX")
 mkdir -p "$r/rt" "$r/home" "$r/fleet" "$r/bin"
 chmod 700 "$r/rt"

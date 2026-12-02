@@ -8203,6 +8203,16 @@ class TestManage(Base):
         left = yaml.safe_load(open(path).read())
         self.assertEqual((left["hosts"], left["clients"]), ({}, before["clients"]))
         self.assertIn("# the people's computers", open(path).read())
+        # a machine written on one line goes too: before another machine, and as the file's last line
+        # (it took the next machine's name with it and was refused, or ended in an IndexError)
+        write(path, "defaults:\n  domain: home\nhosts:\n  lime: { role: node, node: { preset: minimal } }\n"
+                    "  # the master\n  strudel:\n    role: master\n  fig: { role: node }")
+        setupmod.remove_host(path, "lime")
+        self.assertEqual(open(path).read(), "defaults:\n  domain: home\nhosts:\n  # the master\n  strudel:\n    role: master\n"
+                                            "  fig: { role: node }")
+        setupmod.remove_host(path, "fig")
+        self.assertEqual(yaml.safe_load(open(path).read())["hosts"], {"strudel": {"role": "master"}})
+        self.assertIn("  # the master\n  strudel:", open(path).read())
         # a file laid out in a way the block does not fit (hosts indented by four): refused in words, nothing written
         odd = "defaults:\n    domain: home\nhosts:\n    strudel:\n        role: master\nclients:\n    annas-laptop: {}\n"
         write(path, odd)

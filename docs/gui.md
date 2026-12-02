@@ -18,6 +18,12 @@ menu of the control page ([control.md](control.md)): *Home*, *Machines* and
 *Help*. Each is a page of the window. At the sidebar's foot the machines are
 counted by their state, and the secret store has its lock.
 
+**Find** (the field on top of the sidebar, Ctrl+K) takes a word and lists what
+has it: a machine or one of its tabs, an area, a part on a machine, a service
+to open, a setting (it leads to the section that holds it), or something to do
+("update everything", "restart papaya", "back up lime", "add a phone"). Enter
+takes the first; a click any of them.
+
 ## A new network
 
 **Start a new network…**, on the welcome page and in the menu, asks in four

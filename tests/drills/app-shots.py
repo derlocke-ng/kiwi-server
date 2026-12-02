@@ -123,6 +123,14 @@ def script(win):
         if key in ("home", "machines", "services", "backups", "controllers"):
             whole("%02d-%s" % (n, key), win.pages.get_visible_child())
 
+    win.select_scope(gui.FLEET)
+    yield 300
+    win.find.set_text("back")
+    win.find_changed()
+    yield from settled(500)
+    yield from shot("41-find", win)
+    win.find.set_text("")
+    win.find_changed()
     win.select_scope(":machines")
     yield from settled()
     win.m_filter.set_text("state:down")

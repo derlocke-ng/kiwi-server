@@ -1295,6 +1295,10 @@ class Form:
                 g.set_visible(any_fits)
         find.connect("search-changed", found)
         self.parts_find, self.parts_rows = find, rows
+        find.connect("search-changed", lambda *_: setattr(self, "parts_query", find.get_text()))
+        if getattr(self, "parts_query", ""):        # a part was switched: the list is new, what was looked for is not
+            find.set_text(self.parts_query)
+            found()
         return groups
 
     def _field(self, path, s, default):
@@ -5063,7 +5067,19 @@ class Window(Adw.ApplicationWindow):
         self.listbox.connect("row-selected", self.on_select)
         self.listbox.connect("row-activated", self.on_select)       # (a click on the row one is under: back to its page)
         side_scroll = Gtk.ScrolledWindow(child=self.listbox, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
-        side_tb = Adw.ToolbarView(content=side_scroll)
+        # Find (Ctrl+K): one field for a machine, an area, a part, a service, a setting or something to do.
+        # What it finds stands where the areas stood, and a click or Enter goes there.
+        self.find = Gtk.SearchEntry(placeholder_text="Find…  (Ctrl+K)", margin_start=8, margin_end=8, margin_bottom=6,
+                                    visible=False, tooltip_text="A machine, an area, a part, a service, a setting, or something to do")
+        self.find.connect("search-changed", lambda *_: self.find_changed())
+        self.find.connect("activate", lambda *_: self.find_go(0))
+        self.find.connect("stop-search", lambda *_: self.find.set_text(""))
+        self.found, self.found_then = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["navigation-sidebar"]), []
+        self.found.connect("row-activated", lambda _l, row: self.find_go(row.get_index()))
+        self.side_stack = Gtk.Stack()
+        self.side_stack.add_named(side_scroll, "areas")
+        self.side_stack.add_named(Gtk.ScrolledWindow(child=self.found, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER), "found")
+        side_tb = Adw.ToolbarView(content=self.side_stack)
         side_hb = Adw.HeaderBar(show_title=True)
         self.title = Adw.WindowTitle(title="Kiwi Server", subtitle="no network open")
         side_hb.set_title_widget(self.title)
@@ -5072,6 +5088,7 @@ class Window(Adw.ApplicationWindow):
         b_prefs.connect("clicked", lambda *_: PreferencesDialog(self).present(self))
         side_hb.pack_end(b_prefs)
         side_tb.add_top_bar(side_hb)
+        side_tb.add_top_bar(self.find)
         # the machines by their state, always in view (as at the foot of the page's menu)
         self.side_counts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_top=8, margin_bottom=4,
                                    margin_start=14, margin_end=12, visible=False)
@@ -5275,6 +5292,8 @@ class Window(Adw.ApplicationWindow):
                                            Gtk.CallbackAction.new(lambda *_: (self.open_dialog(), True)[1])))
         ctrl.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string("<Control>r|F5"),
                                            Gtk.CallbackAction.new(lambda *_: (self.poll(), True)[1])))
+        ctrl.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string("<Control>k"),
+                                           Gtk.CallbackAction.new(lambda *_: (self.find_focus(), True)[1])))
         self.add_controller(ctrl)
         self.connect("close-request", self.on_close)
         self.connect("notify::is-active", lambda *_: self.on_focus())
@@ -6017,7 +6036,8 @@ class Window(Adw.ApplicationWindow):
             self.render_fleet()
             self.pages.set_visible_child_name("fleet")
         elif scope == "defaults":
-            self.defaults_bin.set_child(Form(self, self.doc, scope, self.roles, self.targets).page)
+            self.defaults_form = Form(self, self.doc, scope, self.roles, self.targets)
+            self.defaults_bin.set_child(self.defaults_form.page)
             self.pages.set_visible_child_name("defaults")
         elif key == "machines":
             self.render_machines()
@@ -6082,6 +6102,7 @@ class Window(Adw.ApplicationWindow):
         self.b_more.set_visible(is_host)
         self.b_back.set_visible(is_host and not self.compact)
         self.b_refresh.set_visible(bool(self.doc.path))
+        self.find.set_visible(bool(self.doc.path))
         key = self.area_of(scope)
         if scope == FLEET:
             self.content_title.set_title("Home")
@@ -6526,6 +6547,137 @@ class Window(Adw.ApplicationWindow):
         dlg.connect("response", lambda _d, r: r == "apply" and self.spawn(
             ["apply", self.doc.path] + names, "Applying %s…" % ", ".join(names)))
         dlg.present(self)
+
+    # ---- Find ----
+    def find_focus(self):
+        if not self.doc.path:
+            return
+        if self.split.get_collapsed():
+            self.split.set_show_content(False)
+        self.find.grab_focus()
+
+    def open_tab(self, name, tab):
+        self.select_scope(name)
+        self.host_stack.set_visible_child_name(tab)
+
+    def open_settings(self, scope, section):
+        """A machine's settings (or every machine's) at one of their sections."""
+        self.settings_section = section
+        if scope == "defaults":
+            if self.current_scope == "defaults":
+                self.defaults_form.select(section)
+            else:
+                self.select_scope("defaults")
+            return
+        self.select_scope(scope)
+        self.host_stack.set_visible_child_name("settings")
+        if self.form_scope == scope:
+            self.form.select(section)
+
+    def find_index(self):
+        """Everything Find leads to, from what is loaded: [(what it is, its name, where, what happens)]."""
+        out = []
+        for key, title, _picture, group in areasmod.keys():
+            scope = FLEET if key == "home" else "defaults" if key == "settings" else ":" + key
+            out.append(("area", title, group, lambda scope=scope: self.select_scope(scope)))
+        for title, where, then in (
+                ("Update everything…", "every machine", lambda: self.activate_action("win.update-all", None)),
+                ("Add a machine…", "a new one", self.add_host_dialog),
+                ("Take in a waiting machine…", "", self.take_in_dialog),
+                ("Add a phone or laptop", "Devices", lambda: self.select_scope(":devices")),
+                ("Connect this computer…", "its place on your VPN", self.connect_dialog),
+                ("Sync now", "with the other computers", lambda: self.sync(True)),
+                ("Save the network now", "to its backup servers", lambda: self.activate_action("win.backup-now", None)),
+                ("Save a copy of the network…", "", lambda: CopyDialog(self).present(self)),
+                ("Check now", "ask the machines again", self.refresh),
+                ("Lock or unlock the secrets", "", self.toggle_store),
+                ("Preferences", "the app's own", lambda: PreferencesDialog(self).present(self)),
+                ("Start a new network…", "", self.new_dialog),
+                ("Open a network from a file…", "", self.open_dialog),
+                ("Join a network…", "", lambda: JoinDialog(self).present(self))):
+            out.append(("to do", title, where, then))
+        titles, schemas = self.part_titles(), getattr(self, "module_schemas", None) or {}
+        for h in self.sorted_hosts():
+            st, live = self.status.get(h) or {}, self.live.get(h) or {}
+            kind = machtable.kind(st.get("role") or self.value_of(h, "role", "bare"), st.get("standby_of") or "")
+            out.append(("machine", h, kind, lambda h=h: self.select_scope(h)))
+            for tab, words in (("services", "Services"), ("settings", "Settings"), ("backups", "Backups"), ("history", "History")):
+                out.append(("machine", "%s: %s" % (h, words), "", lambda h=h, tab=tab: self.open_tab(h, tab)))
+            if not self.is_new(h):
+                out.append(("to do", "Apply %s" % h, "asks first", lambda h=h: self.confirm_apply(h)))
+                out.append(("to do", "Preview %s" % h, "what Apply would change", lambda h=h: (self.select_scope(h), self.preview_host())))
+                if live.get("ok"):
+                    out.append(("to do", "Restart %s" % h, "asks first", lambda h=h: self.power_ask(h, "restart", "Restart")))
+                    out.append(("to do", "Switch off %s" % h, "asks first", lambda h=h: self.power_ask(h, "off", "Switch off")))
+                    if (live.get("facts") or {}).get("backup"):
+                        out.append(("to do", "Back up %s now" % h, "", lambda h=h: self.spawn(
+                            ["backups", self.doc.path, h, "--now"], "Backing up %s…" % h)))
+            labels = st.get("site_labels") or {}
+            for site in st.get("sites") or []:
+                out.append(("service", labels.get(site) or site, "%s · %s" % (h, site),
+                            lambda site=site: Gtk.UriLauncher.new("https://" + site).launch(self, None, None)))
+            for m in st.get("modules") or []:
+                out.append(("part", titles.get(m) or m, "%s on %s" % (m, h), lambda h=h, m=m: self.open_settings(h, "mod:" + m)))
+                for stg in (schemas.get(m) or {}).get("settings") or []:
+                    if stg.get("group") != "Generated":
+                        out.append(("setting", stg["label"], "%s on %s" % (titles.get(m) or m, h),
+                                    lambda h=h, m=m: self.open_settings(h, "mod:" + m)))
+        # a machine's own settings when one looks at a machine, else what every machine takes
+        here = self.current_scope if self.is_host() else "defaults"
+        for title, fields in BASE_GROUPS:
+            section = "base:Advanced" if title in ADVANCED_SECTIONS else "base:" + title
+            for f in fields:
+                kind = f.get("scope", "all")
+                if kind == "host" and here == "defaults":
+                    continue                # a machine's own (its hostname): found when one looks at a machine
+                where = "defaults" if kind == "defaults" else here
+                out.append(("setting", f["label"], "%s, %s" % (SECTION_LABELS.get(title, title),
+                                                               "of %s" % where if where != "defaults" else "for every machine"),
+                            lambda section=section, where=where: self.open_settings(where, section)))
+        return out
+
+    def find_changed(self):
+        text = self.find.get_text().strip().lower()
+        row = self.found.get_first_child()
+        while row is not None:
+            self.found.remove(row)
+            row = self.found.get_first_child()
+        self.found_then = []
+        if not text:
+            self.side_stack.set_visible_child_name("areas")
+            return
+        words, order = text.split(), ("machine", "area", "to do", "part", "service", "setting")
+        hits = []
+        for kind, title, where, then in self.find_index():
+            name = title.lower()
+            if all(w in name or w in where.lower() or w == kind for w in words):
+                # a name that starts with what was typed first, then one that holds it, then where it is
+                hits.append(((0 if name.startswith(text) else 1 if all(w in name for w in words) else 2,
+                              order.index(kind), name), kind, title, where, then))
+        hits.sort(key=lambda h: h[0])
+        for _rank, kind, title, where, then in hits[:40]:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, margin_top=5, margin_bottom=5, margin_start=4, margin_end=4)
+            box.append(Gtk.Label(label=title, xalign=0, ellipsize=3))
+            box.append(caption(" · ".join(x for x in (kind, where) if x)))
+            self.found.append(Gtk.ListBoxRow(child=box))
+            self.found_then.append(then)
+        if not hits:
+            none = caption("Nothing of that name: a machine, an area, a part, a service, a setting, or something to do.")
+            none.set_wrap(True)
+            none.set_ellipsize(0)
+            none.set_margin_top(8)
+            none.set_margin_start(8)
+            none.set_margin_end(8)
+            self.found.append(Gtk.ListBoxRow(child=none, activatable=False, selectable=False))
+        self.side_stack.set_visible_child_name("found")
+
+    def find_go(self, index):
+        if 0 <= index < len(self.found_then):
+            then = self.found_then[index]
+            self.find.set_text("")
+            if self.split.get_collapsed():
+                self.split.set_show_content(True)
+            then()
 
     # ---- the other areas ----
     def sorted_hosts(self):

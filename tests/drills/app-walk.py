@@ -141,6 +141,31 @@ def script(win):
                     chip.set_active(True)
                     yield from settled(200)
 
+    for typed, lands in (("time zone", "defaults"), ("papaya", "papaya"), ("recov", ":recovery"), ("pap hist", "papaya")):
+        at("Find: %r" % typed)                  # Ctrl+K: one field for a machine, an area, a part, a setting, something to do
+        win.find.set_text(typed)
+        win.find_changed()
+        yield 200
+        if not win.found_then or win.side_stack.get_visible_child_name() != "found":
+            raise RuntimeError("Find finds nothing for %r" % typed)
+        win.find_go(0)
+        yield from settled(500)
+        if win.current_scope != lands or win.find.get_text():
+            raise RuntimeError("Find: %r leads to %r, not to %r" % (typed, win.current_scope, lands))
+    at("Find: every entry it knows, and a word it does not")
+    kinds = {kind for kind, *_ in win.find_index()}
+    if kinds != {"machine", "area", "to do", "part", "service", "setting"}:
+        raise RuntimeError("Find knows %s" % sorted(kinds))
+    win.find.set_text("no-such-thing-anywhere")
+    win.find_changed()
+    yield 200
+    if win.found_then:
+        raise RuntimeError("Find finds something for a word nothing has")
+    win.find.set_text("")
+    win.find_changed()
+    if win.side_stack.get_visible_child_name() != "areas":
+        raise RuntimeError("the areas do not come back when Find is empty")
+
     at("Machines: the table")
     win.select_scope(":machines")
     yield from settled()

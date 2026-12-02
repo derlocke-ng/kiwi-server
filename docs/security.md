@@ -118,11 +118,17 @@ one-time key of its media, which `kiwi-server next` gives it over SSH in its
 initramfs. After a restart the control node gives it its key the same way, by
 itself.
 
-**A Debian machine at home** with a fixed address is written the same way
-(`debian.encrypt` and SSH in its initramfs): `kiwi-server next` gives it the
-one-time key at its first start, and its first apply binds the ring. Without a
-fixed address the first run writes it without `debian.encrypt`, so it is
-installed plain unless you set that.
+**A Debian machine at home** is written the same way (`debian.encrypt` and SSH
+in its initramfs): `kiwi-server next` gives it the one-time key at its first
+start. With a fixed address its first apply binds the ring at home; without
+one it opens with its key, as the first machine at home does.
+
+**A master holds no key to the home** unless you ask for one. A master is
+usually a rented server. The first run can give it a ring (`away`) that opens
+the first machine at home after a power cut, answering only to the home's own
+address: with `master_ring: true` in the answers (`kiwi-server init --answers`).
+The questions do not offer it. Until 2.332.0 every new network with a machine
+at home got that ring.
 
 ### Unlocking at boot
 

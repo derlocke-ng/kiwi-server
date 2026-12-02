@@ -768,11 +768,18 @@ class TestStarter(Base):
         self.assertEqual(mango["node"]["modules"], ["vpn-client", "reverse-proxy", "cloud", "vault", "portainer", "control", "tang"])
         # encrypted, as every machine: the first one serves the ring at home, the others open with it
         self.assertEqual(mango["node"]["tang"], {"rings": {"home": "7500"}})
-        self.assertEqual(mango["unlock"], {"rings": ["away"]})                # the master's ring opens it, from home only
+        # that first one opens with the key for its screen: a master holds no key to the home unless its
+        # owner asks for that (the owner, 19 Nov and 2 Dec 2026; the first run gave every master the ring away)
+        self.assertNotIn("unlock", mango)
         masters = [h for h in data["hosts"].values() if h["role"] == "master"]
-        self.assertTrue(all(m["master"]["tang"] == {"rings": {"away": "7501"}} and "tang" in m["master"]["modules"]
-                            for m in masters))
+        self.assertTrue(all("tang" not in m["master"] and "tang" not in m["master"]["modules"] for m in masters))
         self.assertTrue(all(m["debian"] == {"encrypt": True} and m["unlock"] == {"ssh": True} for m in masters))
+        asked, _made = setupmod.make(dict(answers, master_ring=True), self.tmp)
+        self.assertEqual(asked["hosts"]["mango"]["unlock"], {"rings": ["away"]})       # the master's ring opens it, from home only
+        self.assertTrue(all(m["master"]["tang"] == {"rings": {"away": "7501"}} and "tang" in m["master"]["modules"]
+                            for m in asked["hosts"].values() if m["role"] == "master"))
+        self.assertEqual(setupmod.check(dict(answers, master_ring=True)), {})
+        self.assertNotIn("master_ring", [q["id"] for st in setupmod.questions(setupmod.detect(probe=False)) for q in st["questions"]])   # not offered
         self.assertNotIn("unlock", quince)          # no fixed address: no ring on the LAN reaches it; its key
         # a machine added later with a fixed address opens with the ring at home
         fleet = os.path.join(self.tmp, "ring-fleet.yaml")
@@ -3127,18 +3134,28 @@ class TestSetup(Base):
 
         base = dict(self.ANSWERS, lan_subnet="192.168.1.0/24", lan_gateway="192.168.1.1")
         probe_asked = []
-        # Debian at home: second (the ring at home) and first (the master's ring), encrypted, its first key over SSH
-        for nodes, ring in (([{"name": "mango", "preset": "cloud", "address": "192.168.1.30"},
-                              {"name": "quince", "preset": "minimal", "address": "192.168.1.31", "target": "debian"}], "home"),
-                            ([{"name": "quince", "preset": "cloud", "address": "192.168.1.30", "target": "debian"}], "away")):
-            rc, err, path = made(dict(base, nodes=nodes), "debian-" + ring)
+        # Debian at home is encrypted like every machine, its first key given over SSH: with the ring at home
+        # (a second machine), with the master's ring (when that was asked for), with its key alone (the first
+        # machine, or one that gets its address from the router)
+        for name, more, nodes, unlock in (
+                ("home", {}, [{"name": "mango", "preset": "cloud", "address": "192.168.1.30"},
+                              {"name": "quince", "preset": "minimal", "address": "192.168.1.31", "target": "debian"}], {"ssh": True, "rings": ["home"]}),
+                ("away", {"master_ring": True}, [{"name": "quince", "preset": "cloud", "address": "192.168.1.30", "target": "debian"}],
+                 {"ssh": True, "rings": ["away"]}),
+                ("first", {}, [{"name": "quince", "preset": "cloud", "address": "192.168.1.30", "target": "debian"}], {"ssh": True}),
+                ("router", {}, [{"name": "mango", "preset": "cloud", "address": "192.168.1.30"},
+                                {"name": "quince", "preset": "minimal", "target": "debian"}], {"ssh": True})):
+            rc, err, path = made(dict(base, nodes=nodes, **more), "debian-" + name)
             self.assertEqual(rc, 0, err)
             quince = yaml.safe_load(util.read_text(path))["hosts"]["quince"]
-            self.assertEqual((quince["debian"], quince["unlock"]), ({"encrypt": True}, {"ssh": True, "rings": [ring]}))
-            self.assertEqual(errors(path), [])
+            self.assertEqual((quince["debian"], quince["unlock"]), ({"encrypt": True}, unlock), name)
+            self.assertEqual(errors(path), [], name)
         added = setupmod.add_home_machine(path, "minimal", "192.168.1.32", "fig", "debian")        # the page's Add a machine
         fig = yaml.safe_load(util.read_text(path))["hosts"][added]
         self.assertEqual((fig["debian"], fig["unlock"]), ({"encrypt": True}, {"ssh": True, "rings": ["home"]}))
+        added = setupmod.add_home_machine(path, "minimal", "", "kiwi", "debian")                    # and one on the router's address
+        kiwi = yaml.safe_load(util.read_text(path))["hosts"][added]
+        self.assertEqual((kiwi["debian"], kiwi["unlock"]), ({"encrypt": True}, {"ssh": True}))
         self.assertEqual(errors(path), [])
         plain = setupmod.add_home_machine(path, "minimal", "192.168.1.33", "lime")                  # any other system: as before
         self.assertEqual(yaml.safe_load(util.read_text(path))["hosts"][plain]["unlock"], {"rings": ["home"]})

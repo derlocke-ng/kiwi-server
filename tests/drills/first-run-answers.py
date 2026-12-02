@@ -22,8 +22,6 @@ import collections, contextlib, io, json, os, random, re, shutil, sys, tempfile,
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 os.environ["KIWI_SERVER_HOME"] = os.path.abspath(root)      # this checkout's roles and modules, not an installed release's
 sys.path.insert(0, os.path.join(root, "lib"))
-N = int(sys.argv[1]) if len(sys.argv) > 1 else 600
-random.seed(int(sys.argv[2]) if len(sys.argv) > 2 else 11)
 import yaml
 from kiwiserver import cli, setup
 
@@ -125,93 +123,102 @@ def run_cli(*args):
     return rc or 0, out.getvalue(), err.getvalue()
 
 
-problems = collections.OrderedDict()        # what must not be: {kind: [answers, …]}
-phases = collections.Counter()
-let_through = collections.Counter()
+def main(argv=None):
+    """The drill itself. Another drill loads this file for answers() and run_cli() (tests/drills/first-steps.py)."""
+    argv = sys.argv[1:] if argv is None else argv
+    N = int(argv[0]) if argv else 600
+    random.seed(int(argv[1]) if len(argv) > 1 else 11)
+    problems = collections.OrderedDict()        # what must not be: {kind: [answers, …]}
+    phases = collections.Counter()
+    let_through = collections.Counter()
 
 
-def problem(kind, a, more=""):
-    problems.setdefault(kind, []).append((a, more))
+    def problem(kind, a, more=""):
+        problems.setdefault(kind, []).append((a, more))
 
 
-def plain(text, hosts):
-    text = re.sub(r"\b(%s)\b" % "|".join(re.escape(x) for x in hosts), "NAME", str(text)) if hosts else str(text)
-    return re.sub(r"[0-9]+", "N", text)[:130]
+    def plain(text, hosts):
+        text = re.sub(r"\b(%s)\b" % "|".join(re.escape(x) for x in hosts), "NAME", str(text)) if hosts else str(text)
+        return re.sub(r"[0-9]+", "N", text)[:130]
 
 
-base = tempfile.mkdtemp()
-os.environ["HOME"] = os.path.join(base, "home")
-os.makedirs(os.environ["HOME"])
-made = refused = riseup = 0
-for i in range(N):
-    a, wrong = answers()
-    try:
-        bad = setup.check(json.loads(json.dumps(a)))
-    except Exception:
-        problem("the check ends in an error: " + traceback.format_exc().strip().split("\n")[-1][:100], a)
-        continue
-    d = os.path.join(base, "n%d" % i)
-    os.makedirs(d)
-    path = os.path.join(d, "fleet.yaml")
-    with open(os.path.join(d, "answers.json"), "w") as fh:
-        json.dump(a, fh)
-    try:
-        rc, out, err = run_cli("init", path, "--answers", os.path.join(d, "answers.json"))
-    except Exception:
-        problem("init ends in an error: " + traceback.format_exc().strip().split("\n")[-1][:100], a)
-        shutil.rmtree(d)
-        continue
-    if bad:
-        refused += 1
-        if rc == 0:
-            problem("the check objects, init makes the network anyway", a, str(bad)[:200])
-        elif os.path.exists(path):
-            problem("refused, and a fleet file is left", a)
-        elif not err.strip() or "Traceback" in err:
-            problem("refused without words", a, err[-200:])
-        shutil.rmtree(d)
-        continue
-    if wrong:
-        let_through["+".join(sorted(set(wrong)))] += 1
-    if rc != 0:
-        problem("the check objects to nothing, init refuses: " + plain(err.strip().split("\n")[-1], []), a)
-        shutil.rmtree(d)
-        continue
-    made += 1
-    riseup += a.get("exit") == "riseup"
-    try:
-        hosts = list(yaml.safe_load(open(path).read())["hosts"])
-        rc, out, err = run_cli("list", path, "--porcelain")
-        if rc != 0:
-            problem("the new network does not list: " + plain(err.strip().split("\n")[-1], hosts), a)
-        else:
-            for h in json.loads(out)["hosts"]:
-                phases["%s, a %s" % (h.get("phase"), h.get("role"))] += 1
-                for e in h.get("errors") or []:
-                    if "not enrolled yet" not in str(e) and not str(e).startswith("riseup: its API does not answer"):
-                        problem("a machine of the new network has an error: " + plain(e, hosts), a)
-        rc, out, err = run_cli("validate", path, "--porcelain")
+    base = tempfile.mkdtemp()
+    os.environ["HOME"] = os.path.join(base, "home")
+    os.makedirs(os.environ["HOME"])
+    made = refused = riseup = 0
+    for i in range(N):
+        a, wrong = answers()
         try:
-            said = json.loads(out)
-        except ValueError:
-            problem("validate says nothing readable: " + plain(err.strip().split("\n")[-1], hosts), a)
-            said = {}
-        for e in said.get("errors") or []:
-            if not str(e).startswith("riseup: its API does not answer"):
-                problem("the new network does not validate: " + plain(e, hosts), a)
-    except Exception:
-        problem("after init, an error: " + traceback.format_exc().strip().split("\n")[-1][:100], a)
-    shutil.rmtree(d)
-shutil.rmtree(base, ignore_errors=True)
-print("%d sets of answers: %d made a network that lists and validates, %d were refused in words" % (N, made, refused))
-print("where the machines of the new networks stand: " + "; ".join("%s (%d)" % kv for kv in phases.most_common()))
-if riseup:
-    print("(%d of the networks leave through Riseup: listed without network, their master is \"invalid\" until Riseup's API answers)" % riseup)
-if let_through:
-    print("made wrong on purpose and let through: " + ", ".join("%s (%d)" % kv for kv in let_through.most_common())
-          + "\n(looked at, 2 Dec 2026: a value nothing uses, or one that is right after all; and the form of a VPN provider's "
-          "key is not checked, a wrong one shows at the first apply)")
-for kind, cases in problems.items():
-    a, more = cases[0]
-    print("\n%s: %d sets; the first:\n  %s%s" % (kind, len(cases), json.dumps(a), ("\n  " + more) if more else ""))
-sys.exit(1 if problems else 0)
+            bad = setup.check(json.loads(json.dumps(a)))
+        except Exception:
+            problem("the check ends in an error: " + traceback.format_exc().strip().split("\n")[-1][:100], a)
+            continue
+        d = os.path.join(base, "n%d" % i)
+        os.makedirs(d)
+        path = os.path.join(d, "fleet.yaml")
+        with open(os.path.join(d, "answers.json"), "w") as fh:
+            json.dump(a, fh)
+        try:
+            rc, out, err = run_cli("init", path, "--answers", os.path.join(d, "answers.json"))
+        except Exception:
+            problem("init ends in an error: " + traceback.format_exc().strip().split("\n")[-1][:100], a)
+            shutil.rmtree(d)
+            continue
+        if bad:
+            refused += 1
+            if rc == 0:
+                problem("the check objects, init makes the network anyway", a, str(bad)[:200])
+            elif os.path.exists(path):
+                problem("refused, and a fleet file is left", a)
+            elif not err.strip() or "Traceback" in err:
+                problem("refused without words", a, err[-200:])
+            shutil.rmtree(d)
+            continue
+        if wrong:
+            let_through["+".join(sorted(set(wrong)))] += 1
+        if rc != 0:
+            problem("the check objects to nothing, init refuses: " + plain(err.strip().split("\n")[-1], []), a)
+            shutil.rmtree(d)
+            continue
+        made += 1
+        riseup += a.get("exit") == "riseup"
+        try:
+            hosts = list(yaml.safe_load(open(path).read())["hosts"])
+            rc, out, err = run_cli("list", path, "--porcelain")
+            if rc != 0:
+                problem("the new network does not list: " + plain(err.strip().split("\n")[-1], hosts), a)
+            else:
+                for h in json.loads(out)["hosts"]:
+                    phases["%s, a %s" % (h.get("phase"), h.get("role"))] += 1
+                    for e in h.get("errors") or []:
+                        if "not enrolled yet" not in str(e) and not str(e).startswith("riseup: its API does not answer"):
+                            problem("a machine of the new network has an error: " + plain(e, hosts), a)
+            rc, out, err = run_cli("validate", path, "--porcelain")
+            try:
+                said = json.loads(out)
+            except ValueError:
+                problem("validate says nothing readable: " + plain(err.strip().split("\n")[-1], hosts), a)
+                said = {}
+            for e in said.get("errors") or []:
+                if not str(e).startswith("riseup: its API does not answer"):
+                    problem("the new network does not validate: " + plain(e, hosts), a)
+        except Exception:
+            problem("after init, an error: " + traceback.format_exc().strip().split("\n")[-1][:100], a)
+        shutil.rmtree(d)
+    shutil.rmtree(base, ignore_errors=True)
+    print("%d sets of answers: %d made a network that lists and validates, %d were refused in words" % (N, made, refused))
+    print("where the machines of the new networks stand: " + "; ".join("%s (%d)" % kv for kv in phases.most_common()))
+    if riseup:
+        print("(%d of the networks leave through Riseup: listed without network, their master is \"invalid\" until Riseup's API answers)" % riseup)
+    if let_through:
+        print("made wrong on purpose and let through: " + ", ".join("%s (%d)" % kv for kv in let_through.most_common())
+              + "\n(looked at, 2 Dec 2026: a value nothing uses, or one that is right after all; and the form of a VPN provider's "
+              "key is not checked, a wrong one shows at the first apply)")
+    for kind, cases in problems.items():
+        a, more = cases[0]
+        print("\n%s: %d sets; the first:\n  %s%s" % (kind, len(cases), json.dumps(a), ("\n  " + more) if more else ""))
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

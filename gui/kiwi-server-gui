@@ -864,15 +864,7 @@ class Form:
     def known_rings(self):
         """{ring: machine} of the network: every machine with the tang module, its rings (the
         module's own default: infra)."""
-        out = {}
-        data = self.doc.data or {}
-        for name, h in sorted((data.get("hosts") or {}).items()):
-            h = h or {}
-            block = h.get(h.get("role") or "node") or {}
-            if "tang" in (block.get("modules") or []):
-                for ring in ((block.get("tang") or {}).get("rings") or {"infra": "7500"}):
-                    out.setdefault(str(ring), name)
-        return out
+        return machtable.ring_holders(self.doc.data)
 
     def ring_picker(self, row):
         """A menu of the network's rings at a rings field: ticking one writes its name into the field."""
@@ -3592,6 +3584,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
 # the network's areas (the sidebar) and the Machines table: the same list and the same table as the
 # control page's, from kiwiserver's plain modules
 from kiwiserver import areas as areasmod, machtable  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
 # The job strip with the filling kiwi, and the output pane: kiwi-template's kit (gui/kit/, a copy
 # pinned in VENDORED, never edited here). Without it the app keeps its plain progress bar.
 try:
@@ -7321,31 +7314,53 @@ class Window(Adw.ApplicationWindow):
         s = Adw.PreferencesGroup(title="This desktop", description="What the network says of it. Save, then Apply its profile.")
         managed = Adw.SwitchRow(title="A managed desktop", active=block.get("kind") == "managed",
                                 subtitle="A company's computer: its people log in with the network's accounts and are no admins on it")
-
-        def kind(*_a):
-            have = dict(self.clients_of())
-            b = dict(have.get(name) or {})
-            if managed.get_active():
-                b["kind"] = "managed"
-            else:
-                b.pop("kind", None)
-            have[name] = b
-            self.doc.data["clients"] = have
-            self.doc.dirty = True
-            self.mark_dirty()
-        managed.connect("notify::active", kind)
+        managed.connect("notify::active", lambda r, _p: (change(managed=r.get_active()),
+                                                         GLib.idle_add(lambda: (self.render_desktop(name), False)[1])))
         s.add(managed)
         conf = os.path.join(self.doc.dir, "secrets", "devices", name + ".conf")
         links = ", ".join(v.get("link") or "" for v in f.get("vpn") or [] if v.get("link"))
         info(s, "Its place on the VPN", ("yes, as %s" % name) if os.path.isfile(conf) else
              ("its report shows the tunnel %s" % links) if links else "none")
-        info(s, "Kill switch", block.get("killswitch_mode") or ("full: everything through the VPN" if block.get("kind") == "managed"
-                                                                 else "as its person sets it"))
         un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
-        info(s, "Its disk opens", ("by the rings %s" % ", ".join(str(r) for r in un.get("rings") or [])) if un.get("rings")
-             else "with its passphrase")
+
+        def change(**what):     # one setting changed: checked as on the page (machtable.desk_settings), into the file
+            have = dict(self.clients_of())
+            try:
+                have[name] = machtable.desk_settings(have.get(name) or {}, network_rings=machtable.rings_of(self.doc.data), **what)
+            except KiwiError as e:
+                self.toast(str(e))
+                GLib.idle_add(lambda: (self.render_desktop(name), False)[1])
+                return
+            self.doc.data["clients"] = have
+            self.doc.dirty = True
+            self.mark_dirty()
+        # the kill switch: the network's on a managed desktop only, its person's own on any other
+        if block.get("kind") == "managed":
+            k = Adw.PreferencesGroup(title="Kill switch", description="The network sets it; its people cannot change it")
+            words = list(machtable.KILLSWITCH)
+            runs = Adw.ComboRow(title="It runs with", model=Gtk.StringList.new(words))
+            runs.set_selected(words.index(block.get("killswitch_mode") or "full") if (block.get("killswitch_mode") or "full") in words else 0)
+            runs.connect("notify::selected", lambda r, _p: change(mode=words[r.get_selected()]))
+            k.add(runs)
+        else:
+            k = Adw.PreferencesGroup(title="Kill switch")
+            k.add(Adw.ActionRow(title="Its person picks it", use_markup=False, subtitle="On the computer: full, network or off. "
+                                "It started with %s, as it was added." % machtable.added_mode(conf)))
+        r = Adw.PreferencesGroup(title="Its disk", description="Opens at boot by these rings of the network, and with its "
+                                 "passphrase at its screen")
+        rings = machtable.rings_of(self.doc.data)
+        if not rings:
+            r.add(Adw.ActionRow(title="With its passphrase", subtitle="This network serves no ring", use_markup=False))
+        ring_rows = {}
+        for ring in rings:
+            sw = Adw.SwitchRow(title="The ring %s" % ring, active=ring in [str(x) for x in un.get("rings") or []])
+            ring_rows[ring] = sw
+            sw.connect("notify::active", lambda _r, _p: change(rings=[x for x, w in ring_rows.items() if w.get_active()]))
+            r.add(sw)
         sp = Adw.PreferencesPage()
         sp.add(s)
+        sp.add(k)
+        sp.add(r)
         stack.add_titled_with_icon(sp, "settings", "Settings", "emblem-system-symbolic")
         # History: the orders it got, from the control node
         h = Adw.PreferencesGroup(title="Orders", description="Its updates and profiles of the last hours")

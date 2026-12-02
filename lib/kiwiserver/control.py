@@ -2482,28 +2482,30 @@ class Control:
     def set_computer_kind(self, name, managed, user="admin"):
         """A person's computer as a managed desktop (a company's: its people log in with the network's
         accounts and are no admins on it), or as its person's own. Its next profile brings it."""
-        from . import fleettext
+        self.set_computer(name, user=user, managed=managed)
+
+    def set_computer(self, name, user="admin", **changes):
+        """A desktop's settings (machtable.desk_settings: managed, mode, modes, rings), checked, into the
+        network's file. Its next profile brings them."""
+        from . import fleettext, machtable
         import yaml
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
         with self.lock:
             path = os.path.realpath(self.fleet_path)
             before = util.read_text(path)
-            raw = (yaml.safe_load(before) or {}).get("clients") or {}
+            data = yaml.safe_load(before) or {}
+            raw = data.get("clients") or {}
             if not isinstance(raw, dict) or name not in raw:
                 raise KiwiError("no computer called %s" % name)
-            block = dict(raw[name]) if isinstance(raw[name], dict) else {}
-            if managed:
-                block["kind"] = "managed"
-            else:
-                block.pop("kind", None)
+            block = machtable.desk_settings(raw[name] if isinstance(raw[name], dict) else {},
+                                            network_rings=machtable.rings_of(data), **changes)
             text = fleettext.put(before, ["clients", name], block)
             if text is None:
-                raise KiwiError("the network's file could not be changed in place: set kind: managed under clients: %s by hand"
-                                % name)
+                raise KiwiError("the network's file could not be changed in place: change clients: %s by hand" % name)
             util.write_text(path, text, 0o600)
             self.save_fleet()
-        self.audit(user, "made the computer %s %s" % (name, "a managed desktop" if managed else "its person's own"))
+        self.audit(user, "changed the settings of the computer %s" % name)
 
     def _invites_path(self):
         return os.path.join(self.run, "client-invites.json")

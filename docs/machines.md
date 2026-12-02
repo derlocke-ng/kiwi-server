@@ -528,10 +528,11 @@ passphrase on the stick: for test machines only.
   gateways when the computer is on its LAN), `network` (only the network; the Internet the
   computer's own way), or `off`. In both `full` and `network` every name is asked at the
   network's DNS, with its blocklist; `off` is the computer as it was. The agent writes
-  `/etc/kiwi-killswitch/network.json` from the profile. In the client's block,
-  `killswitch_modes` says which modes its person may pick and `killswitch_mode` the one it starts
-  in (`full` for a client added with `--full`, else `network`). A managed computer has `full`, and
-  its people cannot switch it off.
+  `/etc/kiwi-killswitch/network.json` from the profile. On a person's own computer the kill switch
+  is theirs: every mode, starting with `full` for a client added with `--full`, else `network`. On
+  a managed computer the network sets it: `killswitch_mode` in its block (`full` when not said),
+  and its people cannot change it. The desktop's *Settings* in the app and on the control page
+  set it.
 - It takes two orders: *Update now* (rpm-ostree or apt) and *Apply its profile*, buttons on the
   Devices page, or `kiwi-server control order fleet.yaml NAME update`. Nothing else, never a
   command.

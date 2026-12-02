@@ -119,6 +119,44 @@ class TestMachineTable(unittest.TestCase):
         self.assertEqual(facts.place_from_raw(dict(raw), "")["place"], "")                             # no salt: nothing guessed
         self.assertIn("kv gwmac", facts.PROBE)
 
+    def test_a_desktops_settings_are_checked_the_same_in_app_and_page(self):
+        """Kill switch and the rings that open its disk, on a desktop's Settings (2 Dec 2026)."""
+        from kiwiserver.util import KiwiError
+        rings = ["away", "home"]
+        # a person's own computer: its kill switch is theirs; what an older file limited goes
+        b = mt.desk_settings({"killswitch_modes": ["off"], "killswitch_mode": "off"}, rings=["home"], network_rings=rings)
+        self.assertEqual(b, {"unlock": {"rings": ["home"]}})
+        with self.assertRaisesRegex(KiwiError, "theirs"):
+            mt.desk_settings({}, mode="network", network_rings=rings)
+        self.assertEqual(mt.desk_settings({}, mode="auto", network_rings=rings), {})          # (the page's "as it is")
+        # a managed desktop: the network sets the mode it runs with, full unless said
+        m = mt.desk_settings(b, managed=True, mode="network", network_rings=rings)
+        self.assertEqual(m, {"kind": "managed", "killswitch_mode": "network", "unlock": {"rings": ["home"]}})
+        self.assertEqual(mt.desk_settings(m, mode="full", network_rings=rings), {"kind": "managed", "unlock": {"rings": ["home"]}})
+        self.assertEqual(mt.desk_settings(m, managed=False, network_rings=rings), {"unlock": {"rings": ["home"]}})  # its person's again
+        for bad in (dict(managed=True, mode="loud"), dict(rings=["nowhere"])):
+            with self.assertRaises(KiwiError, msg=bad):
+                mt.desk_settings({}, network_rings=rings, **bad)
+        self.assertEqual(mt.desk_settings({"unlock": {"rings": ["home"], "threshold": 1}}, rings=[], network_rings=rings),
+                         {"unlock": {"threshold": 1}})                            # what else it has stays
+        self.assertEqual(mt.rings_of({"hosts": {"a": {"node": {"modules": ["tang"], "tang": {"rings": {"home": "7500"}}}},
+                                                "m": {"role": "master", "master": {"modules": ["vpn-server", "tang"],
+                                                                                   "tang": {"rings": {"away": "7501"}}}},
+                                                "n": {"node": {"tang": {"rings": {"old": "7502"}}}}, "x": None}}), ["away", "home"])
+        # the tang module without rings written serves its own default ring, as the app's ring picker says
+        self.assertEqual(mt.ring_holders({"hosts": {"b": {"node": {"modules": ["vpn-client", "tang"]}}}}), {"infra": "b"})
+        # what "as it was added" is, in app and page alike: its VPN file says it
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            conf = os.path.join(d, "desk.conf")
+            self.assertEqual(mt.added_mode(conf), "network")                         # added elsewhere: no file here
+            with open(conf, "w") as fh:
+                fh.write("[Peer]\nAllowedIPs = 0.0.0.0/0, ::/0\n")
+            self.assertEqual(mt.added_mode(conf), "full")
+            with open(conf, "w") as fh:
+                fh.write("[Peer]\nAllowedIPs = 10.8.0.0/24\n")
+            self.assertEqual(mt.added_mode(conf), "network")
+
     def test_what_a_filter_lets_through(self):
         ms = [m("lychee", "down", "Main building", modules=["dns", "cloud"]), m("lime", "down", "Main building", locked=True),
               m("fig", "ok", "CEO", role="master", kind="Master")]

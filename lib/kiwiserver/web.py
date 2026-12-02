@@ -745,7 +745,16 @@ without your VPN. <a href="/access#tor">Make a service a hidden service, or say 
 <form method="post" action="/desktops/{{ d.name }}/managed">{{ tok }}<label><input type="checkbox" name="managed" value="yes"{% if managed %} checked{% endif %}
 onchange="this.form.submit()"> A managed desktop</label><p class="muted small">A company's computer: its people log in with the network's accounts and are
 no admins on it. Its next profile brings it.</p></form>
-<dl><dt>Its place on the VPN</dt><dd>{{ vpn_place }}</dd><dt>Kill switch</dt><dd>{{ killswitch }}</dd><dt>Its disk opens</dt><dd>{{ opens }}</dd></dl></div>
+<dl><dt>Its place on the VPN</dt><dd>{{ vpn_place }}</dd></dl>
+<form method="post" action="/desktops/{{ d.name }}/settings">{{ tok }}
+<h3>Kill switch</h3>{% if managed %}<p class="muted small">The network sets it; its people cannot change it.</p>
+<label for="ks_mode">It runs with</label><select id="ks_mode" name="mode">
+{% for m in ("full", "network", "off") %}<option value="{{ m }}"{% if (ks_mode or "full") == m %} selected{% endif %}>{{ m }}</option>{% endfor %}</select>
+{% else %}<p class="muted">Its person picks it on the computer: full, network or off. It started with {{ ks_added }}, as it was added.</p>{% endif %}
+<h3>Its disk</h3>{% if rings %}<p class="muted small">Opens at boot by these rings of the network (and with its passphrase at its screen):</p>
+{% for r in rings %}<label class="inline"><input type="checkbox" name="rings" value="{{ r }}"{% if r in desk_rings %} checked{% endif %}> {{ r }}</label> {% endfor %}
+<input type="hidden" name="rings_shown" value="1">{% else %}<p class="muted">With its passphrase: the network serves no ring.</p>{% endif %}
+<div class="actions"><button class="primary">Save</button></div></form></div>
 {% else %}<div class="card"><h2 style="margin-top:0">Orders</h2>{% if orders %}<table class="tbl"><tbody>
 {% for o in orders %}<tr><td>{{ {"update": "Its system's update", "profile": "Its profile applied again"}.get(o.what, o.what) }}</td>
 <td class="sm">{{ when(o.at) }}</td><td>{{ {"ok": "done", "failed": "failed", "gone": "not taken", "waiting": "waiting", "sent": "sent"}.get(o.state, o.state) }}</td>
@@ -2994,6 +3003,10 @@ def make_app(control: Control):
         tab = tab if tab in ("overview", "settings", "history") else "overview"
         orders = list(reversed(control.orders(name)))[:40] if tab == "history" else []
         un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
+        try:
+            rings_here = machtable.rings_of(yaml.safe_load(util.read_text(os.path.realpath(control.fleet_path))) or {})
+        except (OSError, ValueError, yaml.YAMLError):
+            rings_here = []
         links = ", ".join(v.get("link") or "" for v in f.get("vpn") or [] if v.get("link"))
         conf = os.path.join(control.fleet_dir, "secrets", "devices", name + ".conf")
         agent = str(f.get("agent") or "0")
@@ -3002,9 +3015,10 @@ def make_app(control: Control):
                     seen=(time.time() - report["seen"]) if report and report.get("seen") else None, box_of=(report or {}).get("box_of"),
                     takes=agent.isdigit() and int(agent) >= 2, managed=block.get("kind") == "managed",
                     vpn_place=("yes, as %s" % name) if os.path.isfile(conf) else ("its report shows the tunnel %s" % links) if links else "none",
-                    killswitch=block.get("killswitch_mode") or ("full: everything through the VPN" if block.get("kind") == "managed"
-                                                                else "as its person sets it"),
-                    opens=("by the rings %s" % ", ".join(str(r) for r in un.get("rings") or [])) if un.get("rings") else "with its passphrase",
+                    ks_mode=block.get("killswitch_mode") or "",
+                    ks_added=machtable.added_mode(conf),
+                    rings=rings_here, desk_rings=[str(r) for r in un.get("rings") or []],
+                    said=kw.pop("said", None) or ("Saved. Apply its profile brings it to the computer." if request.query_params.get("saved") else None),
                     **kw)
 
     @app.get("/desktops/{name}")
@@ -3014,7 +3028,7 @@ def make_app(control: Control):
         return desktop_page(request, name)
 
     @app.post("/desktops/{name}/{what}")
-    def desktop_do(request: Request, name: str, what: str, managed: str = Form(""), csrf: str = Form("")):
+    async def desktop_do(request: Request, name: str, what: str, managed: str = Form(""), csrf: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -3029,6 +3043,13 @@ def make_app(control: Control):
             if what == "managed":
                 control.set_computer_kind(name, managed == "yes", user=u)
                 return RedirectResponse("/desktops/%s?tab=settings" % urllib.parse.quote(name), status_code=303)
+            if what == "settings":
+                form = await request.form()
+                changes = {"rings": [str(r) for r in form.getlist("rings")] if form.get("rings_shown") else None}
+                if form.get("mode") is not None:
+                    changes.update(mode=str(form.get("mode")))
+                control.set_computer(name, user=u, **changes)
+                return RedirectResponse("/desktops/%s?tab=settings&saved=1" % urllib.parse.quote(name), status_code=303)
             if what == "remove":
                 control.remove_computer(name, u)
                 return RedirectResponse("/machines", status_code=303)

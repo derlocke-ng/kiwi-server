@@ -667,25 +667,26 @@ MAC = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 
 def killswitch_policy(network, conn, block, conf_text, gateways, domains):
     """kiwi-killswitch's /etc/kiwi-killswitch/network.json for a client with a place on the VPN: the
-    modes it may use and its default (`killswitch_modes`, `killswitch_mode` in its block; a managed
-    one is fixed to `full`), the network's gateways that stand in for the VPN on their LAN
+    modes it may use and its default, the network's gateways that stand in for the VPN on their LAN
     ([{name, ip, macs}]), its resolvers and VPN subnets as its VPN config names them. None without
-    a VPN config."""
+    a VPN config. A person's own computer: every mode is its person's to pick, it starts as it was
+    added. A managed one: the network decides (`killswitch_mode` in its block, else `full`), locked,
+    its people change nothing. (`killswitch_modes`, which limited a person's own computer until
+    2 Dec 2026, is no longer read: only a managed computer is restricted.)"""
     import ipaddress
     if not conf_text:
         return None
     block = block or {}
     managed = str(block.get("kind") or "") == "managed"
-    modes = block.get("killswitch_modes") or (["full"] if managed else list(MODES))
-    modes = [modes] if isinstance(modes, str) else [str(m) for m in modes]
-    if not modes or any(m not in MODES for m in modes):
-        raise KiwiError("killswitch_modes: some of %s" % ", ".join(MODES))
-    modes = [m for m in MODES if m in modes]
     full = any(re.match(r"\s*AllowedIPs\s*=.*\b0\.0\.0\.0/0", line) for line in conf_text.splitlines())
-    start = "full" if managed or full else "network"        # a client added with --full starts with everything
-    default = str(block.get("killswitch_mode") or (start if start in modes else modes[0]))
-    if default not in modes:
-        raise KiwiError("killswitch_mode %s is not one of killswitch_modes (%s)" % (default, ", ".join(modes)))
+    if managed:
+        default = str(block.get("killswitch_mode") or "full")
+        if default not in MODES:
+            raise KiwiError("killswitch_mode: one of %s" % ", ".join(MODES))
+        modes = [default]
+    else:
+        modes = list(MODES)
+        default = "full" if full else "network"             # a client added with --full starts with everything
     dns, mesh, address = [], [], None
     for line in conf_text.splitlines():
         key, _eq, value = line.partition("=")

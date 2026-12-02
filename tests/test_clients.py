@@ -366,13 +366,14 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertEqual(clientagent.killswitch_policy("h", "k", {}, full, [], [])["default"], "full")      # added with --full
         m = clientagent.killswitch_policy("home", "kiwi-home", {"kind": "managed"}, full, [], ["home"])
         self.assertEqual((m["modes"], m["default"], m["locked"], m["mesh"]), (["full"], "full", True, ["10.9.0.0/16"]))
-        got = clientagent.killswitch_policy("h", "k", {"killswitch_modes": ["off", "network"]}, conf, [], [])
-        self.assertEqual((got["modes"], got["default"]), (["network", "off"], "network"))
-        self.assertEqual(clientagent.killswitch_policy("h", "k", {"killswitch_modes": ["off"]}, conf, [], [])["default"], "off")
-        with self.assertRaisesRegex(KiwiError, "not one of killswitch_modes"):
-            clientagent.killswitch_policy("h", "k", {"killswitch_modes": ["full"], "killswitch_mode": "off"}, conf, [], [])
-        with self.assertRaisesRegex(KiwiError, "killswitch_modes"):
-            clientagent.killswitch_policy("h", "k", {"killswitch_modes": ["split"]}, conf, [], [])
+        # a managed one runs with the mode the network sets, locked; its people change nothing
+        m = clientagent.killswitch_policy("h", "k", {"kind": "managed", "killswitch_mode": "network"}, conf, [], [])
+        self.assertEqual((m["modes"], m["default"], m["locked"]), (["network"], "network", True))
+        with self.assertRaisesRegex(KiwiError, "killswitch_mode"):
+            clientagent.killswitch_policy("h", "k", {"kind": "managed", "killswitch_mode": "split"}, conf, [], [])
+        # a person's own computer is theirs: what an older file says to limit it is not read
+        got = clientagent.killswitch_policy("h", "k", {"killswitch_modes": ["off"], "killswitch_mode": "off"}, conf, [], [])
+        self.assertEqual((got["modes"], got["default"], got["locked"]), (["full", "network", "off"], "network", False))
         self.assertIsNone(clientagent.killswitch_policy("h", "k", {}, "", [], []))
 
     def test_the_networks_gateways_with_every_mac_of_the_moving_address(self):

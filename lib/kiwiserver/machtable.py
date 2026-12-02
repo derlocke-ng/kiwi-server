@@ -7,6 +7,8 @@ nothing asked of a machine here; it only reads what the last look wrote.
 """
 import re
 
+from .util import KiwiError
+
 FRESH = ("enroll", "build", "install", "invalid", "bare")      # a machine's phases before it is set up
 
 # (key, one, many, level), the worst first: a site's state is the first of these one of its
@@ -91,6 +93,82 @@ def desktops(clients, reports=None, why=""):
                     "state": words, "level": level, "system": str(facts.get("os") or ""), "place": str(facts.get("place") or ""),
                     "line": why if report is None else "runs on %s's hardware" % report["box_of"] if report.get("box_of") else ""})
     return out
+
+
+KILLSWITCH = ("full", "network", "off")     # clientagent.MODES: the kill switch's modes
+
+
+def added_mode(conf):
+    """The kill switch mode a desktop starts with as it was added: full when its VPN file (`conf`, a
+    path) sends everything through the VPN (AllowedIPs 0.0.0.0/0), network otherwise."""
+    try:
+        with open(conf, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return "network"
+    return "full" if re.search(r"(?m)^\s*AllowedIPs\s*=.*\b0\.0\.0\.0/0", text) else "network"
+
+
+def ring_holders(data):
+    """{ring: machine} of the network, from its file's data: every machine with the tang module,
+    its rings (the module's own default: infra)."""
+    out = {}
+    for name, h in sorted(((data or {}).get("hosts") or {}).items()):
+        if not isinstance(h, dict):
+            continue
+        block = h.get(h.get("role") or "node")
+        block = block if isinstance(block, dict) else {}
+        if "tang" not in (block.get("modules") or h.get("modules") or []):
+            continue
+        tang = block.get("tang") if isinstance(block.get("tang"), dict) else {}
+        for ring in (tang.get("rings") if isinstance(tang.get("rings"), dict) else None) or {"infra": "7500"}:
+            out.setdefault(str(ring), str(name))
+    return out
+
+
+def rings_of(data):
+    """The network's rings by name (ring_holders)."""
+    return sorted(ring_holders(data))
+
+
+def desk_settings(block, managed=None, mode=None, rings=None, network_rings=()):
+    """A desktop's block with its settings changed (None: left as it is), checked: the kill switch is
+    the network's on a managed desktop only (the mode it runs with, `full` unless said), its person's
+    own on any other (clientagent.killswitch_policy); its rings are the network's. KiwiError says
+    what is wrong."""
+    b = dict(block or {})
+    if managed is not None:
+        if managed:
+            b["kind"] = "managed"
+        else:
+            b.pop("kind", None)
+    b.pop("killswitch_modes", None)         # no longer read: only a managed computer is restricted
+    if b.get("kind") != "managed":
+        if mode not in (None, "", "auto"):
+            raise KiwiError("the kill switch of a person's own computer is theirs: the network sets it on a managed desktop")
+        b.pop("killswitch_mode", None)
+    elif mode is not None:
+        if mode in ("", "auto", "full"):    # full: a managed desktop's own
+            b.pop("killswitch_mode", None)
+        elif mode not in KILLSWITCH:
+            raise KiwiError("the kill switch's mode is %s" % ", ".join(KILLSWITCH))
+        else:
+            b["killswitch_mode"] = mode
+    if rings is not None:
+        bad = [r for r in rings if r not in network_rings]
+        if bad:
+            raise KiwiError("no ring called %s in this network" % ", ".join(bad))
+        u = dict(b.get("unlock") or {}) if isinstance(b.get("unlock"), dict) else {}
+        if rings:
+            u["rings"] = [r for r in network_rings if r in rings]
+            b["unlock"] = u
+        else:
+            u.pop("rings", None)
+            if u:
+                b["unlock"] = u
+            else:
+                b.pop("unlock", None)
+    return b
 
 
 def where(machines, desks=()):

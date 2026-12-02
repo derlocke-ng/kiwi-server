@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A desktop's kill switch and its disk's rings are set on its page** (app and control page).
+  The kill switch is the network's on a managed desktop only: the mode it runs with (`full`,
+  `network` or `off`; `full` when not said), which its people cannot change. On a person's own
+  computer it is theirs: every mode, starting as it was added. `killswitch_modes`, which limited
+  a person's own computer, is no longer read. The rings that open its disk at boot are the
+  network's, the tang module's default ring included. One check for app and page; saved into the
+  network's file, *Apply its profile* brings it to the computer.
 - **A computer that pushed the fleet over SSH logs in to the control node again.** The first
   push remembered the computer as the store's `desktop` way whatever key it held; a computer that
   holds another way's key (it joined as `lime`, say) then got "that key does not open

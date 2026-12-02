@@ -61,6 +61,10 @@
   with settings changed meanwhile, says what it did where one looks, sends the file on and keeps
   `module_sources` before `hosts`; Access rules and Module sources leave another network alone
   that was opened while they ran.
+- **The drill for the steps after the first run has a fifth part, `slips`**
+  (`tests/drills/first-steps.py slips`): each section of the defaults and of a machine left empty
+  or written as one value, and a role nobody knows; `validate`, `list` and `status` must answer in
+  words.
 - **A drill for the fleet file's text** (`tests/drills/fleet-file-layouts.py`): machines added to and
   taken out of 1,600 layouts of a file; each time the rest must stay as it was, and each emptied
   file takes a machine again. And 18 files written in unusual ways: each is written right or

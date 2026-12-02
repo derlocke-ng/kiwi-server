@@ -11,12 +11,16 @@ error:
              back with other values, the way the control page saves them
   access     `kiwi-server access` with generated commands (groups, what they reach, new groups)
   render     the master of each network renders its set-up script
+  slips      what a hand edit gets wrong: each section of the defaults and of a machine left
+             empty or written as one value, a role nobody knows; validate, list and status
+             must answer in words
 
     podman run --rm --network none -v "$PWD":/src:ro,z -w /src --tmpfs /tmp --entrypoint python3 \\
         ghcr.io/derlocke-ng/kiwi-server-control:2 tests/drills/first-steps.py [PART …] [--seconds N] [--seed N]
 
-Without a part: all four, each for N seconds (default 90). It found (2 Dec 2026) that an "Address
-range" that is no range ended every command in a Python error. Two things it steps around,
+Without a part: all five, each for N seconds (default 90). It found (2 Dec 2026) that an "Address
+range" that is no range ended every command in a Python error, and that an empty `network:` or
+`unlock:` and a typo in `role:` did so too. Two things it steps around,
 because they are known and not decided: a machine added with a fixed address where no machine
 names the router (written without a gateway), and a part with a setting unticked on a master
 (refused: "module … is not enabled here").
@@ -44,7 +48,7 @@ def option(name, default):
 
 
 SECONDS, SEED = option("--seconds", 90), option("--seed", 7)
-PARTS = args or ["machines", "settings", "access", "render"]
+PARTS = args or ["machines", "settings", "access", "render", "slips"]
 problems = collections.OrderedDict()
 counts = collections.Counter()
 base = tempfile.mkdtemp()
@@ -257,9 +261,44 @@ def render():
             problem("render: an error: " + error_line(), a)
 
 
+def slips():
+    sections = ("admin", "coreos", "debian", "network", "ucore", "unlock", "updates", "install", "tls")
+    for a, path in networks(SECONDS, lambda a: a["master_where"] != "none" and len(a["nodes"]) >= 2):
+        t0 = time.time()
+        data = yaml.safe_load(open(path).read())
+        role_of = {name: h["role"] for name, h in data["hosts"].items()}
+        cases = [(("hosts", name, "role"), value) for name in data["hosts"] for value in (None, "nodes", "Node", "")]
+        cases += [((where + (key,)), value) for where in [("defaults",)] + [("hosts", n) for n in data["hosts"]]
+                  for key in sections for value in (None, "away", 5, ["x"], True)
+                  if not (where == ("defaults",) and key == "admin" and value is None)]     # (the defaults' admin block is needed)
+        cases += [(("hosts", name, role_of[name]), value) for name in data["hosts"] for value in (None, "cloud", 5, ["x"])]
+        cases += [(("defaults", role), value) for role in set(role_of.values()) for value in ("cloud", 5, ["x"])]
+        random.shuffle(cases)
+        for at, value in cases:
+            if time.time() - t0 > SECONDS:
+                break
+            new = json.loads(json.dumps(data))
+            node = new
+            for k in at[:-1]:
+                node = node[k]
+            node[at[-1]] = value
+            open(path, "w").write(yaml.safe_dump(new, sort_keys=False))
+            for cmd in ("validate", "list", "status"):
+                what = "%s written as %s (%s)" % (".".join(at), "nothing" if value is None else json.dumps(value), cmd)
+                try:
+                    rc, out, err = run_cli(cmd, path, *(["--porcelain"] if cmd != "status" else []))
+                    if "Traceback" in err:
+                        problem("slips: %s shows a Python error" % cmd, what, err.strip().split("\n")[-1][:200])
+                    else:
+                        counts["slips: answered in words or fine"] += 1
+                except Exception:
+                    problem("slips: %s ends in an error: %s" % (cmd, error_line()), what)
+        return
+
+
 for part in PARTS:
-    if part not in ("machines", "settings", "access", "render"):
-        sys.exit("first-steps.py: a part is machines, settings, access or render, not %r" % part)
+    if part not in ("machines", "settings", "access", "render", "slips"):
+        sys.exit("first-steps.py: a part is machines, settings, access, render or slips, not %r" % part)
     random.seed(SEED)
     globals()[part]()
 shutil.rmtree(base, ignore_errors=True)

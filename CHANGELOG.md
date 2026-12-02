@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A network with a synced folder reaches its first control node.** `kiwi-server control push
+  FLEET --ssh ADMIN@ADDRESS` went to the synced folder whatever it was told, so such a network
+  could not hand itself to a new control node. With `--ssh` (or `--to`) it goes to the node.
 - **Where a machine stands is known without a control node too.** The sums of a machine's router
   need the agent's salt, which a machine has only where the network has a control node. A machine
   without it now says its router's card as it is when kiwi-server looks at it over SSH; kiwi-server

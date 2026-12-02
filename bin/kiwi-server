@@ -23,7 +23,8 @@ else
 fi
 
 export KIWI_SERVER_HOME="${KIWI_SERVER_HOME:-$home}"
-export KIWI_SERVER_BIN="$here/$(basename "${BASH_SOURCE[0]}")"
+KIWI_SERVER_BIN="$here/$(basename "${BASH_SOURCE[0]}")"
+export KIWI_SERVER_BIN
 export PYTHONPATH="$pypath${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONDONTWRITEBYTECODE=1
 exec python3 -m kiwiserver "$@"

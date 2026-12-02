@@ -91,6 +91,17 @@
   only its master so far): the block was written without a gateway and did not validate. The
   router of this computer's own home network is now taken when the address is in it. Where this
   computer knows none (a control node's container), the block is written as before.
+- **A partner's card is looked at before it is taken.** A card comes from someone else. Its
+  name, its master's address, its link key, its mesh, its name ending, its DNS address and its
+  groups were taken as written, and they go into the master's VPN server and into the network's
+  DNS. Each now has to be what its name says and nothing more: a name of letters, digits, dots,
+  dashes and underscores; an address or a host name; a WireGuard key; a private network of a /16 or
+  smaller; a name ending; one private address; private networks. Anything else is refused ("not
+  taken: …") and nothing is written. The partners already in `federation.yaml` (taken earlier, or
+  written by hand) are read as before, unless a field holds a character that is not its own (a
+  space, a quote, a semicolon in an address): that is said when the file is read. A card with its
+  key or mesh in another form ended in a Python error before. Whoever took a card from someone
+  they do not know should look at that partner's entry in `federation.yaml`.
 - **Slips in a fleet file kept by hand are said in words.** A typo in a machine's role
   (`role: nodes`), or `role:` left empty: `validate` said so, and `list`, which the app and the
   control page read, ended in a Python error (KeyError). A section left empty (`network:` or

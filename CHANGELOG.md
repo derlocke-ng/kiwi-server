@@ -2,6 +2,114 @@
 
 ## Unreleased
 
+- **The app, after an audit of the rebuilt window against the old one** (every action of the old
+  app looked up in the new one: none is gone; these were worse off, dead or misleading):
+  - *Needs attention* ▸ **Recovery** and **Disk unlock** did nothing (also before the rebuild: the
+    window was asked for an action under a name it does not have). They open their areas, and a
+    backup problem has its **Backups** button in the app too.
+  - **Ctrl+S** said "Saved" and left a changed access rule or linked network unsaved. It saves all
+    of them. *Save* and *Discard* in the bar stay usable while a job runs.
+  - **A button pressed while a job runs** did nothing and said nothing. It says which job is still
+    running.
+  - **Preview** ended in "Done" with nothing to read: its answer is the output, which now opens.
+    It is offered for a machine that is not set up again, and Find knows *Logins of …*,
+    *Snapshots of …* and *Move a part of …*.
+  - **In a narrow window every page was cut on the right**, buttons included: all pages were as
+    wide as the widest one (Machines). Each is as wide as itself; the walk measures every page
+    against the 480 px the app asks for.
+  - **SSH certificates** were left out of Controllers while the secrets were locked, and the window
+    waited for the command at every visit. The section is always there (locked: with *Unlock the
+    secrets*), is asked beside the window and follows the lock.
+  - **+** on top of the sidebar adds a machine with one click from any place, as before.
+  - *Open its settings* opens the settings (it opened the tab shown last). Module sources says
+    what Add, Update and Remove did. The control page is no longer listed as "This page".
+  - Words: a machine's backup is *Save now* in the app as on the page, the network's own *Save
+    it now*; the hint for an old backup named the wrong one of the two ("Save it now") and now
+    says "Save now at this machine". "the defaults" in three help texts (page and app) is
+    *Settings for every machine*.
+- **The app: people's computers**, under Devices as on the page: each with what the control node
+  last heard of it (on or away, system, VPN, disk, updates), *Join command…* (the one-time
+  command, or the link for Kiwi Agent), *Remove*, and *Add a computer…* (a name, a place on the
+  VPN, its group). A computer's row opens to *Update now* and *Apply its profile* (orders through
+  the control node), *Join command* and *Remove*. It was the one everyday task the app did not
+  have. Tried with a network nobody has installed yet (a computer into the file and out again)
+  and with made-up reports; not with a control node.
+- **The app: Home's numbers are buttons** (machines online, services running, to look at, the
+  oldest backup): a click goes where the number comes from, the Machines table filtered for the
+  machines meant. **Discard** of changed settings can be taken back for a few seconds (*Undo* in
+  its message); one click dropped everything not saved. **Snapshots** names a part by what it is
+  ("Files (Nextcloud)"), not by its technical name.
+- **The app, people's computers, after a review of the new code:** a place on the VPN that could
+  not be taken away is said (the command only warns); a name that exists is refused before
+  anything runs; while a computer is added or removed the app does not save over the network's
+  file, and settings changed meanwhile are kept; the join command's step also comes when the sync
+  read the file again; with the secrets locked the rows say so and are asked again when they open.
+  The same network read again keeps what is known until the new answers come (Devices lost *Who
+  is it for?* that way). Refresh on Controllers asks for the SSH certificates again. Access rules
+  saved from another place leaves one there.
+- **The app, Access rules: each group folds** to its name and what it reaches now ("Now: every
+  app."), and opens to its switches; what was open stays open. With five groups and networks the
+  page ran to five windows of switches. With one or two, they stand open as before.
+- **The app, after a third review** (of the fixes above): a refused *Add a computer* left its
+  button on "Adding…"; Home's numbers lead to the machines they count (one that waits for its key
+  is not "not reachable"); a machine removed and added again under its name is new again; *Leave
+  it out* and the saves of Access rules and Module sources respect each other; Discard's *Undo*
+  ends with the next save; an unlock's answer and a set-up that follows in a minute survive the
+  network's file being read again.
+- **The app, after a last narrow check:** an order to a computer that is off says "no answer from
+  its agent in three minutes", not the line the command printed at its start; Module sources,
+  with settings changed meanwhile, says what it did where one looks, sends the file on and keeps
+  `module_sources` before `hosts`; Access rules and Module sources leave another network alone
+  that was opened while they ran.
+- **Short names for parts where a list is narrow.** The Machines table's *Parts* column (app and
+  control page) and a machine's list of its parts in the app's settings said "Files (Nextcloud),
+  Passwords (Vaultwarden), …" and showed one part and the start of the next. They now say the
+  product's name (Nextcloud, Vaultwarden, Pi-hole, Portainer, nginx, Tang) or a short word (VPN,
+  Gateway, Control); the full title is the hint, and stays where there is room (a part's own
+  page, *Add or remove*, Services).
+- **The drill for the steps after the first run has a fifth part, `slips`**
+  (`tests/drills/first-steps.py slips`): each section of the defaults and of a machine left empty
+  or written as one value, and a role nobody knows; `validate`, `list` and `status` must answer in
+  words.
+- **A drill for the fleet file's text** (`tests/drills/fleet-file-layouts.py`): machines added to and
+  taken out of 1,600 layouts of a file; each time the rest must stay as it was, and each emptied
+  file takes a machine again. And 18 files written in unusual ways: each is written right or
+  refused with the file untouched.
+- **The app, after a sixth check:** a failed build of the tools for install media no longer starts
+  the media job again (the offer came back in a loop); Module sources, with settings changed
+  meanwhile, says what it did also to whoever stayed on the page where the setting was typed, in
+  the line that says it.
+- **The app, two stalls of the first run** (from the review's walk through it): the wizard's last page
+  asks whether the recovery key was written down before it goes on, as the terminal and *Protect*
+  do; and when making install media fails because butane, coreos-installer and xorriso are not
+  there, the app offers to build them and then makes the media (the job ended with "run:
+  kiwi-server toolchain build" in an output nobody had open).
+- **The app, after a fourth review** (of the settings filter, the access groups and the orders): a
+  setting typed a moment ago counts for *Only what it sets itself*; the filter keeps *Add or
+  remove…* for a machine with a list of parts of its own, as the page's does, and no longer
+  disturbs that section's own search; a jump to a setting (Find, *Open its settings*) shows it
+  with the filter off; a machine that sets nothing leaves the choice alone for the next one. An
+  order's message is what came of it, not a note the command wrote beside it. Messages are plain
+  text (a line with `<fleet>` in it came up empty). Module sources keeps settings changed while
+  its command ran. Several of the app's commands may write the file at once, and the app saves
+  again only when all are done (a command that never comes back holds it for a quarter of an
+  hour at most). A master's standby stays known when the file is read again.
+- **The app: *Only what papaya sets itself*** at the foot of a machine's settings, as on the page:
+  the settings the machine sets, the others hidden with the sections that then hold nothing. A
+  value it does not set reads "Every machine: off" in a chooser ("Inherit (off)" before) and
+  "every machine: UTC" beside a field.
+- **The app: the sidebar's counts by state are buttons** that lead to those machines, and stand in
+  two columns in a large network (nine states in one column covered the last areas). A value a
+  machine does not set itself is marked "every machine: …" in its settings, in the page's words
+  ("inherited: …" before). The large made-up network (`KIWI_PREVIEW_MANY=1`, 80 machines) reaches
+  the app's preview too.
+- **The Machines table's Parts column starts with what tells most** (page and app): the parts
+  nearly every machine has (VPN connection, Web addresses, Backups) come last. Every row began
+  with "VPN connection, Web a…", cut there.
+- **The app, Access rules: a machine's row says what its group gives it.** With *Every app* on, each
+  machine's row said "nothing" (it named only what was switched on for that machine alone). It says
+  "its pages, with Every app" or "all of it, with Everything on the VPN" now, and follows the
+  switches as they are flipped.
 - **The app: a machine that is asleep** (its window, or one that runs only on demand and is
   off) has a word and a dot of its own. The app had none: its look at every machine stopped
   with an error on the first such machine, and the sidebar and the Overview stayed on

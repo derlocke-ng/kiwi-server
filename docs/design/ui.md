@@ -179,7 +179,11 @@ questions): the app takes the page's structure, built in kiwi-server itself and 
 when a second app wants the parts. Built on branches, each step shown as pictures before the next:
 the fifteen areas in the sidebar from one list (`lib/kiwiserver/areas.py`), the Machines table
 (`machtable`), a machine's five tabs, its settings in two lists with one place to add a part,
-Find (Ctrl+K), and one bar for what is not saved and not applied.
+Find (Ctrl+K), and one bar for what is not saved and not applied. An audit then looked up every
+action of the old app in the new one (240; none is gone) and traced the review's 22 everyday
+tasks again (14 are one or two clicks, 8 before). What it found is fixed on the last branch,
+which also brings people's computers to Devices, the page's *Only what it sets itself* to a
+machine's settings, and Access rules as a list of groups that open.
 
 ## Decided (the owner, 19 November 2026)
 

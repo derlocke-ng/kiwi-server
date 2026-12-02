@@ -35,9 +35,11 @@ MACHINES = [
      facts(0.1, 2, (4, 1.1), [("/var", 480, 395)], 6, 6 * 3600)),
     ("quince", "node", ["vpn-client", "reverse-proxy", "vault", "gateway", "backup"], ["vault"], "warn",
      [{"level": "warn", "text": "Its last backup is 3 days old.", "key": "backup-old",
-       "hint": "Backups: Save it now, and look whether the backup machine answers."}], facts(0.4, 2, (4, 3.5), [("/var", 60, 51)], 5, 3 * 86400 + 4000)),
+       "hint": "Backups: Save now at this machine, and look whether the backup machine answers.",
+       "actions": [{"label": "Backups", "page": "/backups", "app": "backups"}]}], facts(0.4, 2, (4, 3.5), [("/var", 60, 51)], 5, 3 * 86400 + 4000)),
     ("medlar", "node", ["vpn-client", "reverse-proxy", "git", "onion", "tang"], ["git"], "down",
-     [{"level": "bad", "text": "It does not answer."}], {}),
+     [{"level": "bad", "text": "It does not answer.", "key": "unreachable",       # (with its button, as the real look says it)
+       "actions": [{"label": "Recovery", "page": "/recovery", "app": "recovery"}]}], {}),
     ("kumquat", "node", ["vpn-client", "reverse-proxy", "backup"], [], "ok", [],
      facts(0.2, 2, (2, 0.9), [("/var", 40, 12)], 3, 4 * 3600)),
     ("lime", "node", ["vpn-client", "dns", "reverse-proxy", "gateway", "tang", "backup"], ["pihole"], "warn",
@@ -222,6 +224,14 @@ def fleet_yaml():
             lines += ["    network: {dhcp: true, site: friend}"]
         if name == "guava":                     # a workstation's AI: on only when someone wants it
             lines += ["    on_demand: true"]
+    if os.environ.get("KIWI_PREVIEW_MANY"):     # the large network: the same machines many() answers for
+        more = []
+        many(more, [])
+        for h in more:
+            lines += ["  %s:" % h["name"], "    role: node", "    target: ucore", "    modules: [%s]" % ", ".join(h["modules"]),
+                      "    network: {dhcp: true, site: %s}" % json.dumps(h["site"])]
+    # people's computers (clients() says how they are)
+    lines += ["clients:", "  annas-laptop: {}", "  pentest-stick: {}", "  office-pc: {kind: managed}"]
     return "\n".join(lines) + "\n"
 
 
@@ -265,6 +275,20 @@ def activity():
                         {"time": at(30), "user": "bert", "address": "10.8.0.7", "what": "reboot", "hosts": ["lychee"], "result": "ok"}]}
 
 
+def clients():
+    """What `kiwi-server client list --porcelain` would say: the people's computers of fleet_yaml()
+    as the control node knows them: one on, one a system on a stick that runs on another's hardware, one
+    that has not joined."""
+    now = time.time()
+    return {"clients": [
+        {"name": "annas-laptop", "state": "on", "seen": now - 40,
+         "facts": {"hostname": "annas-laptop", "os": "Bluefin 43", "vpn": [{"link": "kiwi-home"}], "crypt": 1, "clevis": True,
+                   "updates": "none-staged", "agent": "3", "box": "made-up", "profile": "1f3a9c2"}},
+        {"name": "pentest-stick", "state": "away", "seen": now - 3 * 86400, "box_of": "annas-laptop",
+         "facts": {"hostname": "pentest", "os": "Fedora Silverblue 45", "vpn": [], "crypt": 1, "updates": "4", "agent": "3"}},
+        {"name": "office-pc", "state": "never", "facts": {}}]}
+
+
 def access(listed):
     """What `kiwi-server access FLEET --porcelain` would say: three groups of the VPN with the made-up
     devices in them, and the linked network. The rows are made by the real access.view() from
@@ -279,7 +303,8 @@ def access(listed):
     ranges = dict(GROUPS)
     groups = {"family": {"subnet": ranges["family"], "reach": ["apps"]},
               "guests": {"subnet": ranges["guests"], "reach": ["cloud.papaya", "photos.papaya"], "peers": False},
-              "staff": {"subnet": ranges["staff"], "reach": ["all"], "admin": True}}
+              "staff": {"subnet": ranges["staff"], "reach": ["all"]},
+              "admins": {"subnet": ranges["admins"], "reach": ["all"], "admin": True}}
     partners = {x["name"]: {"share": list(x["reach"]), "mesh": x["mesh"]} for x in listed.get("linked") or []}
     addresses = {}
     for name, text in devices():
@@ -326,6 +351,17 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         sys.exit(0)
     if what == "accounts":              # accounts FLEET list|requests|invites|… : the made-up sign-up below
         print(json.dumps(accounts(*sys.argv[3:])))
+        sys.exit(0)
+    if what == "client":                # client list|invite|add|remove FLEET [NAME]: nothing real is asked or changed
+        action = sys.argv[2] if len(sys.argv) > 2 else ""
+        if action == "list":
+            print(json.dumps(clients()))
+        elif action == "invite":
+            print("https://control.papaya.example/api/client/join/made-up-code-0000" if "--link" in sys.argv else
+                  "sh -c \"$(echo bWFkZS11cA== | base64 -d)\" kiwi https://control.papaya.example/api/client/join/made-up-code-0000")
+        else:
+            print("error: the made-up network: nothing is changed", file=sys.stderr)
+            sys.exit(1)
         sys.exit(0)
     if what == "access":                # access FLEET --porcelain: the rules; anything else would change them
         if "--porcelain" in sys.argv:

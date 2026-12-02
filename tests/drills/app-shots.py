@@ -6,7 +6,8 @@ is built on it (the owner, 1 Dec 2026: each step of the app's restructure as pic
 
 The window is drawn into PNG files without a screen: every area of the sidebar, the Machines
 table (filtered, ticked), a machine's page with its menu and its settings, and the
-main menu. `*-whole.png` is a page's whole content, however long. KIWI_SHOTS_SIZE=480x820 makes
+main menu. `*-whole.png` is a page's whole content, however long. KIWI_SHOTS_DARK=1 takes them in
+the dark style. KIWI_SHOTS_SIZE=480x820 makes
 the pictures of a narrow window instead (a second run). Like app-walk.py it runs only through
 app-preview.sh (a private session, Broadway) and asks nothing real.
 """
@@ -29,7 +30,7 @@ gui = importlib.util.module_from_spec(spec)
 loader.exec_module(gui)
 import gi  # noqa: E402
 gi.require_version("Gsk", "4.0")
-from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, GLib, Graphene, Gsk, Gtk  # noqa: E402
 
 SIZE = tuple(int(x) for x in os.environ["KIWI_SHOTS_SIZE"].split("x")) if os.environ.get("KIWI_SHOTS_SIZE") else None
 BASE, MADE = [0], []
@@ -121,9 +122,34 @@ def script(win):
         n += 1
         win.select_scope(gui.FLEET if key == "home" else "defaults" if key == "settings" else ":" + key)
         yield from settled(1200 if key in win.area_bins else 700)
+        if key == "devices":                        # a person's computer opened: what one can do with it
+            for row in [x for x in walk(win.area_bins[key].get_child()) if isinstance(x, Adw.ExpanderRow)][:1]:
+                row.set_expanded(True)
+            yield 400
         yield from shot("%02d-%s" % (n, key), win)
-        if key in ("home", "machines", "services", "backups", "controllers"):
+        if key in ("home", "machines", "services", "devices", "accounts", "access", "backups", "controllers"):
             whole("%02d-%s" % (n, key), win.pages.get_visible_child())
+        if key == "access":                         # one group opened to its switches
+            folds = [r.get("fold") for r in getattr(win.area_bins[key].get_child(), "rows", {}).values() if r.get("fold")]
+            if folds:
+                folds[0].set_active(True)
+                yield from settled(400)
+                yield from shot("%02d-%s-a-group-opened" % (n, key), win)
+                folds[0].set_active(False)
+                yield 300
+        if key == "devices" and os.environ.get("KIWI_PREVIEW") != "fresh":     # a person's computer: its join command, the form to add one
+            area = win.area_bins[key].get_child()
+            area.join_command("annas-laptop")
+            yield from settled(900)
+            if win.get_visible_dialog() is not None:
+                yield from shot("%02d-%s-join" % (n, key), win)
+                win.get_visible_dialog().force_close()
+                yield 300
+            area.add_computer_page()
+            yield from settled(500)
+            yield from shot("%02d-%s-add-a-computer" % (n, key), win)
+            area.nav.pop()
+            yield 300
 
     win.doc.set(node, ("hostname",), "shots.example")           # something changed and not saved, two machines not applied
     win.mark_dirty()
@@ -135,6 +161,8 @@ def script(win):
     yield from settled()
     yield from shot("42-changes-bar", win)
     win.discard_changes()
+    if hasattr(win.toasts, "dismiss_all"):      # (its message with Undo would stand in the next pictures)
+        win.toasts.dismiss_all()
     win.fleet_info["changed"] = []
     win.update_changes()
     win.select_scope(gui.FLEET)
@@ -175,6 +203,12 @@ def script(win):
     win.host_stack.set_visible_child_name("settings")
     yield from settled(900)
     yield from shot("32-machine-settings", win)
+    if win.form.only is not None:               # only what the machine sets itself
+        win.form.only.set_active(True)
+        yield from settled(400)
+        yield from shot("32-machine-settings-only-its-own", win)
+        win.form.only.set_active(False)
+        yield from settled(300)
     win.form.select("parts")
     yield from settled(700)
     yield from shot("39-machine-settings-parts", win)
@@ -266,6 +300,8 @@ def main():
             return True
         state["win"] = win
         Gtk.Settings.get_default().set_property("gtk-enable-animations", False)
+        if os.environ.get("KIWI_SHOTS_DARK"):       # the same pictures in the dark style
+            Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
         drive((narrow if SIZE and SIZE[0] < 760 else script)(win))
         return False
     if SIZE:                    # the window's size from its start

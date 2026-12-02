@@ -424,8 +424,9 @@ HINTS = {
     "clock": "Apply the machine: its time service is set up again.",
     "clock-back": "It passes by itself at the time named. Sooner: restart the VPN service at the other end (the master's wg, or this machine's VPN client).",
     "backups-held": "Backups: what holds them is said there.",
-    "backup-none": "Backups: Save it now, and look whether the backup machine answers.",
-    "backup-old": "Backups: Save it now, and look whether the backup machine answers.",
+    # ("Save now" is the machine's own button there; "Save it now" is the network's settings and keys)
+    "backup-none": "Backups: Save now at this machine, and look whether the backup machine answers.",
+    "backup-old": "Backups: Save now at this machine, and look whether the backup machine answers.",
     "copy-old": "Look whether that backup machine answers; the next backup copies again.",
     "certificate": "Apply the machine to renew it. A public name: its DNS record must point at the master.",
     "standby-old": "Look whether the machine that runs the part answers; its next apply sets the fetch up again. "
@@ -439,7 +440,7 @@ HINTS = {
 _BREAKS = {"label": "Recovery", "page": "/recovery", "app": "recovery"}
 _UNLOCK = {"label": "Unlock it", "run": "unlock"}
 _RINGS = {"label": "Disk unlock", "page": "/unlock", "app": "unlock-picture"}
-_BACKUPS = {"label": "Backups", "page": "/backups"}
+_BACKUPS = {"label": "Backups", "page": "/backups", "app": "backups"}
 ACTIONS = {
     "unreachable": [_BREAKS],
     "locked": [_UNLOCK, _RINGS, _BREAKS],

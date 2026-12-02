@@ -6,7 +6,7 @@ need, asks where the master runs and what your machine at home does, and
 checks each answer before it goes on. What has an answer that works sits
 under **More settings**. Then **Getting started** lists your machines, the master first, with one sentence
 and one button each. When they run, **What next** offers the phone, backups
-and a home server that looks after everything. **Join one with an invite
+and a control node that looks after everything. **Join one with an invite
 link** takes a link from a network's control page ([control.md](control.md)).
 
 **Kiwi Server** in the app grid opens the network you had last. The sidebar on
@@ -16,13 +16,20 @@ menu of the control page ([control.md](control.md)): *Home*, *Machines* and
 *Linked networks*; under *Safety* the *Backups*, *Recovery*, *Disk unlock* and
 *Controllers*; under *More* the *Activity*, *Settings*, *Module sources* and
 *Help*. Each is a page of the window. At the sidebar's foot the machines are
-counted by their state, and the secret store has its lock.
+counted by their state (a click on a count shows those machines), and the
+secret store has its lock.
 
 **Changes** stand in a bar at the window's foot, from any place: what is
-changed and not saved yet, with *Save* (Ctrl+S) and *Discard*, and which
+changed and not saved yet, with *Save* and *Discard*, and which
 machines have changes that are saved and not applied yet, with *Apply*.
-Settings, Access rules and Linked networks all save there. Disk unlock's
-switches, Locking and the app's Preferences take effect at once.
+Settings, Access rules and Linked networks all save there, each on its own
+line; Ctrl+S saves all of them at once. After *Discard* of changed settings,
+*Undo* in the message brings them back for a few seconds. *Save* and *Discard* also work while
+a job runs; *Apply* waits for it. Disk unlock's switches, Locking and the
+app's Preferences take effect at once.
+
+One job runs at a time. A button pressed while one runs says which job is
+still running; press it again when that one is done.
 
 **Find** (the field on top of the sidebar, Ctrl+K) takes a word and lists what
 has it: a machine or one of its tabs, an area, a part on a machine, a service
@@ -41,7 +48,8 @@ opens. `kiwi-server init` asks the same questions in a terminal.
 ## Home
 
 It counts machines, services and what needs a look, and says how old the oldest
-last backup is.
+last backup is. A click on a number goes where it comes from: the Machines table
+with the machines that are not reachable or want a look, Services, Backups.
 *How they are linked* is a picture of the network as a family tree. The masters
 stand on top: this network's master, its standby beside it (dashed) and every
 network linked to it (dotted, named with its master). Under them the machines
@@ -57,13 +65,14 @@ its lines and dims the rest; a click on a machine opens it, on a linked network
 *Linked networks*. The control page draws the same picture. Home also lists what
 comes next for every machine not installed yet: enroll, build, install, apply.
 
-*Needs attention* says, under each thing, what to do about it. A warning that is
+*Needs attention* says, under each thing, what to do about it, with a button
+where an area helps: *Recovery*, *Disk unlock*, *Backups*. A warning that is
 so on purpose (a disk left unencrypted, say) has *Leave it out*: the machine's
 setting `quiet` keeps it as a note from then on, and its settings bring it back.
 Something broken never goes quiet.
 
 **Messages.** The bell at the top right keeps everything the app said, with its
-time and fleet, also after the app is closed: its short messages at the bottom
+time and network, also after the app is closed: its short messages at the bottom
 vanish after a few seconds. New and gone warnings of the machines go there too.
 A number on the bell counts what came since it was last opened.
 
@@ -72,7 +81,7 @@ A number on the bell counts what came since it was last opened.
 The app runs `kiwi-server` for everything it does. What only reads (the list of machines,
 a machine's logins, the store's state) goes to one `kiwi-server agent` that the app starts
 and that ends with it: no new process for each click, and the list of machines is kept until
-the fleet's folder changes. Everything that changes something runs as a command of its own.
+the network's folder changes. Everything that changes something runs as a command of its own.
 
 ## Machines
 
@@ -81,8 +90,10 @@ of their own on top; under them one group per site, each with a line that says
 how its machines are. A row shows the machine's name, what it is for the others
 (gateway, control node, keeps backups) and what kind of machine it is, its
 state, its parts, how full it is (processor, memory and the fullest disk), its
-last backup and when it last got its role. A smaller window shows fewer
-columns. A click on a row opens the machine.
+last backup and when it last got its role. The parts are named short there
+(Nextcloud, Pi-hole, VPN); pointing at them shows each in full (Files
+(Nextcloud), Ad blocker (Pi-hole), VPN connection). A smaller window shows
+fewer columns. A click on a row opens the machine.
 
 Above the table:
 
@@ -94,7 +105,8 @@ Above the table:
 - **Update everything…**, **Add a machine** (a new one with the next free fruit,
   or fruit dish for a master, as its name; or one that waits to be taken in)
   and, behind the dots, *Render every machine* and *Make install media for
-  every machine…*.
+  every machine…*. The **+** on top of the sidebar adds a new machine from
+  any place.
 
 Ticking machines shows *Check*, *Preview* and *Apply* for the ticked ones.
 
@@ -112,7 +124,8 @@ tabs, the same as on the control page:
 - **Overview**: what needs attention and what comes next; four numbers (how
   long it has been on, processor, memory, the fullest disk); *What you can do*,
   each with a sentence that says what it does: *Check now*, *Preview* (shows
-  what Apply would change, changes nothing), *Apply*, *Restart*, *Switch off*;
+  what Apply would change in the output at the window's foot, changes
+  nothing), *Apply*, *Restart*, *Switch off*;
   and, folded, the details: its system, its addresses, what is installed, what
   happens to its parts when it stops.
 - **Services**: every service to open with a click, hidden-service addresses,
@@ -123,12 +136,14 @@ tabs, the same as on the control page:
 - **Settings** has two lists. *This machine*: Machine, Role (what kind of
   machine it is, and that role's own settings), Network, Updates, Disk unlock
   and Advanced. *Its parts*: first *Add or remove…*, then one entry for each
-  part that is on. *Add or remove…* lists every part the machine's role can
+  part that is on, by its short name. *Add or remove…* lists every part the machine's role can
   run, by what it is for (for people, files and backups, network, safety,
   games, the network's own), each with its whole description, what it needs and
-  a switch; a field finds one by a word. Every field shows what it inherits;
-  its "?" says what it is for.
-- **Backups**: its last backup, *Back up now*, *Snapshots* with *Restore*, and
+  a switch; a field finds one by a word. A setting the machine does not set
+  itself shows what it takes from *Settings for every machine* ("every
+  machine: UTC"); *Only what papaya sets itself*, at the foot of the list,
+  hides those. A field's "?" says what it is for.
+- **Backups**: its last backup, *Save now*, *Snapshots* with *Restore*, and
   its parts on other machines (*Move…*, *Switch*).
 - **History**: what was done to it and what it did itself, newest first:
   applies, backups, updates, starts.
@@ -138,11 +153,11 @@ tabs, the same as on the control page:
 | Area | What it holds |
 |---|---|
 | Services | every machine's services, each opened with a click; hidden-service addresses; *Logins…* |
-| Devices | the phones and laptops on your VPN, each with its code again and *Remove*; *Add a phone or laptop* |
+| Devices | the phones and laptops on your VPN, each with its code again and *Remove*; *Add a phone or laptop*; *People's computers*: how each is, and in its row *Update now*, *Apply its profile*, *Join command* and *Remove*; *Add a computer…*; *This computer* |
 | Accounts | the people of the network's services |
-| Access rules | which group of devices may reach what |
+| Access rules | which group of devices and which linked network may reach what: each with what it reaches now, opening to its switches |
 | Linked networks | other networks linked to this one, and what each side opens |
-| Backups | *The network itself* (save it now, save a copy, bring one back from a copy), then each machine's last backup with *Back up now* and *Snapshots* |
+| Backups | *The network itself* (save it now, save a copy, bring one back from a copy), then each machine's last backup with *Save now* and *Snapshots* |
 | Recovery | what would be lost if something broke today, and what to do about each gap |
 | Disk unlock | which machine opens whose disk, and what happens after a power cut |
 | Controllers | the computers that manage the network: add one, a synced folder, the control node; *Sync now* and *Compare with the other copy*; this computer's *Locking*; a lost or stolen computer; SSH certificates |
@@ -179,7 +194,7 @@ a job or an apply there changes something, it asks within ten seconds instead
 of at the next minute. Without a
 control node, or when its word on a machine is older than 15 minutes, the
 machines are asked from here, over SSH and read-only. A machine is reached at
-its name, or at another address of it the fleet has already met, so `.home`
+its name, or at another address of it that an apply has met before, so `.home`
 names need not resolve on this computer; `apply --ssh` once introduces a new
 one.
 
@@ -188,14 +203,26 @@ sidebar locks it again.
 
 ## Actions
 
-*Apply*, *Build* and *Render* run the CLI and stream its output. *Build* lists
-every host with the disk it will wipe before it starts.
+*Apply*, *Make install media* and *Render* run the CLI and stream its output.
+*Make install media* lists every machine with the disk it will wipe before it
+starts.
+
+*People's computers* (on *Devices*) lists the computers of people that are clients of the
+network ([machines.md](machines.md#peoples-computers)), each with what the control node
+last heard of it: on or away, its system, its VPN, its disk, its updates. A computer's row
+opens to what one can do with it: *Update now* and *Apply its profile* (orders its agent
+takes within a minute), *Join command* (a new one-time command that puts the network's
+agent on it, or the link for *Kiwi Agent*) and *Remove*. *Add a computer…* asks for a name
+and whether it gets a place on the VPN, and then shows the join command. The command, the
+orders and the reports go through the control node: without one, the computers are listed
+by name.
 
 *Add a phone or laptop* (on *Devices*) asks for a name and a group and shows the QR code
-and the file to import. *Only the network
+and the file to import. The group offered first is the one a new device should
+get: one without the admin pages. *Only the network
 through the VPN* makes a split config, as `enroll --split` does; the dialog then shows the
 NetworkManager line that keeps the computer's own names (see
 [Joining the mesh](network.md#joining-the-mesh)).
 
-The GUI writes plain YAML: comments in a hand-written fleet file are not kept
+The app writes plain YAML: comments in a hand-written fleet file are not kept
 when it saves.

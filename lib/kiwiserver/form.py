@@ -20,7 +20,7 @@ from .util import KiwiError
 BASE_GROUPS = [
     ("Machine", [
         dict(path=("hostname",), type="string", label="Hostname", scope="host",
-             help="Empty: <name>.<domain> from the defaults", default=""),
+             help="Empty: <name>.<domain>, the domain from Settings for every machine", default=""),
         dict(path=("target",), type="enum", label="Target", options=[], default="ucore",
              help="What gets installed"),
         dict(path=("role",), type="enum", label="Role", options=[], default="bare",
@@ -76,9 +76,9 @@ BASE_GROUPS = [
         dict(path=("admin", "ssh_password_auth"), type="bool", label="Allow SSH password login", default=False, help="Off: SSH takes keys only, the password is for the console. On only while a machine has no key yet"),
     ]),
     ("Network", [
-        dict(path=("network", "dhcp"), type="bool", label="DHCP", default=True, help="On: the router gives the address. Off: the address below, or the next free one from the range in the defaults"),
+        dict(path=("network", "dhcp"), type="bool", label="DHCP", default=True, help="On: the router gives the address. Off: the address below, or the next free one from the range in Settings for every machine"),
         dict(path=("network", "address"), type="string", label="Static address (CIDR)", default="",
-             help="192.168.1.20/24 — or leave empty and set an address range in the defaults"),
+             help="192.168.1.20/24 — or leave empty and set an address range in Settings for every machine"),
         dict(path=("network", "gateway"), type="string", label="Gateway", default="", help="The router's address, e.g. 192.168.1.1. Only without DHCP"),
         dict(path=("network", "dns"), type="list", label="DNS servers", default=[], help="Space separated"),
         dict(path=("network", "site"), type="string", label="Site", default="home",

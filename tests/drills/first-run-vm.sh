@@ -5,6 +5,11 @@
 #
 #   tests/drills/first-run-vm.sh <fleet.yaml> <host> <vm-host> [ring-host:unit ...]
 #
+# NEXT_ARGS="--set-up --at @addr" runs `next` as the app's and the control page's "Set it up" do
+# (@addr: the machine's address): its key and its set-up only, at the address a person typed.
+# A machine installed encrypted gets its one-time key from the first run and is set up by the
+# next one, a minute later, as the app follows up by itself; the drill does the same.
+#
 # <vm-host> is an ssh name with libvirt (virsh -c qemu:///system), a pool `iso` and a pool
 # `default`; the VM is called like the host and boots its disk first, then the ISO.
 # ring-host:unit: where a Tang ring of this host runs (address:systemd unit), to switch it
@@ -53,8 +58,23 @@ sleep 90
 wait_up 120; check $? "the machine installed itself and answers"
 
 say "== the guide sets it up"
-PYTHONUNBUFFERED=1 "$ks" next "$fleet" "$host" --yes > "/tmp/first-run-$host.log" 2>&1
-check $? "kiwi-server next set it up (log: /tmp/first-run-$host.log)"
+extra=${NEXT_ARGS:-}
+extra=${extra//@addr/$addr}
+runs=0
+while :; do
+    # shellcheck disable=SC2086  # (several words on purpose)
+    PYTHONUNBUFFERED=1 "$ks" next "$fleet" "$host" --yes $extra > "/tmp/first-run-$host.log" 2>&1
+    rc=$?
+    runs=$((runs + 1))
+    if [ "$rc" = 0 ] && [ "$runs" -lt 3 ] && grep -q "Run this again in a minute to set it up" "/tmp/first-run-$host.log"; then
+        say "it got its disk's key from its install media; set up in a minute"
+        cp "/tmp/first-run-$host.log" "/tmp/first-run-$host.key.log"
+        sleep 60
+        continue
+    fi
+    break
+done
+check "$rc" "kiwi-server next${extra:+ $extra} set it up in $runs run(s) (log: /tmp/first-run-$host.log)"
 on "$addr" 'getent hosts ghcr.io >/dev/null'; check $? "it resolves names"
 n=$(on "$addr" 'sudo podman ps -q 2>/dev/null | wc -l; sudo docker ps -q 2>/dev/null | wc -l' | sort -n | tail -1)
 rc=1; [ "${n:-0}" -ge 1 ] && rc=0

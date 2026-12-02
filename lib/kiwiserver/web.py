@@ -588,7 +588,7 @@ onclick="for(const b of this.closest('table').querySelectorAll('tbody input[type
 <td><a href="/hosts/{{ m.name }}"><b>{{ m.name }}</b></a>{% if g.masters and m.site and m.site != "home" %} <span class="sm">{{ m.site }}</span>{% endif %}{% for x in m.tags %} <span class="sm">{{ x }}</span>{% endfor %}{% if m.waiting %} <span class="sm warn" title="An apply did not reach it. It gets it by itself when it answers again.">apply waits</span>{% endif %}</td>
 <td><span class="badge {{ level(m.st) }}{{ " busy" if looking }}"{% if m.story %} title="{{ m.story }}"{% endif %}>{{ stword(m.st) }}</span></td>
 <td class="w2">{{ kind(m.role, m.standby_of) }}</td>
-<td class="w3"{% if m.part_titles %} title="{{ m.part_titles|join(", ") }}"{% endif %}>{{ m.part_titles|join(", ") or "-" }}</td>
+<td class="w3"{% if m.part_titles %} title="{{ m.part_titles|join(", ") }}"{% endif %}>{{ m.part_short|join(", ") or "-" }}</td>
 <td class="w2">{% for b in m.bars %}<span class="mini" title="{{ b.label }} {{ b.pct }} %: {{ b.more }}"><span class="fill {{ b.level }}" style="width:{{ b.pct }}%"></span></span>{% else %}<span class="sm">-</span>{% endfor %}</td>
 <td class="w3">{% set bk = m.facts.backup %}{% if bk and bk.age is not none %}<span class="{{ "warn" if bk.age > 172800 }}">{{ age(bk.age) }} ago</span>{% elif bk %}<span class="bad">never</span>{% else %}<span class="sm">-</span>{% endif %}</td>
 <td class="w4 sm">{% if m.applied %}{{ ago(m.applied) }} ago{% else %}-{% endif %}</td>
@@ -2788,7 +2788,8 @@ def make_app(control: Control):
             titles = {}
         for m in ms:
             m["kind"] = KIND.get(m["role"], m["role"])
-            m["part_titles"] = [titles.get(n) or n for n in m["modules"]]
+            m["part_titles"] = [titles.get(n) or n for n in machtable.parts_first(m["modules"])]
+            m["part_short"] = [machtable.short(n, titles.get(n)) for n in machtable.parts_first(m["modules"])]    # the column is narrow
         t = machtable.table(ms, request.query_params.get("q") or "", titles)
         return page("machines.html", request, "/machines", live=True, machines=ms, t=t, fresh=machtable.FRESH,
                     looked=st.get("time"), looking=control.looking,

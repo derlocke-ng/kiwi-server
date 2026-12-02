@@ -98,6 +98,19 @@ def words(w):
     return out
 
 
+def widest(top, limit):
+    """What makes a page too wide: the innermost widgets that need more than `limit` px, with what they say."""
+    out = []
+    for x in walk(top):
+        if not x.get_mapped() or x.measure(Gtk.Orientation.HORIZONTAL, -1)[0] <= limit:
+            continue
+        if any(c.get_mapped() and c.measure(Gtk.Orientation.HORIZONTAL, -1)[0] > limit for c in list(walk(x))[1:]):
+            continue
+        said = [c.get_label() for c in walk(x) if isinstance(c, (Gtk.Label, Gtk.Button)) and c.get_label()]
+        out.append("%s (%d px): %s" % (type(x).__name__, x.measure(Gtk.Orientation.HORIZONTAL, -1)[0], " | ".join(said)[:160]))
+    return out
+
+
 def sections(listbox):
     row, out = listbox.get_first_child() if listbox is not None else None, []
     while row is not None:
@@ -167,12 +180,64 @@ def script(win):
                     at("the area %s, filtered by %s" % (title, chip.get_label()))
                     chip.set_active(True)
                     yield from settled(200)
-            if not FRESH and key in ("accounts", "access"):     # the made-up network answers for both (madeup.py):
-                said = words(area)                              # people and who asked; groups, devices, a linked network
+            if not FRESH and key in ("accounts", "access", "devices"):  # the made-up network answers for them (madeup.py):
+                said = words(area)                              # people and who asked; groups, devices, a linked network;
+                if key == "devices":                            # people's computers and how the control node sees them
+                    said += [x.get_subtitle() or "" for x in walk(area) if isinstance(x, (Adw.ActionRow, Adw.ExpanderRow))]
+                    said += [x.get_title() or "" for x in walk(area) if isinstance(x, Adw.ActionRow)]
                 for word in {"accounts": ("The accounts", "anna", "Asked for an account", "emil"),
-                             "access": ("family", "guests", "kiwi2", "annas-phone")}[key]:
+                             "access": ("family", "guests", "kiwi2", "annas-phone"),
+                             "devices": ("People's computers", "annas-laptop", "on · Bluefin 43 · VPN kiwi-home · encrypted, opens by rings",
+                                         "runs on annas-laptop's hardware", "a company's computer · has not joined yet",
+                                         "Add a computer…", "Update now", "Apply its profile", "Join command", "Remove")}[key]:
                     if not any(word in s for s in said):
-                        raise RuntimeError("the area %s does not show %r: %s" % (title, word, [s for s in said if s][:12]))
+                        raise RuntimeError("the area %s does not show %r: %s" % (title, word, [s for s in said if s][:16]))
+                if key == "devices":
+                    said = []
+                    area.add_computer("annas-laptop", False, False, None, said.append)
+                    if said != ["annas-laptop is a computer of the network already."]:
+                        raise RuntimeError("a computer added under a name that exists: %s" % said)
+                    real_locked = win.locked       # the secrets locked: said in the rows, and asked again when they open
+                    win.locked = lambda: True
+                    try:
+                        area.fill_people()
+                        rows = [x.get_subtitle() or "" for x in walk(area) if isinstance(x, Adw.ExpanderRow)]
+                    finally:
+                        win.locked = real_locked
+                    if not any("secrets are locked" in s for s in rows):
+                        raise RuntimeError("Devices with the secrets locked says %s" % rows)
+                    win.render_current()
+                    yield from settled(900)
+                    rows = [x.get_subtitle() or "" for x in walk(area) if isinstance(x, Adw.ExpanderRow)]
+                    if not any(s.startswith("on · Bluefin") for s in rows):
+                        raise RuntimeError("Devices after the secrets opened again says %s" % rows)
+                    at("Devices: a computer's join command")
+                    area.join_command("annas-laptop")
+                    yield from settled(700)
+                    d = win.get_visible_dialog()
+                    shown = [x.get_label() for x in walk(d) if isinstance(x, Gtk.Label) and x.get_visible()] if d else []
+                    if not any("api/client/join" in s for s in shown):
+                        raise RuntimeError("the join command's dialog shows %s" % shown)
+                    close_dialogs(win)
+                    at("Devices: Add a computer")
+                    area.add_computer_page()
+                    yield from settled(400)
+                    form = area.nav.get_visible_page()
+                    if form.get_title() != "Add a computer":
+                        raise RuntimeError("Add a computer… opens %r" % form.get_title())
+                    # a name that exists: said in the form, and the button is there again (it stayed on "Adding…")
+                    name = next(x for x in walk(form) if isinstance(x, Adw.EntryRow))
+                    go = next(x for x in walk(form) if isinstance(x, Gtk.Button) and x.get_label() == "Add it")
+                    name.set_text("annas-laptop")
+                    go.emit("clicked")
+                    yield from settled(400)
+                    notes = [x.get_label() for x in walk(form) if isinstance(x, Gtk.Label) and "error" in x.get_css_classes()
+                             and x.get_visible()]
+                    if go.get_label() != "Add it" or not go.get_sensitive() or notes != ["annas-laptop is a computer of the network already."]:
+                        raise RuntimeError("Add a computer refused: the button says %r (usable: %s), the form says %s"
+                                           % (go.get_label(), go.get_sensitive(), notes))
+                    area.nav.pop()
+                    yield 300
 
     for typed, lands in (("time zone", "defaults"), (node, node), ("recov", ":recovery"), ("%s hist" % node[:3], node)):
         at("Find: %r" % typed)                  # Ctrl+K: one field for a machine, an area, a part, a setting, something to do
@@ -220,6 +285,12 @@ def script(win):
     win.update_changes()
     if win.doc.dirty or win.changes.get_visible() or win.doc.get(node, ("hostname",)) != named:
         raise RuntimeError("Discard left the change, or the bar")
+    win.undo_discard()                          # its toast's Undo: the change is back, and the bar with it
+    if not win.doc.dirty or win.doc.get(node, ("hostname",)) != "walk.example" or not win.changes.get_visible():
+        raise RuntimeError("Undo after Discard did not bring the change back")
+    win.discard_changes()
+    if win.doc.dirty or win.doc.get(node, ("hostname",)) != named:
+        raise RuntimeError("Discard after Undo left the change")
     yield from settled(400)
     win.host_stack.set_visible_child_name("overview")
 
@@ -273,6 +344,262 @@ def script(win):
         if not again or again[0].get_active() != want:
             raise RuntimeError("the access rule that was saved is not what the page shows afterwards")
         BASE[0] = threading.active_count()
+    else:               # the made-up rules: a machine's row says what its group's switches give it, as they stand
+        at("Access rules: what a machine's row says")
+        win.select_scope(":access")
+        yield from settled(900)
+        area = win.area_bins["access"].get_child()
+        r = area.rows["family"]                 # Every app is on there (madeup.py), and family is the first group
+        if r["apps"].get_mapped() or not area.rows["guests"].get("fold"):   # five to choose from: each folded to its line
+            raise RuntimeError("Access rules with five groups and networks: a group's switches stand open")
+        r["fold"].set_active(True)
+        yield 300
+        if not r["apps"].get_mapped() or area.rows["guests"]["apps"].get_mapped():
+            raise RuntimeError("Access rules: opening family shows its switches %s, guests' %s"
+                               % (r["apps"].get_mapped(), area.rows["guests"]["apps"].get_mapped()))
+        row = next(x for x in walk(area) if isinstance(x, Adw.ExpanderRow) and x.get_title() == node)
+        said = [row.get_subtitle()]
+        r["apps"].set_active(False)
+        said.append(row.get_subtitle())
+        r["all"].set_active(True)
+        said.append(row.get_subtitle())
+        if said != ["its pages, with Every app", "nothing", "all of it, with Everything on the VPN"]:
+            raise RuntimeError("Access rules: %s's row said %s" % (node, said))
+        win.area_discard("access")
+        yield from settled(900)
+        if win.area_dirty or win.changes.get_visible():
+            raise RuntimeError("Discard left the changed access rules, or the bar")
+
+    at("a machine's settings: only what it sets itself")
+    win.open_settings(node, "")
+    yield from settled(700)
+    form = win.form
+
+    def fields():
+        return [x for x in walk(win.form.page) if hasattr(x, "ks_field")]
+    every = fields()
+    own = [x for x in every if form.sets(x)]
+    if form.only is None or not own or len(own) == len(every):
+        raise RuntimeError("%s's settings: %d rows, %d set by itself" % (node, len(every), len(own)))
+    zone = next(x for x in every if tuple(x.ks_field["path"]) == ("timezone",))
+    if form.sets(zone):
+        raise RuntimeError("the walk wants a machine that takes its time zone from every machine's settings")
+    win.doc.set(node, ("timezone",), "Europe/Berlin")       # set a moment ago, as typing does: it counts at once
+    win.mark_dirty()
+    form.only.set_active(True)
+    yield from settled(300)
+    hidden = [x for x in fields() if not form.sets(x) and x.get_visible()]
+    lost = [x for x in fields() if form.sets(x) and not x.get_visible()]
+    sides = {s.ks_name: s.get_visible() for s in sections(form.side)}
+    picked = form.side.get_selected_row()
+    if hidden or lost or not zone.get_visible() or not any(sides.values()) or all(sides.values()) \
+            or picked is None or not picked.get_visible():
+        raise RuntimeError("only what %s sets itself: %d other rows shown, %d of its own hidden, the time zone set just now %s, "
+                           "sections %s, a section chosen that shows: %s"
+                           % (node, len(hidden), len(lost), "shown" if zone.get_visible() else "hidden", sides,
+                              picked is not None and picked.get_visible()))
+    # "Add or remove…" stays when the machine has a list of parts of its own (the fresh network's first machine
+    # at home has: it serves the ring), and goes when it takes every machine's
+    has_own = win.doc.get(node, (form.role_name(), "modules")) is not None
+    if sides.get("parts") != has_own:
+        raise RuntimeError("only what %s sets itself: Add or remove… is %s, its own list of parts: %s"
+                           % (node, "shown" if sides.get("parts") else "hidden", has_own))
+    win.select_scope(master)                    # the choice holds for the next machine
+    win.host_stack.set_visible_child_name("settings")
+    yield from settled(700)
+    if not win.form.only.get_active() and any(win.form.sets(x) for x in fields()):
+        raise RuntimeError("only what it sets itself did not hold for the next machine")
+    win.open_settings(node, "base:Network")     # a jump to a section shows it: the filter is off for it
+    yield from settled(700)
+    picked = win.form.side.get_selected_row()
+    if win.form.only.get_active() or picked is None or picked.ks_name != "base:Network" or not picked.get_visible() \
+            or [x for x in fields() if not x.get_visible()]:
+        raise RuntimeError("a jump to %s's Network with the filter on: filter %s, section %r, rows hidden: %d"
+                           % (node, win.form.only.get_active(), getattr(picked, "ks_name", None),
+                              len([x for x in fields() if not x.get_visible()])))
+    win.discard_changes()                       # (the time zone set for the look)
+    yield from settled(400)
+    win.host_stack.set_visible_child_name("overview")
+
+    at("what the audit of 1 Dec found")         # each of these did nothing, or something else than it said
+    from kiwiserver import facts as factsmod
+    for name in sorted({a["app"] for todo in factsmod.ACTIONS.values() for a in todo if a.get("app")}):
+        if win.lookup_action(name) is None:     # a button under Needs attention (Recovery, Disk unlock, Backups)
+            raise RuntimeError("Needs attention offers the action %r, which the window does not have" % name)
+    for label, lands in () if FRESH else (("Recovery", ":recovery"), ("Backups", ":backups")):
+        win.select_scope(gui.FLEET)             # Home ▸ Needs attention: the button leads to its area
+        yield from settled(500)
+        button = [x for x in walk(win.fleet_column.widget) if isinstance(x, Gtk.Button) and x.get_label() == label]
+        if not button:
+            raise RuntimeError("Needs attention has no button %s" % label)
+        button[0].emit("clicked")
+        yield from settled(500)
+        if win.current_scope != lands:
+            raise RuntimeError("Needs attention ▸ %s leads to %r" % (label, win.current_scope))
+    if not win.b_add.get_visible():
+        raise RuntimeError("no + in the sidebar's header to add a machine with one click")
+    if not FRESH:           # Home's tiles lead to where their numbers come from
+        win.select_scope(gui.FLEET)
+        yield from settled(500)
+        tiles = {next((c.get_label() for c in walk(b) if isinstance(c, Gtk.Label) and "dim-label" in c.get_css_classes()), ""): b
+                 for b in walk(win.fleet_column.widget) if isinstance(b, Gtk.Button) and "ks-tile-button" in b.get_css_classes()}
+        if not {"machines online", "services running", "to look at"} <= set(tiles):
+            raise RuntimeError("Home's tiles to click: %s" % sorted(tiles))
+        tiles["to look at"].emit("clicked")
+        yield from settled(500)
+        shown = [x.get_label() for x in walk(win.m_body.widget) if isinstance(x, Gtk.Label) and "heading" in x.get_css_classes()]
+        # (the filter is made from the states the counted machines are in: quince and lime want a look, medlar is down)
+        if win.current_scope != ":machines" or win.m_filter.get_text() != "state:down state:warn" or "medlar" not in shown \
+                or "papaya" in shown:
+            raise RuntimeError("the tile 'to look at' leads to %r, filter %r, machines %s"
+                               % (win.current_scope, win.m_filter.get_text(), shown))
+        win.m_filter.set_text("")
+        yield 300
+        lines = [b for b in walk(win.side_counts) if isinstance(b, Gtk.Button)]     # the sidebar's counts by state lead there too
+        down = [b for b in lines if any(isinstance(c, Gtk.Label) and c.get_label() == "not reachable" for c in walk(b))]
+        if not down:
+            raise RuntimeError("the sidebar's foot has no line for the machine that is not reachable (%d lines)" % len(lines))
+        win.select_scope(gui.FLEET)
+        down[0].emit("clicked")
+        yield from settled(500)
+        if win.current_scope != ":machines" or win.m_filter.get_text() != "state:down":
+            raise RuntimeError("the sidebar's count 'not reachable' leads to %r, filter %r" % (win.current_scope, win.m_filter.get_text()))
+        win.m_filter.set_text("")
+        yield 300
+    found = {title for _kind, title, _where, _then in win.find_index()}
+    # (a machine nobody has installed yet has no logins, snapshots or parts to move; Preview it has)
+    for want in ("Preview %s" % node,) + (() if FRESH else ("Logins of %s…" % node, "Snapshots of %s…" % node,
+                                                           "Move a part of %s…" % node)):
+        if want not in found:
+            raise RuntimeError("Find does not know %r" % want)
+    real_locked = win.locked
+    win.locked = lambda: True
+    try:
+        groups = win.sshca_groups()
+    finally:
+        win.locked = real_locked
+    said = [x for g in groups for x in words(g)]
+    if [g.get_title() for g in groups] != ["SSH certificates"] or "Unlock the secrets" not in said:
+        raise RuntimeError("Controllers with the secrets locked: SSH certificates shows %s" % said)
+    if not FRESH:           # Ctrl+S saves an area's changes too (it said Saved and left a changed access rule)
+        win.select_scope(":access")
+        yield from settled(900)
+        area = win.area_bins["access"].get_child()
+        area.rows["family"]["apps"].set_active(False)
+        saved, real_save, real_area = [], win.save, area.save
+        win.save, area.save = (lambda: saved.append("settings") or True), (lambda: saved.append("access"))
+        win.busy = True
+        win.update_changes()
+        grey = [x.get_label() for x in walk(win.changes) if isinstance(x, Gtk.Button) and not x.get_sensitive()]
+        win.busy = False
+        try:
+            win.save_all()
+        finally:
+            win.save, area.save = real_save, real_area
+        if saved != ["access"] or grey:
+            raise RuntimeError("Ctrl+S with a changed access rule saved %s; greyed while a job runs: %s" % (saved, grey))
+        win.select_scope(gui.FLEET)             # and for real, from Home: saved, and one is still on Home
+        yield from settled(400)
+        win.save_all()
+        waited = 0
+        while "access" in win.area_dirty and waited < 30000:
+            yield 500
+            waited += 500
+        yield from settled(900)
+        if "access" in win.area_dirty or win.current_scope != gui.FLEET:
+            raise RuntimeError("Ctrl+S on Home with a changed access rule: still changed %s, one is at %r"
+                               % (sorted(win.area_dirty), win.current_scope))
+        BASE[0] = threading.active_count()
+        adding = win.write_begins("adding walk-laptop")     # one of the app's own commands writes the file: no save over it
+        win.write_ends(win.write_begins("saving the access rules"))    # (two at once: the first to end does not let the app save)
+        quiet = list(win.doc.get("lime", ("quiet",)) or [])
+        try:
+            kept = win.save()
+            win.leave_out("lime", "disk-plain")     # (Leave it out saves by itself: the same)
+        finally:
+            win.write_ends(adding)
+        if win.writing():
+            raise RuntimeError("the app still thinks something writes the network's file: %s" % win.writing())
+        if kept is not False or list(win.doc.get("lime", ("quiet",)) or []) != quiet:
+            raise RuntimeError("the app saved while one of its commands was writing the network's file (Save: %r, Leave it out: %s)"
+                               % (kept, win.doc.get("lime", ("quiet",))))
+        win.doc.set(node, ("hostname",), "walk.example")    # Discard's Undo ends with a save: it would undo that too
+        win.mark_dirty()
+        win.discard_changes()
+        undo = win.undo_discard
+        saved_now = win.save()
+        if not saved_now or win.undo_discard is not None:
+            raise RuntimeError("after a save, Discard's Undo is still offered (saved: %s)" % saved_now)
+        undo()
+        if win.doc.dirty or win.doc.get(node, ("hostname",)) == "walk.example":
+            raise RuntimeError("Undo after a save brought the discarded change back")
+        yield from settled(900)
+        win.last_seen["ghost"] = 1              # the same network read again forgets a machine that is gone from its file
+        win.open_path(FLEET, sync=False)
+        yield from settled(1500)
+        if "ghost" in win.last_seen or not win.status:
+            raise RuntimeError("the network read again: a machine that is gone is still known (%s), or nothing is (%d)"
+                               % ("ghost" in win.last_seen, len(win.status)))
+        BASE[0] = threading.active_count()
+    if FRESH:               # a person's computer, for real: into the network's file and out again (no VPN: no master runs)
+        at("Devices: a computer added and removed")
+        win.select_scope(":devices")
+        yield from settled(700)
+        area = win.area_bins["devices"].get_child()
+        area.add_computer("walk-laptop", False, False, None)
+        waited = 0
+        while "walk-laptop" not in (win.doc.data.get("clients") or {}) and waited < 30000:
+            yield 500
+            waited += 500
+        yield from settled(900)
+        area = win.area_bins["devices"].get_child()
+        rows = {x.get_title(): x.get_subtitle() for x in walk(area) if isinstance(x, Adw.ExpanderRow)}
+        if "walk-laptop" not in rows or "control node" not in rows["walk-laptop"]:
+            raise RuntimeError("a computer added: the file has %s, Devices shows %s" % (win.doc.data.get("clients"), rows))
+        area.remove_computer("walk-laptop")
+        waited = 0
+        while "walk-laptop" in (win.doc.data.get("clients") or {}) and waited < 30000:
+            yield 500
+            waited += 500
+        yield from settled(900)
+        if "walk-laptop" in (win.doc.data.get("clients") or {}):
+            raise RuntimeError("a computer removed is still in the network's file")
+        BASE[0] = threading.active_count()
+
+    at("install media without the tools")       # offered where it fails, not left in an output nobody has open
+    win.after_spawn(1, "error: xorriso is not installed and the toolchain image x is missing — run: kiwi-server toolchain build\n",
+                    ["build", FLEET, node])
+    yield from settled(400)
+    d = win.get_visible_dialog()
+    if d is None or "tools for install media" not in (d.get_heading() if hasattr(d, "get_heading") else ""):
+        raise RuntimeError("install media failed for lack of the tools: no offer to build them (%r)" % d)
+    close_dialogs(win)
+    yield 300
+    ran, real = [], win.spawn                   # the tools' build failed: the media are NOT tried again (they were, in a loop)
+    win.spawn = lambda args, msg: ran.append(list(args))
+    try:
+        win._media_after_tools = ["build", FLEET, node]
+        win.after_spawn(1, "error: no podman\n", ["toolchain", "build"])
+        failed = list(ran)
+        win._media_after_tools = ["build", FLEET, node]
+        win.after_spawn(0, "", ["toolchain", "build"])
+    finally:
+        win.spawn = real
+    if failed or ran != [["build", FLEET, node]] or getattr(win, "_media_after_tools", None):
+        raise RuntimeError("after the tools' build: a failed one started %s, a good one %s" % (failed, ran))
+    yield from settled(400)
+
+    at("a job while another runs")              # said, not dropped without a word
+    said = []
+    win.toasts.add_toast = lambda toast: said.append(toast.get_title())     # (on the object, in front of its class's)
+    win.busy, win._busy_msg = True, "Applying %s…" % node
+    try:
+        win.spawn(["status", FLEET], "Checking…")
+    finally:
+        win.busy, win._busy_msg = False, ""
+        del win.toasts.add_toast
+    if said != ["Applying %s is still running. Press this again when it is done." % node]:
+        raise RuntimeError("a job started while another runs said %s" % said)
 
     at("the first set-up: what the app runs")   # never a command that could make media or install at a hoster
     ran, real = [], win.spawn
@@ -484,10 +811,27 @@ def script(win):
             if bool(shown(text)) != there:
                 raise RuntimeError("a %s window: the column %s is %s" % (size, text, "shown" if shown(text) else "not shown"))
         if compact:
-            for scope in (node, ":services", ":controllers", ":devices", gui.FLEET, ":machines"):
-                at("a narrow window, %s" % scope)
-                win.select_scope(scope)
-                yield from settled()
+            # every place fits the narrowest window the app asks for (480): a page wider than that is cut
+            # on the right, its buttons with it (one wide page once cut all of them: the stack of pages
+            # was as wide as its widest)
+            places = [gui.FLEET if key == "home" else "defaults" if key == "settings" else ":" + key
+                      for key, _t, _p, _g in gui.areasmod.keys()] + [node, master]
+            for scope in places:
+                for tab in ("overview", "services", "settings", "backups", "history") if scope in (node, master) else (None,):
+                    at("a narrow window, %s%s" % (scope, " " + tab if tab else ""))
+                    win.select_scope(scope)
+                    if tab:
+                        win.host_stack.set_visible_child_name(tab)
+                    yield from settled()
+                    # (the page beside the sidebar: in a window that narrow the sidebar is folded away,
+                    # which this window, said to be narrow, is not)
+                    least = win.content_page.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+                    if least > 480:
+                        raise RuntimeError("a narrow window: %s%s needs %d px, the window may be 480. Too wide: %s"
+                                           % (scope, " " + tab if tab else "", least, "; ".join(widest(win.content_page, 440)[:5])))
+            win.host_stack.set_visible_child_name("overview")
+            win.select_scope(":machines")
+            yield from settled()
 
 
 def main():
@@ -499,6 +843,8 @@ def main():
         if win is not None:                     # no "unsaved changes" question on the way out
             win.doc.dirty = False
             win.busy = False
+        if os.environ.get("KIWI_WALK_PLACES"):      # each place by name: to see what a change to the walk added
+            print("\n".join("  " + s for s in SEEN))
         print("app-walk: %d places" % len(SEEN))
         for e in ERRORS:
             print("\nERROR %s" % e)

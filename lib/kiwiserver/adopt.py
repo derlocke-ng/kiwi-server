@@ -319,7 +319,7 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None):
     if new_host_key:
         forget_host_key(login, runner)
     with tempfile.TemporaryDirectory(prefix="kiwi-adopt-", dir=remote.ram_folder()) as tmp:
-        env = None
+        env = remote.no_desktop_askpass()     # on this terminal, never the desktop's dialog
         if password is not None:            # no terminal: ssh asks the launcher, which reads it from RAM
             env = remote.askpass_env(password, tmp)
         # one connection, its password asked once; the host key goes to the fleet's known_hosts
@@ -335,7 +335,7 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None):
         if password is not None:
             opts += ["-o", "NumberOfPasswordPrompts=1", "-o", "BatchMode=no"]
         r = runner(["ssh"] + opts + [login, "rm -rf %s && mkdir -m 0700 %s && tar -xz -C %s" % (dest, dest, dest)],
-                   input=bundle(host), **({"env": env} if env else {}))
+                   input=bundle(host), env=env)
         if r.returncode != 0:
             raise KiwiError("%s: could not copy the adopt files to %s (a board flashed again shows a new "
                             "host key: --new-host-key forgets the old one)" % (host.name, login))
@@ -346,7 +346,8 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None):
             r = runner(["ssh"] + opts + [login, cmd], input=(password + "\n").encode(), env=env)
         else:
             util.say("%s: taking it over (sudo may ask for the password of %s)" % (host.name, user[0]))
-            r = runner(["ssh", "-t"] + opts + [login, "%ssh %s/adopt.sh; rc=$?; %srm -rf %s; exit $rc" % (sudo, dest, sudo, dest)])
+            r = runner(["ssh", "-t"] + opts + [login, "%ssh %s/adopt.sh; rc=$?; %srm -rf %s; exit $rc" % (sudo, dest, sudo, dest)],
+                       env=env)
         runner(["ssh"] + opts + ["-O", "exit", login], capture_output=True)
         if r.returncode != 0:
             raise KiwiError("%s: the adopt script exited with %d" % (host.name, r.returncode))

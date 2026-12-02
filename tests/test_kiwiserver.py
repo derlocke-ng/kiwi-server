@@ -3080,6 +3080,43 @@ class TestRouter(Base):
             self.assertEqual(cli.main(["openwrt", f.path, "--via", "d"]), 1)   # d has no static LAN address
         self.assertIn("static LAN address", err.getvalue())
 
+    def test_a_router_counts_as_done_only_when_its_script_ran(self):
+        """Add a machine, A router (2 Dec 2026, the lab): the password comes first on stdin, a run without
+        one never pops the desktop's password dialog, and a refused login is a failure, not a 255 taken
+        for the router's network coming back."""
+        write(os.path.join(self.tmp, "secrets", "router.conf"), WG_CONF)
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "gate": {"role": "master", "target": "debian", "master": self.master()}}})
+        from io import StringIO
+        import contextlib
+        seen = []
+
+        def fake(stdout_text, rc):
+            def run(argv, **kw):
+                seen.append(kw.get("env") or {})
+                return types.SimpleNamespace(returncode=rc, stdout=stdout_text.encode())
+            return run
+        argv = ["openwrt", f.path, "--wireguard", "secrets/router.conf", "--apply", "root@10.79.0.1"]
+        for text, rc, want in (("", 255, 1),                                  # the login refused: nothing ran
+                               ("KIWI-ON-THE-ROUTER\ndone\n", 255, 0),        # ran, its network came back anew
+                               ("KIWI-ON-THE-ROUTER\n", 1, 1)):               # ran and failed
+            out, err = StringIO(), StringIO()
+            with mock.patch.object(cli.subprocess, "run", fake(text, rc)), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(cli.main(argv), want, (text, rc, err.getvalue()))
+            self.assertNotIn("KIWI-ON-THE-ROUTER", out.getvalue())
+            if not text:
+                self.assertIn("did not let us in", err.getvalue())
+        self.assertEqual(seen[0].get("SSH_ASKPASS_REQUIRE"), "never")          # no password: never the desktop's dialog
+        seen.clear()
+        with mock.patch.object(cli.subprocess, "run", fake("KIWI-ON-THE-ROUTER\n", 0)), \
+                mock.patch.object(cli.sys, "stdin", StringIO("kiwilab1\n")), \
+                mock.patch.dict(os.environ, {"KIWI_SERVER_BIN": os.path.join(ROOT, "bin", "kiwi-server")}), \
+                contextlib.redirect_stdout(StringIO()), contextlib.redirect_stderr(StringIO()):
+            self.assertEqual(cli.main(argv + ["--password-stdin"]), 0)
+        self.assertEqual(seen[0].get("SSH_ASKPASS_REQUIRE"), "force")
+        self.assertTrue(seen[0].get("KIWI_ASKPASS_FILE"))
+
     def test_apply_uses_the_fleets_own_key(self):
         # admin.ssh_keys names secrets/admin.pub and the private key lies next to it:
         # ssh offers that key and no other (the agent may hold keys the machines never saw)

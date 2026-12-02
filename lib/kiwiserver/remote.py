@@ -441,3 +441,10 @@ def askpass_env(password, folder):
 def ram_folder():
     """Where a secret of one run may lie: RAM (XDG_RUNTIME_DIR, /dev/shm), else the system's temp."""
     return os.environ.get("XDG_RUNTIME_DIR") or ("/dev/shm" if os.path.isdir("/dev/shm") else None)
+
+
+def no_desktop_askpass():
+    """The environment for an ssh that may ask for a password: on its terminal, never through the
+    desktop's own password dialog (SSH_ASKPASS of the session), which a run without a terminal
+    popped up on the person's screen (2 Dec 2026)."""
+    return dict(os.environ, SSH_ASKPASS_REQUIRE="never")

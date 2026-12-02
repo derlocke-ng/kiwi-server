@@ -3506,6 +3506,13 @@ def fleet_facts(fleet, roles, ms, r=None):
 
 
 def cmd_openwrt(args):
+    # the router's password before anything else runs: the enrolment below read the same stdin, and ssh,
+    # finding none, asked the desktop's own password dialog (2 Dec 2026)
+    password = None
+    if getattr(args, "password_stdin", False):
+        password = sys.stdin.readline().rstrip("\n")
+        if not password:
+            raise KiwiError("--password-stdin: no password on stdin")
     fleet, roles, ms = load(args)
     domain, master_ip, mesh, wg_mtu = fleet_facts(fleet, roles, ms)
     if not master_ip and not args.via:
@@ -3541,17 +3548,25 @@ def cmd_openwrt(args):
     # run on the router itself (Add a machine, A router): its root login, its password given once
     if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}@[0-9.]+", args.apply):
         raise KiwiError("--apply takes the router's login, like root@192.168.1.1")
-    password = sys.stdin.readline().rstrip("\n") if args.password_stdin else None
     import tempfile
     with tempfile.TemporaryDirectory(prefix="kiwi-router-", dir=remote.ram_folder()) as tmp:
-        env = remote.askpass_env(password, tmp) if password else None
+        env = remote.askpass_env(password, tmp) if password else remote.no_desktop_askpass()
         opts = ["-o", "ConnectTimeout=15", "-o", "StrictHostKeyChecking=accept-new", "-o", "IdentitiesOnly=yes"] + remote.jump_opts()
         if remote.KNOWN_HOSTS:
             opts += ["-o", "UserKnownHostsFile=%s" % remote.KNOWN_HOSTS]
         util.say("the router at %s: its script runs there" % args.apply.split("@", 1)[1])
-        r = subprocess.run(["ssh"] + opts + [args.apply, "cat > /tmp/kiwi.sh && sh /tmp/kiwi.sh; rc=$?; rm -f /tmp/kiwi.sh; exit $rc"],
-                           input=script.encode(), env=env)
-    if r.returncode not in (0, 255):        # (255: its network came back anew under the session, as the script ends)
+        r = subprocess.run(["ssh"] + opts + [args.apply, "echo KIWI-ON-THE-ROUTER; cat > /tmp/kiwi.sh && sh /tmp/kiwi.sh; "
+                                                         "rc=$?; rm -f /tmp/kiwi.sh; exit $rc"],
+                           input=script.encode(), env=env, stdout=subprocess.PIPE)
+    out = r.stdout.decode(errors="replace")
+    sys.stdout.write(out.replace("KIWI-ON-THE-ROUTER\n", ""))
+    reached = "KIWI-ON-THE-ROUTER" in out
+    # 255 after the script started: its network came back anew under the session, as the script ends; before
+    # it, the login failed (its password), and nothing was done there
+    if not reached:
+        raise KiwiError("the router at %s did not let us in (its root password?): nothing was changed there"
+                        % args.apply.split("@", 1)[1])
+    if r.returncode not in (0, 255):
         raise KiwiError("the script on the router exited with %d" % r.returncode)
     util.say("the router is on your VPN: its LAN reaches the network")
 

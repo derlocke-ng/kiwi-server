@@ -62,7 +62,9 @@
   `module_sources` before `hosts`; Access rules and Module sources leave another network alone
   that was opened while they ran.
 - **A drill for the fleet file's text** (`tests/drills/fleet-file-layouts.py`): machines added to and
-  taken out of 1,600 layouts of a file; each time the rest must stay as it was.
+  taken out of 1,600 layouts of a file; each time the rest must stay as it was, and each emptied
+  file takes a machine again. And 18 files written in unusual ways: each is written right or
+  refused with the file untouched.
 - **The app, after a sixth check:** a failed build of the tools for install media no longer starts
   the media job again (the offer came back in a loop); Module sources, with settings changed
   meanwhile, says what it did also to whoever stayed on the page where the setting was typed, in

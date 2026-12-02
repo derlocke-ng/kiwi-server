@@ -95,6 +95,18 @@ last backup and when it last got its role. The parts are named short there
 (Nextcloud), Ad blocker (Pi-hole), VPN connection). A smaller window shows
 fewer columns. A click on a row opens the machine.
 
+A site is where a machine reports from: what sees the same router stands at
+the same place, and a place is called what most of its machines have as their
+site in their settings. A machine carried elsewhere is listed there, marked
+*moved here*; one that reports nothing yet is listed where its settings say.
+Under each site's machines are the people's computers that stand there, each
+as *Desktop* or *Managed desktop* (a company's computer), on, away or not
+joined yet, with its system; one at a place no machine stands at is under
+*elsewhere*. A click on a desktop opens its entry under Devices, where it is
+updated, gets its profile again, its join command, or is removed. *Add a
+machine* has *A desktop…* for a new one. `role:desktop` shows the desktops
+alone; a filter by state or part is about the machines.
+
 Above the table:
 
 - **The counts** (*8 machines*, *1 not reachable*, *2 want a look*): a click

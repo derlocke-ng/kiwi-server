@@ -179,6 +179,10 @@ def script(win):
     win.render_machines()
     yield 400
     yield from shot("20-machines-filtered", win)
+    win.m_filter.set_text("role:desktop")          # people's computers, the group under the machines
+    win.render_machines()
+    yield from settled(700)
+    yield from shot("22-machines-desktops", win)
     win.m_filter.set_text("")
     win.render_machines()
     yield 300

@@ -60,6 +60,78 @@ def short(name, title=""):
     return m.group(1).strip() if m else title
 
 
+# People's computers (`clients:`) in the Machines table, at the site they stand at, under its
+# machines: what they are, whether they are on, their system. What is done with one is under Devices.
+DESKTOP_STATE = {"on": ("on", "ok"), "away": ("away", "dim"), "never": ("not joined", "dim")}
+ELSEWHERE = "elsewhere"     # a place no machine of the network stands at (a laptop on the road)
+
+
+def desktops(clients, reports=None, why=""):
+    """[{name, kind, state, level, system, line, place}] by name. `clients`: {name: its block};
+    `reports`: {name: its last report} from the control node, None when not asked yet or not to be
+    had (`why` says so). Their site comes from where().
+    """
+    out = []
+    for name in sorted(clients or {}):
+        block = clients[name] if isinstance(clients[name], dict) else {}
+        report = (reports or {}).get(name) if isinstance(reports, dict) else None
+        facts = (report or {}).get("facts") or {}
+        if report is None:
+            words, level = ("–", "dim")
+        else:
+            words, level = DESKTOP_STATE.get(report.get("state"), (str(report.get("state") or "?"), "dim"))
+        out.append({"name": name, "kind": "Managed desktop" if block.get("kind") == "managed" else "Desktop",
+                    "state": words, "level": level, "system": str(facts.get("os") or ""), "place": str(facts.get("place") or ""),
+                    "line": why if report is None else "runs on %s's hardware" % report["box_of"] if report.get("box_of") else ""})
+    return out
+
+
+def where(machines, desks=()):
+    """Where each machine and desktop stands, worked out from where it reports from (the owner, 2 Dec
+    2026: "as dynamic as possible", because nodes move too). Each agent reports its router's card,
+    summed (`place`), and a machine its own card too (`here`): what sees the same router stands at
+    the same place, and what has a gateway node as its router stands where that node stands. A place
+    is called what most machines reporting from it have as their written site (`network.site`).
+    A machine that reports no place stands where it is written; a desktop at a place no machine stands
+    at is `elsewhere`. Masters stay a group of their own. Sets m["site"] and m["written_site"],
+    and d["site"] for each desktop."""
+    parent = {}
+
+    def find(p):
+        parent.setdefault(p, p)
+        while parent[p] != p:
+            parent[p] = parent[parent[p]]
+            p = parent[p]
+        return p
+
+    def facts(m):
+        return m.get("facts") if isinstance(m.get("facts"), dict) else {}
+    standing = [m for m in machines if not is_master(m)]
+    for m in standing:
+        place, here = str(facts(m).get("place") or ""), str(facts(m).get("here") or "")
+        if place:
+            find(place)
+            if here and here != place:      # what has this machine as its router stands where it stands
+                parent[find(here)] = find(place)
+    votes = {}
+    for m in standing:
+        place = str(facts(m).get("place") or "")
+        if place:
+            site = str(m.get("site") or "home")
+            votes.setdefault(find(place), {}).setdefault(site, 0)
+            votes[find(place)][site] += 1
+    named = {root: sorted(v.items(), key=lambda kv: (-kv[1], kv[0].lower()))[0][0] for root, v in votes.items()}
+    for m in machines:
+        m["written_site"] = str(m.get("site") or "home")
+        place = str(facts(m).get("place") or "")
+        if not is_master(m) and place and find(place) in named:
+            m["site"] = named[find(place)]
+    for d in desks:
+        place = d.get("place") or ""
+        d["site"] = named.get(find(place), ELSEWHERE) if place and place in parent else ELSEWHERE
+    return machines, list(desks)
+
+
 def parts_first(modules):
     """A machine's parts with the telling ones first. The table's column shows the start of the
     list: in the order they are set up, every row began with "VPN connection, Web address"."""
@@ -140,28 +212,44 @@ def toggled(q, key, value):
     return " ".join(rest if mine in [w.lower() for w in words] else rest + [mine])
 
 
-def table(machines, q="", titles=None):
+def desk_match(d, f):
+    """Does this desktop pass the filter? By its name, its site, role:desktop; a filter by state or
+    part is about the machines."""
+    if f["state"] or f["part"] or [r for r in f["role"] if r != "desktop"]:
+        return False
+    if f["site"] and not any(v in slug(d.get("site")) for v in f["site"]):
+        return False
+    return all(w in d["name"].lower() for w in f["text"])
+
+
+def table(machines, q="", titles=None, desks=()):
     """{all, shown, counts, groups, q, filtered}: every machine with its state (`st`), the ones
-    the filter leaves, the counts of all of them, and the shown ones by site."""
+    the filter leaves, the counts of all of them, and the shown ones by site, each site's desktops
+    (`desks`, with their site from where()) under its machines."""
     for m in machines:
         m["st"] = state(m)
     f = parse(q)
     shown = [m for m in machines if match(m, f, titles)]
+    seen = [d for d in desks if desk_match(d, f)]
     # the masters are a group of their own, above the sites (the owner, 20 Nov 2026): a master is
     # the network's middle, mostly a rented server, not one of the machines "at home"
     by = {}
     for m in shown:
         by.setdefault((0, MASTERS) if is_master(m) else (1, m.get("site") or "home"), []).append(m)
+    for d in seen:                  # (a place nobody stands at comes last)
+        by.setdefault((2, ELSEWHERE) if d.get("site") == ELSEWHERE else (1, d.get("site") or "home"), [])
     order = {k: i for i, (k, _one, _many, _level) in enumerate(STATES)}
     groups = []
     for first, site in sorted(by, key=lambda k: (k[0], k[1].lower())):
         ms = sorted(by[(first, site)], key=lambda m: (order[m["st"]], bool(m.get("standby_of")), m["name"]))
+        ds = [] if first == 0 else [d for d in seen if (d.get("site") or "home") == site]
         c = counts(ms)
-        groups.append({"site": site, "slug": slug(site), "machines": ms, "counts": c, "masters": first == 0,
-                       "level": c[0]["level"] if c else "plain", "fine": all(x["key"] == "ok" for x in c)})
+        groups.append({"site": site, "slug": slug(site), "machines": ms, "desktops": ds, "counts": c, "masters": first == 0,
+                       "level": c[0]["level"] if c else "plain", "fine": bool(ms) and all(x["key"] == "ok" for x in c)})
     return {"all": len(machines), "shown": len(shown), "counts": counts(machines), "groups": groups,
-            "q": " ".join(str(q or "").split()), "filtered": len(shown) != len(machines),
-            "sites": sorted({m.get("site") or "home" for m in machines}, key=lambda s: s.lower())}
+            "q": " ".join(str(q or "").split()), "filtered": len(shown) != len(machines) or len(seen) != len(desks),
+            "desks": len(seen), "sites": sorted({m.get("site") or "home" for m in machines} | {d.get("site") for d in desks if d.get("site")},
+                                               key=lambda s: s.lower())}
 
 
 def device_table(rows, q=""):

@@ -39,6 +39,11 @@ for i in $(ip -o link show type wireguard 2>/dev/null | awk -F': ' '{print $2}' 
     echo "vpn $i $(ip -o -4 addr show dev "$i" 2>/dev/null | awk '{print $4}' | head -n 1)"
 done
 r=$(ip -o route get 1.1.1.1 2>/dev/null | grep -o 'dev [^ ]*' | cut -d' ' -f2); [ -n "$r" ] && echo "route $r"
+# where it stands: its router's card summed as the network's machines sum theirs (the main table: a VPN
+# that takes all traffic routes it by rules, the home's router stays there). No router (only a tunnel): none
+gw=$(ip -4 route show default table main 2>/dev/null | awk '$1 == "default" && $2 == "via" {print $3; exit}')
+gm=$([ -n "$gw" ] && ip neigh show "$gw" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "lladdr") {print tolower($(i + 1)); exit}}')
+[ -n "$gm" ] && echo "place $(printf '%%s\n%%s' "$(cat "$d/salt")" "$gm" | sha256sum | cut -c1-16)"
 echo "crypt $(lsblk -rno TYPE 2>/dev/null | grep -c '^crypt$')"
 if command -v clevis >/dev/null 2>&1; then
     n=0; for dev in $(lsblk -rpno NAME,FSTYPE 2>/dev/null | awk '$2 == "crypto_LUKS" {print $1}'); do
@@ -550,7 +555,7 @@ def parse(text):
             out["vpn"].append({"link": link[:32], "address": addr[:64]})
         elif k in ("uptime", "crypt", "clevis") and v.isdigit():
             out[k] = int(v)
-        elif k in ("box", "os", "os_id", "kernel", "hostname", "route", "updates", "agent", "profile", "unlock", "kind"):
+        elif k in ("box", "os", "os_id", "kernel", "hostname", "route", "updates", "agent", "profile", "unlock", "kind", "place"):
             out[k] = v[:200]
     return out
 
@@ -567,20 +572,24 @@ def keep(folder, name, body):
 
 
 def rows(folder, clients, boxes=None, now=None):
-    """[{name, state, seen, facts, box_of}] for the page and `kiwi-server clients`: its last report,
+    """[{name, state, seen, facts, box_of, kind}] for the page and `kiwi-server clients`: its last report,
     whether it is of now, and the machine of the fleet whose box it runs on (`boxes`: {sum: name})."""
     now = now if now is not None else time.time()
     out = []
+
+    def kind(name):             # "managed", or "" (its block in the fleet file)
+        block = clients.get(name) if isinstance(clients, dict) else None
+        return str((block or {}).get("kind") or "") if isinstance(block, dict) else ""
     for name in sorted(clients):
         path = report_path(folder, name)
         try:
             came = os.path.getmtime(path)
             facts = parse(util.read_text(path))
         except OSError:
-            out.append({"name": name, "state": "never", "seen": None, "facts": {}, "box_of": None})
+            out.append({"name": name, "state": "never", "seen": None, "facts": {}, "box_of": None, "kind": kind(name)})
             continue
         out.append({"name": name, "state": "on" if now - came <= FRESH else "away", "seen": int(came), "facts": facts,
-                    "box_of": (boxes or {}).get(facts.get("box"))})
+                    "box_of": (boxes or {}).get(facts.get("box")), "kind": kind(name)})
     return out
 
 

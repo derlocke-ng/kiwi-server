@@ -5,6 +5,15 @@
 - **A node is called Node.** The Machines table, a machine's page and the settings said "Home
   server (node)" where the master is "Master"; with a role of its own, "Node (gateway)" and
   "Node (cloud)".
+- **Sites are worked out from where machines report from.** Each machine's and each desktop's
+  agent reports the router it sees, summed with the network's salt (nothing leaves the network
+  that says which router). What sees the same router stands at the same place; what has a
+  gateway node as its router stands where that node stands; a place is called what most of its
+  machines have as `network.site`. The Machines table (app and control page) lists a machine
+  where it reports from, marked *moved here* when its settings name another site, and each
+  site's people's computers under its machines (*Desktop*, *Managed desktop*); a desktop at a
+  place no machine stands at is under *elsewhere*. Only the view follows this so far:
+  wake-on-LAN, unlock on the LAN and the runbook's `site:` keep the written site.
 - **A fixed address asks for the router's address when nobody knows it.** A machine added or
   taken in with a fixed address takes the router from the machines the network has, or from this
   computer's own home network. Where neither knows it (the control page, in a network of a master

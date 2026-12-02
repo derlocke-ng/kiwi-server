@@ -4904,7 +4904,8 @@ class DeviceDialog(Area):
             # a computer opens to what one can do with it, each with a sentence (four buttons do not fit its row)
             row = Adw.ExpanderRow(use_markup=False, title=name, subtitle_lines=3,
                                   subtitle=self.computer_line(have[name], report,
-                                                              why or ("no report of it yet" if reports is not None else "")))
+                                                              why or ("no report of it yet" if reports is not None else "")),
+                                  expanded=name == self.win.open_computer)      # (asked for from the Machines table)
 
             def do(title, text, label, then, row=row):
                 r = Adw.ActionRow(use_markup=False, title=title, subtitle=text, subtitle_lines=3)
@@ -4965,6 +4966,10 @@ class DeviceDialog(Area):
         full = Adw.SwitchRow(title="Everything through the VPN",
                              subtitle="Off: only the network goes through it, and its Internet stays as it is")
         g.add(full)
+        managed = Adw.SwitchRow(title="A managed desktop",
+                                subtitle="A company's computer: its people log in with the network's accounts and are "
+                                         "no admins on it. Off: its person is its admin")
+        g.add(managed)
         vpn.connect("notify::active", lambda *_: [w.set_sensitive(vpn.get_active()) for w in (group, full) if w is not None])
         box.append(g)
         note = Gtk.Label(wrap=True, xalign=0, visible=False, css_classes=["error"])
@@ -4994,7 +4999,8 @@ class DeviceDialog(Area):
                 go.set_label("Add it")
                 go.set_sensitive(bool(clean()))
             self.add_computer(clean(), vpn.get_active(), full.get_active(),
-                              self.groups[group.get_selected()] if group is not None else None, failed)
+                              self.groups[group.get_selected()] if group is not None else None, failed,
+                              managed=managed.get_active())
         go.connect("clicked", start)
         name.connect("entry-activated", start)
         box.append(go)
@@ -5040,7 +5046,7 @@ class DeviceDialog(Area):
             GLib.idle_add(done)
         threading.Thread(target=work, daemon=True).start()
 
-    def add_computer(self, name, vpn, full, group, failed=None):
+    def add_computer(self, name, vpn, full, group, failed=None, managed=False):
         """`kiwi-server client add`: into the network's file (and onto the VPN), then its join command."""
         win, path = self.win, self.win.doc.path
         failed = failed or win.toast
@@ -5053,7 +5059,7 @@ class DeviceDialog(Area):
         if name in win.doc.hosts():
             return failed("%s is a machine of the network: a computer needs another name." % name)
         args = ["client", "add", path, name] + ((["--vpn"] + (["--full"] if full else []) + (["--group", group] if group else []))
-                                                if vpn else [])
+                                                if vpn else []) + (["--managed"] if managed else [])
 
         def then(rc, why, _err, written):
             if rc != 0 and not written:
@@ -5553,6 +5559,9 @@ class Window(Adw.ApplicationWindow):
         self.status = {}          # `list --porcelain` by host: what the fleet file and the output say
         self.fleet_info = {}      # the same answer's domain, mesh and master
         self.live = {}            # `status --porcelain` by host: what the machines say
+        self.computer_reports = None    # people's computers by name, as the control node last heard of them (None: not asked)
+        self.computer_why = ""          # why there is no such answer
+        self.open_computer = None       # the computer whose entry under Devices opens next
         self.on_network = None    # do the network's names open from this computer? None: not looked yet
         self.last_seen = {}       # host: when it last answered
         self.store = {}           # `secrets status --porcelain`
@@ -5592,7 +5601,7 @@ class Window(Adw.ApplicationWindow):
                          ("stack-host", self.show_stack), ("folder-host", self.open_folder),
                          ("remove-host", self.remove_host_dialog),
                          ("access", lambda: self.doc.path and self.select_scope(":access")), ("take-in", self.take_in_dialog),
-                         ("add-host", self.add_host_dialog),
+                         ("add-host", self.add_host_dialog), ("add-desktop", self.add_desktop),
                          ("help", lambda: self.select_scope(":help") if self.doc.path else self.help_dialog()),
                          ("machines", lambda: self.doc.path and self.select_scope(":machines")),
                          ("accounts", lambda: self.doc.path and self.select_scope(":accounts")),
@@ -6283,6 +6292,7 @@ class Window(Adw.ApplicationWindow):
             # come: emptied, every page stood without its groups, states and counts for that moment, and a page
             # made in it (Devices after a computer was added) kept the gap: no "Who is it for?"
             self.status, self.fleet_info, self.live, self.last_seen, self.store = {}, {}, {}, {}, {}
+            self.computer_reports, self.computer_why, self.open_computer = None, "", None
             self.checked = None
         else:                   # (a machine removed and added again under its name is a new one, not the one seen
             # before. A master's standby is no machine of the file and stays: the listing names it)
@@ -7071,6 +7081,7 @@ class Window(Adw.ApplicationWindow):
         add = Gio.Menu()
         add.append("A new machine…", "win.add-host")
         add.append("Take in a waiting machine…", "win.take-in")
+        add.append("A desktop…", "win.add-desktop")
         line.append(Gtk.MenuButton(label="Add a machine", menu_model=add))
         every, small = Gio.Menu(), Gio.Menu()
         small.append("Update everything…", "win.update-all")
@@ -7115,12 +7126,17 @@ class Window(Adw.ApplicationWindow):
                         "modules": st.get("modules") or [], "phase": self.phase_of(h), "stage": live.get("stage") or "",
                         # (it runs and its settings are not in order: "has a problem", as its page says, not "fine")
                         "state": "unknown" if self.locked() else "bad" if self.phase_of(h) == "invalid" and not self.is_new(h)
-                        else live.get("state") or "unknown", "locked": bool(live.get("locked"))})
+                        else live.get("state") or "unknown", "locked": bool(live.get("locked")),
+                        "facts": {} if self.locked() else live.get("facts") or {}})     # (where it reports from: machtable.where)
         return out
 
     def render_machines(self):
         ms = self.table_machines()
-        t = machtable.table(ms, self.m_filter.get_text(), self.part_titles())
+        raw = self.doc.data.get("clients")
+        desks = machtable.desktops({str(n): b for n, b in raw.items()} if isinstance(raw, dict) else {},
+                                   None if self.locked() else self.computer_reports, "" if self.locked() else self.computer_why)
+        machtable.where(ms, desks)          # where each one stands, from where it reports from
+        t = machtable.table(ms, self.m_filter.get_text(), self.part_titles(), desks)
         # what is ticked is what one sees: a machine the filter hides is not acted on behind one's back
         self.ticked &= {m["name"] for g in t["groups"] for m in g["machines"] if m["phase"] not in machtable.FRESH}
         child = self.m_counts.get_first_child()
@@ -7146,7 +7162,7 @@ class Window(Adw.ApplicationWindow):
         parts = [self.site_group(g, cols) for g in t["groups"]]
         if not ms:
             parts.append(caption("No machines yet. Add a machine starts with a new one."))
-        elif not t["shown"]:
+        elif not t["shown"] and not t["desks"]:
             none = caption("No machine matches. A filter is words like state:down, site:NAME, part:NAME, role:node, "
                            "or a part of a machine's name; several narrow it down.")
             none.set_wrap(True)
@@ -7155,11 +7171,49 @@ class Window(Adw.ApplicationWindow):
         self.m_body.show(parts)
         self.update_m_bar()
 
+    def desktop_row(self, d, cols):
+        """A person's computer in its site's group, under the machines: what it is (Desktop, Managed
+        desktop), whether it is on, its system. A click opens its entry under Devices, where what one
+        does with it is."""
+        who = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, hexpand=True, valign=Gtk.Align.CENTER)
+        who.append(Gtk.Label(label=d["name"], xalign=0, css_classes=["heading"]))
+        who.append(caption(d["kind"]))
+        state = Gtk.Box(valign=Gtk.Align.CENTER)
+        state.set_size_request(112, -1)
+        state.append(pill("secrets locked" if self.locked() else d["state"], "dim" if self.locked() else d["level"],
+                          d["line"] or None))
+        system = caption(d["system"] or "–")
+        system.set_max_width_chars(40)
+        system.set_width_chars(22)
+        system.set_tooltip_text(" · ".join(x for x in (d["system"], d["line"]) if x) or None)
+        row = Gtk.ListBoxRow(activatable=True, selectable=False, tooltip_text="Open %s under Devices" % d["name"])
+        row.ks_computer = d["name"]
+        row.set_child(self.machine_cells([("tick", Gtk.Box()), ("name", who), ("state", state), ("parts", system),
+                                          ("use", caption("")), ("backup", caption("")), ("applied", caption(""))], cols))
+        return row
+
+    def show_computer(self, name):
+        """A desktop's entry under Devices, opened: its state in full and what one does with it."""
+        self.open_computer = name
+        self.select_scope(":devices")
+        there = self.area_bins["devices"].get_child() if "devices" in getattr(self, "area_bins", {}) else None
+        if isinstance(there, DeviceDialog):
+            there.fill_people()
+
+    def add_desktop(self, *_a):
+        """Add a machine, a desktop: the form for a person's computer, under Devices."""
+        if not self.doc.path:
+            return
+        self.select_scope(":devices")
+        there = self.area_bins["devices"].get_child() if "devices" in getattr(self, "area_bins", {}) else None
+        if isinstance(there, DeviceDialog):
+            there.add_computer_page()
+
     def site_group(self, g, cols):
         """One site's machines (the masters are a group of their own, on top): a line that says how they are, then the rows."""
         head = Gtk.Box(spacing=8)
         head.append(Gtk.Label(label=g["site"], css_classes=["heading"]))
-        head.append(caption("(%d)" % len(g["machines"])))
+        head.append(caption("(%d)" % (len(g["machines"]) + len(g.get("desktops") or []))))
         level = {"ok": "success", "warn": "warning", "bad": "error"}
         if g["fine"]:
             head.append(Gtk.Label(label="all fine", css_classes=["caption", "success"]))
@@ -7171,7 +7225,10 @@ class Window(Adw.ApplicationWindow):
         lb.append(self.machine_head(g, cols))
         for m in g["machines"]:
             lb.append(self.machine_row(m, g, cols))
-        lb.connect("row-activated", lambda _l, row: getattr(row, "ks_host", None) and self.select_scope(row.ks_host))
+        for d in g.get("desktops") or []:           # the people's computers that stand here, under its machines
+            lb.append(self.desktop_row(d, cols))
+        lb.connect("row-activated", lambda _l, row: (getattr(row, "ks_host", None) and self.select_scope(row.ks_host))
+                   or (getattr(row, "ks_computer", None) and self.show_computer(row.ks_computer)))
         fold = Gtk.Expander(expanded=g["slug"] not in self.sites_closed)
         fold.set_label_widget(head)
         fold.set_child(lb)
@@ -7224,6 +7281,8 @@ class Window(Adw.ApplicationWindow):
         first = Gtk.Box(spacing=8)
         first.append(Gtk.Label(label=name, xalign=0, css_classes=["heading"]))
         more = ([m["site"]] if g["masters"] and m["site"] != "home" else []) + tags(m["modules"])
+        if not g["masters"] and m.get("written_site") and m["written_site"] != m["site"]:
+            more.append("moved here")       # it reports from here; its settings name another site
         if more:                            # what it is for the others: gateway, control node, keeps backups
             first.append(caption(" · ".join(more)))
         who.append(first)
@@ -7269,6 +7328,8 @@ class Window(Adw.ApplicationWindow):
                           if st.get("applied") else "–")
         row = Gtk.ListBoxRow(activatable=True, selectable=False)
         row.ks_host = name
+        if not g["masters"] and m.get("written_site") and m["written_site"] != m["site"]:
+            row.set_tooltip_text("%s reports from %s; its settings say %s" % (name, m["site"], m["written_site"]))
         for cell in (backup, applied):
             cell.set_width_chars(9)
             cell.set_max_width_chars(9)
@@ -8482,6 +8543,10 @@ class Window(Adw.ApplicationWindow):
                         return False
                 self.on_network = any(opens(n) for n in sites[:3])
             GLib.idle_add(self.answer_fleet, gen, store, listing, err)
+            if isinstance(self.doc.data.get("clients"), dict) and self.doc.data["clients"] and self.doc.path == path:
+                # the desktops, for the Machines table: what the control node last heard of each
+                got, cerr = ask(["client", "list", path, "--porcelain"], 60)
+                GLib.idle_add(self.answer_computers, gen, got, cerr)
             live, _err = ask(["status", path, "--porcelain"], 90)
             GLib.idle_add(self.answer_machines, gen, live)
         threading.Thread(target=worker, daemon=True).start()
@@ -8510,6 +8575,20 @@ class Window(Adw.ApplicationWindow):
         self.set_actions_sensitive()
         self.update_rows()
         self.render_current()
+        return False
+
+    def answer_computers(self, gen, got, err):
+        if gen != self.generation:
+            return False
+        try:
+            self.computer_reports = {r["name"]: r for r in got["clients"]} if got else None
+        except (KeyError, TypeError):
+            self.computer_reports = None
+        said = (str(err or "").strip().replace("error: ", "").splitlines() or [""])[-1]
+        self.computer_why = "" if self.computer_reports is not None else (
+            "no control node to ask (Controllers)" if "join it first" in said else said or "the control node did not answer")
+        if self.area_of(self.current_scope) == "machines":
+            self.render_machines()
         return False
 
     def answer_machines(self, gen, live):

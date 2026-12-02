@@ -34,6 +34,17 @@ fi
 # the network by its address and this (kiwi-killswitch, docs/design/clients.md)
 dev=$(ip -o route get 1.1.1.1 2>/dev/null | grep -o 'dev [^ ]*' | cut -d' ' -f2)
 [ -n "$dev" ] && [ -r "/sys/class/net/$dev/address" ] && kv mac "$(cat "/sys/class/net/$dev/address")"
+# where it stands (docs/design/ui.md, "Sites"): its router's card, and its own, each summed with the
+# network's salt, so a sum says nothing outside the network. Machines that see the same router stand
+# at the same place; a machine whose router is a gateway node stands where that node stands. The
+# main table: a VPN that takes all traffic routes it by rules, the home's router stays there.
+if [ -r /etc/kiwi-server/agent/salt ]; then
+    gw=$(ip -4 route show default table main 2>/dev/null | awk '$1 == "default" && $2 == "via" {print $3; exit}')
+    gm=$([ -n "$gw" ] && ip neigh show "$gw" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "lladdr") {print tolower($(i + 1)); exit}}')
+    [ -n "$gm" ] && kv place "$(printf '%s\n%s' "$(cat /etc/kiwi-server/agent/salt)" "$gm" | sha256sum | cut -c1-16)"
+    [ -n "$dev" ] && [ -r "/sys/class/net/$dev/address" ] && \
+        kv here "$(printf '%s\n%s' "$(cat /etc/kiwi-server/agent/salt)" "$(tr 'A-F' 'a-f' < "/sys/class/net/$dev/address")" | sha256sum | cut -c1-16)"
+fi
 uuid=$(cat /sys/class/dmi/id/product_uuid 2>/dev/null | tr -d ' \n' | grep -viE '^[0-]*$|^[f-]*$')
 if [ -r /etc/kiwi-server/agent/salt ] && [ -n "$uuid" ]; then
     kv box "$(printf '%s\n%s' "$(cat /etc/kiwi-server/agent/salt)" "$uuid" | sha256sum | cut -c1-16)"
@@ -335,6 +346,8 @@ def parse(data, local_now=None):
         "os": raw.get("os", ""),
         "box": raw.get("box", ""),
         "mac": raw.get("mac", ""),
+        "place": raw.get("place", "")[:16],     # its router's card, summed (machtable.where)
+        "here": raw.get("here", "")[:16],       # its own card, summed: the router of what stands behind it
         "kernel": raw.get("kernel", ""),
         "uptime": _int(raw.get("uptime")),
         "load": [float(x) for x in load] if len(load) == 3 else [],

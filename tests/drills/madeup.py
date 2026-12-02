@@ -63,6 +63,15 @@ ODD = {3: ("warn", [{"level": "warn", "key": "reboot", "text": "an update is wai
 PARTS = (["dns"], ["cloud", "backup"], ["git"], ["backup-server"], ["immich", "backup"], ["gateway", "dns"])
 
 
+# Where the machines report from, as sums of their router's card and their own (made up): papaya and
+# lime see the home's router; quince sees lime's card (lime is the home's gateway); kumquat and lychee
+# see the router at the friend's. lychee's settings say home: it was carried over there, and is listed
+# there ("moved here"). annas-laptop is at home, the pentest stick last reported from the friend's.
+HOME, FRIEND, LIME, HOSTER = "a1" * 8, "f2" * 8, "c3" * 8, "d4" * 8
+PLACES = {"sorbet": (HOSTER, "e5" * 8), "papaya": (HOME, "b6" * 8), "lime": (HOME, LIME), "quince": (LIME, "a7" * 8),
+          "kumquat": (FRIEND, "c8" * 8), "lychee": (FRIEND, "d9" * 8)}
+
+
 def many(hosts, said):
     n = 0
     for site, count in SITES:
@@ -142,6 +151,8 @@ def answers():
             f = dict(f, encryption="bound", tunnel={"container": "kn-vpn-client", "running": True, "mtu": 1376, "forward": True},
                      services=[{"name": "kn-" + m, "state": "active", "running": True, "status": "Up 4 days", "image": "",
                                 "health": "", "stack": True} for m in modules[:f["running"]]])
+        if f and name in PLACES:  # where it reports from (machtable.where): its router's card and its own, summed
+            f = dict(f, place=PLACES[name][0], here=PLACES[name][1])
         said.append({"host": name, "target": "core@%s.example" % name, "ok": state not in ("down", "asleep"), "state": state, "problems": problems,
                      "notes": [ASLEEP] if state == "asleep" else [], "facts": f, "output": ""})
     # two game servers on lychee: one played on, one asleep until someone joins
@@ -282,11 +293,11 @@ def clients():
     now = time.time()
     return {"clients": [
         {"name": "annas-laptop", "state": "on", "seen": now - 40,
-         "facts": {"hostname": "annas-laptop", "os": "Bluefin 43", "vpn": [{"link": "kiwi-home"}], "crypt": 1, "clevis": True,
+         "facts": {"hostname": "annas-laptop", "os": "Bluefin 43", "vpn": [{"link": "kiwi-home"}], "crypt": 1, "clevis": True, "place": HOME,
                    "updates": "none-staged", "agent": "3", "box": "made-up", "profile": "1f3a9c2"}},
         {"name": "pentest-stick", "state": "away", "seen": now - 3 * 86400, "box_of": "annas-laptop",
-         "facts": {"hostname": "pentest", "os": "Fedora Silverblue 45", "vpn": [], "crypt": 1, "updates": "4", "agent": "3"}},
-        {"name": "office-pc", "state": "never", "facts": {}}]}
+         "facts": {"hostname": "pentest", "os": "Fedora Silverblue 45", "vpn": [], "crypt": 1, "updates": "4", "agent": "3", "place": FRIEND}},
+        {"name": "office-pc", "state": "never", "facts": {}, "kind": "managed"}]}
 
 
 def access(listed):

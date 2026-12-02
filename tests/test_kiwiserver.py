@@ -16695,6 +16695,12 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("Kali GNU/Linux Rolling", page)
         self.assertIn("%s&#39;s hardware" % machine, page)
         self.assertNotIn("Update now", page)                                 # an agent of 2.329.0 takes no orders
+        there = self.ask("/machines", cookie=cookie)[1]                      # and under the machines, as a desktop
+        # (its report names no router: it is at no site any machine stands at)
+        self.assertRegex(there, r'<b>elsewhere</b> <span class="muted">\(1\)</span>')
+        self.assertRegex(there, r'<b>pentest-1</b></a></td>\s*<td><span class="badge[^"]*">(on|away)</span></td><td class="w2">Desktop</td>')
+        self.assertIn("Kali GNU/Linux Rolling", there)
+        self.assertNotIn("<b>pentest-1</b>", self.ask("/machines?q=state:down", cookie=cookie)[1])     # a filter by state is about the machines
         clientagent.keep(self.c.reports_dir, "pentest-1", body + b"agent 2\nprofile 0123456789ab\n")
         page = self.ask("/devices", cookie=cookie)[1]
         self.assertIn("Update now", page)

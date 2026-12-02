@@ -576,16 +576,16 @@ title="Show only these"><b>{{ c.n }}</b> {{ c.words }}</a>{% endfor %}</div>
 placeholder="Filter: a name, state:down, site:{{ t.sites[0]|slug }}, part:dns, role:node"{% if t.q %} autofocus{% endif %}>
 <button>Filter</button>{% if t.q %}<a class="btn" href="/machines">Show all</a>{% endif %}</form>
 {% if t.filtered %}<p class="muted small" style="margin:0 0 8px">{{ t.shown }} of {{ t.all }} shown. This view has its own address: bookmark it.</p>{% endif %}
-{% if not t.shown %}<p class="muted">No machine matches. A filter is words like <code>state:down</code>, <code>site:NAME</code>,
+{% if not t.shown and not t.desks %}<p class="muted">No machine matches. A filter is words like <code>state:down</code>, <code>site:NAME</code>,
 <code>part:NAME</code>, <code>role:node</code>, or a part of a machine's name; several narrow it down.</p>{% endif %}
 <form method="post" action="/run-many" id="mt">{{ tok }}
-{% for g in t.groups %}<details class="site" open><summary><b>{{ g.site }}</b> <span class="muted">({{ g.machines|length }})</span>
+{% for g in t.groups %}<details class="site" open><summary><b>{{ g.site }}</b> <span class="muted">({{ g.machines|length + (g.desktops or [])|length }})</span>
 <span class="sitec">{% if g.fine %}<span class="ok">all fine</span>{% else %}{% for c in g.counts %}<span class="{{ c.level }}">{{ c.n }} {{ c.words }}</span>{{ " · " if not loop.last }}{% endfor %}{% endif %}</span></summary>
 <div class="scroll"><table class="tbl mt"><thead><tr><th class="tick"><input type="checkbox" aria-label="Tick all of {{ g.site }}"
 onclick="for(const b of this.closest('table').querySelectorAll('tbody input[type=checkbox]'))b.checked=this.checked;mtn()"></th>
 <th class="cm">Machine</th><th class="cs">State</th><th class="w2 cr">Role</th><th class="w3">Parts</th><th class="w2 cd" title="CPU, memory and the fullest disk">Use</th><th class="w3 cb">Backup</th><th class="w4 cb" title="When it last got its role">Applied</th><th class="w4 cb">Seen</th></tr></thead><tbody>
 {% for m in g.machines %}<tr><td class="tick">{% if m.phase not in fresh %}<input type="checkbox" name="host" value="{{ m.name }}" aria-label="Tick {{ m.name }}" onclick="mtn()">{% endif %}</td>
-<td><a href="/hosts/{{ m.name }}"><b>{{ m.name }}</b></a>{% if g.masters and m.site and m.site != "home" %} <span class="sm">{{ m.site }}</span>{% endif %}{% for x in m.tags %} <span class="sm">{{ x }}</span>{% endfor %}{% if m.waiting %} <span class="sm warn" title="An apply did not reach it. It gets it by itself when it answers again.">apply waits</span>{% endif %}</td>
+<td><a href="/hosts/{{ m.name }}"><b>{{ m.name }}</b></a>{% if g.masters and m.site and m.site != "home" %} <span class="sm">{{ m.site }}</span>{% endif %}{% for x in m.tags %} <span class="sm">{{ x }}</span>{% endfor %}{% if not g.masters and m.written_site and m.written_site != m.site %} <span class="sm" title="{{ m.name }} reports from {{ m.site }}; its settings say {{ m.written_site }}">moved here</span>{% endif %}{% if m.waiting %} <span class="sm warn" title="An apply did not reach it. It gets it by itself when it answers again.">apply waits</span>{% endif %}</td>
 <td><span class="badge {{ level(m.st) }}{{ " busy" if looking }}"{% if m.story %} title="{{ m.story }}"{% endif %}>{{ stword(m.st) }}</span></td>
 <td class="w2">{{ kind(m.role, m.standby_of) }}</td>
 <td class="w3"{% if m.part_titles %} title="{{ m.part_titles|join(", ") }}"{% endif %}>{{ m.part_short|join(", ") or "-" }}</td>
@@ -593,6 +593,9 @@ onclick="for(const b of this.closest('table').querySelectorAll('tbody input[type
 <td class="w3">{% set bk = m.facts.backup %}{% if bk and bk.age is not none %}<span class="{{ "warn" if bk.age > 172800 }}">{{ age(bk.age) }} ago</span>{% elif bk %}<span class="bad">never</span>{% else %}<span class="sm">-</span>{% endif %}</td>
 <td class="w4 sm">{% if m.applied %}{{ ago(m.applied) }} ago{% else %}-{% endif %}</td>
 <td class="w4 sm">{% if m.seen %}{{ ago(m.seen) }} ago{% else %}-{% endif %}</td></tr>
+{% endfor %}{% for d in g.desktops or [] %}<tr><td class="tick"></td><td><a href="/devices" title="What is done with it is under Devices"><b>{{ d.name }}</b></a></td>
+<td><span class="badge {{ d.level if d.level != "dim" }}">{{ d.state }}</span></td><td class="w2">{{ d.kind }}</td>
+<td class="w3">{{ d.system or "-" }}{% if d.line %} <span class="sm">{{ d.line }}</span>{% endif %}</td><td class="w2"></td><td class="w3"></td><td class="w4"></td><td class="w4"></td></tr>
 {% endfor %}</tbody></table></div></details>{% endfor %}
 <div class="mbar" id="mbar" hidden><span id="mn"></span><button name="action" value="status">Check</button><button name="action" value="plan">Preview</button>
 <button class="primary" name="action" value="apply" onclick="return confirm('Apply to the ticked machines now? Services that changed restart for a moment.')">Apply</button>
@@ -1574,6 +1577,7 @@ needs a few programs of its own. The check lists each one; "!!" marks one that i
 <dt>Machine</dt><dd>A computer of your network: a small server at home, or a rented one.</dd>
 <dt>Master</dt><dd>The machine in the middle, usually a rented server. Everything connects to it; it holds none of your data.</dd>
 <dt>Node</dt><dd>A machine at your place. Your files, photos and passwords live here.</dd>
+<dt>Desktop</dt><dd>A person's computer the network looks after: it has the network's VPN and CA, and is updated when you ask.</dd>
 <dt>VPN</dt><dd>The private network between your machines and devices. On it, your services open from anywhere.</dd>
 <dt>Device</dt><dd>A phone, tablet or laptop that uses the VPN.</dd>
 <dt>Apply</dt><dd>Set a machine up the way the settings say. Safe to repeat.</dd>
@@ -2794,7 +2798,13 @@ def make_app(control: Control):
             m["kind"] = KIND.get(m["role"], m["role"])
             m["part_titles"] = [titles.get(n) or n for n in machtable.parts_first(m["modules"])]
             m["part_short"] = [machtable.short(n, titles.get(n)) for n in machtable.parts_first(m["modules"])]    # the column is narrow
-        t = machtable.table(ms, request.query_params.get("q") or "", titles)
+        try:            # people's computers, at their site under its machines
+            crows = control.clients()
+        except (KiwiError, OSError, ValueError):
+            crows = []
+        desks = machtable.desktops({r["name"]: {"kind": r.get("kind")} for r in crows}, {r["name"]: r for r in crows})
+        machtable.where(ms, desks)      # where each one stands, from where it reports from
+        t = machtable.table(ms, request.query_params.get("q") or "", titles, desks)
         try:            # is the router's address known? Else the two forms below ask for it
             import yaml
             router = setupmod.router_on_record(yaml.safe_load(util.read_text(os.path.realpath(control.fleet_path))) or {})

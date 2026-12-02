@@ -357,8 +357,8 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         if action == "list":
             print(json.dumps(clients()))
         elif action == "invite":
-            print("https://control.papaya.home/api/client/join/made-up-code-0000" if "--link" in sys.argv else
-                  "sh -c \"$(echo bWFkZS11cA== | base64 -d)\" kiwi https://control.papaya.home/api/client/join/made-up-code-0000")
+            print("https://control.papaya.example/api/client/join/made-up-code-0000" if "--link" in sys.argv else
+                  "sh -c \"$(echo bWFkZS11cA== | base64 -d)\" kiwi https://control.papaya.example/api/client/join/made-up-code-0000")
         else:
             print("error: the made-up network: nothing is changed", file=sys.stderr)
             sys.exit(1)

@@ -61,6 +61,10 @@
   with settings changed meanwhile, says what it did where one looks, sends the file on and keeps
   `module_sources` before `hosts`; Access rules and Module sources leave another network alone
   that was opened while they ran.
+- **The app, after a sixth check:** a failed build of the tools for install media no longer starts
+  the media job again (the offer came back in a loop); Module sources, with settings changed
+  meanwhile, says what it did also to whoever stayed on the page where the setting was typed, in
+  the line that says it.
 - **The app, two stalls of the first run** (from the review's walk through it): the wizard's last page
   asks whether the recovery key was written down before it goes on, as the terminal and *Protect*
   do; and when making install media fails because butane, coreos-installer and xorriso are not

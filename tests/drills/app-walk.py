@@ -575,6 +575,19 @@ def script(win):
         raise RuntimeError("install media failed for lack of the tools: no offer to build them (%r)" % d)
     close_dialogs(win)
     yield 300
+    ran, real = [], win.spawn                   # the tools' build failed: the media are NOT tried again (they were, in a loop)
+    win.spawn = lambda args, msg: ran.append(list(args))
+    try:
+        win._media_after_tools = ["build", FLEET, node]
+        win.after_spawn(1, "error: no podman\n", ["toolchain", "build"])
+        failed = list(ran)
+        win._media_after_tools = ["build", FLEET, node]
+        win.after_spawn(0, "", ["toolchain", "build"])
+    finally:
+        win.spawn = real
+    if failed or ran != [["build", FLEET, node]] or getattr(win, "_media_after_tools", None):
+        raise RuntimeError("after the tools' build: a failed one started %s, a good one %s" % (failed, ran))
+    yield from settled(400)
 
     at("a job while another runs")              # said, not dropped without a word
     said = []

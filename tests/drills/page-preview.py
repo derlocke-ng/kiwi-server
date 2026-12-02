@@ -53,7 +53,7 @@ def main():
     # three people's computers that report: one runs on a machine's hardware, one is away
     from kiwiserver import clientagent, config, fleettext, util
     machine = sorted(config.Fleet.load(case.c.fleet_path).hosts)[-1]     # a machine of the page's own fleet
-    block, said, box = madeup.clients(machine)
+    block, said, box = madeup.page_clients(machine)
     path = os.path.realpath(case.c.fleet_path)
     util.write_text(path, fleettext.put(util.read_text(path), ["clients"], block), 0o600)
     for n, text in said.items():

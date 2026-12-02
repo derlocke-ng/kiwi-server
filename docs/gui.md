@@ -90,10 +90,26 @@ of their own on top; under them one group per site, each with a line that says
 how its machines are. A row shows the machine's name, what it is for the others
 (gateway, control node, keeps backups) and what kind of machine it is, its
 state, its parts, how full it is (processor, memory and the fullest disk), its
-last backup and when it last got its role. The parts are named short there
-(Nextcloud, Pi-hole, VPN); pointing at them shows each in full (Files
-(Nextcloud), Ad blocker (Pi-hole), VPN connection). A smaller window shows
+last backup and when it last got its role. The parts are named by their
+modules there (git, cloud, reverse-proxy), as on the control page and in
+`part:`; pointing at them shows each one's title. A smaller window shows
 fewer columns. A click on a row opens the machine.
+
+A site is where a machine reports from: what sees the same router stands at
+the same place, and a place is called what most of its machines have as their
+site in their settings. A machine carried elsewhere is listed there, marked
+*moved here*; one that reports nothing yet is listed where its settings say.
+Under each site's machines are the people's computers that stand there, each
+as *Desktop* or *Managed desktop* (a company's computer), on, away or not
+joined yet, with its system; one at a place no machine stands at is under
+*elsewhere*. A desktop is ticked like a machine: the ticked ones get *Update*
+and *Apply profile*. A click opens its own page: *Overview* (state, where it
+is, system, the hardware it runs on, VPN, disk, updates, its agent),
+*Settings* (*A managed desktop*), *History* (its updates and profiles), and
+its menu: *Install media…* (Bluefin, Bluefin-DX, Silverblue or Phoenix, made
+from Fedora's installer), *Join command…*, *Remove…*. *Add a machine* has *A
+desktop…* for a new one. `role:desktop` shows the desktops alone; a filter by
+state or part is about the machines.
 
 Above the table:
 

@@ -128,6 +128,15 @@ three small meters (CPU, memory, the fullest disk; point at one for the numbers)
 backup and when it was last seen. A site's line says how its
 machines are ("11 fine · 1 waits for unlock").
 
+A site is where a machine reports from (the router it sees), called what most of the
+machines there have as `network.site`; a machine carried elsewhere is listed there,
+marked *moved here*. Each site's people's computers are under its machines, as *Desktop*
+or *Managed desktop*, with whether they are on and their system; one at a place no
+machine stands at is under *elsewhere*. Ticked desktops get *Update* and *Apply profile*.
+A desktop's name leads to its own page: Overview, Settings (*A managed desktop*), History
+(its updates and profiles), and *Join command*, *Remove* and how to make its install
+media.
+
 A machine has one state: fine, wants a look, has a problem, not reachable, waits for unlock
 (its disk waits for its key), being installed, not set up yet, asleep, or not checked yet.
 

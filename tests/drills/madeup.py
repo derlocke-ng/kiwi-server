@@ -63,6 +63,15 @@ ODD = {3: ("warn", [{"level": "warn", "key": "reboot", "text": "an update is wai
 PARTS = (["dns"], ["cloud", "backup"], ["git"], ["backup-server"], ["immich", "backup"], ["gateway", "dns"])
 
 
+# Where the machines report from, as sums of their router's card and their own (made up): papaya and
+# lime see the home's router; quince sees lime's card (lime is the home's gateway); kumquat and lychee
+# see the router at the friend's. lychee's settings say home: it was carried over there, and is listed
+# there ("moved here"). annas-laptop is at home, the pentest stick last reported from the friend's.
+HOME, FRIEND, LIME, HOSTER = "a1" * 8, "f2" * 8, "c3" * 8, "d4" * 8
+PLACES = {"sorbet": (HOSTER, "e5" * 8), "papaya": (HOME, "b6" * 8), "lime": (HOME, LIME), "quince": (LIME, "a7" * 8),
+          "kumquat": (FRIEND, "c8" * 8), "lychee": (FRIEND, "d9" * 8)}
+
+
 def many(hosts, said):
     n = 0
     for site, count in SITES:
@@ -99,16 +108,16 @@ def devices():
     return out
 
 
-def clients(machine):
+def page_clients(machine):
     """Three people's computers and what their agents said: a desktop on its own box, a pentest
     system on MACHINE's hardware, a laptop that is away. ({name: block}, {name: report}, MACHINE's box)."""
     box = "5f0c1e9a7b2d4c68"
     said = {
-        "desk": "box 0d9e8f7a6b5c4d3e\nos Bluefin (Version: 43.20261126)\nhostname desk\nvpn wg0 10.9.0.40/32\ncrypt 1\nclevis 1\nupdates staged\nagent 1\n",
-        "pentest-1": "box %s\nos Kali GNU/Linux Rolling\nhostname kali\nvpn kiwi-pentest 10.9.8.2/32\ncrypt 1\nclevis 0\nupdates 37\nagent 1\n" % box,
+        "desk": "box 0d9e8f7a6b5c4d3e\nos Bluefin (Version: 43.20261126)\nhostname desk\nvpn wg0 10.9.0.40/32\ncrypt 1\nclevis 1\nupdates staged\nagent 3\nplace %s\n" % HOME,
+        "pentest-1": "box %s\nos Kali GNU/Linux Rolling\nhostname kali\nvpn kiwi-pentest 10.9.8.2/32\ncrypt 1\nclevis 0\nupdates 37\nagent 1\nplace %s\n" % (box, FRIEND),
         "laptop": "box 1a2b3c4d5e6f7a8b\nos Debian GNU/Linux 13 (trixie)\nhostname laptop\ncrypt 1\nclevis 1\nupdates 0\nagent 1\n",
     }
-    return {n: {} for n in said}, said, box
+    return {n: ({"kind": "managed"} if n == "laptop" else {}) for n in said}, said, box
 
 
 def move_plan(part, src, dst):
@@ -142,6 +151,8 @@ def answers():
             f = dict(f, encryption="bound", tunnel={"container": "kn-vpn-client", "running": True, "mtu": 1376, "forward": True},
                      services=[{"name": "kn-" + m, "state": "active", "running": True, "status": "Up 4 days", "image": "",
                                 "health": "", "stack": True} for m in modules[:f["running"]]])
+        if f and name in PLACES:  # where it reports from (machtable.where): its router's card and its own, summed
+            f = dict(f, place=PLACES[name][0], here=PLACES[name][1])
         said.append({"host": name, "target": "core@%s.example" % name, "ok": state not in ("down", "asleep"), "state": state, "problems": problems,
                      "notes": [ASLEEP] if state == "asleep" else [], "facts": f, "output": ""})
     # two game servers on lychee: one played on, one asleep until someone joins
@@ -282,11 +293,11 @@ def clients():
     now = time.time()
     return {"clients": [
         {"name": "annas-laptop", "state": "on", "seen": now - 40,
-         "facts": {"hostname": "annas-laptop", "os": "Bluefin 43", "vpn": [{"link": "kiwi-home"}], "crypt": 1, "clevis": True,
+         "facts": {"hostname": "annas-laptop", "os": "Bluefin 43", "vpn": [{"link": "kiwi-home"}], "crypt": 1, "clevis": True, "place": HOME,
                    "updates": "none-staged", "agent": "3", "box": "made-up", "profile": "1f3a9c2"}},
         {"name": "pentest-stick", "state": "away", "seen": now - 3 * 86400, "box_of": "annas-laptop",
-         "facts": {"hostname": "pentest", "os": "Fedora Silverblue 45", "vpn": [], "crypt": 1, "updates": "4", "agent": "3"}},
-        {"name": "office-pc", "state": "never", "facts": {}}]}
+         "facts": {"hostname": "pentest", "os": "Fedora Silverblue 45", "vpn": [], "crypt": 1, "updates": "4", "agent": "3", "place": FRIEND}},
+        {"name": "office-pc", "state": "never", "facts": {}, "kind": "managed"}]}
 
 
 def access(listed):
@@ -348,6 +359,11 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         sys.exit(0)
     if what == "control" and "activity" in sys.argv:
         print(json.dumps(activity()))
+    if what == "control" and "orders" in sys.argv:      # `control orders FLEET NAME`: what a desktop was told
+        now = time.time()
+        for ago, w, state, said in ((26, "update", "ok", "started"), (3, "profile", "ok", "")):
+            print("%s  %-9s %-8s %-7s %-14s %s" % (time.strftime("%d %b %H:%M", time.localtime(now - ago * 3600)), sys.argv[-1],
+                                                   state, w, "-", said))
         sys.exit(0)
     if what == "accounts":              # accounts FLEET list|requests|invites|… : the made-up sign-up below
         print(json.dumps(accounts(*sys.argv[3:])))

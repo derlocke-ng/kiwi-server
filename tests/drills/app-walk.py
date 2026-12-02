@@ -635,6 +635,98 @@ def script(win):
     win.render_machines()
     yield 200
 
+    at("Machines: the desktops")
+    # people's computers are machines of the network too: listed under the others as Desktop or Managed
+    # desktop (the owner, 2 Dec 2026: "where are desktop clients listed"; they were under Devices only)
+    raw = win.doc.data.get("clients") if isinstance(win.doc.data.get("clients"), dict) else {}
+    yield from settled(600)
+
+    def desks():
+        return [x for x in walk(win.m_body.widget) if getattr(x, "ks_computer", None)]
+    if sorted(r.ks_computer for r in desks()) != sorted(raw):
+        raise RuntimeError("the table's desktops are %s, the network's computers %s" % (sorted(r.ks_computer for r in desks()), sorted(raw)))
+    if raw:
+        said = {r.ks_computer: [x.get_label() for x in walk(r) if isinstance(x, Gtk.Label)] for r in desks()}
+        # each one under the site it reports from (the made-up network: annas-laptop at home, the stick at the
+        # friend's, office-pc nowhere yet), and a machine carried to another site listed there (lychee)
+        at_site = {}
+        for fold in [x for x in walk(win.m_body.widget) if isinstance(x, Gtk.Expander)]:
+            site = fold.get_label_widget().get_first_child().get_label()
+            for x in walk(fold.get_child()):
+                if getattr(x, "ks_computer", None) or getattr(x, "ks_host", None):
+                    at_site[getattr(x, "ks_computer", None) or x.ks_host] = site
+        if not FRESH:
+            want = {"annas-laptop": "home", "pentest-stick": "friend", "office-pc": "elsewhere", "lychee": "friend", "quince": "home"}
+            if {k: at_site.get(k) for k in want} != want:
+                raise RuntimeError("the table puts them at %s, not %s" % ({k: at_site.get(k) for k in want}, want))
+            lychee = next(x for x in walk(win.m_body.widget) if getattr(x, "ks_host", None) == "lychee")
+            if not any("moved here" in (x.get_label() or "") for x in walk(lychee) if isinstance(x, Gtk.Label)):
+                raise RuntimeError("lychee reports from the friend's and its settings say home: its row does not say it moved")
+        if not FRESH and not ("Managed desktop" in said["office-pc"] and "not joined" in said["office-pc"]
+                              and "Desktop" in said["annas-laptop"] and "Bluefin 43" in said["annas-laptop"] and "on" in said["annas-laptop"]):
+            raise RuntimeError("the desktops' rows say %s" % said)
+        first = sorted(raw)[0]
+        for text, want in (("state:down", []), ("role:node", []), (first, [first]), ("role:desktop", sorted(raw)), ("", sorted(raw))):
+            win.m_filter.set_text(text)
+            win.render_machines()
+            yield 200
+            if sorted(r.ks_computer for r in desks()) != want:
+                raise RuntimeError("filtered by %r the desktops are %s, not %s" % (text, sorted(r.ks_computer for r in desks()), want))
+        at("Machines: a desktop ticked")
+        win.m_filter.set_text("")
+        win.render_machines()
+        yield 200
+        box = next(x for x in walk(next(r for r in desks() if r.ks_computer == first)) if isinstance(x, Gtk.CheckButton))
+        box.set_active(True)
+        yield 200
+        if not all(b.get_visible() for b in win.m_desk_buttons) or "1 desktop ticked" not in win.m_bar_label.get_label():
+            raise RuntimeError("a ticked desktop does not offer Update and Apply profile (%r)" % win.m_bar_label.get_label())
+        box.set_active(False)
+        yield 100
+        if any(b.get_visible() for b in win.m_desk_buttons):
+            raise RuntimeError("Update and Apply profile stay with no desktop ticked")
+        at("Machines: a desktop's own page")
+        win.show_computer(first)
+        yield from settled(900)
+        if win.current_scope != "@" + first or win.pages.get_visible_child_name() != "desktop":
+            raise RuntimeError("a click on the desktop %s leads to %s" % (first, win.current_scope))
+        page = win.desk_bin.get_child()
+        stack = next((x for x in walk(page) if isinstance(x, Adw.ViewStack)), None)
+        tabs = [stack.get_page(c).get_name() for c in walk(stack) if c.get_parent() is stack] if stack else []
+        if sorted(tabs) != ["history", "overview", "settings"]:
+            raise RuntimeError("a desktop's page has the tabs %s" % tabs)
+        for tab in ("settings", "history", "overview"):
+            at("Machines: a desktop's page, %s" % tab)
+            stack.set_visible_child_name(tab)
+            yield from settled(500 if tab == "history" else 250)
+        said = [x.get_title() for x in walk(page) if isinstance(x, Adw.ActionRow)]
+        if not FRESH and "System" not in said:
+            raise RuntimeError("a desktop's Overview says %s" % said)
+        at("Machines: a desktop's join command")
+        win.desk_join()
+        yield from settled(600)
+        close_dialogs(win)
+        at("Machines: a desktop's install media")
+        win.desk_media()                       # (its file chooser is never opened in a walk)
+        yield from settled(400)
+        d = win.get_visible_dialog()
+        if d is None or "Install media" not in (d.get_heading() or ""):
+            raise RuntimeError("Install media… opens %r" % (d.get_heading() if d else None))
+        close_dialogs(win)
+        win.select_scope(":machines")
+        yield from settled(300)
+    at("Machines: Add a machine, a desktop")
+    win.select_scope(":machines")
+    yield from settled(300)
+    win.add_desktop()
+    yield from settled(600)
+    area = win.area_bins["devices"].get_child()
+    form = area.nav.get_visible_page()
+    if form.get_title() != "Add a computer" or not any(isinstance(x, Adw.SwitchRow) and x.get_title() == "A managed desktop" for x in walk(form)):
+        raise RuntimeError("Add a machine, A desktop… opens %r without the switch for a managed one" % form.get_title())
+    area.nav.pop()
+    yield 300
+
     at("the main menu")
     mb = next((x for x in walk(win) if isinstance(x, Gtk.MenuButton) and x.get_icon_name() == "open-menu-symbolic"), None)
     if mb is None:

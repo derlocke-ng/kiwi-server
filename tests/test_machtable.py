@@ -31,19 +31,76 @@ class TestMachineTable(unittest.TestCase):
         self.assertEqual(mt.parse("")["text"], [])
         self.assertEqual(mt.parse("state:")["state"], [])                           # half typed: no filter yet
 
-    def test_a_part_has_a_short_name_for_a_narrow_list(self):
-        """The owner, 2 Dec 2026: "Files (Nextcloud) sounds better, but it is too long for a narrow list
-        of parts": the table's Parts column showed one part and the start of the next."""
-        for name, title, short in (("cloud", "Files (Nextcloud)", "Nextcloud"), ("dns", "Ad blocker (Pi-hole)", "Pi-hole"),
-                                   ("reverse-proxy", "Web addresses (nginx)", "nginx"), ("paste", "Pastebin", "Pastebin"),
-                                   ("vpn-client", "VPN connection", "VPN"), ("vpn-server", "VPN server (WireGuard)", "VPN server"),
-                                   ("tor", "Tor for the VPN", "Tor"), ("onion", "Hidden services (Tor)", "Onion"),
-                                   ("someones-own", "A part (of someone (else))", "A part (of someone (else))"),
-                                   ("no-title", "", "no-title"), ("no-title", None, "no-title")):
-            self.assertEqual(mt.short(name, title), short, name)
-        row = ", ".join(mt.short(n, t) for n, t in (("cloud", "Files (Nextcloud)"), ("vault", "Passwords (Vaultwarden)"),
-                                                    ("portainer", "Containers (Portainer)"), ("tang", "Unlock ring (Tang)")))
-        self.assertEqual(row, "Nextcloud, Vaultwarden, Portainer, Tang")
+    def test_a_part_in_the_parts_column_is_its_modules_name(self):
+        """The owner, 2 Dec 2026: the page said git where the app said Forgejo. The Parts column says
+        each module's name, what runs, the same in app and page; the settings keep the titles."""
+        for name, title in (("git", "Git (Forgejo)"), ("cloud", "Files (Nextcloud)"), ("reverse-proxy", "Web addresses (nginx)"),
+                            ("gateway", "Home gateway"), ("dns", "Ad blocker (Pi-hole)"), ("someones-own", "A part (of someone)")):
+            self.assertEqual(mt.short(name, title), name)
+            self.assertEqual(mt.short(name), name)
+        # as many chips as fit, the telling ones first, then how many more
+        self.assertEqual(mt.part_chips(["vpn-client", "reverse-proxy", "cloud", "vault", "portainer", "tang", "backup"]),
+                         (["cloud", "vault", "portainer", "tang"], 3))
+        self.assertEqual(mt.part_chips(["a-very-long-module-name-that-alone-is-wider-than-the-room"]),
+                         (["a-very-long-module-name-that-alone-is-wider-than-the-room"], 0))
+        self.assertEqual(mt.part_chips([]), ([], 0))
+        for name, title, said in (("git", "Git (Forgejo)", "Forgejo"), ("cloud", "Files (Nextcloud)", "Nextcloud"),
+                                  ("vpn-client", "VPN connection", "VPN"), ("paste", "Pastebin", "Pastebin"),
+                                  ("x", "A part (of someone (else))", "A part (of someone (else))"), ("y", None, "y")):
+            self.assertEqual(mt.product_name(name, title), said, name)
+
+    def test_where_a_machine_and_a_desktop_stand_is_worked_out_from_where_they_report_from(self):
+        """The owner, 2 Dec 2026: sites as dynamic as possible, because nodes move too. A place is the
+        router a machine reports, summed; what has a gateway node as its router stands where that node
+        stands; a place is called what most machines reporting from it have as their written site."""
+        def mach(name, site, place="", here="", role="node"):
+            return {"name": name, "site": site, "role": role, "standby_of": "", "facts": {"place": place, "here": here} if place else {}}
+        ms = [mach("sorbet", "home", "hoster", "s", role="master"),
+              mach("papaya", "home", "A", "p"), mach("lime", "home", "A", "L"),       # both see the home's router
+              mach("quince", "home", "L", "q"),                                       # behind lime, the gateway
+              mach("kumquat", "friend", "F", "k"),
+              mach("lychee", "home", "F", "y"),                                       # carried over to the friend's
+              mach("medlar", "home"),                                                 # reports nothing: as written
+              mach("fig", "Office 2", "O", "o"), mach("plum", "office-2", "O", "u"), mach("kiwi", "office-2", "O", "w")]
+        desks = mt.desktops({"annas-laptop": {}, "pentest-stick": {}, "office-pc": {"kind": "managed"}, "on-the-road": {}},
+                            {"annas-laptop": {"state": "on", "facts": {"place": "L"}},       # at home, on lime's network
+                             "pentest-stick": {"state": "away", "facts": {"place": "F"}},
+                             "office-pc": {"state": "never", "facts": {}},
+                             "on-the-road": {"state": "on", "facts": {"place": "train"}}})
+        mt.where(ms, desks)
+        site = {m["name"]: m["site"] for m in ms}
+        self.assertEqual(site, {"sorbet": "home", "papaya": "home", "lime": "home", "quince": "home", "kumquat": "friend",
+                                "lychee": "friend", "medlar": "home", "fig": "office-2", "plum": "office-2", "kiwi": "office-2"})
+        self.assertEqual([m["name"] for m in ms if m["written_site"] != m["site"]], ["lychee", "fig"])
+        self.assertEqual({d["name"]: d["site"] for d in desks},
+                         {"annas-laptop": "home", "pentest-stick": "friend", "office-pc": "elsewhere", "on-the-road": "elsewhere"})
+        # in the table: each desktop under its site's machines, a place nobody stands at last
+        for m in ms:
+            m.update(state="ok", phase="applied", modules=[])
+        t = mt.table(ms, "", {}, desks)
+        groups = [(g["site"], [m["name"] for m in g["machines"]], [d["name"] for d in g["desktops"]]) for g in t["groups"]]
+        self.assertEqual(groups[0][0], mt.MASTERS)
+        self.assertEqual(groups[1:], [("friend", ["kumquat", "lychee"], ["pentest-stick"]),
+                                      ("home", ["lime", "medlar", "papaya", "quince"], ["annas-laptop"]),
+                                      ("office-2", ["fig", "kiwi", "plum"], []),
+                                      ("elsewhere", [], ["office-pc", "on-the-road"])])
+        self.assertFalse(t["groups"][-1]["fine"])                                    # no machine there: nothing to call fine
+        # the filter: by name, by site, role:desktop; by state or part it is about the machines
+        names = lambda q: sorted(d["name"] for g in mt.table(ms, q, {}, desks)["groups"] for d in g["desktops"])   # noqa: E731
+        self.assertEqual(names("site:friend"), ["pentest-stick"])
+        self.assertEqual(names("anna"), ["annas-laptop"])
+        self.assertEqual(names("role:desktop"), ["annas-laptop", "office-pc", "on-the-road", "pentest-stick"])
+        self.assertEqual(sorted(m["name"] for g in mt.table(ms, "role:desktop", {}, desks)["groups"] for m in g["machines"]), [])
+        for q in ("state:down", "part:dns", "role:node"):
+            self.assertEqual(names(q), [], q)
+        # a desktop's row
+        rows = {d["name"]: d for d in desks}
+        self.assertEqual((rows["office-pc"]["kind"], rows["office-pc"]["state"]), ("Managed desktop", "not joined"))
+        self.assertEqual((rows["annas-laptop"]["kind"], rows["annas-laptop"]["state"], rows["annas-laptop"]["level"]), ("Desktop", "on", "ok"))
+        self.assertEqual([(d["state"], d["line"]) for d in mt.desktops({"x": {}}, None, "no control node to ask (Controllers)")],
+                         [("–", "no control node to ask (Controllers)")])
+        self.assertEqual((mt.kind("node"), mt.kind("master"), mt.kind("node-gw"), mt.kind("node", "sorbet")),
+                         ("Node", "Master", "Node (gateway)", "Standby of sorbet"))
 
     def test_what_a_filter_lets_through(self):
         ms = [m("lychee", "down", "Main building", modules=["dns", "cloud"]), m("lime", "down", "Main building", locked=True),

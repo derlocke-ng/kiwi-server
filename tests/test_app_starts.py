@@ -48,13 +48,14 @@ class TestAppStarts(unittest.TestCase):
             self.skipTest(why)
         env = dict(os.environ, KIWI_BROADWAY="17")      # a display of its own: a preview may be open on :7
         env.pop("KIWI_PREVIEW_MANY", None)
-        for _again in (1, 2):
+        for _again in range(6):
             r = subprocess.run([os.path.join(ROOT, "tests", "drills", "app-preview.sh"),
                                 os.path.join(ROOT, "tests", "drills", "app-walk.py")],
                                capture_output=True, text=True, timeout=660, env=env)
             # GTK's display daemon for the walk (gtk4-broadwayd) crashed once in five runs on 1 Dec
             # 2026, the app with it ("Unable to read from broadway server"): that is not the app's
-            # error, so the walk is tried once more
+            # error, so the walk is tried again, six times at most (it crashes in its decode_nodes, in about one run in three
+            # since the pages grew: a headless Wayland compositor instead of Broadway would end that)
             if r.returncode == 0 or "app-walk:" in r.stdout or "broadway server" not in r.stdout + r.stderr:
                 break
         said = r.stdout[-8000:] + "\n" + r.stderr[-2000:]
@@ -64,6 +65,31 @@ class TestAppStarts(unittest.TestCase):
         # with a warning per row; 119 of them went unseen until the output was counted
         marked = [line for line in (r.stdout + r.stderr).splitlines() if "Failed to set text" in line]
         self.assertEqual(marked, [], "\n".join(marked[:5]))
+
+
+    def test_a_network_nobody_has_installed_yet(self):
+        """The same walk through a network as the first run leaves it (`init --answers`, this
+        checkout's kiwi-server for every command, no network at all): Getting started on Home, a
+        machine that is not set up on every page. The made-up network has no such machine.
+        Skipped where bwrap cannot make a network namespace (a container in CI)."""
+        why = missing()
+        if why:
+            if os.environ.get("KIWI_APP_TEST") == "must":
+                self.fail("the app cannot be started here: %s" % why)
+            self.skipTest(why)
+        if subprocess.run(["bwrap", "--dev-bind", "/", "/", "--unshare-net", "--", "true"], capture_output=True).returncode != 0 \
+                if shutil.which("bwrap") else True:
+            self.skipTest("bwrap cannot make a network namespace here")
+        env = dict(os.environ, KIWI_BROADWAY=os.environ.get("KIWI_BROADWAY", "17"), KIWI_PREVIEW="fresh")
+        for _again in range(6):
+            r = subprocess.run([os.path.join(ROOT, "tests", "drills", "app-preview.sh"),
+                                os.path.join(ROOT, "tests", "drills", "app-walk.py")],
+                               capture_output=True, text=True, timeout=900, env=env)
+            if r.returncode == 0 or "app-walk:" in r.stdout or "broadway server" not in r.stdout + r.stderr:
+                break
+        said = r.stdout[-8000:] + "\n" + r.stderr[-2000:]
+        self.assertEqual(r.returncode, 0, said)
+        self.assertIn("nothing broke", r.stdout, said)
 
 
 if __name__ == "__main__":

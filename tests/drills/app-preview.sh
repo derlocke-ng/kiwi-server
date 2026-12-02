@@ -6,6 +6,12 @@
 #   tests/drills/app-preview.sh        then open http://127.0.0.1:8087   (Ctrl+C ends it)
 #   tests/drills/app-preview.sh WALK.py   the same network, and WALK.py drives the app instead of a
 #                                         person (tests/drills/app-walk.py: tests/test_app_starts.py)
+#   KIWI_PREVIEW=fresh …                  a network as the first run leaves it instead: made here by this
+#                                         checkout's `init --answers` (a master elsewhere, two machines
+#                                         at home, nothing installed), every command the real one. It
+#                                         runs without any network at all (bwrap): a real command with
+#                                         the name of a machine that exists somewhere must reach nothing.
+#                                         Only with a walk: its page cannot be reached from a browser.
 # KIWI_BROADWAY: Broadway's display number (7; the page is at port 8080 + it).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -18,23 +24,52 @@ root=$(cd "$here/../.." && pwd)
 # network's first services by name), and a preview never looks at a real one. For a person at a
 # browser the app has to be reached, so there it is the made-up network's names that lead nowhere
 # (madeup.py: the domain .example).
+# The fresh network (KIWI_PREVIEW=fresh) runs real commands for everything: only ever as a walk, and never
+# with a network, not in CI either.
+if [ "${KIWI_PREVIEW:-madeup}" = fresh ] && [ -z "${1:-}" ]; then
+    echo "app-preview: KIWI_PREVIEW=fresh wants a walk (tests/drills/app-walk.py, app-shots.py)" >&2; exit 2
+fi
 if [ -n "${1:-}" ] && [ "${KIWI_NONET:-}" != 1 ]; then
     if bwrap --dev-bind / / --unshare-net -- true 2>/dev/null; then
         exec bwrap --dev-bind / / --unshare-net -- env KIWI_NONET=1 "$0" "$@"
     elif unshare -r -n true 2>/dev/null; then
         exec unshare -r -n env KIWI_NONET=1 "$0" "$@"
-    elif [ "${CI:-}" != true ]; then    # (a CI container that may make no namespace: its network is nobody's home)
+    elif [ "${CI:-}" != true ] || [ "${KIWI_PREVIEW:-madeup}" = fresh ]; then
         echo "app-preview: neither bwrap nor unshare can cut the walk off from the network here" >&2; exit 77
     fi
 fi
 r=$(mktemp -d "$XDG_RUNTIME_DIR/kiwi-app-preview.XXXXXX")
 mkdir -p "$r/rt" "$r/home" "$r/fleet" "$r/bin"
 chmod 700 "$r/rt"
+base=${PYTHONUSERBASE:-$HOME/.local}          # a throwaway HOME hides what pip put into the real one
+fresh=
+if [ "${KIWI_PREVIEW:-madeup}" = fresh ]; then
+    fresh=1
+    cat > "$r/answers.json" <<'ANSWERS'
+{"domain": "example", "master_where": "vps", "master_address": "203.0.113.10", "exit": "direct", "master_name": "trifle",
+ "lan_subnet": "192.168.1.0/24", "lan_gateway": "192.168.1.1", "admin_key": "generate",
+ "nodes": [{"preset": "cloud", "address": "192.168.1.30", "name": "plum"},
+           {"preset": "gateway", "address": "192.168.1.31", "name": "cherry"}]}
+ANSWERS
+    # (what init says is kept out of sight: it shows the new network's recovery key)
+    HOME="$r/home" PYTHONUSERBASE="$base" "$root/bin/kiwi-server" init "$r/fleet/fleet.yaml" --answers "$r/answers.json" \
+        > "$r/init.log" 2>&1 || { grep -i 'error' "$r/init.log" | head -n 3 >&2; rm -rf "$r"; exit 1; }
+else
 python3 -c "import sys; sys.path.insert(0, '$here'); import madeup; print(madeup.fleet_yaml(), end='')" > "$r/fleet/fleet.yaml"
 # no animations: under Broadway a page's cross-fade can stop half-way and stay so (1 Dec 2026)
 mkdir -p "$r/home/.config/gtk-4.0" && printf '[Settings]\ngtk-enable-animations=false\n' > "$r/home/.config/gtk-4.0/settings.ini"
 # two devices on its VPN, by name only (Devices lists the files; these are empty)
 mkdir -p "$r/fleet/secrets/devices" && : > "$r/fleet/secrets/devices/annas-phone.conf" && : > "$r/fleet/secrets/devices/laptop.conf"
+fi
+if [ -n "$fresh" ]; then    # the fresh network: this checkout's kiwi-server for everything
+cat > "$r/bin/kiwi-server" <<STAND
+#!/bin/bash
+case "\${1:-}" in
+    agent) exit 1 ;;     # no resident one
+    *) exec "$root/bin/kiwi-server" "\$@" ;;
+esac
+STAND
+else
 # What is not made up goes to this checkout's kiwi-server, cut off from every network: a preview never
 # looks at a real one. The wizard's questions do (`init --questions` pings each address at home it might
 # suggest, eighteen of them), and the made-up machines carry names that real ones have. Until 2 Dec 2026
@@ -53,6 +88,7 @@ case "\${1:-}" in
     *) exec $nonet "$root/bin/kiwi-server" "\$@" ;;
 esac
 STAND
+fi
 chmod +x "$r/bin/kiwi-server"
 d=${KIWI_BROADWAY:-7}
 XDG_RUNTIME_DIR="$r/rt" gtk4-broadwayd --address 127.0.0.1 ":$d" >/dev/null 2>&1 &
@@ -61,7 +97,6 @@ trap 'kill $bw 2>/dev/null; rm -rf "$r"' EXIT
 sleep 1
 walk=${1:-}
 [ -n "$walk" ] || echo "http://127.0.0.1:$((8080 + d))   (Ctrl+C ends it)"
-base=${PYTHONUSERBASE:-$HOME/.local}          # a throwaway HOME hides what pip put into the real one
 # the private session's own bus: the app is single-instance, and on the desktop's bus a running
 # Kiwi Server would be handed the made-up network instead of this one starting
 unset WAYLAND_DISPLAY DISPLAY

@@ -15,6 +15,17 @@
   the setup wizard. No test had ever started it; both errors above were found the first time
   a script did (the review of 1 Dec 2026). CI runs it in a Fedora
   container; `tools/private-session.sh` works where there is no `/run/user/$UID`.
+- **The app is also walked with a network nobody has installed yet** (`KIWI_PREVIEW=fresh
+  tests/drills/app-preview.sh WALK`): made by `init --answers`, every command the real one, the
+  whole of it without any network (bwrap). The made-up network has no machine that is not set up,
+  and a fresh start begins exactly there. `tests/test_app_starts.py` runs both walks.
+- **The app: one bar for changes**, at the window's foot from any place: what is changed and not
+  saved (*Save*, *Discard*), and which machines have changes that are saved and not applied
+  (*Apply*). It replaces the Save icon that appeared top left and the reminder on the Overview;
+  *Discard* is new. Access rules and Linked networks save through it too: a change there shows in
+  the bar ("Access rules: changes are not saved yet"), stays while one looks elsewhere, and after
+  *Save* the page stays where it was. Their own Save buttons and the messages that vanished
+  ("Saved — apply the master and the nodes") are gone: the bar says which machines to apply.
 - **The app: Find (Ctrl+K).** One field on top of the sidebar for a machine or one of its tabs, an
   area, a part on a machine, a service to open, a setting (it leads to the section that holds it)
   or something to do ("update everything", "restart papaya", "back up lime", "add a phone"). The

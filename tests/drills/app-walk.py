@@ -33,8 +33,11 @@ loader.exec_module(gui)
 from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
 ERRORS, SEEN, WHERE, BASE = [], [], ["starting"], [0]
-# what says so in a message instead of a dialog here: this network is on no other computer yet
-NO_DIALOG = ("Compare with the other copy",)
+# KIWI_PREVIEW=fresh: a network as the first run leaves it (app-preview.sh), nothing installed
+FRESH = os.environ.get("KIWI_PREVIEW") == "fresh"
+# what says so in a message instead of a dialog: this network is on no other computer yet; and
+# in a network nobody has installed yet there is nothing to update
+NO_DIALOG = {"Compare with the other copy"} | ({"Update everything"} if os.environ.get("KIWI_PREVIEW") == "fresh" else set())
 
 
 def caught(kind, value, tb):
@@ -107,9 +110,21 @@ def script(win):
     BASE[0] = threading.active_count()
     hosts = list(win.doc.hosts())
     states = {h: win.state_of(h) for h in hosts}
-    for want in ("ok", "warn", "down", "asleep"):
+    for want in () if FRESH else ("ok", "warn", "down", "asleep"):
         if want not in states.values():
             raise RuntimeError("the made-up network has no machine that is %s: %s" % (want, states))
+    if FRESH and set(states.values()) != {"new"}:
+        raise RuntimeError("a network nobody has installed yet shows %s" % states)
+    # a node and the master to look at closely, and a machine that is asleep (the made-up network has one)
+    node = "papaya" if "papaya" in hosts else next(h for h in hosts if win.group_of(h) == "Nodes")
+    master = "sorbet" if "sorbet" in hosts else next(h for h in hosts if win.group_of(h) == "Masters")
+    asleep = "guava" if "guava" in hosts else hosts[-1]
+    if FRESH:
+        at("Home: Getting started")
+        yield from settled()
+        titles = [x.get_title() for x in walk(win.fleet_column.widget) if isinstance(x, Adw.PreferencesGroup)]
+        if "Getting started" not in titles:
+            raise RuntimeError("Home of a network nobody has installed yet has no Getting started: %s" % titles)
     at("Home")
     yield from settled()
 
@@ -126,11 +141,12 @@ def script(win):
             if not isinstance(area, gui.AREA_CLASSES[key]):
                 raise RuntimeError("the area %s holds %r" % (title, area))
             if key == "devices" and area.groups:
-                # a new device is offered the group without the admin pages, not the first by alphabet (the
-                # made-up network's first is "admins"; the app dropped the listing's default group until 1 Dec 2026)
-                if area.groups[:1] != ["admins"] or area.groups[area.group.get_selected()] != "family":
-                    raise RuntimeError("Add a phone or laptop offers the group %r of %s"
-                                       % (area.groups[area.group.get_selected()], area.groups))
+                # a new device is offered the group without the admin pages, not the first by alphabet (in both
+                # networks of this walk another group sorts first; the app dropped the listing's default until 1 Dec 2026)
+                want = win.fleet_info.get("default_group")
+                if not want or area.groups[0] == want or area.groups[area.group.get_selected()] != want:
+                    raise RuntimeError("Add a phone or laptop offers the group %r of %s; the network's default is %r"
+                                       % (area.groups[area.group.get_selected()], area.groups, want))
             if isinstance(area, gui.ActivityDialog):    # each of its filters: one of them has nothing to show
                 chips = [x for x in walk(area) if isinstance(x, Gtk.ToggleButton)]
                 if len(chips) < 2 or not all(x.get_mapped() for x in chips):
@@ -141,7 +157,7 @@ def script(win):
                     chip.set_active(True)
                     yield from settled(200)
 
-    for typed, lands in (("time zone", "defaults"), ("papaya", "papaya"), ("recov", ":recovery"), ("pap hist", "papaya")):
+    for typed, lands in (("time zone", "defaults"), (node, node), ("recov", ":recovery"), ("%s hist" % node[:3], node)):
         at("Find: %r" % typed)                  # Ctrl+K: one field for a machine, an area, a part, a setting, something to do
         win.find.set_text(typed)
         win.find_changed()
@@ -166,6 +182,81 @@ def script(win):
     if win.side_stack.get_visible_child_name() != "areas":
         raise RuntimeError("the areas do not come back when Find is empty")
 
+    at("the bar for changes")                   # not saved: Save and Discard; saved and not applied: Apply
+    if win.changes.get_visible():
+        raise RuntimeError("the bar for changes shows with nothing changed")
+    win.select_scope(node)
+    win.host_stack.set_visible_child_name("settings")
+    yield from settled(600)
+    named = win.doc.get(node, ("hostname",))
+    # (looked at in one go, without waiting in between: the app's own look at the machines, once a
+    # minute, writes the list of changed machines anew and would take the made-up one away)
+    win.doc.set(node, ("hostname",), "walk.example")
+    win.mark_dirty()
+    win.fleet_info["changed"] = [master, node]
+    win.update_changes()
+    said = [x.get_label() for x in walk(win.changes) if isinstance(x, Gtk.Button)]
+    if said != ["Discard", "Save", "Apply both"]:
+        raise RuntimeError("the bar for changes offers %s" % said)
+    win.discard_changes()
+    win.fleet_info["changed"] = []
+    win.update_changes()
+    if win.doc.dirty or win.changes.get_visible() or win.doc.get(node, ("hostname",)) != named:
+        raise RuntimeError("Discard left the change, or the bar")
+    yield from settled(400)
+    win.host_stack.set_visible_child_name("overview")
+
+    if FRESH:           # Access rules with something to switch (the made-up network's file cannot be read by the real command)
+        at("Access rules: a change, and the window's bar")
+        win.select_scope(":access")
+        yield from settled(900)
+        area = win.area_bins["access"].get_child()
+        switches = [x for x in walk(area) if isinstance(x, Adw.SwitchRow)]
+        own = [x for x in walk(area) if isinstance(x, Gtk.Button) and x.get_label() == "Save" and x.get_visible()]
+        if not switches or own:
+            raise RuntimeError("Access rules: %d switches, its own Save shown: %s" % (len(switches), bool(own)))
+        switches[0].set_active(not switches[0].get_active())
+        said = [x.get_label() for x in walk(win.changes) if isinstance(x, (Gtk.Button, Gtk.Label))]
+        if "access" not in win.area_dirty or "Access rules: changes are not saved yet." not in said or "Save" not in said:
+            raise RuntimeError("a changed access rule does not show in the bar: %s" % said)
+        said = []                                   # settings changed meanwhile are saved before the area is
+        real_save, real_area = win.save, area.save
+        win.save = lambda: said.append("settings") or True
+        area.save = lambda: said.append("area")
+        win.doc.dirty = True
+        try:
+            win.area_save(area)
+        finally:
+            win.save, area.save, win.doc.dirty = real_save, real_area, False
+        if said != ["settings", "area"]:
+            raise RuntimeError("the bar's Save for an area with unsaved settings beside it did %s" % said)
+        win.select_scope(gui.FLEET)                 # away and back: the change is still there
+        yield from settled(300)
+        win.select_scope(":access")
+        yield from settled(300)
+        if win.area_bins["access"].get_child() is not area:
+            raise RuntimeError("Access rules lost a change that was not saved when one looked elsewhere")
+        win.area_discard("access")
+        yield from settled(900)
+        if win.area_dirty or win.changes.get_visible() or win.area_bins["access"].get_child() is area:
+            raise RuntimeError("Discard left the changed access rules, or the bar")
+        at("Access rules: saved from the bar")      # the real command writes the rule into the network's file
+        first = [x for x in walk(win.area_bins["access"].get_child()) if isinstance(x, Adw.SwitchRow)][0]
+        want = not first.get_active()
+        first.set_active(want)
+        win.area_dirty["access"].save()
+        waited = 0
+        while "access" in win.area_dirty and waited < 40000:
+            yield 500
+            waited += 500
+        yield from settled(1500)
+        if "access" in win.area_dirty or win.current_scope != ":access":
+            raise RuntimeError("after saving the access rules: still not saved, or one is at %r" % win.current_scope)
+        again = [x for x in walk(win.area_bins["access"].get_child()) if isinstance(x, Adw.SwitchRow)]
+        if not again or again[0].get_active() != want:
+            raise RuntimeError("the access rule that was saved is not what the page shows afterwards")
+        BASE[0] = threading.active_count()
+
     at("Machines: the table")
     win.select_scope(":machines")
     yield from settled()
@@ -181,7 +272,10 @@ def script(win):
     for box in [x for x in walk(win.m_body.widget) if isinstance(x, Gtk.CheckButton) and x.get_sensitive()][:3]:
         box.set_active(True)
     yield from settled(300)
-    if not win.ticked or not all(b.get_sensitive() for b in win.m_bar_buttons):
+    if FRESH:                                   # nothing to tick: a machine that is not set up is not applied from the table
+        if win.ticked:
+            raise RuntimeError("a machine that is not set up yet could be ticked: %s" % sorted(win.ticked))
+    elif not win.ticked or not all(b.get_sensitive() for b in win.m_bar_buttons):
         raise RuntimeError("ticking machines does not offer Check, Preview and Apply for them (%s)" % sorted(win.ticked))
     win.ticked.clear()
     win.render_machines()
@@ -220,7 +314,7 @@ def script(win):
         at("%s (%s): its settings" % (host, states[host]))
         win.host_stack.set_visible_child_name("settings")
         yield from settled(700)
-        if host in ("papaya", "sorbet"):        # a node and the master: every section of the settings
+        if host in (node, master):              # a node and the master: every section of the settings
             for row in sections(win.form.side):
                 at("%s: its settings, %s" % (host, row.ks_name))
                 win.form.select(row.ks_name)
@@ -274,22 +368,25 @@ def script(win):
         ("A lost computer", win.rotate_dialog),
         ("Use another computer", win.move_dialog),
         ("Connect this computer", win.connect_dialog),
-        ("Move a part", lambda: gui.MoveDialog(win, "papaya").present(win)),
-        ("Logins of papaya", lambda: gui.LoginsDialog(win, "papaya").present(win)),
-        ("History of papaya", lambda: gui.ActivityDialog(win, "papaya").present(win)),
-        ("History of guava (asleep)", lambda: gui.ActivityDialog(win, "guava").present(win)),
-        ("Rebuild", lambda: gui.RebuildDialog(win, "papaya").present(win)),
+        ("Move a part", lambda: gui.MoveDialog(win, node).present(win)),
+        ("Logins of a node", lambda: gui.LoginsDialog(win, node).present(win)),
+        ("History of a node", lambda: gui.ActivityDialog(win, node).present(win)),
+        ("History of a machine that is asleep", lambda: gui.ActivityDialog(win, asleep).present(win)),
+        ("Rebuild", lambda: gui.RebuildDialog(win, node).present(win)),
+        ("Make its install media, asked first", lambda: win.confirm_build(master)),
+        ("The first set-up of a machine", lambda: win.first_apply(node)),
         ("Update everything", win.update_all),
         ("The network's folder", lambda: gui.FolderDialog(win).present(win)),
-        ("Apply, asked first", lambda: win.confirm_apply("papaya")),
+        ("Apply, asked first", lambda: win.confirm_apply(node)),
     ]
+    nothing = []
     for name, opener in dialogs:
         at("the dialog %s" % name)
         opener()
         yield from settled(500)
         d = win.get_visible_dialog()
-        if d is None and name not in NO_DIALOG:     # (a check that passed with nothing opened: the review of this walk)
-            raise RuntimeError("%s opened nothing" % name)
+        if d is None:                               # (this passed with nothing opened: the review of this walk)
+            nothing.append(name)
         if d is not None and isinstance(d.get_child(), gui.ActivityDialog):   # a machine's History: each of its filters
             for chip in [x for x in walk(d) if isinstance(x, Gtk.ToggleButton)]:
                 at("the dialog %s, filtered by %s" % (name, chip.get_label()))
@@ -297,6 +394,10 @@ def script(win):
                 yield from settled(200)
         close_dialogs(win)
         yield 250
+
+    at("the dialogs: each one opened")
+    if set(nothing) != NO_DIALOG:
+        raise RuntimeError("opened nothing: %s; expected to open nothing: %s" % (sorted(nothing), sorted(NO_DIALOG)))
 
     at("a sync that brought something")         # what follows it still runs (it did not: the app stopped following the control node)
     real_run, real_joined = gui.run_cli, win.joined
@@ -354,7 +455,7 @@ def script(win):
             if bool(shown(text)) != there:
                 raise RuntimeError("a %s window: the column %s is %s" % (size, text, "shown" if shown(text) else "not shown"))
         if compact:
-            for scope in ("papaya", ":services", ":controllers", ":devices", gui.FLEET, ":machines"):
+            for scope in (node, ":services", ":controllers", ":devices", gui.FLEET, ":machines"):
                 at("a narrow window, %s" % scope)
                 win.select_scope(scope)
                 yield from settled()

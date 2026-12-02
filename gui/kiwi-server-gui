@@ -74,6 +74,7 @@ CSS = b"""
 .ks-count.warn { color: @warning_color; } .ks-count.bad { color: @error_color; } .ks-count.ok { color: @success_color; }
 .ks-thead label { font-size: .7em; font-weight: 700; opacity: .55; letter-spacing: .04em; }
 .ks-areabar { min-height: 0; background: none; box-shadow: none; }
+.ks-changes { background: alpha(@warning_color, .13); border-top: 1px solid alpha(@warning_color, .35); }
 levelbar block.ks-ok   { background: @accent_bg_color; }
 levelbar block.ks-warn { background: @warning_bg_color; }
 levelbar block.ks-bad  { background: @error_bg_color; }
@@ -1410,6 +1411,8 @@ class Area(Adw.Bin):
     what a dialog is asked (a title, a size, present, close), so the same class opens as a dialog
     where one is wanted beside a page: a machine's History."""
 
+    staged = False      # its changes wait for Save: as a page, in the window's bar for changes (Access rules, Linked networks)
+
     def __init__(self, title="", content_width=-1, content_height=-1, **_kw):
         super().__init__(hexpand=True, vexpand=True)
         self.area_title, self.area_size, self.area_dialog, self.as_page = title, (content_width, content_height), None, False
@@ -1418,12 +1421,31 @@ class Area(Adw.Bin):
         super().set_child(child)
         if self.as_page:
             self.trim()
+            self.watch()
 
     def in_window(self):
         """As a page: the window's header says where one is, so this one's own bar keeps its buttons only."""
         self.as_page = True
         self.trim()
+        self.watch()
         return self
+
+    def watch(self):
+        """A staged area says so when something in it was changed: the window's bar then offers Save and Discard for it."""
+        if not self.staged:
+            return
+
+        def changed(*_):
+            win = self.get_root()
+            if hasattr(win, "area_changed"):
+                win.area_changed(self)
+        for w in below(self.get_child()):
+            signal = ("notify::active" if isinstance(w, Adw.SwitchRow) else "changed" if isinstance(w, Adw.EntryRow)
+                      else "notify::selected" if isinstance(w, Adw.ComboRow) else "toggled" if isinstance(w, Gtk.CheckButton)
+                      else None)
+            if signal and not getattr(w, "ks_watched", False):
+                w.ks_watched = True
+                w.connect(signal, changed)
 
     def trim(self):
         for w in below(self.get_child()):
@@ -1445,8 +1467,9 @@ class Area(Adw.Bin):
                             above = above.get_parent()
                         if above is w:
                             mine.append(x)
-                for x in mine:              # the window's Refresh asks an area again
-                    if isinstance(x, Gtk.Button) and x.get_icon_name() == "view-refresh-symbolic":
+                for x in mine:              # the window's Refresh asks an area again; a staged area's Save is in the window's bar
+                    if isinstance(x, Gtk.Button) and (x.get_icon_name() == "view-refresh-symbolic"
+                                                      or (self.staged and x.get_label() == "Save")):
                         x.set_visible(False)
                 w.set_visible(any(x.get_visible() for x in mine))
 
@@ -1915,6 +1938,7 @@ class LoginsDialog(Adw.Dialog):
 
 
 class FederationDialog(Area):
+    staged = True
     """The partner networks in federation.yaml and what each may reach here."""
 
     def __init__(self, win):
@@ -2009,7 +2033,8 @@ class FederationDialog(Area):
         with open(self.path, "w") as fh:
             fh.write(text)
         self.close()
-        self.win.toast("Saved — apply the master and the nodes")
+        # (as a page the window's bar says which machines wait for an apply, once the look has seen it)
+        self.win.toast("Saved" if self.as_page else "Saved — apply the master and the nodes")
 
     def save_ca(self, name):
         path = self.win.doc.path
@@ -2078,6 +2103,7 @@ class FederationDialog(Area):
 
 
 class AccessDialog(Area):
+    staged = True
     """Who may reach what: the VPN's groups and the linked networks, ticked per machine and
     service. Reads and writes through `kiwi-server access`, as the control page does."""
 
@@ -2321,7 +2347,12 @@ class AccessDialog(Area):
         def saved():
             self.close()
             self.win.open_path(path, sync=False)        # the fleet file changed under the app
-            self.win.toast("Saved — apply the master, and the machines whose services are named")
+            if self.as_page:                            # and one stays where one was; the bar says what to apply
+                self.win.area_dirty.pop("access", None)
+                self.win.select_scope(":access")
+                self.win.toast("Saved")
+            else:
+                self.win.toast("Saved — apply the master, and the machines whose services are named")
             return False
         threading.Thread(target=work, daemon=True).start()
 
@@ -5165,6 +5196,7 @@ class Window(Adw.ApplicationWindow):
         self.pages.add_named(host_page, "host")
         self.pages.add_named(self.defaults_bin, "defaults")
         self.wanted_scope = None
+        self.area_dirty = {}                # the staged areas with changes not saved: {key: the area}
         self.areas_stale = set()            # areas to read again when the running job has ended
         self.pages.add_named(self.build_machines_page(), "machines")
         self.area_columns = {key: Column() for key in AREA_DRAWN + AREA_STILL}
@@ -5184,10 +5216,6 @@ class Window(Adw.ApplicationWindow):
         self.b_back = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text="Machines", visible=False)
         self.b_back.connect("clicked", lambda *_: self.select_scope(":machines"))
         self.content_hb.pack_start(self.b_back)
-        self.b_save = Gtk.Button(icon_name="document-save-symbolic", tooltip_text="Save (Ctrl+S)", visible=False)
-        self.b_save.add_css_class("suggested-action")
-        self.b_save.connect("clicked", lambda *_: self.save())
-        self.content_hb.pack_start(self.b_save)
         self.b_refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Ask the machines again", visible=False)
         self.b_refresh.connect("clicked", lambda *_: self.refresh())
         self.content_hb.pack_start(self.b_refresh)
@@ -5260,6 +5288,10 @@ class Window(Adw.ApplicationWindow):
         body.append(self.progress)
         self.split.set_vexpand(True)
         body.append(self.split)
+        # one bar for what is not saved and what is not applied: it stands at the window's foot from
+        # any place, where there was a Save icon top left, a reminder on the Overview and messages that vanished
+        self.changes = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ks-changes"], visible=False)
+        body.append(self.changes)
         if self.jobs:                       # the kit's strip (the filling kiwi) and its output pane
             self.logbuf, self.logview = self.jobs.buffer, self.jobs.view
             body.append(self.jobs)
@@ -5704,6 +5736,11 @@ class Window(Adw.ApplicationWindow):
         save_recent(recent)
         self.rebuild_recent(recent)
         self.title.set_subtitle(tilde(path))
+        if was is None:                     # another network: what was changed and not saved in the one before is not its
+            self.area_dirty.clear()
+            for holder in self.area_bins.values():
+                holder.set_child(None)
+            self.update_changes()
         self.rebuild_sidebar(was if was is not None and self.is_place(was) else FLEET)
         self.mark_dirty()
         self.set_actions_sensitive()
@@ -5773,10 +5810,75 @@ class Window(Adw.ApplicationWindow):
 
     def mark_dirty(self):
         self.title.set_title("Kiwi Server" + (" •" if self.doc.dirty else ""))
-        self.b_save.set_visible(bool(self.doc.path) and self.doc.dirty)
+        self.update_changes()
         self.update_rows()
 
+    def update_changes(self):
+        """The bar at the window's foot: what is changed and not saved (Save, Discard), and which
+        machines have changes that are saved and not applied (Apply)."""
+        child = self.changes.get_first_child()
+        while child is not None:
+            self.changes.remove(child)
+            child = self.changes.get_first_child()
+
+        def line(text, tip, buttons):
+            row = Gtk.Box(spacing=8, margin_top=6, margin_bottom=6, margin_start=14, margin_end=10)
+            row.append(dot("warn"))
+            row.append(Gtk.Label(label=text, xalign=0, hexpand=True, wrap=True, tooltip_text=tip))
+            for label, then, style in buttons:
+                b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=[style] if style else [],
+                               sensitive=not self.busy)
+                b.connect("clicked", lambda _b, then=then: then())
+                row.append(b)
+            self.changes.append(row)
+        if self.doc.path and self.doc.dirty:
+            line("Changes are not saved yet.", "Nothing reaches a machine before it is saved and applied.",
+                 [("Discard", self.discard_changes, None), ("Save", self.save, "suggested-action")])
+        for key, area in list(self.area_dirty.items()):     # Access rules, Linked networks: their Save is here
+            title = next(t for k, t, _p, _g in areasmod.keys() if k == key)
+            line("%s: changes are not saved yet." % title, "Nothing reaches a machine before it is saved and applied.",
+                 [("Discard", lambda key=key: self.area_discard(key), None),
+                  ("Save", lambda area=area: self.area_save(area), "suggested-action")])
+        changed = [] if not self.doc.path or self.locked() else self.fleet_info.get("changed") or []
+        if changed:             # settings saved and not applied, here or reaching other machines
+            names = ", ".join(changed)
+            line("%s: changes not applied yet." % names,
+                 "Their settings changed, a new kiwi-server release changes what they get, or something elsewhere "
+                 "reaches them: a new name the DNS must know, a public name the master hands on.",
+                 [("Apply it" if len(changed) == 1 else "Apply both" if len(changed) == 2 else "Apply all %d" % len(changed),
+                   lambda: self.spawn(["apply", self.doc.path, "--changed"], "Applying %s…" % names), "suggested-action")])
+        self.changes.set_visible(self.changes.get_first_child() is not None)
+
+    def discard_changes(self):
+        """What was changed and not saved is gone: the network as its file has it."""
+        path = self.doc.path
+        if not path:
+            return
+        self.doc = FleetDoc(path)
+        self.form_scope = None
+        self.mark_dirty()
+        if self.current_scope is not None:
+            self.show_scope(self.current_scope)
+        self.toast("Changes discarded")
+
     def confirm_discard(self, then):
+        if self.area_dirty and not self.doc.dirty:
+            names = ", ".join(next(t for k, t, _p, _g in areasmod.keys() if k == key) for key in self.area_dirty)
+            dlg = Adw.AlertDialog(heading="Unsaved changes", body="%s: changes are not saved. Save them in the bar at the "
+                                                                   "window's foot first, or discard them." % names)
+            dlg.add_response("cancel", "Cancel")
+            dlg.add_response("discard", "Discard")
+            dlg.set_response_appearance("discard", Adw.ResponseAppearance.DESTRUCTIVE)
+            dlg.set_close_response("cancel")
+
+            def gone(_d, r):
+                if r == "discard":
+                    for key in list(self.area_dirty):
+                        self.area_discard(key)
+                    then()
+            dlg.connect("response", gone)
+            dlg.present(self)
+            return False
         if not self.doc.dirty:
             return True
         dlg = Adw.AlertDialog(heading="Unsaved changes", body="Save the fleet file first?")
@@ -5802,7 +5904,7 @@ class Window(Adw.ApplicationWindow):
         if self.busy:
             self.toast("A build is running — wait for it to finish")
             return True
-        if self.doc.dirty:
+        if self.doc.dirty or self.area_dirty:
             self.confirm_discard(lambda: (self.stop_watch(), self.destroy()))
             return True
         self.stop_watch()
@@ -6127,6 +6229,7 @@ class Window(Adw.ApplicationWindow):
 
     def render_current(self):
         self.update_header()
+        self.update_changes()
         key = self.area_of(self.current_scope)
         if self.current_scope == FLEET:
             self.render_fleet()
@@ -6705,6 +6808,9 @@ class Window(Adw.ApplicationWindow):
         """An area that asks kiwi-server itself (Accounts, Access rules …): made when one goes there, and
         again when it says it is done; not at every look, which would take what is being typed."""
         holder = self.area_bins[key]
+        if key in self.area_dirty and holder.get_child() is self.area_dirty[key]:
+            return                          # changed and not saved: it stays as it is until Save or Discard
+        self.area_dirty.pop(key, None)
         title = next(t for k, t, _p, _g in areasmod.keys() if k == key)
 
         def instead(icon, heading, text, label, then):
@@ -6722,15 +6828,40 @@ class Window(Adw.ApplicationWindow):
         holder.set_child(AREA_CLASSES[key](self).in_window())
 
     def area_again(self, area):
-        """An area said it is done: it shows what is there now. When it started a job on its way out
-        (Linked networks' card, Disk unlock's switch), that is after the job: before, it read the old state."""
+        """An area said it is done (saved, or closed): it shows what is there now. When it started a job on
+        its way out (Linked networks' card, Disk unlock's switch), that is after the job: before, it read the old state."""
         for key, holder in self.area_bins.items():
             if holder.get_child() is area:
+                was = self.area_dirty.pop(key, None)
                 if self.busy:
                     self.areas_stale.add(key)
                 else:
                     self.fill_area(key)
+                if was is not None:         # saved: the look says which machines wait for an apply
+                    self.update_changes()
+                    self.poll()
         return False
+
+    def area_changed(self, area):
+        for key, holder in self.area_bins.items():
+            if holder.get_child() is area and key not in self.area_dirty:
+                self.area_dirty[key] = area
+                self.update_changes()
+
+    def area_save(self, area):
+        """An area's changes into the network's file. Settings changed meanwhile go first: the area's
+        command writes the file and the app reads it again, which would drop them without a word."""
+        if self.doc.dirty and not self.save():
+            return
+        area.save()
+
+    def area_discard(self, key):
+        self.area_dirty.pop(key, None)
+        if self.area_of(self.current_scope) == key:
+            self.fill_area(key)
+        else:
+            self.area_bins[key].set_child(None)
+        self.update_changes()
 
     def go_row(self, group, title, subtitle, label, then, style=None):
         """A thing to do, said in a row: what it is, what it does, and its button."""
@@ -6919,19 +7050,6 @@ class Window(Adw.ApplicationWindow):
                                          "through it; everything else on this computer stays as it is.", subtitle_lines=4)
             b = Gtk.Button(label="Connect", valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
             b.connect("clicked", lambda *_: self.connect_dialog())
-            row.add_suffix(b)
-            g.add(row)
-            parts.append(g)
-        changed = self.fleet_info.get("changed") or []
-        if changed:             # settings saved and not applied, here or reaching other machines
-            g = Adw.PreferencesGroup(title="Changes not applied yet")
-            row = plain_row(", ".join(changed), "Their settings changed, a new kiwi-server release changes what they get, or something "
-                                                "elsewhere that reaches them (a new "
-                                                "name the DNS must know, a public name the master hands on)")
-            row.add_prefix(dot("warn"))
-            b = Gtk.Button(label="Apply %s" % ("it" if len(changed) == 1 else "all %d" % len(changed)),
-                           valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
-            b.connect("clicked", lambda *_: self.spawn(["apply", self.doc.path, "--changed"], "Applying %s…" % ", ".join(changed)))
             row.add_suffix(b)
             g.add(row)
             parts.append(g)
@@ -8176,6 +8294,7 @@ class Window(Adw.ApplicationWindow):
 
     def set_busy(self, busy, msg):
         self.busy = busy
+        self.update_changes()
         if self.jobs:                       # the kit's strip: the kiwi fills, or goes round with nothing to count
             if busy:
                 self.jobs.start(msg or "Working…", getattr(self, "_job_steps", 0))

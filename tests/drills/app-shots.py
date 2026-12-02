@@ -114,6 +114,8 @@ def script(win):
         waited += 500
     BASE[0] = threading.active_count()
     yield from settled()
+    hosts = list(win.doc.hosts())
+    node = "papaya" if "papaya" in hosts else next(h for h in hosts if win.group_of(h) == "Nodes")
     n = 0
     for key, _title, _picture, _group in gui.areasmod.keys():
         n += 1
@@ -123,6 +125,18 @@ def script(win):
         if key in ("home", "machines", "services", "backups", "controllers"):
             whole("%02d-%s" % (n, key), win.pages.get_visible_child())
 
+    win.doc.set(node, ("hostname",), "shots.example")           # something changed and not saved, two machines not applied
+    win.mark_dirty()
+    win.fleet_info["changed"] = hosts[:2]
+    win.update_changes()
+    win.select_scope(":services")
+    yield 300
+    win.select_scope(":machines")
+    yield from settled()
+    yield from shot("42-changes-bar", win)
+    win.discard_changes()
+    win.fleet_info["changed"] = []
+    win.update_changes()
     win.select_scope(gui.FLEET)
     yield 300
     win.find.set_text("back")
@@ -142,14 +156,14 @@ def script(win):
     yield 300
     win.select_scope(gui.FLEET)            # (ticked before the page shows: without a screen nothing is laid out anew in place)
     yield 300
-    win.ticked.update(("quince", "lime", "papaya"))
+    win.ticked.update(h for h in ("quince", "lime", "papaya") if h in hosts)
     win.select_scope(":machines")
     yield from settled()
     yield from shot("21-machines-ticked", win)
     win.ticked.clear()
     win.render_machines()
 
-    win.select_scope("papaya")
+    win.select_scope(node)
     win.host_stack.set_visible_child_name("overview")
     yield from settled()
     yield from shot("30-machine", win)
@@ -175,11 +189,11 @@ def script(win):
     win.details_open = True
     win.select_scope(":machines")
     yield 300
-    win.select_scope("papaya")
+    win.select_scope(node)
     yield from settled()
     whole("30-machine", win.host_stack.get_visible_child())
     win.details_open = False
-    for number, name in ((36, "medlar"), (37, "quince"), (38, "guava")):     # not reachable, wants a look, asleep
+    for number, name in [x for x in ((36, "medlar"), (37, "quince"), (38, "guava")) if x[1] in hosts]:     # not reachable, wants a look, asleep
         win.select_scope(":machines")
         yield 300
         win.select_scope(name)
@@ -208,7 +222,9 @@ def narrow(win):
         waited += 500
     BASE[0] = threading.active_count()
     yield from settled()
-    for name, scope in (("50-narrow-machines", ":machines"), ("51-narrow-machine", "papaya"), ("52-narrow-home", gui.FLEET),
+    hosts = list(win.doc.hosts())
+    node = "papaya" if "papaya" in hosts else next(h for h in hosts if win.group_of(h) == "Nodes")
+    for name, scope in (("50-narrow-machines", ":machines"), ("51-narrow-machine", node), ("52-narrow-home", gui.FLEET),
                         ("54-narrow-controllers", ":controllers")):
         win.select_scope(scope)
         yield from settled()

@@ -97,18 +97,19 @@ def remove_host(path, name):
     data = yaml.safe_load(text) or {}
     if start is None or name not in (data.get("hosts") or {}):
         raise KiwiError("there is no host called %s in %s" % (name, path))
+    at = start                                  # its name's line; what is under it is its block
     while start > 0 and lines[start - 1].startswith("  #"):     # the comment right above a host is that host's
         start -= 1
-    end = start + 1
-    while end < len(lines) and lines[end].startswith("  #"):    # (past its own comment, to its name)
-        end += 1
-    end += 1
+    # (from the name's line, not from the comment above it plus two: a host written on one line,
+    # `lime: { role: node }`, took the next host's name with it and was refused, or, as the file's
+    # last line, ended in an IndexError)
+    end = at + 1
     while end < len(lines):
         x = lines[end]
         if x.strip() and not x.startswith("   ") and not x.startswith("  #"):      # the next host, or a new section
             break
         end += 1
-    while end > start + 1 and lines[end - 1].lstrip().startswith("#") and lines[end - 1].startswith("  #"):
+    while end > at + 1 and lines[end - 1].lstrip().startswith("#") and lines[end - 1].startswith("  #"):
         end -= 1                                # a comment right above the next host is that host's
     new = "".join(lines[:start] + lines[end:])
     left = yaml.safe_load(new) or {}

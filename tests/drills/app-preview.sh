@@ -17,13 +17,22 @@ r=$(mktemp -d "$XDG_RUNTIME_DIR/kiwi-app-preview.XXXXXX")
 mkdir -p "$r/rt" "$r/home" "$r/fleet" "$r/bin"
 chmod 700 "$r/rt"
 python3 -c "import sys; sys.path.insert(0, '$here'); import madeup; print(madeup.fleet_yaml(), end='')" > "$r/fleet/fleet.yaml"
+# What is not made up goes to this checkout's kiwi-server, cut off from every network: a preview never
+# looks at a real one. The wizard's questions do (`init --questions` pings each address at home it might
+# suggest, eighteen of them), and the made-up machines carry names that real ones have. Until 2 Dec 2026
+# these commands ran on the computer's own network, and every walk pinged the home network.
+if bwrap --dev-bind / / --unshare-net -- true 2>/dev/null; then nonet="bwrap --dev-bind / / --unshare-net --"
+elif unshare -r -n true 2>/dev/null; then nonet="unshare -r -n"
+elif [ "${CI:-}" = true ]; then nonet=""    # (a CI container that may make no network namespace: its network is nobody's home)
+else echo "app-preview: neither bwrap nor unshare can cut the preview's commands off from the network here" >&2; rm -rf "$r"; exit 77
+fi
 cat > "$r/bin/kiwi-server" <<STAND
 #!/bin/bash
 case "\${1:-}" in
     list|status|secrets|onion|history) exec python3 "$here/madeup.py" "\$@" ;;
-    control) if [ "\${2:-}" = activity ]; then exec python3 "$here/madeup.py" "\$@"; else exec "$root/bin/kiwi-server" "\$@"; fi ;;
+    control) if [ "\${2:-}" = activity ]; then exec python3 "$here/madeup.py" "\$@"; else exec $nonet "$root/bin/kiwi-server" "\$@"; fi ;;
     agent) exit 1 ;;     # no resident one: every read goes to the made-up answers above
-    *) exec "$root/bin/kiwi-server" "\$@" ;;
+    *) exec $nonet "$root/bin/kiwi-server" "\$@" ;;
 esac
 STAND
 chmod +x "$r/bin/kiwi-server"

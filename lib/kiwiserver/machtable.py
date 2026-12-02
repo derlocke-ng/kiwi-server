@@ -29,6 +29,14 @@ KEYS = ("state", "site", "part", "role")
 
 MASTERS = "Masters"
 
+# what a machine is, in words: the page and the app say the same
+KIND = {"master": "Master", "node": "Home server (node)", "node-gw": "Home server and gateway",
+        "node-cloud": "Home server", "bare": "Bare machine"}
+
+
+def kind(role, standby_of=""):
+    return ("Standby of %s" % standby_of) if standby_of else KIND.get(role, role or "")
+
 
 def is_master(m):
     return m.get("role") == "master" or bool(m.get("standby_of"))

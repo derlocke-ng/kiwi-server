@@ -31,6 +31,10 @@ r=$(mktemp -d "$XDG_RUNTIME_DIR/kiwi-app-preview.XXXXXX")
 mkdir -p "$r/rt" "$r/home" "$r/fleet" "$r/bin"
 chmod 700 "$r/rt"
 python3 -c "import sys; sys.path.insert(0, '$here'); import madeup; print(madeup.fleet_yaml(), end='')" > "$r/fleet/fleet.yaml"
+# no animations: under Broadway a page's cross-fade can stop half-way and stay so (1 Dec 2026)
+mkdir -p "$r/home/.config/gtk-4.0" && printf '[Settings]\ngtk-enable-animations=false\n' > "$r/home/.config/gtk-4.0/settings.ini"
+# two devices on its VPN, by name only (Devices lists the files; these are empty)
+mkdir -p "$r/fleet/secrets/devices" && : > "$r/fleet/secrets/devices/annas-phone.conf" && : > "$r/fleet/secrets/devices/laptop.conf"
 # What is not made up goes to this checkout's kiwi-server, cut off from every network: a preview never
 # looks at a real one. The wizard's questions do (`init --questions` pings each address at home it might
 # suggest, eighteen of them), and the made-up machines carry names that real ones have. Until 2 Dec 2026

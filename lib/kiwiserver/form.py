@@ -26,7 +26,7 @@ BASE_GROUPS = [
         dict(path=("role",), type="enum", label="Role", options=[], default="bare",
              help="What the machine becomes on first boot"),
         dict(path=("disk",), type="string", label="Install disk", default="",
-             help="WIPED by the ISO without asking — /dev/sda, /dev/nvme0n1, /dev/vda"),
+             help="WIPED by the install media without asking — /dev/sda, /dev/nvme0n1, /dev/vda"),
         dict(path=("mounts",), type="lines", label="Data disks", scope="host", default=[],
              help="A second disk for the data, one per line: the disk, then where it goes, like LABEL=data /mnt/data. "
                   "The disk by its label (LABEL=…), its UUID=… or /dev/disk/by-id/…; kiwi-server disks <fleet> <machine> "
@@ -49,7 +49,7 @@ BASE_GROUPS = [
                   "onto the VPN, it comes onto it by itself, and its first setup comes over the VPN; then that way is "
                   "removed. Its stick carries that key until then: keep it safe"),
         dict(path=("domain",), type="string", label="Domain", scope="defaults", default="home",
-             help="Hosts are <name>.<domain>, services <service>.<name>.<domain>. .home, .internal, .corp, .mail stay private; not .local, not a public TLD"),
+             help="Machines are <name>.<domain>, services <service>.<name>.<domain>. .home, .internal, .corp, .mail stay private; not .local, not a public TLD"),
         dict(path=("names",), type="enum", label="Names of its parts", options=["machine", "service"], default="machine",
              help="machine: a part is named after its machine (paste.quince.home). service: a part that runs on one machine only "
                   "is named for itself (paste.home) and keeps that name when it moves to another machine. The control page and "
@@ -101,7 +101,7 @@ BASE_GROUPS = [
                   "default route; a name of a group of the home network makes that group's rules hold there",
              doc="docs/design/lans.md"),
         dict(path=("network", "iprange"), type="string", label="Address range", scope="defaults", default="",
-             help="192.168.1.20-192.168.1.99 — static hosts without an address get the next free one"),
+             help="192.168.1.20-192.168.1.99 — machines without an address of their own get the next free one"),
         dict(path=("network", "mask"), type="string", label="Prefix length for the range", scope="defaults",
              default="", help="Empty: the smallest network covering the range"),
     ]),
@@ -132,7 +132,7 @@ BASE_GROUPS = [
     ]),
     ("Disk unlock", [
         dict(path=("unlock", "rings"), type="list", label="Rings that open its disk", default=[],
-             help="The unlock rings (the tang module on other machines) that open this machine's encrypted disk at boot, "
+             help="The unlock rings (the tang part on other machines) that open this machine's encrypted disk at boot, "
                   "by name, space separated. Empty: someone types the passphrase or presses Unlock",
              doc="docs/security.md"),
         dict(path=("unlock", "switch"), type="string", label="Its own ring", default="",
@@ -211,8 +211,8 @@ BASE_GROUPS = [
         dict(path=("debian", "mirror"), type="string", label="Mirror", default="deb.debian.org", help="Where packages come from; deb.debian.org picks a near one"),
         dict(path=("debian", "partitioning"), type="enum", label="Partitioning", options=["regular", "lvm", "crypto"],
              default="lvm", help="lvm: volumes that can grow later. regular: plain partitions. crypto: LVM inside LUKS, as Encrypt does"),
-        dict(path=("debian", "encrypt"), type="bool", label="Encrypt the disk (LUKS)", default=False, help="Full-disk encryption with a one-time key the first apply replaces; unlocked at boot by the fleet (Tang) or by hand"),
-        dict(path=("debian", "passphrase"), type="secret", label="Disk passphrase", default="", help="Empty: a one-time key from the fleet, replaced at the first apply. Set: this passphrase stays a way in"),
+        dict(path=("debian", "encrypt"), type="bool", label="Encrypt the disk (LUKS)", default=False, help="Full-disk encryption with a one-time key the first apply replaces; unlocked at boot by the network's rings (Tang) or by hand"),
+        dict(path=("debian", "passphrase"), type="secret", label="Disk passphrase", default="", help="Empty: a one-time key from the network, replaced at the first apply. Set: this passphrase stays a way in"),
         dict(path=("debian", "packages"), type="list", label="Extra packages", default=[], help="Space separated"),
         dict(path=("debian", "proxy"), type="string", label="APT proxy", default="", help="An HTTP proxy for the installer's downloads, e.g. http://192.168.1.5:3142. Empty: none"),
     ]),

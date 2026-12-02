@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The app, started for real and walked through without a person: the made-up network opened,
-every machine's page and settings, the menus, Preferences, every dialog, the setup wizard, a
-narrow window. It ends with 1 and the errors when Python raised anywhere on the way.
+every area of the sidebar, the Machines table with its filter and ticks, every machine's page and
+settings, the menus, Preferences, every dialog, the setup wizard, a narrow window. It ends with 1
+and the errors when Python raised anywhere on the way.
 
 GTK goes on after an error in a callback, so a broken place is a blank dialog or a list that
 stays on "Checking…", found by a person weeks later: the review of 1 Dec 2026 found two that
@@ -32,6 +33,8 @@ loader.exec_module(gui)
 from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
 ERRORS, SEEN, WHERE, BASE = [], [], ["starting"], [0]
+# what says so in a message instead of a dialog here: this network is on no other computer yet
+NO_DIALOG = ("Compare with the other copy",)
 
 
 def caught(kind, value, tb):
@@ -107,8 +110,57 @@ def script(win):
     for want in ("ok", "warn", "down", "asleep"):
         if want not in states.values():
             raise RuntimeError("the made-up network has no machine that is %s: %s" % (want, states))
-    at("the overview")
+    at("Home")
     yield from settled()
+
+    for key, title, _picture, _group in gui.areasmod.keys():      # every area of the sidebar: a page of its own
+        at("the area %s" % title)
+        win.select_scope(gui.FLEET if key == "home" else "defaults" if key == "settings" else ":" + key)
+        yield from settled(600)
+        shown = win.pages.get_visible_child_name()
+        want = {"home": "fleet", "settings": "defaults"}.get(key, key)
+        if shown != want:
+            raise RuntimeError("the area %s shows the page %r, not %r" % (title, shown, want))
+        if key in win.area_bins:
+            area = win.area_bins[key].get_child()
+            if not isinstance(area, gui.AREA_CLASSES[key]):
+                raise RuntimeError("the area %s holds %r" % (title, area))
+            if key == "devices" and area.groups:
+                # a new device is offered the group without the admin pages, not the first by alphabet (the
+                # made-up network's first is "admins"; the app dropped the listing's default group until 1 Dec 2026)
+                if area.groups[:1] != ["admins"] or area.groups[area.group.get_selected()] != "family":
+                    raise RuntimeError("Add a phone or laptop offers the group %r of %s"
+                                       % (area.groups[area.group.get_selected()], area.groups))
+            if isinstance(area, gui.ActivityDialog):    # each of its filters: one of them has nothing to show
+                chips = [x for x in walk(area) if isinstance(x, Gtk.ToggleButton)]
+                if len(chips) < 2 or not all(x.get_mapped() for x in chips):
+                    raise RuntimeError("Activity as a page has lost its filter: %d shown of %d"
+                                       % (sum(x.get_mapped() for x in chips), len(chips)))
+                for chip in chips:
+                    at("the area %s, filtered by %s" % (title, chip.get_label()))
+                    chip.set_active(True)
+                    yield from settled(200)
+
+    at("Machines: the table")
+    win.select_scope(":machines")
+    yield from settled()
+    rows = [x for x in walk(win.m_body.widget) if getattr(x, "ks_host", None)]
+    if sorted(r.ks_host for r in rows) != sorted(hosts):
+        raise RuntimeError("the table lists %s, the network has %s" % (sorted(r.ks_host for r in rows), sorted(hosts)))
+    for text in ("state:down", "site:home part:dns", "role:node pap", "nothing-of-that-name", ""):
+        at("Machines: filtered by %r" % text)
+        win.m_filter.set_text(text)
+        win.render_machines()
+        yield 250
+    at("Machines: ticked")
+    for box in [x for x in walk(win.m_body.widget) if isinstance(x, Gtk.CheckButton) and x.get_sensitive()][:3]:
+        box.set_active(True)
+    yield from settled(300)
+    if not win.ticked or not all(b.get_sensitive() for b in win.m_bar_buttons):
+        raise RuntimeError("ticking machines does not offer Check, Preview and Apply for them (%s)" % sorted(win.ticked))
+    win.ticked.clear()
+    win.render_machines()
+    yield 200
 
     at("the main menu")
     mb = next((x for x in walk(win) if isinstance(x, Gtk.MenuButton) and x.get_icon_name() == "open-menu-symbolic"), None)
@@ -166,17 +218,9 @@ def script(win):
     yield 300
 
     dialogs = [
-        ("Devices", lambda: gui.DeviceDialog(win).present(win)),
         ("Take in a waiting machine", win.take_in_dialog),
         ("Add a machine", win.add_host_dialog),
-        ("Access rules", lambda: gui.AccessDialog(win).present(win)),
-        ("Accounts", lambda: gui.AccountsDialog(win).present(win)),
-        ("Linked networks", lambda: gui.FederationDialog(win).present(win)),
-        ("Module sources", lambda: gui.SourcesDialog(win).present(win)),
-        ("SSH certificates", lambda: gui.SshCaDialog(win).present(win)),
-        ("Activity", lambda: gui.ActivityDialog(win).present(win)),
-        ("Recovery", lambda: gui.RecoveryDialog(win).present(win)),
-        ("Disk unlock", lambda: gui.UnlockDialog(win).present(win)),
+        ("Compare with the other copy", lambda: win.activate_action("win.diff", None)),
         ("Save a copy", lambda: gui.CopyDialog(win).present(win)),
         ("Restore", lambda: gui.CopyDialog(win, restore=True).present(win)),
         ("Join", lambda: gui.JoinDialog(win).present(win)),
@@ -199,13 +243,9 @@ def script(win):
         opener()
         yield from settled(500)
         d = win.get_visible_dialog()
-        if isinstance(d, gui.DeviceDialog):
-            # a new device is offered the group without the admin pages, not the first by alphabet (the
-            # made-up network's first is "admins"; the app dropped the listing's default group until 1 Dec 2026)
-            if d.groups[:1] != ["admins"] or d.groups[d.group.get_selected()] != "family":
-                raise RuntimeError("Add a phone or laptop offers the group %r of %s"
-                                   % (d.groups[d.group.get_selected()] if d.groups else None, d.groups))
-        if isinstance(d, gui.ActivityDialog):   # each of its filters: one of them has nothing to show
+        if d is None and name not in NO_DIALOG:     # (a check that passed with nothing opened: the review of this walk)
+            raise RuntimeError("%s opened nothing" % name)
+        if d is not None and isinstance(d.get_child(), gui.ActivityDialog):   # a machine's History: each of its filters
             for chip in [x for x in walk(d) if isinstance(x, Gtk.ToggleButton)]:
                 at("the dialog %s, filtered by %s" % (name, chip.get_label()))
                 chip.set_active(True)
@@ -252,13 +292,27 @@ def script(win):
     close_dialogs(win)
     yield 300
 
-    at("a narrow window")
-    win.set_default_size(480, 820)
-    yield 700
-    win.select_scope("papaya")
+    # A smaller window: what the app does when it gets one (a window without a screen keeps the size
+    # it started with, so the two sizes are said to it; tests/drills/app-shots.py draws a narrow one).
+    def shown(text):
+        return [x for x in walk(win.m_body.widget) if isinstance(x, Gtk.Label) and x.get_label() == text and x.get_visible()]
+    win.select_scope(":machines")
     yield from settled()
-    win.select_scope(gui.FLEET)
-    yield 400
+    for size, medium, compact, columns in (("medium", True, False, {"PARTS": False, "USE": True}),
+                                           ("narrow", True, True, {"PARTS": False, "USE": False}),
+                                           ("wide", False, False, {"PARTS": True, "USE": True})):
+        at("a %s window: the table's columns" % size)
+        win.set_medium(medium)
+        win.set_compact(compact)
+        yield from settled(300)
+        for text, there in columns.items():
+            if bool(shown(text)) != there:
+                raise RuntimeError("a %s window: the column %s is %s" % (size, text, "shown" if shown(text) else "not shown"))
+        if compact:
+            for scope in ("papaya", ":services", ":controllers", ":devices", gui.FLEET, ":machines"):
+                at("a narrow window, %s" % scope)
+                win.select_scope(scope)
+                yield from settled()
 
 
 def main():

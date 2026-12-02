@@ -409,7 +409,7 @@ admin account. The note says how a person gets in.
 The command prints the passwords on the screen. The control page and the
 desktop app show the same list and keep a password hidden until you ask for
 it: see [The control node](control.md#logins) and
-[The desktop app](gui.md#a-host).
+[The desktop app](gui.md#a-machine).
 
 ## People's computers
 

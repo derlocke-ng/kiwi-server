@@ -15,6 +15,30 @@
   the setup wizard. No test had ever started it; both errors above were found the first time
   a script did (the review of 1 Dec 2026). CI runs it in a Fedora
   container; `tools/private-session.sh` works where there is no `/run/user/$UID`.
+- **The app has a place for every area of the network.** Its sidebar was the list of machines;
+  everything else sat in two submenus (14 entries), in Preferences (10 buttons) and at the end of
+  a machine's page. The sidebar now names the fifteen areas of the control page's menu, in its
+  order and under its words (one list for both: `lib/kiwiserver/areas.py`, with the page's line
+  drawings), and each is a page of the window: Home, Machines, Services, Devices, Accounts, Access
+  rules, Linked networks, Backups, Recovery, Disk unlock, Controllers, Activity, Settings, Module
+  sources, Help. Nothing was taken out; what moved:
+  - **Machines** are a table, the page's (`machtable`): the masters on top, a group per site, the
+    counts as filters, the filter's words (`state:down site:home part:dns`), ticks with *Check*,
+    *Preview* and *Apply*, *Add a machine*, *Update everything…*. A machine opens from its row; the
+    sidebar's foot counts the machines by their state. Home no longer repeats them as cards.
+  - **The menu** keeps opening, starting, joining and restoring a network, the recent ones, *Sync
+    now*, *Preferences*, *Help* and *About* (10 entries, from 23).
+  - **A machine's menu** has *Install media*, *Look inside*, *This machine was lost or replaced…*
+    and *Remove…*; *Preview* is a button beside *Apply*.
+  - **Preferences** keeps what is about the app. Sharing, locking and a lost computer are under
+    *Controllers*, with SSH certificates; the build tools under *Help*; *Render every machine* and
+    *Make install media for every machine…* on *Machines*.
+  - **Devices** lists the devices first, then *Add a phone or laptop*.
+  - **One word per thing** in the app's texts: machine (not host), network (not fleet; the file is
+    still the fleet file), part for a module on a machine (module stays for *Module sources*),
+    install media (not ISO), control node (not home server). The settings' help texts say the same
+    on the page.
+  `tests/drills/app-shots.py` draws every place of the app into pictures, without a screen.
 - **The app, small things from the review:** help of a base setting and of *SSH certificates*
   opens a docs page that exists (`docs/fleet.md`, `docs/security.md#ssh`); six texts name the
   place a thing is in today (Preferences, Sharing; the page's *Controllers*); a first step that

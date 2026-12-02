@@ -9,9 +9,14 @@ and one button each. When they run, **What next** offers the phone, backups
 and a home server that looks after everything. **Join one with an invite
 link** takes a link from a network's control page ([control.md](control.md)).
 
-**Kiwi Server** in the app grid opens the fleet you had last. On the left the
-overview, one row per host and the defaults. Each host row says whether the
-machine answers, how long it has been up and how many of its services run.
+**Kiwi Server** in the app grid opens the network you had last. The sidebar on
+the left names the network's areas, the same fifteen in the same order as the
+menu of the control page ([control.md](control.md)): *Home*, *Machines* and
+*Services*; under *Access* the *Devices*, *Accounts*, *Access rules* and
+*Linked networks*; under *Safety* the *Backups*, *Recovery*, *Disk unlock* and
+*Controllers*; under *More* the *Activity*, *Settings*, *Module sources* and
+*Help*. Each is a page of the window. At the sidebar's foot the machines are
+counted by their state, and the secret store has its lock.
 
 ## A new network
 
@@ -21,11 +26,10 @@ address, how your devices reach the Internet), *At home* (your machines and
 what each does) and *Your keys*. Each step is checked before the next one
 opens. `kiwi-server init` asks the same questions in a terminal.
 
-## The overview
+## Home
 
 It counts machines, services and what needs a look, and says how old the oldest
-last backup is. Every machine has a card: what it is for the others (control
-node, gateway, keeps backups), its processor's load, its memory and its disks.
+last backup is.
 *How they are linked* is a picture of the network as a family tree. The masters
 stand on top: this network's master, its standby beside it (dashed) and every
 network linked to it (dotted, named with its master). Under them the machines
@@ -38,9 +42,8 @@ it may reach here (`share` in `federation.yaml`). What a linked network opens to
 this one stands under it in a violet zone: its master's DNS says so over the
 link, and the status asks it. Pointing at a machine or a linked network shows
 its lines and dims the rest; a click on a machine opens it, on a linked network
-*Linked networks*. The control page draws the same picture. The overview also lists what comes next for every machine not installed yet: enroll, build,
-install, apply. *+* adds a host with the next free fruit (or fruit dish, for a
-master) as its name.
+*Linked networks*. The control page draws the same picture. Home also lists what
+comes next for every machine not installed yet: enroll, build, install, apply.
 
 *Needs attention* says, under each thing, what to do about it. A warning that is
 so on purpose (a disk left unencrypted, say) has *Leave it out*: the machine's
@@ -59,25 +62,37 @@ a machine's logins, the store's state) goes to one `kiwi-server agent` that the 
 and that ends with it: no new process for each click, and the list of machines is kept until
 the fleet's folder changes. Everything that changes something runs as a command of its own.
 
-## Preferences
+## Machines
 
-The gear at the top of the list, or *Preferences* in the menu (Ctrl+,):
+The machines as a table, the one the control page has. The masters are a group
+of their own on top; under them one group per site, each with a line that says
+how its machines are. A row shows the machine's name, what it is for the others
+(gateway, control node, keeps backups) and what kind of machine it is, its
+state, its parts, how full it is (processor, memory and the fullest disk), its
+last backup and when it last got its role. A smaller window shows fewer
+columns. A click on a row opens the machine.
 
-- **General**: the app's icon, the kiwi in any of kiwi-icons' colourways and
-  styles (as in Kiwi Apps); light or dark; the messages kept under the bell;
-  *Applying*: when this copy belongs to a control node, the machines are applied
-  there and the log shows here (on by default).
-- **Sharing**: another computer, a synced folder, a home server that looks after
-  the network; *Sync now* and *Compare with the other copy*.
-- **Security**: *Locking*, and what to do when a computer was lost or stolen.
-- **Tools**: whether the build tools are here; render every machine; build every ISO.
+Above the table:
 
-The menu holds the rest: opening and starting networks, *This network* (what one
-does with it now and then), *Manage* (who may do what), and *Sync now*.
+- **The counts** (*8 machines*, *1 not reachable*, *2 want a look*): a click
+  shows only those, a second click all again.
+- **The filter**: words like `state:down`, `site:home`, `part:dns`, `role:node`,
+  or a part of a machine's name. Different words must all fit; the same kind
+  twice is either-or.
+- **Update everything…**, **Add a machine** (a new one with the next free fruit,
+  or fruit dish for a master, as its name; or one that waits to be taken in)
+  and, behind the dots, *Render every machine* and *Make install media for
+  every machine…*.
 
-## A host
+Ticking machines shows *Check*, *Preview* and *Apply* for the ticked ones.
 
-A host has two tabs:
+## A machine
+
+A machine opens from the table; the arrow at the top left leads back. Beside
+*Apply*, *Preview* shows what Apply would change and changes nothing. The dots
+hold *Install media* (make it, open the output folder), *Look inside* (the role
+script, the compose file, the full status, render), *This machine was lost or
+replaced…* and *Remove…*. It has two tabs:
 
 - *Overview* is what the machine says about itself: system, load, memory,
   disks, every service with its state, the tunnel, and the web interfaces to
@@ -89,6 +104,40 @@ A host has two tabs:
   network, updates, the target). Every field shows what it inherits; its "?"
   says what it is for. Changing the `modules` list or the target changes the
   pages.
+
+## The other areas
+
+| Area | What it holds |
+|---|---|
+| Services | every machine's services, each opened with a click; hidden-service addresses; *Logins…* |
+| Devices | the phones and laptops on your VPN, each with its code again and *Remove*; *Add a phone or laptop* |
+| Accounts | the people of the network's services |
+| Access rules | which group of devices may reach what |
+| Linked networks | other networks linked to this one, and what each side opens |
+| Backups | *The network itself* (save it now, save a copy, bring one back from a copy), then each machine's last backup with *Back up now* and *Snapshots* |
+| Recovery | what would be lost if something broke today, and what to do about each gap |
+| Disk unlock | which machine opens whose disk, and what happens after a power cut |
+| Controllers | the computers that manage the network: add one, a synced folder, the control node; *Sync now* and *Compare with the other copy*; this computer's *Locking*; a lost or stolen computer; SSH certificates |
+| Activity | what was done, by whom |
+| Settings | what every machine takes unless it sets its own |
+| Module sources | where modules come from besides kiwi-server's own |
+| Help | the documentation, and whether this computer has the tools to make install media |
+
+An area that asks kiwi-server itself (Accounts, Access rules, Recovery and the
+like) is made when you go there. The window's *Refresh* asks the machines again
+and, on such an area, the area too.
+
+## Preferences
+
+The gear at the top of the sidebar, or *Preferences* in the menu (Ctrl+,): the
+app's icon, the kiwi in any of kiwi-icons' colourways and styles (as in Kiwi
+Apps); light or dark; the messages kept under the bell; *Applying*: when this
+copy belongs to a control node, the machines are applied there and the log
+shows here (on by default).
+
+The menu holds what is about a network as a whole and about the app: opening,
+starting, joining and restoring a network, the recent ones, *Sync now*,
+*Preferences*, *Help* and *About*.
 
 ## How it talks to the machines
 
@@ -114,7 +163,7 @@ sidebar locks it again.
 *Apply*, *Build* and *Render* run the CLI and stream its output. *Build* lists
 every host with the disk it will wipe before it starts.
 
-*Add a phone or laptop…* (in the menu) asks for a name and a group and shows the QR code
+*Add a phone or laptop* (on *Devices*) asks for a name and a group and shows the QR code
 and the file to import. *Only the network
 through the VPN* makes a split config, as `enroll --split` does; the dialog then shows the
 NetworkManager line that keeps the computer's own names (see

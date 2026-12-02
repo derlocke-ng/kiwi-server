@@ -48,9 +48,15 @@ class TestAppStarts(unittest.TestCase):
             self.skipTest(why)
         env = dict(os.environ, KIWI_BROADWAY="17")      # a display of its own: a preview may be open on :7
         env.pop("KIWI_PREVIEW_MANY", None)
-        r = subprocess.run([os.path.join(ROOT, "tests", "drills", "app-preview.sh"),
-                            os.path.join(ROOT, "tests", "drills", "app-walk.py")],
-                           capture_output=True, text=True, timeout=660, env=env)
+        for _again in (1, 2):
+            r = subprocess.run([os.path.join(ROOT, "tests", "drills", "app-preview.sh"),
+                                os.path.join(ROOT, "tests", "drills", "app-walk.py")],
+                               capture_output=True, text=True, timeout=660, env=env)
+            # GTK's display daemon for the walk (gtk4-broadwayd) crashed once in five runs on 1 Dec
+            # 2026, the app with it ("Unable to read from broadway server"): that is not the app's
+            # error, so the walk is tried once more
+            if r.returncode == 0 or "app-walk:" in r.stdout or "broadway server" not in r.stdout + r.stderr:
+                break
         said = r.stdout[-8000:] + "\n" + r.stderr[-2000:]
         self.assertEqual(r.returncode, 0, said)
         self.assertIn("nothing broke", r.stdout, said)

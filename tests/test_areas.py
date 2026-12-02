@@ -1,0 +1,51 @@
+"""The network's areas (lib/kiwiserver/areas.py): one list for the control page's menu and the
+app's sidebar, and the app has a page for each of them."""
+import ast
+import os
+import sys
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "lib"))
+
+from kiwiserver import areas, machtable  # noqa: E402
+
+
+class AreasTest(unittest.TestCase):
+    def test_fifteen_areas_each_with_its_drawing(self):
+        keys = areas.keys()
+        self.assertEqual([k for k, *_ in keys][:3], ["home", "machines", "services"])
+        self.assertEqual(len(keys), 15)
+        self.assertEqual(len({k for k, *_ in keys}), 15)
+        for key, words, picture, group in keys:
+            self.assertTrue(words and words[0].isupper(), key)
+            self.assertIn(picture, areas.ICONS, key)
+            self.assertIn(group, ("", "Access", "Safety", "More"), key)
+
+    def test_the_app_has_a_page_for_every_area(self):
+        """The app's own tables of areas (which class fills which, which are drawn from the look)
+        name every area but Home, Machines and Settings, which have pages of their own; nothing
+        twice, nothing the list does not have."""
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
+            tree = ast.parse(fh.read())
+        found = {}
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                names = [t.id for t in node.targets if isinstance(t, ast.Name)] + [
+                    e.id for t in node.targets if isinstance(t, ast.Tuple) for e in t.elts]
+                if "AREA_CLASSES" in names:
+                    found["classes"] = [k.value for k in node.value.keys]
+                if "AREA_DRAWN" in names:
+                    drawn, still = node.value.elts
+                    found["drawn"] = [e.value for e in drawn.elts] + [e.value for e in still.elts]
+        mine = found["classes"] + found["drawn"] + ["home", "machines", "settings"]
+        self.assertEqual(sorted(mine), sorted(k for k, *_ in areas.keys()))
+
+    def test_a_machine_in_words(self):
+        self.assertEqual(machtable.kind("node"), "Home server (node)")
+        self.assertEqual(machtable.kind("master", "sorbet"), "Standby of sorbet")
+        self.assertEqual(machtable.kind("something-new"), "something-new")
+
+
+if __name__ == "__main__":
+    unittest.main()

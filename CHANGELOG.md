@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **The Parts column says each part's module name**, in the app and on the control page alike,
+  each a small chip, as many as the width takes, then "+N": git, cloud, reverse-proxy, gateway, dns. The app said the products' names (Forgejo, Nextcloud,
+  nginx) where the page said the modules', because the page fell back to them. What runs, what
+  `part:` filters by and what the command line says are the module names; pointing at the column
+  shows each part's title. The settings keep the titles.
 - **A node is called Node.** The Machines table, a machine's page and the settings said "Home
   server (node)" where the master is "Master"; with a role of its own, "Node (gateway)" and
   "Node (cloud)".

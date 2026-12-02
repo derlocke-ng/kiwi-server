@@ -43,18 +43,25 @@ def kind(role, standby_of=""):
 EVERYWHERE = ("vpn-client", "reverse-proxy", "backup")
 
 
-# A part's name where a list is narrow (the table's Parts column, a machine's list of its parts):
-# the owner, 2 Dec 2026: "Files (Nextcloud) sounds better, but it is too long for a narrow list".
-# The product's name where the title has one in brackets, else the title; these are said shorter
-# still, or would be the same word twice (Tor for the VPN, Hidden services (Tor)).
-SHORT = {"vpn-client": "VPN", "vpn-server": "VPN server", "tor": "Tor", "onion": "Onion", "gateway": "Gateway",
-         "control": "Control", "games": "Games", "cache": "Cache", "ai": "AI", "hub": "Hub"}
-
-
+# A part in the Machines table's Parts column is its module's name: what runs, what `part:` filters
+# by and the command line says, the same in the app and on the page (the owner, 2 Dec 2026: "just use
+# their module names there, since that's what's running, fancy words can be used in the settings").
+# The title ("Files (Nextcloud)") is the hint there, and stays where a part is set up.
 def short(name, title=""):
-    """A part's name for a narrow list; its full title stays where there is room, and as the hint."""
-    if name in SHORT:
-        return SHORT[name]
+    """A part's name in the Parts column: its module's name."""
+    return str(name)
+
+
+# A part's name in a list of the settings (the app's list of a machine's parts): the product's name
+# where the title has one in brackets, else the title; a few that would read twice are said shorter.
+SETTINGS_SHORT = {"vpn-client": "VPN", "vpn-server": "VPN server", "tor": "Tor", "onion": "Onion", "gateway": "Gateway",
+                  "control": "Control", "games": "Games", "cache": "Cache", "ai": "AI", "hub": "Hub"}
+
+
+def product_name(name, title=""):
+    """A part's name in a list of the settings (Nextcloud, Pi-hole, nginx)."""
+    if name in SETTINGS_SHORT:
+        return SETTINGS_SHORT[name]
     title = str(title or name)
     m = re.fullmatch(r"[^()]*\(([^()]+)\)\s*", title)
     return m.group(1).strip() if m else title
@@ -130,6 +137,19 @@ def where(machines, desks=()):
         place = d.get("place") or ""
         d["site"] = named.get(find(place), ELSEWHERE) if place and place in parent else ELSEWHERE
     return machines, list(desks)
+
+
+def part_chips(modules, room=34):
+    """The parts a row of the Parts column shows, each a small chip with its module's name, the
+    telling ones first, as many as fit in about `room` characters: ([names], how many more)."""
+    first = parts_first(modules)
+    shown, used = [], 0
+    for name in first:
+        if shown and used + len(name) + 2 > room:
+            break
+        shown.append(name)
+        used += len(name) + 2
+    return shown, len(first) - len(shown)
 
 
 def parts_first(modules):

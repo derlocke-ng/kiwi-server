@@ -4165,7 +4165,10 @@ def cmd_control(args):
         util.say("%s can open the fleet now; it fetches it with its next sync" % args.link if args.action == "accept"
                  else "%s was denied" % args.link)
         return
-    if args.action in ("push", "pull") and folder and (args.dir or not controlsync.remote_of(fleet_dir)):
+    # (a fleet that keeps a synced folder reaches its first control node too: --ssh says where it is.
+    # Until 2 Dec 2026 a push went to the folder whatever was said)
+    if args.action in ("push", "pull") and folder and (args.dir or not controlsync.remote_of(fleet_dir)) \
+            and not (args.ssh or getattr(args, "to", None)):
         if args.action == "push":
             n = controlsync.push_dir(fleet_dir, fleet_name, folder, args.force, keep=getattr(args, "keep", None))
             util.say("the folder %s holds this copy now (%d files, encrypted)" % (folder, n))

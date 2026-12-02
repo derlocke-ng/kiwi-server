@@ -84,7 +84,8 @@ it; it says so and keeps its changes in memory until you take the other copy.
 
 ## Encrypted disks
 
-**Encrypted Debian disks** install with a one-time key. Type the one in
+A Debian machine at home is always written with an encrypted disk (`debian.encrypt`), as the
+master is. **Encrypted Debian disks** install with a one-time key. Type the one in
 `secrets/luks/<host>.once` at the first boot, and the first `apply` replaces
 it before anything secret reaches the machine. From then on the disk asks for
 `secrets/luks/<host>.key`; losing that file locks the disk, so keep the fleet

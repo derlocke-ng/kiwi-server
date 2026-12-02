@@ -153,6 +153,12 @@ def script(win):
     win.host_stack.set_visible_child_name("settings")
     yield from settled(900)
     yield from shot("32-machine-settings", win)
+    win.form.select("parts")
+    yield from settled(700)
+    yield from shot("39-machine-settings-parts", win)
+    win.form.select("mod:cloud")
+    yield from settled(600)
+    yield from shot("39-machine-settings-a-part", win)
     for number, tab in ((33, "services"), (34, "backups"), (35, "history")):
         win.host_stack.set_visible_child_name(tab)
         yield from settled(900)

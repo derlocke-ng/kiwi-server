@@ -1038,7 +1038,10 @@ class Form:
     def build(self):
         self.loading = True
         target = self.effective_target()
-        system, advanced = False, []
+        advanced = []
+        # two lists: the machine itself (Machine, its role, Network, Updates, Disk unlock, Advanced),
+        # then its parts with the way to add one (rebuild_role_group)
+        self.heading("This machine" if self.scope != "defaults" else "Every machine")
         for title, fields in BASE_GROUPS:
             if self.scope != "defaults" and target not in SECTION_TARGETS.get(title, (target,)):
                 continue
@@ -1072,13 +1075,8 @@ class Form:
             if title in ADVANCED_SECTIONS:
                 advanced.append(g)
                 continue
-            if title != "Machine" and not system:
-                self.heading("System")
-                system = True
             self.section("base:" + title, SECTION_LABELS.get(title, title), [g])
         if advanced:
-            if not system:
-                self.heading("System")
             self.section("base:Advanced", "Advanced", advanced)
         self.rebuild_role_group()
         self.loading = False
@@ -1211,10 +1209,15 @@ class Form:
             return list(presets[pr].get("modules") or [])
         return list(role.get("modules") or [])
 
-    def parts_group(self, role, name):
-        """Its parts: a switch for every module the role can run (as the page has them), with what it
-        is for, what it needs, and the module source it comes from. A part another one needs comes along."""
-        g = Adw.PreferencesGroup(title="Its parts", description="What runs on it. A part that another one needs comes along by itself.")
+    # what a part is for, in the order one looks for it (a module's `category`)
+    PART_KINDS = (("productivity", "For people"), ("storage", "Files and backups"), ("network", "Network"),
+                  ("security", "Safety"), ("gaming", "Games"), ("core", "The network's own"), ("system", "System"))
+
+    def parts_groups(self, role, name):
+        """Its parts, to add and to take away: every module the role can run, by what it is for, each
+        with its whole description, what it needs and the module source it comes from, and a field
+        that finds one. A part another one needs comes along. (They were 33 switches, each cut after
+        three lines, under the entry named after the role: the review of 1 Dec 2026.)"""
         schemas = self.win.module_schemas
         on = self.effective_modules(role)
         v = self.doc.get(self.scope, (name, "modules"))
@@ -1248,23 +1251,51 @@ class Form:
             new = [x for x in wanted if x != m] + ([m] if row.get_active() and m not in wanted else [])
             same = set(resolve(new)) == set(resolve(self.preset_modules(role)))
             self.write({"path": (name, "modules")}, None if same else new)
-        for m in sorted(offered, key=lambda x: (schemas[x].get("source") or "", (schemas[x].get("title") or x).lower())):
-            sch = schemas[m]
-            bits = [sch.get("description") or ""]
-            if sch.get("requires"):
-                bits.append("needs " + ", ".join(sch["requires"]))
-            if needed_by.get(m) and m not in wanted:
-                bits.append("comes along for " + ", ".join(needed_by[m]))
-            if sch.get("source"):
-                bits.append("from the module source " + sch["source"])
-            # the texts after use_markup: given together, GTK read "<hostname>" in a description as
-            # markup first and warned once per module
-            row = Adw.SwitchRow(use_markup=False, active=m in on, subtitle_lines=3, tooltip_text=m)
-            row.set_title(sch.get("title") or m)
-            row.set_subtitle(" · ".join(b for b in bits if b))
-            row.connect("notify::active", toggled, m)
-            g.add(row)
-        return g
+        find = Gtk.SearchEntry(placeholder_text="Find a part: files, photos, backup, vpn …", hexpand=True, margin_top=6)
+        head = Adw.PreferencesGroup(
+            title="Add or remove parts",
+            description="What runs on %s. A part that is on has its own entry in the list on the left; one that another "
+                        "part needs comes along by itself. Save, then Apply brings the change to the machine."
+                        % ("it" if self.scope != "defaults" else "every machine that does not choose its own"))
+        head.add(find)
+        groups, rows, kinds, by = [head], [], dict(self.PART_KINDS), {}
+        for m in sorted(offered, key=lambda x: (schemas[x].get("title") or x).lower()):
+            by.setdefault(schemas[m].get("category") if schemas[m].get("category") in kinds else "", []).append(m)
+        for key in [k for k, _w in self.PART_KINDS] + [""]:
+            if not by.get(key):
+                continue
+            g = Adw.PreferencesGroup(title=kinds.get(key, "Others"))
+            for m in by[key]:
+                sch = schemas[m]
+                bits = [sch.get("description") or ""]
+                if sch.get("requires"):
+                    bits.append("needs " + ", ".join(sch["requires"]))
+                if needed_by.get(m) and m not in wanted:
+                    bits.append("comes along for " + ", ".join(needed_by[m]))
+                if sch.get("source"):
+                    bits.append("from the module source " + sch["source"])
+                # (the texts after use_markup: given together, GTK read "<hostname>" in a description as markup)
+                row = Adw.SwitchRow(use_markup=False, active=m in on, subtitle_lines=0)
+                row.set_title(sch.get("title") or m)
+                row.set_subtitle(" · ".join(b for b in bits if b))
+                row.add_suffix(Gtk.Label(label=m, css_classes=["dim-label", "caption", "ks-mono"], valign=Gtk.Align.CENTER))
+                row.connect("notify::active", toggled, m)
+                row.ks_find = " ".join((sch.get("title") or "", m, sch.get("description") or "", kinds.get(key, ""))).lower()
+                g.add(row)
+                rows.append((row, g))
+            groups.append(g)
+
+        def found(*_):
+            words, shown = find.get_text().lower().split(), {}
+            for row, g in rows:
+                fits = all(w in row.ks_find for w in words)
+                row.set_visible(fits)
+                shown[g] = shown.get(g, False) or fits
+            for g, any_fits in shown.items():
+                g.set_visible(any_fits)
+        find.connect("search-changed", found)
+        self.parts_find, self.parts_rows = find, rows
+        return groups
 
     def _field(self, path, s, default):
         doc = "modules/%s/module.yaml" % path[1] if len(path) == 3 else "roles/%s/role.yaml" % path[0]
@@ -1289,30 +1320,31 @@ class Form:
             return
         was = self.loading
         self.loading = True
-        at = [1]                            # right after Machine
+        at = [2]                            # right after the heading and Machine
 
-        def add(*part):
-            row = part[0] if len(part) == 1 else self.section(*part, at=at[0])[0]
+        def add(*part, end=False):          # `end`: under everything else (the parts come last)
+            row = part[0] if len(part) == 1 else self.section(*part, at=None if end else at[0])[0]
             self.role_parts.append((row, self.stack.get_child_by_name(part[0]) if len(part) > 1 else None))
-            at[0] += 1
+            if not end:
+                at[0] += 1
         stack = bool(role.get("stack"))
         groups = []
-        if stack:
-            groups.append(self.parts_group(role, name))
+        # what kind of machine it is, in words (the page's): "kiwi-node" was the entry's name, and it held the parts too
+        words = machtable.kind(name) if name in machtable.KIND else role["title"]
         by_group = {}
         for st in role["settings"]:
             if st.get("group") == "Generated":         # kiwi-server fills these in: nothing to type
                 continue
             by_group.setdefault(st.get("group") or "Settings", []).append(st)
         for gname, items in by_group.items():
-            g = Adw.PreferencesGroup(title=gname if groups else role["title"])
+            g = Adw.PreferencesGroup(title=gname if groups else words)
             for st in items:
                 g.add(self.row_for(self._field((name, st["key"]), st, st.get("default"))))
             groups.append(g)
         if groups:
             groups[0].set_header_suffix(info_button(role["description"] + (
                 "" if role.get("status") == "stable" else " [%s]" % role.get("status")), DOCS + "roles/%s/role.yaml" % name))
-            add("role", role["title"], groups)
+            add("role", "Role", groups)
         if stack:
             mdefaults = dict(role.get("module_defaults") or {})
             if role.get("presets"):
@@ -1321,8 +1353,9 @@ class Form:
                 for m, d in (role["presets"][pr].get("module_defaults") or {}).items():
                     mdefaults[m] = {**(mdefaults.get(m) or {}), **d}
             mods = [m for m in self.effective_modules(role) if self.win.module_schemas.get(m)]
-            if mods:
-                add(self.heading("Its parts", at=at[0]))
+            add(self.heading("Its parts"), end=True)
+            # the way to add one comes first: under eleven parts nobody finds it
+            add("parts", "Add or remove…", self.parts_groups(role, name), end=True)
             for m in mods:
                 schema = self.win.module_schemas[m]
                 g = Adw.PreferencesGroup(title=schema["title"])
@@ -1346,7 +1379,7 @@ class Form:
                 opened = self.open_group(role, name, m, schema)
                 if opened is not None:
                     groups_here.append(opened)
-                add("mod:" + m, schema["title"], groups_here)
+                add("mod:" + m, schema["title"], groups_here, end=True)
         self.loading = was
         if current and self.stack.get_child_by_name(current):
             self.select(current)

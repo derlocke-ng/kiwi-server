@@ -200,6 +200,18 @@ def script(win):
                 at("%s: its settings, %s" % (host, row.ks_name))
                 win.form.select(row.ks_name)
                 yield from settled(250)
+            names = [r.ks_name for r in sections(win.form.side)]
+            if names[0] != "base:Machine" or "parts" not in names or [n for n in names[names.index("parts"):] if n.startswith("base:")]:
+                raise RuntimeError("%s: its settings are not the machine first and its parts after, with the way to add one: %s"
+                                   % (host, names))
+            at("%s: its settings, a part looked for" % host)
+            win.form.select("parts")
+            win.form.parts_find.set_text("backup")
+            yield from settled(300)
+            fits = [r for r, _g in win.form.parts_rows if r.get_visible()]
+            if not fits or len(fits) == len(win.form.parts_rows):
+                raise RuntimeError("%s: looking for a part named backup shows %d of %d" % (host, len(fits), len(win.form.parts_rows)))
+            win.form.parts_find.set_text("")
         win.host_stack.set_visible_child_name("overview")
 
     at("the defaults")

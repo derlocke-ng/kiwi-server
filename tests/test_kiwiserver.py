@@ -6537,6 +6537,22 @@ class TestStandby(Base):
             "store": {"role": "node", "node": {"vpn-client": {"wireguard_config": "secrets/wg.conf"}, "vpn_ip": "10.8.0.9",
                                                "preset": "minimal"}}}})
 
+    def test_a_standby_is_reached_at_its_own_address_never_at_its_masters(self):
+        """Seen 2 Dec 2026: crumble-b, a standby that was off, was 'reached' at its master's name and
+        public address, and its disk-key script ran on the master crumble."""
+        f = self.fleet_with_standby()
+        b, gate = f.hosts["gate-b"], f.hosts["gate"]
+        self.assertEqual(remote.addresses(b), ["192.168.7.70"])
+        self.assertEqual(remote.target(b), "ssh://%s@192.168.7.70:41022" % b.admin["user"])
+        self.assertIn(gate.hostname, remote.addresses(gate))                     # the master keeps its own
+        self.assertTrue(remote.target(gate).endswith("@%s:41022" % gate.hostname))
+        with mock.patch.object(remote, "_on_record", lambda a, p=22: True), \
+                mock.patch.object(remote, "_answers", lambda a, p=22: a != "192.168.7.70"):
+            self.assertIsNone(remote.answering(b))                                # off: nothing else answers for it
+        f = self.fleet_with_standby(network={"dhcp": True})
+        with self.assertRaisesRegex(KiwiError, "no address of its own"):
+            remote.target(f.hosts["gate-b"])
+
     def test_a_standby_is_its_master_on_another_machine(self):
         f = self.fleet_with_standby()
         b, gate = f.hosts["gate-b"], f.hosts["gate"]

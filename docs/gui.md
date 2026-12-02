@@ -90,9 +90,9 @@ of their own on top; under them one group per site, each with a line that says
 how its machines are. A row shows the machine's name, what it is for the others
 (gateway, control node, keeps backups) and what kind of machine it is, its
 state, its parts, how full it is (processor, memory and the fullest disk), its
-last backup and when it last got its role. The parts are named short there
-(Nextcloud, Pi-hole, VPN); pointing at them shows each in full (Files
-(Nextcloud), Ad blocker (Pi-hole), VPN connection). A smaller window shows
+last backup and when it last got its role. The parts are named by their
+modules there (git, cloud, reverse-proxy), as on the control page and in
+`part:`; pointing at them shows each one's title. A smaller window shows
 fewer columns. A click on a row opens the machine.
 
 Above the table:

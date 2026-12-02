@@ -222,6 +222,7 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:8px 0}dt{colo
 .tbl th{font-size:.68rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);text-align:left;padding:10px 14px;border-bottom:1px solid var(--line)}
 .tbl td{padding:11px 14px;border-bottom:1px solid var(--line);vertical-align:middle;font-size:.9rem}.tbl tr:last-child td{border-bottom:0}
 .tbl tbody tr:hover td{background:var(--hover)}.tbl .sm{color:var(--muted);font-size:.8rem}
+.tbl.mt th.cp{width:24%}.tbl.mt td.parts{text-overflow:clip}.pcw{display:flex;align-items:center;gap:4px;min-width:0}.pc{display:flex;flex-wrap:wrap;gap:4px;height:21px;overflow:hidden;min-width:0}.pm:empty{display:none}.part.pm{flex-shrink:0;max-width:none;overflow:visible}.part{display:inline-block;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;font:.74rem ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 6px;margin-right:4px;border-radius:5px;background:var(--hover);border:1px solid var(--line);color:var(--fg)}.part.more{background:none;border-color:transparent;color:var(--muted)}
 .badge{display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border-radius:6px;font-size:.78rem;font-weight:600;border:1px solid var(--line);white-space:nowrap}
 .badge::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}.badge.plain::before{display:none}
 .badge.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 40%,transparent);background:var(--okbg)}
@@ -583,17 +584,18 @@ placeholder="Filter: a name, state:down, site:{{ t.sites[0]|slug }}, part:dns, r
 <span class="sitec">{% if g.fine %}<span class="ok">all fine</span>{% else %}{% for c in g.counts %}<span class="{{ c.level }}">{{ c.n }} {{ c.words }}</span>{{ " · " if not loop.last }}{% endfor %}{% endif %}</span></summary>
 <div class="scroll"><table class="tbl mt"><thead><tr><th class="tick"><input type="checkbox" aria-label="Tick all of {{ g.site }}"
 onclick="for(const b of this.closest('table').querySelectorAll('tbody input[type=checkbox]'))b.checked=this.checked;mtn()"></th>
-<th class="cm">Machine</th><th class="cs">State</th><th class="w2 cr">Role</th><th class="w3">Parts</th><th class="w2 cd" title="CPU, memory and the fullest disk">Use</th><th class="w3 cb">Backup</th><th class="w4 cb" title="When it last got its role">Applied</th><th class="w4 cb">Seen</th></tr></thead><tbody>
+<th class="cm">Machine</th><th class="cs">State</th><th class="w2 cr">Role</th><th class="w3 cp">Parts</th><th class="w2 cd" title="CPU, memory and the fullest disk">Use</th><th class="w3 cb">Backup</th><th class="w4 cb" title="When it last got its role">Applied</th><th class="w4 cb">Seen</th></tr></thead><tbody>
 {% for m in g.machines %}<tr><td class="tick">{% if m.phase not in fresh %}<input type="checkbox" name="host" value="{{ m.name }}" aria-label="Tick {{ m.name }}" onclick="mtn()">{% endif %}</td>
 <td><a href="/hosts/{{ m.name }}"><b>{{ m.name }}</b></a>{% if g.masters and m.site and m.site != "home" %} <span class="sm">{{ m.site }}</span>{% endif %}{% for x in m.tags %} <span class="sm">{{ x }}</span>{% endfor %}{% if m.waiting %} <span class="sm warn" title="An apply did not reach it. It gets it by itself when it answers again.">apply waits</span>{% endif %}</td>
 <td><span class="badge {{ level(m.st) }}{{ " busy" if looking }}"{% if m.story %} title="{{ m.story }}"{% endif %}>{{ stword(m.st) }}</span></td>
 <td class="w2">{{ kind(m.role, m.standby_of) }}</td>
-<td class="w3"{% if m.part_titles %} title="{{ m.part_titles|join(", ") }}"{% endif %}>{{ m.part_short|join(", ") or "-" }}</td>
+<td class="w3 parts"{% if m.part_titles %} title="{{ m.part_titles|join(", ") }}"{% endif %}>{% if m.part_all %}<div class="pcw"><div class="pc">{% for p in m.part_all %}<span class="part">{{ p }}</span>{% endfor %}</div><span class="part more pm"></span></div>{% else %}-{% endif %}</td>
 <td class="w2">{% for b in m.bars %}<span class="mini" title="{{ b.label }} {{ b.pct }} %: {{ b.more }}"><span class="fill {{ b.level }}" style="width:{{ b.pct }}%"></span></span>{% else %}<span class="sm">-</span>{% endfor %}</td>
 <td class="w3">{% set bk = m.facts.backup %}{% if bk and bk.age is not none %}<span class="{{ "warn" if bk.age > 172800 }}">{{ age(bk.age) }} ago</span>{% elif bk %}<span class="bad">never</span>{% else %}<span class="sm">-</span>{% endif %}</td>
 <td class="w4 sm">{% if m.applied %}{{ ago(m.applied) }} ago{% else %}-{% endif %}</td>
 <td class="w4 sm">{% if m.seen %}{{ ago(m.seen) }} ago{% else %}-{% endif %}</td></tr>
 {% endfor %}</tbody></table></div></details>{% endfor %}
+<script>function pfit(){for(const c of document.querySelectorAll('.pc')){const k=[...c.children];if(!k.length)continue;const n=k.filter(x=>x.offsetTop>k[0].offsetTop).length;c.nextElementSibling.textContent=n?'+'+n:''}}pfit();addEventListener('resize',pfit)</script>
 <div class="mbar" id="mbar" hidden><span id="mn"></span><button name="action" value="status">Check</button><button name="action" value="plan">Preview</button>
 <button class="primary" name="action" value="apply" onclick="return confirm('Apply to the ticked machines now? Services that changed restart for a moment.')">Apply</button>
 <span class="muted small">One after the other; one that fails does not stop the others.</span></div></form>
@@ -2793,7 +2795,7 @@ def make_app(control: Control):
         for m in ms:
             m["kind"] = KIND.get(m["role"], m["role"])
             m["part_titles"] = [titles.get(n) or n for n in machtable.parts_first(m["modules"])]
-            m["part_short"] = [machtable.short(n, titles.get(n)) for n in machtable.parts_first(m["modules"])]    # the column is narrow
+            m["part_all"] = machtable.parts_first(m["modules"])    # its modules' names, each a chip, as in the app: as many as the width takes
         t = machtable.table(ms, request.query_params.get("q") or "", titles)
         try:            # is the router's address known? Else the two forms below ask for it
             import yaml

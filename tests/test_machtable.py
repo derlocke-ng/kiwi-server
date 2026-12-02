@@ -31,19 +31,23 @@ class TestMachineTable(unittest.TestCase):
         self.assertEqual(mt.parse("")["text"], [])
         self.assertEqual(mt.parse("state:")["state"], [])                           # half typed: no filter yet
 
-    def test_a_part_has_a_short_name_for_a_narrow_list(self):
-        """The owner, 2 Dec 2026: "Files (Nextcloud) sounds better, but it is too long for a narrow list
-        of parts": the table's Parts column showed one part and the start of the next."""
-        for name, title, short in (("cloud", "Files (Nextcloud)", "Nextcloud"), ("dns", "Ad blocker (Pi-hole)", "Pi-hole"),
-                                   ("reverse-proxy", "Web addresses (nginx)", "nginx"), ("paste", "Pastebin", "Pastebin"),
-                                   ("vpn-client", "VPN connection", "VPN"), ("vpn-server", "VPN server (WireGuard)", "VPN server"),
-                                   ("tor", "Tor for the VPN", "Tor"), ("onion", "Hidden services (Tor)", "Onion"),
-                                   ("someones-own", "A part (of someone (else))", "A part (of someone (else))"),
-                                   ("no-title", "", "no-title"), ("no-title", None, "no-title")):
-            self.assertEqual(mt.short(name, title), short, name)
-        row = ", ".join(mt.short(n, t) for n, t in (("cloud", "Files (Nextcloud)"), ("vault", "Passwords (Vaultwarden)"),
-                                                    ("portainer", "Containers (Portainer)"), ("tang", "Unlock ring (Tang)")))
-        self.assertEqual(row, "Nextcloud, Vaultwarden, Portainer, Tang")
+    def test_a_part_in_the_parts_column_is_its_modules_name(self):
+        """The owner, 2 Dec 2026: the page said git where the app said Forgejo. The Parts column says
+        each module's name, what runs, the same in app and page; the settings keep the titles."""
+        for name, title in (("git", "Git (Forgejo)"), ("cloud", "Files (Nextcloud)"), ("reverse-proxy", "Web addresses (nginx)"),
+                            ("gateway", "Home gateway"), ("dns", "Ad blocker (Pi-hole)"), ("someones-own", "A part (of someone)")):
+            self.assertEqual(mt.short(name, title), name)
+            self.assertEqual(mt.short(name), name)
+        # as many chips as fit, the telling ones first, then how many more
+        self.assertEqual(mt.part_chips(["vpn-client", "reverse-proxy", "cloud", "vault", "portainer", "tang", "backup"]),
+                         (["cloud", "vault", "portainer", "tang"], 3))
+        self.assertEqual(mt.part_chips(["a-very-long-module-name-that-alone-is-wider-than-the-room"]),
+                         (["a-very-long-module-name-that-alone-is-wider-than-the-room"], 0))
+        self.assertEqual(mt.part_chips([]), ([], 0))
+        for name, title, said in (("git", "Git (Forgejo)", "Forgejo"), ("cloud", "Files (Nextcloud)", "Nextcloud"),
+                                  ("vpn-client", "VPN connection", "VPN"), ("paste", "Pastebin", "Pastebin"),
+                                  ("x", "A part (of someone (else))", "A part (of someone (else))"), ("y", None, "y")):
+            self.assertEqual(mt.product_name(name, title), said, name)
 
     def test_what_a_filter_lets_through(self):
         ms = [m("lychee", "down", "Main building", modules=["dns", "cloud"]), m("lime", "down", "Main building", locked=True),

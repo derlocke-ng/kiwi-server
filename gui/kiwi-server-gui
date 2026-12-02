@@ -51,6 +51,9 @@ CSS = b"""
 .ks-pill.dim  { background: alpha(@window_fg_color, .10); opacity: .75; }
 .ks-pill.down { background: alpha(@error_color, .20); color: @error_color; }
 .ks-mono { font-family: monospace; font-size: 0.9em; }
+.ks-part { font-family: monospace; font-size: 0.82em; padding: 1px 6px; border-radius: 6px;
+           background-color: alpha(@view_fg_color, 0.07); color: alpha(@view_fg_color, 0.8); }
+.ks-part.more { background-color: transparent; }
 .ks-dot { min-width: 10px; min-height: 10px; border-radius: 999px; background: alpha(currentColor, .25); }
 .ks-dot.ks-big { min-width: 16px; min-height: 16px; }
 /* the solid colours: the lighter ones are mixed at run time, and one renderer (Broadway) showed the green as red */
@@ -1470,8 +1473,8 @@ class Form:
                 opened = self.open_group(role, name, m, schema)
                 if opened is not None:
                     groups_here.append(opened)
-                add("mod:" + m, machtable.short(m, schema["title"]), groups_here, end=True)     # (the list is narrow; its page says it in full)
-                if machtable.short(m, schema["title"]) != schema["title"]:
+                add("mod:" + m, machtable.product_name(m, schema["title"]), groups_here, end=True)     # (the list is narrow; its page says it in full)
+                if machtable.product_name(m, schema["title"]) != schema["title"]:
                     self.role_parts[-1][0].set_tooltip_text(schema["title"])
         self.loading = was
         if current and self.stack.get_child_by_name(current):
@@ -7236,9 +7239,16 @@ class Window(Adw.ApplicationWindow):
                           "\n".join(t for _l, t in problems) or self.machine_line(name)))
         titles = self.part_titles()
         first = machtable.parts_first(m["modules"])                                  # (what tells most first)
-        parts = caption(", ".join(machtable.short(x, titles.get(x)) for x in first) or "–")    # short names: the column is narrow
-        parts.set_max_width_chars(40)        # (as many as fit: a wide window has the room, a smaller one keeps 22)
-        parts.set_width_chars(22)
+        # each part a small chip with its module's name, as on the page; as many as fit, then "+N"
+        parts = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER, overflow=Gtk.Overflow.HIDDEN)
+        chips, more = machtable.part_chips(m["modules"])
+        for x in chips:
+            parts.append(Gtk.Label(label=x, css_classes=["ks-part"]))
+        if more:
+            parts.append(Gtk.Label(label="+%d" % more, css_classes=["ks-part", "more"]))
+        if not chips:
+            parts.append(caption("–"))
+        parts.set_size_request(250, -1)
         parts.set_tooltip_text(", ".join(titles.get(x) or x for x in first) or None)   # what each is, in full
         use = Gtk.Box(spacing=3, valign=Gtk.Align.CENTER)
         use.set_size_request(96, -1)

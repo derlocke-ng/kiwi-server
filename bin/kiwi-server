@@ -8,6 +8,8 @@
 # It needs python3 with PyYAML — both in the Silverblue/Bluefin base image.
 set -euo pipefail
 
+# ssh's askpass for `adopt --password-stdin` (no terminal on a control node): the password from RAM, once
+if [[ -n "${KIWI_ASKPASS_FILE:-}" ]]; then cat "$KIWI_ASKPASS_FILE"; exit 0; fi
 here="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)"
 if [[ -d "$here/../lib/kiwi-server/kiwiserver" ]]; then
     home="$(cd "$here/../lib/kiwi-server" && pwd)"      # installed by kiwi / install.sh
@@ -21,6 +23,8 @@ else
 fi
 
 export KIWI_SERVER_HOME="${KIWI_SERVER_HOME:-$home}"
+KIWI_SERVER_BIN="$here/$(basename "${BASH_SOURCE[0]}")"
+export KIWI_SERVER_BIN
 export PYTHONPATH="$pypath${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONDONTWRITEBYTECODE=1
 exec python3 -m kiwiserver "$@"

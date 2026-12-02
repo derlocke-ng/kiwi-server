@@ -55,6 +55,8 @@ ACTIONS = {
     "prune": ("prune", True),           # old snapshots off a backup machine, by its keep_* settings
     "doctor": ("doctor", False),        # are this node's own tools here (install media, checks)
     "adopt": ("adopt", True),           # a waiting starter, taken in (take_in)
+    "adopt-debian": ("adopt", True),    # a machine that runs Debian already, with its login's password once (adopt_debian)
+    "router": ("openwrt", True),        # an OpenWrt router: its script run on it, its password once (router_apply)
     "service": ("service", True),       # one container of a machine's stack: restart, stop, start, logs
     "reboot": ("power", True),          # a machine restarted, or switched off (power.py)
     "poweroff": ("power", True),
@@ -363,7 +365,7 @@ class Control:
         self.audit("starter", "taken in by %s" % network, address=address)
         return {"host_keys": host_keys, "hostname": hostname, "mac": proof}
 
-    def take_in(self, address, code, preset, name="", user="admin", ask=None, gateway=""):
+    def take_in(self, address, code, preset, name="", user="admin", ask=None, gateway="", modules=None):
         """A machine that runs the starter stick and waits on the home network: told the network's
         key, with the code from its screen as the proof that the person is at it; added to the fleet
         with the address it has; then taken over and set up by a job (`kiwi-server adopt`). The job's id."""
@@ -374,10 +376,10 @@ class Control:
         # is told anything: a stick that was taken in and then refused waits until it is restarted
         from . import setup as setupmod
         name = setupmod.add_home_machine(os.path.realpath(self.fleet_path), preset, (address or "").strip(), name, "coreos",
-                                         gateway, dry=True)
+                                         gateway, dry=True, modules=modules)
         address, name = starter_handshake(os.path.realpath(self.fleet_path), self.fleet_dir, address, code, preset, name,
                                           str(info.get("domain") or ""), ask=ask)
-        made = self.add_machine(preset, address, name, target="coreos", user=user, gateway=gateway)
+        made = self.add_machine(preset, address, name, target="coreos", user=user, gateway=gateway, modules=modules)
         self.audit(user, "a waiting starter taken in", hosts=[made], address=address)
         return self.start("adopt", [made], user=user, at=address)
 
@@ -1156,6 +1158,15 @@ class Control:
                 raise KiwiError("An address looks like 192.168.1.30.")
             return list(self.kiwi) + ["adopt", self.fleet_path, hosts[0], "--as", "core@%s" % at,
                                       "--key", os.path.join(self.fleet_dir, "secrets", "admin_ed25519")]
+        if action == "router":              # hosts: [its name]; at: its login; module: "full" or ""
+            if len(hosts) != 1 or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}@[0-9.]+", at):
+                raise KiwiError("its login looks like root@192.168.1.1")
+            return list(self.kiwi) + ["openwrt", self.fleet_path, "--wireguard", "secrets/devices/%s.conf" % hosts[0],
+                                      "--apply", at, "--password-stdin"] + (["--full"] if module == "full" else [])
+        if action == "adopt-debian":        # its own login: user@address; the password comes on stdin
+            if len(hosts) != 1 or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}@[0-9.]+", at):
+                raise KiwiError("its login looks like root@192.168.1.30")
+            return list(self.kiwi) + ["adopt", self.fleet_path, hosts[0], "--as", at, "--password-stdin", "--new-host-key"]
         if action == "setup":               # a machine's next step, as `kiwi-server next` takes it
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -1223,8 +1234,9 @@ class Control:
             argv.append("--once")
         return argv
 
-    def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False):
-        """A job in a thread; its id. The jobs wait for each other."""
+    def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None):
+        """A job in a thread; its id. The jobs wait for each other. `secret`: given to the command on
+        its stdin and kept nowhere (a machine's login password for adopt)."""
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
         for h in hosts:
@@ -1246,7 +1258,7 @@ class Control:
             if action in ("move", "switch"):
                 more = {"part": module.strip()}
             self.audit(user, action, hosts=list(hosts), job=jid, **more)
-        t = threading.Thread(target=self._run, args=(meta, argv), daemon=True)
+        t = threading.Thread(target=self._run, args=(meta, argv, secret), daemon=True)
         t.start()
         if wait:
             t.join()
@@ -1278,7 +1290,7 @@ class Control:
             return set(meta["hosts"])
         return EVERY
 
-    def _run(self, meta, argv):
+    def _run(self, meta, argv, secret=None):
         mine = self._machines_of(meta)
         with (self.lock if mine is EVERY else self.lock.machines(mine)), self._working_on(meta):
             meta.update(state="running", started=self.clock())
@@ -1287,8 +1299,8 @@ class Control:
             env = self._env()
             with open(os.open(log, os.O_WRONLY | os.O_CREAT, 0o600), "w") as fh:
                 try:
-                    rc = subprocess.run(argv, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                        env=env, cwd=self.fleet_dir).returncode
+                    feed = {"input": (secret + "\n").encode()} if secret is not None else {"stdin": subprocess.DEVNULL}
+                    rc = subprocess.run(argv, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=self.fleet_dir, **feed).returncode
                 except OSError as e:
                     fh.write("could not start: %s\n" % e)
                     rc = 127
@@ -1915,11 +1927,14 @@ class Control:
         return self.start("service", [machine], user="play:" + person, at=action, module=container)
 
     def media(self, name):
-        """The install media of a machine, when they are made: (path, size)."""
+        """The install media of a machine, when they are made: (path, size); an ISO, or a board's image."""
         if not HOST.match(name or ""):
             return None
-        path = os.path.join(self.media_dir(), name, name + ".iso")
-        return (path, os.path.getsize(path)) if os.path.isfile(path) else None
+        for ext in (".iso", ".img", ".img.xz"):
+            path = os.path.join(self.media_dir(), name, name + ext)
+            if os.path.isfile(path):
+                return path, os.path.getsize(path)
+        return None
 
     def drop_media(self, name, user="admin"):
         m = self.media(name)
@@ -1928,14 +1943,106 @@ class Control:
             self.audit(user, "install media removed", hosts=[name])
             self.fleet_info(fresh=True)
 
-    def add_machine(self, preset, address="", name="", target="", user="admin", gateway=""):
+    def _kiwi_or_say(self, argv, what):
+        """One kiwi-server command for a form of Add a machine: its output, or KiwiError with its last word."""
+        r = subprocess.run(list(self.kiwi) + argv, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           cwd=self.fleet_dir, env=self._env())
+        if r.returncode != 0:
+            raise KiwiError(((r.stderr or r.stdout).strip().replace("error: ", "").splitlines() or [what])[-1][:300])
+        return r.stdout
+
+    def router_apply(self, name, address, password, full=False, user="admin"):
+        """An OpenWrt router onto the VPN, done from here: its place on the VPN (router_script), then a job
+        runs its script on it, over SSH with its root password given once and kept nowhere. The job's id."""
+        import ipaddress
+        try:
+            ip = str(ipaddress.ip_address((address or "").strip()))
+        except ValueError:
+            raise KiwiError("The router's address looks like 192.168.1.1.")
+        if not password:
+            raise KiwiError("The router's root password: used once to run its script there, kept nowhere.")
+        name, _script = self.router_script(name, full, user=user)
+        return name, self.start("router", [name], user=user, at="root@%s" % ip, module="full" if full else "", secret=password)
+
+    def router_script(self, name, full=False, user="admin"):
+        """An OpenWrt router onto the VPN (docs/routers.md): its place on the VPN, in the group routers when
+        the network has it (once), then the script that sets the router up, run there. The script."""
+        if self.locked():
+            raise KiwiError("the fleet is locked: log in")
+        name = (name or "").strip().lower() or "router"
+        if not HOST.match(name):
+            raise KiwiError("a name for the router: lowercase letters, digits and dashes, like router")
+        groups = (self.fleet_info() or {}).get("groups") or {}
+        with self.lock:
+            if not os.path.isfile(os.path.join(self.fleet_dir, "secrets", "devices", name + ".conf")):
+                self._kiwi_or_say(["enroll", self.fleet_path, name] + (["--group", "routers"] if "routers" in groups else []),
+                                  "the master did not take the router")
+            script = self._kiwi_or_say(["openwrt", self.fleet_path, "--wireguard", "secrets/devices/%s.conf" % name]
+                                       + (["--full"] if full else []), "the router's script was not made")
+            if not self._pushed():
+                self.save_fleet()
+        self.audit(user, "a router's script made", hosts=[name])
+        return name, script
+
+    def add_standby(self, address, name="", user="admin"):
+        """A second rented server that stands by for the master (setup.add_standby). Its page then shows
+        its next step."""
+        from . import setup as setupmod
+        if self.locked():
+            raise KiwiError("the fleet is locked: log in")
+        with self.lock:
+            name = setupmod.add_standby(os.path.realpath(self.fleet_path), address, name)
+            self.save_fleet()
+        self.audit(user, "a standby added", hosts=[name])
+        self.fleet_info(fresh=True)
+        return name
+
+    def add_bare(self, name="", target="ucore", user="admin"):
+        """A bare machine: its system and nothing else yet; a role later in its settings."""
+        from . import setup as setupmod
+        import yaml
+        if self.locked():
+            raise KiwiError("the fleet is locked: log in")
+        if target not in ("ucore", "debian"):
+            raise KiwiError("the system is ucore or debian")
+        with self.lock:
+            path = os.path.realpath(self.fleet_path)
+            data = yaml.safe_load(util.read_text(path)) or {}
+            name = (name or "").strip().lower() or setupmod.free_name("node", set(data.get("hosts") or {}))
+            setupmod.add_host(path, name, "bare", target=target)
+            self.save_fleet()
+        self.audit(user, "a bare machine added", hosts=[name])
+        self.fleet_info(fresh=True)
+        return name
+
+    def adopt_debian(self, address, login, password, preset, name="", user="admin", gateway="", modules=None, arch=""):
+        """A machine that runs Debian already, taken over as it is: added with the address it has (fixed
+        from now on), then a job logs in with its own login's password, given here once and kept
+        nowhere, puts the network's key on it and sets it up (`adopt --password-stdin`). The job's id."""
+        import ipaddress
+        try:
+            ip = str(ipaddress.ip_address((address or "").strip()))
+        except ValueError:
+            raise KiwiError("Its address looks like 192.168.1.30.")
+        login = (login or "").strip() or "root"
+        if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", login):
+            raise KiwiError("Its login is a user name like root or odroid.")
+        if not password:
+            raise KiwiError("Its login's password: used once to put the network's key on it, kept nowhere.")
+        made = self.add_machine(preset, ip, name, "debian", user=user, gateway=gateway, modules=modules, as_is=True, arch=arch)
+        self.audit(user, "a running Debian machine taken over", hosts=[made], address=ip)
+        return made, self.start("adopt-debian", [made], user=user, at="%s@%s" % (login, ip), secret=password)
+
+    def add_machine(self, preset, address="", name="", target="", user="admin", gateway="", modules=None, as_is=False, arch="",
+                    board=""):
         """A machine at home, added to the fleet file as the first run's questions add one. `gateway`: the
         router's address, when the person was asked for it (no machine of the network names one yet)."""
         from . import setup as setupmod
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
         with self.lock:
-            name = setupmod.add_home_machine(os.path.realpath(self.fleet_path), preset, address, name, target, gateway)
+            name = setupmod.add_home_machine(os.path.realpath(self.fleet_path), preset, address, name, target, gateway,
+                                             modules=modules, as_is=as_is, arch=arch, board=board)
             self.save_fleet()
         self.audit(user, "machine added", hosts=[name])
         self.fleet_info(fresh=True)

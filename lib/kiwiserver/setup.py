@@ -41,19 +41,25 @@ def router_on_record(data):
     return next((str(n["gateway"]) for n in nets if isinstance(n, dict) and n.get("gateway")), "")
 
 
-def add_home_machine(path, preset, address="", name="", target="", gateway="", dry=False):
+def add_home_machine(path, preset, address="", name="", target="", gateway="", dry=False, modules=None, as_is=False,
+                     arch="", board=""):
     """A machine at home, added to the fleet file as the first run's questions add one: its name
     (made up when none is given). `address`: its fixed address at home, with the prefix and gateway
     of the machines the file has. `gateway`: the router's address, typed by the person: needed with a
     fixed address when no machine of the file names one and this computer does not know it either.
     target coreos: a starter's system as it is (no install). `dry`: everything but the writing
-    (what would be refused is said before a waiting machine is told anything)."""
+    (what would be refused is said before a waiting machine is told anything). `modules`: the parts
+    ticked for it (Add a machine), in place of the preset's; its VPN connection comes with them
+    while the network has a master. `as_is`: a machine that runs its system already and is taken over
+    (adopt): nothing is installed, so no disk to erase and no install key for its disk."""
     import ipaddress
     import yaml
     if preset not in PRESETS:
         raise KiwiError("what should it do?")
-    if target not in ("", "ucore", "debian", "coreos"):
+    if target not in ("", "ucore", "debian", "coreos", "armbian"):
         raise KiwiError("the system is ucore or debian")
+    if target == "armbian" and not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,40}", board or ""):
+        raise KiwiError("which board? Its name at dl.armbian.com, like odroidm1 or rockpi-e")
     data = yaml.safe_load(util.read_text(path)) or {}
     taken = set(data.get("hosts") or {})
     name = (name or "").strip().lower() or free_name("node", taken)
@@ -91,7 +97,10 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
             raise KiwiError("A fixed address needs your router's address, and no machine of this network names it "
                             "yet: give it too, like 192.168.1.1. Or leave the address empty: your router gives the "
                             "machine one.")
-        prefix = ip.network.prefixlen if "/" in address else int(like.rsplit("/", 1)[1]) if like else home.prefixlen if home else 24
+        # the prefix of the machines the file has, where this one is in their network: a machine at another
+        # place (behind another router) got theirs (/16 at home for a lab of /24, 2 Dec 2026)
+        near = like and ip.ip in ipaddress.ip_interface(like).network
+        prefix = ip.network.prefixlen if "/" in address else int(like.rsplit("/", 1)[1]) if near else home.prefixlen if home else 24
         if typed and ipaddress.ip_address(typed) not in ipaddress.ip_interface("%s/%d" % (ip.ip, prefix)).network:
             raise KiwiError("The router's address %s is not in the machine's network %s. (A larger home network: "
                             "write the machine's address with its size, like %s/16.)" % (
@@ -102,22 +111,63 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
             raise KiwiError("Without a master, a machine needs its fixed address at home: its services answer there.")
         if preset == "gateway":
             raise KiwiError("A gateway leads your home into the VPN: it comes with a master.")
-    more = [] if target == "coreos" else ["    disk: auto"]         # a starter's system is installed already
+    more = [] if target in ("coreos", "armbian") or as_is else ["    disk: auto"]    # a starter's system is installed already
+    if target == "armbian":         # an image written to its card, made for its board (docs/boards.md)
+        more.append("    armbian: { board: %s }" % board)
     # encrypted, as every machine: the network's ring at home opens it at boot (both on the LAN with
     # fixed addresses); without, the key for its screen (docs/design/encryption.md)
     ring = net and ring_at_home(data)
     if net:
         more.append("    network: %s" % net)
-    if target == "debian":
+    if target == "debian" and not as_is:
         # encrypted, as every machine. Debian has no TPM to stand in: it is installed with a one-time
         # key, which `next` gives it over SSH in its boot system at its first start, as a master.
         # (Written with the ring alone the file no longer validated; without a ring it was plain.)
         more += ["    debian: { encrypt: true }", "    unlock: { ssh: true%s }" % (", rings: [%s]" % ring if ring else "")]
-    elif ring:
+    elif ring and not (as_is and target == "debian"):      # (a Debian taken over as it is has no disk of ours to bind)
         more.append("    unlock: { rings: [%s] }" % ring)
+    if arch and target == "debian" and as_is:      # a board's Debian or Armbian, taken over: arm64
+        if arch not in ("amd64", "arm64"):
+            raise KiwiError("its processor is amd64 or arm64")
+        more.append("    debian: { arch: %s }" % arch)
     # (as lines of its block: put at the file's end afterwards, they landed under `clients:` in a network
     # with a person's computer, and the file no longer read)
-    add_host(path, name, "node", preset, target or "ucore", network=not net, more=more, dry=dry)
+    if modules is not None:
+        modules = [str(m) for m in modules if m]
+        if not alone(data) and "vpn-client" not in modules:
+            modules = ["vpn-client"] + modules
+    add_host(path, name, "node", preset, target or "ucore", network=not net, more=more, dry=dry, modules=modules)
+    return name
+
+
+def add_standby(path, address, name=""):
+    """A second rented server that stands by for the master (docs/design/standby.md): its block in the
+    master's `standby:`, at the address its hoster gave it. Its name."""
+    import ipaddress
+    import yaml
+    from . import fleettext
+    try:
+        ip = str(ipaddress.ip_address((address or "").strip()))
+    except ValueError:
+        raise KiwiError("Its address on the Internet looks like 203.0.113.8.")
+    data = yaml.safe_load(util.read_text(path)) or {}
+    hosts = data.get("hosts") or {}
+    master = next((n for n, h in hosts.items() if isinstance(h, dict) and h.get("role") == "master"), None)
+    if not master:
+        raise KiwiError("this network has no master yet: add the master first")
+    taken = set(hosts) | {n for h in hosts.values() if isinstance(h, dict) for n in (h.get("standby") or {})}
+    name = (name or "").strip().lower() or "%s-b" % master
+    if name in taken:
+        raise KiwiError("there is already a machine called %s" % name)
+    if not config._LABEL.match(name):
+        raise KiwiError("%r is not a machine name: lowercase letters, digits and dashes" % name)
+    have = dict((hosts[master] or {}).get("standby") or {})
+    have[name] = {"endpoint": ip}
+    text = fleettext.put(util.read_text(path), ["hosts", master, "standby"], have)
+    if text is None:
+        raise KiwiError("the network's file could not be changed in place: add standby: {%s: {endpoint: %s}} to %s"
+                        % (name, ip, master))
+    util.write_text(path, text, 0o600)
     return name
 
 
@@ -248,10 +298,10 @@ def onto_the_vpn(path):
     return changed
 
 
-def add_host(path, name, role, preset="", target="", address="", network=True, more=(), dry=False):
+def add_host(path, name, role, preset="", target="", address="", network=True, more=(), dry=False, modules=None):
     """A new host block at the end of `hosts:`, written as text so the file's comments stay.
     `address`: a master's public address or name (its vpn-server.wg_host). `more`: further lines
-    of its block, at four spaces."""
+    of its block, at four spaces. `modules`: a node's parts, written in place of its preset's."""
     text = util.read_text(path)
     import yaml
     data = yaml.safe_load(text) or {}
@@ -273,12 +323,16 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
                   "      vpn-server: { wg_host: %s }" % (address or "<its public address or name>")]
     elif role == "node" and off:
         lines += ["    node:", "      preset: %s" % (preset or "minimal"), "      vpn: false"]
+        if modules is not None:
+            lines.append("      modules: [%s]" % ", ".join(m for m in modules if m != "vpn-client"))
         if network:         # the caller writes its own
             lines += ["    network:", "      dhcp: false", '      address: ""        # its fixed address at home, like 192.168.1.31/24']
     elif role == "node":
         domain = (data.get("defaults") or {}).get("domain") or "home"
         lines += ["    node:", "      preset: %s" % (preset or "minimal"),
                   "      vpn-client: { wireguard_config: secrets/%s.%s.conf }" % (name, domain)]
+        if modules is not None:
+            lines.append("      modules: [%s]" % ", ".join(modules))
     block = "\n".join([x for x in lines if x] + list(more)) + "\n"
 
     def fits(changed):      # the file then says what it said before, and the new machine

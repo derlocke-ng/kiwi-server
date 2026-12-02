@@ -41,8 +41,15 @@ def configure(known_hosts, identities=()):
     IDENTITIES = [str(i) for i in identities]
 
 
+def jump_opts():
+    """KIWI_SSH_JUMP=HOST: every ssh goes through that jump host (machines in a lab network, or behind a
+    bastion, that this computer reaches only through it; ssh's ProxyJump, with ssh's own config for it)."""
+    j = os.environ.get("KIWI_SSH_JUMP", "").strip()
+    return ["-o", "ProxyJump=%s" % j] if j else []
+
+
 def ssh_opts(identities=True):
-    opts = list(SSH_OPTS)
+    opts = list(SSH_OPTS) + jump_opts()
     if KNOWN_HOSTS:
         opts += ["-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=%s" % KNOWN_HOSTS]
     if IDENTITIES and identities:
@@ -415,3 +422,29 @@ class Tunnel:
         if self.proc and self.proc.stderr:
             self.proc.stderr.close()
         return False
+
+
+def askpass_env(password, folder):
+    """The environment for ssh with a password given once and no terminal (Add a machine: a machine's
+    or a router's login): the password in a file of `folder` (in RAM, gone with it), read by the
+    kiwi-server launcher as ssh's askpass (RAM folders are mounted noexec)."""
+    secret = os.path.join(folder, "pw")
+    with open(os.open(secret, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as fh:
+        fh.write(password)
+    helper = os.environ.get("KIWI_SERVER_BIN") or ""
+    if not os.access(helper, os.X_OK):
+        raise KiwiError("a password given once needs the kiwi-server launcher (KIWI_SERVER_BIN)")
+    return dict(os.environ, SSH_ASKPASS=helper, SSH_ASKPASS_REQUIRE="force", KIWI_ASKPASS_FILE=secret,
+                DISPLAY=os.environ.get("DISPLAY") or ":0")
+
+
+def ram_folder():
+    """Where a secret of one run may lie: RAM (XDG_RUNTIME_DIR, /dev/shm), else the system's temp."""
+    return os.environ.get("XDG_RUNTIME_DIR") or ("/dev/shm" if os.path.isdir("/dev/shm") else None)
+
+
+def no_desktop_askpass():
+    """The environment for an ssh that may ask for a password: on its terminal, never through the
+    desktop's own password dialog (SSH_ASKPASS of the session), which a run without a terminal
+    popped up on the person's screen (2 Dec 2026)."""
+    return dict(os.environ, SSH_ASKPASS_REQUIRE="never")

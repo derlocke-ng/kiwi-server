@@ -1257,6 +1257,33 @@ class TestAdopt(Base):
         with self.assertRaisesRegex(KiwiError, "target: debian"):
             adoptmod.run(f.hosts["u"], "root@x", runner=None)
 
+    def test_a_running_debian_is_taken_over_with_its_password_given_once(self):
+        """Add a machine, It runs Debian already: no terminal on the control node, so the login's
+        password comes once on stdin; ssh asks a helper that reads it from RAM, sudo takes it on its
+        stdin; nothing of it stays."""
+        h = self.host()
+        calls, seen = [], {}
+
+        def runner(argv, **kw):
+            calls.append((argv, kw))
+            env = kw.get("env") or {}
+            if env.get("SSH_ASKPASS"):          # what ssh would hear from the helper: the launcher, the file in RAM
+                seen["askpass"] = subprocess.run([env["SSH_ASKPASS"], "Password: "], capture_output=True, text=True, env=env).stdout
+                seen["dir"] = os.path.dirname(env["KIWI_ASKPASS_FILE"])
+            return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+        with mock.patch.object(adoptmod, "bundle", lambda host: b"bundle"), \
+                mock.patch.object(adoptmod.remote, "run_ok", lambda tgt: True), \
+                mock.patch.dict(os.environ, {"KIWI_SERVER_BIN": os.path.join(ROOT, "bin", "kiwi-server")}):
+            adoptmod.run(h, "odroid@192.168.2.40", runner=runner, password="s3cret pass")
+        self.assertEqual(seen["askpass"], "s3cret pass")
+        self.assertFalse(os.path.exists(seen["dir"]))                     # gone with the run
+        take = calls[1]
+        self.assertIn("sudo -S -p ''", take[0][-1])
+        self.assertIn("rm -rf /tmp/kiwi-adopt", take[0][-1])             # inside the one sudo
+        self.assertNotIn("-t", take[0])                                    # no terminal asked for
+        self.assertEqual(take[1]["input"], b"s3cret pass\n")
+        self.assertFalse(any("s3cret" in " ".join(map(str, argv)) for argv, _kw in calls))   # never on a command line
+
     def coreos_host(self, **over):
         f = self.fleet({"defaults": self.base_defaults(target="coreos", timezone="Europe/Berlin",
                                                        admin={"user": "core", "password": "pw", "ssh_keys": [KEY]}),
@@ -2999,7 +3026,7 @@ class TestRouter(Base):
                      "uci set network.kiwi_peer.endpoint_port='51820'", "uci set network.kiwi_peer.preshared_key='cHNrLXRlc3Q='",
                      "uci add_list network.kiwi_peer.allowed_ips='10.8.0.0/16'", "uci set firewall.kiwi.masq='1'",
                      "uci set firewall.kiwi_fwd.src='lan'", "uci add_list dhcp.@dnsmasq[0].server='/home/10.8.0.1'",
-                     "uci set dhcp.@dnsmasq[0].rebind_domain='home'", "uci commit network"):
+                     "uci add_list dhcp.@dnsmasq[0].rebind_domain='home'", "uci commit network"):
             self.assertIn(line, split)
         self.assertNotIn("0.0.0.0/0", split)
         self.assertNotIn("noresolv", split)
@@ -3014,10 +3041,14 @@ class TestRouter(Base):
         self.assertIn("uci add_list network.kiwi_peer.allowed_ips='0.0.0.0/0'", full)
         self.assertIn("uci add_list dhcp.@dnsmasq[0].server='10.8.0.1'", full)
         self.assertIn("uci set dhcp.@dnsmasq[0].noresolv='1'", full)
+        self.assertIn("uci add_list dhcp.@dnsmasq[0].rebind_domain='home'", full)   # its private answers pass
         via = router.openwrt_script("home", "10.8.0.1", "10.8.0.0/16", via="192.168.1.5")
         self.assertIn("uci set network.kiwi_route.target='10.8.0.0/16'", via)
         self.assertIn("uci set network.kiwi_route.gateway='192.168.1.5'", via)
         self.assertNotIn("wireguard", via)
+        self.assertNotIn("uci set dhcp.@dnsmasq[0].rebind_domain", split + full + via)
+        self.assertIn("then /etc/init.d/network reload; else /etc/init.d/network restart; fi", split)
+        self.assertIn("\n/etc/init.d/network reload\n", via)                 # a route: netifd knows it all
         self.assertIn("server='/home/10.8.0.1'", via)
         p = os.path.join(self.tmp, "kiwi.sh")
         write(p, split)
@@ -3025,6 +3056,26 @@ class TestRouter(Base):
         if have("shellcheck"):
             r = subprocess.run(["shellcheck", "-S", "warning", "-s", "sh", p], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout)
+        # a router that never had it (the lab, 2 Dec 2026): uci's delete of a missing entry exits 1, and the
+        # script (set -e) stopped right after the packages; on a stand-in router every script runs to its end
+        fake = os.path.join(self.tmp, "router-bin")
+        os.makedirs(fake, exist_ok=True)
+        for tool, body in (("uci", 'case "$2" in delete|del_list) exit 1;; esac; exit 0'), ("wg", "exit 0"),
+                           ("ubus", "echo '{}'")):                            # netifd knows no wireguard yet
+            write(os.path.join(fake, tool), "#!/bin/sh\n" + body + "\n")
+            os.chmod(os.path.join(fake, tool), 0o755)
+        etc = os.path.join(self.tmp, "router-etc")
+        for text in (split, full, via):
+            run_on = text.replace("/etc/init.d/", etc + "/")
+            for svc in ("network", "firewall", "dnsmasq"):
+                write(os.path.join(etc, svc), "#!/bin/sh\necho %s $1\n" % svc)
+                os.chmod(os.path.join(etc, svc), 0o755)
+            write(p, run_on)
+            r = subprocess.run(["sh", p], capture_output=True, text=True,
+                               env=dict(os.environ, PATH=fake + os.pathsep + os.environ["PATH"]))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("kiwi: done", r.stdout)
+            self.assertIn("network restart" if "wireguard" in text else "network reload", r.stdout)
         with self.assertRaises(KiwiError):
             router.openwrt_script("home", "10.8.0.1", "10.8.0.0/16", wg=wg, via="192.168.1.5")
         with self.assertRaises(KiwiError):
@@ -3043,6 +3094,7 @@ class TestRouter(Base):
         with contextlib.redirect_stdout(out):
             self.assertEqual(cli.main(["openwrt", f.path, "--wireguard", "secrets/router.conf"]), 0)
         self.assertIn("server='/kiwi/10.8.0.1'", out.getvalue())   # the master's address from the fleet
+        self.assertIn("try: nslookup gate.kiwi", out.getvalue())   # a name that is there: the master's
         self.assertIn("network.kiwi.mtu='1376'", out.getvalue())   # the master's wg_mtu, not the config's 1412
         out = StringIO()
         with contextlib.redirect_stdout(out):
@@ -3052,6 +3104,43 @@ class TestRouter(Base):
         with contextlib.redirect_stderr(err):
             self.assertEqual(cli.main(["openwrt", f.path, "--via", "d"]), 1)   # d has no static LAN address
         self.assertIn("static LAN address", err.getvalue())
+
+    def test_a_router_counts_as_done_only_when_its_script_ran(self):
+        """Add a machine, A router (2 Dec 2026, the lab): the password comes first on stdin, a run without
+        one never pops the desktop's password dialog, and a refused login is a failure, not a 255 taken
+        for the router's network coming back."""
+        write(os.path.join(self.tmp, "secrets", "router.conf"), WG_CONF)
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "gate": {"role": "master", "target": "debian", "master": self.master()}}})
+        from io import StringIO
+        import contextlib
+        seen = []
+
+        def fake(stdout_text, rc):
+            def run(argv, **kw):
+                seen.append(kw.get("env") or {})
+                return types.SimpleNamespace(returncode=rc, stdout=stdout_text.encode())
+            return run
+        argv = ["openwrt", f.path, "--wireguard", "secrets/router.conf", "--apply", "root@10.79.0.1"]
+        for text, rc, want in (("", 255, 1),                                  # the login refused: nothing ran
+                               ("KIWI-ON-THE-ROUTER\ndone\n", 255, 0),        # ran, its network came back anew
+                               ("KIWI-ON-THE-ROUTER\n", 1, 1)):               # ran and failed
+            out, err = StringIO(), StringIO()
+            with mock.patch.object(cli.subprocess, "run", fake(text, rc)), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(cli.main(argv), want, (text, rc, err.getvalue()))
+            self.assertNotIn("KIWI-ON-THE-ROUTER", out.getvalue())
+            if not text:
+                self.assertIn("did not let us in", err.getvalue())
+        self.assertEqual(seen[0].get("SSH_ASKPASS_REQUIRE"), "never")          # no password: never the desktop's dialog
+        seen.clear()
+        with mock.patch.object(cli.subprocess, "run", fake("KIWI-ON-THE-ROUTER\n", 0)), \
+                mock.patch.object(cli.sys, "stdin", StringIO("kiwilab1\n")), \
+                mock.patch.dict(os.environ, {"KIWI_SERVER_BIN": os.path.join(ROOT, "bin", "kiwi-server")}), \
+                contextlib.redirect_stdout(StringIO()), contextlib.redirect_stderr(StringIO()):
+            self.assertEqual(cli.main(argv + ["--password-stdin"]), 0)
+        self.assertEqual(seen[0].get("SSH_ASKPASS_REQUIRE"), "force")
+        self.assertTrue(seen[0].get("KIWI_ASKPASS_FILE"))
 
     def test_apply_uses_the_fleets_own_key(self):
         # admin.ssh_keys names secrets/admin.pub and the private key lies next to it:
@@ -3072,6 +3161,10 @@ class TestRouter(Base):
         finally:
             remote.configure("")
         self.assertNotIn("-i", remote.ssh_opts())
+        # KIWI_SSH_JUMP: machines in a lab network, reached through a jump host (2 Dec 2026)
+        self.assertNotIn("ProxyJump=sh3", " ".join(remote.ssh_opts()))
+        with mock.patch.dict(os.environ, {"KIWI_SSH_JUMP": "sh3"}):
+            self.assertIn("ProxyJump=sh3", remote.ssh_opts())
         # a .pub without its private key, or a literal key: nothing to offer, the agent decides
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}})
         self.assertEqual(cli.fleet_identities(f), [])
@@ -3115,6 +3208,59 @@ class TestSetup(Base):
             except SystemExit as e:
                 rc = e.code
         return rc, out.getvalue(), err.getvalue()
+
+    def test_add_writes_what_add_a_machine_asks_for(self):
+        """The app's Add a machine runs these: a node at home with its parts, a board, a standby."""
+        path = os.path.join(self.tmp, "fleet.yaml")
+        write(path, "defaults:\n  domain: home\nhosts:\n  gate:\n    role: master\n    target: debian\n"
+                    "    master:\n      vpn-server: { wg_host: 203.0.113.7 }\n")
+        rc, _o, err = self.run_cli("add", path, "node", "plum", "--home", "--preset", "cloud", "--modules", "git,backup",
+                                   "--address", "192.168.1.31/16", "--gateway", "192.168.1.1")
+        self.assertIn(rc, (0, None), err)
+        rc, _o, err = self.run_cli("add", path, "node", "lab", "--home", "--address", "10.79.0.20", "--gateway", "10.79.0.1")
+        self.assertIn(rc, (0, None), err)               # behind another router: not the prefix of plum's network
+        rc, _o, err = self.run_cli("add", path, "node", "fig", "--home", "--target", "armbian", "--board", "odroidm1")
+        self.assertIn(rc, (0, None), err)
+        rc, _o, err = self.run_cli("add", path, "standby", "gate-b", "--address", "203.0.113.8")
+        self.assertIn(rc, (0, None), err)
+        hosts = yaml.safe_load(util.read_text(path))["hosts"]
+        self.assertEqual(hosts["plum"]["node"]["modules"], ["vpn-client", "git", "backup"])     # its VPN connection with them
+        self.assertEqual(hosts["lab"]["network"]["address"], "10.79.0.20/24")
+        self.assertEqual((hosts["fig"]["target"], hosts["fig"]["armbian"]["board"]), ("armbian", "odroidm1"))
+        self.assertNotIn("disk", hosts["fig"])                                    # an image on its card, nothing erased
+        self.assertEqual(hosts["gate"]["standby"], {"gate-b": {"endpoint": "203.0.113.8"}})
+        rc, _o, err = self.run_cli("add", path, "standby", "gate-b", "--address", "203.0.113.9")
+        self.assertIn("already a machine called gate-b", err)
+
+    def test_a_take_over_gets_its_place_on_the_vpn_before_the_check(self):
+        """Add a machine, It runs Debian already (the lab, 2 Dec 2026): adopt's check of the fleet
+        stopped at the VPN config the enrolment right after it was to fetch; nothing was touched."""
+        path = os.path.join(self.tmp, "fleet.yaml")
+        write(path, "defaults:\n  domain: home\nhosts:\n  gate:\n    role: master\n    target: debian\n"
+                    "    master:\n      vpn-server: { wg_host: 203.0.113.7 }\n")
+        real, order, seen = cli.main, [], {}
+
+        def main(argv):
+            if argv[0] == "enroll":
+                order.append("enroll")
+                write(os.path.join(self.tmp, "secrets", "lab.home.conf"), WG_CONF)
+                return 0
+            return real(argv)
+
+        def check(*a, **kw):
+            order.append("check")
+        from io import StringIO
+        import contextlib
+        with mock.patch.object(cli, "main", main), mock.patch.object(cli, "check", check), \
+                mock.patch.object(cli.adoptmod, "run", lambda h, login, **kw: seen.update(kw, login=login) or "kiwi@10.79.0.20"), \
+                mock.patch.object(cli, "cmd_apply", lambda args: order.append("apply")), \
+                mock.patch.object(cli.sys, "stdin", StringIO("kiwilab1\n")), \
+                contextlib.redirect_stdout(StringIO()), contextlib.redirect_stderr(StringIO()) as err:
+            rc = real(["add", path, "node", "lab", "--take-over", "lab@10.79.0.20", "--password-stdin",
+                       "--gateway", "10.79.0.1", "--modules", ""])
+        self.assertIn(rc, (0, None), err.getvalue())
+        self.assertEqual(order, ["enroll", "check", "apply"])
+        self.assertEqual((seen["login"], seen["password"]), ("lab@10.79.0.20", "kiwilab1"))
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_answers_the_questions_offer_make_a_network_that_validates(self):
@@ -15533,11 +15679,17 @@ class TestFirstRunPage(StoreBase):
         body = self.ask("/devices", cookie=cookie)[1]
         self.assertIn("no master yet, so there is no VPN", body)
         self.assertIn("asks mango for names", body)
-        # a master comes, from the Machines page: the machines at home go onto its VPN
-        body = self.ask("/machines", cookie=cookie)[1]
-        self.assertIn("<summary>Add a master</summary>", body)
+        # a master comes, from Add a machine: a rented server; the machines at home go onto its VPN
+        self.assertIn('href="/machines/add"', self.ask("/machines", cookie=cookie)[1])
+        body = self.ask("/machines/add?kind=rented", cookie=cookie)[1]
+        self.assertIn("A server at netcup", body)
+        self.assertIn("A server at another hoster", body)
+        body = self.ask("/machines/add?kind=rented&way=elsewhere", cookie=cookie)[1]
+        self.assertIn('action="/machines/add-master"', body)
+        self.assertNotIn("Sign in at netcup and pick it", body)                  # (only on the netcup way)
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
-        status, where, _c = self.ask("/machines/add-master", {"address": "192.168.1.9", "csrf": csrf}, cookie=cookie)
+        status, where, _c = self.ask("/machines/add-master", {"address": "192.168.1.9", "way": "elsewhere", "csrf": csrf}, cookie=cookie)
+        self.assertTrue(where.startswith("/machines/add?kind=rented&way=elsewhere&error="), where)    # back on its step
         self.assertIn("inside+a+home+network", where)                            # said where it was asked
         status, where, _c = self.ask("/machines/add-master", {"address": "203.0.113.7", "name": "trifle", "csrf": csrf},
                                      cookie=cookie)
@@ -15551,6 +15703,91 @@ class TestFirstRunPage(StoreBase):
             "/machines/add-master", {"address": "203.0.113.8", "csrf": csrf}, cookie=cookie)[1].replace("+", " "))
 
 
+    def test_add_a_machine_is_one_flow_on_the_toolset(self):
+        """Seen 2 Dec 2026: three loose forms at the bottom of Machines, one of which wrote a line into the
+        file and stopped. Now one Add a machine: what it is, how it gets its system, what it does and its
+        name; each way ends where kiwi-server goes on (its page's next step, a take-in job, the commands)."""
+        from kiwiserver import cli as climod, roles as rolesmod
+        ms = climod.modset_for(types.SimpleNamespace())                       # the catalogue the page's control node has
+        catalogue = {"modules": [m.as_dict() for m in ms.modules.values()], "roles": [r.as_dict(ms) for r in rolesmod.discover().values()]}
+        self.enterContext(mock.patch.object(controlmod.Control, "schema", lambda _self: catalogue))
+        form = {"master_where": "none", "lan_subnet": "192.168.1.0/24", "lan_gateway": "192.168.1.1",
+                "nodes.0.preset": "cloud", "nodes.0.address": "192.168.1.30", "nodes.0.name": "mango"}
+        _s, _b, cookie = self.ask("/setup", dict(form, password=self.PW, again=self.PW, code=self.c.setup_code()))
+        body = self.ask("/machines/add", cookie=cookie)[1]
+        for title in ("A machine at home", "A rented server", "A board", "A desktop", "A router"):
+            self.assertIn("<b>%s</b>" % title, body)
+        body = self.ask("/machines/add?kind=home", cookie=cookie)[1]
+        for title in ("It runs the starter stick", "Install media made here", "It runs Debian already"):
+            self.assertIn("<b>%s</b>" % title, body)
+        for kind, way in (("home", "stick"), ("home", "media"), ("home", "debian"), ("home", "bare"), ("rented", "netcup"),
+                          ("board", "image"), ("board", "debian"), ("desktop", "desktop"), ("router", "openwrt")):
+            page = self.ask("/machines/add?kind=%s&way=%s" % (kind, way), cookie=cookie)[1]
+            self.assertIn("<form", page, (kind, way))                        # every way a form here, no commands
+            self.assertNotIn("kiwi-server ", re.sub(r"<[^>]+>", " ", page.split("<main", 1)[-1]), (kind, way))
+        body = self.ask("/machines/add?kind=home&way=media", cookie=cookie)[1]
+        self.assertIn('name="then" value="media"', body)
+        csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+        # install media: added, then its own page, whose next step says what comes
+        for part in ("git", "immich", "backup", "tang", "games"):          # every part the network has, not three choices
+            self.assertIn('name="modules" value="%s"' % part, body)
+        status, where, _c = self.ask("/machines/add", [("csrf", csrf), ("then", "media"), ("preset", "cloud"), ("address", "192.168.1.31"),
+                                                       ("name", "lychee"), ("parts_shown", "1"), ("modules", "git"),
+                                                       ("modules", "backup"), ("modules", "nonsense")], cookie=cookie)
+        self.assertEqual((status, where), (303, "/hosts/lychee"))
+        lychee = yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]["lychee"]
+        self.assertEqual(lychee["node"]["modules"], ["git", "backup"])          # (no master yet: no VPN connection)
+        status, where, _c = self.ask("/machines/add", {"csrf": csrf, "then": "media", "preset": "cloud", "address": "no"}, cookie=cookie)
+        self.assertTrue(where.startswith("/machines/add?kind=home&way=media&error="), where)     # said on its step
+        # it runs Debian already: added as it is, then a job takes it over with its password, given once
+        status, where, _c = self.ask("/machines/adopt", [("csrf", csrf), ("address", "192.168.1.32"), ("login", "odroid"),
+                                                         ("password", "pw once"), ("name", "quince"), ("preset", "cloud")], cookie=cookie)
+        self.assertTrue(where.startswith("/jobs/"), where)
+        hosts = yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]
+        self.assertEqual(hosts["quince"]["target"], "debian")
+        self.assertNotIn("disk", hosts["quince"])                                 # nothing installed: no disk to erase
+        self.assertNotIn("encrypt", json.dumps(hosts["quince"]))
+        argv = self.c.argv("adopt-debian", ["quince"], "odroid@192.168.1.32", "", False)
+        self.assertIn("--password-stdin", argv)
+        self.assertNotIn("pw once", " ".join(argv))
+        self.assertNotIn("pw once", util.read_text(os.path.join(self.dir, "fleet.yaml")))
+        status, where, _c = self.ask("/machines/adopt", {"csrf": csrf, "address": "192.168.1.33", "password": ""}, cookie=cookie)
+        self.assertTrue(where.startswith("/machines/add?kind=home&way=debian&error="), where)
+        # a board: Armbian for it, made here
+        status, where, _c = self.ask("/machines/board", {"csrf": csrf, "board": "odroidm1", "name": "medlar", "preset": "minimal",
+                                                         "address": "192.168.1.34"}, cookie=cookie)
+        self.assertEqual(where, "/hosts/medlar")
+        hosts = yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]
+        self.assertEqual((hosts["medlar"]["target"], hosts["medlar"]["armbian"]["board"]), ("armbian", "odroidm1"))
+        # a bare machine; a second rented server, refused while there is no master
+        self.assertEqual(self.ask("/machines/bare", {"csrf": csrf, "name": "guava"}, cookie=cookie)[1], "/hosts/guava")
+        self.assertEqual(yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]["guava"]["role"], "bare")
+        where = self.ask("/machines/standby", {"csrf": csrf, "address": "203.0.113.8"}, cookie=cookie)[1]
+        self.assertTrue(where.startswith("/machines/add?kind=rented&way=standby&error=") and "no+master" in where, where)
+        # the starter stick: a wrong code is said on its step
+        status, where, _c = self.ask("/machines/take-in", {"csrf": csrf, "address": "192.168.1.40", "code": "", "preset": "cloud"},
+                                     cookie=cookie)
+        self.assertTrue(where.startswith("/machines/add?kind=home&way=stick&error="), where)
+        # a router: its place on the VPN, then its script run on it by a job, its password given once
+        with mock.patch.object(controlmod.Control, "router_script", lambda _c, name, full=False, user="": (name, "script")):
+            where = self.ask("/machines/router", {"csrf": csrf, "name": "router", "address": "192.168.1.1", "password": "root pw"},
+                             cookie=cookie)[1]
+        self.assertTrue(where.startswith("/jobs/"), where)
+        argv = self.c.argv("router", ["router"], "root@192.168.1.1", "", False)
+        self.assertEqual(argv[-3:], ["--apply", "root@192.168.1.1", "--password-stdin"])
+        # a desktop: its form, and its own page with the command that joins it
+        body = self.ask("/machines/add?kind=desktop&way=desktop", cookie=cookie)[1]
+        self.assertIn('name="back" value="desktop"', body)
+        def added(control, name, **_k):          # as add_computer writes it, without its agent's invite
+            path = os.path.realpath(control.fleet_path)
+            data = yaml.safe_load(util.read_text(path))
+            data.setdefault("clients", {})[name] = {}
+            util.write_text(path, yaml.safe_dump(data, sort_keys=False), 0o600)
+            return "curl join %s" % name, "link"
+        with mock.patch.object(controlmod.Control, "add_computer", added):
+            body = self.ask("/devices/computer-add", {"csrf": csrf, "name": "desk", "back": "desktop"}, cookie=cookie)[1]
+        self.assertIn("curl join desk", body)
+
     def test_add_a_master_at_netcup_from_the_page(self):
         """"Add a master" in a network without one: sign in at netcup, pick the server; the fleet
         knows it, and the login is sealed with the network's secrets."""
@@ -15562,7 +15799,7 @@ class TestFirstRunPage(StoreBase):
         _s, _b, cookie = self.ask("/setup", dict(form, password=self.PW, again=self.PW, code=self.c.setup_code()))
         util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": [
             {"name": "mango", "hostname": "mango.home", "role": "node", "phase": "build", "modules": ["dns"], "sites": []}]}))
-        body = self.ask("/machines", cookie=cookie)[1]
+        body = self.ask("/machines/add?kind=rented&way=netcup", cookie=cookie)[1]
         self.assertIn("Sign in at netcup and pick it", body)
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
 

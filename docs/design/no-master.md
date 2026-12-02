@@ -43,7 +43,7 @@ address, and the master's Pi-hole answers for them.
   nginx and the control part and no VPN client; its Pi-hole answers its names with the home
   address; the control page opens from the home network; all of it again after a hard reset.
 
-- "Add a master" on the control page (Machines) and in the app's "Add a host" (2.150.0).
+- "Add a master" on the control page (Machines) and in the app's "Add a host" (2.150.0); since 2.335.0 *Add a machine*, *A rented server*, in both.
 
 ## Proposal
 

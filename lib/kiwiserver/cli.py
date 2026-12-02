@@ -1286,6 +1286,34 @@ def cmd_add(args):
     data = yaml.safe_load(util.read_text(args.fleet)) or {}
     taken = set(data.get("hosts") or {})
     off = setupmod.alone(data)
+    if args.role == "standby":          # a second rented server, standing by for the master
+        name = setupmod.add_standby(args.fleet, args.address or "", args.name or "")
+        util.say("added %s, standing by for the master; next: kiwi-server next %s %s" % (name, os.path.basename(args.fleet), name))
+        return
+    take_over = getattr(args, "take_over", None)
+    if args.role == "node" and (args.address or getattr(args, "gateway", None) or getattr(args, "home", False) or take_over):
+        # a machine at home with its fixed address (and the router's), as the control page's Add a machine
+        # and the app's add one: the first run's way (setup.add_home_machine)
+        password = None
+        if take_over:                   # it runs Debian already: its login's password once, then adopt
+            if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}@[0-9.]+", take_over):
+                raise KiwiError("--take-over takes its login, like root@192.168.1.40")
+            password = sys.stdin.readline().rstrip("\n") if args.password_stdin else None
+            if not password:
+                raise KiwiError("--take-over: its login's password on stdin (--password-stdin)")
+        name = setupmod.add_home_machine(args.fleet, args.preset or "minimal",
+                                         take_over.split("@", 1)[1] if take_over else args.address or "", args.name or "",
+                                         "debian" if take_over else args.target or "", args.gateway or "",
+                                         modules=[m for m in args.modules.split(",") if m] if args.modules is not None else None,
+                                         as_is=bool(take_over), arch=args.arch or "", board=args.board or "")
+        util.say("added %s as a node at home to %s" % (name, args.fleet))
+        if take_over:
+            import io as _io
+            sys.stdin = _io.StringIO(password + "\n")
+            return main(["adopt", args.fleet, name, "--as", take_over, "--password-stdin", "--new-host-key"])
+        util.say("next: kiwi-server next %s %s walks it through: its place on the VPN, its install media, its set-up"
+                 % (os.path.basename(args.fleet), name))
+        return
     name = args.name or setupmod.free_name(args.role, taken)
     setupmod.add_host(args.fleet, name, args.role, args.preset or "", args.target or "", args.address or "")
     util.say("added %s as a %s to %s" % (name, args.role, args.fleet))
@@ -3478,6 +3506,13 @@ def fleet_facts(fleet, roles, ms, r=None):
 
 
 def cmd_openwrt(args):
+    # the router's password before anything else runs: the enrolment below read the same stdin, and ssh,
+    # finding none, asked the desktop's own password dialog (2 Dec 2026)
+    password = None
+    if getattr(args, "password_stdin", False):
+        password = sys.stdin.readline().rstrip("\n")
+        if not password:
+            raise KiwiError("--password-stdin: no password on stdin")
     fleet, roles, ms = load(args)
     domain, master_ip, mesh, wg_mtu = fleet_facts(fleet, roles, ms)
     if not master_ip and not args.via:
@@ -3492,10 +3527,51 @@ def cmd_openwrt(args):
             if fleet.hosts[via].cfg["network"].get("dhcp", True) or not addr:
                 raise KiwiError("%s has no static LAN address (network.dhcp: false + address:) — give the address instead" % via)
             via = str(addr).split("/", 1)[0]
+    if getattr(args, "router", None) and wg is None and via is None:     # its place on the VPN first, once
+        conf = "secrets/devices/%s.conf" % args.router
+        if not os.path.isfile(fleet.resolve_path(conf)):
+            masters = [h for h in fleet.hosts.values() if h.role == "master" and not h.standby_of]
+            groups = {}
+            if masters:
+                rolesmod.resolve_settings(roles[masters[0].role], masters[0], ms)
+                groups = (masters[0].module_settings.get("vpn-server") or {}).get("groups") or {}
+            rc = main(["enroll", args.fleet, args.router] + (["--group", "routers"] if "routers" in groups else []))
+            if rc:
+                raise SystemExit(rc)
+        wg = routermod.parse_wireguard(util.read_text(fleet.resolve_path(conf)))
     if wg is None and via is None:
         raise KiwiError("give --wireguard <client config from the master> or --via <gateway node or its LAN address>")
-    sys.stdout.write(routermod.openwrt_script(domain, master_ip, mesh, wg=wg, via=via, full=args.full,
-                                              name=args.name, wg_mtu=wg_mtu))
+    master = next((h.name for h in fleet.hosts.values()
+                   if h.role in roles and roles[h.role].node_type == "master" and not h.standby_of), "")
+    script = routermod.openwrt_script(domain, master_ip, mesh, wg=wg, via=via, full=args.full, name=args.name, wg_mtu=wg_mtu,
+                                      master_name=master)
+    if not getattr(args, "apply", None):
+        sys.stdout.write(script)
+        return
+    # run on the router itself (Add a machine, A router): its root login, its password given once
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}@[0-9.]+", args.apply):
+        raise KiwiError("--apply takes the router's login, like root@192.168.1.1")
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="kiwi-router-", dir=remote.ram_folder()) as tmp:
+        env = remote.askpass_env(password, tmp) if password else remote.no_desktop_askpass()
+        opts = ["-o", "ConnectTimeout=15", "-o", "StrictHostKeyChecking=accept-new", "-o", "IdentitiesOnly=yes"] + remote.jump_opts()
+        if remote.KNOWN_HOSTS:
+            opts += ["-o", "UserKnownHostsFile=%s" % remote.KNOWN_HOSTS]
+        util.say("the router at %s: its script runs there" % args.apply.split("@", 1)[1])
+        r = subprocess.run(["ssh"] + opts + [args.apply, "echo KIWI-ON-THE-ROUTER; cat > /tmp/kiwi.sh && sh /tmp/kiwi.sh; "
+                                                         "rc=$?; rm -f /tmp/kiwi.sh; exit $rc"],
+                           input=script.encode(), env=env, stdout=subprocess.PIPE)
+    out = r.stdout.decode(errors="replace")
+    sys.stdout.write(out.replace("KIWI-ON-THE-ROUTER\n", ""))
+    reached = "KIWI-ON-THE-ROUTER" in out
+    # 255 after the script started: its network came back anew under the session, as the script ends; before
+    # it, the login failed (its password), and nothing was done there
+    if not reached:
+        raise KiwiError("the router at %s did not let us in (its root password?): nothing was changed there"
+                        % args.apply.split("@", 1)[1])
+    if r.returncode not in (0, 255):
+        raise KiwiError("the script on the router exited with %d" % r.returncode)
+    util.say("the router is on your VPN: its LAN reaches the network")
 
 
 # ---- managing machines that run ----------------------------------------------------
@@ -4031,12 +4107,28 @@ def cmd_adopt(args):
     hosts = fleet.select([args.host])
     if len(hosts) != 1:
         raise KiwiError("which host? kiwi-server adopt <fleet> <host> --as user@address")
+    password = None
+    if getattr(args, "password_stdin", False):      # its login's password, given once (Add a machine), never kept
+        password = sys.stdin.readline().rstrip("\n")
+        if not password:
+            raise KiwiError("--password-stdin: no password on stdin")
+    h = hosts[0]
+    conf = (h.role_settings_raw.get("vpn-client") or {}).get("wireguard_config") if h.role == "node" else None
+    if conf and h.role_settings_raw.get("vpn") is not False and not os.path.isfile(h.fleet.resolve_path(conf)):
+        # a network with a master: its place on the VPN first, or its first apply has no VPN to set up; before the
+        # check, which stopped at the place not there yet (the lab, 2 Dec 2026)
+        util.say("%s: its place on the VPN first" % h.name)
+        rc = main(["enroll", args.fleet, h.name])
+        if rc:
+            raise SystemExit(rc)
+        fleet, roles, ms = load(args)
+        hosts = fleet.select([args.host])
     check(fleet, roles, ms, hosts)      # the fleet's mistakes before the board is touched
     if hosts[0].target == "coreos":     # a machine that runs CoreOS already (the starter stick's)
         script, _b = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet)).script(hosts[0])
         tgt = adoptmod.run_coreos(hosts[0], getattr(args, "as"), script, key=args.key)
     else:
-        tgt = adoptmod.run(hosts[0], getattr(args, "as"), new_host_key=args.new_host_key)
+        tgt = adoptmod.run(hosts[0], getattr(args, "as"), new_host_key=args.new_host_key, password=password)
     util.say("%s: adopted; now its role" % hosts[0].name)
     args.hosts, args.ssh, args.no_run = [hosts[0].name], tgt, False
     cmd_apply(args)
@@ -4058,10 +4150,12 @@ def cmd_take_in(args):
     domain = str(fleet.defaults.get("domain") or "")
     # what adding it would refuse (its name, its address, a router's address nobody knows), said before
     # the machine is told anything: one that was taken in and then refused waits until it is restarted
+    modules = [m for m in (args.modules or "").split(",") if m] if getattr(args, "modules", None) is not None else None
     setupmod.add_home_machine(fleet_path, args.preset, (args.address or "").strip(), args.name or "", target="coreos",
-                              gateway=args.gateway or "", dry=True)
+                              gateway=args.gateway or "", dry=True, modules=modules)
     address, name = controlmod.starter_handshake(fleet_path, fleet_dir, args.address, args.code, args.preset, args.name or "", domain)
-    name = setupmod.add_home_machine(fleet_path, args.preset, address, name, target="coreos", gateway=args.gateway or "")
+    name = setupmod.add_home_machine(fleet_path, args.preset, address, name, target="coreos", gateway=args.gateway or "",
+                                     modules=modules)
     util.say("%s: taken in at %s; now it is set up" % (name, address))
     args.host, args.new_host_key = name, False
     setattr(args, "as", "core@%s" % address)
@@ -7369,11 +7463,18 @@ def build_parser():
     s.add_argument("--all", action="store_true", help="also ask what has an answer that works: names, disks, the system, the name ending")
     s.add_argument("--no-store", action="store_true", help="leave the keys as plain files (for a test)")
     s = sub("names", cmd_names); s.add_argument("fleet", nargs="?")
-    s = sub("add", cmd_add); s.add_argument("fleet"); s.add_argument("role", choices=["master", "node", "bare"])
+    s = sub("add", cmd_add); s.add_argument("fleet"); s.add_argument("role", choices=["master", "node", "bare", "standby"])
     s.add_argument("name", nargs="?", help="default: a free fruit (a node) or fruit dish (a master)")
     s.add_argument("--preset", choices=["gateway", "cloud", "minimal"], help="a node's module list (default minimal)")
-    s.add_argument("--target", choices=["ucore", "coreos", "debian"], help="its system (default: the fleet's)")
-    s.add_argument("--address", help="a master: its public address or name (vpn-server.wg_host)")
+    s.add_argument("--target", choices=["ucore", "coreos", "debian", "armbian"], help="its system (default: the fleet's)")
+    s.add_argument("--address", help="a master: its public address or name (vpn-server.wg_host); a node: its fixed address at home")
+    s.add_argument("--gateway", help="a node with --address: the router's address, when no machine of the fleet names it")
+    s.add_argument("--home", action="store_true", help="a node at home as Add a machine adds one (its address: --address, or the router's)")
+    s.add_argument("--modules", metavar="A,B", help="with --home: its parts, in place of the preset's")
+    s.add_argument("--take-over", metavar="USER@ADDR", help="a node that runs Debian already: added, then taken over (adopt)")
+    s.add_argument("--password-stdin", action="store_true", help="with --take-over: its login's password on stdin, used once")
+    s.add_argument("--arch", choices=["amd64", "arm64"], help="with --take-over: its processor (a board: arm64)")
+    s.add_argument("--board", metavar="NAME", help="with --target armbian: the board's name at dl.armbian.com")
     s = sub("remove", cmd_remove); s.add_argument("fleet"); s.add_argument("host")
     s.add_argument("--yes", action="store_true", help="do not ask")
     s.add_argument("--master", help="which master, when the fleet has more than one")
@@ -7449,6 +7550,9 @@ def build_parser():
     s.add_argument("--full", action="store_true", help="route everything through the mesh, not only the mesh subnet")
     s.add_argument("--via", metavar="NODE|IP", help="no tunnel: a static route to a gateway node on the LAN")
     s.add_argument("--name", default="kiwi", help="the interface and zone name on the router (default kiwi)")
+    s.add_argument("--apply", metavar="USER@ADDR", help="run the script on the router itself, over SSH (its root login)")
+    s.add_argument("--router", metavar="NAME", help="its name on the VPN: its place there is made when it has none")
+    s.add_argument("--password-stdin", action="store_true", help="with --apply: the router's password on stdin, used once")
     s = sub("check", cmd_check); s.add_argument("fleet"); s.add_argument("hosts", nargs="*")
     s.add_argument("--no-public", action="store_true", help="leave out the public names (asked from this computer)")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the master")
@@ -7553,6 +7657,9 @@ def build_parser():
     s.add_argument("--new-host-key", action="store_true",
                    help="the board was flashed again: forget the host key the fleet knows for that address")
     s.add_argument("--key", metavar="FILE", help="target coreos (a machine the starter stick installed): the key that login takes")
+    s.add_argument("--password-stdin", action="store_true",
+                   help="its login's password (and sudo's) on the first line of stdin, used once, never kept: the control "
+                        "page and the app take it this way")
     s = sub("take-in", cmd_take_in); s.add_argument("fleet"); s.add_argument("address", help="the address the waiting machine shows")
     s.add_argument("--code", required=True, help="the setup code on its screen")
     from . import setup as _setupmod
@@ -7561,6 +7668,7 @@ def build_parser():
     s.add_argument("--name", help="its name in the network (made up when left out)")
     s.add_argument("--gateway", metavar="ADDR", help="your router's address, when no machine of the network names it yet "
                                                      "and this computer does not stand in that home network")
+    s.add_argument("--modules", metavar="A,B", help="its parts, in place of the preset's (Add a machine's ticks)")
     s = sub("watch", cmd_watch); s.add_argument("fleet"); s.add_argument("hosts", nargs="*")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the one host given, instead of admin@hostname")
     s.add_argument("--once", action="store_true", help="one look, then exit (what the timer runs)")

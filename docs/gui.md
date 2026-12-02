@@ -107,8 +107,8 @@ and *Apply profile*. A click opens its own page: *Overview* (state, where it
 is, system, the hardware it runs on, VPN, disk, updates, its agent),
 *Settings* (*A managed desktop*), *History* (its updates and profiles), and
 its menu: *Install media…* (Bluefin, Bluefin-DX, Silverblue or Phoenix, made
-from Fedora's installer), *Join command…*, *Remove…*. *Add a machine* has *A
-desktop…* for a new one. `role:desktop` shows the desktops alone; a filter by
+from Fedora's installer), *Join command…*, *Remove…*. *Add a machine*, *A
+desktop*, adds a new one. `role:desktop` shows the desktops alone; a filter by
 state or part is about the machines.
 
 Above the table:
@@ -118,11 +118,11 @@ Above the table:
 - **The filter**: words like `state:down`, `site:home`, `part:dns`, `role:node`,
   or a part of a machine's name. Different words must all fit; the same kind
   twice is either-or.
-- **Update everything…**, **Add a machine** (a new one with the next free fruit,
-  or fruit dish for a master, as its name; or one that waits to be taken in)
-  and, behind the dots, *Render every machine* and *Make install media for
-  every machine…*. The **+** on top of the sidebar adds a new machine from
-  any place.
+- **Update everything…**, **Add a machine** (what it is, how it gets its system,
+  what it does with every part to tick, and its name: the control page's steps,
+  in its words, each way run by the app) and, behind the dots, *Render every
+  machine* and *Make install media for every machine…*. The **+** on top of the
+  sidebar opens *Add a machine* from any place.
 
 Ticking machines shows *Check*, *Preview* and *Apply* for the ticked ones.
 

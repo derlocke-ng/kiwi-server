@@ -806,7 +806,8 @@ def script(win):
 
     dialogs = [
         ("Take in a waiting machine", win.take_in_dialog),
-        ("Add a machine", win.add_host_dialog),
+        ("Add a machine", win.add_machine_flow),
+        ("Add a machine, a bare one", win.add_host_dialog),
         ("Compare with the other copy", lambda: win.activate_action("win.diff", None)),
         ("Save a copy", lambda: gui.CopyDialog(win).present(win)),
         ("Restore", lambda: gui.CopyDialog(win, restore=True).present(win)),
@@ -827,6 +828,27 @@ def script(win):
         ("The network's folder", lambda: gui.FolderDialog(win).present(win)),
         ("Apply, asked first", lambda: win.confirm_apply(node)),
     ]
+    # Add a machine: its kinds and each kind's ways, as the control page offers them (addflow); the
+    # forms of the ways that the app fills itself (nothing is added: no button is pressed)
+    add = gui.AddMachineDialog(win)
+    add.present(win)
+    yield from settled(500)
+    from kiwiserver import addflow
+    for kind, title, _text in addflow.KINDS:
+        at("Add a machine, %s" % title)
+        add.ways_page(kind, title)
+        yield from settled(300)
+        for w in addflow.ways(kind, not add.master, add.master):
+            if w.get("form") != "desktop":            # (the desktop's form is Devices')
+                at("Add a machine, %s, %s" % (title, w["title"]))
+                add.go(w)
+                yield from settled(300)
+                add.nav.pop()
+                yield 100
+        add.nav.pop()
+        yield 100
+    add.force_close()
+    yield 300
     nothing = []
     for name, opener in dialogs:
         at("the dialog %s" % name)

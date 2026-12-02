@@ -56,7 +56,7 @@ for head, hl, tail in itertools.product(HEADS, HOSTS_LINE, TAILS):
                         if how == "add_host":
                             setup.add_host(p, "newone", "node", "minimal")
                         else:
-                            setup.add_home_machine(p, "minimal", "192.168.1.77", "newone")
+                            setup.add_home_machine(p, "minimal", "192.168.1.77", "newone", gateway="192.168.1.1")   # (asked for where no machine names one)
                     except KiwiError:
                         refused += 1
                         assert open(p).read() == text, "refused but changed"

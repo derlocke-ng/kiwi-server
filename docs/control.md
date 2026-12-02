@@ -166,19 +166,26 @@ page's address, as on Machines: `group:staff`, a part of a name, or the start of
 
 **Add a machine**, at the top of Machines, asks three things in turn: what it is (a machine
 at home, a rented server, a board, a desktop, a router), how it gets its system, and what
-it does with its name. The ways the page does itself:
+it does with its name. *What it does* lists every part the network has, grouped as in
+Settings: start from one of the presets (cloud, gateway, nothing yet), then tick what else
+it runs. Every way is a form the control node carries out itself:
 
 - *It runs the starter stick*: its address and setup code (below).
 - *Install media made here*: the machine is added, and its page shows each next step as a
   button: its place on the VPN, its install media, *Set it up* once it runs.
-- *It runs Debian already*: the machine is added as Debian, and the page gives the
-  commands that take it over (`kiwi-server adopt` asks for its own passwords on a terminal).
-- *A rented server* while the network has no master: the master, below.
+- *It runs Debian already* (or Armbian, on a board): its address, its login and its password.
+  The password is used once, to put the network's key on it and for `sudo`, and kept nowhere;
+  then the machine is taken over and set up as it is, at the address it has.
+- *Only its system, a role later*: a bare machine; its role later, in its settings.
+- *A rented server*: the master while the network has none (below); once it has one, a second
+  rented server that stands by for it.
+- *A board*, *An image made for it*: Armbian for the board (its name at dl.armbian.com),
+  made here as an image for its card.
+- *A router*: its address and root password. The control node gives it its place on the VPN
+  and runs the router's script on it; the password is used once and kept nowhere.
 - *A desktop*: its form, then its page with the command that joins it.
 
-The other ways (a board, a router, a second rented server, a bare machine) show the
-`kiwi-server` commands to run on a computer, with what the page cannot do yet. The app's
-*Add a machine* asks the same, in the same words.
+The app's *Add a machine* asks the same, in the same words, and runs the same.
 
 A machine without a fixed address is set up at the address your router gave it; the page
 asks for it. A fixed address needs your router's address too: it is taken from the machines

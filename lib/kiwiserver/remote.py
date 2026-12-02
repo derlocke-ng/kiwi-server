@@ -415,3 +415,22 @@ class Tunnel:
         if self.proc and self.proc.stderr:
             self.proc.stderr.close()
         return False
+
+
+def askpass_env(password, folder):
+    """The environment for ssh with a password given once and no terminal (Add a machine: a machine's
+    or a router's login): the password in a file of `folder` (in RAM, gone with it), read by the
+    kiwi-server launcher as ssh's askpass (RAM folders are mounted noexec)."""
+    secret = os.path.join(folder, "pw")
+    with open(os.open(secret, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as fh:
+        fh.write(password)
+    helper = os.environ.get("KIWI_SERVER_BIN") or ""
+    if not os.access(helper, os.X_OK):
+        raise KiwiError("a password given once needs the kiwi-server launcher (KIWI_SERVER_BIN)")
+    return dict(os.environ, SSH_ASKPASS=helper, SSH_ASKPASS_REQUIRE="force", KIWI_ASKPASS_FILE=secret,
+                DISPLAY=os.environ.get("DISPLAY") or ":0")
+
+
+def ram_folder():
+    """Where a secret of one run may lie: RAM (XDG_RUNTIME_DIR, /dev/shm), else the system's temp."""
+    return os.environ.get("XDG_RUNTIME_DIR") or ("/dev/shm" if os.path.isdir("/dev/shm") else None)

@@ -304,9 +304,11 @@ def forget_host_key(login, runner=subprocess.run):
     runner(["ssh-keygen", "-R", name, "-f", remote.KNOWN_HOSTS], capture_output=True)
 
 
-def run(host, login, runner=subprocess.run, new_host_key=False):
+def run(host, login, runner=subprocess.run, new_host_key=False, password=None):
     """Copy the bundle and run it, asking for the login's password and sudo's on this
-    terminal if they are needed. Returns the admin target."""
+    terminal if they are needed; `password`: given once instead (the control page, the app), to
+    ssh through an askpass that reads it from a file in RAM, and to sudo on its stdin. Returns the
+    admin target."""
     if host.target not in ("debian", "armbian"):
         raise KiwiError("%s: adopt is for target: debian or armbian, or coreos for a machine the starter stick installed "
                         "(its target is %s)" % (host.name, host.target))
@@ -316,7 +318,10 @@ def run(host, login, runner=subprocess.run, new_host_key=False):
     sudo = "" if user[0] == "root" else "sudo "
     if new_host_key:
         forget_host_key(login, runner)
-    with tempfile.TemporaryDirectory(prefix="kiwi-adopt-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="kiwi-adopt-", dir=remote.ram_folder()) as tmp:
+        env = None
+        if password is not None:            # no terminal: ssh asks the launcher, which reads it from RAM
+            env = remote.askpass_env(password, tmp)
         # one connection, its password asked once; the host key goes to the fleet's known_hosts
         # IdentitiesOnly: an agent with many keys offers them all and the board hangs up before it
         # asks for its password ("Too many authentication failures", 23 Nov 2026)
@@ -327,13 +332,21 @@ def run(host, login, runner=subprocess.run, new_host_key=False):
         if remote.KNOWN_HOSTS:
             opts += ["-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=%s" % remote.KNOWN_HOSTS]
         dest = "/tmp/kiwi-adopt"
+        if password is not None:
+            opts += ["-o", "NumberOfPasswordPrompts=1", "-o", "BatchMode=no"]
         r = runner(["ssh"] + opts + [login, "rm -rf %s && mkdir -m 0700 %s && tar -xz -C %s" % (dest, dest, dest)],
-                   input=bundle(host))
+                   input=bundle(host), **({"env": env} if env else {}))
         if r.returncode != 0:
             raise KiwiError("%s: could not copy the adopt files to %s (a board flashed again shows a new "
                             "host key: --new-host-key forgets the old one)" % (host.name, login))
-        util.say("%s: taking it over (sudo may ask for the password of %s)" % (host.name, user[0]))
-        r = runner(["ssh", "-t"] + opts + [login, "%ssh %s/adopt.sh; rc=$?; %srm -rf %s; exit $rc" % (sudo, dest, sudo, dest)])
+        if password is not None:            # sudo takes it on its stdin, once
+            util.say("%s: taking it over" % host.name)
+            inner = "sh %s/adopt.sh; rc=$?; rm -rf %s; exit $rc" % (dest, dest)
+            cmd = inner if user[0] == "root" else "sudo -S -p '' sh -c %s" % shlex.quote(inner)
+            r = runner(["ssh"] + opts + [login, cmd], input=(password + "\n").encode(), env=env)
+        else:
+            util.say("%s: taking it over (sudo may ask for the password of %s)" % (host.name, user[0]))
+            r = runner(["ssh", "-t"] + opts + [login, "%ssh %s/adopt.sh; rc=$?; %srm -rf %s; exit $rc" % (sudo, dest, sudo, dest)])
         runner(["ssh"] + opts + ["-O", "exit", login], capture_output=True)
         if r.returncode != 0:
             raise KiwiError("%s: the adopt script exited with %d" % (host.name, r.returncode))

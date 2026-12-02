@@ -1257,6 +1257,33 @@ class TestAdopt(Base):
         with self.assertRaisesRegex(KiwiError, "target: debian"):
             adoptmod.run(f.hosts["u"], "root@x", runner=None)
 
+    def test_a_running_debian_is_taken_over_with_its_password_given_once(self):
+        """Add a machine, It runs Debian already: no terminal on the control node, so the login's
+        password comes once on stdin; ssh asks a helper that reads it from RAM, sudo takes it on its
+        stdin; nothing of it stays."""
+        h = self.host()
+        calls, seen = [], {}
+
+        def runner(argv, **kw):
+            calls.append((argv, kw))
+            env = kw.get("env") or {}
+            if env.get("SSH_ASKPASS"):          # what ssh would hear from the helper: the launcher, the file in RAM
+                seen["askpass"] = subprocess.run([env["SSH_ASKPASS"], "Password: "], capture_output=True, text=True, env=env).stdout
+                seen["dir"] = os.path.dirname(env["KIWI_ASKPASS_FILE"])
+            return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+        with mock.patch.object(adoptmod, "bundle", lambda host: b"bundle"), \
+                mock.patch.object(adoptmod.remote, "run_ok", lambda tgt: True), \
+                mock.patch.dict(os.environ, {"KIWI_SERVER_BIN": os.path.join(ROOT, "bin", "kiwi-server")}):
+            adoptmod.run(h, "odroid@192.168.2.40", runner=runner, password="s3cret pass")
+        self.assertEqual(seen["askpass"], "s3cret pass")
+        self.assertFalse(os.path.exists(seen["dir"]))                     # gone with the run
+        take = calls[1]
+        self.assertIn("sudo -S -p ''", take[0][-1])
+        self.assertIn("rm -rf /tmp/kiwi-adopt", take[0][-1])             # inside the one sudo
+        self.assertNotIn("-t", take[0])                                    # no terminal asked for
+        self.assertEqual(take[1]["input"], b"s3cret pass\n")
+        self.assertFalse(any("s3cret" in " ".join(map(str, argv)) for argv, _kw in calls))   # never on a command line
+
     def coreos_host(self, **over):
         f = self.fleet({"defaults": self.base_defaults(target="coreos", timezone="Europe/Berlin",
                                                        admin={"user": "core", "password": "pw", "ssh_keys": [KEY]}),
@@ -3115,6 +3142,26 @@ class TestSetup(Base):
             except SystemExit as e:
                 rc = e.code
         return rc, out.getvalue(), err.getvalue()
+
+    def test_add_writes_what_add_a_machine_asks_for(self):
+        """The app's Add a machine runs these: a node at home with its parts, a board, a standby."""
+        path = os.path.join(self.tmp, "fleet.yaml")
+        write(path, "defaults:\n  domain: home\nhosts:\n  gate:\n    role: master\n    target: debian\n"
+                    "    master:\n      vpn-server: { wg_host: 203.0.113.7 }\n")
+        rc, _o, err = self.run_cli("add", path, "node", "plum", "--home", "--preset", "cloud", "--modules", "git,backup",
+                                   "--address", "192.168.1.31", "--gateway", "192.168.1.1")
+        self.assertIn(rc, (0, None), err)
+        rc, _o, err = self.run_cli("add", path, "node", "fig", "--home", "--target", "armbian", "--board", "odroidm1")
+        self.assertIn(rc, (0, None), err)
+        rc, _o, err = self.run_cli("add", path, "standby", "gate-b", "--address", "203.0.113.8")
+        self.assertIn(rc, (0, None), err)
+        hosts = yaml.safe_load(util.read_text(path))["hosts"]
+        self.assertEqual(hosts["plum"]["node"]["modules"], ["vpn-client", "git", "backup"])     # its VPN connection with them
+        self.assertEqual((hosts["fig"]["target"], hosts["fig"]["armbian"]["board"]), ("armbian", "odroidm1"))
+        self.assertNotIn("disk", hosts["fig"])                                    # an image on its card, nothing erased
+        self.assertEqual(hosts["gate"]["standby"], {"gate-b": {"endpoint": "203.0.113.8"}})
+        rc, _o, err = self.run_cli("add", path, "standby", "gate-b", "--address", "203.0.113.9")
+        self.assertIn("already a machine called gate-b", err)
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_answers_the_questions_offer_make_a_network_that_validates(self):
@@ -15561,6 +15608,10 @@ class TestFirstRunPage(StoreBase):
         """Seen 2 Dec 2026: three loose forms at the bottom of Machines, one of which wrote a line into the
         file and stopped. Now one Add a machine: what it is, how it gets its system, what it does and its
         name; each way ends where kiwi-server goes on (its page's next step, a take-in job, the commands)."""
+        from kiwiserver import cli as climod, roles as rolesmod
+        ms = climod.modset_for(types.SimpleNamespace())                       # the catalogue the page's control node has
+        catalogue = {"modules": [m.as_dict() for m in ms.modules.values()], "roles": [r.as_dict(ms) for r in rolesmod.discover().values()]}
+        self.enterContext(mock.patch.object(controlmod.Control, "schema", lambda _self: catalogue))
         form = {"master_where": "none", "lan_subnet": "192.168.1.0/24", "lan_gateway": "192.168.1.1",
                 "nodes.0.preset": "cloud", "nodes.0.address": "192.168.1.30", "nodes.0.name": "mango"}
         _s, _b, cookie = self.ask("/setup", dict(form, password=self.PW, again=self.PW, code=self.c.setup_code()))
@@ -15570,32 +15621,61 @@ class TestFirstRunPage(StoreBase):
         body = self.ask("/machines/add?kind=home", cookie=cookie)[1]
         for title in ("It runs the starter stick", "Install media made here", "It runs Debian already"):
             self.assertIn("<b>%s</b>" % title, body)
-        self.assertIn(">on a computer</span>", self.ask("/machines/add?kind=board", cookie=cookie)[1])
+        for kind, way in (("home", "stick"), ("home", "media"), ("home", "debian"), ("home", "bare"), ("rented", "netcup"),
+                          ("board", "image"), ("board", "debian"), ("desktop", "desktop"), ("router", "openwrt")):
+            page = self.ask("/machines/add?kind=%s&way=%s" % (kind, way), cookie=cookie)[1]
+            self.assertIn("<form", page, (kind, way))                        # every way a form here, no commands
+            self.assertNotIn("kiwi-server ", re.sub(r"<[^>]+>", " ", page.split("<main", 1)[-1]), (kind, way))
         body = self.ask("/machines/add?kind=home&way=media", cookie=cookie)[1]
         self.assertIn('name="then" value="media"', body)
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
         # install media: added, then its own page, whose next step says what comes
-        status, where, _c = self.ask("/machines/add", {"csrf": csrf, "then": "media", "preset": "cloud", "address": "192.168.1.31",
-                                                       "name": "lychee"}, cookie=cookie)
+        for part in ("git", "immich", "backup", "tang", "games"):          # every part the network has, not three choices
+            self.assertIn('name="modules" value="%s"' % part, body)
+        status, where, _c = self.ask("/machines/add", [("csrf", csrf), ("then", "media"), ("preset", "cloud"), ("address", "192.168.1.31"),
+                                                       ("name", "lychee"), ("parts_shown", "1"), ("modules", "git"),
+                                                       ("modules", "backup"), ("modules", "nonsense")], cookie=cookie)
         self.assertEqual((status, where), (303, "/hosts/lychee"))
+        lychee = yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]["lychee"]
+        self.assertEqual(lychee["node"]["modules"], ["git", "backup"])          # (no master yet: no VPN connection)
         status, where, _c = self.ask("/machines/add", {"csrf": csrf, "then": "media", "preset": "cloud", "address": "no"}, cookie=cookie)
         self.assertTrue(where.startswith("/machines/add?kind=home&way=media&error="), where)     # said on its step
-        # it runs Debian already: added as Debian, then the commands that take it over, its name in them
-        status, where, _c = self.ask("/machines/add", {"csrf": csrf, "then": "debian", "preset": "cloud", "address": "192.168.1.32",
-                                                       "name": "quince", "target": "ucore"}, cookie=cookie)
-        self.assertEqual(where, "/machines/add?kind=home&way=debian&added=quince")
+        # it runs Debian already: added as it is, then a job takes it over with its password, given once
+        status, where, _c = self.ask("/machines/adopt", [("csrf", csrf), ("address", "192.168.1.32"), ("login", "odroid"),
+                                                         ("password", "pw once"), ("name", "quince"), ("preset", "cloud")], cookie=cookie)
+        self.assertTrue(where.startswith("/jobs/"), where)
         hosts = yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]
         self.assertEqual(hosts["quince"]["target"], "debian")
-        body = self.ask(where, cookie=cookie)[1]
-        self.assertIn("quince is in your network", body)
-        self.assertIn("kiwi-server adopt fleet.yaml quince --as USER@ADDRESS", body)
+        self.assertNotIn("disk", hosts["quince"])                                 # nothing installed: no disk to erase
+        self.assertNotIn("encrypt", json.dumps(hosts["quince"]))
+        argv = self.c.argv("adopt-debian", ["quince"], "odroid@192.168.1.32", "", False)
+        self.assertIn("--password-stdin", argv)
+        self.assertNotIn("pw once", " ".join(argv))
+        self.assertNotIn("pw once", util.read_text(os.path.join(self.dir, "fleet.yaml")))
+        status, where, _c = self.ask("/machines/adopt", {"csrf": csrf, "address": "192.168.1.33", "password": ""}, cookie=cookie)
+        self.assertTrue(where.startswith("/machines/add?kind=home&way=debian&error="), where)
+        # a board: Armbian for it, made here
+        status, where, _c = self.ask("/machines/board", {"csrf": csrf, "board": "odroidm1", "name": "medlar", "preset": "minimal",
+                                                         "address": "192.168.1.34"}, cookie=cookie)
+        self.assertEqual(where, "/hosts/medlar")
+        hosts = yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]
+        self.assertEqual((hosts["medlar"]["target"], hosts["medlar"]["armbian"]["board"]), ("armbian", "odroidm1"))
+        # a bare machine; a second rented server, refused while there is no master
+        self.assertEqual(self.ask("/machines/bare", {"csrf": csrf, "name": "guava"}, cookie=cookie)[1], "/hosts/guava")
+        self.assertEqual(yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]["guava"]["role"], "bare")
+        where = self.ask("/machines/standby", {"csrf": csrf, "address": "203.0.113.8"}, cookie=cookie)[1]
+        self.assertTrue(where.startswith("/machines/add?kind=rented&way=standby&error=") and "no+master" in where, where)
         # the starter stick: a wrong code is said on its step
         status, where, _c = self.ask("/machines/take-in", {"csrf": csrf, "address": "192.168.1.40", "code": "", "preset": "cloud"},
                                      cookie=cookie)
         self.assertTrue(where.startswith("/machines/add?kind=home&way=stick&error="), where)
-        # a router: the commands, as docs/routers.md has them
-        body = self.ask("/machines/add?kind=router&way=openwrt", cookie=cookie)[1]
-        self.assertIn("kiwi-server openwrt fleet.yaml --wireguard secrets/devices/router.conf", body)
+        # a router: its place on the VPN, then its script run on it by a job, its password given once
+        with mock.patch.object(controlmod.Control, "router_script", lambda _c, name, full=False, user="": (name, "script")):
+            where = self.ask("/machines/router", {"csrf": csrf, "name": "router", "address": "192.168.1.1", "password": "root pw"},
+                             cookie=cookie)[1]
+        self.assertTrue(where.startswith("/jobs/"), where)
+        argv = self.c.argv("router", ["router"], "root@192.168.1.1", "", False)
+        self.assertEqual(argv[-3:], ["--apply", "root@192.168.1.1", "--password-stdin"])
         # a desktop: its form, and its own page with the command that joins it
         body = self.ask("/machines/add?kind=desktop&way=desktop", cookie=cookie)[1]
         self.assertIn('name="back" value="desktop"', body)

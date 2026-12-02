@@ -119,8 +119,8 @@ Above the table:
   or a part of a machine's name. Different words must all fit; the same kind
   twice is either-or.
 - **Update everything…**, **Add a machine** (what it is, how it gets its system,
-  what it does and its name: the control page's steps, in its words; a way the
-  app cannot do itself shows the commands) and, behind the dots, *Render every
+  what it does with every part to tick, and its name: the control page's steps,
+  in its words, each way run by the app) and, behind the dots, *Render every
   machine* and *Make install media for every machine…*. The **+** on top of the
   sidebar opens *Add a machine* from any place.
 

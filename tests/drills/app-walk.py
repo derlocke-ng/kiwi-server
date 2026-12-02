@@ -839,7 +839,7 @@ def script(win):
         add.ways_page(kind, title)
         yield from settled(300)
         for w in addflow.ways(kind, not add.master, add.master):
-            if w.get("form") in ("media", "debian", "master") or not w.get("form"):
+            if w.get("form") != "desktop":            # (the desktop's form is Devices')
                 at("Add a machine, %s, %s" % (title, w["title"]))
                 add.go(w)
                 yield from settled(300)

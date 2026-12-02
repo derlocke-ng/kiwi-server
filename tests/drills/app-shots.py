@@ -240,6 +240,11 @@ def script(win):
     add.go(addflow.way("home", "media"))
     yield from settled(500)
     yield from shot("42-add-media", win)
+    sw = next((x for x in walk(add) if isinstance(x, Adw.ExpanderRow)), None)
+    if sw is not None:                          # what it does: the parts, shown
+        sw.grab_focus()
+        yield from settled(400)
+        yield from shot("42b-add-media-parts", win)
     add.nav.pop()
     add.nav.pop()
     yield 300

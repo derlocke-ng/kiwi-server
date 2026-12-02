@@ -4118,12 +4118,13 @@ def info_button(text, link=None):
 
 
 class AddMachineDialog(Adw.Dialog):
-    """Add a machine: what it is, how it gets its system, what it does and its name. The same choices
-    and words as the control page's (kiwiserver.addflow); each way ends where kiwi-server goes on: the
-    take-in, the new machine's page with its next step, the commands to run, the desktop's form."""
+    """Add a machine: what it is, how it gets its system, what it does (its parts) and its name. The same
+    choices, words and parts as the control page's (kiwiserver.addflow); every way is a form here, the
+    app runs kiwi-server for it, and a password asked for (a machine's or a router's login) is given
+    once, on the command's stdin, and kept nowhere."""
 
     def __init__(self, win):
-        super().__init__(title="Add a machine", content_width=600, content_height=600)
+        super().__init__(title="Add a machine", content_width=620, content_height=680)
         self.win = win
         doc = win.doc
         self.master = next((h for h in doc.hosts() if doc.get(h, ("role",)) == "master"
@@ -4146,109 +4147,230 @@ class AddMachineDialog(Adw.Dialog):
         return Adw.NavigationPage(title=title, child=tv)
 
     @staticmethod
-    def row(title, subtitle, on, badge=""):
+    def row(title, subtitle, on):
         r = Adw.ActionRow(title=title, subtitle=subtitle, activatable=True, use_markup=False, subtitle_lines=3)
-        if badge:
-            r.add_suffix(Gtk.Label(label=badge, css_classes=["dim-label", "caption"], valign=Gtk.Align.CENTER))
         r.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
         r.connect("activated", lambda *_: on())
         return r
 
     def ways_page(self, kind, title):
+        self.kind = kind
         g = Adw.PreferencesGroup(title=title)
         for w in addflow.ways(kind, not self.master, self.master):
-            mine = w.get("form") in ("stick", "media", "debian", "master", "desktop", "bare")     # what the app does itself
-            g.add(self.row(w["title"], w["text"], lambda w=w: self.go(w), "" if mine else "on a computer"))
+            g.add(self.row(w["title"], w["text"], lambda w=w: self.go(w)))
         self.nav.push(self.page(addflow.ASK["way"], g))
 
     def go(self, w):
         form = w.get("form")
-        if form == "stick":                 # the starter stick: its address and code, as the page asks them
-            self.close()
-            self.win.take_in_dialog()
-        elif form in ("media", "debian"):
-            self.nav.push(self.home_form(w))
-        elif form == "master":
-            self.nav.push(self.master_form(w))
-        elif form == "desktop":
+        if form == "desktop":
             self.close()
             self.win.add_desktop()
-        elif form == "bare":
-            self.close()
-            self.win.add_host_dialog()
-        else:
-            self.nav.push(self.commands_page(w, ""))
+            return
+        build = {"stick": self.stick_form, "media": self.home_form, "debian": self.debian_form, "bare": self.bare_form,
+                 "master": self.master_form, "standby": self.standby_form, "board": self.board_form, "router": self.router_form}
+        self.nav.push(build[form](w))
 
+    # ---- the pieces of the forms ----
     def free_name(self, kind):
         rc, out, _err = run_cli(self.win.cli, ["names"])
         pools = json.loads(out) if rc == 0 and out.strip().startswith("{") else {}
         taken = set(self.win.doc.hosts())
         return next((x for x in pools.get(kind + "s", []) if x not in taken), "")
 
-    def commands_page(self, w, name):
-        g = Adw.PreferencesGroup(title=w["title"], description="On a computer with kiwi-server (this one, in a terminal):")
-        text = Gtk.Label(label="\n".join(addflow.commands(w, name)), selectable=True, wrap=True, xalign=0,
-                         css_classes=["monospace", "card"], margin_top=6)
-        g.add(text)
-        if w.get("why"):
-            g.add(Gtk.Label(label=w["why"], wrap=True, xalign=0, css_classes=["dim-label"], margin_top=8))
-        return self.page(w["title"], g)
+    def router_known(self):
+        raw = self.win.doc.data.get("hosts") if isinstance(self.win.doc.data.get("hosts"), dict) else {}
+        return any(isinstance(h, dict) and isinstance(h.get("network"), dict) and h["network"].get("gateway") for h in raw.values())
 
-    def home_form(self, w):
-        """A machine at home (install media made here, or one that runs Debian already): what the
-        page's form asks, then `kiwi-server add … node --home`, as the page's form adds it."""
-        doc, debian = self.win.doc, w.get("form") == "debian"
-        g = Adw.PreferencesGroup(title=addflow.ASK["what"], description=w["text"])
-        does = Adw.ComboRow(title="What it does", model=Gtk.StringList.new([label for _k, label in self.win.PRESETS]))
-        addr = Adw.EntryRow(title="Its address at home (empty: your router gives it one)")
-        raw = doc.data.get("hosts") if isinstance(doc.data.get("hosts"), dict) else {}
-        known = any(isinstance(h, dict) and isinstance(h.get("network"), dict) and h["network"].get("gateway") for h in raw.values())
-        router = Adw.EntryRow(title="Your router's address (with a fixed address)", visible=not known)
-        name = Adw.EntryRow(title="Name", text=self.free_name("node"))
-        system = Adw.ComboRow(title="System", model=Gtk.StringList.new(["uCore (updates itself, rolls back)", "Debian 13"]),
-                              visible=not debian)
-        for r in (does, addr, router, name, system):
-            g.add(r)
-        g.add(Gtk.Label(label="Then: the commands that take it over, its name in them." if debian else
-                        "Then its page shows each next step: its place on your VPN, its install media, and Set it up once it runs.",
-                        wrap=True, xalign=0, css_classes=["dim-label"], margin_top=8))
-        add = Gtk.Button(label="Add it", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER, margin_top=12)
-        g.add(add)
+    def parts_group(self):
+        """What it does: where the ticks start (the role's presets), then a switch per part, grouped as
+        in Settings, by its module's name (addflow.parts, as the page's picker). Returns (group, the
+        start's key, the ticked parts)."""
+        catalogue = [dict(v, name=k) for k, v in (self.win.module_schemas or {}).items()]
+        starts = addflow.starts(getattr(self.win, "roles", None) or []) or [("minimal", "Nothing yet", [])]
+        g = Adw.PreferencesGroup(title="What it does", description="Start from one, then switch on what else it runs.")
+        start = Adw.ComboRow(title="Start from", model=Gtk.StringList.new([t for _k, t, _m in starts]))
+        start.set_selected(next((i for i, (k, _t, _m) in enumerate(starts) if k == "cloud"), 0))
+        g.add(start)
+        switches = {}
+        for title, xs in addflow.parts(catalogue):
+            ex = Adw.ExpanderRow(title=title, expanded=True)
+            for x in xs:
+                r = Adw.SwitchRow(title=x["name"], subtitle=x["title"], use_markup=False)
+                switches[x["name"]] = r
+                ex.add_row(r)
+            g.add(ex)
 
-        def clicked(*_):
-            n = name.get_text().strip().lower()
-            if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", n):
-                self.win.toast("A machine's name: letters, digits and dashes")
-                return
-            if doc.dirty and not self.win.save():
-                return
-            args = ["add", doc.path, "node", n, "--home", "--preset", self.win.PRESETS[does.get_selected()][0],
-                    "--target", "debian" if debian or system.get_selected() == 1 else "ucore"]
-            if addr.get_text().strip():
-                args += ["--address", addr.get_text().strip()]
-            if router.get_visible() and router.get_text().strip():
-                args += ["--gateway", router.get_text().strip()]
-            path = doc.path
+        def tick(*_):
+            on = starts[start.get_selected()][2]
+            for n, r in switches.items():
+                r.set_active(n in on)
+        start.connect("notify::selected", tick)
+        tick()
+        return g, (lambda: starts[start.get_selected()][0]), (lambda: [n for n, r in switches.items() if r.get_active()])
 
-            def then():
-                self.win.open_path(path, sync=False)
-                if debian:
-                    AddMachineDialog.commands_alert(self.win, w, n)
-                else:
-                    self.win.select_scope(n)
-            self.win._after_spawn = then
-            self.close()
-            self.win.spawn(args, "Adding %s…" % n)
-        add.connect("clicked", clicked)
-        return self.page(w["title"], g)
+    def go_button(self, label, on):
+        b = Gtk.Button(label=label, css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER, margin_top=12)
+        b.connect("clicked", lambda *_: on())
+        g = Adw.PreferencesGroup()
+        g.add(b)
+        return g
+
+    def run(self, args, msg, then=None, secret=None):
+        """The command, as a job of the app; the network's file read again afterwards."""
+        doc = self.win.doc
+        if doc.dirty and not self.win.save():
+            return
+        path = doc.path
+
+        def after():
+            self.win.open_path(path, sync=False)
+            if then:
+                then()
+        self.win._after_spawn = after
+        self.close()
+        self.win.spawn([a if a != "{fleet}" else path for a in args], msg, secret=secret)
 
     @staticmethod
-    def commands_alert(win, w, name):
-        dlg = Adw.AlertDialog(heading="%s is in your network" % name,
-                              body="Now, in a terminal on this computer:\n\n%s\n\n%s" % ("\n".join(addflow.commands(w, name)), w.get("why", "")))
-        dlg.set_body_use_markup(False)
-        dlg.add_response("ok", "Done")
-        dlg.present(win)
+    def name_ok(win, n):
+        if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", n):
+            win.toast("A name: lowercase letters, digits and dashes")
+            return False
+        return True
+
+    def address_rows(self, g, title="Its address at home (empty: your router gives it one)"):
+        addr = Adw.EntryRow(title=title)
+        router = Adw.EntryRow(title="Your router's address (with a fixed address)", visible=not self.router_known())
+        g.add(addr)
+        g.add(router)
+
+        def more():
+            out = ["--address", addr.get_text().strip()] if addr.get_text().strip() else []
+            return out + (["--gateway", router.get_text().strip()] if router.get_visible() and router.get_text().strip() else [])
+        return more
+
+    # ---- the forms, one per way ----
+    def stick_form(self, w):
+        g = Adw.PreferencesGroup(title=w["title"], description=w["text"])
+        addr, code = Adw.EntryRow(title="Its address (on its screen)"), Adw.EntryRow(title="Its setup code (on its screen)")
+        name = Adw.EntryRow(title="Name", text=self.free_name("node"))
+        router = Adw.EntryRow(title="Your router's address", visible=not self.router_known())
+        for r in (addr, code, name, router):
+            g.add(r)
+        parts, preset, ticked = self.parts_group()
+
+        def go():
+            n = name.get_text().strip().lower()
+            if not self.name_ok(self.win, n):
+                return
+            args = ["take-in", "{fleet}", addr.get_text().strip(), "--code", code.get_text().strip(), "--preset", preset(),
+                    "--name", n, "--modules", ",".join(ticked())]
+            if router.get_visible() and router.get_text().strip():
+                args += ["--gateway", router.get_text().strip()]
+            self.run(args, "Taking in the machine at %s…" % addr.get_text().strip(), then=lambda: self.win.select_scope(n))
+        return self.page(w["title"], g, parts, self.go_button("Take it in", go))
+
+    def home_form(self, w, board=False):
+        g = Adw.PreferencesGroup(title=w["title"], description=w["text"])
+        which = Adw.EntryRow(title="Which board (its name at dl.armbian.com, like odroidm1)") if board else None
+        if which:
+            g.add(which)
+        more = self.address_rows(g)
+        name = Adw.EntryRow(title="Name", text=self.free_name("node"))
+        g.add(name)
+        system = None
+        if not board:
+            system = Adw.ComboRow(title="System", model=Gtk.StringList.new(["uCore (updates itself, rolls back)", "Debian 13"]))
+            g.add(system)
+        g.add(Gtk.Label(label="Then its page shows each next step: its place on your VPN, its %s, and Set it up once it runs."
+                        % ("image, written to its card" if board else "install media"),
+                        wrap=True, xalign=0, css_classes=["dim-label"], margin_top=8))
+        parts, preset, ticked = self.parts_group()
+
+        def go():
+            n = name.get_text().strip().lower()
+            if not self.name_ok(self.win, n):
+                return
+            target = ["--target", "armbian", "--board", which.get_text().strip().lower()] if board else \
+                ["--target", "debian" if system.get_selected() == 1 else "ucore"]
+            self.run(["add", "{fleet}", "node", n, "--home", "--preset", preset(), "--modules", ",".join(ticked())] + target + more(),
+                     "Adding %s…" % n, then=lambda: self.win.select_scope(n))
+        return self.page(w["title"], g, parts, self.go_button("Add it", go))
+
+    def board_form(self, w):
+        return self.home_form(w, board=True)
+
+    def debian_form(self, w):
+        g = Adw.PreferencesGroup(title=w["title"], description=w["text"])
+        addr = Adw.EntryRow(title="Its address now (it keeps it)")
+        login = Adw.EntryRow(title="Its login", text="root")
+        pw = Adw.PasswordEntryRow(title="Its password (used once, kept nowhere)")
+        name = Adw.EntryRow(title="Name", text=self.free_name("node"))
+        router = Adw.EntryRow(title="Your router's address", visible=not self.router_known())
+        for r in (addr, login, pw, name, router):
+            g.add(r)
+        parts, preset, ticked = self.parts_group()
+        board = getattr(self, "kind", "") == "board"
+
+        def go():
+            n, a, user = name.get_text().strip().lower(), addr.get_text().strip(), login.get_text().strip() or "root"
+            if not self.name_ok(self.win, n):
+                return
+            if not pw.get_text():
+                self.win.toast("Its login's password: used once to put the network's key on it")
+                return
+            args = ["add", "{fleet}", "node", n, "--take-over", "%s@%s" % (user, a), "--password-stdin",
+                    "--preset", preset(), "--modules", ",".join(ticked())] + (["--arch", "arm64"] if board else [])
+            if router.get_visible() and router.get_text().strip():
+                args += ["--gateway", router.get_text().strip()]
+            self.run(args, "Taking over %s at %s…" % (n, a), then=lambda: self.win.select_scope(n), secret=pw.get_text())
+        return self.page(w["title"], g, parts, self.go_button("Take it over", go))
+
+    def bare_form(self, w):
+        g = Adw.PreferencesGroup(title=w["title"], description=w["text"])
+        name = Adw.EntryRow(title="Name", text=self.free_name("node"))
+        system = Adw.ComboRow(title="System", model=Gtk.StringList.new(["uCore (updates itself, rolls back)", "Debian 13"]))
+        g.add(name)
+        g.add(system)
+
+        def go():
+            n = name.get_text().strip().lower()
+            if self.name_ok(self.win, n):
+                self.run(["add", "{fleet}", "bare", n, "--target", "debian" if system.get_selected() == 1 else "ucore"],
+                         "Adding %s…" % n, then=lambda: self.win.select_scope(n))
+        return self.page(w["title"], g, self.go_button("Add it", go))
+
+    def standby_form(self, w):
+        g = Adw.PreferencesGroup(title=w["title"], description=w["text"])
+        addr = Adw.EntryRow(title="Its address on the Internet (as your hoster shows it)")
+        name = Adw.EntryRow(title="Name", text="%s-b" % self.master if self.master else "")
+        g.add(addr)
+        g.add(name)
+
+        def go():
+            n = name.get_text().strip().lower()
+            if self.name_ok(self.win, n):
+                self.run(["add", "{fleet}", "standby", n, "--address", addr.get_text().strip()], "Adding %s…" % n)
+        return self.page(w["title"], g, self.go_button("Add it", go))
+
+    def router_form(self, w):
+        g = Adw.PreferencesGroup(title=w["title"], description=w["text"])
+        name = Adw.EntryRow(title="Its name on your VPN", text="router")
+        addr = Adw.EntryRow(title="Its address, like 192.168.1.1")
+        pw = Adw.PasswordEntryRow(title="Its root password (used once, kept nowhere)")
+        full = Adw.SwitchRow(title="Everything through the VPN", subtitle="Off: only the network goes through it")
+        for r in (name, addr, pw, full):
+            g.add(r)
+
+        def go():
+            n = name.get_text().strip().lower()
+            if not self.name_ok(self.win, n):
+                return
+            if not pw.get_text():
+                self.win.toast("Its root password: used once to run its script there")
+                return
+            self.run(["openwrt", "{fleet}", "--router", n, "--apply", "root@%s" % addr.get_text().strip(), "--password-stdin"]
+                     + (["--full"] if full.get_active() else []), "Putting the router %s on the VPN…" % n, secret=pw.get_text())
+        return self.page(w["title"], g, self.go_button("Put it on the VPN", go))
 
     def master_form(self, w):
         """The network's master: at netcup (sign in, pick the server, as the page does: `vps login`,
@@ -9562,7 +9684,7 @@ class Window(Adw.ApplicationWindow):
             return ["control", "run", self.doc.path, "update"] if every and set(hosts) >= every else None
         return ["control", "run", self.doc.path, "apply"] + hosts if hosts else None
 
-    def spawn(self, args, msg):
+    def spawn(self, args, msg, secret=None):
         if self.busy:
             # one job at a time. The press was dropped without a word: a button pressed during an
             # apply did nothing and said nothing (the review of 1 Dec 2026)
@@ -9586,8 +9708,11 @@ class Window(Adw.ApplicationWindow):
             GLib.idle_add(self.append_log, "\n$ %s\n" % " ".join(shlex.quote(c) for c in cmd))
             rc, said, sign_in = 1, [], False
             try:
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                        text=True, stdin=subprocess.DEVNULL, start_new_session=True)
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                        stdin=subprocess.PIPE if secret is not None else subprocess.DEVNULL, start_new_session=True)
+                if secret is not None:          # a password given once (Add a machine): on its stdin, kept nowhere
+                    proc.stdin.write(secret + "\n")
+                    proc.stdin.close()
                 self._proc = proc
                 for line in proc.stdout:
                     said.append(line)

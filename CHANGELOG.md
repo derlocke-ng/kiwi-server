@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Add a machine is one flow, on the control page and in the app.** It asks what it is (a
+  machine at home, a rented server, a board, a desktop, a router), how it gets its system, and
+  what it does with its name. Each way ends where kiwi-server goes on: the starter stick's
+  take-in; install media made here, then the machine's page with each next step as a button; a
+  machine that runs Debian already, added and then taken over with the commands shown; the
+  master at netcup (sign in, pick the server) or elsewhere; a desktop's form and its page. Ways
+  the page cannot do itself (a board, a router, a second rented server, a bare machine) show the
+  commands, with why. The three loose forms at the bottom of Machines are gone into it; the
+  choices and their words are kept in one place (`addflow`) for both. `kiwi-server add FLEET node
+  NAME --home [--address A] [--gateway G]` adds a machine at home as the page's form does.
 - **Pointing at something in the picture of the network steps back everything else, the same way
   each time**, in the app and on the control page. The sites' frames never stepped back, a linked
   network's machines did even when the master was pointed at, and pointing at one of them lit

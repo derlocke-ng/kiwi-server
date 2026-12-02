@@ -15533,11 +15533,17 @@ class TestFirstRunPage(StoreBase):
         body = self.ask("/devices", cookie=cookie)[1]
         self.assertIn("no master yet, so there is no VPN", body)
         self.assertIn("asks mango for names", body)
-        # a master comes, from the Machines page: the machines at home go onto its VPN
-        body = self.ask("/machines", cookie=cookie)[1]
-        self.assertIn("<summary>Add a master</summary>", body)
+        # a master comes, from Add a machine: a rented server; the machines at home go onto its VPN
+        self.assertIn('href="/machines/add"', self.ask("/machines", cookie=cookie)[1])
+        body = self.ask("/machines/add?kind=rented", cookie=cookie)[1]
+        self.assertIn("A server at netcup", body)
+        self.assertIn("A server at another hoster", body)
+        body = self.ask("/machines/add?kind=rented&way=elsewhere", cookie=cookie)[1]
+        self.assertIn('action="/machines/add-master"', body)
+        self.assertNotIn("Sign in at netcup and pick it", body)                  # (only on the netcup way)
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
-        status, where, _c = self.ask("/machines/add-master", {"address": "192.168.1.9", "csrf": csrf}, cookie=cookie)
+        status, where, _c = self.ask("/machines/add-master", {"address": "192.168.1.9", "way": "elsewhere", "csrf": csrf}, cookie=cookie)
+        self.assertTrue(where.startswith("/machines/add?kind=rented&way=elsewhere&error="), where)    # back on its step
         self.assertIn("inside+a+home+network", where)                            # said where it was asked
         status, where, _c = self.ask("/machines/add-master", {"address": "203.0.113.7", "name": "trifle", "csrf": csrf},
                                      cookie=cookie)
@@ -15551,6 +15557,58 @@ class TestFirstRunPage(StoreBase):
             "/machines/add-master", {"address": "203.0.113.8", "csrf": csrf}, cookie=cookie)[1].replace("+", " "))
 
 
+    def test_add_a_machine_is_one_flow_on_the_toolset(self):
+        """Seen 2 Dec 2026: three loose forms at the bottom of Machines, one of which wrote a line into the
+        file and stopped. Now one Add a machine: what it is, how it gets its system, what it does and its
+        name; each way ends where kiwi-server goes on (its page's next step, a take-in job, the commands)."""
+        form = {"master_where": "none", "lan_subnet": "192.168.1.0/24", "lan_gateway": "192.168.1.1",
+                "nodes.0.preset": "cloud", "nodes.0.address": "192.168.1.30", "nodes.0.name": "mango"}
+        _s, _b, cookie = self.ask("/setup", dict(form, password=self.PW, again=self.PW, code=self.c.setup_code()))
+        body = self.ask("/machines/add", cookie=cookie)[1]
+        for title in ("A machine at home", "A rented server", "A board", "A desktop", "A router"):
+            self.assertIn("<b>%s</b>" % title, body)
+        body = self.ask("/machines/add?kind=home", cookie=cookie)[1]
+        for title in ("It runs the starter stick", "Install media made here", "It runs Debian already"):
+            self.assertIn("<b>%s</b>" % title, body)
+        self.assertIn(">on a computer</span>", self.ask("/machines/add?kind=board", cookie=cookie)[1])
+        body = self.ask("/machines/add?kind=home&way=media", cookie=cookie)[1]
+        self.assertIn('name="then" value="media"', body)
+        csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+        # install media: added, then its own page, whose next step says what comes
+        status, where, _c = self.ask("/machines/add", {"csrf": csrf, "then": "media", "preset": "cloud", "address": "192.168.1.31",
+                                                       "name": "lychee"}, cookie=cookie)
+        self.assertEqual((status, where), (303, "/hosts/lychee"))
+        status, where, _c = self.ask("/machines/add", {"csrf": csrf, "then": "media", "preset": "cloud", "address": "no"}, cookie=cookie)
+        self.assertTrue(where.startswith("/machines/add?kind=home&way=media&error="), where)     # said on its step
+        # it runs Debian already: added as Debian, then the commands that take it over, its name in them
+        status, where, _c = self.ask("/machines/add", {"csrf": csrf, "then": "debian", "preset": "cloud", "address": "192.168.1.32",
+                                                       "name": "quince", "target": "ucore"}, cookie=cookie)
+        self.assertEqual(where, "/machines/add?kind=home&way=debian&added=quince")
+        hosts = yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]
+        self.assertEqual(hosts["quince"]["target"], "debian")
+        body = self.ask(where, cookie=cookie)[1]
+        self.assertIn("quince is in your network", body)
+        self.assertIn("kiwi-server adopt fleet.yaml quince --as USER@ADDRESS", body)
+        # the starter stick: a wrong code is said on its step
+        status, where, _c = self.ask("/machines/take-in", {"csrf": csrf, "address": "192.168.1.40", "code": "", "preset": "cloud"},
+                                     cookie=cookie)
+        self.assertTrue(where.startswith("/machines/add?kind=home&way=stick&error="), where)
+        # a router: the commands, as docs/routers.md has them
+        body = self.ask("/machines/add?kind=router&way=openwrt", cookie=cookie)[1]
+        self.assertIn("kiwi-server openwrt fleet.yaml --wireguard secrets/devices/router.conf", body)
+        # a desktop: its form, and its own page with the command that joins it
+        body = self.ask("/machines/add?kind=desktop&way=desktop", cookie=cookie)[1]
+        self.assertIn('name="back" value="desktop"', body)
+        def added(control, name, **_k):          # as add_computer writes it, without its agent's invite
+            path = os.path.realpath(control.fleet_path)
+            data = yaml.safe_load(util.read_text(path))
+            data.setdefault("clients", {})[name] = {}
+            util.write_text(path, yaml.safe_dump(data, sort_keys=False), 0o600)
+            return "curl join %s" % name, "link"
+        with mock.patch.object(controlmod.Control, "add_computer", added):
+            body = self.ask("/devices/computer-add", {"csrf": csrf, "name": "desk", "back": "desktop"}, cookie=cookie)[1]
+        self.assertIn("curl join desk", body)
+
     def test_add_a_master_at_netcup_from_the_page(self):
         """"Add a master" in a network without one: sign in at netcup, pick the server; the fleet
         knows it, and the login is sealed with the network's secrets."""
@@ -15562,7 +15620,7 @@ class TestFirstRunPage(StoreBase):
         _s, _b, cookie = self.ask("/setup", dict(form, password=self.PW, again=self.PW, code=self.c.setup_code()))
         util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": [
             {"name": "mango", "hostname": "mango.home", "role": "node", "phase": "build", "modules": ["dns"], "sites": []}]}))
-        body = self.ask("/machines", cookie=cookie)[1]
+        body = self.ask("/machines/add?kind=rented&way=netcup", cookie=cookie)[1]
         self.assertIn("Sign in at netcup and pick it", body)
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
 

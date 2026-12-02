@@ -1286,6 +1286,15 @@ def cmd_add(args):
     data = yaml.safe_load(util.read_text(args.fleet)) or {}
     taken = set(data.get("hosts") or {})
     off = setupmod.alone(data)
+    if args.role == "node" and (args.address or getattr(args, "gateway", None) or getattr(args, "home", False)):
+        # a machine at home with its fixed address (and the router's), as the control page's Add a machine
+        # and the app's add one: the first run's way (setup.add_home_machine)
+        name = setupmod.add_home_machine(args.fleet, args.preset or "minimal", args.address or "", args.name or "",
+                                         args.target or "", args.gateway or "")
+        util.say("added %s as a node at home to %s" % (name, args.fleet))
+        util.say("next: kiwi-server next %s %s walks it through: its place on the VPN, its install media, its set-up"
+                 % (os.path.basename(args.fleet), name))
+        return
     name = args.name or setupmod.free_name(args.role, taken)
     setupmod.add_host(args.fleet, name, args.role, args.preset or "", args.target or "", args.address or "")
     util.say("added %s as a %s to %s" % (name, args.role, args.fleet))
@@ -7373,7 +7382,9 @@ def build_parser():
     s.add_argument("name", nargs="?", help="default: a free fruit (a node) or fruit dish (a master)")
     s.add_argument("--preset", choices=["gateway", "cloud", "minimal"], help="a node's module list (default minimal)")
     s.add_argument("--target", choices=["ucore", "coreos", "debian"], help="its system (default: the fleet's)")
-    s.add_argument("--address", help="a master: its public address or name (vpn-server.wg_host)")
+    s.add_argument("--address", help="a master: its public address or name (vpn-server.wg_host); a node: its fixed address at home")
+    s.add_argument("--gateway", help="a node with --address: the router's address, when no machine of the fleet names it")
+    s.add_argument("--home", action="store_true", help="a node at home as Add a machine adds one (its address: --address, or the router's)")
     s = sub("remove", cmd_remove); s.add_argument("fleet"); s.add_argument("host")
     s.add_argument("--yes", action="store_true", help="do not ask")
     s.add_argument("--master", help="which master, when the fleet has more than one")

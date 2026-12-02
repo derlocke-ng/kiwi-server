@@ -22,6 +22,7 @@ from fastapi import FastAPI, Form, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 
+from . import addflow
 from .areas import ICONS, NAV
 from . import VERSION, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util
 from .control import ACTIONS, Control
@@ -191,6 +192,7 @@ text-decoration:none;color:var(--fg)}.mach .cap{color:var(--muted);font-size:.82
 .svc{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;padding:9px 0;border-top:1px solid var(--line)}.svc:first-child{border-top:0}
 .svc .what{min-width:230px}.svc .tor{flex-basis:100%;overflow-wrap:anywhere;color:var(--muted)}
 .chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}.chip{font-size:.76rem;padding:1px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+ol.steps{display:flex;gap:6px 14px;flex-wrap:wrap;padding:0;margin:2px 0 16px;list-style:none;counter-reset:s}ol.steps li{counter-increment:s;color:var(--muted);font-size:.86rem}ol.steps li::before{content:counter(s) ". "}ol.steps li.on{color:var(--fg);font-weight:600}
 .pic svg{display:block;width:100%;height:auto;margin:0 auto}.pic .narrow{display:none}
 @media (max-width:640px){.pic .wide{display:none}.pic .narrow{display:block}}
 .pic rect{fill:var(--card);stroke:var(--line2)}.pic rect.m{stroke:var(--accent);stroke-width:1.5}
@@ -568,7 +570,8 @@ machines at home, then your phone{% endif %}.</p>{% endblock %}""",
     "machines.html": """{% extends "base.html" %}{% block main %}
 {% set running = machines|rejectattr("phase", "in", ["enroll", "build", "install", "invalid", "bare"])|list %}
 <h1>Machines</h1><div class="row"><span class="muted">{% if looked %}Checked {{ ago(looked) }} ago.{% endif %}</span>
-<form class="inline" method="post" action="/refresh">{{ tok }}<input type="hidden" name="back" value="/machines"><button>Check now</button></form></div>
+<span><a class="btn primary" href="/machines/add">Add a machine</a>
+<form class="inline" method="post" action="/refresh">{{ tok }}<input type="hidden" name="back" value="/machines"><button>Check now</button></form></span></div>
 {% if not machines %}<p class="muted">No machines yet.</p>{% else %}
 <div class="counts"><a class="count{{ " on" if not t.q }}" href="/machines"><b>{{ t.all }}</b> {{ "machine" if t.all == 1 else "machines" }}</a>
 {% for c in t.counts %}<a class="count {{ c.level }}{{ " on" if ("state:" ~ c.key) in t.q.split() }}" href="/machines?q={{ toggled(t.q, "state", c.key)|urlencode }}"
@@ -608,8 +611,32 @@ onclick="for(const b of this.closest('table').querySelectorAll('tbody input[type
 b.hidden=!(m||d);document.getElementById('mbm').hidden=!m;document.getElementById('mbd').hidden=!d;
 document.getElementById('mn').textContent=[m?m+(m==1?' machine':' machines'):'',d?d+(d==1?' desktop':' desktops'):''].filter(Boolean).join(' and ')+' ticked:'}mtn()</script>
 {% endif %}
-<details{% if take_error %} open{% endif %}><summary>Take in a machine</summary>
-<form method="post" action="/machines/take-in" class="card">{{ tok }}
+
+
+{% if running %}<h2>Updates</h2><div class="card"><p>Brings every machine to your network's current settings and the
+newest versions of its services, one machine after the other. <span class="muted">Services that changed restart for a
+moment. Do it now and then, and after changing the settings for every machine.</span></p>
+<form method="post" action="/run" onsubmit="return confirm('Update every machine now? This takes a while; services that changed restart for a moment.')">{{ tok }}
+<input type="hidden" name="action" value="update"><button class="primary">Update everything</button></form></div>{% endif %}
+
+<p class="muted"><a href="/settings">Settings for every machine</a>: time zone, updates and what else they share.</p>
+{% endblock %}""",
+    "add.html": """{% extends "base.html" %}{% block main %}
+<p><a href="/machines">← Machines</a></p>
+<h1>Add a machine</h1>
+<ol class="steps">{% for key, words in ask.items() %}<li class="{{ "on" if (key == "kind" and not kind) or (key == "way" and kind and not w) or (key == "what" and w) else "" }}">{{ words }}</li>{% endfor %}</ol>
+{% if not kind %}<div class="tiles">{% for k, title, text in kinds %}<a class="tile" href="/machines/add?kind={{ k }}"><b>{{ title }}</b><span>{{ text }}</span></a>{% endfor %}</div>
+{% elif not w %}<p class="muted"><a href="/machines/add">{{ kind_title }}</a></p>
+<div class="tiles">{% for x in ways %}<a class="tile" href="/machines/add?kind={{ kind }}&amp;way={{ x.key }}"><b>{{ x.title }}</b><span>{{ x.text }}</span>
+{% if not on_page(x) %}<span class="badge plain" style="margin-top:6px">on a computer</span>{% endif %}</a>{% endfor %}</div>
+{% else %}<p class="muted"><a href="/machines/add">{{ kind_title }}</a> · <a href="/machines/add?kind={{ kind }}">{{ w.title }}</a></p>
+<p>{{ w.text }}</p>
+{% if added %}<div class="card"><p class="ok"><strong>{{ added }} is in your network.</strong> Now, on a computer with kiwi-server
+(the one you set the network up with, or one that joined it):</p><pre>{{ cmds | join("\\n") }}</pre><p class="muted small">{{ w.why }}
+Then its page here shows how it is: <a href="/hosts/{{ added }}">{{ added }}</a>.</p></div>
+{% elif not on_page(w) %}<div class="card"><p>On a computer with kiwi-server (the one you set the network up with, or one that joined it):</p>
+<pre>{{ cmds | join("\\n") }}</pre><p class="muted small">{{ w.why }}</p></div>
+{% elif w.form == "stick" %}<form method="post" action="/machines/take-in" class="card">{{ tok }}
 <p class="muted" style="margin:0 0 8px">A machine you started from the starter stick, on this home network, shows an address and a
 setup code on its screen. Type both here: the code shows that you are at that machine.</p>
 <label for="t_address">Its address</label><input id="t_address" name="address" placeholder="192.168.1.40" required>
@@ -619,38 +646,40 @@ setup code on its screen. Type both here: the code shows that you are at that ma
 <label for="t_name">Name</label><p class="muted" style="margin:0 0 4px">Empty: it is named after a fruit.</p><input id="t_name" name="name">
 {% if not router %}<label for="t_gateway">Your router's address</label><p class="muted" style="margin:0 0 4px">No machine of this
 network says where the router is yet, and this one keeps the address it has. Like 192.168.1.1.</p><input id="t_gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
-{% if take_error %}<p class="bad">{{ take_error }}</p>{% endif %}
-<div class="actions"><button class="primary">Take it in</button></div></form></details>
-<details><summary>Add a machine</summary><form method="post" action="/machines/add" class="card">{{ tok }}
+{% if error %}<p class="bad">{{ error }}</p>{% endif %}
+<div class="actions"><button class="primary">Take it in</button></div></form>
+{% elif w.form in ("media", "debian") %}<form method="post" action="/machines/add" class="card">{{ tok }}<input type="hidden" name="then" value="{{ w.key }}">
 <label for="preset">What it does</label><select id="preset" name="preset">{% for value, label in presets.items() %}
 <option value="{{ value }}">{{ label }}</option>{% endfor %}</select>
 <label for="address">Its address at home</label><p class="muted" style="margin:0 0 4px">A fixed address in your home
 network that nothing else uses, like 192.168.1.30. Empty: your router gives it one.</p><input id="address" name="address">
 {% if not router %}<label for="gateway">Your router's address</label><p class="muted" style="margin:0 0 4px">Needed with a fixed
 address: no machine of this network says where the router is yet. Like 192.168.1.1.</p><input id="gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
-<details><summary>More settings</summary><label for="mname">Name</label><p class="muted" style="margin:0 0 4px">Empty: it is
-named after a fruit.</p><input id="mname" name="name">
-<label for="target">System</label><select id="target" name="target"><option value="ucore">uCore (updates itself, rolls back)</option>
-<option value="debian">Debian 13</option></select></details>
-{% if add_error %}<p class="bad">{{ add_error }}</p>{% endif %}
-<div class="actions"><button class="primary">Add it</button></div></form></details>
-{% if alone %}<details{% if master_error %} open{% endif %}><summary>Add a master</summary><form method="post" action="/machines/add-master" class="card">{{ tok }}
+<label for="mname">Name</label><p class="muted" style="margin:0 0 4px">Empty: it is named after a fruit.</p><input id="mname" name="name">
+{% if w.key != "debian" %}<details><summary>More settings</summary>{% endif %}
+{% if w.key == "debian" %}<input type="hidden" name="target" value="debian">{% else %}<label for="target">System</label><select id="target" name="target"><option value="ucore">uCore (updates itself, rolls back)</option>
+<option value="debian">Debian 13</option></select></details>{% endif %}
+{% if error %}<p class="bad">{{ error }}</p>{% endif %}
+<p class="muted small">{% if w.key == "debian" %}Then: the commands that take it over, its name in them.{% else %}Then its page shows
+each next step as a button: its place on your VPN, its install media, and <em>Set it up</em> once it runs.{% endif %}</p>
+<div class="actions"><button class="primary">Add it</button></div></form>
+{% elif w.form == "master" %}<form method="post" action="/machines/add-master" class="card">{{ tok }}<input type="hidden" name="way" value="{{ w.key }}">
 <p>A master makes your services open from anywhere, through your own VPN, and gives your phones a place on it. It is
 a small rented server (or a machine at home whose port your router passes on). Your machines at home go onto its VPN:
 after it is set up, each one gets its place there and is set up again (Home lists the steps).</p>
-{% for p, pname in hosters.items() %}<div class="lookup-m" data-provider="{{ p }}" data-name="{{ pname }}">
+{% if w.key == "netcup" %}{% for p, pname in hosters.items() %}<div class="lookup-m" data-provider="{{ p }}" data-name="{{ pname }}">
 <label>A server at {{ pname }}</label><p class="muted" style="margin:0 0 4px">Sign in at {{ pname }} in your browser:
 the page lists your servers, and the one you pick is installed for you later (everything on it is erased then).</p>
 <input type="hidden" name="hoster" value=""><input type="hidden" name="provider_server" value="">
 <div class="actions"><button type="button" class="hoster-go">Sign in at {{ pname }} and pick it</button></div>
 <select class="hoster-list" style="display:none" aria-label="Your server at {{ pname }}"></select>
-<p class="hoster-say muted" aria-live="polite"></p></div>{% endfor %}
+<p class="hoster-say muted" aria-live="polite"></p></div>{% endfor %}{% endif %}
 <label for="maddr">Its address on the Internet</label><p class="muted" style="margin:0 0 4px">The IPv4 address your
 hoster shows, like 203.0.113.7, or a dynamic DNS name for a master at home. Picked above: filled in.</p><input id="maddr" name="address">
 <details><summary>More settings</summary><label for="mmname">Name</label><p class="muted" style="margin:0 0 4px">Empty: it is
 named after a fruit dish.</p><input id="mmname" name="name"></details>
-{% if master_error %}<p class="bad">{{ master_error }}</p>{% endif %}
-<div class="actions"><button class="primary">Add the master</button></div></form></details>
+{% if error %}<p class="bad">{{ error }}</p>{% endif %}
+<div class="actions"><button class="primary">Add the master</button></div></form>
 <script>
 document.querySelectorAll(".lookup-m").forEach(function (box) {
   var go = box.querySelector(".hoster-go"), say = box.querySelector(".hoster-say"), list = box.querySelector(".hoster-list");
@@ -677,16 +706,21 @@ document.querySelectorAll(".lookup-m").forEach(function (box) {
       .then(function (d) { if (d.error) return failed(d.error); poll(d.handle, false); }).catch(function () { failed("this page did not answer"); });
   });
 });
-</script>{% endif %}
-
-{% if running %}<h2>Updates</h2><div class="card"><p>Brings every machine to your network's current settings and the
-newest versions of its services, one machine after the other. <span class="muted">Services that changed restart for a
-moment. Do it now and then, and after changing the settings for every machine.</span></p>
-<form method="post" action="/run" onsubmit="return confirm('Update every machine now? This takes a while; services that changed restart for a moment.')">{{ tok }}
-<input type="hidden" name="action" value="update"><button class="primary">Update everything</button></form></div>{% endif %}
-
-<p class="muted"><a href="/settings">Settings for every machine</a>: time zone, updates and what else they share.</p>
-{% endblock %}""",
+</script>
+{% elif w.form == "desktop" %}<form method="post" action="/devices/computer-add" class="card">{{ tok }}<input type="hidden" name="back" value="desktop">
+<label for="cn">Name</label><input id="cn" name="name" placeholder="annas-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
+<label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>A place on the VPN
+<span class="muted small">(its connection is set up on it, and kept)</span></span></label>
+{% if groups %}<label for="cg">Who is it for?</label><select id="cg" name="group">
+{% for g in groups %}<option value="{{ g }}" {% if g == default_group %}selected{% endif %}>{{ g }}</option>{% endfor %}</select>
+<p class="muted small">A pentest system: a group of its own, out to the Internet and nothing at home.</p>{% endif %}
+<label class="check"><input type="checkbox" name="split" value="full"><span>Everything through the VPN
+<span class="muted small">(without it, only the network goes through it and its Internet stays as it is)</span></span></label>
+{% if error %}<p class="bad">{{ error }}</p>{% endif %}
+<div class="actions"><button class="primary">Add it</button></div></form>
+{% else %}<div class="card"><p>On a computer with kiwi-server (the one you set the network up with, or one that joined it):</p>
+<pre>{{ cmds | join("\\n") }}</pre><p class="muted small">{{ w.why }}</p></div>{% endif %}
+{% endif %}{% endblock %}""",
     "services.html": """{% extends "base.html" %}{% block main %}
 <h1>Services</h1><p class="sub">What runs on your machines. A service opens from a device on your VPN; one that is
 open to the Internet or to Tor says so.</p>
@@ -1611,7 +1645,7 @@ share is under <a href="/settings">Settings for every machine</a>. Then <em>Appl
 <dt>…bring something back that broke?</dt><dd><a href="/recovery">Recovery</a> says what happens by
 itself and what to press: for a service's data, a lost machine, the master, a lost phone or computer. It also says
 now whether you could.</dd>
-<dt>…add a machine?</dt><dd>On <a href="/">Home</a>, under <em>Your machines</em>: <em>Add a machine</em>.</dd>
+<dt>…add a machine?</dt><dd><a href="/machines/add">Add a machine</a>, at the top of <a href="/machines">Machines</a>: what it is, how it gets its system, what it does.</dd>
 <dt id="gone" style="scroll-margin-top:64px">…get a machine back that stopped answering?</dt><dd>Check that it is on and has a
 connection. A rented server: restart it in its provider's panel. This machine can do that by itself: under
 <a href="/settings">Settings for every machine</a>, <em>When a machine is gone</em>, choose <em>restart</em>. It then
@@ -2870,9 +2904,7 @@ def make_app(control: Control):
         return page("machines.html", request, "/machines", live=True, machines=ms, t=t, fresh=machtable.FRESH, router=router,
                     ordered=request.query_params.get("ordered"),
                     looked=st.get("time"), looking=control.looking,
-                    presets=setupmod.PRESETS, add_error=request.query_params.get("add_error"),
-                    take_error=request.query_params.get("take_error"), master_error=request.query_params.get("master_error"),
-                    hosters={p.id: p.name for p in providersmod.PROVIDERS.values()})
+                    presets=setupmod.PRESETS)
 
     @app.get("/services")
     def services_page(request: Request):
@@ -2903,6 +2935,36 @@ def make_app(control: Control):
                     up=sum(1 for t in everything if t["asked"] and not t["down"]), down=sum(1 for t in everything if t["down"]),
                     public=sum(1 for t in everything if t["public"]), tor=sum(1 for t in everything if t["onion"]))
 
+    @app.get("/machines/add")
+    def machines_add_page(request: Request):
+        """Add a machine: what it is, how it gets its system, what it does and its name (addflow:
+        the same choices as the app's)."""
+        from . import setup as setupmod
+        if not user(request):
+            return login_page()
+        q = request.query_params
+        info = control.fleet_info() or {}
+        hosts = info.get("hosts") or []
+        master = next((h["name"] for h in hosts if h.get("role") == "master" and not h.get("standby_of")), "")
+        lone = not master
+        kind = q.get("kind") if q.get("kind") in [k for k, _t, _x in addflow.KINDS] else ""
+        w = addflow.way(kind, q.get("way") or "", lone, master) if kind else None
+        added = q.get("added") if w and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", q.get("added") or "") else ""
+        try:
+            import yaml
+            router = setupmod.router_on_record(yaml.safe_load(util.read_text(os.path.realpath(control.fleet_path))) or {})
+        except (OSError, ValueError, yaml.YAMLError):
+            router = "?"
+        return page("add.html", request, "/machines", kinds=addflow.KINDS, ask=addflow.ASK, kind=kind, on_page=addflow.on_page,
+                    kind_title=next((t for k, t, _x in addflow.KINDS if k == kind), ""), ways=addflow.ways(kind, lone, master),
+                    w=w, added=added, cmds=addflow.commands(w, added), error=q.get("error"), router=router,
+                    presets=setupmod.PRESETS, hosters={p.id: p.name for p in providersmod.PROVIDERS.values()},
+                    groups=sorted(info.get("groups") or {}), default_group=info.get("default_group"))
+
+    def back_to_add(kind, way, **more):
+        """To the step of Add a machine the form was on, with what to say there."""
+        return RedirectResponse("/machines/add?" + urllib.parse.urlencode(dict(kind=kind, way=way, **more)), status_code=303)
+
     @app.post("/machines/take-in")
     def machines_take_in(request: Request, address: str = Form(""), code: str = Form(""), preset: str = Form("cloud"),
                          name: str = Form(""), gateway: str = Form(""), csrf: str = Form("")):
@@ -2912,20 +2974,23 @@ def make_app(control: Control):
         try:
             jid = control.take_in(address, code, preset, name, user=u, gateway=gateway)
         except KiwiError as e:
-            return RedirectResponse("/machines?" + urllib.parse.urlencode({"take_error": str(e)}), status_code=303)
+            return back_to_add("home", "stick", error=str(e))
         return RedirectResponse("/jobs/%s" % jid, status_code=303)
 
     @app.post("/machines/add")
     def machines_add(request: Request, preset: str = Form("cloud"), address: str = Form(""), name: str = Form(""),
-                     target: str = Form("ucore"), gateway: str = Form(""), csrf: str = Form("")):
+                     target: str = Form("ucore"), gateway: str = Form(""), then: str = Form("media"), csrf: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
+        then = then if then in ("media", "debian") else "media"
         try:
-            made = control.add_machine(preset, address, name, target, user=u, gateway=gateway)
+            made = control.add_machine(preset, address, name, "debian" if then == "debian" else target, user=u, gateway=gateway)
         except KiwiError as e:
-            return RedirectResponse("/machines?" + urllib.parse.urlencode({"add_error": str(e)}), status_code=303)
-        return RedirectResponse("/hosts/" + made, status_code=303)
+            return back_to_add("home", then, error=str(e))
+        if then == "debian":            # taken over as it is: the commands, its name in them
+            return back_to_add("home", "debian", added=made)
+        return RedirectResponse("/hosts/" + made, status_code=303)      # its page shows its next step
 
     @app.post("/machines/hoster")
     async def machines_hoster(request: Request):
@@ -2952,14 +3017,14 @@ def make_app(control: Control):
 
     @app.post("/machines/add-master")
     def machines_add_master(request: Request, address: str = Form(""), name: str = Form(""), csrf: str = Form(""),
-                            hoster: str = Form(""), provider_server: str = Form("")):
+                            hoster: str = Form(""), provider_server: str = Form(""), way: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
         try:
             made, _moved = control.add_master(address, name, user=u, hoster=hoster, server=provider_server)
         except KiwiError as e:
-            return RedirectResponse("/machines?" + urllib.parse.urlencode({"master_error": str(e)}), status_code=303)
+            return back_to_add("rented", way if way in ("netcup", "elsewhere") else "elsewhere", error=str(e))
         return RedirectResponse("/hosts/" + made, status_code=303)
 
     @app.get("/hosts/{name}/media")
@@ -3835,14 +3900,21 @@ def make_app(control: Control):
 
     @app.post("/devices/{what}")
     def devices_do(request: Request, what: str, name: str = Form(""), group: str = Form(""), csrf: str = Form(""),
-                   split: str = Form(""), vpn: str = Form("")):
+                   split: str = Form(""), vpn: str = Form(""), back: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
         name = name.strip().lower()
         try:
             if what == "computer-add":          # a person's computer: the command that puts its agent on it
-                command, link = control.add_computer(name, vpn=vpn == "yes", group=group, full=split == "full", user=u)
+                try:
+                    command, link = control.add_computer(name, vpn=vpn == "yes", group=group, full=split == "full", user=u)
+                except KiwiError as e:
+                    if back == "desktop":       # from Add a machine: back to its step
+                        return back_to_add("desktop", "desktop", error=str(e))
+                    raise
+                if back == "desktop":           # its own page, with the command that joins it
+                    return desktop_page(request, name, join=command)
                 return devices_page(request, join=command, join_link=link, joining=name)
             if what == "computer-join":         # a new command for one that has not joined, or lost it
                 command, link = control.client_invite(name, u, both=True)

@@ -164,27 +164,41 @@ one group, the counts above the table filter by group on a click. The filter is 
 page's address, as on Machines: `group:staff`, a part of a name, or the start of an address
 (`10.9.8`). Each row has *QR code* (shows the device's code and file again) and *Remove*.
 
-"Add a machine" under the list adds another one. A machine without a fixed
-address is set up at the address your router gave it; the page asks for it.
-A fixed address needs your router's address too: it is taken from the machines
-the network has, and while none of them names it the form asks for it
-("Your router's address").
+**Add a machine**, at the top of Machines, asks three things in turn: what it is (a machine
+at home, a rented server, a board, a desktop, a router), how it gets its system, and what
+it does with its name. The ways the page does itself:
+
+- *It runs the starter stick*: its address and setup code (below).
+- *Install media made here*: the machine is added, and its page shows each next step as a
+  button: its place on the VPN, its install media, *Set it up* once it runs.
+- *It runs Debian already*: the machine is added as Debian, and the page gives the
+  commands that take it over (`kiwi-server adopt` asks for its own passwords on a terminal).
+- *A rented server* while the network has no master: the master, below.
+- *A desktop*: its form, then its page with the command that joins it.
+
+The other ways (a board, a router, a second rented server, a bare machine) show the
+`kiwi-server` commands to run on a computer, with what the page cannot do yet. The app's
+*Add a machine* asks the same, in the same words.
+
+A machine without a fixed address is set up at the address your router gave it; the page
+asks for it. A fixed address needs your router's address too: it is taken from the machines
+the network has, and while none of them names it the form asks for it ("Your router's address").
 
 **A network without a master** ("No master yet" in the first questions): its machines
 are off the VPN and answer at their fixed addresses at home; the first one answers for
-the names. Away from home nothing opens. On Machines, "Add a master" takes its address
+the names. Away from home nothing opens. *Add a machine*, *A rented server*, takes its address
 on the Internet, or signs in at netcup and lets you pick the server; the machines at home
 then go onto its VPN, and Home lists the steps:
 the master first, then each machine's place on the VPN and its setup.
 
 **A machine started from the starter stick** needs no install media: start it on the
-home network, and its screen shows its address and a setup code. On Machines, "Take in a machine": type both, say what it does, and "Take it in". The
+home network, and its screen shows its address and a setup code. *Add a machine*, *A machine at home*, *It runs the starter stick*: type both, say what it does, and "Take it in". The
 code shows that you are at that machine; the control page hands it the network's key
 and sets it up, and the starter's own page goes away. It keeps the address it has, as a
 fixed one, and its disk is not encrypted (the starter installed it already). While no
 machine of the network names the router, the form asks for the router's address as well;
 what is missing is said before the machine is told anything. The app
-does the same (menu, "Take in a waiting machine…"), and so does a terminal:
+does the same (*Add a machine*), and so does a terminal:
 
 ```bash
 kiwi-server take-in ~/kiwi/fleet.yaml 192.168.1.40 --code abcd-1234 --preset cloud

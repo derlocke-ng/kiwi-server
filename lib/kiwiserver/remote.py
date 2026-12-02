@@ -41,8 +41,15 @@ def configure(known_hosts, identities=()):
     IDENTITIES = [str(i) for i in identities]
 
 
+def jump_opts():
+    """KIWI_SSH_JUMP=HOST: every ssh goes through that jump host (machines in a lab network, or behind a
+    bastion, that this computer reaches only through it; ssh's ProxyJump, with ssh's own config for it)."""
+    j = os.environ.get("KIWI_SSH_JUMP", "").strip()
+    return ["-o", "ProxyJump=%s" % j] if j else []
+
+
 def ssh_opts(identities=True):
-    opts = list(SSH_OPTS)
+    opts = list(SSH_OPTS) + jump_opts()
     if KNOWN_HOSTS:
         opts += ["-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=%s" % KNOWN_HOSTS]
     if IDENTITIES and identities:

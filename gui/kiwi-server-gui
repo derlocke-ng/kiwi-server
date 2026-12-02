@@ -4305,7 +4305,11 @@ class AddMachineDialog(Adw.Dialog):
         login = Adw.EntryRow(title="Its login", text="root")
         pw = Adw.PasswordEntryRow(title="Its password (used once, kept nowhere)")
         name = Adw.EntryRow(title="Name", text=self.free_name("node"))
-        router = Adw.EntryRow(title="Your router's address", visible=not self.router_known())
+        # its router: the one of the network it is in now (a machine elsewhere has another than the network's)
+        raw = self.win.doc.data.get("hosts") if isinstance(self.win.doc.data.get("hosts"), dict) else {}
+        known = next((str(h["network"]["gateway"]) for h in raw.values() if isinstance(h, dict)
+                      and isinstance(h.get("network"), dict) and h["network"].get("gateway")), "")
+        router = Adw.EntryRow(title="Its router's address (of the network it is in now)", text=known)
         for r in (addr, login, pw, name, router):
             g.add(r)
         parts, preset, ticked = self.parts_group()
@@ -4320,7 +4324,7 @@ class AddMachineDialog(Adw.Dialog):
                 return
             args = ["add", "{fleet}", "node", n, "--take-over", "%s@%s" % (user, a), "--password-stdin",
                     "--preset", preset(), "--modules", ",".join(ticked())] + (["--arch", "arm64"] if board else [])
-            if router.get_visible() and router.get_text().strip():
+            if router.get_text().strip():
                 args += ["--gateway", router.get_text().strip()]
             self.run(args, "Taking over %s at %s…" % (n, a), then=lambda: self.win.select_scope(n), secret=pw.get_text())
         return self.page(w["title"], g, parts, self.go_button("Take it over", go))

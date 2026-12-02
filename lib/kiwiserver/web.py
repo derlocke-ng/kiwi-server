@@ -658,8 +658,9 @@ network says where the router is yet, and this one keeps the address it has. Lik
 <p class="muted small" style="margin:2px 0 0">Used once to put the network's key on it (and for sudo), kept nowhere.</p>
 {{ picker() }}
 <label for="d_name">Name</label><p class="muted" style="margin:0 0 4px">Empty: it is named after a fruit.</p><input id="d_name" name="name">
-{% if not router %}<label for="d_gateway">Your router's address</label><p class="muted" style="margin:0 0 4px">No machine of this
-network says where the router is yet. Like 192.168.1.1.</p><input id="d_gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
+<label for="d_gateway">Its router's address</label><p class="muted" style="margin:0 0 4px">The router of the network it is in
+now{% if router and router != "?" %} (filled in: your network's; change it for a machine elsewhere){% endif %}.</p>
+<input id="d_gateway" name="gateway" placeholder="192.168.1.1" value="{{ router if router and router != "?" else "" }}">
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <p class="muted small">Then it is taken over and set up; its page shows how it goes.</p>
 <div class="actions"><button class="primary">Take it over</button></div></form>

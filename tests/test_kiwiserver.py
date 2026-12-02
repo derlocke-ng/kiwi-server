@@ -3099,6 +3099,10 @@ class TestRouter(Base):
         finally:
             remote.configure("")
         self.assertNotIn("-i", remote.ssh_opts())
+        # KIWI_SSH_JUMP: machines in a lab network, reached through a jump host (2 Dec 2026)
+        self.assertNotIn("ProxyJump=sh3", " ".join(remote.ssh_opts()))
+        with mock.patch.dict(os.environ, {"KIWI_SSH_JUMP": "sh3"}):
+            self.assertIn("ProxyJump=sh3", remote.ssh_opts())
         # a .pub without its private key, or a literal key: nothing to offer, the agent decides
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}})
         self.assertEqual(cli.fleet_identities(f), [])

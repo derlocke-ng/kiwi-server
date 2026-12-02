@@ -3545,7 +3545,7 @@ def cmd_openwrt(args):
     import tempfile
     with tempfile.TemporaryDirectory(prefix="kiwi-router-", dir=remote.ram_folder()) as tmp:
         env = remote.askpass_env(password, tmp) if password else None
-        opts = ["-o", "ConnectTimeout=15", "-o", "StrictHostKeyChecking=accept-new", "-o", "IdentitiesOnly=yes"]
+        opts = ["-o", "ConnectTimeout=15", "-o", "StrictHostKeyChecking=accept-new", "-o", "IdentitiesOnly=yes"] + remote.jump_opts()
         if remote.KNOWN_HOSTS:
             opts += ["-o", "UserKnownHostsFile=%s" % remote.KNOWN_HOSTS]
         util.say("the router at %s: its script runs there" % args.apply.split("@", 1)[1])

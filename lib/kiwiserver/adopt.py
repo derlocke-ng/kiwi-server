@@ -326,7 +326,7 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None):
         # IdentitiesOnly: an agent with many keys offers them all and the board hangs up before it
         # asks for its password ("Too many authentication failures", 23 Nov 2026)
         opts = ["-o", "ConnectTimeout=15", "-o", "ControlMaster=auto", "-o", "ControlPath=%s/c" % tmp,
-                "-o", "ControlPersist=120", "-o", "IdentitiesOnly=yes"]
+                "-o", "ControlPersist=120", "-o", "IdentitiesOnly=yes"] + remote.jump_opts()
         if remote.KNOWN_HOSTS and os.path.isfile(host.fleet.resolve_path("secrets/admin_ed25519")):
             opts += ["-i", host.fleet.resolve_path("secrets/admin_ed25519")]    # a board kiwi-server built takes it
         if remote.KNOWN_HOSTS:

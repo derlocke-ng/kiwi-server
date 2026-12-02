@@ -96,7 +96,7 @@ iptables -A FORWARD -s {{ subnet }} -d {{ mesh_subnet }} -j DROP
 {% endif %}
 {# the linked networks: only those the group's reach names (everything else stays theirs to refuse too) #}
 {% for pname, p in (federation or {}).items() if p.mesh %}
-iptables -A FORWARD -s {{ subnet }} -d {{ p.mesh }} -j {{ 'ACCEPT' if pname in reach else 'DROP' }}
+iptables -A FORWARD -s {{ subnet }} -d {{ p.mesh | shquote }} -j {{ 'ACCEPT' if pname in reach else 'DROP' }}
 {% endfor %}
 {% endif %}
 {% if not internet %}
@@ -231,18 +231,19 @@ iptables -I INPUT 1 -i wg0 -p tcp --dport 5353 -j DROP
 {% set ep = p.endpoint ~ ('' if ':' in (p.endpoint | string) else ':' ~ federation_port) %}
 {% set seen = (p.seen_as or {}).get('mesh') %}
 {% set mark = 300 + loop.index %}
-# {{ pname }}: {{ p.mesh }} at {{ ep }}{{ ', seen here as ' ~ seen if seen else '' }}
-wg set wg-fed peer {{ p.public_key }} endpoint {{ ep }} allowed-ips {{ p.mesh }}{{ ',0.0.0.0/0' if p.exit else '' }} persistent-keepalive 25
+{# a partner's values come from its card: quoted wherever they stand in a command, and never a line of their own #}
+# {{ (pname ~ ': ' ~ p.mesh ~ ' at ' ~ ep ~ (', seen here as ' ~ seen if seen else '')) | replace('\n', ' ') | replace('\r', ' ') }}
+wg set wg-fed peer {{ p.public_key | shquote }} endpoint {{ ep | shquote }} allowed-ips {{ (p.mesh ~ (',0.0.0.0/0' if p.exit else '')) | shquote }} persistent-keepalive 25
 {% if seen %}
-# Its mesh is this network's own, so it is seen here as {{ seen }} (docs/design/federation.md,
-# "translated at the link"): what is sent to {{ seen }} is mapped 1:1 onto its real mesh and
+# Its mesh is this network's own, so it is seen here under another one (docs/design/federation.md,
+# "translated at the link"): what is sent there is mapped 1:1 onto its real mesh and
 # marked {{ mark }}; marked packets take table {{ mark }}, out over the link. What it opens here is
-# marked too, so the answers go back over the link and not to this network's own {{ p.mesh }}.
+# marked too, so the answers go back over the link and not to this network's own mesh.
 # On the link both sides' addresses are real; each side translates only what it sees.
 ip route flush table {{ mark }} 2>/dev/null
 ip route add default dev wg-fed table {{ mark }}
 # the alias is reached over the link too: this master's own lookups find a way before NETMAP
-ip route replace {{ seen }} dev wg-fed
+ip route replace {{ seen | shquote }} dev wg-fed
 while ip rule del fwmark {{ mark }} table {{ mark }} 2>/dev/null; do :; done
 ip rule add pref 90 fwmark {{ mark }} table {{ mark }}
 # the partner's DNS has this master's own address: the local table must not answer for a marked
@@ -252,23 +253,23 @@ echo 2 > /proc/sys/net/ipv4/conf/wg-fed/rp_filter 2>/dev/null || true
 # its master answers from {{ server_ip }}, this one's own address: taken in from the link
 echo 1 > /proc/sys/net/ipv4/conf/wg-fed/accept_local 2>/dev/null || true
 for hook in PREROUTING OUTPUT; do
-  iptables -t mangle -A $hook -d {{ seen }} -j CONNMARK --set-mark {{ mark }}
-  iptables -t nat -A $hook -d {{ seen }} -j NETMAP --to {{ p.mesh }}
+  iptables -t mangle -A $hook -d {{ seen | shquote }} -j CONNMARK --set-mark {{ mark }}
+  iptables -t nat -A $hook -d {{ seen | shquote }} -j NETMAP --to {{ p.mesh | shquote }}
 done
-iptables -t mangle -A PREROUTING -i wg-fed -s {{ p.mesh }} -m conntrack --ctstate NEW -j CONNMARK --set-mark {{ mark }}
+iptables -t mangle -A PREROUTING -i wg-fed -s {{ p.mesh | shquote }} -m conntrack --ctstate NEW -j CONNMARK --set-mark {{ mark }}
 iptables -t mangle -A PREROUTING ! -i wg-fed -m connmark --mark {{ mark }} -j MARK --set-mark {{ mark }}
 iptables -t mangle -A OUTPUT -m connmark --mark {{ mark }} -j MARK --set-mark {{ mark }}
 # this master's own packets leave from an address the partner does not have itself
-iptables -t nat -A POSTROUTING -o wg-fed -m mark --mark {{ mark }} -s {{ server_ip }} -j SNAT --to-source {{ p.seen_as.link }}
+iptables -t nat -A POSTROUTING -o wg-fed -m mark --mark {{ mark }} -s {{ server_ip }} -j SNAT --to-source {{ p.seen_as.link | shquote }}
 {% if p['as'] %}
-iptables -t nat -A POSTROUTING -o wg0 -m connmark --mark {{ mark }} -j SNAT --to-source {{ p['as'] }}
+iptables -t nat -A POSTROUTING -o wg0 -m connmark --mark {{ mark }} -j SNAT --to-source {{ p['as'] | shquote }}
 {% endif %}
 {% else %}
-ip route replace {{ p.mesh }} dev wg-fed
+ip route replace {{ p.mesh | shquote }} dev wg-fed
 {% if p['as'] %}
-# its connections reach the mesh from {{ p['as'] }}, an address of this mesh: a node routes
+# its connections reach the mesh from an address of this mesh: a node routes
 # only its own mesh back through its VPN client, and its nginx tells the partners apart by it
-iptables -t nat -A POSTROUTING -s {{ p.mesh }} -o wg0 -j SNAT --to-source {{ p['as'] }}
+iptables -t nat -A POSTROUTING -s {{ p.mesh | shquote }} -o wg0 -j SNAT --to-source {{ p['as'] | shquote }}
 {% endif %}
 {% endif %}
 {% for src in (p['from'] or [p.mesh]) %}
@@ -278,11 +279,11 @@ iptables -t nat -A POSTROUTING -s {{ p.mesh }} -o wg0 -j SNAT --to-source {{ p['
 {% if not ip %}
 # share {{ e }}: no such name in this fleet, left out
 {% elif '.' in host %}
-iptables -A KIWI_FED -s {{ src }} -d {{ ip }} -p tcp --dport 443 -j ACCEPT
+iptables -A KIWI_FED -s {{ src | shquote }} -d {{ ip }} -p tcp --dport 443 -j ACCEPT
 {% elif port %}
-iptables -A KIWI_FED -s {{ src }} -d {{ ip }} -p tcp --dport {{ port }} -j ACCEPT
+iptables -A KIWI_FED -s {{ src | shquote }} -d {{ ip }} -p tcp --dport {{ port | shquote }} -j ACCEPT
 {% else %}
-iptables -A KIWI_FED -s {{ src }} -d {{ ip }} -j ACCEPT
+iptables -A KIWI_FED -s {{ src | shquote }} -d {{ ip }} -j ACCEPT
 {% endif %}
 {% endfor %}
 {% endfor %}
@@ -298,24 +299,24 @@ iptables -A KIWI_FED_OUT -d {{ net }} -j RETURN
 {% endfor %}
 iptables -A KIWI_FED_OUT -j ACCEPT
 {% endif %}
-# {{ pname }} leaves through this master: it arrives as its master's address (it hides who of
+# {{ pname | replace('\n', ' ') | replace('\r', ' ') }} leaves through this master: it arrives as its master's address (it hides who of
 # its clients asks), and goes out like this master's own clients
-iptables -A KIWI_FED -s {{ p.dns or p.mesh }} -j KIWI_FED_OUT
-iptables -t nat -A POSTROUTING -s {{ p.mesh }} -o eth0 -j MASQUERADE
+iptables -A KIWI_FED -s {{ (p.dns or p.mesh) | shquote }} -j KIWI_FED_OUT
+iptables -t nat -A POSTROUTING -s {{ p.mesh | shquote }} -o eth0 -j MASQUERADE
 {% endfor %}
 iptables -A KIWI_FED -j DROP
 {% for pname, p in federation.items() if p.exit %}
 {% if loop.first %}
 
-# {{ pname }} is this network's exit: what its clients send to the internet leaves over the
-# link and comes out at {{ pname }}'s master. The link is there anyway, so this master is
+# {{ pname | replace('\n', ' ') | replace('\r', ' ') }} is this network's exit: what its clients send to the internet leaves over the
+# link and comes out at {{ pname | replace('\n', ' ') | replace('\r', ' ') }}'s master. The link is there anyway, so this master is
 # not a client of the other's VPN server, needs no second tunnel and no login there.
 # What comes in from the clients looks in table 202 first: the internet through the link,
 # everything of the meshes and of this machine as before (throw: on to the main table).
 {% set only = p.exit if p.exit is not sameas true else [] %}
 while ip rule del iif wg0 table 202 2>/dev/null; do :; done
 {% if only %}
-# only these groups leave through {{ pname }}; the other clients leave by this master's own way
+# only these groups leave through {{ pname | replace('\n', ' ') | replace('\r', ' ') }}; the other clients leave by this master's own way
 {% for g in only %}
 ip rule add iif wg0 from {{ all_groups[g].subnet }} table 202
 {% endfor %}
@@ -333,8 +334,8 @@ ip route add throw {{ docker_subnet }} table 202
 # mesh keeps its address, their sharing rules filter on it
 iptables -t nat -N KIWI_FED_SNAT 2>/dev/null || iptables -t nat -F KIWI_FED_SNAT
 {% for qname, q in federation.items() %}
-ip route add throw {{ q.mesh }} table 202
-iptables -t nat -A KIWI_FED_SNAT -d {{ q.mesh }} -j RETURN
+ip route add throw {{ q.mesh | shquote }} table 202
+iptables -t nat -A KIWI_FED_SNAT -d {{ q.mesh | shquote }} -j RETURN
 {% endfor %}
 iptables -t nat -A KIWI_FED_SNAT -j SNAT --to-source {{ server_ip }}
 iptables -t nat -A POSTROUTING -o wg-fed -j KIWI_FED_SNAT

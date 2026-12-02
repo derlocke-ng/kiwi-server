@@ -245,9 +245,12 @@ class TestConfig(Base):
         with self.assertRaises(KiwiError) as cm:
             rolesmod.resolve_settings(self.roles["node-cloud"], f.hosts["b"], self.ms)
         self.assertIn("nope", str(cm.exception))
-        with self.assertRaises(KiwiError) as cm:
-            rolesmod.resolve_settings(self.roles["node-cloud"], f.hosts["c"], self.ms)
-        self.assertIn("not enabled here", str(cm.exception))
+        # a part that is off keeps its settings: they wait (kiwi-modules 0.145.0; it was an error, "module
+        # downloader is not enabled here", and a part with a setting could not be switched off in the settings)
+        rolesmod.resolve_settings(self.roles["node-cloud"], f.hosts["c"], self.ms)
+        self.assertEqual(f.hosts["c"].waiting, ["downloader"])
+        self.assertNotIn("downloader", f.hosts["c"].modules)
+        self.assertEqual(f.hosts["c"].warnings, [])
 
     def test_required_role_setting_and_missing_file(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {

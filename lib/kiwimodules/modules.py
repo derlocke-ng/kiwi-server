@@ -126,6 +126,8 @@ def _jinja():
     env.filters["shquote"] = lambda value: shlex.quote(str(value))
     # `x is match(pattern)`: for a module's validate: rules on names
     env.tests["match"] = lambda value, pattern: re.match(pattern, str(value)) is not None
+    # the whole value and nothing behind it (`match` with a pattern ending in $ lets a line break at the end through)
+    env.tests["whole"] = lambda value, pattern: isinstance(value, str) and re.fullmatch(pattern, value) is not None
     _ENV = env
     return env
 

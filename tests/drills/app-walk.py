@@ -672,14 +672,49 @@ def script(win):
             yield 200
             if sorted(r.ks_computer for r in desks()) != want:
                 raise RuntimeError("filtered by %r the desktops are %s, not %s" % (text, sorted(r.ks_computer for r in desks()), want))
-        at("Machines: a desktop opens under Devices")
+        at("Machines: a desktop ticked")
+        win.m_filter.set_text("")
+        win.render_machines()
+        yield 200
+        box = next(x for x in walk(next(r for r in desks() if r.ks_computer == first)) if isinstance(x, Gtk.CheckButton))
+        box.set_active(True)
+        yield 200
+        if not all(b.get_visible() for b in win.m_desk_buttons) or "1 desktop ticked" not in win.m_bar_label.get_label():
+            raise RuntimeError("a ticked desktop does not offer Update and Apply profile (%r)" % win.m_bar_label.get_label())
+        box.set_active(False)
+        yield 100
+        if any(b.get_visible() for b in win.m_desk_buttons):
+            raise RuntimeError("Update and Apply profile stay with no desktop ticked")
+        at("Machines: a desktop's own page")
         win.show_computer(first)
         yield from settled(900)
-        area = win.area_bins["devices"].get_child()
-        opened = [x.get_title() for x in walk(area) if isinstance(x, Adw.ExpanderRow) and x.get_expanded()]
-        if win.area_of(win.current_scope) != "devices" or opened != [first]:
-            raise RuntimeError("a click on the desktop %s leads to %s with %s opened" % (first, win.area_of(win.current_scope), opened))
-        win.open_computer = None
+        if win.current_scope != "@" + first or win.pages.get_visible_child_name() != "desktop":
+            raise RuntimeError("a click on the desktop %s leads to %s" % (first, win.current_scope))
+        page = win.desk_bin.get_child()
+        stack = next((x for x in walk(page) if isinstance(x, Adw.ViewStack)), None)
+        tabs = [stack.get_page(c).get_name() for c in walk(stack) if c.get_parent() is stack] if stack else []
+        if sorted(tabs) != ["history", "overview", "settings"]:
+            raise RuntimeError("a desktop's page has the tabs %s" % tabs)
+        for tab in ("settings", "history", "overview"):
+            at("Machines: a desktop's page, %s" % tab)
+            stack.set_visible_child_name(tab)
+            yield from settled(500 if tab == "history" else 250)
+        said = [x.get_title() for x in walk(page) if isinstance(x, Adw.ActionRow)]
+        if not FRESH and "System" not in said:
+            raise RuntimeError("a desktop's Overview says %s" % said)
+        at("Machines: a desktop's join command")
+        win.desk_join()
+        yield from settled(600)
+        close_dialogs(win)
+        at("Machines: a desktop's install media")
+        win.desk_media()                       # (its file chooser is never opened in a walk)
+        yield from settled(400)
+        d = win.get_visible_dialog()
+        if d is None or "Install media" not in (d.get_heading() or ""):
+            raise RuntimeError("Install media… opens %r" % (d.get_heading() if d else None))
+        close_dialogs(win)
+        win.select_scope(":machines")
+        yield from settled(300)
     at("Machines: Add a machine, a desktop")
     win.select_scope(":machines")
     yield from settled(300)

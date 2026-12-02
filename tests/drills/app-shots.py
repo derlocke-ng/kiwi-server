@@ -186,6 +186,41 @@ def script(win):
     win.m_filter.set_text("")
     win.render_machines()
     yield 300
+    desks = sorted(win.clients_of())
+    if desks:                                   # a desktop ticked, then its own page, its tabs, its menu, its media
+        win.select_scope(gui.FLEET)
+        yield 300
+        win.ticked_desks.add(desks[0])
+        win.select_scope(":machines")
+        yield from settled()
+        yield from shot("23-machines-desktop-ticked", win)
+        win.ticked_desks.clear()
+        win.render_machines()
+        win.show_computer(desks[0])
+        yield from settled(900)
+        page = win.desk_bin.get_child()
+        stack = next(x for x in walk(page) if isinstance(x, Adw.ViewStack))
+        for n, tab in (("24", "overview"), ("25", "settings"), ("26", "history")):
+            stack.set_visible_child_name(tab)
+            yield from settled(700 if tab == "history" else 400)
+            yield from shot("%s-desktop-%s" % (n, tab), win)
+        stack.set_visible_child_name("overview")
+        yield 300
+        mb = next(x for x in walk(page) if isinstance(x, Gtk.MenuButton))
+        mb.popup()
+        yield 600
+        yield from shot("27-desktop-menu", win, mb.get_popover())
+        mb.popdown()
+        yield 300
+        win.desk_media()
+        yield 700
+        yield from shot("28-desktop-media", win)
+        for _ in range(3):
+            d = win.get_visible_dialog()
+            if d is None:
+                break
+            d.force_close()
+        yield 300
     win.select_scope(gui.FLEET)            # (ticked before the page shows: without a screen nothing is laid out anew in place)
     yield 300
     win.ticked.update(h for h in ("quince", "lime", "papaya") if h in hosts)

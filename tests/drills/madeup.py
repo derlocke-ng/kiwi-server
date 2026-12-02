@@ -359,6 +359,11 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         sys.exit(0)
     if what == "control" and "activity" in sys.argv:
         print(json.dumps(activity()))
+    if what == "control" and "orders" in sys.argv:      # `control orders FLEET NAME`: what a desktop was told
+        now = time.time()
+        for ago, w, state, said in ((26, "update", "ok", "started"), (3, "profile", "ok", "")):
+            print("%s  %-9s %-8s %-7s %-14s %s" % (time.strftime("%d %b %H:%M", time.localtime(now - ago * 3600)), sys.argv[-1],
+                                                   state, w, "-", said))
         sys.exit(0)
     if what == "accounts":              # accounts FLEET list|requests|invites|… : the made-up sign-up below
         print(json.dumps(accounts(*sys.argv[3:])))

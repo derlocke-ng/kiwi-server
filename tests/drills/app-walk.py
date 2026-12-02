@@ -376,27 +376,49 @@ def script(win):
     form = win.form
 
     def fields():
-        return [x for x in walk(form.page) if hasattr(x, "ks_set")]
+        return [x for x in walk(win.form.page) if hasattr(x, "ks_field")]
     every = fields()
-    if form.only is None or not any(x.ks_set for x in every) or all(x.ks_set for x in every):
-        raise RuntimeError("%s's settings: %d rows, %d set by itself" % (node, len(every), sum(x.ks_set for x in every)))
+    own = [x for x in every if form.sets(x)]
+    if form.only is None or not own or len(own) == len(every):
+        raise RuntimeError("%s's settings: %d rows, %d set by itself" % (node, len(every), len(own)))
+    zone = next(x for x in every if tuple(x.ks_field["path"]) == ("timezone",))
+    if form.sets(zone):
+        raise RuntimeError("the walk wants a machine that takes its time zone from every machine's settings")
+    win.doc.set(node, ("timezone",), "Europe/Berlin")       # set a moment ago, as typing does: it counts at once
+    win.mark_dirty()
     form.only.set_active(True)
     yield from settled(300)
-    hidden = [x for x in fields() if not x.ks_set and x.get_visible()]
-    lost = [x for x in fields() if x.ks_set and not x.get_visible()]
-    sides = [s for s in sections(form.side) if s.get_visible()]
-    if hidden or lost or not sides or len(sides) >= len(sections(form.side)):
-        raise RuntimeError("only what %s sets itself: %d other rows shown, %d of its own hidden, %d of %d sections"
-                           % (node, len(hidden), len(lost), len(sides), len(sections(form.side))))
-    win.select_scope(master)                    # the choice holds for the next machine, and goes away again
+    hidden = [x for x in fields() if not form.sets(x) and x.get_visible()]
+    lost = [x for x in fields() if form.sets(x) and not x.get_visible()]
+    sides = {s.ks_name: s.get_visible() for s in sections(form.side)}
+    picked = form.side.get_selected_row()
+    if hidden or lost or not zone.get_visible() or not any(sides.values()) or all(sides.values()) \
+            or picked is None or not picked.get_visible():
+        raise RuntimeError("only what %s sets itself: %d other rows shown, %d of its own hidden, the time zone set just now %s, "
+                           "sections %s, a section chosen that shows: %s"
+                           % (node, len(hidden), len(lost), "shown" if zone.get_visible() else "hidden", sides,
+                              picked is not None and picked.get_visible()))
+    # "Add or remove…" stays when the machine has a list of parts of its own (the fresh network's first machine
+    # at home has: it serves the ring), and goes when it takes every machine's
+    has_own = win.doc.get(node, (form.role_name(), "modules")) is not None
+    if sides.get("parts") != has_own:
+        raise RuntimeError("only what %s sets itself: Add or remove… is %s, its own list of parts: %s"
+                           % (node, "shown" if sides.get("parts") else "hidden", has_own))
+    win.select_scope(master)                    # the choice holds for the next machine
     win.host_stack.set_visible_child_name("settings")
     yield from settled(700)
-    if not win.form.only.get_active():
+    if not win.form.only.get_active() and any(win.form.sets(x) for x in fields()):
         raise RuntimeError("only what it sets itself did not hold for the next machine")
-    win.form.only.set_active(False)
-    yield from settled(300)
-    if [x for x in walk(win.form.page) if hasattr(x, "ks_set") and not x.get_visible()]:
-        raise RuntimeError("with the filter off some settings stay hidden")
+    win.open_settings(node, "base:Network")     # a jump to a section shows it: the filter is off for it
+    yield from settled(700)
+    picked = win.form.side.get_selected_row()
+    if win.form.only.get_active() or picked is None or picked.ks_name != "base:Network" or not picked.get_visible() \
+            or [x for x in fields() if not x.get_visible()]:
+        raise RuntimeError("a jump to %s's Network with the filter on: filter %s, section %r, rows hidden: %d"
+                           % (node, win.form.only.get_active(), getattr(picked, "ks_name", None),
+                              len([x for x in fields() if not x.get_visible()])))
+    win.discard_changes()                       # (the time zone set for the look)
+    yield from settled(400)
     win.host_stack.set_visible_child_name("overview")
 
     at("what the audit of 1 Dec found")         # each of these did nothing, or something else than it said
@@ -488,13 +510,15 @@ def script(win):
             raise RuntimeError("Ctrl+S on Home with a changed access rule: still changed %s, one is at %r"
                                % (sorted(win.area_dirty), win.current_scope))
         BASE[0] = threading.active_count()
-        win.writing = "adding walk-laptop"      # one of the app's own commands writes the file: no save over it
+        win.writers.append("adding walk-laptop")    # one of the app's own commands writes the file: no save over it
+        win.writers.append("saving the access rules")      # (two at once: the first to end does not let the app save)
+        win.writers.remove("saving the access rules")
         quiet = list(win.doc.get("lime", ("quiet",)) or [])
         try:
             kept = win.save()
             win.leave_out("lime", "disk-plain")     # (Leave it out saves by itself: the same)
         finally:
-            win.writing = ""
+            win.writers.remove("adding walk-laptop")
         if kept is not False or list(win.doc.get("lime", ("quiet",)) or []) != quiet:
             raise RuntimeError("the app saved while one of its commands was writing the network's file (Save: %r, Leave it out: %s)"
                                % (kept, win.doc.get("lime", ("quiet",))))

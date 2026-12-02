@@ -623,14 +623,14 @@ class Form:
         side = Gtk.ScrolledWindow(child=self.side, hscrollbar_policy=Gtk.PolicyType.NEVER, width_request=180, vexpand=True)
         column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         column.append(side)
-        self.only = None
+        self.only, self.quiet = None, False
         if scope != "defaults":             # the page's "Only what papaya sets itself"
             self.only = Gtk.CheckButton(active=bool(getattr(win, "settings_only_set", False)), margin_start=10, margin_end=6,
                                         margin_top=6, margin_bottom=8,
                                         tooltip_text="Hides what this machine takes from Settings for every machine")
             self.only.set_child(Gtk.Label(label="Only what %s sets itself" % scope, wrap=True, xalign=0, max_width_chars=18,
                                           css_classes=["caption"]))
-            self.only.connect("toggled", lambda *_: self.show_only(True))
+            self.only.connect("toggled", lambda *_: None if self.quiet else self.show_only(True))
             column.append(Gtk.Separator())
             column.append(self.only)
         self.page = Gtk.Box()               # what the window shows: the sections beside their pages
@@ -669,6 +669,7 @@ class Form:
             if getattr(row, "ks_name", None):
                 rows.append(row)
             row = row.get_next_sibling()
+        rows = [r for r in rows if r.get_visible()] or rows     # (never one that "only what it sets itself" hides)
         pick = next((r for r in rows if r.ks_name == name), rows[0] if rows else None)
         if pick is not None:
             self.side.select_row(pick)
@@ -787,37 +788,55 @@ class Form:
                 row.add_suffix(row.ks_switch)
             else:
                 row.add_suffix(btn)
-        row.ks_set = self.scope != "defaults" and self.current(field) is not None     # (for "Only what it sets itself")
+        row.ks_field = field            # (for "Only what it sets itself")
         return row
+
+    def sets(self, row):
+        """Does this machine set the row's setting itself? Asked of the document, not noted when the row was
+        made: a value typed a moment ago counts."""
+        return self.scope != "defaults" and self.current(row.ks_field) is not None
 
     def show_only(self, said=False):
         """With "Only what it sets itself" ticked: the settings this machine sets, the others hidden, and with
-        them the groups and sections that then hold nothing. Unticked: everything again."""
+        them the groups, sections and headings that then hold nothing. Unticked: everything again. `said`:
+        the person ticked it here (the choice then holds for the next machine too)."""
         if self.only is None:
             return
         only = self.only.get_active()
-        self.win.settings_only_set = only
+        if said:
+            self.win.settings_only_set = only
         sections, row = [], self.side.get_first_child()
         while row is not None:
             if getattr(row, "ks_name", None):
                 sections.append(row)
             row = row.get_next_sibling()
-        if only and not any(getattr(x, "ks_set", False) for s in sections for x in below(self.stack.get_child_by_name(s.ks_name))):
+        role = self.role_name()
+        own_parts = bool(role) and self.doc.get(self.scope, (role, "modules")) is not None   # its own list of parts
+        if only and not own_parts and not any(self.sets(x) for s in sections
+                                              for x in below(self.stack.get_child_by_name(s.ks_name)) if hasattr(x, "ks_field")):
+            # it sets nothing: all of it is shown. Ticked here, that is said and the choice is off; met on
+            # the way from another machine, the choice stays for the next one
             if said:
                 self.win.toast("%s sets nothing itself: all of it is as for every machine" % self.scope)
-            self.only.set_active(False)     # (comes back here with everything shown)
-            return
+                self.win.settings_only_set = False
+            self.quiet = True
+            self.only.set_active(False)
+            self.quiet = False
+            only = False
         for s in sections:
             page, any_group = self.stack.get_child_by_name(s.ks_name), False
+            if s.ks_name == "parts":        # "Add or remove…": there when the machine has a list of its own, as on
+                s.set_visible(not only or own_parts)    # the page; its groups are its own search's to show and hide
+                continue
             for g in [x for x in below(page) if isinstance(x, Adw.PreferencesGroup)]:
-                fields = [x for x in below(g) if hasattr(x, "ks_set")]
+                fields = [x for x in below(g) if hasattr(x, "ks_field")]
                 for x in fields:
-                    x.set_visible(not only or x.ks_set)
-                for fold in [x for x in below(g) if isinstance(x, Adw.ExpanderRow) and not hasattr(x, "ks_set")]:
-                    inner = [x for x in below(fold) if hasattr(x, "ks_set")]
+                    x.set_visible(not only or self.sets(x))
+                for fold in [x for x in below(g) if isinstance(x, Adw.ExpanderRow) and not hasattr(x, "ks_field")]:
+                    inner = [x for x in below(fold) if hasattr(x, "ks_field")]
                     if inner:               # rows folded away ("For its next install"): the fold goes with them
-                        fold.set_visible(not only or any(x.ks_set for x in inner))
-                shown = not only or any(x.ks_set for x in fields)
+                        fold.set_visible(not only or any(self.sets(x) for x in inner))
+                shown = not only or any(self.sets(x) for x in fields)
                 g.set_visible(shown)
                 any_group = any_group or shown
             s.set_visible(any_group)
@@ -2440,20 +2459,21 @@ class AccessDialog(Area):
             return
         path, cli, steps = self.win.doc.path, self.win.cli, [("access", a) for a in calls] + [("onion", a) for a in tor]
         self.win.toast("Saving…")
-        self.win.writing = "saving the access rules"    # (the app does not save its older copy over the file meanwhile)
+        mine = "saving the access rules"                # (the app does not save its older copy over the file meanwhile)
+        self.win.writers.append(mine)
 
         def work():
             for cmd, args in steps:
                 rc, out, err = run_cli(cli, [cmd, path] + args)
                 if rc != 0:
                     why = "%s: %s" % (args[0], (err.strip().splitlines() or ["not saved"])[-1].replace("error: ", ""))
-                    GLib.idle_add(lambda: (setattr(self.win, "writing", ""), self.win.toast(why), False)[2])
+                    GLib.idle_add(lambda: (self.win.writers.remove(mine), self.win.toast(why), False)[2])
                     return
             GLib.idle_add(saved)
 
         def saved():
             here = self.win.current_scope               # (saved from the bar or with Ctrl+S, one may be anywhere)
-            self.win.writing = ""
+            self.win.writers.remove(mine)
             self.close()
             if self.win.doc.dirty:                      # typed in the seconds this took: said, not dropped without a word
                 self.win.toast("The settings changed meanwhile were not saved", "warn",
@@ -2499,7 +2519,8 @@ class SourcesDialog(Area):
             return
         path = self.win.doc.path
         self.set_child(Adw.StatusPage(title=what, child=Gtk.Spinner(spinning=True, halign=Gtk.Align.CENTER)))
-        self.win.writing = what.rstrip("… ").lower() if what else "changing the module sources"
+        mine = what.rstrip("… ").lower() if what else "changing the module sources"
+        self.win.writers.append(mine)
 
         def work():
             rc, out, err = run_cli(self.win.cli, ["sources", path] + args, timeout=600)
@@ -2507,7 +2528,22 @@ class SourcesDialog(Area):
                               for line in (out + err).strip().splitlines())
 
             def done():
-                self.win.writing = ""
+                self.win.writers.remove(mine)
+                if rc == 0 and self.win.doc.dirty and self.win.doc.path == path:
+                    # settings changed while it ran: they stay, and get what the command wrote (the sources are
+                    # one key of the file); read again, they were gone without a word
+                    try:
+                        now = FleetDoc(path).data.get("module_sources")
+                    except Exception:   # noqa: BLE001
+                        now = self.win.doc.data.get("module_sources")
+                    if now:
+                        self.win.doc.data["module_sources"] = now
+                    else:
+                        self.win.doc.data.pop("module_sources", None)
+                    self.win.load_schema()
+                    self.load(said=text + ("" if args[0] == "remove" or " already" in text else
+                                           "\nThe machines that use its modules take the change with their next apply."))
+                    return False
                 if rc == 0:
                     self.win.open_path(path, sync=False)
                     self.win.sync(False, True)
@@ -4944,13 +4980,14 @@ class DeviceDialog(Area):
         is lost and nothing written is overwritten later. then(rc, last line said, stderr, written)."""
         win, path = self.win, self.win.doc.path
         had = name in self.clients()
-        win.writing = "%s %s" % ("adding" if added else "removing", name)
+        mine = "%s %s" % ("adding" if added else "removing", name)
+        win.writers.append(mine)
 
         def work():
             rc, out, err = run_cli(win.cli, args, timeout=180)
 
             def done():
-                win.writing = ""
+                win.writers.remove(mine)
                 try:                    # (it can have written the file and still have failed: its place on the VPN)
                     has = name in (FleetDoc(path).data.get("clients") or {})
                 except Exception:       # noqa: BLE001
@@ -4982,8 +5019,8 @@ class DeviceDialog(Area):
         failed = failed or win.toast
         if win.doc.dirty:               # the command writes the file, and the app reads it again
             return failed("Save your changes first.")
-        if getattr(win, "writing", ""):
-            return failed("Wait a moment: %s." % win.writing)
+        if win.writing():
+            return failed("Wait a moment: %s." % win.writing())
         if name in self.clients():
             return failed("%s is a computer of the network already." % name)
         if name in win.doc.hosts():
@@ -5015,9 +5052,11 @@ class DeviceDialog(Area):
 
         def work():
             rc, out, err = run_cli(win.cli, ["control", "order", path, name, what], timeout=300)
-            lines = [x.replace(":: ", "", 1).replace("error: ", "", 1) for x in (out + err).strip().splitlines() if x.strip()]
+            # (what came of it is the last line on stdout; stderr has notes too, the reason only when stdout has nothing)
+            lines = [x.replace(":: ", "", 1).replace("error: ", "", 1).replace("warning: ", "", 1)
+                     for x in (out.strip().splitlines() or err.strip().splitlines()) if x.strip()]
             said = lines[-1] if lines else "%s: the control node did not answer" % name
-            if "join it first" in said or "belongs to no control node" in said:
+            if "join it first" in said or "joined to no control node" in said:
                 said = "An order goes through the control node, which this network does not have here (Controllers)"
             GLib.idle_add(lambda: (win.toast(said, None if rc == 0 else "warn"), False)[1])
         threading.Thread(target=work, daemon=True).start()
@@ -5038,8 +5077,8 @@ class DeviceDialog(Area):
         win, path = self.win, self.win.doc.path
         if win.doc.dirty:
             return win.toast("Save your changes first")
-        if getattr(win, "writing", ""):
-            return win.toast("Wait a moment: %s." % win.writing)
+        if win.writing():
+            return win.toast("Wait a moment: %s." % win.writing())
 
         def then(rc, why, err, written):
             if rc != 0 and not written:
@@ -5491,6 +5530,7 @@ class Window(Adw.ApplicationWindow):
         self.generation = 0       # one per fleet opened: an answer about the previous one is dropped
         self.watching, self.watcher, self.watch_due, self.last_poll = None, None, False, 0     # control watch
         self.following = False    # a fetch after the control node said something changed (follow_there)
+        self.writers = []         # the app's own commands that write the network's file right now (writing())
         self.emergencies = []     # the control node's emergencies: [{key, text, since, by}]
         self.busy = False
         self._pulse = None
@@ -6213,11 +6253,13 @@ class Window(Adw.ApplicationWindow):
             # made in it (Devices after a computer was added) kept the gap: no "Who is it for?"
             self.status, self.fleet_info, self.live, self.last_seen, self.store = {}, {}, {}, {}, {}
             self.checked = None
-        else:                   # (a machine removed and added again under its name is a new one, not the one seen before)
+        else:                   # (a machine removed and added again under its name is a new one, not the one seen
+            # before. A master's standby is no machine of the file and stays: the listing names it)
             hosts = set(self.doc.hosts())
-            for known in (self.status, self.live, self.last_seen):
-                for name in [x for x in known if x not in hosts]:
-                    del known[name]
+            for name in [x for x in set(self.last_seen) | set(self.live) | set(self.status)
+                         if x not in hosts and not (self.status.get(x) or {}).get("standby_of")]:
+                for known in (self.last_seen, self.live, self.status):
+                    known.pop(name, None)
         self.undo_discard = None        # what Discard kept for its Undo belongs to the file as it was
         self.current_scope = None
         recent = [path] + [p for p in load_recent() if p != path]
@@ -6253,11 +6295,16 @@ class Window(Adw.ApplicationWindow):
         os.makedirs(folder, mode=0o700, exist_ok=True)
         SetupWizard(self, os.path.join(folder, "fleet.yaml"), json.loads(out)).present(self)
 
+    def writing(self):
+        """What writes the network's file right now ("adding annas-laptop"), or "": while one of the app's own
+        commands does, the app does not save its older copy over the file."""
+        return ", ".join(self.writers)
+
     def save(self):
         if not self.doc.path:
             return False
-        if getattr(self, "writing", ""):    # a command of the app writes the file right now: saving would put the older copy over it
-            self.toast("The network's file is being changed (%s). Save again when that is done." % self.writing)
+        if self.writing():
+            self.toast("The network's file is being changed (%s). Save again when that is done." % self.writing())
             return False
         self.undo_discard = None        # (what was saved now would be undone with it)
         try:
@@ -6887,8 +6934,8 @@ class Window(Adw.ApplicationWindow):
         if self.doc.dirty:
             self.toast("Save your other changes first")
             return
-        if getattr(self, "writing", ""):
-            self.toast("The network's file is being changed (%s). Try again when that is done." % self.writing)
+        if self.writing():
+            self.toast("The network's file is being changed (%s). Try again when that is done." % self.writing())
             return
         now = list(self.doc.get(host, ("quiet",)) or [])
         if key in now:
@@ -7227,6 +7274,8 @@ class Window(Adw.ApplicationWindow):
     def open_settings(self, scope, section):
         """A machine's settings (or every machine's) at one of their sections."""
         self.settings_section = section
+        # (a jump to a setting shows it: "only what it sets itself" would hide the one that was asked for)
+        self.settings_only_set = False
         if scope == "defaults":
             if self.current_scope == "defaults":
                 self.defaults_form.select(section)
@@ -7236,6 +7285,8 @@ class Window(Adw.ApplicationWindow):
         self.select_scope(scope)
         self.host_stack.set_visible_child_name("settings")
         if self.form_scope == scope:
+            if self.form.only is not None and self.form.only.get_active():
+                self.form.only.set_active(False)
             self.form.select(section)
 
     def find_index(self):
@@ -8874,7 +8925,8 @@ class Window(Adw.ApplicationWindow):
             # one job at a time. The press was dropped without a word: a button pressed during an
             # apply did nothing and said nothing (the review of 1 Dec 2026)
             running = (getattr(self, "_busy_msg", "") or "Something").rstrip("… .")
-            self.toasts.add_toast(Adw.Toast.new("%s is still running. Press this again when it is done." % running))
+            self.toasts.add_toast(Adw.Toast(title="%s is still running. Press this again when it is done." % running,
+                                            use_markup=False))
             return
         args = self.via_control_node(args) or args
         # several machines at once: the kiwi fills by the machine (each says ":: NAME: applied")
@@ -9019,7 +9071,8 @@ class Window(Adw.ApplicationWindow):
         return False
 
     def toast(self, text, kind=None, hint=""):
-        self.toasts.add_toast(Adw.Toast.new(text))
+        # (plain text: a line of kiwi-server with "<fleet>" or "&" in it came up empty as markup)
+        self.toasts.add_toast(Adw.Toast(title=text, use_markup=False))
         self.remember(text, kind, hint)
 
     def remember(self, text, kind=None, hint=""):

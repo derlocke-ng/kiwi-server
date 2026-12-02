@@ -53,11 +53,13 @@
   commands now run in a network namespace with nothing in it (bwrap, or `unshare`); where neither
   can make one, the preview refuses and the test is skipped, except in CI. `tools/gui-preview.py`
   asks the questions the same way.
-- **A machine can be added to a network that has a person's computer.** `client add` writes
+- **Machines come and go in a network that has a person's computer.** `client add` writes
   `clients:` at the end of the file, and adding a machine wanted `hosts:` to be the last section:
   from the first person's computer on, `kiwi-server add`, *Take in a waiting machine* and *Add a
   machine* in the app and on the page ended with "hosts: is not the fleet file's last section"
-  (since 2.329.0). The machine now goes to the end of `hosts:`, wherever that is.
+  (since 2.329.0). The machine's whole block now goes to the end of `hosts:`, wherever that is,
+  and only when the file then says what it said before plus the machine. Taking the last machine
+  out of such a file cut `clients:` off with it; it stays.
 
 ## 2.332.0 — people's computers: install media, managed computers, the kill switch's policy
 

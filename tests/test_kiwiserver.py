@@ -4036,6 +4036,23 @@ class TestSetup(Base):
         with open(dest) as fh:
             text = fh.read()
         self.assertIn("# a comment at the end stays", text)
+        # a person's computer puts `clients:` at the file's end; a machine is still added, into hosts:
+        # (it was refused: "hosts: is not the fleet file's last section")
+        with open(dest, "a") as fh:
+            fh.write("\n# the people's computers\nclients:\n  annas-laptop: {}\n")
+        rc, _out, err = self.run_cli("add", dest, "node", "after-a-client")
+        self.assertEqual(rc, 0, err)
+        with open(dest) as fh:
+            after = fh.read()
+        data = yaml.safe_load(after)
+        self.assertEqual(list(data)[-1], "clients")
+        self.assertEqual(data["clients"], {"annas-laptop": {}})
+        self.assertEqual(data["hosts"]["after-a-client"]["role"], "node")
+        self.assertEqual(set(data["hosts"]), set(yaml.safe_load(text)["hosts"]) | {"after-a-client"})
+        self.assertLess(after.index("  after-a-client:"), after.index("# the people's computers"))
+        self.assertIn("# a comment at the end stays", after)
+        with open(dest, "w") as fh:
+            fh.write(text)                  # (as it was, for what follows)
         hosts = yaml.safe_load(text)["hosts"]
         node, master = hosts[setupmod.NODES[1]], hosts[setupmod.MASTERS[1]]
         self.assertEqual((node["role"], node["node"]["preset"]), ("node", "minimal"))

@@ -98,6 +98,40 @@ builds on its newest copy: that is the one writer in practice, so the only
 question left is one setting changed on both sides. Sending single settings
 instead of the file is not needed for that and is not built.
 
+### 1b. The fleet file becomes import and export (decided 2 December 2026)
+
+The owner, 2 December: the system outgrew one file. More and more of it is worked out
+(where a machine stands, its addresses, its desktops), and about a dozen commands still
+change the file as text: `add`, `remove`, `client`, `access`, `mtu`, `federate`,
+`secrets keep`, `sources`, the page's settings. The bugs of 1 and 2 December
+(#462 to #471) all came from that. So:
+
+- **The truth is the control node's data**, in its encrypted store: what a person decided
+  for each machine, the defaults, the desktops, the partners. Every change goes through
+  one API and is checked setting by setting; the page, the apps and the command line send
+  the same changes. kiwi-server without a control node is its own writer, with the same
+  code (the control node is preferred; the apps are its frontends).
+- **Nothing observed goes in**: where a machine stands, its addresses and MACs, who
+  reports from where. That is the control node's own knowledge, from the reports.
+- **The YAML stays as a format, not as the truth**: `init --from FILE` starts a network
+  from one (for people who prefer the command line and files), `export` writes the whole
+  in readable form (git, review, backup), `import` shows what would change and then
+  applies it as changes. Recovery keeps working from the encrypted copy every computer
+  holds.
+- **Comments written by hand are lost**: an export is generated (the owner's yes, 2
+  December).
+- **The loose files go into the same store**: `federation.yaml`, the MAC list, the state
+  files, the pieces under `secrets/`.
+
+The renderer does not change: it works on the data already, not on the text. The order:
+
+1. Every change through one function that changes the data and checks it; no command
+   edits the file's text any more. The file is still written, from the data.
+2. The data moves into the control node's store; the file is written only by `export`.
+3. `init --from`, `export` and `import`; the commands that take a file path take the
+   network instead.
+4. The loose files into the store.
+
 ### 2. Permissions: a part runs only while its machine may run it
 
 - For a part that can run on more than one machine (it has a standby), the

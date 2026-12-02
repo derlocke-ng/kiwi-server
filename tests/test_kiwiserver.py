@@ -8220,6 +8220,53 @@ class TestManage(Base):
             setupmod.add_host(path, "plum", "node", "minimal")
         self.assertEqual(open(path).read(), odd)
 
+    def test_a_machine_is_written_only_into_a_file_that_then_reads_as_before_plus_it(self):
+        """2 Dec 2026: with `hosts:` as the last section the block was put at the file's end unchecked.
+        With the machines on one line, or their names indented by four, the file no longer read
+        (since 2.47.0). And after the last machine was taken out (`hosts: {}`) none could be added."""
+        import yaml
+        path = os.path.join(self.tmp, "f.yaml")
+        for odd in ("defaults:\n  domain: home\nhosts: {lime: {role: node, node: {preset: minimal}}}\n",
+                    "defaults:\n    domain: home\nhosts:\n    lime:\n        role: node\n        node:\n            preset: minimal\n",
+                    "defaults:\n  domain: home\nhosts: [lime]\n"):
+            write(path, odd)
+            with self.assertRaises(KiwiError) as e:
+                setupmod.add_host(path, "plum", "node", "minimal")
+            self.assertIn("  plum:" if "[" not in odd else "machines by name", str(e.exception))     # with the block to put there
+            self.assertEqual(open(path).read(), odd)                # nothing written
+            if "[" in odd:
+                with self.assertRaises(KiwiError):
+                    setupmod.remove_host(path, "lime")
+        # the last machine out and one in again: hosts: last, with a section after it, with a comment
+        for tail in ("", "\n# the people's computers\nclients:\n  annas-laptop: {}\n"):
+            head = "# a network\ndefaults:\n  domain: home\nhosts:\n"
+            write(path, head + "  lime:\n    role: node\n    node:\n      preset: minimal\n" + tail)
+            setupmod.remove_host(path, "lime")
+            self.assertEqual(open(path).read(), "# a network\ndefaults:\n  domain: home\nhosts: {}\n" + tail.lstrip("\n"))
+            setupmod.add_host(path, "plum", "node", "minimal")
+            text = open(path).read()
+            data = yaml.safe_load(text)
+            self.assertEqual(list(data["hosts"]), ["plum"])
+            self.assertEqual(data["hosts"]["plum"]["node"]["preset"], "minimal")
+            self.assertEqual(data.get("clients"), yaml.safe_load(head + tail).get("clients"))
+            self.assertTrue(text.startswith(head + "  plum:\n"), text)
+            self.assertTrue(text.endswith(tail.lstrip("\n")), text)
+        write(path, "defaults:\n  domain: home\nhosts: {}   # none yet\n")
+        setupmod.add_host(path, "strudel", "master", address="203.0.113.10")
+        text = open(path).read()
+        self.assertTrue(text.startswith("defaults:\n  domain: home\nhosts:   # none yet\n  strudel:\n"), text)
+        self.assertEqual(yaml.safe_load(text)["hosts"]["strudel"]["master"]["vpn-server"], {"wg_host": "203.0.113.10"})
+        # a machine whose name is written in quotes is there, and is not taken out as text
+        quoted = 'defaults:\n  domain: home\nhosts:\n  "lime":\n    role: node\n  fig:\n    role: node\n'
+        write(path, quoted)
+        with self.assertRaises(KiwiError) as e:
+            setupmod.remove_host(path, "lime")
+        self.assertIn("by hand", str(e.exception))
+        self.assertNotIn("there is no host", str(e.exception))
+        self.assertEqual(open(path).read(), quoted)
+        setupmod.remove_host(path, "fig")
+        self.assertEqual(yaml.safe_load(open(path).read())["hosts"], {"lime": {"role": "node"}})
+
     def test_enroll_refusals(self):
         api = FakeWgEasy("other")
         self.addCleanup(api.stop)

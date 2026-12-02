@@ -134,9 +134,11 @@ only you can look it up (the router's page lists it):
 `next fleet.yaml papaya --at 192.168.1.50`. With `--set-up` it only gives the
 machine its key and sets it up, and never makes install media or installs
 anything (with `--yes` alone, a rented server that does not answer is
-installed anew at its hoster). A machine installed encrypted waits at its
-first start for the one-time key of its install media; `next` gives it that
-key first, and its next run sets the machine up. By hand, the steps are:
+installed anew at its hoster). A machine installed encrypted
+waits at its first start for the one-time key of its install media; `next`
+gives it that key first, and its next run sets the machine up. The app's
+*Getting started* does the same steps, and follows up by itself a minute
+after the key. By hand, the steps are:
 
 ```bash
 kiwi-server list fleet.yaml     # every host, where it stands and what comes next

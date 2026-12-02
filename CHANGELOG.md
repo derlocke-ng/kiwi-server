@@ -167,6 +167,15 @@
   only its master so far): the block was written without a gateway and did not validate. The
   router of this computer's own home network is now taken when the address is in it. Where this
   computer knows none (a control node's container), the block is written as before.
+- **Slips in a fleet file kept by hand are said in words.** A typo in a machine's role
+  (`role: nodes`), or `role:` left empty: `validate` said so, and `list`, which the app and the
+  control page read, ended in a Python error (KeyError). A section left empty (`network:` or
+  `unlock:` with its lines deleted or commented out) or written as one value (`unlock: away`,
+  `node: cloud`) ended `validate`, `list` and `status` in one (AttributeError). An empty section
+  now counts as not written; any other kind is said with its place, as in "hosts.plum.unlock holds
+  its settings on lines under it (a mapping); it is written as the value "away"". A value of the
+  wrong kind deeper inside (a number where a list of rings belongs) can still end in a Python
+  error.
 - **An *Address range* that is no range is said in words.** The setting takes any text; one
   without a dash, or with an end that is no address, ended every command in a Python error, and
   the control page showed "ValueError: not enough values to unpack" for it.

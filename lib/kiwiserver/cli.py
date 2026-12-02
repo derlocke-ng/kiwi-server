@@ -4056,8 +4056,12 @@ def cmd_take_in(args):
     fleet_dir = os.path.dirname(fleet_path)
     fleet, _roles, _ms = load(args)
     domain = str(fleet.defaults.get("domain") or "")
+    # what adding it would refuse (its name, its address, a router's address nobody knows), said before
+    # the machine is told anything: one that was taken in and then refused waits until it is restarted
+    setupmod.add_home_machine(fleet_path, args.preset, (args.address or "").strip(), args.name or "", target="coreos",
+                              gateway=args.gateway or "", dry=True)
     address, name = controlmod.starter_handshake(fleet_path, fleet_dir, args.address, args.code, args.preset, args.name or "", domain)
-    name = setupmod.add_home_machine(fleet_path, args.preset, address, name, target="coreos")
+    name = setupmod.add_home_machine(fleet_path, args.preset, address, name, target="coreos", gateway=args.gateway or "")
     util.say("%s: taken in at %s; now it is set up" % (name, address))
     args.host, args.new_host_key = name, False
     setattr(args, "as", "core@%s" % address)
@@ -7546,6 +7550,8 @@ def build_parser():
     s.add_argument("--preset", required=True, choices=sorted(_setupmod.PRESETS), help="what it does: %s" %
                    "; ".join("%s: %s" % kv for kv in sorted(_setupmod.PRESETS.items())))
     s.add_argument("--name", help="its name in the network (made up when left out)")
+    s.add_argument("--gateway", metavar="ADDR", help="your router's address, when no machine of the network names it yet "
+                                                     "and this computer does not stand in that home network")
     s = sub("watch", cmd_watch); s.add_argument("fleet"); s.add_argument("hosts", nargs="*")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the one host given, instead of admin@hostname")
     s.add_argument("--once", action="store_true", help="one look, then exit (what the timer runs)")

@@ -157,6 +157,9 @@ page's address, as on Machines: `group:staff`, a part of a name, or the start of
 
 "Add a machine" under the list adds another one. A machine without a fixed
 address is set up at the address your router gave it; the page asks for it.
+A fixed address needs your router's address too: it is taken from the machines
+the network has, and while none of them names it the form asks for it
+("Your router's address").
 
 **A network without a master** ("No master yet" in the first questions): its machines
 are off the VPN and answer at their fixed addresses at home; the first one answers for
@@ -169,12 +172,17 @@ the master first, then each machine's place on the VPN and its setup.
 home network, and its screen shows its address and a setup code. On Machines, "Take in a machine": type both, say what it does, and "Take it in". The
 code shows that you are at that machine; the control page hands it the network's key
 and sets it up, and the starter's own page goes away. It keeps the address it has, as a
-fixed one, and its disk is not encrypted (the starter installed it already). The app
+fixed one, and its disk is not encrypted (the starter installed it already). While no
+machine of the network names the router, the form asks for the router's address as well;
+what is missing is said before the machine is told anything. The app
 does the same (menu, "Take in a waiting machine…"), and so does a terminal:
 
 ```bash
 kiwi-server take-in ~/kiwi/fleet.yaml 192.168.1.40 --code abcd-1234 --preset cloud
 ```
+
+`--gateway 192.168.1.1` gives the router's address there. From a computer in the same
+home network it is not needed: its own router is taken.
 
 Install media hold the machine's keys, so they are made in memory and never on this
 machine's disk: they are gone after a restart and after the machine is set up, and

@@ -8563,6 +8563,15 @@ class Window(Adw.ApplicationWindow):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         for w in (address, code, does, name):
             box.append(w)
+        # the router's address, asked for only while no machine of the network names it: the machine keeps
+        # the address it has, and a fixed address needs its router's too
+        raw_hosts = self.doc.data.get("hosts") if isinstance(self.doc.data.get("hosts"), dict) else {}
+        known = any(isinstance(h, dict) and isinstance(h.get("network"), dict) and h["network"].get("gateway")
+                    for h in raw_hosts.values())
+        router = Gtk.Entry(placeholder_text="Your router's address, like 192.168.1.1", visible=not known,
+                           tooltip_text="No machine of this network says where the router is yet. Left empty, this "
+                                        "computer's own router is taken when the machine is in its network")
+        box.append(router)
         dlg.set_extra_child(box)
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("take", "Take it in")
@@ -8576,6 +8585,8 @@ class Window(Adw.ApplicationWindow):
                     "--preset", self.PRESETS[does.get_selected()][0]]
             if name.get_text().strip():
                 args += ["--name", name.get_text().strip().lower()]
+            if router.get_visible() and router.get_text().strip():
+                args += ["--gateway", router.get_text().strip()]
             path = self.doc.path
             self._after_spawn = lambda: self.open_path(path, sync=False)        # the fleet file has the new machine
             self.spawn(args, "Taking in the machine at %s…" % address.get_text().strip())

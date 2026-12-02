@@ -20,9 +20,7 @@ error:
 
 Without a part: all five, each for N seconds (default 90). It found (2 Dec 2026) that an "Address
 range" that is no range ended every command in a Python error, and that an empty `network:` or
-`unlock:` and a typo in `role:` did so too. One thing it steps around, because it is known and
-not decided: a machine added with a fixed address where no machine names the router (written
-without a gateway).
+`unlock:` and a typo in `role:` did so too.
 """
 import collections, importlib.util, json, os, random, re, shutil, sys, tempfile, time, traceback
 here = os.path.dirname(os.path.abspath(__file__))
@@ -135,6 +133,11 @@ def machines():
         steps = []
         if router:
             steps += [("a machine with a fixed address", fixed(77)), ("a Debian machine with a fixed address", fixed(78, "debian"))]
+        else:       # no machine names the router: it is asked for (without it: refused in words), then every machine has it
+            gw = a["lan_gateway"]
+            steps += [("a machine with a fixed address, the router's not given", fixed(76)),
+                      ("a machine with a fixed address and the router's", lambda: setup.add_home_machine(path, "minimal", "%s.77" % net3, "", "", gw)),
+                      ("a Debian machine with a fixed address", fixed(78, "debian"))]
         if alone:
             steps.append(("a master for a network that had none", lambda: run_cli("add", path, "master", "--address", "203.0.113.10")))
         else:
@@ -143,13 +146,11 @@ def machines():
                       ("a person's computer", lambda: run_cli("client", "add", path, "annas-laptop")),
                       ("a managed computer", lambda: run_cli("client", "add", path, "office-pc", "--managed"))]
         steps.append(("a machine on the router's address", lambda: setup.add_home_machine(path, "minimal", "", "", pick("", "debian"))))
-        if router:
-            steps.append(("a starter's machine taken in", fixed(79, "coreos")))
+        steps.append(("a starter's machine taken in", fixed(79, "coreos")))
         steps.append(("a machine taken out", lambda: setup.remove_host(path, pick(*[h for h, v in hosts_of(path).items() if v.get("role") != "master"]))))
         if not alone:
             steps.append(("a person's computer taken out", lambda: run_cli("client", "remove", path, "annas-laptop")))
-        if router:
-            steps.append(("a machine added again", fixed(80)))
+        steps.append(("a machine added again", fixed(80)))
         for label, do in steps:
             step("machines", label, path, do, a)
         counts["machines: networks"] += 1

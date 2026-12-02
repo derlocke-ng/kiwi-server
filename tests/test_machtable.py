@@ -8,7 +8,7 @@ from kiwiserver import machtable as mt  # noqa: E402
 
 
 def m(name, state="ok", site="home", **kw):
-    d = {"name": name, "state": state, "site": site, "role": "node", "kind": "Home server (node)", "modules": [], "phase": "applied"}
+    d = {"name": name, "state": state, "site": site, "role": "node", "kind": "Node", "modules": [], "phase": "applied"}
     d.update(kw)
     return d
 

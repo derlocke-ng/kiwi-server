@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A node is called Node.** The Machines table, a machine's page and the settings said "Home
+  server (node)" where the master is "Master"; with a role of its own, "Node (gateway)" and
+  "Node (cloud)".
+- **A fixed address asks for the router's address when nobody knows it.** A machine added or
+  taken in with a fixed address takes the router from the machines the network has, or from this
+  computer's own home network. Where neither knows it (the control page, in a network of a master
+  only), the machine was written without a gateway and the network no longer validated. *Add a
+  machine* and *Take in a machine* on the control page, *Take in a waiting machine* in the app
+  and `kiwi-server take-in --gateway` now ask for it there, and say what is missing before a
+  waiting machine is told anything.
 - **A part with a setting of its own can be switched off.** Tick Pastebin, give it a title,
   untick it again: the control page refused that ("module paste is not enabled here; add it to
   modules:") on every enrolled machine, and in a network the first run made nobody could switch

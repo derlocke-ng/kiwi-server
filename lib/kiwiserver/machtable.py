@@ -30,8 +30,9 @@ KEYS = ("state", "site", "part", "role")
 MASTERS = "Masters"
 
 # what a machine is, in words: the page and the app say the same
-KIND = {"master": "Master", "node": "Home server (node)", "node-gw": "Home server and gateway",
-        "node-cloud": "Home server", "bare": "Bare machine"}
+# what kind of machine it is, in the project's own words (the owner, 2 Dec 2026: "Master is named
+# Master … but nodes are called Home server (node); why not just call it what it is, a node")
+KIND = {"master": "Master", "node": "Node", "node-gw": "Node (gateway)", "node-cloud": "Node (cloud)", "bare": "Bare machine"}
 
 
 def kind(role, standby_of=""):

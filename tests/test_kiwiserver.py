@@ -3201,15 +3201,28 @@ class TestSetup(Base):
         setupmod.add_home_machine(path, "minimal", "", "lime")                        # none needed without a fixed address
         self.assertEqual(errors(path), [])
         # an address outside this computer's home network, or a computer that knows no router (a control
-        # node's container): as before, written without one (nothing here asks for the router's address)
+        # node's container): the person is asked for the router's address, and nothing is written without it
         rc, err, path = made(dict(base, nodes=[]), "master-only-2")
+        before = util.read_text(path)
         with mock.patch.object(setupmod, "detect", lambda probe=True: {"subnet": "192.168.1.0/24", "gateway": "192.168.1.1"}):
-            setupmod.add_home_machine(path, "cloud", "10.1.2.3", "plum")
+            with self.assertRaisesRegex(KiwiError, "needs your router's address"):
+                setupmod.add_home_machine(path, "cloud", "10.1.2.3", "plum")
         with mock.patch.object(setupmod, "detect", lambda probe=True: {"subnet": "", "gateway": ""}):
-            setupmod.add_home_machine(path, "cloud", "10.1.2.4/16", "fig", "coreos")      # as take-in adds one
+            with self.assertRaisesRegex(KiwiError, "needs your router's address"):
+                setupmod.add_home_machine(path, "cloud", "10.1.2.4/16", "fig", "coreos")      # as take-in adds one
+            with self.assertRaisesRegex(KiwiError, "looks like 192.168.1.1"):
+                setupmod.add_home_machine(path, "cloud", "10.1.2.4/16", "fig", "coreos", "router")
+            with self.assertRaisesRegex(KiwiError, "not in the machine's network"):
+                setupmod.add_home_machine(path, "cloud", "10.1.2.4/24", "fig", "coreos", "10.1.9.1")
+            self.assertEqual(setupmod.add_home_machine(path, "cloud", "10.1.2.4/16", "fig", "coreos", "10.1.0.1", dry=True), "fig")
+            self.assertEqual(util.read_text(path), before)                                # a dry run writes nothing
+            setupmod.add_home_machine(path, "cloud", "10.1.2.4/16", "fig", "coreos", "10.1.0.1")
+            setupmod.add_home_machine(path, "minimal", "", "lime")                        # no fixed address: nothing asked
         hosts = yaml.safe_load(util.read_text(path))["hosts"]
-        self.assertEqual((hosts["plum"]["network"], hosts["fig"]["network"]),
-                         ({"dhcp": False, "address": "10.1.2.3/24"}, {"dhcp": False, "address": "10.1.2.4/16"}))
+        self.assertEqual(hosts["fig"]["network"], {"dhcp": False, "address": "10.1.2.4/16", "gateway": "10.1.0.1"})
+        self.assertEqual(setupmod.router_on_record(yaml.safe_load(util.read_text(path))), "10.1.0.1")
+        self.assertEqual(setupmod.router_on_record(yaml.safe_load(before)), "")
+        self.assertEqual(errors(path), [])
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_list_says_a_role_nobody_knows_in_words(self):
@@ -5135,13 +5148,21 @@ class TestOnion(Base):
                 mock.patch.object(c, "start", lambda action, hosts, user="admin", at="", **k: started.append((action, hosts, at)) or "job1"):
             with self.assertRaisesRegex(KiwiError, "An address looks like"):
                 c.take_in("kiwi.local", "abcd-1234", "cloud")
+            # it keeps the address it has, and a fixed address needs the router's: no machine of this network
+            # names one, and a control node's container knows none. Asked for, before the stick is told anything
+            # (2 Dec 2026: it was written without a gateway, and the job that takes it over refused the file)
+            with self.assertRaisesRegex(KiwiError, "needs your router's address"):
+                c.take_in("192.168.1.40", "abcd-1234", "cloud", "fig", ask=ask)
+            with self.assertRaisesRegex(KiwiError, "not in the machine's network"):
+                c.take_in("192.168.1.40", "abcd-1234", "cloud", "fig", ask=ask, gateway="192.168.7.1")
+            self.assertEqual(asked, [])
             with self.assertRaisesRegex(KiwiError, "not the code"):
-                c.take_in("192.168.1.40", "0000-0000", "cloud", ask=ask)
+                c.take_in("192.168.1.40", "0000-0000", "cloud", ask=ask, gateway="192.168.1.1")
             self.assertNotIn("192.168.1.40", util.read_text(f.path))                      # nothing added for a wrong code
-            self.assertEqual(c.take_in("192.168.1.40", "abcd-1234", "cloud", "fig", ask=ask), "job1")
+            self.assertEqual(c.take_in("192.168.1.40", "abcd-1234", "cloud", "fig", ask=ask, gateway="192.168.1.1"), "job1")
         self.assertEqual(asked[-1][1]["key"], "ssh-ed25519 AAAAfleetkey kiwi")
         host = yaml.safe_load(util.read_text(f.path))["hosts"]["fig"]
-        self.assertEqual((host["target"], host["network"]["address"], host["network"]["dhcp"]), ("coreos", "192.168.1.40/24", False))
+        self.assertEqual((host["target"], host["network"]), ("coreos", {"dhcp": False, "address": "192.168.1.40/24", "gateway": "192.168.1.1"}))
         self.assertNotIn("disk", host)                                                   # installed already
         self.assertIn("192.168.1.40 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGs4vbpNsh2Aj9dKc6cTz1lMvqyhSTQh7aY0n8b2qJ3M", util.read_text(os.path.join(sec, "known_hosts")))
         self.assertEqual(started, [("adopt", ["fig"], "192.168.1.40")])
@@ -5190,15 +5211,20 @@ class TestOnion(Base):
         def adopt(args):
             adopted.append((args.host, getattr(args, "as"), args.key))
         with mock.patch.object(controlmod, "_ask_starter", ask), mock.patch.object(cli, "cmd_adopt", adopt):
-            rc, out, err = TestManage.run_cli(self, "take-in", f.path, "192.168.1.40", "--code", "0000-0000", "--preset", "cloud")
+            rc, out, err = TestManage.run_cli(self, "take-in", f.path, "192.168.1.40", "--code", "abcd-1234", "--preset", "cloud")
+            self.assertNotEqual(rc, 0)
+            self.assertIn("needs your router's address", out + err)                      # asked for, and the machine
+            self.assertEqual(asked, [])                                                   # was told nothing yet
+            rc, out, err = TestManage.run_cli(self, "take-in", f.path, "192.168.1.40", "--code", "0000-0000", "--preset", "cloud",
+                                              "--gateway", "192.168.1.1")
             self.assertNotEqual(rc, 0)
             self.assertIn("not the code", out + err)
             self.assertNotIn("192.168.1.40", util.read_text(f.path))                      # nothing added for a wrong code
             rc, out, err = TestManage.run_cli(self, "take-in", f.path, "192.168.1.40", "--code", "abcd-1234",
-                                              "--preset", "cloud", "--name", "fig")
+                                              "--preset", "cloud", "--name", "fig", "--gateway", "192.168.1.1")
             self.assertEqual(rc, 0, out + err)
         host = yaml.safe_load(util.read_text(f.path))["hosts"]["fig"]
-        self.assertEqual((host["target"], host["network"]["address"]), ("coreos", "192.168.1.40/24"))
+        self.assertEqual((host["target"], host["network"]), ("coreos", {"dhcp": False, "address": "192.168.1.40/24", "gateway": "192.168.1.1"}))
         self.assertIn("192.168.1.40 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGs4vbpNsh2Aj9dKc6cTz1lMvqyhSTQh7aY0n8b2qJ3M", util.read_text(os.path.join(sec, "known_hosts")))
         self.assertEqual(asked[-1][1]["key"], "ssh-ed25519 AAAAfleetkey kiwi")
         self.assertEqual(adopted, [("fig", "core@192.168.1.40", os.path.join(os.path.realpath(sec), "admin_ed25519"))])
@@ -12765,7 +12791,7 @@ class TestWeb(WebBase):
         self.assertIn("<a href=\"/hosts/papaya\">papaya</a>", there)
         self.assertIn("Standby of sorbet", self.ask("/machines")[1])            # not a second master
         code, body = self.ask("/hosts/papaya")
-        self.assertIn("Home server (node)", body)
+        self.assertIn('<p class="muted">Node', body)                              # what it is, in the project's word
         self.assertNotIn("Wake it", body)
         self.assertIn("Changes nothing.", body)                                   # each button says what it does
         self.assertIn("2 hours ago", body)
@@ -12889,7 +12915,7 @@ class TestWeb(WebBase):
         there = self.ask("/machines")[1]
         for words in ('title="Memory 88 %: 7.0 GB of 8.0 GB in use"', 'class="fill bad" style="width:95%"',             # a machine's meters
                       '<span class="sm">control node</span> <span class="sm">gateway</span> <span class="sm">keeps backups</span>',
-                      "Home server (node)"):
+                      '<td class="w2">Node</td>'):
             self.assertIn(words, there)
         for words in ('<span class="grp">Access</span>', '<span class="grp">Safety</span>'):                             # the menu's groups
             self.assertIn(words, body)
@@ -15567,6 +15593,8 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("fig", config.Fleet.load(os.path.join(self.dir, "fleet.yaml")).hosts)
         self.assertIn("An+address+looks+like", self.ask("/machines/add", {"csrf": csrf, "preset": "cloud", "address": "x"},
                                                         cookie=cookie)[1])
+        # the router's address is asked for only while no machine names it (here the first run's machines do)
+        self.assertNotIn("Your router's address", self.ask("/machines", cookie=cookie)[1])
         # install media: made in memory, fetched by someone who is logged in, removed
         self.assertTrue(self.c.media_dir().startswith(os.path.join(self.tmp, "ram")))
         self.assertEqual(self.c.argv("build", ["fig"])[-3:], ["build", os.path.join(self.dir, "fleet.yaml"), "fig"])

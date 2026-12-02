@@ -42,6 +42,23 @@ def kind(role, standby_of=""):
 EVERYWHERE = ("vpn-client", "reverse-proxy", "backup")
 
 
+# A part's name where a list is narrow (the table's Parts column, a machine's list of its parts):
+# the owner, 2 Dec 2026: "Files (Nextcloud) sounds better, but it is too long for a narrow list".
+# The product's name where the title has one in brackets, else the title; these are said shorter
+# still, or would be the same word twice (Tor for the VPN, Hidden services (Tor)).
+SHORT = {"vpn-client": "VPN", "vpn-server": "VPN server", "tor": "Tor", "onion": "Onion", "gateway": "Gateway",
+         "control": "Control", "games": "Games", "cache": "Cache", "ai": "AI", "hub": "Hub"}
+
+
+def short(name, title=""):
+    """A part's name for a narrow list; its full title stays where there is room, and as the hint."""
+    if name in SHORT:
+        return SHORT[name]
+    title = str(title or name)
+    m = re.fullmatch(r"[^()]*\(([^()]+)\)\s*", title)
+    return m.group(1).strip() if m else title
+
+
 def parts_first(modules):
     """A machine's parts with the telling ones first. The table's column shows the start of the
     list: in the order they are set up, every row began with "VPN connection, Web address"."""

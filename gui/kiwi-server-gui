@@ -1470,7 +1470,9 @@ class Form:
                 opened = self.open_group(role, name, m, schema)
                 if opened is not None:
                     groups_here.append(opened)
-                add("mod:" + m, schema["title"], groups_here, end=True)
+                add("mod:" + m, machtable.short(m, schema["title"]), groups_here, end=True)     # (the list is narrow; its page says it in full)
+                if machtable.short(m, schema["title"]) != schema["title"]:
+                    self.role_parts[-1][0].set_tooltip_text(schema["title"])
         self.loading = was
         if current and self.stack.get_child_by_name(current):
             self.select(current)
@@ -7233,11 +7235,11 @@ class Window(Adw.ApplicationWindow):
         state.append(pill("secrets locked" if self.locked() else machtable.WORDS[m["st"]], "dim" if self.locked() else level,
                           "\n".join(t for _l, t in problems) or self.machine_line(name)))
         titles = self.part_titles()
-        said = ", ".join(titles.get(x) or x for x in machtable.parts_first(m["modules"]))   # (what tells most first)
-        parts = caption(said or "–")
-        parts.set_max_width_chars(22)
+        first = machtable.parts_first(m["modules"])                                  # (what tells most first)
+        parts = caption(", ".join(machtable.short(x, titles.get(x)) for x in first) or "–")    # short names: the column is narrow
+        parts.set_max_width_chars(40)        # (as many as fit: a wide window has the room, a smaller one keeps 22)
         parts.set_width_chars(22)
-        parts.set_tooltip_text(said or None)
+        parts.set_tooltip_text(", ".join(titles.get(x) or x for x in first) or None)   # what each is, in full
         use = Gtk.Box(spacing=3, valign=Gtk.Align.CENTER)
         use.set_size_request(96, -1)
         bars = []

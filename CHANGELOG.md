@@ -61,6 +61,12 @@
   with settings changed meanwhile, says what it did where one looks, sends the file on and keeps
   `module_sources` before `hosts`; Access rules and Module sources leave another network alone
   that was opened while they ran.
+- **Short names for parts where a list is narrow.** The Machines table's *Parts* column (app and
+  control page) and a machine's list of its parts in the app's settings said "Files (Nextcloud),
+  Passwords (Vaultwarden), …" and showed one part and the start of the next. They now say the
+  product's name (Nextcloud, Vaultwarden, Pi-hole, Portainer, nginx, Tang) or a short word (VPN,
+  Gateway, Control); the full title is the hint, and stays where there is room (a part's own
+  page, *Add or remove*, Services).
 - **The drill for the steps after the first run has a fifth part, `slips`**
   (`tests/drills/first-steps.py slips`): each section of the defaults and of a machine left empty
   or written as one value, and a role nobody knows; `validate`, `list` and `status` must answer in

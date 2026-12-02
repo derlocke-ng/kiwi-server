@@ -31,6 +31,20 @@ class TestMachineTable(unittest.TestCase):
         self.assertEqual(mt.parse("")["text"], [])
         self.assertEqual(mt.parse("state:")["state"], [])                           # half typed: no filter yet
 
+    def test_a_part_has_a_short_name_for_a_narrow_list(self):
+        """The owner, 2 Dec 2026: "Files (Nextcloud) sounds better, but it is too long for a narrow list
+        of parts": the table's Parts column showed one part and the start of the next."""
+        for name, title, short in (("cloud", "Files (Nextcloud)", "Nextcloud"), ("dns", "Ad blocker (Pi-hole)", "Pi-hole"),
+                                   ("reverse-proxy", "Web addresses (nginx)", "nginx"), ("paste", "Pastebin", "Pastebin"),
+                                   ("vpn-client", "VPN connection", "VPN"), ("vpn-server", "VPN server (WireGuard)", "VPN server"),
+                                   ("tor", "Tor for the VPN", "Tor"), ("onion", "Hidden services (Tor)", "Onion"),
+                                   ("someones-own", "A part (of someone (else))", "A part (of someone (else))"),
+                                   ("no-title", "", "no-title"), ("no-title", None, "no-title")):
+            self.assertEqual(mt.short(name, title), short, name)
+        row = ", ".join(mt.short(n, t) for n, t in (("cloud", "Files (Nextcloud)"), ("vault", "Passwords (Vaultwarden)"),
+                                                    ("portainer", "Containers (Portainer)"), ("tang", "Unlock ring (Tang)")))
+        self.assertEqual(row, "Nextcloud, Vaultwarden, Portainer, Tang")
+
     def test_what_a_filter_lets_through(self):
         ms = [m("lychee", "down", "Main building", modules=["dns", "cloud"]), m("lime", "down", "Main building", locked=True),
               m("fig", "ok", "CEO", role="master", kind="Master")]

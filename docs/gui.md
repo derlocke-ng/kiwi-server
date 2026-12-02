@@ -90,8 +90,10 @@ of their own on top; under them one group per site, each with a line that says
 how its machines are. A row shows the machine's name, what it is for the others
 (gateway, control node, keeps backups) and what kind of machine it is, its
 state, its parts, how full it is (processor, memory and the fullest disk), its
-last backup and when it last got its role. A smaller window shows fewer
-columns. A click on a row opens the machine.
+last backup and when it last got its role. The parts are named short there
+(Nextcloud, Pi-hole, VPN); pointing at them shows each in full (Files
+(Nextcloud), Ad blocker (Pi-hole), VPN connection). A smaller window shows
+fewer columns. A click on a row opens the machine.
 
 Above the table:
 
@@ -134,7 +136,7 @@ tabs, the same as on the control page:
 - **Settings** has two lists. *This machine*: Machine, Role (what kind of
   machine it is, and that role's own settings), Network, Updates, Disk unlock
   and Advanced. *Its parts*: first *Add or remove…*, then one entry for each
-  part that is on. *Add or remove…* lists every part the machine's role can
+  part that is on, by its short name. *Add or remove…* lists every part the machine's role can
   run, by what it is for (for people, files and backups, network, safety,
   games, the network's own), each with its whole description, what it needs and
   a switch; a field finds one by a word. A setting the machine does not set

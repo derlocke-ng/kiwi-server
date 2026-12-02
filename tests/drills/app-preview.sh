@@ -12,7 +12,9 @@
 #                                         runs without any network at all (bwrap): a real command with
 #                                         the name of a machine that exists somewhere must reach nothing.
 #                                         Only with a walk: its page cannot be reached from a browser.
-# KIWI_BROADWAY: Broadway's display number (7; the page is at port 8080 + it).
+# KIWI_BROADWAY: the display's number (7; Broadway's page is at port 8080 + it).
+# KIWI_DISPLAY=broadway|wayland: which display; a walk takes a Wayland compositor without a screen
+# (mutter --headless) when there is one, a person always gets Broadway.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -52,7 +54,8 @@ if [ "${KIWI_PREVIEW:-madeup}" = fresh ]; then
            {"preset": "gateway", "address": "192.168.1.31", "name": "cherry"}]}
 ANSWERS
     # (what init says is kept out of sight: it shows the new network's recovery key)
-    HOME="$r/home" PYTHONUSERBASE="$base" "$root/bin/kiwi-server" init "$r/fleet/fleet.yaml" --answers "$r/answers.json" \
+    # (the same runtime folder as the app gets below: the open store's RAM folder is looked for there)
+    HOME="$r/home" PYTHONUSERBASE="$base" XDG_RUNTIME_DIR="$r/rt" "$root/bin/kiwi-server" init "$r/fleet/fleet.yaml" --answers "$r/answers.json" \
         > "$r/init.log" 2>&1 || { grep -i 'error' "$r/init.log" | head -n 3 >&2; rm -rf "$r"; exit 1; }
 else
 python3 -c "import sys; sys.path.insert(0, '$here'); import madeup; print(madeup.fleet_yaml(), end='')" > "$r/fleet/fleet.yaml"
@@ -82,7 +85,7 @@ fi
 cat > "$r/bin/kiwi-server" <<STAND
 #!/bin/bash
 case "\${1:-}" in
-    list|status|secrets|onion|history) exec python3 "$here/madeup.py" "\$@" ;;
+    list|status|secrets|onion|history|accounts|access) exec python3 "$here/madeup.py" "\$@" ;;
     control) if [ "\${2:-}" = activity ]; then exec python3 "$here/madeup.py" "\$@"; else exec $nonet "$root/bin/kiwi-server" "\$@"; fi ;;
     agent) exit 1 ;;     # no resident one: every read goes to the made-up answers above
     *) exec $nonet "$root/bin/kiwi-server" "\$@" ;;
@@ -91,17 +94,39 @@ STAND
 fi
 chmod +x "$r/bin/kiwi-server"
 d=${KIWI_BROADWAY:-7}
-XDG_RUNTIME_DIR="$r/rt" gtk4-broadwayd --address 127.0.0.1 ":$d" >/dev/null 2>&1 &
-bw=$!
+walk=${1:-}
+# The display. For a person: GTK's Broadway, shown in a browser. For a walk: a Wayland compositor
+# without a screen (mutter --headless) when there is one, because Broadway's daemon crashes under
+# the larger pages (in its decode_nodes, about one run in three: 1 Dec 2026). KIWI_DISPLAY=broadway
+# or =wayland says which.
+display=${KIWI_DISPLAY:-}
+[ -n "$display" ] || { [ -n "$walk" ] && command -v mutter >/dev/null 2>&1 && display=wayland || display=broadway; }
+if [ "$display" = wayland ]; then
+    XDG_RUNTIME_DIR="$r/rt" mutter --headless --wayland --no-x11 --virtual-monitor 1280x860 \
+        --wayland-display "kiwi-preview-$d" >"$r/mutter.log" 2>&1 &
+    bw=$!
+    n=0; while [ ! -S "$r/rt/kiwi-preview-$d" ] && [ $n -lt 50 ]; do sleep 0.2; n=$((n + 1)); done
+    if [ -S "$r/rt/kiwi-preview-$d" ]; then
+        show="GDK_BACKEND=wayland WAYLAND_DISPLAY=kiwi-preview-$d"
+    else                        # (a container without what it needs: Broadway then, as before)
+        echo "app-preview: mutter did not start ($(tail -n 1 "$r/mutter.log" | cut -c1-120)): Broadway instead" >&2
+        kill $bw 2>/dev/null
+        display=broadway
+    fi
+fi
+if [ "$display" != wayland ]; then
+    XDG_RUNTIME_DIR="$r/rt" gtk4-broadwayd --address 127.0.0.1 ":$d" >/dev/null 2>&1 &
+    bw=$!
+    show="GDK_BACKEND=broadway BROADWAY_DISPLAY=:$d"
+fi
 trap 'kill $bw 2>/dev/null; rm -rf "$r"' EXIT
 sleep 1
-walk=${1:-}
 [ -n "$walk" ] || echo "http://127.0.0.1:$((8080 + d))   (Ctrl+C ends it)"
 # the private session's own bus: the app is single-instance, and on the desktop's bus a running
 # Kiwi Server would be handed the made-up network instead of this one starting
 unset WAYLAND_DISPLAY DISPLAY
 if [ -n "$walk" ]; then     # no person: the walk opens the network itself and ends with 0 when nothing broke
-    HOME="$r/home" PYTHONUSERBASE="$base" XDG_RUNTIME_DIR="$r/rt" GDK_BACKEND=broadway BROADWAY_DISPLAY=":$d" \
+    env HOME="$r/home" PYTHONUSERBASE="$base" XDG_RUNTIME_DIR="$r/rt" $show \
         PYTHONDONTWRITEBYTECODE=1 KIWI_SERVER_CLI="$r/bin/kiwi-server" python3 "$walk" "$root" "$r/fleet/fleet.yaml"
     exit $?
 fi

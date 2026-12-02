@@ -265,20 +265,27 @@ def activity():
                         {"time": at(30), "user": "bert", "address": "10.8.0.7", "what": "reboot", "hosts": ["lychee"], "result": "ok"}]}
 
 
-if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py list|status|secrets|onion ...
-    what = sys.argv[1] if len(sys.argv) > 1 else ""
-    listed, status = answers()
-    if what == "onion" and "--show" in sys.argv:        # a person's key, made up: what Tor Browser asks for
-        print("MADEUPKEYFORPREVIEWONLY" + "A" * 29)
-        sys.exit(0)
-    if what == "history":
-        print(json.dumps(history(sys.argv[3] if len(sys.argv) > 3 else "papaya")))
-        sys.exit(0)
-    if what == "control" and "activity" in sys.argv:
-        print(json.dumps(activity()))
-        sys.exit(0)
-    print(json.dumps(listed if what == "list" else status if what == "status" else hidden() if what == "onion" else
-                     {"store": True, "open": True} if what == "secrets" else {}))
+def access(listed):
+    """What `kiwi-server access FLEET --porcelain` would say: three groups of the VPN with the made-up
+    devices in them, and the linked network. The rows are made by the real access.view() from
+    made-up facts, so they keep the shape the app and the page read."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
+    from kiwiserver import access as accessmod
+    admin = ("wg", "pihole", "portainer", "control")
+    found = [{"name": h["name"], "hostname": h["hostname"], "ip": h["vpn_ip"], "master": h["role"] == "master",
+              "services": sorted(s.split(".")[0] for s in h["sites"]),
+              "admin": sorted(s.split(".")[0] for s in h["sites"] if s.split(".")[0] in admin), "tor": []}
+             for h in listed["hosts"] if not h.get("standby_of")]
+    ranges = dict(GROUPS)
+    groups = {"family": {"subnet": ranges["family"], "reach": ["apps"]},
+              "guests": {"subnet": ranges["guests"], "reach": ["cloud.papaya", "photos.papaya"], "peers": False},
+              "staff": {"subnet": ranges["staff"], "reach": ["all"], "admin": True}}
+    partners = {x["name"]: {"share": list(x["reach"]), "mesh": x["mesh"]} for x in listed.get("linked") or []}
+    addresses = {}
+    for name, text in devices():
+        addresses[name] = next(line.split("=")[1].strip().split("/")[0] for line in text.splitlines() if line.startswith("Address"))
+    master = next(m["name"] for m in found if m["master"])
+    return {"master": master, "who": accessmod.view(groups, partners, found, listed["domain"], addresses), "machines": found}
 
 
 def accounts(*argv, user="admin"):
@@ -303,3 +310,28 @@ def accounts(*argv, user="admin"):
     if what in ("create", "link"):
         return {"name": argv[1], "link": "https://id.papaya.example/ui/reset?token=made-up-token"}
     return {"state": "done"}
+
+
+if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py list|status|secrets|onion ...
+    what = sys.argv[1] if len(sys.argv) > 1 else ""
+    listed, status = answers()
+    if what == "onion" and "--show" in sys.argv:        # a person's key, made up: what Tor Browser asks for
+        print("MADEUPKEYFORPREVIEWONLY" + "A" * 29)
+        sys.exit(0)
+    if what == "history":
+        print(json.dumps(history(sys.argv[3] if len(sys.argv) > 3 else "papaya")))
+        sys.exit(0)
+    if what == "control" and "activity" in sys.argv:
+        print(json.dumps(activity()))
+        sys.exit(0)
+    if what == "accounts":              # accounts FLEET list|requests|invites|… : the made-up sign-up below
+        print(json.dumps(accounts(*sys.argv[3:])))
+        sys.exit(0)
+    if what == "access":                # access FLEET --porcelain: the rules; anything else would change them
+        if "--porcelain" in sys.argv:
+            print(json.dumps(access(listed)))
+        else:
+            print("the made-up network: nothing is changed", file=sys.stderr)
+        sys.exit(0)
+    print(json.dumps(listed if what == "list" else status if what == "status" else hidden() if what == "onion" else
+                     {"store": True, "open": True} if what == "secrets" else {}))

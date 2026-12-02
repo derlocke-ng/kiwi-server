@@ -16,7 +16,7 @@ import os
 import sys
 import threading
 
-if os.environ.get("KIWI_PRIVATE_SESSION") != "1" or os.environ.get("GDK_BACKEND") != "broadway":
+if os.environ.get("KIWI_PRIVATE_SESSION") != "1" or os.environ.get("GDK_BACKEND") not in ("broadway", "wayland"):
     sys.exit("app-shots: only through tests/drills/app-preview.sh (a private session, drawn by Broadway)")
 ROOT, FLEET = sys.argv[1], sys.argv[2]
 OUT = os.environ.get("KIWI_SHOTS") or sys.exit("app-shots: KIWI_SHOTS=FOLDER says where the pictures go")

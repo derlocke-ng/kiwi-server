@@ -15,6 +15,11 @@
   the setup wizard. No test had ever started it; both errors above were found the first time
   a script did (the review of 1 Dec 2026). CI runs it in a Fedora
   container; `tools/private-session.sh` works where there is no `/run/user/$UID`.
+- **The app's walks run on a Wayland compositor without a screen** (`mutter --headless`) when
+  there is one, in the same private session. GTK's Broadway stays for a person who wants to click
+  the preview in a browser, and as the fallback: its daemon crashed in about one walk in three
+  once the pages grew (in its `decode_nodes`; twelve core dumps in half an hour). Pictures from
+  `app-shots.py` are 1280 by 860 now instead of Broadway's 1024 by 768.
 - **The app's *Getting started* does what `kiwi-server next` does** (as the page's *Set it up*
   does). It ran `apply` for the first set-up, which has no step for a machine that was
   installed encrypted and waits at its first start for the one-time key of its media: found by
@@ -31,7 +36,12 @@
 - **The app is also walked with a network nobody has installed yet** (`KIWI_PREVIEW=fresh
   tests/drills/app-preview.sh WALK`): made by `init --answers`, every command the real one, the
   whole of it without any network (bwrap). The made-up network has no machine that is not set up,
-  and a fresh start begins exactly there. `tests/test_app_starts.py` runs both walks.
+  and a fresh start begins exactly there. `tests/test_app_starts.py` runs both walks, CI too (its
+  `app` job is a privileged container for it: bwrap makes the empty network namespace there).
+- **The made-up network answers for Accounts and Access rules** (`tests/drills/madeup.py`): people,
+  who asked for an account, invite codes; three groups of the VPN with their devices and the linked
+  network, drawn by the real `access.view()`. Both pages showed "could not be read" in the app's
+  preview and pictures; the walk now fails when they show no content.
 - **The app: one bar for changes**, at the window's foot from any place: what is changed and not
   saved (*Save*, *Discard*), and which machines have changes that are saved and not applied
   (*Apply*). It replaces the Save icon that appeared top left and the reminder on the Overview;

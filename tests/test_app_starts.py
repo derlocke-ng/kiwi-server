@@ -6,7 +6,8 @@ Until 1 Dec 2026 no test started the app. Started once by a script it showed two
 were broken for weeks: Activity was blank on a network without a control node, and a machine
 that was asleep stopped the look at every machine (the sidebar stayed on "Checking…").
 
-It needs GTK 4 with libadwaita 1.6 or later, gtk4-broadwayd and dbus-run-session, and is skipped
+It needs GTK 4 with libadwaita 1.6 or later, a display without a screen (mutter, or GTK's own
+gtk4-broadwayd) and dbus-run-session, and is skipped
 where they are missing (the control image, CI's Ubuntu); CI runs it in a job of its own, where
 KIWI_APP_TEST=must turns "skipped" into "failed". On a desktop it only ever runs in a private
 session (tools/private-session.sh): tests/drills/app-preview.sh sees to that.
@@ -24,9 +25,10 @@ PROBE = ("import gi, sys\ngi.require_version('Gtk', '4.0')\ngi.require_version('
 
 def missing():
     """What this computer lacks to start the app, or None."""
-    for tool in ("gtk4-broadwayd", "dbus-run-session"):
-        if not shutil.which(tool):
-            return "%s is not installed" % tool
+    if not shutil.which("dbus-run-session"):
+        return "dbus-run-session is not installed"
+    if not shutil.which("mutter") and not shutil.which("gtk4-broadwayd"):      # the walk's display: either
+        return "neither mutter nor gtk4-broadwayd is installed"
     # the preview cuts its real commands off from the network (the wizard's questions ping the home network);
     # only CI, whose network is nobody's home, may run them without
     apart = (["bwrap", "--dev-bind", "/", "/", "--unshare-net", "--", "true"], ["unshare", "-r", "-n", "true"])
@@ -71,7 +73,8 @@ class TestAppStarts(unittest.TestCase):
         """The same walk through a network as the first run leaves it (`init --answers`, this
         checkout's kiwi-server for every command, no network at all): Getting started on Home, a
         machine that is not set up on every page. The made-up network has no such machine.
-        Skipped where bwrap cannot make a network namespace (a container in CI)."""
+        Skipped where bwrap cannot make a network namespace (a container that is not privileged);
+        CI's job is privileged for it, and KIWI_APP_TEST=must makes the skip a failure there."""
         why = missing()
         if why:
             if os.environ.get("KIWI_APP_TEST") == "must":
@@ -79,6 +82,8 @@ class TestAppStarts(unittest.TestCase):
             self.skipTest(why)
         if subprocess.run(["bwrap", "--dev-bind", "/", "/", "--unshare-net", "--", "true"], capture_output=True).returncode != 0 \
                 if shutil.which("bwrap") else True:
+            if os.environ.get("KIWI_APP_TEST") == "must":
+                self.fail("bwrap cannot make a network namespace here (is the container privileged, is bubblewrap installed?)")
             self.skipTest("bwrap cannot make a network namespace here")
         env = dict(os.environ, KIWI_BROADWAY=os.environ.get("KIWI_BROADWAY", "17"), KIWI_PREVIEW="fresh")
         for _again in range(6):

@@ -403,6 +403,33 @@ def is_ssh_key(s):
     return isinstance(s, str) and s.strip().startswith(_KEY_PREFIXES)
 
 
+# Sections of the defaults and of a machine that hold settings on lines under them. One left empty
+# (`network:` with its lines deleted or commented out) or written as one value (`unlock: away`) ended
+# validate, list and status in a Python error (2 Dec 2026). An empty one counts as not written; any
+# other kind is said in words. (The sections that took such a value without an error are left alone.)
+_SECTIONS = ("admin", "coreos", "debian", "network", "ucore", "unlock", "updates")
+_SECTIONS_KIND = _SECTIONS + ("install", "tls")
+
+
+def _kind(value):
+    return "a list" if isinstance(value, list) else "the value %s" % json.dumps(value) if isinstance(value, (str, int, float, bool)) \
+        else "a mapping" if isinstance(value, dict) else "nothing"
+
+
+def _sections(block, where):
+    """`block` (the defaults, or a machine's own settings) with its sections as mappings."""
+    out = dict(block)
+    for key in _SECTIONS_KIND:
+        value = out.get(key)
+        if value is None:
+            if key in out and key in _SECTIONS:
+                del out[key]
+        elif not isinstance(value, dict):
+            raise KiwiError("%s.%s holds its settings on lines under it (a mapping); it is written as %s"
+                            % (where, key, _kind(value)))
+    return out
+
+
 class Host:
     """One resolved machine: defaults merged with its overrides, plus the
     values computed from them (hostname, password hash, assigned address)."""
@@ -410,6 +437,7 @@ class Host:
     def __init__(self, fleet, name, overrides):
         if not isinstance(overrides, dict):
             raise KiwiError("hosts.%s must be a mapping (use {} for no overrides)" % name)
+        overrides = _sections(overrides, "hosts.%s" % name)
         self.fleet = fleet
         self.name = name
         self.overrides = overrides
@@ -419,6 +447,10 @@ class Host:
         self.hostname = str(hn)
         self.target = str(c.get("target") or "")
         self.role = str(c.get("role") or "")
+        for where, block in (("defaults.%s" % self.role, fleet.defaults.get(self.role)),
+                             ("hosts.%s.%s" % (name, self.role), overrides.get(self.role))):
+            if self.role and block is not None and not isinstance(block, dict):      # (`node: cloud`: a Python error)
+                raise KiwiError("%s holds its settings on lines under it (a mapping); it is written as %s" % (where, _kind(block)))
         self.role_settings_raw = deep_merge(fleet.defaults.get(self.role) or {},
                                             overrides.get(self.role) or {}) if self.role else {}
         self.role_settings = {}   # filled by roles.resolve_settings
@@ -682,7 +714,9 @@ class Fleet:
         self.path = os.path.abspath(path)
         self.dir = os.path.dirname(self.path)
         self.raw = data
-        self.defaults = deep_merge(DEFAULTS, data.get("defaults") or {})
+        if not isinstance(data.get("defaults") or {}, dict):
+            raise KiwiError("%s: defaults: must be a mapping" % path)
+        self.defaults = deep_merge(DEFAULTS, _sections(data.get("defaults") or {}, "defaults"))
         self.defaults_raw = data.get("defaults") or {}
         hosts = data.get("hosts")
         if not isinstance(hosts, dict) or not hosts:

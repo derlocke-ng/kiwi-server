@@ -5079,21 +5079,40 @@ class Window(Adw.ApplicationWindow):
         self.empty.set_child(eb)
 
         self.fleet_column = Column()
-        self.host_column = Column()
+        # a machine: who it is and how it is (stays in view), then five tabs, as on the control page
+        self.host_hero = Adw.Bin()
+        self.host_columns = {key: Column() for key in ("overview", "services", "backups")}
+        self.host_history = Adw.Bin(vexpand=True)
+        self.history_scope = None
+        self.details_open = False
         self.banner = Adw.Banner(revealed=False)
         self.settings_bin = Adw.Bin(vexpand=True)
         settings = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         settings.append(self.banner)
         settings.append(self.settings_bin)
         self.host_stack = Adw.ViewStack(vexpand=True)
-        self.host_stack.add_titled_with_icon(self.host_column.widget, "overview", "Overview", "computer-symbolic")
-        self.host_stack.add_titled_with_icon(settings, "settings", "Settings", "emblem-system-symbolic")
+        for key, title, icon, child in (
+                ("overview", "Overview", "computer-symbolic", self.host_columns["overview"].widget),
+                ("services", "Services", "view-app-grid-symbolic", self.host_columns["services"].widget),
+                ("settings", "Settings", "emblem-system-symbolic", settings),
+                ("backups", "Backups", "drive-harddisk-symbolic", self.host_columns["backups"].widget),
+                ("history", "History", "document-open-recent-symbolic", self.host_history)):
+            self.host_stack.add_titled_with_icon(child, key, title, icon)
         self.host_stack.connect("notify::visible-child-name", lambda *_: self.on_host_tab())
+        self.host_tabs = Adw.ViewSwitcher(stack=self.host_stack, policy=Adw.ViewSwitcherPolicy.WIDE,
+                                          halign=Gtk.Align.CENTER, margin_top=8, margin_bottom=2)
+        host_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        host_page.append(Adw.Clamp(child=self.host_hero, maximum_size=1040, tightening_threshold=760))
+        # (in a narrow window the five tabs can be pushed sideways instead of making the window wider)
+        host_page.append(Gtk.ScrolledWindow(child=self.host_tabs, vscrollbar_policy=Gtk.PolicyType.NEVER,
+                                            hscrollbar_policy=Gtk.PolicyType.EXTERNAL, propagate_natural_width=True,
+                                            propagate_natural_height=True))
+        host_page.append(self.host_stack)
         self.defaults_bin = Adw.Bin(vexpand=True)
         self.pages = Gtk.Stack(vexpand=True, transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120)
         self.pages.add_named(self.empty, "empty")
         self.pages.add_named(self.fleet_column.widget, "fleet")
-        self.pages.add_named(self.host_stack, "host")
+        self.pages.add_named(host_page, "host")
         self.pages.add_named(self.defaults_bin, "defaults")
         self.wanted_scope = None
         self.areas_stale = set()            # areas to read again when the running job has ended
@@ -5105,15 +5124,12 @@ class Window(Adw.ApplicationWindow):
         for key, area in self.area_bins.items():
             self.pages.add_named(area, key)
         Adw.StyleManager.get_default().connect("notify::dark", lambda *_: [r.draw() for r in self.rows()])
-        self.switcher_bar = Adw.ViewSwitcherBar(stack=self.host_stack)
         content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         content_box.append(self.store_banner)
         content_box.append(self.pages)
-        content_box.append(self.switcher_bar)
         content_tb = Adw.ToolbarView(content=content_box)
         self.content_hb = Adw.HeaderBar(show_title=True)
         self.content_title = Adw.WindowTitle(title="")
-        self.switcher = Adw.ViewSwitcher(stack=self.host_stack, policy=Adw.ViewSwitcherPolicy.WIDE)
         self.content_hb.set_title_widget(self.content_title)
         self.b_back = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text="Machines", visible=False)
         self.b_back.connect("clicked", lambda *_: self.select_scope(":machines"))
@@ -5182,10 +5198,6 @@ class Window(Adw.ApplicationWindow):
         self.b_apply.add_css_class("suggested-action")
         self.b_apply.connect("clicked", lambda *_: self.confirm_apply(self.current_scope))
         self.content_hb.pack_end(self.b_apply)
-        self.b_preview = Gtk.Button(label="Preview", visible=False,
-                                    tooltip_text="Shows what Apply would change on the machine. Changes nothing.")
-        self.b_preview.connect("clicked", lambda *_: self.preview_host())
-        self.content_hb.pack_end(self.b_preview)
         content_tb.add_top_bar(self.content_hb)
         self.content_page = Adw.NavigationPage(title="Overview", child=content_tb)
 
@@ -5964,7 +5976,7 @@ class Window(Adw.ApplicationWindow):
         if scope is not None and self.doc.path and not self.is_place(scope):
             return self.select_scope(FLEET)
         self.current_scope = scope
-        self.form_scope = None
+        self.form_scope = self.history_scope = None
         key = self.area_of(scope)
         if scope is None or not self.doc.path:
             self.pages.set_visible_child_name("empty")
@@ -5995,14 +6007,20 @@ class Window(Adw.ApplicationWindow):
     def on_host_tab(self):
         if not self.is_host():
             return
-        if self.host_stack.get_visible_child_name() == "settings":
-            if self.form_scope != self.current_scope:     # built once per visit: a refresh must not eat what is being typed
-                self.form_scope = self.current_scope
-                self.form = Form(self, self.doc, self.current_scope, self.roles, self.targets)
+        name, tab = self.current_scope, self.host_stack.get_visible_child_name()
+        self.render_hero(name)
+        if tab == "settings":
+            if self.form_scope != name:     # built once per visit: a refresh must not eat what is being typed
+                self.form_scope = name
+                self.form = Form(self, self.doc, name, self.roles, self.targets)
                 self.settings_bin.set_child(self.form.page)
             self.update_banner()
+        elif tab == "history":
+            if self.history_scope != name:  # asked once per visit; the window's Refresh asks again
+                self.history_scope = name
+                self.host_history.set_child(ActivityDialog(self, name).in_window())
         else:
-            self.render_host(self.current_scope)
+            self.render_host(name)
 
     def update_banner(self):
         st = self.status.get(self.current_scope) or {}
@@ -6013,6 +6031,7 @@ class Window(Adw.ApplicationWindow):
 
     def set_compact(self, compact):
         self.compact = compact
+        self.host_tabs.set_policy(Adw.ViewSwitcherPolicy.NARROW if compact else Adw.ViewSwitcherPolicy.WIDE)
         self.m_update.set_visible(not compact)
         self.m_every.set_menu_model(self.m_menus[1 if compact else 0])
         self.update_header()
@@ -6027,12 +6046,9 @@ class Window(Adw.ApplicationWindow):
     def update_header(self):
         scope, is_host = self.current_scope, self.is_host()
         self.b_apply.set_visible(is_host)
-        self.b_preview.set_visible(is_host and not self.compact)
         self.b_more.set_visible(is_host)
-        self.b_back.set_visible(is_host)
+        self.b_back.set_visible(is_host and not self.compact)
         self.b_refresh.set_visible(bool(self.doc.path))
-        self.switcher_bar.set_reveal(is_host and self.compact)
-        self.content_hb.set_title_widget(self.switcher if is_host and not self.compact else self.content_title)
         key = self.area_of(scope)
         if scope == FLEET:
             self.content_title.set_title("Home")
@@ -6067,10 +6083,7 @@ class Window(Adw.ApplicationWindow):
         elif key in self.area_bins and isinstance(self.area_bins[key].get_child(), Adw.StatusPage):
             self.fill_area(key)             # it waited for the store to open, or for a save
         elif self.is_host():
-            if self.host_stack.get_visible_child_name() == "settings":
-                self.update_banner()
-            else:
-                self.render_host(self.current_scope)
+            self.on_host_tab()
 
     def guide_step(self, h):
         """(what to do, in a sentence; the button; what it does) for a machine that is not set up yet."""
@@ -6291,7 +6304,7 @@ class Window(Adw.ApplicationWindow):
             role = st.get("role") or self.value_of(h, "role", "bare")
             out.append({"name": h, "role": role, "standby_of": st.get("standby_of") or "",
                         "kind": machtable.kind(role, st.get("standby_of") or ""), "site": st.get("site") or "home",
-                        "modules": st.get("modules") or [], "phase": self.phase_of(h),
+                        "modules": st.get("modules") or [], "phase": self.phase_of(h), "stage": live.get("stage") or "",
                         # (it runs and its settings are not in order: "has a problem", as its page says, not "fine")
                         "state": "unknown" if self.locked() else "bad" if self.phase_of(h) == "invalid" and not self.is_new(h)
                         else live.get("state") or "unknown", "locked": bool(live.get("locked"))})
@@ -6493,6 +6506,9 @@ class Window(Adw.ApplicationWindow):
             self.fill_area(key)
         elif key in AREA_STILL:
             self.render_area(key)
+        elif self.is_host():
+            self.history_scope = None       # its History is asked again too
+            self.on_host_tab()
         self.poll()
 
     def render_area(self, key):
@@ -6773,28 +6789,101 @@ class Window(Adw.ApplicationWindow):
             parts.append(net)
         self.fleet_column.show(parts)
 
-    def render_host(self, name):
-        st = self.status.get(name) or {}
-        live = self.live.get(name)
-        f = (live or {}).get("facts") or {}
+    def story_of(self, name):
+        """The line that tells a machine's story: what was done to it last, and what the last look saw."""
+        st, live = self.status.get(name) or {}, self.live.get(name) or {}
+        if self.locked() or self.is_new(name):
+            return ""
+        f = live.get("facts") or {}
+
+        def ago(seconds):
+            return " ".join(duration(max(0, seconds)).split(" ")[:2])
+        bits = [live["story"]] if live.get("story") else []
+        if st.get("applied"):
+            bits.append("Applied %s ago." % ago(time.time() - st["applied"]))
+        b = f.get("backup")
+        if b and b.get("age") is not None:
+            bits.append("Last backup %s ago." % ago(b["age"]))
+        elif b:
+            bits.append("Not backed up yet.")
+        if live.get("ok") and f.get("expected"):
+            bits.append("All %d services run." % f["expected"] if f["running"] >= f["expected"]
+                        else "%d of %d services run." % (f["running"], f["expected"]))
+        elif live and not live.get("ok") and not live.get("story") and self.last_seen.get(name):
+            bits.append("Last seen %s ago." % ago(time.time() - self.last_seen[name]))
+        return " ".join(bits)
+
+    def render_hero(self, name):
+        """Who the machine is and how it is, above its tabs: its state in a word, what kind of machine
+        it is and what it is for the others, and its story in a line."""
+        st, live = self.status.get(name) or {}, self.live.get(name) or {}
+        f = live.get("facts") or {}
         state = self.state_of(name)
-        problems = self.problems_of(name)
-        hero = Gtk.Box(spacing=14)
+        hero = Gtk.Box(spacing=14, margin_top=16, margin_bottom=2, margin_start=14, margin_end=14)
         big = dot(state)
         big.add_css_class("ks-big")
+        big.set_valign(Gtk.Align.START)
+        big.set_margin_top(13)
         hero.append(big)
-        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        col.append(Gtk.Label(label=name, xalign=0, css_classes=["title-1"]))
-        word = "Secret store locked" if self.locked() else word_of(state)
-        col.append(caption(" · ".join(x for x in (word, st.get("hostname"), self.checked_line()) if x)))
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, hexpand=True)
+        first = Gtk.Box(spacing=10)
+        first.append(Gtk.Label(label=name, xalign=0, css_classes=["title-1"]))
+        word = "secrets locked" if self.locked() else word_of(state)
+        first.append(pill(word, state if state in ("ok", "warn", "bad", "down", "new") and not self.locked() else "dim"))
+        col.append(first)
+        role = st.get("role") or self.value_of(name, "role", "bare")
+        col.append(caption(" · ".join(x for x in [machtable.kind(role, st.get("standby_of") or "")] + tags(st.get("modules"))
+                                      + [st.get("hostname"), self.checked_line()] if x)))
+        story = self.story_of(name)
+        if story:
+            col.append(Gtk.Label(label=story, xalign=0, wrap=True, margin_top=2))
         chips = [] if self.locked() else machine_chips(self.phase_of(name), st.get("modules"), f, st.get("applied"))
         if chips:                       # the page's chips: one look at the machine, part by part
-            line = Gtk.Box(spacing=6, margin_top=6)
+            line = Gtk.Box(spacing=6, margin_top=4)
             for text, kind in chips:
                 line.append(pill(text, kind))
             col.append(line)
         hero.append(col)
-        parts = [hero]
+        self.host_hero.set_child(hero)
+
+    def can_do_group(self, name, live):
+        """What you can do with the machine, each with a sentence that says what it does and whether it changes anything."""
+        g = Adw.PreferencesGroup(title="What you can do")
+        self.go_row(g, "Check now", "Asks the machine again. Changes nothing.", "Check", self.refresh)
+        self.go_row(g, "Preview", "Shows what Apply would change. Changes nothing.", "Preview", self.preview_host)
+        self.go_row(g, "Apply", "Sets it up the way its settings say now. Services that changed restart for a moment.",
+                    "Apply", lambda: self.confirm_apply(name))
+        if live and live.get("ok"):         # (asks first, with what that means for this machine: kiwi-server power)
+            self.go_row(g, "Restart", "Gone for a few minutes, then back by itself.", "Restart…",
+                        lambda: self.power_ask(name, "restart", "Restart"))
+            self.go_row(g, "Switch off", "It stays off until someone switches it on.", "Switch off…",
+                        lambda: self.power_ask(name, "off", "Switch off"))
+        return g
+
+    def render_host(self, name):
+        """The tab one looks at: Overview, Services or Backups (Settings and History make themselves, once per visit)."""
+        st = self.status.get(name) or {}
+        live = self.live.get(name)
+        f = (live or {}).get("facts") or {}
+        state = self.state_of(name)
+        tab = self.host_stack.get_visible_child_name()
+        if tab == "services":
+            parts = [g for g in (self.web_group(name, st, f), self.services_group(f, name) if f else None) if g is not None]
+            if not parts:
+                parts = [Adw.StatusPage(icon_name="view-app-grid-symbolic", title="No services to show",
+                                        description="Not installed yet." if state == "new" else
+                                        "The machine does not answer, and none of its parts has a page to open.")]
+            return self.host_columns["services"].show(parts)
+        if tab == "backups":
+            parts = [g for g in (self.backup_group(name, f), self.move_group(name) if live and live.get("ok") else None)
+                     if g is not None]
+            if not parts:
+                parts = [Adw.StatusPage(icon_name="drive-harddisk-symbolic", title="No backups to show",
+                                        description="A machine saves its data when it has the part Backups and another "
+                                                    "machine keeps them (the part Backup server).")]
+            return self.host_columns["backups"].show(parts)
+        problems = self.problems_of(name)
+        parts = []
         if state == "new":
             text, label, action = self.guide_step(name)
             g = Adw.PreferencesGroup(title="Next step")
@@ -6814,7 +6903,7 @@ class Window(Adw.ApplicationWindow):
             g.add(row)
             parts.append(g)
         notes = [t for t in (live or {}).get("notes") or []
-                 if not t.startswith(("backups here", "last backup"))]    # the Backups group says it
+                 if not t.startswith(("backups here", "last backup"))]    # the Backups tab says it
         if notes:
             g = Adw.PreferencesGroup(title="Good to know")
             for text in notes:
@@ -6824,35 +6913,36 @@ class Window(Adw.ApplicationWindow):
             parts.append(self.locked_group(name))
         elif live and not live["ok"] and (self.doc.get(name, ("network", "wol")) or self.doc.get("defaults", ("network", "wol"))):
             parts.append(self.wake_group(name))
-        web = self.web_group(name, st, f)    # what a person came for, before the machine's inner life
-        if web:
-            parts.append(web)
-        backups = self.backup_group(name, f)
-        if backups:
-            parts.append(backups)
-        if f:
-            parts.append(self.machine_group(f))
-            parts.append(self.services_group(f, name))
-        parts.append(self.network_group(name, st, live, f))
-        parts.append(self.deploy_group(name, st, f))
-        if live and live.get("ok"):
-            if (self.status.get(name) or {}).get("stops"):
-                parts.append(self.stops_group(name))
-            parts.append(self.move_group(name))
-            if self.control_host():         # its History is the control node's
-                parts.append(self.history_group(name))
-            parts.append(self.power_group(name))
-        self.host_column.show(parts)
-
-    def history_group(self, name):
-        """What was done to this machine (its History on the control page): the control node's activity, for it alone."""
-        g = Adw.PreferencesGroup(title="History")
-        row = plain_row("What was done to it", "Applies, restarts, moves and who did them, newest first")
-        b = Gtk.Button(label="Open…", valign=Gtk.Align.CENTER, css_classes=["flat"])
-        b.connect("clicked", lambda *_: ActivityDialog(self, name).present(self))
-        row.add_suffix(b)
-        g.add(row)
-        return g
+        if f:                               # how full it is, at a glance
+            tiles = [tile(" ".join(duration(f["uptime"]).split(" ")[:2]), "on for")] if f.get("uptime") else []
+            if f.get("load") and f.get("cpus"):
+                used = min(1, f["load"][0] / f["cpus"])
+                tiles.append(tile("%d %%" % (used * 100), "CPU", "warn" if used > .9 else None))
+            if (f.get("memory") or {}).get("total"):
+                used = 1 - f["memory"]["available"] / f["memory"]["total"]
+                tiles.append(tile("%d %%" % (used * 100), "memory", "warn" if used > .9 else None))
+            disks = [(d["used"] / d["size"], d["mount"]) for d in f.get("disks") or [] if d.get("size")]
+            if disks:
+                used, mount = max(disks)
+                tiles.append(tile("%d %%" % (used * 100), "disk %s" % mount if len(disks) > 1 else "disk",
+                                  "bad" if used > .95 else "warn" if used > .85 else None))
+            if tiles:
+                parts.append(flow(tiles, 4))
+        if state != "new":
+            parts.append(self.can_do_group(name, live))
+        details = [g for g in (self.machine_group(f) if f else None, self.network_group(name, st, live, f),
+                               self.deploy_group(name, st, f),
+                               self.stops_group(name) if live and live.get("ok") and st.get("stops") else None) if g is not None]
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, margin_top=14)
+        for g in details:
+            box.append(g)
+        fold = Gtk.Expander(expanded=self.details_open)
+        fold.set_label_widget(Gtk.Label(label="Details: its system, its addresses, what is installed, what happens when it stops",
+                                        xalign=0, wrap=True, css_classes=["heading"]))     # (one long line made the page wider than a narrow window)
+        fold.set_child(box)
+        fold.connect("notify::expanded", lambda e, _p: setattr(self, "details_open", e.get_expanded()))
+        parts.append(fold)
+        self.host_columns["overview"].show(parts)
 
     def stops_group(self, name):
         """What this machine's stop does to its parts (`kiwi-server parts`): one sentence, and one per part."""
@@ -6886,18 +6976,6 @@ class Window(Adw.ApplicationWindow):
             b = self.action_button("Switch", ["switch", self.doc.path, part, name, "--yes"], "Giving %s to %s…" % (part, m),
                                    ("Give %s to %s?" % (part, m), "It stops on %s, %s fetches the last of its data and starts it. "
                                     "%s has to answer for that." % (name, m, name), "Switch"))
-            row.add_suffix(b)
-            g.add(row)
-        return g
-
-    def power_group(self, name):
-        """Restart it or switch it off (`kiwi-server power`): asks first, with what that means for it."""
-        g = Adw.PreferencesGroup(title="Power")
-        for label, act, sub in (("Restart", "restart", "Gone for a few minutes, then back by itself"),
-                                ("Switch off", "off", "It stays off until someone switches it on")):
-            row = plain_row(label, sub)
-            b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["flat"])
-            b.connect("clicked", lambda _b, a=act, lab=label: self.power_ask(name, a, lab))
             row.add_suffix(b)
             g.add(row)
         return g

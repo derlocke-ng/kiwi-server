@@ -180,6 +180,14 @@ def script(win):
         win.select_scope(host)
         win.host_stack.set_visible_child_name("overview")
         yield from settled()
+        for fold in [x for x in walk(win.host_stack.get_visible_child()) if isinstance(x, Gtk.Expander)]:
+            at("%s (%s): its page, details open" % (host, states[host]))
+            fold.set_expanded(True)
+            yield from settled(250)
+        for tab in ("services", "backups", "history"):          # the tabs that draw what the look knows, and its History
+            at("%s (%s): its tab %s" % (host, states[host], tab))
+            win.host_stack.set_visible_child_name(tab)
+            yield from settled(500)
         at("%s (%s): its menu" % (host, states[host]))
         win.b_more.popup()
         yield 400

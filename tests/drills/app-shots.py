@@ -153,7 +153,24 @@ def script(win):
     win.host_stack.set_visible_child_name("settings")
     yield from settled(900)
     yield from shot("32-machine-settings", win)
+    for number, tab in ((33, "services"), (34, "backups"), (35, "history")):
+        win.host_stack.set_visible_child_name(tab)
+        yield from settled(900)
+        yield from shot("%d-machine-%s" % (number, tab), win)
     win.host_stack.set_visible_child_name("overview")
+    win.details_open = True
+    win.select_scope(":machines")
+    yield 300
+    win.select_scope("papaya")
+    yield from settled()
+    whole("30-machine", win.host_stack.get_visible_child())
+    win.details_open = False
+    for number, name in ((36, "medlar"), (37, "quince"), (38, "guava")):     # not reachable, wants a look, asleep
+        win.select_scope(":machines")
+        yield 300
+        win.select_scope(name)
+        yield from settled()
+        yield from shot("%d-machine-%s" % (number, name), win)
 
     win.select_scope(gui.FLEET)
     yield from settled()

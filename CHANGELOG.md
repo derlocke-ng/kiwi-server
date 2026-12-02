@@ -15,6 +15,14 @@
   the setup wizard. No test had ever started it; both errors above were found the first time
   a script did (the review of 1 Dec 2026). CI runs it in a Fedora
   container; `tools/private-session.sh` works where there is no `/run/user/$UID`.
+- **The app: a machine's page has the control page's five tabs.** It was one column four windows
+  long, with *Restart* at its very end. On top now stands who the machine is and how it is: its
+  state, what kind of machine it is and what it is for the others, and a line that tells its story
+  ("Applied 5 h ago. Last backup 5 h ago. All 21 services run."). Under it: **Overview** (what
+  needs attention, four numbers, *What you can do* with a sentence each: Check now, Preview, Apply,
+  Restart, Switch off; the details folded), **Services**, **Settings**, **Backups** (with its parts
+  on other machines) and **History**, which is the machine's own and no longer needs a control
+  node. Nothing was taken out.
 - **The app has a place for every area of the network.** Its sidebar was the list of machines;
   everything else sat in two submenus (14 entries), in Preferences (10 buttons) and at the end of
   a machine's page. The sidebar now names the fifteen areas of the control page's menu, in its

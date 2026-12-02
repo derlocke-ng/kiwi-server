@@ -427,16 +427,28 @@ def join(fleet_dir, link, name, address=None, key_file=None):
     return got["name"]
 
 
-def remember(fleet_dir, host):
+def remember(fleet_dir, host, key=None):
     """The first computer pushed over SSH: from now on it can sync through the control node's
-    page like every other one (its key is the store's `desktop` key)."""
+    page like every other one, as the store's way whose key it holds (its keyring's, or `key`).
+    Not always `desktop`: a computer that joined another way holds that way's key, and as
+    `desktop` the control node's challenge was not its to open (2 Dec 2026)."""
     st = storemod.Store(fleet_dir)
     ca = os.path.join(os.path.realpath(os.path.join(fleet_dir, "secrets")), "ca", "kiwiCA.pem")
-    if remote_of(fleet_dir) or not os.path.isfile(ca) or not any(n == "desktop" for n, _k in st.ways()):
+    if remote_of(fleet_dir) or not os.path.isfile(ca):
+        return
+    try:
+        key = key or storemod.keyring_key(st.store_id())
+        mine = storemod.public_of(key) if key else None
+    except KiwiError:
+        mine = None
+    name = next((n for n, k in st.ways() if k == mine), None)
+    if not name:
+        util.note("this computer holds no key of the store's ways: it reaches the control node over SSH only "
+                  "(kiwi-server control push … --ssh); on the control page, Join makes it one")
         return
     util.write_text(os.path.join(fleet_dir, CA), util.read_text(ca), 0o644)
     util.write_text(os.path.join(fleet_dir, REMOTE), json.dumps(
-        {"url": "https://control.%s" % host.hostname, "name": "desktop", "store": st.store_id()}) + "\n", 0o600)
+        {"url": "https://control.%s" % host.hostname, "name": name, "store": st.store_id()}) + "\n", 0o600)
 
 
 def _blobs(fleet_dir, fleet_name, st):

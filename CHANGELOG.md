@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A computer that pushed the fleet over SSH logs in to the control node again.** The first
+  push remembered the computer as the store's `desktop` way whatever key it held; a computer that
+  holds another way's key (it joined as `lime`, say) then got "that key does not open
+  .challenge.age" at every later command. It is now remembered as the way whose key it holds, and
+  one that holds none stays with SSH, which it is told.
 - **A machine's page names its parts and logs shortly.** Its *Details* show the parts as chips
   with the module names, as the Machines table does (the title when you point at one), in the
   app and on the control page; what the machine printed is under *Logs*. Other headings say it

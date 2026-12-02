@@ -4326,7 +4326,7 @@ def cmd_control(args):
     tgt = remote.reach(h, args.ssh)
     if args.action == "push":
         n = controlsync.push(fleet, h, tgt, args.force)
-        controlsync.remember(fleet_dir, h)
+        controlsync.remember(fleet_dir, h, key)
         util.say("%s holds the fleet now (%d files): https://control.%s" % (h.name, n, h.hostname))
     else:
         n = controlsync.pull(fleet, h, tgt, args.force, key)

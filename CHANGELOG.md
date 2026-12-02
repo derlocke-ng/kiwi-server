@@ -145,6 +145,22 @@
   machine's block as one line at six spaces; where the block's settings are indented further, the
   file no longer read. It now refuses there ("not laid out so that one line can change"), as it
   did for a block written on one line.
+- **Three answers the first run offers made a network that did not validate.** A machine at home
+  on *Debian 13* with a fixed address got the network's ring and no encrypted disk to bind it to
+  ("unlock.rings is set but debian.encrypt is off"), in the first run and in *Add a machine*: it
+  is now written as the master is, encrypted, with SSH in its initramfs, so `kiwi-server next`
+  gives it its one-time key at its first start. A fixed address with the router's address left
+  empty was written without a gateway ("static needs gateway"): the questions now say so, at the
+  router's address and at the machine's. And without a master, a machine could by chance not be
+  called what a master would have been called ("Two machines are called trifle").
+- **Adding a machine with a fixed address to a network whose machines name no router** (one with
+  only its master so far): the block was written without a gateway and did not validate. The
+  router of this computer's own home network is now taken when the address is in it. Where this
+  computer knows none (a control node's container), the block is written as before.
+- **A drill for the first run's answers** (`tests/drills/first-run-answers.py`): 600 sets of
+  answers, most as the questions offer them, about half with something wrong on purpose. Each
+  makes a network that lists and validates or is refused in words, and the check the app and the
+  page ask while someone types agrees with what `init` then does.
 
 ## 2.332.0 — people's computers: install media, managed computers, the kill switch's policy
 

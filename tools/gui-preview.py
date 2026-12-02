@@ -92,7 +92,13 @@ def main():
             page.add(gui.Window.stops_group(w, "medlar"))
             w.set_content(page)
             return
-        data = json.loads(subprocess.run([CLI, "init", "--questions"], capture_output=True, text=True, check=True).stdout)
+        # (cut off from the network: the questions ping each address at home they might suggest, and a
+        # preview never looks at a real network)
+        apart = next((c for c in (["bwrap", "--dev-bind", "/", "/", "--unshare-net", "--"], ["unshare", "-r", "-n"])
+                      if subprocess.run(c + ["true"], capture_output=True).returncode == 0), None)
+        if apart is None:
+            sys.exit("gui-preview: neither bwrap nor unshare can cut the wizard's questions off from the network here")
+        data = json.loads(subprocess.run(apart + [CLI, "init", "--questions"], capture_output=True, text=True, check=True).stdout)
         gui.SetupWizard(w, path, data).present(w)
     app = Adw.Application(application_id="eu.kiwinetwork.KiwiServer.Preview")
     app.connect("activate", activate)

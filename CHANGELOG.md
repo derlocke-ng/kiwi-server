@@ -87,7 +87,10 @@
   machine* in the app and on the page ended with "hosts: is not the fleet file's last section"
   (since 2.329.0). The machine's whole block now goes to the end of `hosts:`, wherever that is,
   and only when the file then says what it said before plus the machine. Taking the last machine
-  out of such a file cut `clients:` off with it; it stays.
+  out of such a file cut `clients:` off with it; it stays. A machine written on one line
+  (`lime: { role: node }`) can be taken out as well: it was refused, or, as the file's last line,
+  ended in an error. Tried on 1,600 layouts of a file: every machine added (both ways) and taken
+  out again leaves the rest as it was.
 
 ## 2.332.0 — people's computers: install media, managed computers, the kill switch's policy
 

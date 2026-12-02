@@ -1954,9 +1954,11 @@ def picture(machines, devices=0, per_row=4, linked=()):
     allnets = " ".join(n["name"] for n in nets)
     shares = {n["name"]: n["reach"] for n in nets}
     out = []
-    for z in lay["zones"]:
-        out.append('<rect class="zone%s" x="%d" y="%d" width="%d" height="%d" rx="14"/><text class="zl" x="%d" y="%d">%s</text>'
-                   % (" away" if z["away"] else " fz" if z.get("partner") else "", z["x"], z["y"], z["w"], z["h"], z.get("lx") or z["x"] + 14,
+    for z in lay["zones"]:          # a site's frame steps back with its machines, as everything does
+        out.append('<g class="x" data-k="zone" data-h="%s" data-n="%s"><rect class="zone%s" x="%d" y="%d" width="%d" height="%d" '
+                   'rx="14"/><text class="zl" x="%d" y="%d">%s</text></g>'
+                   % (esc(" ".join(z.get("hosts") or [])), esc(" ".join(z.get("nets") or [])),
+                      " away" if z["away"] else " fz" if z.get("partner") else "", z["x"], z["y"], z["w"], z["h"], z.get("lx") or z["x"] + 14,
                       z["y"] + 18, esc(z["label"])))
     for ln in lay["lines"]:
         d = " ".join(p[0] + " ".join("%.1f" % v for v in p[1:]) for p in ln["d"])
@@ -1995,15 +1997,19 @@ def picture(machines, devices=0, per_row=4, linked=()):
                              % (lay["w"], lay["h"], lay["w"], "".join(out), PICTURE_JS))
 
 
-# pointing at a machine or a linked network: its lines stand out, the rest steps back
+# pointing at something: what belongs to it stays, everything else steps back, the sites' frames too
+# (2 Dec 2026: frames never stepped back, a linked network's machines did even for the master).
+# The rule is picture.related, which the app draws with; this says the same, rule for rule.
 PICTURE_JS = """<script>(function(){document.querySelectorAll('.pic svg').forEach(function(s){if(s.dataset.hov)return;s.dataset.hov=1;
 var xs=s.querySelectorAll('.x');function sp(e,a){return (e.getAttribute(a)||'').split(' ').filter(Boolean)}
 function any(a,b){return a.some(function(v){return b.indexOf(v)>=0})}
 function on(g){var k=g.getAttribute('data-k'),h=sp(g,'data-h'),n=sp(g,'data-n');s.classList.add('focus');
-xs.forEach(function(o){var r=(k==='linked'||k==='partner')?any(sp(o,'data-n'),n):(any(sp(o,'data-h'),h)||(o.getAttribute('data-k')==='linked'&&any(sp(o,'data-n'),n)));
+xs.forEach(function(o){var ok=o.getAttribute('data-k'),oh=sp(o,'data-h'),nn=sp(o,'data-n'),lk=o.classList.contains('link'),r;
+if(k==='master'||ok==='master')r=true;else if(k==='linked')r=nn.indexOf(n[0])>=0;
+else r=any(oh,h)||((ok==='linked'||lk)&&any(nn,n));
 o.classList.toggle('hi',r)})}
 function off(){s.classList.remove('focus');xs.forEach(function(o){o.classList.remove('hi')})}
-s.querySelectorAll('g.x').forEach(function(g){g.addEventListener('mouseenter',function(){on(g)});g.addEventListener('mouseleave',off);
+s.querySelectorAll('g.x:not([data-k=zone])').forEach(function(g){g.addEventListener('mouseenter',function(){on(g)});g.addEventListener('mouseleave',off);
 g.addEventListener('focusin',function(){on(g)});g.addEventListener('focusout',off)})})})()</script>"""
 
 # a service by the first part of its name: the module whose settings it has, and the page in the

@@ -10840,6 +10840,37 @@ class TestPicture(unittest.TestCase):
             if not narrow:                                        # the line to another site: over the Internet
                 self.assertTrue(any(ln["kind"] == "away" and "kumquat" in ln["hosts"] for ln in lay["lines"]))
 
+    def test_pointing_at_something_keeps_what_belongs_to_it_frames_too(self):
+        """Seen 2 Dec 2026: the sites' frames never stepped back, and a linked network's machines did
+        even when the master was pointed at. One rule (picture.related) for the app; the page's
+        script says the same."""
+        from kiwiserver import picture
+        net = {"name": "kiwi2", "state": "", "cap": "linked network", "reach": ["papaya"], "theirs": ["crumble", "damson:22"]}
+        for narrow in (False, True):
+            lay = self.lay([("papaya", "home"), ("quince", "home"), ("kumquat", "away")], standbys=["sorbet-b"], linked=[net],
+                           width=1100 if not narrow else 340, narrow=narrow)
+            box = {b["name"]: b for b in lay["boxes"]}
+            if "papaya" in box:                 # its reach, as the page gives it
+                box["papaya"]["reached"] = ["kiwi2"]
+            lit = lambda focus: ({b["name"] for b in lay["boxes"]                                      # noqa: E731
+                                  if picture.related(box[focus], b["kind"], b["hosts"], picture.box_nets(b))},
+                                 {z["label"] for z in lay["zones"] if picture.related(box[focus], "zone", z["hosts"], z["nets"])})
+            everything = ({b["name"] for b in lay["boxes"]}, {z["label"] for z in lay["zones"]})
+            self.assertEqual(lit("sorbet"), everything, narrow)                                  # the master: all of it
+            boxes, zones = lit("quince")
+            self.assertEqual(boxes, {"quince", "sorbet"}, narrow)
+            self.assertEqual(zones, {"At home"}, narrow)                                          # its site, not the others
+            boxes, zones = lit("kiwi2")
+            self.assertTrue({"kiwi2", "sorbet", "crumble", "damson"} <= boxes and "quince" not in boxes, (boxes, narrow))
+            self.assertIn("kiwi2 · opened to you", zones)
+            boxes, zones = lit("crumble")                                                         # one of its machines: its own way
+            self.assertEqual(boxes, {"crumble", "kiwi2", "sorbet"}, narrow)
+            self.assertEqual(zones, {"kiwi2 · opened to you"}, narrow)
+            self.assertEqual(lit("kumquat")[1], {"Away · over the Internet"}, narrow)
+            link = next(ln for ln in lay["lines"] if ln["kind"] == "link")
+            self.assertTrue(picture.related(box["crumble"], "line", link["hosts"], link["nets"], True))
+            self.assertFalse(picture.related(box["quince"], "line", link["hosts"], link["nets"], True))
+
     def test_many_machines_make_a_tree_and_only_a_phone_a_list(self):
         lay = self.lay([("n%d" % i, "home") for i in range(9)] + [("far", "office")], width=860)
         self.assertEqual(len([ln for ln in lay["lines"] if ln["kind"] == "drop"]) > 1, True)       # columns, not a list

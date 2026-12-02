@@ -3842,20 +3842,13 @@ class NetworkPicture(Gtk.DrawingArea):
             self.set_tooltip_text("%s: %s%s" % (b["name"], WORDS.get(b["state"], b["state"]),
                                                 "\nReached from: " + ", ".join(b["reached"]) if b.get("reached") else ""))
 
-    def _related(self, hosts, nets, kind=None):
-        """Is a box or line with these hosts and networks one of what is pointed at?"""
+    def _related(self, kind, hosts, nets, link=False):
+        """Is a box, line or site's frame one of what is pointed at? As the page has it (picture.related)."""
         if not self.focus:
             return True
         fk, fname = self.focus
         box = next((b for b in self.lay["boxes"] if b["kind"] == fk and b["name"] == fname), None)
-        if box is None:
-            return True
-        if fk in ("linked", "partner"):
-            return (box.get("net") or fname) in nets
-        if fk == "master":
-            return True
-        mine = set(box["hosts"])
-        return bool(mine & set(hosts)) or (kind == "linked" and bool(set(box.get("reached") or []) & set(nets)))
+        return kiwi_picture.related(box, kind, hosts, nets, link)
 
     @staticmethod
     def _rounded(cr, x, y, w, h, r):
@@ -3878,28 +3871,29 @@ class NetworkPicture(Gtk.DrawingArea):
         dark = Adw.StyleManager.get_default().get_dark()
         fed = (.66, .55, .94) if dark else self.FED
         # the sites: at home, and every other place a machine stands
-        for z in self.lay["zones"]:
+        for z in self.lay["zones"]:         # a site's frame steps back with its machines, as on the page
+            f = 1 if self._related("zone", z.get("hosts"), z.get("nets")) else .15
             self._rounded(cr, z["x"] + .5, z["y"] + .5, z["w"], z["h"], 14)
-            ink(.035)
+            ink(.035 * f)
             cr.fill_preserve()
             cr.set_dash([7, 5] if z.get("away") else [2, 4])
             cr.set_line_width(1)
             if z.get("partner"):
-                cr.set_source_rgba(*fed, .6)
+                cr.set_source_rgba(*fed, .6 * f)
             else:
-                ink(.25)
+                ink(.25 * f)
             cr.stroke()
             cr.set_dash([])
             text = self.create_pango_layout("")
             text.set_markup("<small>%s</small>" % esc(z["label"]))
-            ink(.55)
+            ink(.55 * f)
             cr.move_to(z.get("lx") or z["x"] + 14, z["y"] + 7)
             PangoCairo.show_layout(cr, text)
         cr.set_line_cap(1)
         cr.set_line_join(1)
         # the lines: each on its own, so that what is not pointed at steps back
         for ln in self.lay["lines"]:
-            f = 1 if self._related(ln["hosts"], ln["nets"]) else .15
+            f = 1 if self._related("line", ln["hosts"], ln["nets"], ln["kind"] == "link") else .15
             kind, up = ln["kind"], ln["up"]
             for p in ln["d"]:
                 if p[0] == "M":
@@ -3937,8 +3931,7 @@ class NetworkPicture(Gtk.DrawingArea):
         # the boxes: on a ground of their own, so that a line behind one does not show through
         ground = (.19, .19, .21) if dark else (1, 1, 1)
         for b in self.lay["boxes"]:
-            nets = [b["name"]] if b["kind"] == "linked" else [b["net"]] if b["kind"] == "partner" else b.get("reached") or []
-            related = b["kind"] == "master" or self._related(b["hosts"], nets, b["kind"])
+            related = self._related(b["kind"], b["hosts"], kiwi_picture.box_nets(b))
             cr.push_group()
             self._draw_box(cr, b, fg, ink, accent, fed, ground)
             cr.pop_group_to_source()

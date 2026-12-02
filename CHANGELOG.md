@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.334.0 — sites from where machines report; desktops handled like machines, their kill switch, rings and settings; parts by their module names
 
 - **A desktop's kill switch and its disk's rings are set on its page** (app and control page).
   The kill switch is the network's on a managed desktop only: the mode it runs with (`full`,

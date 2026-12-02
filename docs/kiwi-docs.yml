@@ -22,6 +22,7 @@ pages:
   - development.md: Development
   - testing-hardware.md: Testing on real hardware
   - ROADMAP.md: Roadmap
+  - design/decisions.md: "Design: standing decisions"
   - design/control-plane.md: "Design: the control plane"
   - design/controllers.md: "Design: controllers"
   - design/ram-master.md: "Design: a master in RAM"

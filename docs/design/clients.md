@@ -57,6 +57,9 @@ and **Remove**.
   rights; the network decides what is installed (a browser, office, the company's tools) and how
   the desktop is set. `kind: managed` in the client's block.
 
+Only a managed computer is restricted. On a person's own computer the network takes nothing
+away: its kill switch, for one, is its person's to set.
+
 ## Accounts, as a domain does (managed computers)
 
 What Windows does with its domain, and Fedora's world with FreeIPA: a person logs in to any of

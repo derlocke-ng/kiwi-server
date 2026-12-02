@@ -104,6 +104,9 @@ outside the job lock. Pages only read the store. What a command works out (acces
 recovery) is kept until the fleet changes. The page gets changes pushed instead of loading
 itself anew every 6 seconds.
 
+**The page and the app offer the same.** What one can do, the other can too; a gap in either is a
+bug (15 November 2026).
+
 **One API under all of it.** `/api/v1/machines`, `/machines/{name}`, `/events`, `/jobs`: the
 page renders the same data the phone app and a later Windows app read. The desktop app reads
 the control node's store instead of asking the machines itself.

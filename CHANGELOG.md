@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **The standing decisions on one page** (`docs/design/decisions.md`): what is decided, since
+  when, and the page that explains each. Three of them are now written where they belong too: a
+  Debian machine at home is written encrypted (security), only a managed computer is restricted
+  (clients), the page and the app offer the same (ui).
 - **The control node's reason is said.** `client list`, `control orders`, `status` through the
   control node and the fleet's pull said only "the control node did not say (400)" when the
   control node had answered why, for example "the fleet is locked: log in" after an update. They

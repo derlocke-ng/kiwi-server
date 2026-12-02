@@ -85,10 +85,15 @@ def partners(fleet_dir):
         raise KiwiError("%s: a partner name per entry" % p)
     out = {}
     for name, spec in data.items():
+        if spec is not None and not isinstance(spec, dict):
+            raise KiwiError("%s: %s holds its settings on lines under it" % (p, name if isinstance(name, str) else "a partner"))
         spec = dict(spec or {})
         missing = [k for k in ("endpoint", "public_key", "mesh") if not spec.get(k)]
         if missing:
             raise KiwiError("%s: %s lacks %s" % (p, name, ", ".join(missing)))
+        bad = field_problems(name, spec, card=False)
+        if bad:         # what was taken before cards were looked at, or written by hand
+            raise KiwiError("%s: %s: %s" % (p, name if isinstance(name, str) and _NAME.match(name) else "a partner", "; ".join(bad)))
         spec["share"] = [str(x) for x in spec.get("share") or []]
         spec["groups"] = {str(k): str(v) for k, v in (spec.get("groups") or {}).items()}
         spec["from"] = [_source(p, name, spec, x) for x in spec.get("from") or []]
@@ -191,6 +196,83 @@ def card(name, entry):
     return {"federation": 1, "name": name, **{k: entry[k] for k in CARD if entry.get(k) not in (None, "")}}
 
 
+_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
+_HOST = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
+_KEY = re.compile(r"^[A-Za-z0-9+/]{43}=$")
+_VPN_SPACE = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")
+
+
+def _address(text, network=False):
+    """Is this text an address (or a network), written with nothing else in it?"""
+    text = text if isinstance(text, str) else ""
+    try:
+        if network:
+            ipaddress.ip_network(text, strict=False)
+        else:
+            ipaddress.ip_address(text[1:-1] if text.startswith("[") and text.endswith("]") else text)
+    except ValueError:
+        return False
+    return bool(re.fullmatch(r"[0-9A-Fa-f.:/\[\]]+", text))
+
+
+def field_problems(name, spec, card=True):
+    """What is wrong with a partner as its card or federation.yaml names it: sentences, none when
+    all is well. A card comes from someone else, and what it says goes into the master's VPN server
+    and into the network's DNS as it is written: each field has to be what its name says and nothing
+    more. (Until 2 Dec 2026 nothing looked at them: an endpoint was taken with anything behind it.)
+    `card` False, for a partner that is in federation.yaml already (taken earlier, or written by
+    hand): only that no field holds a character that is not its own, so that a file which was read
+    before is read now."""
+    bad = []
+
+    def only(chars, value):
+        return isinstance(value, str) and bool(re.fullmatch("[%s]+" % chars, value))
+
+    def private(text, network):
+        if not _address(text, network=network):
+            return False
+        net = ipaddress.ip_network(text.strip("[]"), strict=False)
+        return net.version == 4 and net.prefixlen >= 16 and any(net.subnet_of(ipaddress.ip_network(x)) for x in _VPN_SPACE)
+
+    def unset(value, empty=""):
+        return value is None or (type(value) is type(empty) and value == empty)
+
+    numbers = r"0-9A-Fa-f.:/\[\]"
+    if not (_NAME.match(name if isinstance(name, str) else "") if card else only(r"A-Za-z0-9._-", name)):
+        bad.append("its name is made of letters, digits, dots, dashes and underscores (a network's name is its "
+                   "folder's: the other side renames it)")
+    endpoint = spec.get("endpoint")
+    if not ((_address(endpoint) or _HOST.match(endpoint if isinstance(endpoint, str) else "")) if card
+            else only(r"A-Za-z0-9.:_\[\]-", endpoint)):
+        bad.append("endpoint is its master's address or name, like 203.0.113.7 or vpn.example.org")
+    key = spec.get("public_key")
+    if not (_KEY.match(key if isinstance(key, str) else "") if card else only(r"A-Za-z0-9+/=_-", key)):
+        bad.append("public_key is not a WireGuard key (44 letters and digits ending in =)")
+    # its VPN's own addresses: private ones, a /16 or smaller. What is named here is sent to the
+    # partner by this network's master, so a card may not name the Internet. (Its DNS and its groups
+    # need not lie in its mesh: an older network's VPN server keeps 10.8 whatever its mesh says.)
+    if not (private(spec.get("mesh"), True) if card else only(numbers, spec.get("mesh"))):
+        bad.append("mesh is its VPN's network, private and a /16 or smaller, like 10.37.0.0/16")
+    domain = spec.get("domain")
+    if not unset(domain) and not (_HOST.match(domain if isinstance(domain, str) else "") if card else only(r"A-Za-z0-9._-", domain)):
+        bad.append("domain is its name ending, like home or my.corp")
+    if not unset(spec.get("dns")) and not (private(spec["dns"], False) if card else only(numbers, spec["dns"])):
+        bad.append("dns is one private address, like 10.37.0.1")
+    groups = spec.get("groups")
+    if not unset(groups, {}) and (not isinstance(groups, dict) or any(
+            not only(r"A-Za-z0-9_-", k) or not (private(v, True) if card else only(numbers, v)) for k, v in groups.items())):
+        bad.append("groups are {name: a private network}, like {devices: 10.37.3.0/24}")
+    seen = spec.get("seen_as")
+    if not unset(seen, {}) and (not isinstance(seen, dict)
+                            or (not unset(seen.get("mesh")) and not only(numbers, seen["mesh"]))
+                            or (not unset(seen.get("domain")) and not only(r"A-Za-z0-9._-", seen["domain"]))):
+        bad.append("seen_as is {mesh: a network, domain: a name ending}")
+    ca = spec.get("ca")
+    if not unset(ca) and (not only(r"A-Za-z0-9+/=\n -", ca) or (card and not ca.startswith("-----BEGIN CERTIFICATE-----"))):
+        bad.append("ca is not a certificate")
+    return bad
+
+
 def read_card(path):
     try:
         data = yaml.safe_load(util.read_text(path)) or {}
@@ -201,11 +283,9 @@ def read_card(path):
     missing = [k for k in ("endpoint", "public_key", "mesh") if not data.get(k)]
     if missing:
         raise KiwiError("%s: the card lacks %s" % (path, ", ".join(missing)))
-    if len(base64.b64decode(str(data["public_key"]) + "==")) != 32:
-        raise KiwiError("%s: its public_key is not a WireGuard key" % path)
-    ipaddress.ip_network(str(data["mesh"]), strict=False)
-    if data.get("ca") and not str(data["ca"]).startswith("-----BEGIN CERTIFICATE-----"):
-        raise KiwiError("%s: its ca is not a certificate" % path)
+    bad = field_problems(data["name"], data)
+    if bad:
+        raise KiwiError("%s: not taken: %s" % (path, "; ".join(bad)))
     out = {k: data[k] for k in CARD if k in data}
     req = data.get("requests") or {}
     if not isinstance(req, dict) or any(not LABEL.match(str(k)) or "BEGIN CERTIFICATE REQUEST" not in str(v) for k, v in req.items()):

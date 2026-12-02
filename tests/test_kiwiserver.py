@@ -6041,6 +6041,56 @@ class TestFederation(Base):
         self.assertIn("not a network's card", err)
 
 
+    def test_a_card_is_taken_only_when_each_field_is_what_its_name_says(self):
+        """2 Dec 2026: a card comes from someone else, and what it says goes into the master's VPN
+        server and into the network's DNS as it is written. Nothing looked at its fields: an
+        endpoint, a name, a domain or a DNS address was taken with anything behind it, and a mesh
+        could name any range of addresses."""
+        a, b, other = self.two_fleets()
+        card = os.path.join(self.tmp, "mine.card.yaml")
+        self.assertEqual(TestManage.run_cli(self, "federate", a, "--invite", card)[0], 0)
+        honest = yaml.safe_load(util.read_text(card))
+        self.assertEqual(fedmod.field_problems(honest["name"], honest), [])
+        key = honest["public_key"]
+        bad_card = os.path.join(self.tmp, "bad.card.yaml")
+        wrong = {
+            "name": ["../../x", "a b", "x\ny", "$(id)", ["x"]],
+            "endpoint": ["203.0.113.7;id", "203.0.113.7 x", "$(id)", "x\ny", "vpn.example.org:51820;id", 5, ["x"]],
+            "public_key": ["x", key[:-2] + ";=", key + " x", key + "\nx", 5],
+            "mesh": ["0.0.0.0/0", "8.8.8.0/24", "10.0.0.0/8", "fd00::/64", "nope", "10.9.0.0/16;x", 5],
+            "domain": ["corp;x", "a b", "x/y", "$(id)", "corp\nx", {"x": 1}],
+            "dns": ["8.8.8.8", "10.9.0.1;server=/#/203.0.113.9", "10.9.0.1 x", "nope", ["x"]],
+            "groups": ["x", 5, ["x"], {"devices": "8.8.8.0/24"}, {"a b": "10.9.3.0/24"}, {"devices": "nope"}, {"devices": "10.9.3.0/24;x"}],
+            "ca": ["nope", "-----BEGIN CERTIFICATE-----\n$(id)\n", 5],
+        }
+        for field, values in wrong.items():
+            for value in values:
+                write(bad_card, yaml.safe_dump(dict(honest, **{field: value})))
+                rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", bad_card)
+                self.assertNotEqual(rc, 0, (field, value))
+                self.assertIn("not taken", err, (field, value))
+                self.assertNotIn("Traceback", err)
+                self.assertFalse(os.path.isfile(os.path.join(other, fedmod.FILE)), (field, value))       # nothing written
+        # forms that are right: a name instead of an address, an address in brackets, no domain, no groups
+        for field, value in (("endpoint", "vpn.example.org"), ("endpoint", "[2001:db8::7]"), ("domain", None), ("groups", {}), ("dns", None)):
+            self.assertEqual(fedmod.field_problems(honest["name"], dict(honest, **{field: value})), [], (field, value))
+        # the honest card is taken as before
+        rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", card)
+        self.assertEqual(rc, 0, err)
+        mine_name = os.path.basename(self.tmp)
+        self.assertEqual(fedmod.partners(other)[mine_name]["mesh"], "10.9.0.0/16")
+        # what was taken before cards were looked at, or written by hand, is said when the file is read
+        stored = yaml.safe_load(util.read_text(os.path.join(other, fedmod.FILE)))
+        stored[mine_name]["endpoint"] = "203.0.113.7;id"
+        write(os.path.join(other, fedmod.FILE), yaml.safe_dump(stored))
+        with self.assertRaises(KiwiError) as e:
+            fedmod.partners(other)
+        self.assertIn("endpoint is its master's address or name", str(e.exception))
+        rc, out, err = TestManage.run_cli(self, "validate", b)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("endpoint is its master's address or name", err)
+
+
 class TestJoinOverVpn(Base):
     """install.over_vpn (join.py): a machine at another site comes onto the VPN with a one-time
     join peer from its media; its first apply comes over the mesh, then the peer goes."""

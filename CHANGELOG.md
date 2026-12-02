@@ -56,6 +56,11 @@
   it out* and the saves of Access rules and Module sources respect each other; Discard's *Undo*
   ends with the next save; an unlock's answer and a set-up that follows in a minute survive the
   network's file being read again.
+- **The app, after a last narrow check:** an order to a computer that is off says "no answer from
+  its agent in three minutes", not the line the command printed at its start; Module sources,
+  with settings changed meanwhile, says what it did where one looks, sends the file on and keeps
+  `module_sources` before `hosts`; Access rules and Module sources leave another network alone
+  that was opened while they ran.
 - **The app, two stalls of the first run** (from the review's walk through it): the wizard's last page
   asks whether the recovery key was written down before it goes on, as the terminal and *Protect*
   do; and when making install media fails because butane, coreos-installer and xorriso are not

@@ -811,7 +811,8 @@ class Form:
                 sections.append(row)
             row = row.get_next_sibling()
         role = self.role_name()
-        own_parts = bool(role) and self.doc.get(self.scope, (role, "modules")) is not None   # its own list of parts
+        own_parts = bool(role) and self.doc.get(self.scope, (role, "modules")) is not None \
+            and any(s.ks_name == "parts" for s in sections)     # its own list of parts, where there is such a section
         if only and not own_parts and not any(self.sets(x) for s in sections
                                               for x in below(self.stack.get_child_by_name(s.ks_name)) if hasattr(x, "ks_field")):
             # it sets nothing: all of it is shown. Ticked here, that is said and the choice is off; met on
@@ -2474,6 +2475,9 @@ class AccessDialog(Area):
             here = self.win.current_scope               # (saved from the bar or with Ctrl+S, one may be anywhere)
             self.win.write_ends(mine)
             self.close()
+            if self.win.doc.path != path:               # another network is open meanwhile: it stays; the rules are saved
+                self.win.toast("Saved the access rules of the network that was open before")
+                return False
             if self.win.doc.dirty:                      # typed in the seconds this took: said, not dropped without a word
                 self.win.toast("The settings changed meanwhile were not saved", "warn",
                                "The access rules are saved; the network's file was read again with them.")
@@ -2534,13 +2538,28 @@ class SourcesDialog(Area):
                         now = FleetDoc(path).data.get("module_sources")
                     except Exception:   # noqa: BLE001
                         now = self.win.doc.data.get("module_sources")
-                    if now:
-                        self.win.doc.data["module_sources"] = now
-                    else:
-                        self.win.doc.data.pop("module_sources", None)
+                    data = self.win.doc.data
+                    data.pop("module_sources", None)
+                    if now:     # (before hosts:, as `sources` writes it: a machine is added at the file's end)
+                        rest = {k: data.pop(k) for k in list(data) if k == "hosts"}
+                        data["module_sources"] = now
+                        data.update(rest)
                     self.win.load_schema()
-                    self.load(said=text + ("" if args[0] == "remove" or " already" in text else
-                                           "\nThe machines that use its modules take the change with their next apply."))
+                    self.win.sync(False, True)
+                    said = text + ("" if args[0] == "remove" or " already" in text else
+                                   "\nThe machines that use its modules take the change with their next apply.")
+                    if self.as_page and self.win.area_bins["modules"].get_child() is not self:
+                        lines = [x for x in said.splitlines() if x.strip()] or ["Done"]     # one looks at another page now
+                        self.win.toast(lines[0], None, " ".join(lines[1:]))
+                        if self.win.area_of(self.win.current_scope) == "modules":
+                            self.win.fill_area("modules")
+                    else:
+                        self.load(said=said)
+                    return False
+                if rc == 0 and self.win.doc.path != path:
+                    # another network is open meanwhile: its place is not taken away; the first one's file is
+                    # as the command left it and is read when it is opened again
+                    self.win.toast((text.splitlines() or ["Done"])[-1])
                     return False
                 if rc == 0:
                     self.win.open_path(path, sync=False)
@@ -5054,9 +5073,13 @@ class DeviceDialog(Area):
 
         def work():
             rc, out, err = run_cli(win.cli, ["control", "order", path, name, what], timeout=300)
-            # (what came of it is the last line on stdout; stderr has notes too, the reason only when stdout has nothing)
-            lines = [x.replace(":: ", "", 1).replace("error: ", "", 1).replace("warning: ", "", 1)
-                     for x in (out.strip().splitlines() or err.strip().splitlines()) if x.strip()]
+            # What came of it is the last line on stdout ("done", "failed (exit N)", "not taken"). When the
+            # command itself failed, its reason is the last error or warning on stderr (a computer that is off:
+            # "no answer from its agent in three minutes"); stderr's other lines are notes.
+            why = [x for x in err.strip().splitlines() if x.startswith(("error: ", "warning: "))]
+            lines = why[-1:] if rc != 0 and why else [x for x in out.strip().splitlines() if x.strip()] or \
+                [x for x in err.strip().splitlines() if x.strip()]
+            lines = [x.replace(":: ", "", 1).replace("error: ", "", 1).replace("warning: ", "", 1) for x in lines]
             said = lines[-1] if lines else "%s: the control node did not answer" % name
             if "join it first" in said or "joined to no control node" in said:
                 said = "An order goes through the control node, which this network does not have here (Controllers)"

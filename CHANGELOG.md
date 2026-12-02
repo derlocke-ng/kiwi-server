@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.333.0 — the app in the control page's structure; a partner's card is checked; the first steps tried without machines
 
 - **The app, after an audit of the rebuilt window against the old one** (every action of the old
   app looked up in the new one: none is gone; these were worse off, dead or misleading):

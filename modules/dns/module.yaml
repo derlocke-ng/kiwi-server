@@ -37,6 +37,9 @@ firewall:
   rules: []
 
 validate:
+  # a partner's name ending and DNS address come from its card and go into Pi-hole's lines as they are
+  - when: "((module_config.get('vpn-server') or {}).get('federation') or {}).values() | selectattr('domain') | map(attribute='domain') | reject('whole', '[A-Za-z0-9._-]+') | list or ((module_config.get('vpn-server') or {}).get('federation') or {}).values() | selectattr('dns') | map(attribute='dns') | reject('whole', '[][0-9A-Fa-f.:]+') | list or ((module_config.get('vpn-server') or {}).get('federation') or {}).values() | selectattr('mesh') | map(attribute='mesh') | reject('whole', '[0-9A-Fa-f.:/]+') | list or ((module_config.get('vpn-server') or {}).get('federation') or {}).values() | selectattr('seen_as') | map(attribute='seen_as') | selectattr('domain') | map(attribute='domain') | reject('whole', '[A-Za-z0-9._-]+') | list"
+    error: "federation.yaml: a partner's name, endpoint, public_key, mesh, domain or dns holds a character that is not its own (an address or a name, and nothing behind it)"
   - when: "mullvad_socks and not mullvad_socks_url"
     error: "mullvad_socks_url is required while mullvad_socks is on"
 

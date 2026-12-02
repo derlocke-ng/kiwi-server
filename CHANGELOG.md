@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A part with a setting of its own can be switched off.** Tick Pastebin, give it a title,
+  untick it again: the control page refused that ("module paste is not enabled here; add it to
+  modules:") on every enrolled machine, and in a network the first run made nobody could switch
+  Tor off on the master. The part's settings now wait in the file and come back when it is on
+  again (kiwi-modules 0.145.0). `kiwi-server validate` says which parts' settings wait.
+- **The VPN server's start script quotes a partner's values** (kiwi-modules 0.145.0): its address,
+  link key and mesh stood in the commands as they were written. With the card check of 2.333.0
+  nothing but an address gets there; now it would not matter if something did. A master whose
+  partner is seen under another mesh, or that reaches the mesh from an address of its own, gets a
+  start script with two reworded comment lines: its VPN server restarts once at its next apply.
 - **A card's field with a line break at its end is refused too.** The check of 2.333.0 let a
   name, a master's name, a link key or a name ending through when a line break followed it. It
   could break the link or the render of the master, and run nothing.

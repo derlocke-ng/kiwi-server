@@ -136,6 +136,7 @@ def resolve_settings(role, host, modset=None):
     host.role_settings = _resolve_block(role.settings, raw, host, where, files, "")
     _legacy_mtu(host, raw, where, role.name)
     host.modules, host.module_settings = [], {}
+    host.waiting = []       # modules that are off and have settings in the file
     if role.stack:
         ms = modset or modmod.discover()
         wanted = raw.get("modules")
@@ -190,13 +191,15 @@ def resolve_settings(role, host, modset=None):
         if no_vpn:
             _home_address_as_mesh(host, where)
         allowed = role_keys | {"modules"} | set(ordered)
-        unknown = sorted(set(raw) - allowed)
+        left = sorted(set(raw) - allowed)
+        # A module that is off keeps its settings: switched on again it has them. (It was an error,
+        # "module … is not enabled here; add it to modules:", so a part with a setting of its own
+        # could not be switched off in a settings form: the list was saved without it, its
+        # settings stayed, and the file was refused.) `host.waiting` names them for whoever shows it.
+        host.waiting = [u for u in left if u in ms.modules]
+        unknown = [u for u in left if u not in ms.modules]
         if unknown:
-            hint = [u for u in unknown if u in ms.modules]
-            msg = "%s: unknown key(s): %s" % (where, ", ".join(unknown))
-            if hint:
-                msg += " — module %s is not enabled here; add it to modules:" % ", ".join(hint)
-            raise KiwiError(msg)
+            raise KiwiError("%s: unknown key(s): %s" % (where, ", ".join(unknown)))
     else:
         unknown = sorted(set(raw) - role_keys)
         if unknown:

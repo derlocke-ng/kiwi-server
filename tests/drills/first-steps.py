@@ -20,10 +20,9 @@ error:
 
 Without a part: all five, each for N seconds (default 90). It found (2 Dec 2026) that an "Address
 range" that is no range ended every command in a Python error, and that an empty `network:` or
-`unlock:` and a typo in `role:` did so too. Two things it steps around,
-because they are known and not decided: a machine added with a fixed address where no machine
-names the router (written without a gateway), and a part with a setting unticked on a master
-(refused: "module … is not enabled here").
+`unlock:` and a typo in `role:` did so too. One thing it steps around, because it is known and
+not decided: a machine added with a fixed address where no machine names the router (written
+without a gateway).
 """
 import collections, importlib.util, json, os, random, re, shutil, sys, tempfile, time, traceback
 here = os.path.dirname(os.path.abspath(__file__))

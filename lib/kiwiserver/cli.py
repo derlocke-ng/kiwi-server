@@ -1445,6 +1445,11 @@ def cmd_validate(args):
                 util.warn("notify.%s.%s: a password written in the fleet file: kiwi-server secrets keep <fleet> moves it "
                           "into the secret store, unchanged" % (channel, key))
             util.say("%s: %d host(s) valid" % (os.path.basename(fleet.path), len(hosts)))
+            for h in hosts:      # settings of a part that is off: they wait, and nothing else would say they are there
+                if getattr(h, "waiting", None):
+                    util.say("%s: %s %s off here; %s wait until it is on again" % (
+                        h.name, ", ".join(h.waiting), "is" if len(h.waiting) == 1 else "are",
+                        "its settings" if len(h.waiting) == 1 else "their settings"))
             for name, x in fedmod.partners(fleet.dir).items():
                 if isinstance(x["exit"], list):
                     util.say("its groups %s leave to the internet through %s, over the link; the others by its own master "

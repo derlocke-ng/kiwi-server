@@ -3061,6 +3061,91 @@ class TestSetup(Base):
         return rc, out.getvalue(), err.getvalue()
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
+    def test_answers_the_questions_offer_make_a_network_that_validates(self):
+        """2 Dec 2026, from trying many sets of answers: three that the questions offer made a network
+        that did not validate. A Debian machine at home with a fixed address got the network's ring
+        and no encrypted disk to bind it to; a fixed address with the router's address left empty
+        was written without a gateway; and without a master a machine could not have the name a
+        master would have got."""
+        def errors(path):
+            rc, out, err = self.run_cli("validate", path, "--porcelain")
+            return json.loads(out)["errors"]
+
+        def made(answers, name):
+            folder = os.path.join(self.tmp, name)
+            os.makedirs(folder)
+            write(os.path.join(folder, "answers.json"), json.dumps(answers))
+            path = os.path.join(folder, "fleet.yaml")
+            rc, out, err = self.run_cli("init", path, "--answers", os.path.join(folder, "answers.json"))
+            return rc, err, path
+
+        base = dict(self.ANSWERS, lan_subnet="192.168.1.0/24", lan_gateway="192.168.1.1")
+        probe_asked = []
+        # Debian at home: second (the ring at home) and first (the master's ring), encrypted, its first key over SSH
+        for nodes, ring in (([{"name": "mango", "preset": "cloud", "address": "192.168.1.30"},
+                              {"name": "quince", "preset": "minimal", "address": "192.168.1.31", "target": "debian"}], "home"),
+                            ([{"name": "quince", "preset": "cloud", "address": "192.168.1.30", "target": "debian"}], "away")):
+            rc, err, path = made(dict(base, nodes=nodes), "debian-" + ring)
+            self.assertEqual(rc, 0, err)
+            quince = yaml.safe_load(util.read_text(path))["hosts"]["quince"]
+            self.assertEqual((quince["debian"], quince["unlock"]), ({"encrypt": True}, {"ssh": True, "rings": [ring]}))
+            self.assertEqual(errors(path), [])
+        added = setupmod.add_home_machine(path, "minimal", "192.168.1.32", "fig", "debian")        # the page's Add a machine
+        fig = yaml.safe_load(util.read_text(path))["hosts"][added]
+        self.assertEqual((fig["debian"], fig["unlock"]), ({"encrypt": True}, {"ssh": True, "rings": ["home"]}))
+        self.assertEqual(errors(path), [])
+        plain = setupmod.add_home_machine(path, "minimal", "192.168.1.33", "lime")                  # any other system: as before
+        self.assertEqual(yaml.safe_load(util.read_text(path))["hosts"][plain]["unlock"], {"rings": ["home"]})
+        # a fixed address and no router's address: said at both questions, nothing made
+        no_router = dict(base, nodes=[{"name": "mango", "preset": "cloud", "address": "192.168.1.30"}, {"name": "quince", "preset": "cloud"}])
+        del no_router["lan_gateway"]
+        bad = setupmod.check(no_router)
+        self.assertEqual(sorted(bad), ["lan_gateway", "nodes.0.address"])
+        rc, err, path = made(no_router, "no-router")
+        self.assertEqual((rc, os.path.exists(path)), (1, False))
+        self.assertIn("router's address", err)
+        self.assertEqual(setupmod.check(dict(no_router, nodes=[{"name": "quince", "preset": "cloud"}])), {})   # none needed
+        alone = {"master_where": "none", "domain": "home", "admin_key": "generate", "lan_subnet": "192.168.1.0/24", "store": False,
+                 "nodes": [{"name": "trifle", "preset": "cloud", "address": "192.168.1.30"}]}
+        self.assertEqual(sorted(setupmod.check(alone)), ["lan_gateway"])       # there, each machine needs its address
+        # without a master, a machine may be called what a master would be called
+        alone["lan_gateway"] = "192.168.1.1"
+        self.assertEqual(setupmod.check(dict(alone, master_name="trifle")), {})
+        with mock.patch.object(setupmod.random, "choice", lambda pool: "trifle" if "trifle" in pool else pool[0]):
+            rc, err, path = made(alone, "alone")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(errors(path), [])
+        self.assertIn("Two machines", setupmod.check(dict(base, master_name="trifle", nodes=[{"name": "trifle", "preset": "cloud"}]))["nodes.0.name"])
+        # Add a machine into a network of a master only: no machine says where the router is. This
+        # computer's own home network does, when the address is in it
+        rc, err, path = made(dict(base, nodes=[]), "master-only")
+        self.assertEqual(rc, 0, err)
+        def this_computer(probe=True):
+            probe_asked.append(probe)
+            return {"subnet": "192.168.0.0/23", "gateway": "192.168.1.1"}
+        with mock.patch.object(setupmod, "detect", this_computer):
+            setupmod.add_home_machine(path, "cloud", "192.168.1.30", "plum")
+        self.assertEqual(probe_asked, [False])                                       # read from this computer, no address pinged
+        self.assertEqual(yaml.safe_load(util.read_text(path))["hosts"]["plum"]["network"],
+                         {"dhcp": False, "address": "192.168.1.30/23", "gateway": "192.168.1.1"})
+        self.assertEqual(errors(path), [])
+        setupmod.add_home_machine(path, "cloud", "192.168.1.31", "fig")               # from then on: as the machines it has
+        self.assertEqual(yaml.safe_load(util.read_text(path))["hosts"]["fig"]["network"],
+                         {"dhcp": False, "address": "192.168.1.31/23", "gateway": "192.168.1.1"})
+        setupmod.add_home_machine(path, "minimal", "", "lime")                        # none needed without a fixed address
+        self.assertEqual(errors(path), [])
+        # an address outside this computer's home network, or a computer that knows no router (a control
+        # node's container): as before, written without one (nothing here asks for the router's address)
+        rc, err, path = made(dict(base, nodes=[]), "master-only-2")
+        with mock.patch.object(setupmod, "detect", lambda probe=True: {"subnet": "192.168.1.0/24", "gateway": "192.168.1.1"}):
+            setupmod.add_home_machine(path, "cloud", "10.1.2.3", "plum")
+        with mock.patch.object(setupmod, "detect", lambda probe=True: {"subnet": "", "gateway": ""}):
+            setupmod.add_home_machine(path, "cloud", "10.1.2.4/16", "fig", "coreos")      # as take-in adds one
+        hosts = yaml.safe_load(util.read_text(path))["hosts"]
+        self.assertEqual((hosts["plum"]["network"], hosts["fig"]["network"]),
+                         ({"dhcp": False, "address": "10.1.2.3/24"}, {"dhcp": False, "address": "10.1.2.4/16"}))
+
+    @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_answers_make_a_fleet_that_waits_only_for_its_master(self):
         answers = os.path.join(self.tmp, "answers.json")
         write(answers, json.dumps(self.ANSWERS))

@@ -26,6 +26,11 @@
   the router now resolves and reaches the master's names. A refused login is reported as such
   instead of counting as done, and the router's or a machine's password is never asked through the
   desktop's own password dialog.
+- **Taking over a machine that runs Debian works in one go.** Tried on a Debian 13 machine behind
+  that router: adopt checked the network's file before the machine had its place on the VPN, and
+  stopped at the VPN config it was about to fetch; it now gets its place first. A machine behind
+  another router no longer gets the prefix of the home network's machines (/16 for a /24): their
+  prefix is used only for an address inside their network.
 - **Pointing at something in the picture of the network steps back everything else, the same way
   each time**, in the app and on the control page. The sites' frames never stepped back, a linked
   network's machines did even when the master was pointed at, and pointing at one of them lit

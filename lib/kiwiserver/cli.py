@@ -4107,7 +4107,6 @@ def cmd_adopt(args):
     hosts = fleet.select([args.host])
     if len(hosts) != 1:
         raise KiwiError("which host? kiwi-server adopt <fleet> <host> --as user@address")
-    check(fleet, roles, ms, hosts)      # the fleet's mistakes before the board is touched
     password = None
     if getattr(args, "password_stdin", False):      # its login's password, given once (Add a machine), never kept
         password = sys.stdin.readline().rstrip("\n")
@@ -4116,11 +4115,15 @@ def cmd_adopt(args):
     h = hosts[0]
     conf = (h.role_settings_raw.get("vpn-client") or {}).get("wireguard_config") if h.role == "node" else None
     if conf and h.role_settings_raw.get("vpn") is not False and not os.path.isfile(h.fleet.resolve_path(conf)):
-        # a network with a master: its place on the VPN first, or its first apply has no VPN to set up
+        # a network with a master: its place on the VPN first, or its first apply has no VPN to set up; before the
+        # check, which stopped at the place not there yet (the lab, 2 Dec 2026)
         util.say("%s: its place on the VPN first" % h.name)
         rc = main(["enroll", args.fleet, h.name])
         if rc:
             raise SystemExit(rc)
+        fleet, roles, ms = load(args)
+        hosts = fleet.select([args.host])
+    check(fleet, roles, ms, hosts)      # the fleet's mistakes before the board is touched
     if hosts[0].target == "coreos":     # a machine that runs CoreOS already (the starter stick's)
         script, _b = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet)).script(hosts[0])
         tgt = adoptmod.run_coreos(hosts[0], getattr(args, "as"), script, key=args.key)

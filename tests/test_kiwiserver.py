@@ -3215,19 +3215,52 @@ class TestSetup(Base):
         write(path, "defaults:\n  domain: home\nhosts:\n  gate:\n    role: master\n    target: debian\n"
                     "    master:\n      vpn-server: { wg_host: 203.0.113.7 }\n")
         rc, _o, err = self.run_cli("add", path, "node", "plum", "--home", "--preset", "cloud", "--modules", "git,backup",
-                                   "--address", "192.168.1.31", "--gateway", "192.168.1.1")
+                                   "--address", "192.168.1.31/16", "--gateway", "192.168.1.1")
         self.assertIn(rc, (0, None), err)
+        rc, _o, err = self.run_cli("add", path, "node", "lab", "--home", "--address", "10.79.0.20", "--gateway", "10.79.0.1")
+        self.assertIn(rc, (0, None), err)               # behind another router: not the prefix of plum's network
         rc, _o, err = self.run_cli("add", path, "node", "fig", "--home", "--target", "armbian", "--board", "odroidm1")
         self.assertIn(rc, (0, None), err)
         rc, _o, err = self.run_cli("add", path, "standby", "gate-b", "--address", "203.0.113.8")
         self.assertIn(rc, (0, None), err)
         hosts = yaml.safe_load(util.read_text(path))["hosts"]
         self.assertEqual(hosts["plum"]["node"]["modules"], ["vpn-client", "git", "backup"])     # its VPN connection with them
+        self.assertEqual(hosts["lab"]["network"]["address"], "10.79.0.20/24")
         self.assertEqual((hosts["fig"]["target"], hosts["fig"]["armbian"]["board"]), ("armbian", "odroidm1"))
         self.assertNotIn("disk", hosts["fig"])                                    # an image on its card, nothing erased
         self.assertEqual(hosts["gate"]["standby"], {"gate-b": {"endpoint": "203.0.113.8"}})
         rc, _o, err = self.run_cli("add", path, "standby", "gate-b", "--address", "203.0.113.9")
         self.assertIn("already a machine called gate-b", err)
+
+    def test_a_take_over_gets_its_place_on_the_vpn_before_the_check(self):
+        """Add a machine, It runs Debian already (the lab, 2 Dec 2026): adopt's check of the fleet
+        stopped at the VPN config the enrolment right after it was to fetch; nothing was touched."""
+        path = os.path.join(self.tmp, "fleet.yaml")
+        write(path, "defaults:\n  domain: home\nhosts:\n  gate:\n    role: master\n    target: debian\n"
+                    "    master:\n      vpn-server: { wg_host: 203.0.113.7 }\n")
+        real, order, seen = cli.main, [], {}
+
+        def main(argv):
+            if argv[0] == "enroll":
+                order.append("enroll")
+                write(os.path.join(self.tmp, "secrets", "lab.home.conf"), WG_CONF)
+                return 0
+            return real(argv)
+
+        def check(*a, **kw):
+            order.append("check")
+        from io import StringIO
+        import contextlib
+        with mock.patch.object(cli, "main", main), mock.patch.object(cli, "check", check), \
+                mock.patch.object(cli.adoptmod, "run", lambda h, login, **kw: seen.update(kw, login=login) or "kiwi@10.79.0.20"), \
+                mock.patch.object(cli, "cmd_apply", lambda args: order.append("apply")), \
+                mock.patch.object(cli.sys, "stdin", StringIO("kiwilab1\n")), \
+                contextlib.redirect_stdout(StringIO()), contextlib.redirect_stderr(StringIO()) as err:
+            rc = real(["add", path, "node", "lab", "--take-over", "lab@10.79.0.20", "--password-stdin",
+                       "--gateway", "10.79.0.1", "--modules", ""])
+        self.assertIn(rc, (0, None), err.getvalue())
+        self.assertEqual(order, ["enroll", "check", "apply"])
+        self.assertEqual((seen["login"], seen["password"]), ("lab@10.79.0.20", "kiwilab1"))
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_answers_the_questions_offer_make_a_network_that_validates(self):

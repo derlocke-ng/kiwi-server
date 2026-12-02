@@ -97,7 +97,10 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
             raise KiwiError("A fixed address needs your router's address, and no machine of this network names it "
                             "yet: give it too, like 192.168.1.1. Or leave the address empty: your router gives the "
                             "machine one.")
-        prefix = ip.network.prefixlen if "/" in address else int(like.rsplit("/", 1)[1]) if like else home.prefixlen if home else 24
+        # the prefix of the machines the file has, where this one is in their network: a machine at another
+        # place (behind another router) got theirs (/16 at home for a lab of /24, 2 Dec 2026)
+        near = like and ip.ip in ipaddress.ip_interface(like).network
+        prefix = ip.network.prefixlen if "/" in address else int(like.rsplit("/", 1)[1]) if near else home.prefixlen if home else 24
         if typed and ipaddress.ip_address(typed) not in ipaddress.ip_interface("%s/%d" % (ip.ip, prefix)).network:
             raise KiwiError("The router's address %s is not in the machine's network %s. (A larger home network: "
                             "write the machine's address with its size, like %s/16.)" % (

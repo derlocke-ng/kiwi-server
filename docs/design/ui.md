@@ -68,7 +68,7 @@ v Main building (12)   11 fine · 1 waits for unlock
 **A machine's page.**
 
 ```
-lime  [waits for unlock]        Main building · Home server (node)
+lime  [waits for unlock]        Main building · Node
 Reinstalled 21:40 from lime-encrypted.img (admin). First start: waits for its disk's key.
 [Unlock it]   Disk unlock   Recovery
 Overview | Services | History | Backups | Settings

@@ -608,6 +608,8 @@ setup code on its screen. Type both here: the code shows that you are at that ma
 <label for="t_preset">What it does</label><select id="t_preset" name="preset">{% for value, label in presets.items() %}
 <option value="{{ value }}">{{ label }}</option>{% endfor %}</select>
 <label for="t_name">Name</label><p class="muted" style="margin:0 0 4px">Empty: it is named after a fruit.</p><input id="t_name" name="name">
+{% if not router %}<label for="t_gateway">Your router's address</label><p class="muted" style="margin:0 0 4px">No machine of this
+network says where the router is yet, and this one keeps the address it has. Like 192.168.1.1.</p><input id="t_gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
 {% if take_error %}<p class="bad">{{ take_error }}</p>{% endif %}
 <div class="actions"><button class="primary">Take it in</button></div></form></details>
 <details><summary>Add a machine</summary><form method="post" action="/machines/add" class="card">{{ tok }}
@@ -615,6 +617,8 @@ setup code on its screen. Type both here: the code shows that you are at that ma
 <option value="{{ value }}">{{ label }}</option>{% endfor %}</select>
 <label for="address">Its address at home</label><p class="muted" style="margin:0 0 4px">A fixed address in your home
 network that nothing else uses, like 192.168.1.30. Empty: your router gives it one.</p><input id="address" name="address">
+{% if not router %}<label for="gateway">Your router's address</label><p class="muted" style="margin:0 0 4px">Needed with a fixed
+address: no machine of this network says where the router is yet. Like 192.168.1.1.</p><input id="gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
 <details><summary>More settings</summary><label for="mname">Name</label><p class="muted" style="margin:0 0 4px">Empty: it is
 named after a fruit.</p><input id="mname" name="name">
 <label for="target">System</label><select id="target" name="target"><option value="ucore">uCore (updates itself, rolls back)</option>
@@ -1569,7 +1573,7 @@ needs a few programs of its own. The check lists each one; "!!" marks one that i
 <h2>The words</h2><div class="card"><dl>
 <dt>Machine</dt><dd>A computer of your network: a small server at home, or a rented one.</dd>
 <dt>Master</dt><dd>The machine in the middle, usually a rented server. Everything connects to it; it holds none of your data.</dd>
-<dt>Home server (node)</dt><dd>A machine at your place. Your files, photos and passwords live here.</dd>
+<dt>Node</dt><dd>A machine at your place. Your files, photos and passwords live here.</dd>
 <dt>VPN</dt><dd>The private network between your machines and devices. On it, your services open from anywhere.</dd>
 <dt>Device</dt><dd>A phone, tablet or laptop that uses the VPN.</dd>
 <dt>Apply</dt><dd>Set a machine up the way the settings say. Safe to repeat.</dd>
@@ -2791,7 +2795,12 @@ def make_app(control: Control):
             m["part_titles"] = [titles.get(n) or n for n in machtable.parts_first(m["modules"])]
             m["part_short"] = [machtable.short(n, titles.get(n)) for n in machtable.parts_first(m["modules"])]    # the column is narrow
         t = machtable.table(ms, request.query_params.get("q") or "", titles)
-        return page("machines.html", request, "/machines", live=True, machines=ms, t=t, fresh=machtable.FRESH,
+        try:            # is the router's address known? Else the two forms below ask for it
+            import yaml
+            router = setupmod.router_on_record(yaml.safe_load(util.read_text(os.path.realpath(control.fleet_path))) or {})
+        except (OSError, ValueError, yaml.YAMLError):
+            router = "?"
+        return page("machines.html", request, "/machines", live=True, machines=ms, t=t, fresh=machtable.FRESH, router=router,
                     looked=st.get("time"), looking=control.looking,
                     presets=setupmod.PRESETS, add_error=request.query_params.get("add_error"),
                     take_error=request.query_params.get("take_error"), master_error=request.query_params.get("master_error"),
@@ -2828,24 +2837,24 @@ def make_app(control: Control):
 
     @app.post("/machines/take-in")
     def machines_take_in(request: Request, address: str = Form(""), code: str = Form(""), preset: str = Form("cloud"),
-                         name: str = Form(""), csrf: str = Form("")):
+                         name: str = Form(""), gateway: str = Form(""), csrf: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
         try:
-            jid = control.take_in(address, code, preset, name, user=u)
+            jid = control.take_in(address, code, preset, name, user=u, gateway=gateway)
         except KiwiError as e:
             return RedirectResponse("/machines?" + urllib.parse.urlencode({"take_error": str(e)}), status_code=303)
         return RedirectResponse("/jobs/%s" % jid, status_code=303)
 
     @app.post("/machines/add")
     def machines_add(request: Request, preset: str = Form("cloud"), address: str = Form(""), name: str = Form(""),
-                     target: str = Form("ucore"), csrf: str = Form("")):
+                     target: str = Form("ucore"), gateway: str = Form(""), csrf: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
         try:
-            made = control.add_machine(preset, address, name, target, user=u)
+            made = control.add_machine(preset, address, name, target, user=u, gateway=gateway)
         except KiwiError as e:
             return RedirectResponse("/machines?" + urllib.parse.urlencode({"add_error": str(e)}), status_code=303)
         return RedirectResponse("/hosts/" + made, status_code=303)

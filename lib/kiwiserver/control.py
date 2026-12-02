@@ -363,7 +363,7 @@ class Control:
         self.audit("starter", "taken in by %s" % network, address=address)
         return {"host_keys": host_keys, "hostname": hostname, "mac": proof}
 
-    def take_in(self, address, code, preset, name="", user="admin", ask=None):
+    def take_in(self, address, code, preset, name="", user="admin", ask=None, gateway=""):
         """A machine that runs the starter stick and waits on the home network: told the network's
         key, with the code from its screen as the proof that the person is at it; added to the fleet
         with the address it has; then taken over and set up by a job (`kiwi-server adopt`). The job's id."""
@@ -373,15 +373,11 @@ class Control:
         # what adding it would refuse (its name, its address, what it should do), said before the stick
         # is told anything: a stick that was taken in and then refused waits until it is restarted
         from . import setup as setupmod
-        trial = tempfile.mkdtemp(dir=self.run)          # RAM, as the fleet file itself
-        try:
-            shutil.copyfile(os.path.realpath(self.fleet_path), os.path.join(trial, "fleet.yaml"))
-            name = setupmod.add_home_machine(os.path.join(trial, "fleet.yaml"), preset, (address or "").strip(), name, "coreos")
-        finally:
-            shutil.rmtree(trial, ignore_errors=True)
+        name = setupmod.add_home_machine(os.path.realpath(self.fleet_path), preset, (address or "").strip(), name, "coreos",
+                                         gateway, dry=True)
         address, name = starter_handshake(os.path.realpath(self.fleet_path), self.fleet_dir, address, code, preset, name,
                                           str(info.get("domain") or ""), ask=ask)
-        made = self.add_machine(preset, address, name, target="coreos", user=user)
+        made = self.add_machine(preset, address, name, target="coreos", user=user, gateway=gateway)
         self.audit(user, "a waiting starter taken in", hosts=[made], address=address)
         return self.start("adopt", [made], user=user, at=address)
 
@@ -1932,13 +1928,14 @@ class Control:
             self.audit(user, "install media removed", hosts=[name])
             self.fleet_info(fresh=True)
 
-    def add_machine(self, preset, address="", name="", target="", user="admin"):
-        """A machine at home, added to the fleet file as the first run's questions add one."""
+    def add_machine(self, preset, address="", name="", target="", user="admin", gateway=""):
+        """A machine at home, added to the fleet file as the first run's questions add one. `gateway`: the
+        router's address, when the person was asked for it (no machine of the network names one yet)."""
         from . import setup as setupmod
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
         with self.lock:
-            name = setupmod.add_home_machine(os.path.realpath(self.fleet_path), preset, address, name, target)
+            name = setupmod.add_home_machine(os.path.realpath(self.fleet_path), preset, address, name, target, gateway)
             self.save_fleet()
         self.audit(user, "machine added", hosts=[name])
         self.fleet_info(fresh=True)

@@ -42,7 +42,7 @@ class AreasTest(unittest.TestCase):
         self.assertEqual(sorted(mine), sorted(k for k, *_ in areas.keys()))
 
     def test_a_machine_in_words(self):
-        self.assertEqual(machtable.kind("node"), "Home server (node)")
+        self.assertEqual(machtable.kind("node"), "Node")
         self.assertEqual(machtable.kind("master", "sorbet"), "Standby of sorbet")
         self.assertEqual(machtable.kind("something-new"), "something-new")
 

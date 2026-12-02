@@ -34,10 +34,20 @@ PRESETS = {         # what a machine at home does, in the words the wizard shows
 }
 
 
-def add_home_machine(path, preset, address="", name="", target=""):
+def router_on_record(data):
+    """The router's address a machine of the fleet file names (`network.gateway`), or "": what a new
+    machine with a fixed address takes without being asked."""
+    nets = [h.get("network") or {} for h in ((data or {}).get("hosts") or {}).values() if isinstance(h, dict)]
+    return next((str(n["gateway"]) for n in nets if isinstance(n, dict) and n.get("gateway")), "")
+
+
+def add_home_machine(path, preset, address="", name="", target="", gateway="", dry=False):
     """A machine at home, added to the fleet file as the first run's questions add one: its name
     (made up when none is given). `address`: its fixed address at home, with the prefix and gateway
-    of the machines the file has. target coreos: a starter's system as it is (no install)."""
+    of the machines the file has. `gateway`: the router's address, typed by the person: needed with a
+    fixed address when no machine of the file names one and this computer does not know it either.
+    target coreos: a starter's system as it is (no install). `dry`: everything but the writing
+    (what would be refused is said before a waiting machine is told anything)."""
     import ipaddress
     import yaml
     if preset not in PRESETS:
@@ -48,7 +58,13 @@ def add_home_machine(path, preset, address="", name="", target=""):
     taken = set(data.get("hosts") or {})
     name = (name or "").strip().lower() or free_name("node", taken)
     nets = [h.get("network") or {} for h in (data.get("hosts") or {}).values() if isinstance(h, dict)]
-    gateway = next((str(n["gateway"]) for n in nets if n.get("gateway")), "")     # as the machines it has
+    typed = (gateway or "").strip()
+    if typed:
+        try:
+            typed = str(ipaddress.ip_address(typed))
+        except ValueError:
+            raise KiwiError("Your router's address looks like 192.168.1.1.")
+    gateway = typed or next((str(n["gateway"]) for n in nets if n.get("gateway")), "")     # as the machines it has
     like = next((str(n["address"]) for n in nets if "/" in str(n.get("address") or "")), "")
     address = (address or "").strip()
     net = None
@@ -60,10 +76,8 @@ def add_home_machine(path, preset, address="", name="", target=""):
         home = None
         if not gateway:
             # no machine in the file says where the router is (a network of a master only so far): this
-            # computer's own home network does, when the address is in it. (The block was written
-            # without a gateway, and the file no longer validated: "network: static needs gateway".
-            # Where this computer does not know either, as in a control node's container, it still is:
-            # nothing here asks for the router's address yet.)
+            # computer's own home network does, when the address is in it. Where this computer does not
+            # know either (a control node's container), the person is asked for it.
             found = detect(probe=False)
             try:
                 home = ipaddress.ip_network(found.get("subnet") or "")
@@ -73,8 +87,16 @@ def add_home_machine(path, preset, address="", name="", target=""):
                 gateway = found["gateway"]
             else:
                 home = None
+        if not gateway:         # (it was written without one, and the network no longer validated)
+            raise KiwiError("A fixed address needs your router's address, and no machine of this network names it "
+                            "yet: give it too, like 192.168.1.1. Or leave the address empty: your router gives the "
+                            "machine one.")
         prefix = ip.network.prefixlen if "/" in address else int(like.rsplit("/", 1)[1]) if like else home.prefixlen if home else 24
-        net = "{ dhcp: false, address: %s/%d%s }" % (ip.ip, prefix, ", gateway: %s" % gateway if gateway else "")
+        if typed and ipaddress.ip_address(typed) not in ipaddress.ip_interface("%s/%d" % (ip.ip, prefix)).network:
+            raise KiwiError("The router's address %s is not in the machine's network %s. (A larger home network: "
+                            "write the machine's address with its size, like %s/16.)" % (
+                                typed, ipaddress.ip_interface("%s/%d" % (ip.ip, prefix)).network, ip.ip))
+        net = "{ dhcp: false, address: %s/%d, gateway: %s }" % (ip.ip, prefix, gateway)
     if alone(data):         # no master: off the VPN, so its address at home is where it answers
         if not net:
             raise KiwiError("Without a master, a machine needs its fixed address at home: its services answer there.")
@@ -95,7 +117,7 @@ def add_home_machine(path, preset, address="", name="", target=""):
         more.append("    unlock: { rings: [%s] }" % ring)
     # (as lines of its block: put at the file's end afterwards, they landed under `clients:` in a network
     # with a person's computer, and the file no longer read)
-    add_host(path, name, "node", preset, target or "ucore", network=not net, more=more)
+    add_host(path, name, "node", preset, target or "ucore", network=not net, more=more, dry=dry)
     return name
 
 
@@ -226,7 +248,7 @@ def onto_the_vpn(path):
     return changed
 
 
-def add_host(path, name, role, preset="", target="", address="", network=True, more=()):
+def add_host(path, name, role, preset="", target="", address="", network=True, more=(), dry=False):
     """A new host block at the end of `hosts:`, written as text so the file's comments stay.
     `address`: a master's public address or name (its vpn-server.wg_host). `more`: further lines
     of its block, at four spaces."""
@@ -282,7 +304,8 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
         # four, the block was put under it as it was and the file no longer read)
         changed = text.rstrip("\n") + "\n" + block
         if fits(changed):
-            util.write_text(path, changed, 0o600)
+            if not dry:
+                util.write_text(path, changed, 0o600)
             return
     # hosts: is not the last section: a person's computer was added (`client add` writes clients: at the
     # file's end), or someone wrote it so. The block goes to the end of hosts:. (It was refused: a
@@ -298,7 +321,8 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
             end -= 1
         changed = "\n".join(file_lines[:end] + block.rstrip("\n").split("\n") + file_lines[end:]).rstrip("\n") + "\n"
         if fits(changed):
-            util.write_text(path, changed, 0o600)
+            if not dry:
+                util.write_text(path, changed, 0o600)
             return
     raise KiwiError("hosts: is written in a way the block cannot be added to without losing the file's comments; "
                     "add it under hosts: by hand:\n" + block)

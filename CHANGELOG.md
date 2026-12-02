@@ -167,6 +167,9 @@
   only its master so far): the block was written without a gateway and did not validate. The
   router of this computer's own home network is now taken when the address is in it. Where this
   computer knows none (a control node's container), the block is written as before.
+- **An *Address range* that is no range is said in words.** The setting takes any text; one
+  without a dash, or with an end that is no address, ended every command in a Python error, and
+  the control page showed "ValueError: not enough values to unpack" for it.
 - **A drill for the first run's answers** (`tests/drills/first-run-answers.py`): 600 sets of
   answers, most as the questions offer them, about half with something wrong on purpose. Each
   makes a network that lists and validates or is refused in words, and the check the app and the

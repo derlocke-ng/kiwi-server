@@ -171,6 +171,22 @@ class TestConfig(Base):
                                                                 "iprange": "10.0.0.10-10.0.0.10"}),
                         "hosts": {"a": {}, "b": {}}})
 
+    def test_an_address_range_that_is_none_is_said_in_words(self):
+        """2 Dec 2026: "Address range" in the settings takes any text. One without a dash, or with an
+        end that is no address, ended every command in a Python error (ValueError), and the page
+        showed that instead of a sentence."""
+        for text in ("x", "192.168.1.10", "- a", "192.168.1.10-", "a-b", "192.168.1.10-192.168.1.300", "fd00::1-fd00::9"):
+            for mask in (None, 24):
+                with self.assertRaises(KiwiError) as e:
+                    self.fleet({"defaults": self.base_defaults(network={"dhcp": False, "gateway": "10.0.0.1", "iprange": text,
+                                                                        "mask": mask}),
+                                "hosts": {"a": {}}})
+                self.assertIn("must look like 192.168.1.10-192.168.1.100", str(e.exception))
+        with self.assertRaises(KiwiError) as e:
+            self.fleet({"defaults": self.base_defaults(network={"dhcp": False, "gateway": "10.0.0.1",
+                                                                "iprange": "10.0.0.12-10.0.0.10"}), "hosts": {"a": {}}})
+        self.assertIn("end is before start", str(e.exception))
+
     def test_validation_errors(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "bad": {"target": "windows", "role": "nope", "hostname": "has_underscore",

@@ -6341,7 +6341,7 @@ def _take_signed(fleet, name, raw, path):
     for short, pem in sorted((str(k), str(v)) for k, v in signed.items()):
         d = os.path.join(ca, "hosts", "%s.%s" % (short, domain))
         key = os.path.join(d, "privkey.pem")
-        if not fedmod.LABEL.match(short) or not os.path.isfile(key):
+        if not fedmod.LABEL.fullmatch(short) or not os.path.isfile(key):
             why = "no machine of that name with a certificate here"
         elif not certs.signed_by(pem, partner_ca):
             why = "not signed by %s's CA" % by

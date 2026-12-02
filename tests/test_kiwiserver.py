@@ -6080,6 +6080,9 @@ class TestFederation(Base):
             "groups": ["x", 5, ["x"], {"devices": "8.8.8.0/24"}, {"a b": "10.9.3.0/24"}, {"devices": "nope"}, {"devices": "10.9.3.0/24;x"}],
             "ca": ["nope", "-----BEGIN CERTIFICATE-----\n$(id)\n", 5],
         }
+        for field in ("name", "endpoint", "public_key", "mesh", "domain", "dns"):      # and each with a line break at its end
+            wrong[field].append(str(honest[field]) + "\n")                              # (`$` in a pattern let it through, 2.333.0)
+        wrong["endpoint"].append("vpn.example.org\n")
         for field, values in wrong.items():
             for value in values:
                 write(bad_card, yaml.safe_dump(dict(honest, **{field: value})))
@@ -6098,6 +6101,9 @@ class TestFederation(Base):
         self.assertEqual(fedmod.partners(other)[mine_name]["mesh"], "10.9.0.0/16")
         # what was taken before cards were looked at, or written by hand, is said when the file is read
         stored = yaml.safe_load(util.read_text(os.path.join(other, fedmod.FILE)))
+        for field in ("endpoint", "public_key", "mesh", "domain", "dns"):
+            self.assertEqual(len(fedmod.field_problems(mine_name, dict(stored[mine_name], **{field: str(stored[mine_name][field]) + "\n"}), card=False)), 1, field)
+        self.assertEqual(len(fedmod.field_problems(mine_name + "\n", stored[mine_name], card=False)), 1)
         stored[mine_name]["endpoint"] = "203.0.113.7;id"
         write(os.path.join(other, fedmod.FILE), yaml.safe_dump(stored))
         with self.assertRaises(KiwiError) as e:

@@ -93,7 +93,7 @@ def partners(fleet_dir):
             raise KiwiError("%s: %s lacks %s" % (p, name, ", ".join(missing)))
         bad = field_problems(name, spec, card=False)
         if bad:         # what was taken before cards were looked at, or written by hand
-            raise KiwiError("%s: %s: %s" % (p, name if isinstance(name, str) and _NAME.match(name) else "a partner", "; ".join(bad)))
+            raise KiwiError("%s: %s: %s" % (p, name if isinstance(name, str) and _NAME.fullmatch(name) else "a partner", "; ".join(bad)))
         spec["share"] = [str(x) for x in spec.get("share") or []]
         spec["groups"] = {str(k): str(v) for k, v in (spec.get("groups") or {}).items()}
         spec["from"] = [_source(p, name, spec, x) for x in spec.get("from") or []]
@@ -196,9 +196,9 @@ def card(name, entry):
     return {"federation": 1, "name": name, **{k: entry[k] for k in CARD if entry.get(k) not in (None, "")}}
 
 
-_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
-_HOST = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
-_KEY = re.compile(r"^[A-Za-z0-9+/]{43}=$")
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")      # (always with fullmatch: `$` lets a line break at the end through)
+_HOST = re.compile(r"(?=.{1,253}\Z)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*")
+_KEY = re.compile(r"[A-Za-z0-9+/]{43}=")
 _VPN_SPACE = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")
 
 
@@ -238,15 +238,15 @@ def field_problems(name, spec, card=True):
         return value is None or (type(value) is type(empty) and value == empty)
 
     numbers = r"0-9A-Fa-f.:/\[\]"
-    if not (_NAME.match(name if isinstance(name, str) else "") if card else only(r"A-Za-z0-9._-", name)):
+    if not (_NAME.fullmatch(name if isinstance(name, str) else "") if card else only(r"A-Za-z0-9._-", name)):
         bad.append("its name is made of letters, digits, dots, dashes and underscores (a network's name is its "
                    "folder's: the other side renames it)")
     endpoint = spec.get("endpoint")
-    if not ((_address(endpoint) or _HOST.match(endpoint if isinstance(endpoint, str) else "")) if card
+    if not ((_address(endpoint) or _HOST.fullmatch(endpoint if isinstance(endpoint, str) else "")) if card
             else only(r"A-Za-z0-9.:_\[\]-", endpoint)):
         bad.append("endpoint is its master's address or name, like 203.0.113.7 or vpn.example.org")
     key = spec.get("public_key")
-    if not (_KEY.match(key if isinstance(key, str) else "") if card else only(r"A-Za-z0-9+/=_-", key)):
+    if not (_KEY.fullmatch(key if isinstance(key, str) else "") if card else only(r"A-Za-z0-9+/=_-", key)):
         bad.append("public_key is not a WireGuard key (44 letters and digits ending in =)")
     # its VPN's own addresses: private ones, a /16 or smaller. What is named here is sent to the
     # partner by this network's master, so a card may not name the Internet. (Its DNS and its groups
@@ -254,7 +254,7 @@ def field_problems(name, spec, card=True):
     if not (private(spec.get("mesh"), True) if card else only(numbers, spec.get("mesh"))):
         bad.append("mesh is its VPN's network, private and a /16 or smaller, like 10.37.0.0/16")
     domain = spec.get("domain")
-    if not unset(domain) and not (_HOST.match(domain if isinstance(domain, str) else "") if card else only(r"A-Za-z0-9._-", domain)):
+    if not unset(domain) and not (_HOST.fullmatch(domain if isinstance(domain, str) else "") if card else only(r"A-Za-z0-9._-", domain)):
         bad.append("domain is its name ending, like home or my.corp")
     if not unset(spec.get("dns")) and not (private(spec["dns"], False) if card else only(numbers, spec["dns"])):
         bad.append("dns is one private address, like 10.37.0.1")
@@ -288,7 +288,7 @@ def read_card(path):
         raise KiwiError("%s: not taken: %s" % (path, "; ".join(bad)))
     out = {k: data[k] for k in CARD if k in data}
     req = data.get("requests") or {}
-    if not isinstance(req, dict) or any(not LABEL.match(str(k)) or "BEGIN CERTIFICATE REQUEST" not in str(v) for k, v in req.items()):
+    if not isinstance(req, dict) or any(not LABEL.fullmatch(str(k)) or "BEGIN CERTIFICATE REQUEST" not in str(v) for k, v in req.items()):
         raise KiwiError("%s: its requests are not {machine: certificate request}" % path)
     if req:
         out["requests"] = {str(k): str(v) for k, v in req.items()}

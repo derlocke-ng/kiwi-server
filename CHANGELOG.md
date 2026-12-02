@@ -52,7 +52,11 @@
   `tests/test_app_starts.py` on a desktop pinged eighteen addresses of that home network. Those
   commands now run in a network namespace with nothing in it (bwrap, or `unshare`); where neither
   can make one, the preview refuses and the test is skipped, except in CI. `tools/gui-preview.py`
-  asks the questions the same way.
+  asks the questions the same way. The app itself looks at the network as well (whether this
+  computer is on the VPN: it opens port 443 of the network's first services by name), and the
+  made-up network's names were `sorbet.home`, `papaya.home` …: names of real machines where the
+  previews are run. A walk and the pictures now run wholly inside such a namespace, the app too,
+  and the made-up network's domain is `.example`.
 - **A machine can be added to a network that has a person's computer.** `client add` writes
   `clients:` at the end of the file, and adding a machine wanted `hosts:` to be the last section:
   from the first person's computer on, `kiwi-server add`, *Take in a waiting machine* and *Add a

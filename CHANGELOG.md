@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A store open in one session is open in every other.** A process with another
+  `XDG_RUNTIME_DIR` than the one that opened the store (a service, `su -`, another session)
+  looked for it in its own folder: every command warned that changes in `secrets/` were not
+  saved, and `secrets lock` ended in "No such file or directory". The store's folder in RAM is
+  now where its link points; lock removes that folder, unlock opens it in this session.
 - **A standby is reached only at its own address, never at its master's.** A standby carries its
   master's name (it takes it over when switched), its master's public address and mesh address.
   kiwi-server tried those to reach it, so while the master ran, a standby that was off was

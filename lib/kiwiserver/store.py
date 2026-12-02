@@ -360,8 +360,30 @@ class Store:
                             "is still in %s until then" % (self.file, self._tree()))
 
     def runtime(self):
+        """The open store's folder in RAM: where its link points while it is open, also from a process
+        with another XDG_RUNTIME_DIR (a service, `su -`, another session), else this environment's.
+        Before 2 December 2026 such a process looked under its own folder: every command warned
+        "changes in secrets/ were not saved", and lock ended in "No such file or directory"."""
+        return self._linked_runtime() or self._home_runtime()
+
+    def _home_runtime(self):
         base = os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"
         return os.path.join(base, "kiwi-server-%s" % self.store_id())
+
+    def _linked_runtime(self):
+        """The folder the link points into, when it is this store's and there; else None."""
+        try:
+            target = os.path.normpath(os.readlink(self.link))
+        except OSError:
+            return None
+        d = os.path.dirname(target)
+        if os.path.basename(target) != "secrets" or not os.path.isdir(d):
+            return None
+        try:
+            mine = os.path.basename(d) == "kiwi-server-%s" % self.store_id()
+        except OSError:
+            return None
+        return d if mine else None
 
     def _tree(self):
         return os.path.join(self.runtime(), "secrets")
@@ -431,8 +453,14 @@ class Store:
             shutil.rmtree(copy["dir"], ignore_errors=True)
 
     def _open(self, data):
-        shutil.rmtree(self.runtime(), ignore_errors=True)
-        os.makedirs(self.runtime(), mode=0o700)
+        # opened here, in this environment's RAM; an older opening elsewhere goes, so that no second
+        # plaintext copy stays behind when the link moves
+        old = self._linked_runtime()
+        if old and old != self._home_runtime():
+            self.sync()                 # what changed there is saved first
+            shutil.rmtree(old, ignore_errors=True)
+        shutil.rmtree(self._home_runtime(), ignore_errors=True)
+        os.makedirs(self._home_runtime(), mode=0o700)
         extract(data, self._tree())
         with open(self._digest_file(), "w") as f:
             f.write(hashlib.sha256(snapshot(self._tree())).hexdigest())
@@ -505,9 +533,10 @@ class Store:
     def lock(self):
         self.sync()
         cancel_lock(self)
+        ram = self.runtime()            # taken while the link still says where it is
         if os.path.islink(self.link):
             os.remove(self.link)
-        shutil.rmtree(self.runtime(), ignore_errors=True)
+        shutil.rmtree(ram, ignore_errors=True)
 
     password_given = None       # from --password-stdin (the app), else asked at the terminal
 

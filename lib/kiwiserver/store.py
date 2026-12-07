@@ -61,8 +61,16 @@ def recovery_public(recipients_text):
 
 
 def keygen():
-    """(secret key, public key) of a new age identity."""
-    out = subprocess.run([_tool("age-keygen")], capture_output=True, text=True, check=True).stdout
+    """(secret key, public key) of a new age identity: a classic one (X25519). age 1.4 makes post-quantum
+    keys unless told otherwise, and age refuses to encrypt for both kinds at once. A store whose first
+    keys were post-quantum took no control node's password (its key is made from the password and is
+    classic) and no key of a computer with an older age (found 7 December 2026 on age 1.4.0). So one
+    kind everywhere, until every way to open a store can be post-quantum."""
+    tool = _tool("age-keygen")
+    r = subprocess.run([tool, "-pq=false"], capture_output=True, text=True)
+    if r.returncode != 0:       # an age before 1.3 knows no -pq: its keys are classic
+        r = subprocess.run([tool], capture_output=True, text=True, check=True)
+    out = r.stdout
     secret = next(line for line in out.splitlines() if line.startswith("AGE-SECRET-KEY-"))
     public = next(line.split(": ", 1)[1] for line in out.splitlines() if line.startswith("# public key:"))
     return secret, public
@@ -245,6 +253,30 @@ class Store:
                     name = ""
         return out
 
+    def _set_ways(self, ways, store_id):
+        """Who can open the store, written, and the store encrypted for them. When age refuses them, the
+        list is as it was before: a list the store is not encrypted for locked the next save out too."""
+        try:
+            before = util.read_text(self.recipients)
+        except OSError:
+            before = None
+        self._write_ways(ways, store_id)
+        try:
+            self._reencrypt()
+        except KiwiError as e:
+            if before is not None:
+                tmp = util.tmp_name(self.recipients)
+                with open(tmp, "w") as f:
+                    f.write(before)
+                os.chmod(tmp, 0o644)
+                util.settle(tmp, self.recipients)
+            if "incompatible recipients" in str(e):
+                raise KiwiError("this store's keys and the new one are of two kinds (post-quantum and classic), and age "
+                                "does not encrypt for both at once: nothing was changed. Its keys were made by age 1.4 or "
+                                "later before kiwi-server made classic ones: make the store anew (kiwi-server secrets init "
+                                "in a copy of the network's folder without secrets.age), or ask for help")
+            raise
+
     def _write_ways(self, ways, store_id):
         lines = ["# who can open secrets.age: one public key per way of unlocking it", "# store: %s" % store_id]
         for name, key in ways:
@@ -291,8 +323,7 @@ class Store:
         if any(k == public for _n, k in ways):
             raise KiwiError("that key opens the store already, as %s" % next(n for n, k in ways if k == public))
         sid = self.store_id()
-        self._write_ways(ways + [(name, public)], sid)
-        self._reencrypt()
+        self._set_ways(ways + [(name, public)], sid)
 
     def new_recovery(self, keep=None, secret=None):
         """A new recovery key in place of the old one (lost, or seen by someone): the store is
@@ -317,8 +348,7 @@ class Store:
             f.write(copy_key_from(secret) + "\n")
         os.replace(path + ".new", path)
         ways = [(n, k) for n, k in self.ways() if n != "recovery"] + [("recovery", public)]
-        self._write_ways(ways, self.store_id())
-        self._reencrypt()
+        self._set_ways(ways, self.store_id())
         data = snapshot(self._tree())
         if self._decrypt(secret) != data:
             raise KiwiError("the store did not open with the new recovery key: keep the old one, and say so")
@@ -332,8 +362,7 @@ class Store:
         if not keep:
             raise KiwiError("%s is the last way to open the store" % name)
         sid = self.store_id()        # kept in the file, so the other computers' keyrings still find it
-        self._write_ways(keep, sid)
-        self._reencrypt()
+        self._set_ways(keep, sid)
 
     # ---- the file on disk: another computer may have saved it since it was opened ----------
 

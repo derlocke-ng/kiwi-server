@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A new secret store takes a control node's password again on age 1.4.** age 1.4 makes
+  post-quantum keys unless told otherwise, and it does not encrypt for post-quantum and classic
+  keys at once. A store made on a computer with age 1.4 got post-quantum keys; the control node's
+  password makes a classic one, so `serve --set-password` ended in "incompatible recipients", and
+  the list of who can open the store was left changed while the store itself was not. Every key
+  kiwi-server makes is a classic one now, and a key age refuses leaves the list as it was.
+  Post-quantum keys for the store come once every way to open it can be one.
 - **No password or key goes to a machine whose disk is not encrypted.** A machine's secrets rest
   in files on its disk, and on a plain disk whoever takes it reads them. `apply` now asks the
   machine what its disk is before it sends the role script, and refuses a plain one; taking over

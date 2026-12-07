@@ -9202,6 +9202,39 @@ class TestStore(StoreBase):
         with open(os.path.join(self.secrets, *path)) as fh:
             return fh.read()
 
+    @unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
+    def test_new_keys_are_classic_and_a_refused_key_changes_nothing(self):
+        """age 1.4 makes post-quantum keys by default and does not encrypt for both kinds at once
+        (7 Dec 2026): a new store took no control node's password, whose key is classic, and the list
+        of who can open it was left changed while the store was not. Every key kiwi-server makes is
+        classic, and a key age refuses leaves the list as it was."""
+        secret, public = store.keygen()
+        self.assertRegex(public, r"^age1[0-9a-z]{58}$")                    # not age1pq1…
+        self.assertTrue(secret.startswith("AGE-SECRET-KEY-1"))
+        real, asked = subprocess.run, []
+
+        def old_age(argv, **kw):                                            # an age that knows no -pq
+            asked.append(argv[1:])
+            if "-pq=false" in argv:
+                return types.SimpleNamespace(returncode=2, stdout="", stderr="flag provided but not defined: -pq")
+            return real(argv, **kw)
+        with mock.patch.object(store.subprocess, "run", old_age):
+            self.assertRegex(store.keygen()[1], r"^age1[0-9a-z]{58}$")
+        self.assertEqual(asked, [["-pq=false"], []])
+        self.init()
+        st = store.Store.for_fleet(self.f.path)
+        before = util.read_text(st.recipients)
+
+        def refuses():
+            raise KiwiError("age could not encrypt the store: age: error: incompatible recipients: can't mix "
+                            "post-quantum and classic recipients")
+        with mock.patch.object(st, "_reencrypt", refuses):
+            with self.assertRaisesRegex(KiwiError, "two kinds.*nothing was changed"):
+                st.add("laptop", store.keygen()[1])
+        self.assertEqual(util.read_text(st.recipients), before)
+        st.add("laptop", store.keygen()[1])                                 # and a key age takes is added
+        self.assertIn("laptop", [n for n, _k in st.ways()])
+
     @unittest.skipUnless(have("openssl"), "openssl not installed")
     def test_certificates_made_at_the_same_moment_belong_together(self):
         """Renders at once (the control node's look, an apply, the page) once could make two CAs, or keep

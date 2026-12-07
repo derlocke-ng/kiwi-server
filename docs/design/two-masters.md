@@ -1,0 +1,56 @@
+# Two masters, both in use (design, 7 December 2026)
+
+The owner, 7 December 2026: two masters with two exits at once. Master A has one mesh range
+(10.8.0.0/16), master B another (10.9.0.0/16). When one fails or restarts, every machine and
+device still reaches the others. Both exit through Mullvad, each through a different server.
+They are not two networks with a federation link: a link breaks when one end is down. "Self
+sufficient, autonomous where it can, uptime as high as possible, dynamic and modular."
+
+![Two masters](../images/two-masters.svg)
+
+## What it is
+
+- **Two hubs, one network.** A and B are two masters of the same fleet, each with its own
+  WireGuard server, its own mesh range, its own Pi-hole, its own Tor and its own Mullvad exit.
+  Neither is a standby of the other.
+- **Every peer is on both.** A node, a desktop or a phone has one WireGuard key and two mesh
+  addresses, one in each range (10.8.0.5 and 10.9.0.5). Each master knows the peer under its own
+  address. A device added on the control page is enrolled on both.
+- **Names answer by the master asked.** A's Pi-hole answers a name with the address in A's range,
+  and B's Pi-hole with B's. A peer has both as DNS servers. When A fails, its resolver asks B, and
+  the answers lead through B. No record is rewritten.
+- **Exits.** A peer's exit is one master: per group (`exit: A` for one group, `B` for another), or
+  the nearest. When its master is gone, a node or a desktop moves its exit to the other one by
+  itself. A phone follows when the Kiwi app does it; the plain WireGuard app cannot.
+
+## What has to change
+
+| Part | Today | Two masters |
+|---|---|---|
+| Node's mesh tunnel | gluetun, which takes one WireGuard peer | the machine's own WireGuard (kernel): one interface, two peers, two addresses; gluetun stays for a part that exits through Mullvad itself |
+| Parts behind the tunnel | the reverse proxy, Tor, the download station sit in gluetun's network | the reverse proxy listens on both mesh addresses; parts that need the exit keep their gluetun |
+| Enroll | one wg-easy | both; the same key, an address in each range |
+| DNS | one Pi-hole on the master knows every name | each master's Pi-hole answers in its range; the site's Pi-holes forward to both |
+| Desktop agent | one NetworkManager connection | one connection with two peers; the agent moves the exit (as it follows a named master) |
+| Phone | one config | two peers in one config; the exit on one; the Kiwi app moves it |
+| Updates | masters one after the other | the same, and the network stays up: the other master carries it |
+| Standby | a second machine with the same identity | still possible for each master; not needed for uptime any more |
+
+## Order
+
+1. **Lab proof (sh3):** one node with kernel WireGuard and two peers. Masters gate and gate-b,
+   each with its own Mullvad server. A service on the node reached from a desktop through A, then
+   through B while A is off, by name.
+2. **The fleet's model:** `masters: [A, B]` with their ranges; enroll on both; the node's mesh
+   tunnel; DNS per master.
+3. **Desktops and the exit move;** the access rules (groups) per range.
+4. **Phones:** the config with two peers; the Kiwi app's exit move.
+5. **Move the test network over,** then the live one.
+
+## To decide
+
+- The node's mesh in the machine's own WireGuard instead of gluetun: the biggest change (every
+  node's stack). Without it there are two gluetun containers per node and the reverse proxy can
+  sit behind only one of them.
+- A peer behind a master's group rules: groups apply on both masters, so their ranges are kept in
+  step (10.8.5.0/24 and 10.9.5.0/24 for `family`).

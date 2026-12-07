@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Machines keep themselves current.** Until now every change waited for someone to apply it,
+  machine by machine. Now the control node keeps for each machine what it should run, as a
+  bundle without secrets and a secrets bundle sealed with the machine's own key, and the
+  machine's agent fetches what changed, checks it and applies it with kiwi-stack, within a
+  minute or two. What needs no restart happens at once, and so does a change a person made to
+  that machine's own settings. What restarts a part as an effect of something elsewhere (another
+  machine's change, a certificate issued anew) waits for the machine's update window, or for
+  *Now* on its page. A failed apply leaves the machine on what it ran, and it says so. The page
+  shows how each machine stands; such a machine is no longer under *Changes not applied yet*.
+  It takes a control node that is logged in and machines applied once with this release. The
+  machine's own system, its rings and its SSH certificate still come with an apply. Design and
+  what is open: [docs/design/engine.md](docs/design/engine.md). Tried on Debian, Fedora CoreOS
+  and Armbian virtual machines (`tests/drills/engine-lab.sh`, `lab-vm.sh`).
+- **A machine follows a master that is named.** A node's VPN client took only an address for its
+  master: with a name (a dynamic DNS name) it ended at once. A machine now resolves the name
+  itself before its VPN client starts and every minute after, and connects anew when the name
+  points elsewhere (kiwi-stack 0.9.47, kiwi-modules 0.146.0). In the lab, nodes were back on the
+  VPN within a minute of their master moving to another address.
+- **With `KIWI_SSH_JUMP` a machine's ports are asked through the jump host**, so machines in a
+  network this computer reaches only through it are found at their addresses.
 - **A new secret store takes a control node's password again on age 1.4.** age 1.4 makes
   post-quantum keys unless told otherwise, and it does not encrypt for post-quantum and classic
   keys at once. A store made on a computer with age 1.4 got post-quantum keys; the control node's

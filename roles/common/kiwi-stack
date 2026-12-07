@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # kiwi-stack — run the stack kiwi-server put on this machine.
 #   kiwi-stack start|stop|restart|update|status|verify|logs [service]|vpn-restart
+#   kiwi-stack held               restart now what a change left for the update window
+#   kiwi-stack endpoint           a master that is named: where its name points now
 #   kiwi-stack backup|snapshots|restore MODULE...   this machine's data (the backup module)
 #   kiwi-stack apply DIR          a rendered stack bundle, without a role script
 #   kiwi-stack address [ADDRESS/PREFIX GATEWAY [DNS...]]   this machine's fixed address at home
@@ -306,7 +308,7 @@ vpn_endpoint() {
     name=${ep%:*}; port=${ep##*:}
     [[ -n $name && ! $name =~ ^[0-9.]+$ && $name != \[* ]] || return 0      # an address already
     # (KIWI_STACK_RESOLVER: another command that prints the address first, for the tests)
-    ip=$(${KIWI_STACK_RESOLVER:-getent ahostsv4} "$name" 2>/dev/null | awk '{print $1; exit}')
+    ip=$(${KIWI_STACK_RESOLVER:-getent ahostsv4} "$name" 2>/dev/null | awk '{print $1; exit}') || true      # (a name without an answer is no fault here: see below)
     if [[ -z $ip ]]; then
         [[ -f $d/wg0.resolved.conf ]] && return 0       # no answer now: the address it had
         echo "kiwi-stack: the master's name $name does not resolve here yet" >&2
@@ -408,7 +410,7 @@ if [[ $STACK_RUNTIME == podman ]]; then
         vpn-restart) vpn_restart ;;
         endpoint) vpn_endpoint_watch ;;
         held) held ;;
-        *) echo "usage: kiwi-stack start|stop|restart|update|status|verify|logs [service]|vpn-restart|ready|backup|snapshots|restore|apply DIR" >&2; exit 1 ;;
+        *) echo "usage: kiwi-stack start|stop|restart|update|status|verify|logs [service]|vpn-restart|held|endpoint|ready|backup|snapshots|restore|apply DIR" >&2; exit 1 ;;
     esac
 else
     case "${1:-}" in
@@ -424,6 +426,6 @@ else
         vpn-restart) vpn_restart ;;
         endpoint) vpn_endpoint_watch ;;
         held) held ;;
-        *) echo "usage: kiwi-stack start|stop|restart|update|status|verify|logs [service]|vpn-restart|ready|backup|snapshots|restore|apply DIR" >&2; exit 1 ;;
+        *) echo "usage: kiwi-stack start|stop|restart|update|status|verify|logs [service]|vpn-restart|held|endpoint|ready|backup|snapshots|restore|apply DIR" >&2; exit 1 ;;
     esac
 fi

@@ -142,9 +142,12 @@ Another master is installed from its install media, as a machine above: at a
 hoster, upload them as an ISO and start the server from it.
 
 A new server with another address: change the master's address in its
-settings first. Your devices find it again by themselves only when that
-address is a name (`vpn-server.wg_host`) that you point to the new server.
-Otherwise each device needs its code again.
+settings first. Your devices and your machines find it again by themselves only
+when that address is a name (`vpn-server.wg_host`) that you point to the new
+server: a machine looks every minute where the name points and connects there
+(since 2.335.0; before, a machine's VPN client took no name at all). With an
+address in place of a name, each device needs its code again and each machine
+its place on the VPN (`enroll --existing`) and an apply.
 
 **Before it happens: a standby.** A second machine can hold the master's place
 while it is gone: the same master, with its own disk and address. Write it under

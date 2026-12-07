@@ -2,8 +2,11 @@
 
 This page says how a change reaches a machine without a person applying it. It replaces the
 way kiwi-server has worked so far: one finished script per machine, made on the control node
-and pushed over SSH. Built so far: step 1, and of step 2 what the four checks at the end need,
-on a branch; they pass on virtual machines (7 December 2026). The steps at the end say the order.
+and pushed over SSH. Built in 2.335.0: step 1, and of step 2 the pieces, the agent that fetches
+and applies them, restarts that wait for the update window, and the page's view of each machine.
+Not built yet: the three steps that needed SSH, a machine's first contact from its install media,
+and the machine's own system (users, firewall, update policy) through the pieces. The steps at
+the end say the order.
 
 The owner, 7 December: the network is static in many places and needs steps by hand all the
 time, and a machine's role script is a wall of long lines with its secrets in them.
@@ -120,12 +123,12 @@ The four checks of step 2, on a made-up network of virtual machines:
 
 No new feature is built before step 2 passes.
 
-On 7 December 2026 the four checks passed on a made-up network of virtual machines (a master, a
-control node, two Debian machines, a Fedora CoreOS machine with its root in LUKS), driven by
-`tests/drills/engine-lab.sh`. What that run did not cover: Armbian; a part's restart held for
-the update window (everything was applied at once); a machine's first contact from its install
-media (each machine was applied once by a push); a ring's address inside a disk; devices and
-linked networks when the master's address changes.
+On 7 December 2026 the four checks passed on a made-up network of virtual machines: a master, a
+control node and a node on Debian, a Fedora CoreOS machine with its root in LUKS, and an Armbian
+machine, driven by `tests/drills/engine-lab.sh`. A restart held for the update window ran when
+the window opened and on *Now*. What that run did not cover: a machine's first contact from its
+install media (each machine was applied once by a push); a ring's address inside a disk; devices
+and linked networks when the master's address changes; a named master together with a standby.
 
 ## Cryptography: two algorithms together
 

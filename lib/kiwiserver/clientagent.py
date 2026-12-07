@@ -960,22 +960,32 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=()):
         lines.append("ca " + base64.b64encode(util.read_bytes(ca_path)).decode())
     conf = vpn_conf_path(fleet, name)
     every = fleet.masters() if hasattr(fleet, "masters") else []
-    if os.path.isfile(conf):
-        data = util.read_bytes(conf)
+    at = lambda m: conf if m is every[0] else "%s@%s.conf" % (conf[:-len(".conf")], m.name)      # noqa: E731
+    order = every
+    if len(every) > 1 and os.path.isfile(conf) and hasattr(fleet, "exit_order"):
+        # its first connection goes to the master its Internet goes through: its group's exit (vpn-server.groups.NAME
+        # .exit), else the network's first master; the agent moves the Internet to the other when that one is gone
+        from . import access as accessmod
+        order = fleet.exit_order(accessmod.device_address(util.read_text(conf), fleet.mesh_of(every[0])))
+        if not os.path.isfile(at(order[0])):
+            order = every           # no place on its exit yet: as before
+    first = at(order[0]) if order else conf
+    if os.path.isfile(first):
+        data = util.read_bytes(first)
         full = any(re.match(r"\s*AllowedIPs\s*=.*\b0\.0\.0\.0/0", line) for line in data.decode(errors="replace").splitlines())
         if len(every) > 1:
-            data = with_range(data, fleet.mesh_of(every[0]))
+            data = with_range(data, fleet.mesh_of(order[0]))
         lines += ["vpn " + base64.b64encode(data).decode(), "vpn_mode " + ("full" if full else "split"),
                   "search " + ",".join(["~" + domain] + ["~" + d for d in sorted(set(linked)) if d and d != domain])]
     if len(every) > 1:          # the second master in use: its own connection (docs/design/two-masters.md)
-        conf_b = os.path.join(os.path.dirname(conf), "%s@%s.conf" % (os.path.basename(conf)[:-len(".conf")], every[1].name))
+        conf_b = at(order[1])
         if os.path.isfile(conf_b):
-            lines.append("vpn_b " + base64.b64encode(with_range(util.read_bytes(conf_b), fleet.mesh_of(every[1]))).decode())
-    if os.path.isfile(conf):    # its kill switch's policy (kiwi-killswitch): the modes, the network's gateways
+            lines.append("vpn_b " + base64.b64encode(with_range(util.read_bytes(conf_b), fleet.mesh_of(order[1]))).decode())
+    if os.path.isfile(first):   # its kill switch's policy (kiwi-killswitch): the modes, the network's gateways
         import json
         block = names(fleet).get(name) or {}
         policy = killswitch_policy(re.sub(r"[^a-z0-9-]", "", domain.split(".")[0].lower()), connectmod.connection_name(domain), block,
-                                   util.read_text(conf), list(gateways), [domain] + [d for d in sorted(set(linked)) if d and d != domain])
+                                   util.read_text(first), list(gateways), [domain] + [d for d in sorted(set(linked)) if d and d != domain])
         if policy:
             lines.append("killswitch " + base64.b64encode(json.dumps(policy, sort_keys=True).encode()).decode())
     if managed:         # a managed computer: logins with the network's accounts, sudo for its admins

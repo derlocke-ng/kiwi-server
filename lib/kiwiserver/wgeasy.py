@@ -205,3 +205,60 @@ def join_configs(parts):
     for peer in peers:
         lines += [""] + ["[Peer]"] + ["%s = %s" % kv for kv in peer]
     return "\n".join(lines) + "\n"
+
+
+def exit_first(config_text, meshes, first):
+    """A device's one config (join_configs) with another master's peer first: the one that carries the Internet
+    now (its group's exit changed). `meshes`: the range of each master in use; `first`: the range of the master
+    that is to come first. No master is asked: the peers stay, only their order and what each carries change.
+    Its address and DNS server in that range come first too: what leaves for the Internet leaves from the address
+    in the exit's range (a master drops what comes from another one's). A config with one peer is returned as it is."""
+    secs = _sections(config_text)
+    iface = next((p for n, p in secs if n == "Interface"), None)
+    peers = [p for n, p in secs if n == "Peer"]
+    if iface is None or len(peers) < 2:
+        return config_text
+    nets = [ipaddress.ip_network(m, strict=False) for m in meshes]
+    want = ipaddress.ip_network(first, strict=False)
+
+    def allowed(peer):
+        return [x.strip() for x in next((v for k, v in peer if k == "AllowedIPs"), "").split(",") if x.strip()]
+
+    # every peer after the first carries its range only; the first one's range is the one left over
+    of = {}
+    for p in peers[1:]:
+        got = allowed(p)
+        if len(got) != 1:
+            raise KiwiError("a peer after the first that carries more than its master's range: not a config join_configs made")
+        of[id(p)] = ipaddress.ip_network(got[0], strict=False)
+    left = [n for n in nets if n not in of.values()]
+    if len(left) != 1 or want not in nets:
+        raise KiwiError("the config's peers are not the masters' ranges %s" % ", ".join(str(n) for n in nets))
+    of[id(peers[0])] = left[0]
+    was = left[0]
+    if was == want:
+        return config_text
+    carried = [str(want) if x == str(was) else x for x in allowed(peers[0])]
+    order = [p for p in peers if of[id(p)] == want] + [p for p in peers if of[id(p)] != want]
+    out = []
+    for p in order:
+        fresh = carried if of[id(p)] == want else [str(of[id(p)])]
+        out.append([(k, ", ".join(fresh) if k == "AllowedIPs" else v) for k, v in p])
+
+    def first_in(values):
+        values = [x.strip() for x in values.split(",") if x.strip()]
+        return sorted(values, key=lambda x: not _inside(x, want))
+
+    lines = ["[Interface]"]
+    for k, v in iface:
+        lines.append("%s = %s" % (k, ", ".join(first_in(v)) if k in ("Address", "DNS") else v))
+    for p in out:
+        lines += [""] + ["[Peer]"] + ["%s = %s" % kv for kv in p]
+    return "\n".join(lines) + "\n"
+
+
+def _inside(value, net):
+    try:
+        return ipaddress.ip_interface(value).ip in net
+    except ValueError:
+        return False

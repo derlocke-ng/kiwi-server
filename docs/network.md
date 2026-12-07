@@ -401,6 +401,37 @@ To see that the rules hold, with a real VPN client per group:
 python3 tests/drills/access.py ~/kiwi/fleet.yaml sorbet
 ```
 
+### The Internet through one of two masters
+
+A network can have two masters in use, each with its own range of addresses
+([design](design/two-masters.md), being built). Then each group also says
+which master its devices leave through to the Internet:
+
+```bash
+kiwi-server access ~/kiwi/fleet.yaml family --exit crumble
+```
+
+This writes `exit: crumble` into the group. Without it, a group leaves through
+the network's first master, the one whose range is the network's own
+(`defaults.master.mesh_subnet`). Naming that master takes `exit` away again. A
+name that is not a master in use is refused.
+
+- A phone or another device of the group gets one config with that master
+  first: its Internet goes through it. When you change the exit, kiwi-server
+  rewrites the configs of the group's devices at once, without asking a master.
+  Scan the device's QR code again. A phone does not move to the other master by
+  itself.
+- A desktop of the group makes its first connection to that master. When that
+  master does not answer, the desktop's agent moves its Internet to the other
+  master, and back when it answers again.
+- Nodes keep their own way to the Internet.
+
+With two masters, the groups belong in the fleet file's defaults, so both masters
+have them, each in its own range. `kiwi-server access` writes them there. On the
+control page and in the app the choice is *Internet through* under each group in
+Access rules; it is shown only when two masters are in use. This is to try out:
+it has not run on real machines yet.
+
 ### Groups of the home network
 
 At home, the network trusts the whole LAN: a client there reaches every node

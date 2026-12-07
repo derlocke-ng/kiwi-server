@@ -1375,7 +1375,9 @@ name="s.{{ w.name }}.{{ m.name }}.{{ s }}" style="width:auto"{% if s in o.servic
 {% if w.kind == "group" %}<p class="muted small" style="margin:4px 0 0">A linked network by its name (kiwi2): what it opens to this network. Without it, or <em>Everything</em>, the group reaches nothing of it.</p>{% endif %}
 {% if w.kind in ("group", "lan") %}<div style="margin-top:8px">
 {% if w.kind == "group" %}<label style="display:inline"><input type="checkbox" name="peers.{{ w.name }}" style="width:auto"{% if w.peers %} checked{% endif %}> Other devices on the VPN</label>
-<label style="display:inline;margin-left:12px"><input type="checkbox" name="internet.{{ w.name }}" style="width:auto"{% if w.internet %} checked{% endif %}> The Internet through the VPN</label>{% endif %}
+<label style="display:inline;margin-left:12px"><input type="checkbox" name="internet.{{ w.name }}" style="width:auto"{% if w.internet %} checked{% endif %}> The Internet through the VPN</label>
+{% if masters|length > 1 %}<label for="x-{{ w.name }}">Internet through{{ info("The master its devices leave through to the Internet. When that master does not answer, a desktop moves to the other by itself. A phone gets a new config: scan its QR code again.") }}</label>
+<select id="x-{{ w.name }}" name="exit.{{ w.name }}">{% for m in masters %}<option value="{{ m }}"{% if m == (w.exit or masters[0]) %} selected{% endif %}>{{ m }}</option>{% endfor %}</select>{% endif %}{% endif %}
 <label style="display:inline;margin-left:12px"><input type="checkbox" name="admin.{{ w.name }}" style="width:auto"{% if w.admin %} checked{% endif %}> The admin pages</label>
 <p class="muted" style="margin:4px 0 0">Admin pages are the network's controls: this control page, Portainer, Pi-hole, the
 VPN's device page, backups. Without this tick a group does not open them, also not with "everything", unless one is
@@ -4447,7 +4449,7 @@ def make_app(control: Control):
         try:
             a = control.access()
         except KiwiError as e:
-            return page("access.html", request, "/access", who=[], machines=[], loose=[], error=str(e))
+            return page("access.html", request, "/access", who=[], machines=[], loose=[], masters=[], error=str(e))
         for w in a["who"]:          # what the ticks do not show: single ports, addresses, names of no machine
             w["extra"] = ["%s:%s" % (n, p) for n, o in w["open"]["machines"].items() for p in o["ports"]] + w["open"]["other"]
         grouped = {d for w in a["who"] for d in w["devices"]}
@@ -4456,7 +4458,8 @@ def make_app(control: Control):
             hidden = control.onion()
         except KiwiError:
             hidden = {}
-        return page("access.html", request, "/access", who=a["who"], machines=a["machines"], loose=loose, hidden=hidden, **kw)
+        return page("access.html", request, "/access", who=a["who"], machines=a["machines"], loose=loose, hidden=hidden,
+                    masters=a.get("masters") or [], **kw)
 
     @app.post("/onion")
     async def onion_do(request: Request):
@@ -4521,6 +4524,8 @@ def make_app(control: Control):
                             reach += ["%s.%s" % (s, m["name"]) for s in m["services"] if "s.%s.%s.%s" % (n, m["name"], s) in form]
                     reach += [e for e in str(form.get("p." + n, "")).split() if e not in reach]
                 changes[n] = dict({"reach": reach}, **{k: "%s.%s" % (k, n) in form for k in ("peers", "internet", "admin")})
+                if form.get("exit." + n):           # two masters in use: the one its Internet goes through
+                    changes[n]["exit"] = str(form["exit." + n])
             done = control.save_access(changes, new=str(form.get("new", "")).strip().lower(),
                                        new_lan=str(form.get("new_lan", "")).strip(),
                                        new_as=str(form.get("new_as", "nothing")), user=u)
@@ -4537,7 +4542,9 @@ def make_app(control: Control):
 
     @app.get("/api/access")
     def api_access(request: Request):
-        """Who may reach what, as the page shows it: {master, who, machines} (`access --porcelain`)."""
+        """Who may reach what, as the page shows it: {master, masters, who, machines} (`access --porcelain`).
+        `masters`: the masters in use, the network's first first; a group's `exit` is the one of them its
+        Internet goes through ("": the first)."""
         if not bearer(request) and not user(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         try:
@@ -4547,10 +4554,11 @@ def make_app(control: Control):
 
     @app.post("/api/access")
     async def api_access_do(request: Request):
-        """{who: {name: {reach, peers, internet, admin}}, new, new_as, new_lan} -> {saved: [names]}. What a
+        """{who: {name: {reach, peers, internet, admin, exit}}, new, new_as, new_lan} -> {saved: [names]}. What a
         name leaves out stays as it is; `reach` is a list (machines, services like cloud.papaya,
-        ports like papaya:22, "apps", "all"); `new` makes a group starting with `new_as` (nothing,
-        apps, all); with `new_lan` (a subnet at home) it is a group of the home network."""
+        ports like papaya:22, "apps", "all"); `exit`: with two masters in use, the one a group's Internet
+        goes through; `new` makes a group starting with `new_as` (nothing, apps, all); with `new_lan`
+        (a subnet at home) it is a group of the home network."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -4568,6 +4576,8 @@ def make_app(control: Control):
                     raise KiwiError("%s: {reach: [...], peers, internet, admin}" % name)
                 changes[name] = dict({"reach": [str(e) for e in c["reach"]] if "reach" in c else now[name]["reach"]},
                                      **{k: (c[k] is True) if k in c else bool(now[name].get(k)) for k in ("peers", "internet", "admin")})
+                if c.get("exit"):
+                    changes[name]["exit"] = str(c["exit"])
             done = await run_in_threadpool(control.save_access, changes, str(body.get("new") or "").strip().lower(),
                                            str(body.get("new_as") or "nothing"), who, str(body.get("new_lan") or "").strip())
         except KiwiError as e:

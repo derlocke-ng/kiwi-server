@@ -321,7 +321,8 @@ def access(listed):
     for name, text in devices():
         addresses[name] = next(line.split("=")[1].strip().split("/")[0] for line in text.splitlines() if line.startswith("Address"))
     master = next(m["name"] for m in found if m["master"])
-    return {"master": master, "who": accessmod.view(groups, partners, found, listed["domain"], addresses), "machines": found}
+    return {"master": master, "masters": [m["name"] for m in found if m["master"]],
+            "who": accessmod.view(groups, partners, found, listed["domain"], addresses), "machines": found}
 
 
 def accounts(*argv, user="admin"):

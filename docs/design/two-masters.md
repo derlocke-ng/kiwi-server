@@ -147,8 +147,32 @@ Found in the lab on the way:
 - A master whose VPN server was stopped kept tracking a peer's tries without the forward to the
   container: the peer was never heard again. kiwi-modules 0.152.1 forgets unanswered UDP after 3 s.
 
-Not built yet: the Kiwi app's tunnel (another session), the exit per group, the control page's view of
-two masters.
+### The exit per group (8 December 2026)
+
+A group names the master its Internet goes through; without it, the network's first master:
+
+```yaml
+defaults:
+  master:
+    vpn-server:
+      groups:
+        family: { subnet: 10.59.5.0/24, reach: [apps], exit: gateb }
+```
+
+- `kiwi-server access FLEET family --exit gateb` writes it; naming the first master takes it away. The
+  groups are the first master's, by a peer's address there; with two masters `access` writes them into the
+  defaults, so both have them. An exit that is no master in use is refused.
+- A phone: its one config lists the exit's peer first, with the Internet, and its address there first (what
+  leaves for the Internet leaves from it). When the exit changes, the configs of the group's phones are
+  re-ordered at once, without asking a master; the phone needs its config again.
+- A desktop: its profile's first connection (`vpn`) is to the exit, the second (`vpn_b`) to the other
+  master. The agent works as before: when the exit does not answer, the Internet goes to the other one.
+- Nodes keep their own way to the Internet.
+- The page and the app: *Internet through* per group in Access rules, only with two masters in use.
+
+Not tried on machines yet.
+
+Not built yet: the Kiwi app's tunnel (another session), the control page's view of two masters.
 
 ## Decided
 

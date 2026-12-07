@@ -1571,12 +1571,15 @@ class Control:
         return self._read_once("access", read)
 
     def save_access(self, changes, new="", new_as="nothing", user="admin", new_lan=""):
-        """{who: {reach: [...], peers, internet, admin}} into the fleet file (a group) or
+        """{who: {reach: [...], peers, internet, admin, exit}} into the fleet file (a group) or
         federation.yaml (a linked network), through `kiwi-server access`, which says no to
         a name that is none. Only what differs from now is written. `new`: a group to make.
+        `exit` (two masters in use): the master a group's Internet goes through.
         Returns the names that changed."""
         from . import access as accessmod
-        now = {x["name"]: x for x in self.access()["who"]}
+        rules = self.access()
+        now = {x["name"]: x for x in rules["who"]}
+        in_use = list(rules.get("masters") or [rules.get("master")])
         todo = []
         if new:
             if not accessmod.NAME.match(new) or new in now:
@@ -1603,6 +1606,11 @@ class Control:
                 flags = [("--%s" % k, "yes" if c.get(k) else "no") for k in keys if bool(c.get(k)) != bool(x[k])]
                 if flags:
                     argv = (argv or [name, "--add"]) + [w for f in flags for w in f]
+            way = str(c.get("exit") or "")
+            if x["kind"] == "group" and way and len(in_use) > 1 and way != (x.get("exit") or in_use[0]):
+                if way not in in_use:
+                    raise KiwiError("%s: %s is not a master in use (there is: %s)" % (name, way, ", ".join(in_use)))
+                argv = (argv or [name, "--add"]) + ["--exit", way]
             if argv:
                 todo.append((name, argv))
         with self.lock:
@@ -3524,11 +3532,17 @@ class Control:
                 end = re.search(r"^\s*Endpoint\s*=\s*(\S+)", text, re.M)
                 at = masters.get(end.group(1).rsplit(":", 1)[0].strip("[]") if end else "", ("", ""))
                 addr, group = (m.group(1) if m else ""), ""
-                try:
-                    ip = ipaddress.ip_address(addr) if addr else None
-                    group = next((g for g, net in nets if ip is not None and ip in net), "")
-                except ValueError:
-                    pass
+                # with two masters its config has an address on each, its exit's first: the group is by the one
+                # in the groups' range
+                every = re.search(r"^\s*Address\s*=\s*(.*)$", text, re.M)
+                for a in [addr] + [x.strip().split("/")[0] for x in (every.group(1).split(",") if every else [])]:
+                    try:
+                        ip = ipaddress.ip_address(a) if a else None
+                        group = next((g for g, net in nets if ip is not None and ip in net), "")
+                    except ValueError:
+                        continue
+                    if group:
+                        break
                 out.append({"name": n, "address": addr, "group": group, "master": at[0], "site": at[1],
                             "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1)})
             return out

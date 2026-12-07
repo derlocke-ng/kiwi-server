@@ -986,6 +986,8 @@ class Form:
                 bits += [w for k, w in (("peers", "no peers"), ("internet", "no internet")) if g.get(k) is False]
                 if g.get("admin"):
                     bits.append("admin")
+                if g.get("exit"):
+                    bits.append("Internet through %s" % g["exit"])
                 row = plain_row(name, " · ".join(bits))
                 edit = Gtk.Button(icon_name="document-edit-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
                                   tooltip_text="Edit")
@@ -1040,7 +1042,9 @@ class Form:
             if new != name and new in groups:
                 self.win.toast("There is already a group called %s" % new)
                 return
+            # what this editor does not show (a group's exit, with two masters) stays as it is
             out = {"subnet": subnet.get_text().strip(), "reach": reach.get_text().split()}
+            out.update({k: v for k, v in g.items() if k not in out and k not in switches})
             for key, (sw, default) in switches.items():
                 if sw.get_active() != default:
                     out[key] = sw.get_active()
@@ -2280,6 +2284,7 @@ class AccessDialog(Area):
         except ValueError:
             data = {}
         self.who, self.machines = data.get("who") or [], [m for m in data.get("machines") or [] if not m["master"]]
+        self.masters = list(data.get("masters") or [])     # the masters in use, the network's first first
         page = Adw.PreferencesPage()
         intro = Adw.PreferencesGroup(description=(
             "A device on the VPN belongs to a group: you choose it when you add the device. A linked network is another "
@@ -2347,6 +2352,15 @@ class AccessDialog(Area):
                         continue
                     r["flags"][key] = Adw.SwitchRow(title=title, active=bool(w[key]))
                     g.add(r["flags"][key])
+            if w["kind"] == "group" and len(self.masters) > 1:
+                # two masters in use: the one the group's devices leave through to the Internet
+                r["exit"] = Adw.ComboRow(title="Internet through")
+                r["exit"].set_model(Gtk.StringList.new(self.masters))
+                r["exit"].set_selected(self.masters.index(w.get("exit")) if w.get("exit") in self.masters else 0)
+                r["exit"].add_suffix(help_button("The master its devices leave through to the Internet. When that master "
+                                                 "does not answer, a desktop moves to the other by itself. A phone gets a new "
+                                                 "config: scan its QR code again."))
+                g.add(r["exit"])
             self.rows[w["name"]] = r
             page.add(g)
             # With several groups the page ran to five windows of switches. Each group stands as its name and
@@ -2503,6 +2517,9 @@ class AccessDialog(Area):
             if sorted(reach) != sorted(w["reach"]):
                 args = [w["name"]] + (reach or ["nothing"])
             diff = [x for k, v in flags.items() if v != bool(w[k]) for x in ("--" + k, "yes" if v else "no")]
+            way = self.rows[w["name"]].get("exit")
+            if way is not None and self.masters[way.get_selected()] != (w.get("exit") or self.masters[0]):
+                diff += ["--exit", self.masters[way.get_selected()]]
             if diff:
                 args = (args or [w["name"], "--add"]) + diff
             if args:

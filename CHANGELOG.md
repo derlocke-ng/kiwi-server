@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Two masters: the exit per group** (docs/design/two-masters.md). A VPN group names the master its
+  Internet goes through (`vpn-server.groups.NAME.exit`, `kiwi-server access FLEET GROUP --exit MASTER`);
+  without it, the network's first master. A phone's one config lists that master first (its address
+  there first too); a desktop's first connection is to it, and its agent moves the Internet to the other
+  master as before. Changing the exit rewrites the configs of the group's phones here, without asking a
+  master; nothing is applied. On the page and in the app: *Internet through* per group in Access rules,
+  shown only with two masters in use. `access` works with two masters (the first master's groups;
+  written into the defaults, so both have them). `kiwi-server validate` refuses an exit that is no
+  master in use. Not tried on machines yet.
 - **A desktop's Internet goes through the master that answers** (agent 16; docs/design/two-masters.md).
   A desktop that sends everything through the VPN, with two masters: its second connection can carry the
   Internet but does not; every minute the agent asks each master through its own connection, moves the

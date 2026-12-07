@@ -739,7 +739,7 @@ class Fleet:
             adv = domain_advice(d)
             if adv:
                 (self.errors if adv[0] == "error" else self.warnings).append(adv[1])
-        self.errors += self._masters_problems()
+        self.errors += self._masters_problems() + self._exits_problems()
         b = self.defaults.get("backup") or {}
         if not isinstance(b.get("hosts") or [], list):
             self.errors.append("backup.hosts must be a list of host names")
@@ -838,6 +838,56 @@ class Fleet:
                                "a range of its own (hosts.%s.master.mesh_subnet, like 10.9.0.0/16)"
                                % (other, h.name, onet, net, h.name))
             seen.append((h.name, net))
+        return out
+
+    def vpn_groups(self):
+        """The VPN's groups as the fleet file gives them to the network's first master (vpn-server.groups): {} when it
+        names none. A second master in use has them at the same places in its own range."""
+        every = self.masters()
+        groups = ((every[0].role_settings_raw or {}).get("vpn-server") or {}).get("groups") if every else None
+        return groups if isinstance(groups, dict) else {}
+
+    def exit_of(self, address):
+        """The master a peer's Internet goes through (docs/design/two-masters.md): the one its group names
+        (vpn-server.groups.NAME.exit), by the peer's address on the network's first master; else the first master."""
+        every = self.masters()
+        if len(every) < 2 or not address:
+            return every[0] if every else None
+        try:
+            ip = ipaddress.ip_interface(str(address).strip()).ip
+        except ValueError:
+            return every[0]
+        for g in self.vpn_groups().values():
+            if not isinstance(g, dict) or not g.get("exit") or not g.get("subnet"):
+                continue
+            try:
+                inside = ip in ipaddress.ip_network(str(g["subnet"]), strict=False)
+            except ValueError:
+                continue
+            if inside:
+                return next((m for m in every if m.name == str(g["exit"])), every[0])
+        return every[0]
+
+    def exit_order(self, address):
+        """The masters in use, the one a peer's Internet goes through first (exit_of), then the others."""
+        every = self.masters()
+        first = self.exit_of(address)
+        return [m for m in every if m is first] + [m for m in every if m is not first]
+
+    def _exits_problems(self):
+        """A VPN group's exit names a master in use."""
+        every = self.masters()
+        names = [m.name for m in every]
+        out = []
+        for h in every:
+            groups = ((h.role_settings_raw or {}).get("vpn-server") or {}).get("groups")
+            for name, g in (groups.items() if isinstance(groups, dict) else ()):
+                e = g.get("exit") if isinstance(g, dict) else None
+                if e in (None, "") or (isinstance(e, str) and e in names):
+                    continue
+                msg = "vpn-server.groups.%s: exit %s is not a master in use (there is: %s)" % (name, e, ", ".join(names))
+                if msg not in out:
+                    out.append(msg)
         return out
 
     @classmethod

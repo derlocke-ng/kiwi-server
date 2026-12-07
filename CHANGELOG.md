@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A TLS profile after BSI TR-02102-2** (kiwi-modules, with its next release; `docs/security.md`, TLS):
+  `reverse-proxy.tls_profile: bsi` takes AES-GCM only, the curves the guideline lists after P-256 and P-384
+  combined with ML-KEM, and RSA-PSS or ECDSA signatures, for every site of the machine. The default
+  `standard` stays as it was. The TLS servers that keep their own settings (Jabber, Kanidm, Portainer's
+  own port, the starter's page) are listed there.
 - **A desktop's Internet goes through the master that answers** (agent 16; docs/design/two-masters.md).
   A desktop that sends everything through the VPN, with two masters: its second connection can carry the
   Internet but does not; every minute the agent asks each master through its own connection, moves the

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.335.0 — machines keep themselves current; Add a machine as one flow; no secret onto a plain disk
 
 - **Machines keep themselves current.** Until now every change waited for someone to apply it,
   machine by machine. Now the control node keeps for each machine what it should run, as a

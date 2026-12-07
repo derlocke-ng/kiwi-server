@@ -2,7 +2,7 @@
 
 This page says how a change reaches a machine without a person applying it. It replaces the
 way kiwi-server has worked so far: one finished script per machine, made on the control node
-and pushed over SSH. Nothing of it is built yet. The steps at the end say the order.
+and pushed over SSH. Built so far: step 1. The steps at the end say the order.
 
 The owner, 7 December: the network is static in many places and needs steps by hand all the
 time, and a machine's role script is a wall of long lines with its secrets in them.
@@ -34,7 +34,8 @@ federation and the control page stay as they are.
   is in it. It is signed.
 - the **secrets bundle**: the files and values that are secret. It is encrypted with a key
   that only the control node and that machine have. The key derives from the seed, as the
-  agent's key does, so a machine installed anew has it again.
+  agent's key does, so a machine installed anew has it again. OpenSSL does it on both
+  sides: it is on every machine already.
 
 Each piece has a checksum. A change to the network makes new pieces for the machines it
 concerns. That is all the control node does with a change.
@@ -119,6 +120,5 @@ No new feature is built before step 2 passes.
 
 ## Open, to be settled while building step 2
 
-- Which tool encrypts the secrets bundle. OpenSSL is on every machine already; age is not.
 - What exactly counts as "restarts a part" for each module.
 - How many times a machine tries pieces that fail before it waits for new ones.

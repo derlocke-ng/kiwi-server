@@ -9004,7 +9004,10 @@ class TestManage(Base):
             rc, out, err = self.run_cli("apply", f.path, "sh3", "--ssh", "admin@192.168.1.7")
             self.assertEqual(rc, 0, err)
             # the role, then a look whether the starter's TPM still opens the disk (a CoreOS machine without rings)
-            self.assertEqual(calls[-3], ("stream", "admin@192.168.1.7", "bash /var/lib/kiwi-server/role.sh --force"))
+            # gone when it ends, however it ends: it holds the machine's secrets (the gates, 7 Dec 2026)
+            self.assertEqual(calls[-3], ("stream", "admin@192.168.1.7",
+                                         "bash /var/lib/kiwi-server/role.sh --force; rc=$?; rm -f /var/lib/kiwi-server/role.sh; "
+                                         "[ \"$rc\" = 0 ]; exit $rc"))
             self.assertIn("clevis luks list", calls[-2][2])
             self.assertIn("logger -t kiwi-role 'applied: kiwi-server ", calls[-1][2])      # its History (kiwi-server history)
             self.assertEqual(calls[-4][1], "admin@192.168.1.7")

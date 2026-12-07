@@ -12,6 +12,10 @@
   machine* for a machine that runs Debian already and for a board's image
   (`add --accept-plain-disk`). Machines that run unencrypted today need that once, or their next
   apply is refused. The owner's decision of 7 December 2026: "encrypted disk, enforced".
+- **A role script is gone after an apply, however the run ended.** It holds the machine's
+  passwords and keys, and one that failed used to stay on the machine for the next boot's try.
+  An apply does not need that: the next one sends it anew. The script install media put on a
+  machine still stays after a failed first start; it is that machine's only copy.
 - **Add a machine is one flow, on the control page and in the app, and the control node does
   every way of it.** It asks what it is (a machine at home, a rented server, a board, a desktop, a
   router), how it gets its system, and what it does with its name. *What it does* lists every part

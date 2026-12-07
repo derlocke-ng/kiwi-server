@@ -2505,6 +2505,15 @@ def cmd_targets(args):
         print("%-11s %s" % (k, v))
 
 
+def run_role(flags=""):
+    """The role script of an apply, run on the machine, and gone when it ends, however it ends; `$rc` is
+    what it came to, and the last command says the same. The script holds the machine's secrets. A run
+    that failed used to leave it there for the next boot's try; an apply does not need that, the next one
+    sends it anew (the gates, 7 December 2026). Install media keep theirs: it is their only copy."""
+    return ("bash /var/lib/kiwi-server/role.sh --force%s; rc=$?; rm -f /var/lib/kiwi-server/role.sh; [ \"$rc\" = 0 ]"
+            % flags)
+
+
 def make_bare(fleet, hosts, note):
     """Media without the stack: the role script carries the base system only
     (hostname, network, the admin user, the update policy) and the machine
@@ -3861,7 +3870,7 @@ def cmd_apply(args):
                 # asked a second time while it still applies itself (a second "Set it up"): that is no error,
                 # the first one goes on (20 Nov 2026: "Unit kiwi-self-apply.service was already loaded")
                 out = remote.run(tgt, SELF_APPLY % shlex.quote(
-                    "bash /var/lib/kiwi-server/role.sh --force" + (" && { " + UPDATE_OWN_GUARDED + "\n}" if update else "")
+                    "{ " + run_role() + "; }" + (" && { " + UPDATE_OWN_GUARDED + "\n}" if update else "")
                     + " && { [ ! -x %s ] || %s; }" % (startermod.DONE, startermod.DONE))).decode(errors="replace")
                 if "kiwi-self-apply: running" in out:
                     util.say("%s: it is applying itself already: nothing started a second time; on the machine: "
@@ -3883,7 +3892,7 @@ def cmd_apply(args):
             only = not update and stack_only(fleet, h.name, script)
             util.say("%s: applying%s (the output below is the machine's)" % (h.name, ": only its stack changed" if only else ""))
             times = "KS_TIMES=1 " if os.environ.get("KIWI_APPLY_TIMES") == "1" else ""     # each step of the role with its time
-            rc = remote.run_stream(tgt, times + "bash /var/lib/kiwi-server/role.sh --force" + (" --stack-only" if only else ""), prefix=prefix)
+            rc = remote.run_stream(tgt, times + run_role(" --stack-only" if only else "") + "; exit $rc", prefix=prefix)
             if rc != 0:
                 raise KiwiError("the role script exited with %d — journalctl -u kiwi-role on the machine" % rc)
             if update:      # an apply fetches newer images; this brings them into use (only what changed restarts)

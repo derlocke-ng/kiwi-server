@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 14
+VERSION = 16
 ORDERS = ("update", "profile")     # what a client's agent takes; nothing else, never a command
 
 FACTS = r'''
@@ -377,6 +377,7 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
     # with kiwi-killswitch and the network's policy, the tunnel takes everything and the kill switch
     # decides what goes into it (its modes): a config for the network only would leave its `vpn` mode no way out
     ks=; [ -x /usr/local/sbin/kiwi-killswitchd ] && [ -s /etc/kiwi-killswitch/network.json ] && ks=all
+    if [ -n "$ks" ]; then echo ks > "$st/vpn.mode"; else echo "$mode" > "$st/vpn.mode"; fi
     if [ "$(printf '%%s%%s' "$vpn" "$ks" | sha256sum | cut -d' ' -f1)" != "$(cat "$st/vpn.sum" 2>/dev/null)" ] || ! nmcli -t -f NAME connection show | grep -qx "$con"; then
         tmp=$(mktemp -d /run/kiwi-client.XXXXXX) || return 1       # nmcli names the connection after the file; in memory only
         printf '%%s' "$vpn" | base64 -d > "$tmp/$con.conf" && chmod 0600 "$tmp/$con.conf"
@@ -409,8 +410,12 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
         :   # kiwi-killswitch owns the connection's routing: the mode its person or the network chose
     else    # every name at the network's DNS (its blocklist), and only there (-50); `full` sends everything through
         [ "$mode" = full ] && nd=no || nd=yes   # the VPN, else only the network goes there, the Internet as it was
+        [ "$nd" = no ] && [ "$(cat "$st/exit" 2>/dev/null)" = b ] && nd=yes     # its Internet went to the second master
+        # with a second master, both connections carry the same fwmark: the packets of one to its master never go
+        # into the other's tunnel when that one has the Internet (lab, 7 Dec 2026: B saw desk1 come from A's address)
+        fw=0; [ -n "$(sed -n 's/^vpn_b //p' "$p")" ] && fw=51820
         nmcli connection modify "$con" ipv4.never-default $nd ipv4.dns-search "~.,$search" ipv4.dns-priority -50 \
-            ipv6.method disabled connection.autoconnect yes
+            ipv6.method disabled connection.autoconnect yes wireguard.fwmark $fw
     fi
     nmcli connection up "$con" >/dev/null 2>&1 || say "its VPN connection $con did not come up now: NetworkManager tries again"
     # the second master in use (docs/design/two-masters.md): a connection of its own to its range, its DNS asked as
@@ -419,11 +424,17 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
     vpnb=$(sed -n 's/^vpn_b //p' "$p"); conb=$con-b
     if [ -z "$vpnb" ]; then
         if [ -f "$st/vpn-b.sum" ]; then nmcli connection delete "$conb" >/dev/null 2>&1; rm -f "$st/vpn-b.sum"; say "its VPN connection $conb is gone: the profile has none"; fi
+        rm -f "$st/exit"
         return 0
     fi
-    if [ "$(printf '%%s' "$vpnb" | sha256sum | cut -d' ' -f1)" != "$(cat "$st/vpn-b.sum" 2>/dev/null)" ] || ! nmcli -t -f NAME connection show | grep -qx "$conb"; then
+    [ "$mode" = full ] && [ -z "$ks" ] || rm -f "$st/exit"
+    if [ "$(printf '%%s%%s%%s' "$vpnb" "$mode" "$ks" | sha256sum | cut -d' ' -f1)" != "$(cat "$st/vpn-b.sum" 2>/dev/null)" ] || ! nmcli -t -f NAME connection show | grep -qx "$conb"; then
         tmp=$(mktemp -d /run/kiwi-client.XXXXXX) || return 1
         printf '%%s' "$vpnb" | base64 -d > "$tmp/$conb.conf" && chmod 0600 "$tmp/$conb.conf"
+        # everything through the VPN: the second master can take the Internet over (exit_watch); its route to it
+        # stays off until then (never-default), its own range is routed as before
+        [ "$mode" = full ] && [ -z "$ks" ] && ! grep -q '^[[:space:]]*AllowedIPs[[:space:]]*=.*0\.0\.0\.0/0' "$tmp/$conb.conf" \
+            && sed -i 's|^\([[:space:]]*AllowedIPs[[:space:]]*=.*\)$|\1, 0.0.0.0/0|' "$tmp/$conb.conf"
         ep=$(sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' "$tmp/$conb.conf" | head -n 1 | tr -d ' ')
         eph=${ep%%:*}; epp=${ep##*:}
         case $eph in ""|*[!0-9.]*)
@@ -435,11 +446,12 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
             say "its VPN connection $conb could not be made: $(tr '\n' ' ' < "$err" | cut -c1-160)"; rm -rf "$tmp"; return 1
         fi
         rm -rf "$tmp"
-        printf '%%s' "$vpnb" | sha256sum | cut -d' ' -f1 > "$st/vpn-b.sum"
+        printf '%%s%%s%%s' "$vpnb" "$mode" "$ks" | sha256sum | cut -d' ' -f1 > "$st/vpn-b.sum"
         say "its VPN connection $conb is made"
     fi
-    nmcli connection modify "$conb" ipv4.never-default yes ipv4.dns-search "~.,$search" ipv4.dns-priority -50 \
-        ipv6.method disabled connection.autoconnect yes
+    ndb=yes; [ "$(cat "$st/exit" 2>/dev/null)" = b ] && ndb=no
+    nmcli connection modify "$conb" ipv4.never-default $ndb ipv4.dns-search "~.,$search" ipv4.dns-priority -50 \
+        ipv6.method disabled connection.autoconnect yes wireguard.fwmark 51820
     nmcli connection up "$conb" >/dev/null 2>&1 || say "its VPN connection $conb did not come up now: NetworkManager tries again"
     return 0
 }
@@ -522,12 +534,44 @@ out=$(curl -sS --max-time 20 --cacert "$d/ca.pem" -o "$resp" -w '%%{http_code}' 
 case $out in 200) ;; 000|"") out="000 $(tr '\n' ' ' < "$err" | cut -c1-160)" ;; *) out="$out $(head -c 160 "$resp" | tr -d '\n')" ;; esac
 fi
 [ "$out" = "$(cat /run/kiwi-client-agent.last 2>/dev/null)" ] || { say "report to $URL: $out"; echo "$out" > /run/kiwi-client-agent.last; }
+exit_to() {      # a or b: the connection that carries the Internet (two masters, everything through the VPN)
+    local con conb; con=$(cat "$st/vpn.name" 2>/dev/null); conb=$con-b
+    [ -n "$con" ] || return 0
+    if [ "$1" = b ]; then nmcli connection modify "$con" ipv4.never-default yes; nmcli connection modify "$conb" ipv4.never-default no
+    else nmcli connection modify "$conb" ipv4.never-default yes; nmcli connection modify "$con" ipv4.never-default no; fi
+    # up again, not `device reapply`: a reapply drops the peer's preshared key, and the master no longer
+    # answers it (lab, 7 Dec 2026)
+    for c in "$con" "$conb"; do nmcli connection up "$c" >/dev/null 2>&1; done
+    if [ "$1" = b ]; then echo b > "$st/exit"; else rm -f "$st/exit"; fi
+}
+exit_watch() {   # each master asked through its own connection; the Internet goes through the one that answers
+    local con conb a b now
+    [ -s "$st/vpn-b.sum" ] && [ "$(cat "$st/vpn.mode" 2>/dev/null)" = full ] || return 0
+    con=$(cat "$st/vpn.name" 2>/dev/null); conb=$con-b
+    [ -n "$con" ] || return 0
+    a=$(master_of "$con"); b=$(master_of "$conb")
+    [ -n "$a" ] && [ -n "$b" ] || return 0
+    now=$(cat "$st/exit" 2>/dev/null); now=${now:-a}
+    if [ "$now" = a ] && ! answers "$con" "$a" && answers "$conb" "$b"; then
+        exit_to b; say "its first master ($a) does not answer: its Internet goes through the second ($b) now"
+    elif [ "$now" = b ] && answers "$con" "$a"; then
+        exit_to a; say "its first master ($a) answers again: its Internet goes through it again"
+    fi
+}
+master_of() {    # a connection's master: the first address of the range routed into it
+    local r n
+    r=$(ip -4 route show dev "$1" 2>/dev/null | awk '$1 ~ /\// && $1 != "0.0.0.0/0" {print $1; exit}')
+    [ -n "$r" ] || return 0
+    n=${r%%/*}; echo "${n%%.*}.$(( ${n##*.} + 1 ))"
+}
+answers() { ping -c 2 -W 2 -I "$1" "$2" >/dev/null 2>&1; }
 # how it is, for the app on this computer (kiwi-desktop) and anyone who looks: no secret in it
 mkdir -p -m 0755 /run/kiwi-client 2>/dev/null
 ok=$(sed -n 's/^ok //p' /run/kiwi-client/status 2>/dev/null); [ "$out" = 200 ] && ok=$now
 { echo "name $NAME"; echo "control $URL"; echo "asked $now"; echo "answer $out"; [ -n "$ok" ] && echo "ok $ok"
   grep -v '^kiwi-done ' "$body"; } > /run/kiwi-client/status.new 2>/dev/null && chmod 0644 /run/kiwi-client/status.new \
   && mv -f /run/kiwi-client/status.new /run/kiwi-client/status
+exit_watch
 if [ "$out" = 200 ]; then
     : > "$st/told"
     want=$(sed -n 's/^profile //p' "$resp" | head -n 1)
@@ -885,6 +929,21 @@ def disk_by_network(block):
     return inst.get("disk_key", "network") != "own"
 
 
+def with_range(data, mesh):
+    """A config whose AllowedIPs name its master's range too: with two masters, a connection that sends
+    everything keeps the route to its own range when the other one carries the Internet (the agent moves it,
+    exit_watch), so its master can be asked whether it answers again."""
+    if not mesh:
+        return data
+    out = []
+    for line in data.decode(errors="replace").splitlines():
+        m = re.match(r"(\s*AllowedIPs\s*=\s*)(.*)$", line)
+        if m and mesh not in [x.strip() for x in m.group(2).split(",")]:
+            line = "%s%s, %s" % (m.group(1), mesh, m.group(2).strip())
+        out.append(line)
+    return ("\n".join(out) + "\n").encode()
+
+
 def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=()):
     """The client's profile, as the agent reads it: one fact a line. The network's CA; its VPN (a
     WireGuard config, as NetworkManager imports it) when it has a place on the VPN, with how much
@@ -900,16 +959,18 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=()):
     if os.path.isfile(ca_path):
         lines.append("ca " + base64.b64encode(util.read_bytes(ca_path)).decode())
     conf = vpn_conf_path(fleet, name)
+    every = fleet.masters() if hasattr(fleet, "masters") else []
     if os.path.isfile(conf):
         data = util.read_bytes(conf)
         full = any(re.match(r"\s*AllowedIPs\s*=.*\b0\.0\.0\.0/0", line) for line in data.decode(errors="replace").splitlines())
+        if len(every) > 1:
+            data = with_range(data, fleet.mesh_of(every[0]))
         lines += ["vpn " + base64.b64encode(data).decode(), "vpn_mode " + ("full" if full else "split"),
                   "search " + ",".join(["~" + domain] + ["~" + d for d in sorted(set(linked)) if d and d != domain])]
-    every = fleet.masters() if hasattr(fleet, "masters") else []
     if len(every) > 1:          # the second master in use: its own connection (docs/design/two-masters.md)
         conf_b = os.path.join(os.path.dirname(conf), "%s@%s.conf" % (os.path.basename(conf)[:-len(".conf")], every[1].name))
         if os.path.isfile(conf_b):
-            lines.append("vpn_b " + base64.b64encode(util.read_bytes(conf_b)).decode())
+            lines.append("vpn_b " + base64.b64encode(with_range(util.read_bytes(conf_b), fleet.mesh_of(every[1]))).decode())
     if os.path.isfile(conf):    # its kill switch's policy (kiwi-killswitch): the modes, the network's gateways
         import json
         block = names(fleet).get(name) or {}

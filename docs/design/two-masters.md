@@ -130,8 +130,25 @@ data and off on Wi-Fi names marked as trusted, and lets another app start or sto
 with a key it shows. Android's own VPN settings have no WireGuard. What WG Tunnel cannot do: move the
 Internet to the other master when the first is gone, and follow a changed config without a new scan.
 
-Not built yet: the Kiwi app's part (its own tunnel, or driving WG Tunnel), the exit per group and its
-move, the control page's view of two masters.
+### A desktop's Internet (8 December 2026)
+
+A desktop that sends everything through the VPN has a connection per master. The first carries the
+Internet; the second could (its peer takes 0.0.0.0/0) but has no default route (never-default). The
+agent (16) asks each master every minute through its own connection; when the first does not answer
+and the second does, the second gets the default route, and back when the first answers again.
+
+Found in the lab on the way:
+
+- With the Internet through A, B's own WireGuard packets went into A's tunnel (B saw desk1 come from
+  A's address) and died with A. Both connections carry one fwmark now.
+- A connection that sends everything has no route to its own range once the other has the Internet:
+  each config names its master's range as well.
+- `nmcli device reapply` drops a peer's preshared key: the agent brings a connection up again instead.
+- A master whose VPN server was stopped kept tracking a peer's tries without the forward to the
+  container: the peer was never heard again. kiwi-modules 0.152.1 forgets unanswered UDP after 3 s.
+
+Not built yet: the Kiwi app's tunnel (another session), the exit per group, the control page's view of
+two masters.
 
 ## Decided
 

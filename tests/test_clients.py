@@ -194,6 +194,8 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertIn("kiwi-home-b.conf", nm)
         self.assertIn("connection modify kiwi-home-b ipv4.never-default yes ipv4.dns-search ~.,~home ipv4.dns-priority -50", nm)
         self.assertIn("connection modify kiwi-home ipv4.never-default yes ipv4.dns-search ~.,~home ipv4.dns-priority -50", nm)
+        self.assertRegex(nm, r"modify kiwi-home ipv4\S* .*wireguard\.fwmark 51820")     # one mark on both connections
+        self.assertRegex(nm, r"modify kiwi-home-b .*wireguard\.fwmark 51820")
         self.assertIn("its VPN connection kiwi-home-b is made", self.read("logged"))
         # gone from the profile: the connection it made goes
         self.w("profile", self.profile.decode())
@@ -201,6 +203,47 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.answer("profile " + hashlib.sha256(self.profile).hexdigest())
         self.run_agent()
         self.assertIn("connection delete kiwi-home-b", self.read("nm"))
+
+    def test_two_masters_the_internet_goes_through_the_one_that_answers(self):
+        """docs/design/two-masters.md: everything through the VPN, two masters. The second connection can carry the
+        Internet but does not (never-default); when the first master does not answer through its own connection and
+        the second does, the agent moves the Internet there, and back when the first answers again."""
+        import base64
+        import hashlib
+        conf_a = self.conf.replace("AllowedIPs = 10.9.0.0/16", "AllowedIPs = 10.9.0.0/16, 0.0.0.0/0")
+        conf_b = self.conf.replace("10.9.0.40/32", "10.10.0.40/32").replace("10.9.0.0/16", "10.10.0.0/16")
+        body = self.profile.decode().replace(base64.b64encode(self.conf.encode()).decode(), base64.b64encode(conf_a.encode()).decode()) \
+            .replace("vpn_mode split", "vpn_mode full\nvpn_b " + base64.b64encode(conf_b.encode()).decode()).encode()
+        self.w("profile", body.decode())
+        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
+        self.answer("profile " + hashlib.sha256(body).hexdigest())
+        self.w("bin/ip", 'case "$*" in *"dev kiwi-home-b"*) echo "10.10.0.0/16 proto static scope link metric 50" ;;'
+                         ' *"dev kiwi-home"*) echo "10.9.0.0/16 proto static scope link metric 50"; echo "default proto static" ;; esac\n', 0o755)
+        self.w("bin/ping", 'for a; do last=$prev; prev=$a; done\ngrep -qx "$last $prev" %s/answering\n' % self.t, 0o755)
+        self.w("answering", "kiwi-home 10.9.0.1\nkiwi-home-b 10.10.0.1\n")
+        self.run_agent()
+        self.assertIn("AllowedIPs = 10.10.0.0/16, 0.0.0.0/0", self.read("imported"))      # B can carry it
+        self.assertIn("connection modify kiwi-home-b ipv4.never-default yes", self.read("nm"))   # but does not
+        self.assertIn("connection modify kiwi-home ipv4.never-default no", self.read("nm"))
+        self.assertEqual(self.read("state/exit"), "")
+        self.w("answering", "kiwi-home-b 10.10.0.1\n")                                    # A is gone
+        self.w("nm", "")
+        self.run_agent()
+        nm = self.read("nm")
+        self.assertIn("connection modify kiwi-home ipv4.never-default yes\nnmcli connection modify kiwi-home-b ipv4.never-default no", nm)
+        self.assertNotIn("device reapply", nm)                                 # it drops the preshared key
+        self.assertEqual(self.read("state/exit"), "b\n")
+        self.assertIn("its first master (10.9.0.1) does not answer: its Internet goes through the second (10.10.0.1) now",
+                      self.read("logged"))
+        self.w("nm", "")
+        self.run_agent()                                                                  # still gone: nothing anew
+        self.assertNotIn("never-default", self.read("nm"))
+        self.w("answering", "kiwi-home 10.9.0.1\nkiwi-home-b 10.10.0.1\n")               # A is back
+        self.run_agent()
+        self.assertIn("connection modify kiwi-home-b ipv4.never-default yes\nnmcli connection modify kiwi-home ipv4.never-default no",
+                      self.read("nm"))
+        self.assertEqual(self.read("state/exit"), "")
+        self.assertIn("its first master (10.9.0.1) answers again", self.read("logged"))
 
     def test_the_status_for_the_app_holds_no_secret(self):
         self.answer()

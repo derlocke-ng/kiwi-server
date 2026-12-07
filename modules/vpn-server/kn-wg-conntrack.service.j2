@@ -1,0 +1,16 @@
+# kiwi-server: a UDP flow that got no answer is forgotten after 3 s, not 30 (answered ones keep their 120 s).
+# While the VPN server's container was stopped, peers kept trying; their tries were tracked without the
+# forward to the container and, renewed every 5 s, never expired: the master no longer heard them once it
+# ran again (lab, 8 Dec 2026). An nftables `ct timeout` for the port alone did not attach there.
+[Unit]
+Description=kiwi stack: an unanswered UDP flow is forgotten after 3 s (peers are heard again at once after the VPN server restarts)
+Before={{ container_prefix }}-vpn-server.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'PATH=/usr/sbin:/sbin:$PATH; modprobe nf_conntrack 2>/dev/null; sysctl -qw net.netfilter.nf_conntrack_udp_timeout=3'
+ExecStop=/bin/sh -c 'PATH=/usr/sbin:/sbin:$PATH; sysctl -qw net.netfilter.nf_conntrack_udp_timeout=30 || true'
+
+[Install]
+WantedBy=multi-user.target

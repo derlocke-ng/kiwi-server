@@ -7,6 +7,23 @@
   machine, as root and with Docker or Podman; an SSH name as before. The framework's checkout is made
   inside the build container, as the folder's owner (CoreOS has no git). Tried: the preparation on the
   existing sh3 builder; a whole build on a machine of the fleet not yet.
+- **The app's devices: Change, and no command.** Each phone or laptop under Devices says what goes through
+  its VPN and has *Change*, as on the control page; a split config's hint names *Add a computer* instead of
+  an `nmcli` line.
+- **A desktop's Internet goes through the master that answers** (agent 16; docs/design/two-masters.md).
+  A desktop that sends everything through the VPN, with two masters: its second connection can carry the
+  Internet but does not; every minute the agent asks each master through its own connection, moves the
+  Internet to the second when the first does not answer, and back when it does. Both connections carry
+  one fwmark (the packets of one to its master never go into the other's tunnel), and each master's range
+  is in its config, so the first master can be asked again while the other has the Internet. Lab: A's
+  VPN server stopped, desk1's Internet through B 96 s later; A started, back through A after 10 s.
+- **A desktop on two masters keeps a config per master.** Since #505 `enroll` joined a computer's two
+  configs into one, as for a phone: its first connection got both peers. Only a plain device is joined now.
+- **A master's VPN server is heard again at once after a restart** (kiwi-modules 0.152.1): an unanswered
+  UDP flow is forgotten after 3 s. Tries made while the container was stopped were tracked without the
+  forward and, renewed every 5 s, never expired.
+- **Drills:** `two-masters-lab.sh desk-exit`, `engine-lab.sh walk FILE` (a check of the lab's control page
+  as a person clicks it, run in its container) with `tests/drills/walks/`.
 - **Buttons where the page and the app still showed commands.** Recovery's cases: every step is a
   button (the page's, or in the app), "In a terminal" is gone, and its hints name buttons. A part
   from a dead machine: *… is dead* in Move a part, on the page and in the app (`move --gone`).

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **The app's devices: Change, and no command.** Each phone or laptop under Devices says what goes through
+  its VPN and has *Change*, as on the control page; a split config's hint names *Add a computer* instead of
+  an `nmcli` line.
 - **A desktop's Internet goes through the master that answers** (agent 16; docs/design/two-masters.md).
   A desktop that sends everything through the VPN, with two masters: its second connection can carry the
   Internet but does not; every minute the agent asks each master through its own connection, moves the

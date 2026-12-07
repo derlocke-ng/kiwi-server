@@ -217,7 +217,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:var(--card);border:1px
 padding:12px;font-size:.85rem;max-height:60vh;overflow:auto}
 input,select,textarea{font:inherit;padding:9px;border-radius:8px;border:1px solid var(--line);width:100%;background:var(--card);color:var(--fg)}
 input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-input[type=checkbox]{width:auto;margin:0}.check{display:flex;gap:8px;align-items:baseline;font-weight:400;margin:8px 0}
+input[type=checkbox],input[type=radio]{width:auto;margin:0}.check{display:flex;gap:8px;align-items:baseline;font-weight:400;margin:8px 0}
 details.card>summary{font-weight:600}
 label{display:block;margin:10px 0 4px;font-weight:600}details{margin:8px 0}summary{cursor:pointer;color:var(--accent)}
 .qr{background:#fff;padding:10px;border-radius:10px;display:inline-block}.qr svg{display:block;width:260px;height:260px}

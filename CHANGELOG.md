@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A named master with a standby: nodes follow the switch.** With a master reached by name the
+  VPN client reads the resolved config; the switch to the standby wrote the other one and the client
+  stayed on the master's address. kiwi-stack 0.9.48 and kiwi-modules 0.148.0, vendored.
+
 - **A computer joins with a code, not a command.** The control page and the app show a person's
   computer its join code, like `control.papaya.home/7K2QX-M0PD9-RTA4H-PCW3N-B5E8G`, with a Copy
   button; Kiwi Agent 0.4.0 takes it in one line (any case, with or without the dashes). No shell

@@ -39,7 +39,13 @@ move_to() {     # INDEX
     sed -i "s/^Endpoint *=.*/Endpoint = $to/" "$conf"
     echo "$1" > "$state"
     say "the tunnel goes to $to now"
-    restart_client
+    if [ -f "${conf%.conf}.resolved.conf" ]; then
+        # a master that is named: the VPN client reads the resolved config, which kiwi-stack writes from this one
+        # (an address as it is, a name resolved) and restarts the client with (kiwi-stack 0.9.48)
+        "${KIWI_STACK_BIN:-/usr/local/bin/kiwi-stack}" endpoint || say "the address of $to could not be put where the VPN client reads it"
+    else
+        restart_client
+    fi
 }
 
 [ "${1:-}" = watch ] || { echo "usage: $0 watch" >&2; exit 2; }

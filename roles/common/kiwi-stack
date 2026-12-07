@@ -306,7 +306,15 @@ vpn_endpoint() {
     [[ -f $d/wg0.conf ]] || return 0
     ep=$(sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' "$d/wg0.conf" | head -n 1)
     name=${ep%:*}; port=${ep##*:}
-    [[ -n $name && ! $name =~ ^[0-9.]+$ && $name != \[* ]] || return 0      # an address already
+    if [[ -z $name || $name =~ ^[0-9.]+$ || $name == \[* ]]; then
+        # an address already. Where the VPN client reads the resolved config (a master that is named), it takes
+        # this one as it is: the switch to the standby writes the standby's address here (master-switch), and
+        # the client must follow it, not the master's address resolved before
+        [[ -f $d/wg0.resolved.conf ]] || return 0
+        cmp -s "$d/wg0.conf" "$d/wg0.resolved.conf" && return 0
+        (umask 077; cp "$d/wg0.conf" "$d/wg0.resolved.conf.new") && mv -f "$d/wg0.resolved.conf.new" "$d/wg0.resolved.conf"
+        return 10
+    fi
     # (KIWI_STACK_RESOLVER: another command that prints the address first, for the tests)
     ip=$(${KIWI_STACK_RESOLVER:-getent ahostsv4} "$name" 2>/dev/null | awk '{print $1; exit}') || true      # (a name without an answer is no fault here: see below)
     if [[ -z $ip ]]; then

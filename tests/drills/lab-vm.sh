@@ -12,6 +12,7 @@
 #                (LAB_DEBS: "NAME:NETWORK:ADDRESS:GATEWAY:MEMORY-MB ...")
 #
 #   tests/drills/lab-vm.sh up|down|status [VMHOST]
+#   tests/drills/lab-vm.sh core NAME ADDRESS IGNITION-FILE [VMHOST]   a Fedora CoreOS machine behind the router
 #   tests/drills/lab-vm.sh sh ADDRESS COMMAND [VMHOST]     a command as root there, by its password
 #   tests/drills/lab-vm.sh router COMMAND [VMHOST]         the same on the router
 #
@@ -21,7 +22,7 @@
 # downloads.openwrt.org) and Debian 13's cloud image (~350 MB, cloud.debian.org).
 # Tried 2 Dec 2026: the router onto a VPN (its LAN resolves and reaches the master), a Debian machine taken over.
 set -u
-cmd=${1:?up, down, status, sh or router}
+cmd=${1:?up, down, status, core, sh or router}
 D=/mnt/nvme_2tb/share/virt/kiwi-lab
 PW=${LAB_PASSWORD:-kiwilab1}                  # a test value: short, the same on every keyboard layout
 DEBS=${LAB_DEBS:-"gate:default:192.168.122.250:192.168.122.1:2048 ctl:kiwi-lab:10.79.0.20:10.79.0.1:3072 deb2:kiwi-lab:10.79.0.21:10.79.0.1:2048"}
@@ -52,9 +53,50 @@ PY
     exit $? ;;
 esac
 
-VMHOST=${2:-sh3}
+if [ "$cmd" = core ]; then name=${2:?its name}; addr=${3:?its address}; ign=${4:?its Ignition file}; VMHOST=${5:-sh3}; else VMHOST=${2:-sh3}; fi
 on() { ssh -o BatchMode=yes -o ConnectTimeout=15 "$VMHOST" "$@"; }
 answers() { on "timeout 6 bash -c 'exec 3<>/dev/tcp/$1/22; head -c 4 <&3' 2>/dev/null | grep -q SSH"; }
+
+if [ "$cmd" = core ]; then
+    # a Fedora CoreOS machine behind the router, from Fedora's own disk image and an Ignition file kiwi-server
+    # rendered (`render FLEET NAME --bare`): its first start sets it up as an install from the media does,
+    # root in LUKS with an emulated TPM standing in until the first apply. The download, onto the VM host
+    # only, once: Fedora CoreOS stable, qemu image (~800 MB, builds.coreos.fedoraproject.org), its checksum
+    # from the stream's own list.
+    [ -f "$ign" ] || { echo "no Ignition file at $ign" >&2; exit 2; }
+    on "mkdir -p $D && cat > $D/$name.ign && chmod 0644 $D/$name.ign" < "$ign" || exit 1
+    on "set -e; cd $D
+        if [ ! -f fcos.qcow2 ]; then
+            read -r url sum <<<\"\$(curl -fsSL https://builds.coreos.fedoraproject.org/streams/stable.json | python3 -c 'import json,sys; d=json.load(sys.stdin)[\"architectures\"][\"x86_64\"][\"artifacts\"][\"qemu\"][\"formats\"][\"qcow2.xz\"][\"disk\"]; print(d[\"location\"], d[\"sha256\"])')\"
+            curl -fsSLo fcos.qcow2.xz \"\$url\"
+            echo \"\$sum  fcos.qcow2.xz\" | sha256sum -c - >/dev/null
+            xz -d fcos.qcow2.xz
+            basename \"\$url\" > fcos.version
+        fi
+        $V destroy kiwi-lab-$name >/dev/null 2>&1 || true
+        $V undefine kiwi-lab-$name --remove-all-storage --nvram >/dev/null 2>&1 || true
+        cp fcos.qcow2 $name.qcow2 && qemu-img resize $name.qcow2 20G >/dev/null
+        virt-install --connect qemu:///system --name kiwi-lab-$name --memory 5120 --vcpus 2 --cpu host-passthrough --boot uefi --import \
+            --disk path=$D/$name.qcow2,bus=virtio --osinfo linux2022 --graphics none --noautoconsole \
+            --network network=kiwi-lab,model=virtio --tpm backend.type=emulator,backend.version=2.0,model=tpm-crb \
+            --sysinfo type=fwcfg,entry0.name=opt/com.coreos/config,entry0.file=$D/$name.ign \
+            --serial unix,path=$D/$name.serial,mode=bind >/dev/null
+        nohup python3 -c 'import socket,sys,time
+s=socket.socket(socket.AF_UNIX)
+for i in range(50):
+    try: s.connect(sys.argv[1]); break
+    except OSError: time.sleep(0.2)
+f=open(sys.argv[2],\"ab\")
+while True:
+    d=s.recv(4096)
+    if not d: break
+    f.write(d); f.flush()' $D/$name.serial $D/$name.console >/dev/null 2>&1 &" || { say "FAIL the CoreOS VM $name"; exit 1; }
+    say "Fedora CoreOS '$name' ($(on "cat $D/fcos.version")) started; its first start encrypts its root (some minutes)"
+    n=60
+    while [ "$n" -gt 0 ]; do answers "$addr" && break; sleep 10; n=$((n - 1)); done
+    if [ "$n" -gt 0 ]; then say "PASS $name answers SSH at $addr"; on "rm -f $D/$name.ign"; exit 0
+    else say "FAIL $name does not answer at $addr (its console: $D/$name.console on $VMHOST)"; exit 1; fi
+fi
 
 case $cmd in
 down)
@@ -67,7 +109,7 @@ status)
     on "$V net-info kiwi-lab 2>/dev/null | grep -E 'Name|Active'; $V list --all | grep kiwi-lab"
     exit 0 ;;
 up) ;;
-*) echo "up, down, status, sh or router" >&2; exit 2 ;;
+*) echo "up, down, status, core, sh or router" >&2; exit 2 ;;
 esac
 
 on "mkdir -p $D" || exit 1

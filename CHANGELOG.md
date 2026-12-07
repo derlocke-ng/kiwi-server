@@ -24,6 +24,9 @@
   asked for again. A desktop whose master is a name could lose its VPN when the connection was made
   anew with the tunnel down: the master's address now goes into the connection and is followed.
   A renewed agent applies its profile once more. Agent 12.
+- **A named master with a standby: nodes follow the switch.** With a master reached by name the
+  VPN client reads the resolved config; the switch to the standby wrote the other one and the client
+  stayed on the master's address. kiwi-stack 0.9.48 and kiwi-modules 0.148.0, vendored.
 - **Update everything goes in steps.** The control page's *Update everything* runs
   `apply --update --careful --reboot`: one machine after the other, the least important first and
   the masters and the control node last. A machine whose system's update waits for a restart is

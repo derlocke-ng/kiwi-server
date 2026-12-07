@@ -548,7 +548,7 @@ machines at home, then your phone{% endif %}.</p>{% endblock %}""",
 {{ "it" if changed|length == 1 else "them" }} (a new name the DNS must know, a public name the master hands on). Until applied,
 {{ "it keeps" if changed|length == 1 else "they keep" }} the old.</p></div>{% endif %}
 {% for m in machines if m.engine and m.engine.state != "current" %}<div class="card"><div class="row"><strong><span class="dot {{ "bad" if m.engine.state == "failed" else "warn" }}"></span>{{ m.name }}</strong>
-{% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now" onsubmit="return confirm('Restart {{ m.engine.held|join(", ") }} on {{ m.name }} now?')">{{ tok }}<button class="primary">Now</button></form>{% else %}<a class="btn" href="/hosts/{{ m.name }}">Open</a>{% endif %}</div>
+{% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now" onsubmit="return confirm('Restart {{ m.engine.held|join(", ") }} on {{ m.name }} now?')">{{ tok }}<button class="primary">Now</button></form>{% else %}{% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}<a class="btn" href="/hosts/{{ m.name }}">Open</a>{% endif %}</div>
 <p>{{ engine_words(m.engine) }}</p></div>{% endfor %}
 {% set todo = machines|selectattr("problems")|list %}{% if todo %}<h2>Needs a look</h2>
 {% for m in todo %}{% for p in m.problems %}<div class="card"><div class="row"><strong><span class="dot {{ p.level }}"></span>{{ m.name }}</strong>
@@ -871,7 +871,8 @@ no admins on it. Its next profile brings it.</p></form>
 {% if chips %}<div class="chips">{% for c in chips %}<span class="chip {{ c.level }}">{{ c.text }}</span>{% endfor %}</div>{% endif %}
 {% if m.waiting %}<p class="banner warn">An apply did not reach this machine. It gets it by itself as soon as it answers again; nothing to do here.</p>{% endif %}
 {% if m.engine %}<p class="banner {{ "bad" if m.engine.state == "failed" else "warn" if m.engine.state != "current" else "" }}">{{ engine_words(m.engine) }}
-{% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now">{{ tok }}<button>Now</button></form>{% endif %}</p>{% endif %}
+{% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now">{{ tok }}<button>Now</button></form>{% endif %}
+{% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}</p>{% endif %}
 <nav class="tabs">{% for t, label in (("overview", "Overview"), ("services", "Services"), ("history", "History"), ("backups", "Backups")) %}
 <a href="/hosts/{{ m.name }}{{ '' if t == 'overview' else '?tab=' ~ t }}" class="{{ 'on' if tab == t }}">{{ label }}</a>{% endfor %}
 <a href="/hosts/{{ m.name }}/settings">Settings</a></nav>
@@ -2173,8 +2174,12 @@ def make_app(control: Control):
             return "%s restart%s in its update window%s. Everything else of the change is in place." % (
                 ", ".join(e["held"]), "s" if n == 1 else "", " (%s)" % e["window"] if e["window"] else "")
         if e["state"] == "failed":
-            return "What changed did not apply here%s: %s. It runs what it ran before." % (
-                " (tried %d time%s)" % (e["tries"], "" if e["tries"] == 1 else "s") if e["tries"] else "", e["said"] or "no word of why")
+            return "What %s did not apply here%s: %s. %s" % (
+                "the network says for it" if e.get("first") else "changed",
+                " (tried %d time%s)" % (e["tries"], "" if e["tries"] == 1 else "s") if e["tries"] else "", e["said"] or "no word of why",
+                "It is not set up yet." if e.get("first") else "It runs what it ran before.")
+        if e.get("first"):
+            return "It sets itself up: it is fetching what the network says for it."
         return "It is fetching what changed; it follows within a minute."
     env.globals.update(engine_words=engine_words)
 
@@ -2302,8 +2307,9 @@ def make_app(control: Control):
 
     def to_apply(ms, info):
         """The machines whose changes a person still has to apply: `list`'s changed, without the machines
-        that keep themselves current (they fetch what changed by themselves)."""
-        own = {m["name"] for m in ms if m.get("engine")}
+        that keep themselves current (they fetch what changed by themselves, their whole role: a machine
+        whose agent is an older one applies its stack only, and stays in the list)."""
+        own = {m["name"] for m in ms if (m.get("engine") or {}).get("whole")}
         return [n for n in (info or {}).get("changed") or [] if n not in own]
 
     def machines():
@@ -3483,7 +3489,8 @@ def make_app(control: Control):
             info = control.fleet_info(fresh=True) or {}
             names = [h["name"] for h in info.get("hosts") or [] if h.get("phase") == "applied"]
             todo = ([host] if host else names) + [n for n in info.get("changed") or [] if n != host]
-            follow = set(control.engine())         # they fetch what changed by themselves: no apply for them
+            # they fetch what changed by themselves, their whole role: no apply for them
+            follow = {n for n, e in control.engine().items() if e.get("whole")}
             todo = [n for n in dict.fromkeys(todo) if n in names and n not in follow]
             if todo:
                 try:
@@ -3684,6 +3691,18 @@ def make_app(control: Control):
             return login_page()
         try:
             control.order(name, "held", user=u)
+        except KiwiError:
+            pass
+        return RedirectResponse("/hosts/%s" % name if HOST.match(name or "") else "/", status_code=303)
+
+    @app.post("/hosts/{name}/again")
+    def host_again(request: Request, name: str, csrf: str = Form("")):
+        """What did not apply on the machine is tried once more: an order for its agent (again)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            control.order(name, "again", user=u)
         except KiwiError:
             pass
         return RedirectResponse("/hosts/%s" % name if HOST.match(name or "") else "/", status_code=303)

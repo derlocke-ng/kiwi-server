@@ -948,16 +948,28 @@ class Renderer:
     def pieces(self, host):
         """The two pieces a machine fetches itself (pieces.py): the folder of its stack, split by what is
         secret. None for a machine without a stack."""
+        from . import machineagent
         seen = set()
         with reachmod.reading(host.name, seen):
             role = self.prepare(host)
             self.use_cache(host, role)
             b = self.bundle(host, role)
+            if b is not None:
+                ca = self.ca_cert(host)
+                # the script an apply would send: what these pieces are, by its fingerprints
+                full = rolesmod.render_script(host, role, VERSION, bundle=b, ca_cert=ca)
+                script = rolesmod.render_script(host, role, VERSION, bundle=b, folder=True)
         self.reads[host.name] = seen
         if b is None:
             return None
-        made = piecesmod.make(host, role, b, VERSION, self.ms)
+        # the whole role travels with the stack: the machine's own system follows too, kiwi-stack and its
+        # library come with every release, and a machine from install media sets itself up from them
+        whole = piecesmod.role_files(script, _system_print(full), rolesmod.stack_cli(), rolesmod.common_lib(), ca=ca,
+                                     agent=machineagent.install_text(self.fleet, host, self.ms),
+                                     key=machineagent.key(self.fleet, host))
+        made = piecesmod.make(host, role, b, VERSION, self.ms, whole)
         made["parts"] = dict(b.service_modules)     # container -> the part it is of: what the page names
+        made["print"], made["system"] = _fingerprint(full), _system_print(full)
         return made
 
     def write_stack(self, o, bundle, host, role):

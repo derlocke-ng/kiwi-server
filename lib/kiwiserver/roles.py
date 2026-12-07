@@ -35,6 +35,10 @@ from kiwimodules.resolver import (_mesh_address_from_wireguard, service_user,  #
 from . import riseup, util
 from .util import KiwiError
 
+# where a role script that lies in a machine's pieces finds kiwi-stack and its library (render_script, folder)
+FOLDER_CLI = "role/kiwi-stack"
+FOLDER_LIB = "role/lib.sh"
+
 
 def resolve_settings(role, host, modset=None):
     """kiwimodules' resolver, after what kiwi-server gives a block itself: Riseup as a VPN
@@ -198,7 +202,9 @@ def watchdog_lines():
             "}", ""]
 
 
-def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None):
+def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None, folder=False):
+    """A machine's role script. `folder`: the script as its pieces carry it (pieces.py): no file inside,
+    every file read from the folder the script lies in (kiwi-stack and its library under role/ there)."""
     lib_text = lib_text if lib_text is not None else common_lib()
     body = util.read_text(role.apply_path)
     if "ks_role_apply()" not in body and "ks_role_apply ()" not in body:
@@ -240,15 +246,21 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None)
         _bash_var("KS_WATCHDOG", bool(host.cfg.get("watchdog", True))),
         "declare -A KS_FILES=()",
     ]
-    for key, data in sorted(host.role_files.items()):
-        lines.append("KS_FILES[%s]=%s" % (key, _q(util.b64(data))))
-    if ca_cert:
-        lines.append("KS_FILES[ca_cert]=%s" % _q(util.b64(ca_cert)))
+    if folder:
+        lines += ['KS_BUNDLE_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")',
+                  "KS_STACK_SELF=$KS_BUNDLE_DIR/%s" % FOLDER_CLI,
+                  "KS_STACK_LIB_SELF=$KS_BUNDLE_DIR/%s" % FOLDER_LIB]
+    else:
+        for key, data in sorted(host.role_files.items()):
+            lines.append("KS_FILES[%s]=%s" % (key, _q(util.b64(data))))
+        if ca_cert:
+            lines.append("KS_FILES[ca_cert]=%s" % _q(util.b64(ca_cert)))
     for s in role.settings:
         lines.append(_bash_var("KS_ROLE_" + s.key.upper(), host.role_settings.get(s.key)))
     lines.append(_bash_var("KS_STACK", bool(bundle)))
     if bundle is not None:
         lines += stack_vars(host, bundle)
+    if bundle is not None and not folder:
         lines.append("KS_FILES[kiwi-stack]=%s" % _q(util.b64(stack_cli())))
         lines.append("KS_FILES[kiwi-stack-lib]=%s" % _q(util.b64(lib_text)))
         for rel, (content, _mode) in sorted(bundle.files.items()):
@@ -262,7 +274,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None)
     # the role's own steps come after the machine's: the watchdog, and the data disks its services need
     body = body.replace("ks_role_apply ()", "ks_role_apply()", 1).replace("ks_role_apply()", "ks_role_apply_role()", 1)
     lines += ["", "# ---- common library (roles/common/lib.sh) ------------------------------",
-              lib_text.rstrip("\n"), "",
+              '. "$KS_BUNDLE_DIR/%s"' % FOLDER_LIB if folder else lib_text.rstrip("\n"), "",
               "# ---- role: %s (roles/%s/apply.sh) --------------------------------" % (role.name, role.name),
               body.rstrip("\n"), ""]
     lines += watchdog_lines()

@@ -13,6 +13,15 @@
   stick's file, and the page offers *Fetch the install media*. kiwi-server fetches Fedora's
   network installer itself, once, into its cache, checked against the checksum on Fedora's own
   server: `client iso` no longer needs `--base`.
+- **A machine's own system follows by itself too.** Its pieces now carry its whole role: the role
+  script, which reads every file from the pieces' folder and holds no file itself, kiwi-stack and
+  its library, and what installs the agent. A change to the machine's own system (its time zone,
+  users, firewall, update policy, from its settings or the network's defaults) runs its role from
+  the pieces; a change to a part alone runs only its stack, as before. The agent puts itself in
+  place with every release. The control node notes what a machine runs, so it is no longer listed
+  as changed. *Try again* on the page has a machine try pieces that failed three times once more.
+  Tried in the lab on Debian, Fedora CoreOS (LUKS) and Armbian: a new default time zone reached all
+  three without anyone applying, their restarts held for the update window.
 
 - **What waits for a machine's update window is named by its part.** The page said `kn-nginx
   restarts in its update window`; it now says `reverse-proxy`, the part's module name, as every

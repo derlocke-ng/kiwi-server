@@ -614,14 +614,20 @@ and applies them with kiwi-stack. A machine that was off asks when it is back.
 
 The machine's page says how it stands: it runs what the network says for it, it is fetching
 what changed, what restarts in its update window (with *Now*), or what did not apply and why.
+The pieces carry the machine's whole role, not only its parts: a change to the machine's own
+system (its time zone, its users, its firewall, its update policy) runs its role from the
+pieces, and kiwi-stack and the agent itself come along with every release. A change to a part
+alone runs only its stack.
+
 An apply that fails leaves the machine on what it ran before, and after three tries it waits
-for other pieces. Such a machine is not listed under *Changes not applied yet*.
+for other pieces; *Try again* on its page has it try once more. Such a machine is not listed
+under *Changes not applied yet*.
 
 What this needs: a control node that is logged in (a locked one hands out nothing), and
-machines applied once with kiwi-server 2.335.0 or later, which brings their agent and
-kiwi-stack up to it. Until then a machine is applied as before. Not through this way yet: the
-machine's own system (its users, its firewall, its update policy), its disk's rings and its
-SSH certificate. Those still come with an apply. The design, and what is still to build, is
+machines applied once with kiwi-server 2.336.0 or later, which brings their agent up to it. A
+machine whose agent is older applies its parts only, and stays under *Changes not applied yet*
+for the rest. Not through this way yet: its disk's rings and its SSH certificate, which still
+come with an apply. The design, and what is still to build, is
 in [design/engine.md](design/engine.md).
 
 The secrets bundle goes only to a machine whose disk is encrypted, or accepted as it is

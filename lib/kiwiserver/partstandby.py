@@ -269,6 +269,8 @@ def folders(bundle, part):
     for kind, mounts in (("frozen", frozen or []), ("bulk", bulk or [])):
         for m in mounts:
             src = m.split(":", 1)[0]
+            if "/kiwi/backup/dumps/" in src:
+                continue                    # a database's dump: the backup's, made at its run, not the part's
             if src.startswith("/"):
                 out[kind].append(src.rstrip("/"))
             else:                           # a named volume: where it lies is the machine's own business

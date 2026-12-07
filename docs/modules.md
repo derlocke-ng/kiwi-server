@@ -100,9 +100,12 @@ storage:
 
 backup:                          # what the backup module keeps; a module without this block has nothing worth keeping
   frozen:                        # read with these containers paused: a database's files, a consistent copy without a dump
-    containers: ["{{ container_prefix }}-db"]
+    containers: ["{{ container_prefix }}-db"]   # one item may name several, a space between them
     volumes: [app_db]
     paths: []
+  before:                        # run before a backup reads anything, one command a line; a failure fails the run
+    - "dump_postgres {{ container_prefix }}-db"   # pg_dumpall into kiwi/backup/dumps/<module>, kept with the frozen part
+                                 # (dump NAME CONTAINER COMMAND... keeps what any command in a container writes)
   paths:                         # read with everything running, however long that takes
     - "{{ data_path }}"
     - { each: shared_folders }

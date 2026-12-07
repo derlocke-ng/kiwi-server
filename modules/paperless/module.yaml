@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: paperless
   title: Documents (Paperless)
-  version: 1.0.2
+  version: 1.1.0
   description: "Paperless-ngx, scanned documents with OCR and full-text search, behind the reverse proxy at paperless.<hostname>"
   category: productivity
   node_types: [node]
@@ -81,6 +81,9 @@ backup:
   frozen:
     containers: ["{{ container_prefix }}-paperless-db"]
     volumes: [paperless_db]
+  # and a dump of the database (pg_dumpall), made just before: its own files come back on the same
+  # PostgreSQL major version only, the dump on a newer one too (docs/backups.md)
+  before: ["dump_postgres {{ container_prefix }}-paperless-db"]
   paths: ["{{ store_path }}/data", "{{ store_path }}/media"]
   exclude: ["{{ store_path }}/data/log"]
 

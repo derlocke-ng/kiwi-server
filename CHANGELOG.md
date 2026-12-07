@@ -5,6 +5,12 @@
 - **A named master with a standby: nodes follow the switch.** With a master reached by name the
   VPN client reads the resolved config; the switch to the standby wrote the other one and the client
   stayed on the master's address. kiwi-stack 0.9.48 and kiwi-modules 0.148.0, vendored.
+- **Update everything goes in steps.** The control page's *Update everything* runs
+  `apply --update --careful --reboot`: one machine after the other, the least important first and
+  the masters and the control node last. A machine whose system's update waits for a restart is
+  restarted, and the next one waits until it is back with its disk opened by its rings, the rings
+  it serves answering and its sites and services well. The first that is not well stops it, and
+  the message names the machines not touched. `--reboot` is new for `apply --careful`.
 
 - **A computer joins with a code, not a command.** The control page and the app show a person's
   computer its join code, like `control.papaya.home/7K2QX-M0PD9-RTA4H-PCW3N-B5E8G`, with a Copy

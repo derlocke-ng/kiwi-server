@@ -244,6 +244,13 @@ VPN server may have restarted, and the tunnels take a moment to come back. The f
 unhealthy service stops the apply, and the message names the machines that were not touched. A
 machine that does not answer at all is left out and named at the end.
 
+With `--reboot` as well, a machine whose system's update waits for a restart (Debian's
+`/run/reboot-required`, an rpm-ostree deployment that is staged) is restarted, and the next
+machine waits until it is back: answering with a new boot, its disk opened by its rings, the rings
+it serves answering, its sites and services well. A machine not back within 15 minutes stops it;
+it may wait for its LUKS password (`kiwi-server unlock`). **Update everything** on the control page
+runs `apply --update --careful --reboot` over every machine.
+
 The app's **Apply** offers them along; the page has **Save & apply** in the
 settings and **Apply all** on Home under "Changes not applied yet". The GUI has the same
 two actions on the host page.

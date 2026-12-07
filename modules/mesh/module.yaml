@@ -1,0 +1,46 @@
+schema_version: "1.0"
+
+module:
+  name: mesh
+  title: Mesh (the machine's own WireGuard)
+  version: 0.1.0
+  description: "The machine's place on each master in use, by the kernel's WireGuard (systemd-networkd): an interface per master, the address and route of its range. For a network with two masters in use (docs/design/two-masters.md)."
+  category: network
+  node_types: [node]
+
+dependencies:
+  required: []
+  optional: []
+
+network:
+  needs_vpn_dnat: false
+  open_ports: []
+
+templates:
+  mesh_script: mesh.sh.j2
+  systemd_service: kn-mesh.service.j2
+
+outputs:
+  mesh_script: { path: "kiwi/mesh.sh", mode: 0755 }
+  systemd_service: { kind: host_unit, name: kn-mesh.service }
+  config_a: { path: "kiwi/mesh/a.conf", mode: 0600 }
+  config_b: { path: "kiwi/mesh/b.conf", mode: 0600 }
+
+settings:
+  - key: config_a
+    type: file
+    label: WireGuard config of the first master
+    help: "The config the first master's wg-easy issued (kiwi-server enroll). Empty: secrets/<hostname>.conf"
+    fallback_file: "secrets/{hostname}.conf"
+  - key: mesh_a
+    label: The first master's mesh range
+    help: "Filled in by kiwi-server from the fleet."
+    default: "10.8.0.0/16"
+  - key: config_b
+    type: file
+    label: WireGuard config of the second master
+    help: "Filled in by kiwi-server: secrets/<hostname>@<master>.conf"
+  - key: mesh_b
+    label: The second master's mesh range
+    help: "Filled in by kiwi-server from the fleet."
+    default: ""

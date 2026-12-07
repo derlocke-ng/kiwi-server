@@ -476,6 +476,7 @@ class Renderer:
         if role is None:        # as validate says it: `list` came here first and ended in a KeyError
             raise KiwiError("%s: %s" % (host.name, "role is missing" if not host.role else "unknown role %r (known: %s)"
                                         % (host.role, ", ".join(sorted(self.roles)))))
+        mesh_settings(self.fleet, host)
         with reachmod.own(host.name):       # a machine's own settings, resolved: its own reads
             rolesmod.resolve_settings(role, host, self.ms)
             # its own copy: resolved values can be a module's default or the fleet file's block itself,
@@ -4982,6 +4983,23 @@ def cmd_status(args):
             print("     %s" % facts.HINTS["rebuilt"])
             for n in o["notes"]:
                 print("   - %s" % n)
+
+
+def mesh_settings(fleet, host):
+    """The mesh part's settings from the fleet (docs/design/two-masters.md): each master's range, and the
+    config the second master issued (secrets/<hostname>@<master>.conf). What the fleet file says wins."""
+    raw = host.role_settings_raw or {}
+    if "mesh" not in (raw.get("modules") or []):
+        return
+    every = fleet.masters()
+    m = dict(raw.get("mesh") or {})
+    if every:
+        m.setdefault("mesh_a", fleet.mesh_of(every[0]))
+    if len(every) > 1:
+        m.setdefault("mesh_b", fleet.mesh_of(every[1]))
+        m.setdefault("config_b", "secrets/%s.conf" % conf_stem(fleet, every[1], host.hostname))
+    raw["mesh"] = m
+    host.role_settings_raw = raw
 
 
 def conf_stem(fleet, master, name):

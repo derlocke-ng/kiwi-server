@@ -1,0 +1,13 @@
+[Unit]
+Description=kiwi stack: the machine's place on each master (kernel WireGuard, systemd-networkd)
+Wants=network-online.target
+After=network-online.target systemd-networkd.service
+Before=kiwi-stack.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash {{ docker_dir }}/kiwi/mesh.sh
+
+[Install]
+WantedBy=multi-user.target

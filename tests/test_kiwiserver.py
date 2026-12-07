@@ -2044,7 +2044,7 @@ class TestModules(Base):
 
     def test_loader_and_resolution(self):
         ms = self.ms
-        self.assertEqual(len(ms.names()), 35)
+        self.assertEqual(len(ms.names()), 36)
         self.assertEqual(ms.resolve(["cloud"]), ["vpn-client", "reverse-proxy", "cloud"])
         self.assertEqual(ms.resolve(["dhcp-relay"]), ["dns", "dhcp-relay"])
         with self.assertRaises(KiwiError):
@@ -8681,6 +8681,59 @@ class TestManage(Base):
         self.assertEqual(sorted(os.listdir(os.path.join(self.tmp, "secrets", "devices"))),
                          ["annas-phone.conf", "annas-phone@gate-b.conf", "laptop@gate-b.conf"])
 
+    def test_a_node_on_two_masters_gets_a_kernel_wireguard_interface_on_each(self):
+        """The mesh part (docs/design/two-masters.md): the node's place on each master by the kernel's WireGuard,
+        written as systemd-networkd files by kiwi/mesh.sh, from the configs both masters issued."""
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")},
+                                  "sh3": {"role": "node", "node": {"preset": "minimal", "modules": ["mesh"], "vpn_ip": "10.8.0.2"}}}})
+        sec = os.path.join(self.tmp, "secrets")
+        os.makedirs(sec, exist_ok=True)
+        for stem, addr, ep in (("sh3.kiwi", "10.8.0.2", "a.example:51820"), ("sh3.kiwi@gate-b", "10.9.0.2", "b.example:51820")):
+            write(os.path.join(sec, stem + ".conf"), "[Interface]\nPrivateKey = KEY%s\nAddress = %s/24\n[Peer]\nPublicKey = PUB%s\n"
+                  "PresharedKey = PSK%s\nAllowedIPs = 0.0.0.0/0\nEndpoint = %s\n" % (addr, addr, addr, addr, ep))
+            os.chmod(os.path.join(sec, stem + ".conf"), 0o600)
+        f = config.Fleet.load(f.path)
+        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+        h = f.hosts["sh3"]
+        role = r.prepare(h)
+        b = r.bundle(h, role)
+        self.assertEqual((h.module_settings["mesh"]["mesh_a"], h.module_settings["mesh"]["mesh_b"]), ("10.8.0.0/16", "10.9.0.0/16"))
+        files = {k: (v[0] if isinstance(v[0], str) else v[0].decode()) for k, v in b.files.items()}
+        self.assertIn("PrivateKey = KEY10.9.0.2", files["kiwi/mesh/b.conf"])
+        self.assertEqual(b.files["kiwi/mesh/b.conf"][1], 0o600)
+        self.assertIn("kn-mesh.service", b.units)
+        # the script, run against a folder of its own: the networkd files of both interfaces
+        root = os.path.join(self.tmp, "run")
+        os.makedirs(os.path.join(root, "kiwi", "mesh"))
+        for k in ("kiwi/mesh/a.conf", "kiwi/mesh/b.conf"):
+            write(os.path.join(root, k), files[k])
+        script = files["kiwi/mesh.sh"].replace(h.module_settings.get("_docker_dir", "") or "/home/core/docker", root)
+        script = re.sub(r"^dir=.*$", "dir=%s/kiwi/mesh" % root, script, flags=re.M)
+        bindir = os.path.join(self.tmp, "bin")
+        os.makedirs(bindir)
+        for cmd in ("systemctl", "networkctl", "ip"):
+            write(os.path.join(bindir, cmd), "#!/bin/sh\nexit 0\n")
+            os.chmod(os.path.join(bindir, cmd), 0o755)
+        write(os.path.join(bindir, "install"), '#!/bin/sh\nwhile [ $# -gt 2 ]; do shift; done\ncp "$1" "$2"\n')
+        os.chmod(os.path.join(bindir, "install"), 0o755)
+        write(os.path.join(root, "mesh.sh"), script)
+        net = os.path.join(self.tmp, "network")
+        r2 = subprocess.run(["bash", os.path.join(root, "mesh.sh")], env=dict(os.environ, PATH=bindir + ":" + os.environ["PATH"],
+                            KIWI_MESH_NETWORKD=net), capture_output=True, text=True)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        b_net = util.read_text(os.path.join(net, "50-kiwi-mesh-b.network"))
+        self.assertIn("Address=10.9.0.2/32", b_net)
+        self.assertIn("Destination=10.9.0.0/16\nPreferredSource=10.9.0.2", b_net)     # its own range, from its address there
+        b_dev = util.read_text(os.path.join(net, "50-kiwi-mesh-b.netdev"))
+        for line in ("Name=kiwi-mesh-b", "PublicKey=PUB10.9.0.2", "Endpoint=b.example:51820", "AllowedIPs=10.9.0.0/16"):
+            self.assertIn(line, b_dev)
+        self.assertNotIn("0.0.0.0/0", b_dev)                                        # the machine's own Internet stays
+        self.assertNotIn("KEY10.9.0.2", b_dev)                                      # the key in a file of its own
+        self.assertEqual(util.read_text(os.path.join(net, "kiwi-mesh-b.key")), "KEY10.9.0.2")
+        self.assertIn("Address=10.8.0.2/32", util.read_text(os.path.join(net, "50-kiwi-mesh-a.network")))
+
     def test_enroll_a_node_then_devices(self):
         api = FakeWgEasy("w")
         self.addCleanup(api.stop)
@@ -11618,7 +11671,7 @@ class TestCli(Base):
         self.assertEqual(data["base"], json.loads(json.dumps(formmod.BASE_GROUPS)))
         self.assertEqual(data["base"][0][1][0]["path"], ["hostname"])
         rc, out, _ = self.run_cli("modules", "--porcelain")
-        self.assertEqual(len(json.loads(out)["modules"]), 35)
+        self.assertEqual(len(json.loads(out)["modules"]), 36)
         rc, out, _ = self.run_cli("targets", "--porcelain")
         self.assertEqual(set(json.loads(out)["targets"]), {"coreos", "ucore", "debian", "armbian", "coreos-ram"})
 

@@ -47,6 +47,28 @@ sufficient, autonomous where it can, uptime as high as possible, dynamic and mod
 4. **Phones:** the config with two peers; the Kiwi app's exit move.
 5. **Move the test network over,** then the live one.
 
+## Lab proof (7 December 2026)
+
+`tests/drills/two-masters-lab.sh` on the lab: A is gate (wg-easy, 10.59.0.0/16), B is gateb (the
+machine's own WireGuard by systemd-networkd, 10.60.0.0/16, dnsmasq answering in B's range). The node
+deb2 got a kernel WireGuard interface with a peer on each master; the desktop desk1 a second
+connection, to B. From the desktop, `https://pastebin.lab` (a site on deb2) by name:
+
+| | answer | HTTP |
+|---|---|---|
+| A and B on | 10.60.0.21 | 200 |
+| A's VPN server stopped | 10.60.0.21 | 200 |
+| B's WireGuard down | 10.59.0.3 | 200 |
+
+What it showed:
+
+- Each route of the node needs its own source address (`PreferredSource`): a master drops what
+  comes from the other master's range.
+- On the desktop both connections need the same DNS priority. The agent gives the network's
+  connection −50 so that every name goes to the network's DNS; a negative priority makes it the
+  only one, and B's DNS server was left out until it had −50 too.
+- The node's kernel interface and its gluetun ran side by side (the route through gluetun first).
+
 ## To decide
 
 - The node's mesh in the machine's own WireGuard instead of gluetun: the biggest change (every

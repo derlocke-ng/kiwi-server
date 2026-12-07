@@ -14106,7 +14106,8 @@ class TestWeb(WebBase):
                        "'[Interface]\\n# ' + ' '.join(sys.argv[3:]) + '\\nAllowedIPs = 10.8.0.0/16\\n')"]
         code, body = self.ask("/devices/add", {"name": "work-laptop", "split": "yes", "csrf": tok})
         self.assertIn("work-laptop is ready", body)
-        self.assertIn("ipv4.dns-search ~", body)
+        self.assertIn('<a href="#add-computer">Add a computer</a> does it all', body)   # a button, not a command
+        self.assertNotIn("nmcli", body)
         laptop = os.path.join(self.c.fleet_dir, "secrets", "devices", "work-laptop.conf")
         self.assertIn("--split", util.read_text(laptop))
         os.remove(laptop)                                                         # the rest of this test counts phones
@@ -17192,7 +17193,15 @@ class TestFirstRunPage(StoreBase):
         body = self.ask("/access", cookie=cookie)[1]
         self.assertIn('name="on.%s.cloud"' % node, body)
         self.assertNotIn('name="on.%s.vault"' % node, body)                 # not marked: not offered
-        self.assertIn("--anyway", body)
+        self.assertIn('name="anyway.%s.vault"' % node, body)                # all the same: a checkbox, not a command
+        self.assertNotIn("--anyway", body)
+        self.assertNotIn('name="anyway.%s.pihole"' % master, body)              # admin pages: never offered
+        status, where, _ = self.ask("/onion", {"csrf": csrf, "anyway.%s.vault" % node: "on"}, cookie=cookie)
+        self.assertEqual(status, 303, where)
+        self.assertEqual(self.data()["hosts"][node]["node"]["onion"], {"services": {"vault": {}}})
+        self.assertIn('name="on.%s.vault"' % node, self.ask("/access", cookie=cookie)[1])     # now among the others
+        self.ask("/onion", {"csrf": csrf}, cookie=cookie)                                    # and gone again
+        self.assertNotIn("vault", (self.data()["hosts"][node]["node"].get("onion") or {}).get("services") or {})
         status, where, _ = self.ask("/onion", {"csrf": csrf, "on.%s.cloud" % node: "on", "who.%s.cloud" % node: "anna"}, cookie=cookie)
         self.assertEqual(status, 303)
         self.assertIn("/access?tor=cloud.%s" % node, where)

@@ -248,6 +248,10 @@ before.
 - A machine that was rebuilt never backs up its empty self over its history;
   `sudo kiwi-stack backup --new` starts a history of its own instead of
   restoring.
+- A restore puts back only the folders the snapshot holds. A folder the
+  module has had only since that snapshot was made, such as a shared folder
+  you added later, is left as it is. A snapshot that holds none of the
+  module's folders as they are now puts nothing back, and the restore says so.
 
 The passwords derive from the seed, so the seed brings the backups back.
 
@@ -256,6 +260,11 @@ servers keep of a machine; `--now` backs it up, `--restore MODULE... [--at
 TIME]` brings modules back, and `--new` starts the new history of a rebuilt
 machine. The app has the same on each host's page; the control page has it
 under Backups ("Bring something back", "Start new").
+
+`--restore` without a module (the app's "Restore all") brings back every part
+the machine runs. It leaves out the snapshots of a part that moved to another
+machine, and those of `vpn-server`, which is not restored from a backup, and
+it names them.
 
 ## Moving a part to another machine
 
@@ -268,7 +277,9 @@ A part (a module on a machine) moves with its data, its secrets and its name:
 
 1. It stops on the machine it leaves, and that machine makes one last backup.
 2. Its generated secrets are kept for the new machine (`secrets/pins.json`): a database
-   password stays what the data was made with.
+   password stays what the data was made with. A password you keep in the secret store
+   yourself (`kiwi-server secrets keep <fleet>`, such as Vaultwarden's admin token) and the part's
+   sign-in with the network's accounts (`kiwi-server accounts <fleet> connect`) go with it too.
 3. The fleet file: the part and its settings move to the new machine. It keeps its name
    (`git.medlar.home` stays, and now leads to the new machine; with
    [names by service](network.md#names-by-service) it is `git.home` before and after).

@@ -3026,6 +3026,91 @@ class TestModules(Base):
                                  env={**os.environ, "DOCKER_HOST": "unix:///nonexistent"})
             self.assertEqual(res.returncode, 0, res.stderr)
 
+    def backup_script(self, parts, **settings):
+        """A node's kiwi/backup.sh as an apply renders it, its stack folder in the test's folder."""
+        node = {"vpn_ip": "10.8.0.25", "vpn-client": {"wireguard_config": "secrets/wg.conf"},
+                "modules": ["vpn-client", "reverse-proxy"] + list(parts) + ["backup"],
+                "backup": {"server": "https://backup.lychee.kiwi"}}
+        node.update(settings)
+        _host, _role, spec = self.spec("n", role="node", node=node)
+        spec.docker_dir = os.path.join(self.tmp, "docker")
+        return modmod.Renderer(self.ms).render(spec).files["kiwi/backup.sh"][0], spec.docker_dir
+
+    @staticmethod
+    def backup_sources(script):
+        """{(FROZEN or BULK, part): [the folders it reads]} of a rendered backup.sh."""
+        return {(kind, part): [m.split(":")[0] for m in value.split()]
+                for kind, part, value in re.findall(r'^(FROZEN|BULK)\[([a-z-]+)\]="([^"]*)"$', script, re.M)}
+
+    def test_what_a_part_keeps_beside_its_database_is_in_its_backup(self):
+        """The sign-up pages' invite codes and the requests waiting (accounts, Jabber) come back with
+        the part, and SFTP's own folder does when it serves no download station's downloads."""
+        script, d = self.backup_script(["accounts", "xmpp", "sftp"])
+        got = self.backup_sources(script)
+        self.assertEqual(got[("FROZEN", "accounts")], [d + "/kn-accounts/data", d + "/kn-accounts/signup"])
+        self.assertEqual(got[("FROZEN", "xmpp")], [d + "/kn-xmpp/hosts", d + "/kn-xmpp/join"])
+        self.assertEqual(got[("BULK", "sftp")], [d + "/sftp"])                         # its own folder
+        script, _d = self.backup_script(["sftp"], sftp={"sftp_dir": "/srv/share"})
+        self.assertEqual(self.backup_sources(script)[("BULK", "sftp")], ["/srv/share"])
+        script, _d = self.backup_script(["downloader", "sftp"], downloader={"download_dir": "/mnt/dl"})
+        self.assertEqual(self.backup_sources(script)[("BULK", "sftp")], [])            # the downloads: not its own
+
+    def test_a_restore_leaves_a_folder_the_snapshot_does_not_hold_as_it_is(self):
+        """restic's restore --delete empties what lies in a folder of the snapshot's tree and is not
+        in the snapshot. A folder the part has since that snapshot (a folder shared later, the sign-up
+        page's) was mounted beside the others, and was emptied. Now only what the snapshot holds is
+        put back; a snapshot that holds none of the part's folders puts nothing back and says so."""
+        script, d = self.backup_script(["accounts"])
+        bindir, log, held = os.path.join(self.tmp, "bin"), os.path.join(self.tmp, "podman.log"), os.path.join(self.tmp, "held.json")
+        os.makedirs(bindir)
+        os.makedirs(os.path.join(d, "kiwi", "backup"))
+        # podman runs restic in its container: the list of snapshots, one snapshot's paths, the restore
+        write(os.path.join(bindir, "podman"), "#!/bin/bash\necho \"$*\" >> %s\ncase \" $* \" in\n"
+              "  *' snapshots '*--tag*) echo '[{\"time\":\"2025-01-01T03:00:00Z\",\"short_id\":\"aaaa1111\"}]' ;;\n"
+              "  *' snapshots '*) cat %s ;;\nesac\n" % (log, held))
+        write(os.path.join(bindir, "systemctl"), "#!/bin/bash\nexit 0\n")
+        for n in ("podman", "systemctl"):
+            os.chmod(os.path.join(bindir, n), 0o755)
+        path = os.path.join(self.tmp, "backup.sh")
+        write(path, script)
+        data, signup = d + "/kn-accounts/data", d + "/kn-accounts/signup"
+
+        def restore(*paths, answer=None):
+            write(held, answer if answer is not None else json.dumps(
+                [{"time": "2025-01-01T03:00:00Z", "paths": ["/source" + p for p in paths], "short_id": "aaaa1111"}]))
+            if os.path.exists(log):
+                os.remove(log)
+            r = subprocess.run(["bash", path, "restore", "accounts"], env=dict(os.environ, PATH=bindir + ":" + os.environ["PATH"]),
+                               capture_output=True, text=True, timeout=60)
+            asked = [x for x in util.read_text(log).splitlines() if " restore aaaa1111 " in x]
+            return r.returncode, r.stdout + r.stderr, asked
+        rc, said, asked = restore(data)                                     # a snapshot from before the sign-up page's folder
+        self.assertEqual(rc, 0, said)
+        self.assertEqual(len(asked), 1)
+        self.assertIn("-v %s:/restore/source%s " % (data, data), asked[0])
+        self.assertNotIn(signup, asked[0])
+        self.assertIn("snapshot aaaa1111 holds nothing of %s, left as it is" % signup, said)
+        self.assertIn("--delete --exclude-xattr security.selinux", asked[0])
+        self.assertTrue(os.path.isfile(os.path.join(d, "kiwi", "backup", "restored")))
+        rc, said, asked = restore(data, signup)
+        self.assertEqual(rc, 0, said)
+        self.assertIn("-v %s:/restore/source%s " % (signup, signup), asked[0])
+        self.assertNotIn("left as it is", said)
+        rc, said, asked = restore("/srv/elsewhere")                         # a folder setting changed since: nothing fits
+        self.assertEqual((rc, asked), (1, []), said)
+        self.assertIn("holds none of %s %s" % (data, signup), said)
+        rc, said, asked = restore(answer="[]")                              # what it holds could not be read: nothing is put back
+        self.assertEqual((rc, asked), (1, []), said)
+        self.assertIn("what snapshot aaaa1111 holds could not be read", said)
+        self.assertEqual(subprocess.run(["bash", "-n", path]).returncode, 0)
+        # restic names a snapshot's paths cleaned, and its JSON escapes a few characters: a folder set
+        # as /mnt/photos/ is found as /mnt/photos
+        fn = re.search(r"^recorded\(\) \{.*?^\}\n", script, re.S | re.M).group(0)
+        for given, named in (("/source/mnt/photos/", "/source/mnt/photos"), ("/source//a/./b", "/source/a/b"),
+                             ('/source/q"x&<y>\\z', '/source/q\\"x\\u0026\\u003cy\\u003e\\\\z'), ("/volume/immich_db", "/volume/immich_db")):
+            r = subprocess.run(["bash", "-c", fn + 'recorded "$1"', "-", given], capture_output=True, text=True)
+            self.assertEqual(r.stdout, named, given)
+
 
 WG_CONF = """# wg-easy client config for the router
 [Interface]
@@ -18331,6 +18416,84 @@ class TestRecovery(Base):
         self.assertIn("vault", after["quince"]["node"]["modules"])
         self.assertNotIn("vault", after["papaya"]["node"]["modules"])
         self.assertIn("Should papaya answer again, apply it", buf.getvalue())
+
+    def test_a_moved_part_keeps_what_the_store_keeps_for_it_by_hand(self):
+        """A password set by hand and kept in the secret store (Vaultwarden's admin token) and the
+        part's sign-in with the network's accounts are kept under the machine's name. They go with
+        the part, as its generated secrets do: before, vault came up on quince without its admin
+        page and without the accounts' sign-in."""
+        from kiwiserver import partmove
+        quince = self.network().raw["hosts"]["quince"]
+        f = self.network(quince=dict(quince, node=dict(quince["node"], modules=["vpn-client", "reverse-proxy", "backup"],
+                                                       backup={"servers": ["https://backup.lychee.kiwi"]})))
+        for name in f.hosts:
+            cli.record_applied(f, name)
+        write(f.resolve_path("secrets/pins.json"), json.dumps({"papaya.kiwi/vault/admin_token": "token-of-the-test"}))
+        sign_in = json.dumps({"client": "vault-papaya", "issuer": "https://id.lychee.kiwi/oauth2/openid/vault-papaya",
+                              "secret": "client-secret-of-the-test"}) + "\n"
+        write(cli.accounts_file(f, "papaya", "vault"), sign_in)
+        p = partmove.plan(f, self.roles, self.ms, "vault", "papaya", "quince", applied={"papaya": 1, "quince": 1})
+        self.assertEqual(p["stops"], [])
+        self.assertEqual(p["kept"], ["admin_token", partmove.SIGN_IN])
+        self.assertTrue(any(s.endswith("; the password kept in the store (admin_token) and its sign-in with the network's "
+                                       "accounts go with it") for s in p["steps"]), p["steps"])
+        self.assertEqual(partmove.kept_words(["admin_token"]), "the password kept in the store (admin_token)")
+        os.remove(cli.accounts_file(f, "papaya", "vault"))
+        self.assertEqual(partmove.plan(f, self.roles, self.ms, "vault", "papaya", "quince")["kept"], ["admin_token"])
+        write(cli.accounts_file(f, "papaya", "vault"), sign_in)
+        # the move itself (papaya is gone: nothing asked of it), and what quince has after it
+        args = cli.build_parser().parse_args(["move", f.path, "vault", "papaya", "quince", "--gone", "--yes"])
+        buf = io.StringIO()
+
+        def run(tgt, script, data=None):
+            if tgt == "core@papaya":
+                raise KiwiError("ssh: connect to host papaya port 22: No route to host")
+            return b""
+        with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), mock.patch.object(remote, "run", run), \
+                mock.patch.object(cli, "main", lambda argv: 0), \
+                mock.patch.object(cli, "restore_from", lambda *a, **k: ""), contextlib.redirect_stdout(buf):
+            args.fn(args)
+        self.assertIn("vault: the password kept in the store (admin_token) and its sign-in with the network's accounts "
+                      "kept for quince too", buf.getvalue())
+        moved = config.Fleet.load(f.path)
+        self.assertEqual(moved.pins()["quince.kiwi/vault/admin_token"], "token-of-the-test")
+        self.assertEqual(moved.pins()["papaya.kiwi/vault/admin_token"], "token-of-the-test")       # (papaya's stays)
+        self.assertEqual(util.read_text(cli.accounts_file(moved, "quince", "vault")), sign_in)
+        self.assertEqual(os.stat(cli.accounts_file(moved, "quince", "vault")).st_mode & 0o777, 0o600)
+        q = moved.hosts["quince"]
+        rolesmod.resolve_settings(self.roles[q.role], q, self.ms)
+        self.assertEqual(q.module_settings["vault"]["admin_token"], "token-of-the-test")
+        # a part with nothing kept by hand: nothing more is said or written
+        self.assertEqual(partmove.carry_kept(moved, "vault", moved.hosts["papaya"], q, []), 0)
+
+    def test_restoring_everything_takes_the_parts_the_machine_runs(self):
+        """`backups FLEET MACHINE --restore` without parts (the app's "Restore all", the page's "all
+        of it"): every part with snapshots that the machine runs. Not a part that moved away (its
+        copies from here stay in this machine's history), nor vpn-server's (not restored from a
+        backup): kiwi-stack refused the whole restore for either, and nothing came back."""
+        f = self.network()
+        listing = "backup.lychee.kiwi\t" + json.dumps([
+            {"short_id": "a1", "time": "2026-12-01T03:00:00Z", "tags": ["vault", "frozen"]},
+            {"short_id": "b2", "time": "2026-11-20T03:00:00Z", "tags": ["git", "frozen"]},
+            {"short_id": "c3", "time": "2026-11-20T03:00:00Z", "tags": ["vpn-server", "frozen"]}]) + "\n"
+        ran = []
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), \
+                mock.patch.object(remote, "run", lambda tgt, script, data=None, **k: listing.encode()), \
+                mock.patch.object(remote, "run_stream", lambda tgt, script, **k: ran.append(script) or 0), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(["backups", f.path, "papaya", "--restore"]), 0)
+            listing = "backup.lychee.kiwi\t" + json.dumps([{"short_id": "b2", "time": "2026-11-20T03:00:00Z",
+                                                            "tags": ["git", "frozen"]}]) + "\n"
+            self.assertEqual(cli.main(["backups", f.path, "papaya", "--restore"]), 1)
+            self.assertEqual(cli.main(["backups", f.path, "papaya", "--restore", "--from", "quince"]), 1)
+        self.assertEqual(ran, ["kiwi-stack restore vault"])
+        self.assertIn("papaya: not brought back: git, vpn-server", out.getvalue())
+        self.assertIn("the backup servers keep nothing of the parts it runs now", err.getvalue())
+        self.assertIn("which part?", err.getvalue())
+        h = f.hosts["papaya"]
+        rolesmod.resolve_settings(self.roles[h.role], h, self.ms)
+        self.assertEqual(cli.restorable(h, self.ms), {"reverse-proxy", "vault"})     # not vpn-client, which keeps nothing
 
     def test_a_moving_address_for_the_two_machines_of_a_site(self):
         """basics-twice.md: lychee and papaya share 192.168.2.70; the first by name holds it, each

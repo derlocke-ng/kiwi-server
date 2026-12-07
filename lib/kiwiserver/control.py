@@ -1763,9 +1763,10 @@ class Control:
             return {"%s.%s" % (x["service"], x["host"]): x for x in rows}
         return self._read_once("onion", read)
 
-    def save_onion(self, wanted, user="admin"):
+    def save_onion(self, wanted, user="admin", anyway=()):
         """{"<service>.<machine>": [names] or None (no hidden service)} against what is there:
-        made, limited to names, opened to anyone, taken away. Returns what changed."""
+        made, limited to names, opened to anyone, taken away. `anyway`: made although the site was not
+        seen to work through Tor. Returns what changed."""
         from . import onion as onionmod
         now = self.onion()
         done = []
@@ -1783,7 +1784,7 @@ class Control:
                             done.append(what)
                         continue
                     if not has:
-                        self._onion(what)
+                        self._onion(what, *(["--anyway"] if what in anyway else []))
                     for n in names:
                         if not has or n not in has["clients"]:
                             self._onion(what, "--client", n)

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **No commands on the control page where a button or the app does it.** Forgot the password: the
+  kiwi-server app's *The control node*; a split device's names: *Add a computer*; a network from a
+  copy: the app's *Restore a network from a copy*; a linked network's card: their control page; a
+  hidden service for a site not seen to work through Tor: a checkbox under *Sites not seen to work
+  through Tor* (admin pages are not offered); module sources and disk unlock: their pages. Still
+  shown, as they have no button yet: the push onto a damaged control node and the runbook's
+  "In a terminal".
 - **What goes through a device's VPN can be changed** after it was added: *Change* in the Devices
   table (everything, or only the network), and `PUT /api/devices/{name}`. The masters give the
   config again; the page shows the new QR code. `GET /api/devices/{name}` gives a device's config

@@ -34,9 +34,11 @@ def main():
         fh.write("import json, sys\nsys.path.insert(0, %r)\nimport madeup\nwhat = sys.argv[1] if len(sys.argv) > 1 else ''\n"
                  "if what == 'move' and '--porcelain' in sys.argv:      # the plan the Move page shows\n"
                  "    print(json.dumps(madeup.move_plan(*sys.argv[3:6])))\n"
+                 "elif what == 'access' and '--porcelain' in sys.argv:  # the groups and the sites, for Access rules\n"
+                 "    print(json.dumps(madeup.access(json.loads(%r))))\n"
                  "else:\n"
                  "    print(%r if what == 'list' else %r if what == 'status' else 'ran ' + ' '.join(sys.argv[1:]))\n"
-                 % (HERE, json.dumps(listed), json.dumps(status)))
+                 % (HERE, json.dumps(listed), json.dumps(listed), json.dumps(status)))
     case.c.kiwi = [sys.executable, stand_in]
     # two hidden services, made up: the Services page shows their addresses
     case.c.onion = lambda: {"%s.%s" % (x["service"], x["host"]): x for x in madeup.hidden()["services"]}

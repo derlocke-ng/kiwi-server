@@ -330,9 +330,8 @@ answered yet. Is that machine on?</p>{% endif %}{% endif %}
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button class="primary">{{ "Unlock and log in" if locked else "Log in" }}</button></div></form>
 <details><summary>I forgot the password</summary><p><a href="/recover">Set a new one with your recovery key</a>,
-the one you wrote down when the network was made.</p><p class="muted">Or on the computer the network was set up with:
-<code>kiwi-server serve &lt;fleet&gt; --set-password</code>, then <code>kiwi-server control push &lt;fleet&gt;</code>.
-The old password cannot be read anywhere.</p></details>{% endblock %}""",
+the one you wrote down when the network was made.</p><p class="muted">Or in the kiwi-server app on the computer the
+network was set up with: <em>The control node</em>, with a new password. The old password cannot be read anywhere.</p></details>{% endblock %}""",
 
     "setup.html": """{% extends "base.html" %}{% block main %}
 {% macro field(q, name, value, err) %}{% if q.type == "choice" and q.options | length == 1 %}
@@ -1149,9 +1148,8 @@ Away from home they do not open: a master gives your devices the VPN.</p></div>{
 <li>In the app: <strong>+</strong>, then <strong>Scan from QR code</strong>. Scan this:</li></ol>
 {% if qr %}<div class="qr">{{ qr }}</div>{% else %}<p class="warn">No QR code could be made here; use the file.</p>{% endif %}
 <p class="muted">On a laptop, import the file instead:</p>
-{% if "0.0.0.0/0" not in config %}<p class="muted small">Only the network goes through this one. On a computer with NetworkManager,
-after importing it: <code>nmcli connection modify {{ shown }} ipv4.dns-search {{ dns_domains }} ipv4.never-default yes</code>,
-so that only the network's names are asked through it and the computer's own names still work.</p>{% endif %}
+{% if "0.0.0.0/0" not in config %}<p class="muted small">Only the network goes through this one. For a computer,
+<a href="#add-computer">Add a computer</a> does it all: the connection, and only the network's names asked through it.</p>{% endif %}
 <form method="post" action="/devices/download">{{ tok }}<input type="hidden" name="name" value="{{ shown }}"><button>Download {{ shown }}.conf</button></form>
 <p class="warn small">Whoever has this code or file is on your VPN as this device. Do not send it around.</p></div>{% endif %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
@@ -1260,8 +1258,8 @@ set up. Only the recovery key opens a copy: the password of this page does not.<
 <details><summary>How do I get something back?</summary><p class="muted">A file: open the service (Nextcloud, Immich…) and use its
 own trash or versions first. A whole service as it was on another day: "Bring something back" at its machine above.
 A machine that was lost: install it anew (Home lists the steps); it fetches its data by itself. The network itself: a new
-control node asks on its first page ("I already have a network"); on a computer,
-<code>kiwi-server restore</code>. Both take a copy and the recovery key.</p></details>
+control node asks on its first page ("I already have a network"); on a computer, the kiwi-server app's
+<em>Restore a network from a copy</em>. Both take a copy and the recovery key.</p></details>
 {% endblock %}""",
 
     "snapshots.html": """{% extends "base.html" %}{% block main %}
@@ -1294,7 +1292,7 @@ time: <strong>what it has now is replaced.</strong> The part stops for a moment.
 link key, the network's addresses and the ending of its names.</p>
 <ol><li>Give the other network this network's card: <a class="btn" href="/federation/card.yaml" download>Download this network's card</a></li>
 <li>Take theirs: paste the text of their card here.</li>
-<li>They take yours the same way (their control page, or <code>kiwi-server federate THEIR-FLEET --accept CARD</code>).</li></ol>
+<li>They take yours the same way, on their control page.</li></ol>
 <form method="post" action="/federation/card">{{ tok }}
 <label for="card">The other network's card</label>
 <textarea id="card" name="card" rows="8" spellcheck="false" required placeholder="federation-card: 1 ..."></textarea>
@@ -1400,8 +1398,14 @@ style="margin-top:2px">
 {% if h %}{% for c in h.clients %}<button class="small" name="show" value="{{ s }}.{{ m.name }}:{{ c }}">Show {{ c }}'s key</button>
 {% endfor %}<button class="small" name="new" value="{{ s }}.{{ m.name }}"
 onclick="return confirm('A new address for {{ s }}.{{ m.name }}? The old one stops answering with its next apply, and whoever had it needs the new one.')">New address</button>{% endif %}</div>{% endfor %}</div>{% endif %}{% endfor %}
-<p class="muted small">Listed are the sites that were seen to work through Tor. Others send a visitor to their name on the VPN,
-or need it; <code>kiwi-server onion SERVICE.MACHINE --anyway</code> makes one all the same.</p>
+<p class="muted small">Listed are the sites that were seen to work through Tor.</p>
+{% set ns = namespace(any=false) %}{% for m in machines %}{% for s in m.services or [] if s not in (m.tor or []) and s not in (m.admin or []) and not hidden.get(s ~ "." ~ m.name) %}{% set ns.any = true %}{% endfor %}{% endfor %}
+{% if ns.any %}<details class="card"><summary>Sites not seen to work through Tor</summary>
+<p class="muted small">They send a visitor to their name on the VPN, or need it. A hidden service for one all the same
+(admin pages are never offered to strangers):</p>
+{% for m in machines %}{% for s in m.services or [] if s not in (m.tor or []) and s not in (m.admin or []) and not hidden.get(s ~ "." ~ m.name) %}
+<label class="check"><input type="checkbox" name="anyway.{{ m.name }}.{{ s }}"><span>{{ s }} <span class="muted small">on {{ m.name }}</span></span></label>
+{% endfor %}{% endfor %}</details>{% endif %}
 <div class="actions"><button class="primary">Save hidden services</button></div></form>
 {% endblock %}""",
     "sources.html": """{% extends "base.html" %}{% block main %}
@@ -1429,8 +1433,7 @@ machine does not have it.{% endif %}</p>
 <p class="muted small">Its modules' templates and scripts run as root on the machines that use them: add only sources you trust.
 Then a machine takes its modules in its settings, like the built-in ones.</p>
 <button class="primary">Add it</button></form>
-<p class="muted small">In a terminal: <code>kiwi-server sources FLEET</code>. A new source to start from: <code>kiwi-server sources new FOLDER</code>
-(<a href="https://kiwi-network.eu/docs/server/modules/" rel="noopener" target="_blank">Modules</a>).</p>
+<p class="muted small">How a source of your own is made: <a href="https://kiwi-network.eu/docs/server/modules/" rel="noopener" target="_blank">Modules</a>.</p>
 {% endblock %}""",
 
     "controllers.html": """{% extends "base.html" %}{% block main %}
@@ -1895,8 +1898,7 @@ right after, and if it waits at boot it unlocks within seconds">For {{ m.window 
 {{ r.path }}{% endif %}</li>{% endfor %}{% if m.switch %}<li>its own ring {{ m.switch }} on {{ m.switch_server }}: {{ "runs" if m.switch_on else "stopped" }}</li>{% endif %}</ul>
 {% if not m.switch %}To switch its auto-unlock: a ring of its own in its Settings (Disk unlock, its own ring).{% endif %}</details>{% endif %}</div>{% endfor %}
 <p class="muted small">Auto-unlock off does not protect a machine that is off or stolen (a ring answers anyone who
-reaches it): <em>New keys</em> for its rings does (kiwi-server rotate ring). A machine's rings are in its Settings
-(Disk unlock). In a terminal: <code>kiwi-server unlock &lt;fleet&gt;</code>.</p>
+reaches it): <em>New keys</em> for its rings does. A machine's rings are in its Settings (Disk unlock).</p>
 {% endblock %}"""
 
 
@@ -4431,13 +4433,15 @@ def make_app(control: Control):
                     raise KiwiError("%s is no hidden service" % what)
                 return access_page(request, key={"client": client, "address": found["address"],
                                                  "line": control.onion_key(what, client, user=u)})
-            wanted = {}
+            wanted, anyway = {}, set()
             for m in control.access()["machines"]:
                 for s in m["services"]:
                     what = "%s.%s" % (s, m["name"])
+                    if "anyway.%s.%s" % (m["name"], s) in form:     # not seen to work through Tor: all the same
+                        anyway.add(what)
                     wanted[what] = str(form.get("who.%s.%s" % (m["name"], s), "")).lower().split() \
-                        if "on.%s.%s" % (m["name"], s) in form else None
-            done = control.save_onion(wanted, user=u)
+                        if "on.%s.%s" % (m["name"], s) in form else [] if what in anyway else None
+            done = control.save_onion(wanted, user=u, anyway=anyway)
         except KiwiError as e:
             return access_page(request, error=str(e))
         return RedirectResponse("/access?tor=" + urllib.parse.quote(", ".join(done)) + "#tor" if done else "/access#tor", status_code=303)

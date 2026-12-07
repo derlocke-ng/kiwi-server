@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: backup
   title: Backups
-  version: 1.0.0
+  version: 1.1.0
   description: "This machine's data with restic, encrypted, to a node running backup-server: every night, and with kiwi-stack backup. What is kept is what each module declares in its backup: block."
   category: storage
 

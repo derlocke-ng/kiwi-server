@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Backups: game servers pause, the download station is kept, databases are dumped** (the owner's
+  answers of 7 Dec 2026). A game server is paused while its worlds are read, so a world is never
+  copied half saved; the snapshots from before, made with the servers running, still restore. The
+  download station keeps Transmission's and JDownloader's settings, torrents and lists, and its
+  downloads with the new `downloader.backup_downloads` (off by default: they can be a lot), never
+  what is still being downloaded. Nextcloud, Immich, Paperless, Firefox Sync and BTCPay are dumped
+  with `pg_dumpall` just before each backup, into `kiwi/backup/dumps/<part>/` (root's alone), and
+  the dump is kept with the database's files: the way back onto a newer PostgreSQL major version
+  ([Backups](docs/backups.md#a-newer-postgresql)). A module's `backup: before:` runs such commands;
+  one that fails makes the run fail, and the files are stored all the same. Not yet in kiwi-modules.
 - **How a desktop is installed, on its page.** *Settings*, *How it is installed*: its system,
   keyboard, time zone, language, the disk it goes on, who keeps its LUKS password, its network (DHCP or
   a fixed address), a Wi-Fi it joins and the IT department's SSH key. *Install media* makes them from

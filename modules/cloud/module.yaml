@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: cloud
   title: Files (Nextcloud)
-  version: 2.1.0
+  version: 2.2.0
   description: "Nextcloud from the AIO project's containers, without the AIO master container: no docker socket, runs on podman, secrets generated at render, updates and backups through kiwi-stack. Collabora, Talk, Imaginary, ClamAV, full-text search and the whiteboard are switches."
   category: productivity
   node_types: [node]
@@ -114,6 +114,9 @@ backup:
   frozen:
     containers: [nextcloud-aio-database]
     volumes: [nextcloud_aio_database]
+  # and a dump of the database (pg_dumpall), made just before: its own files come back on the same
+  # PostgreSQL major version only, the dump on a newer one too (docs/backups.md)
+  before: ["dump_postgres nextcloud-aio-database"]
   paths:
     - "{{ nextcloud_datadir or docker_dir ~ '/knnc-data' }}"
     - { each: shared_folders }

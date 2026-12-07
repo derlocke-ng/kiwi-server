@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A board's encrypted image is built by the network itself** (the owner, 7 Dec 2026: every image built
+  in). `armbian.builder: control` builds on the control node's machine, a machine's name on that
+  machine, as root and with Docker or Podman; an SSH name as before. The framework's checkout is made
+  inside the build container, as the folder's owner (CoreOS has no git). Tried: the preparation on the
+  existing sh3 builder; a whole build on a machine of the fleet not yet.
 - **Buttons where the page and the app still showed commands.** Recovery's cases: every step is a
   button (the page's, or in the app), "In a terminal" is gone, and its hints name buttons. A part
   from a dead machine: *… is dead* in Move a part, on the page and in the app (`move --gone`).

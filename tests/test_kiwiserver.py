@@ -1751,8 +1751,9 @@ class TestArmbian(Base):
         self.assertFalse(luks.uses_one_time_key(self.host(armbian={"board": "odroidn2", "encrypt": True})))   # made by hand
         self.assertTrue(any("armbian.builder builds an encrypted image" in e
                             for e in self.host(armbian={"board": "rockpi-e", "builder": "sh3"}).validate(self.roles)))
-        self.assertTrue(any("armbian.builder is an SSH name" in e
+        self.assertTrue(any("or an SSH name like sh3" in e
                             for e in self.host(armbian={"board": "rockpi-e", "encrypt": True, "builder": "a b"}).validate(self.roles)))
+        self.assertEqual(self.host(armbian={"board": "rockpi-e", "encrypt": True, "builder": "control"}).validate(self.roles), [])
         args = armbian_build.compile_args(h.cfg["armbian"])
         for want in ("BOARD=rockpi-e", "RELEASE=trixie", "CRYPTROOT_ENABLE=yes", "CRYPTROOT_SSH_UNLOCK_PORT=2222",
                      "PREFER_DOCKER=no", "BUILD_MINIMAL=yes"):
@@ -1764,13 +1765,13 @@ class TestArmbian(Base):
         # the run: the key goes on stdin into the container's tmpfs, the image comes back
         calls = []
 
-        def fake(cmd, input=None, capture_output=False, **_k):
+        def fake(cmd, input=None, capture_output=False, stdout=None, **_k):
             calls.append((cmd, input))
             out = b""
-            if cmd[-1] == "bash -s" and input and b"output/images" in input:
+            if cmd[-1] in ("bash -s", "sudo sh -c 'bash -s'") and input and b"output/images" in input:
                 out = b"/var/tmp/kiwi-armbian-build/output/images/Armbian_26.11_Rockpi-e_trixie_current_6.18-crypt_minimal.img\n"
-            if cmd[0] == "scp":
-                util.write_bytes(cmd[-1], b"image", 0o600)
+            if "cat " in cmd[-1] and cmd[-1].rstrip("'").endswith(".img") and stdout is not None:
+                stdout.write(b"image")                                  # the image, read on the builder
             return types.SimpleNamespace(returncode=0, stdout=out, stderr=b"")
         os.makedirs(os.path.join(self.tmp, "secrets"), exist_ok=True)
         write(os.path.join(self.tmp, "secrets", "admin_ed25519.pub"), KEY + "\n")
@@ -1790,7 +1791,8 @@ class TestArmbian(Base):
         # put back after, also when the build fails (its packages gave sh3's /dev/kvm to a group of
         # the container's, and no virtual machine started there for five days)
         prepare = next(i for _c, i in calls if i and b"docker run -d --privileged" in i).decode()
-        self.assertLess(prepare.index("before=$(dev_keep)"), prepare.index('docker exec -i "$c" bash -s'))
+        self.assertLess(prepare.index("before=$(dev_keep)"), prepare.index('docker exec -i -e KIWI_REF="$ref" "$c" bash -s'))
+        self.assertIn("as git -c safe.directory=/armbian fetch", prepare)           # the checkout in the container, as its owner
         self.assertIn("trap 'dev_back \"$before\"' EXIT", prepare)
         build = armbian_build.BUILD % {"c": armbian_build.CONTAINER, "args": "BOARD=x"}
         self.assertLess(build.index("before=$(dev_keep)"), build.index("./compile.sh build"))
@@ -1803,6 +1805,28 @@ class TestArmbian(Base):
         self.assertIn(":n2:eth1:off", armbian_build.customize(self.host(
             armbian={"board": "rockpi-e", "encrypt": True, "builder": "sh3"},
             network={"dhcp": False, "address": "192.168.2.5/16", "gateway": "192.168.2.1", "interface": "eth1"})))
+        # built by the network itself (the owner, 7 Dec 2026): `control` is the control node's machine, reached as
+        # every apply reaches it, the commands as root there; Docker or Podman, whichever it has
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "papaya": {"role": "node", "node": {"preset": "minimal", "modules": ["control"]}},
+            "n2": {"target": "armbian", "armbian": {"board": "rockpi-e", "encrypt": True, "builder": "control"}}}})
+        calls.clear()
+        with mock.patch.object(armbian_build.subprocess, "run", fake), \
+                mock.patch("kiwiserver.remote.reach", lambda host, o=None: "admin@" + host.name), \
+                mock.patch("kiwiserver.remote.ssh_opts", lambda identities=True: ["-o", "BatchMode=yes"]):
+            b = armbian_build.Builder(f.hosts["n2"])
+            self.assertEqual((b.name, b.root), ("papaya", True))
+            armbian_build.image(f.hosts["n2"], os.path.join(self.tmp, "out", "n2b.img"))
+        ssh = [c for c, _i in calls if c[0] == "ssh"]
+        self.assertTrue(ssh and all(c[:4] == ["ssh", "-o", "BatchMode=yes", "admin@papaya"] and c[-1].startswith("sudo sh -c ")
+                                    for c in ssh), ssh[:2])
+        self.assertTrue(all(b"command -v docker || command -v podman" in i for c, i in calls if c[-1].endswith("'bash -s'")))
+        f.hosts["n2"].cfg["armbian"]["builder"] = "papaya"                  # a machine of the fleet by its name
+        self.assertEqual(armbian_build.Builder(f.hosts["n2"]).name, "papaya")
+        f.hosts["papaya"].cfg["node"]["modules"] = []
+        f.hosts["n2"].cfg["armbian"]["builder"] = "control"
+        with self.assertRaises(KiwiError):
+            armbian_build.Builder(f.hosts["n2"])                              # no control node: said
         # Debian 13's cryptroot-unlock may time out after the disk opened: its boot system going away says so
         answers = iter([True, True, False])
         with mock.patch.object(unlock.remote, "_answers", lambda a, p: next(answers)), \

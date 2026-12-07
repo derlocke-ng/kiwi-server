@@ -423,12 +423,13 @@ the box: the same SSD booted on two machines is one client on two boxes. The
 
 **Add one on the control page or in the app:** Devices, *Add a computer*. Give it a name, and leave *A place on
 the VPN* ticked for a computer that goes out of the house. A pentest system belongs in a VPN
-group of its own, which reaches the Internet and nothing at home. The page shows a short link:
-paste it into *Kiwi Agent* on the computer (`kiwi install kiwi-agent`, *Join a Network…*). The app
-fetches the network's CA from the control page, checks it against the SHA-256 in the link, and
-only then fetches the agent with it; polkit asks for the computer's password. Beside the link the
-page shows a command that does the same in a terminal, without the app. Both work once, within a
-day. kiwi-server need not be on the computer.
+group of its own, which reaches the Internet and nothing at home. The page shows its join code,
+like `control.papaya.home/7K2QX-M0PD9-RTA4H-PCW3N-B5E8G`: type or paste it into *Kiwi Agent* on
+the computer (*Join a Network…*; any case, with or without the dashes). The control page proves
+itself with the code: it sends the network's CA with a sum that only the page and the holder of the
+code can make, and only then the app fetches the agent with that CA; polkit asks for the computer's
+password. A code works once, within a day. kiwi-server need not be on the computer. A new code:
+the computer's page, its menu, *Join code*.
 
 **Or from this computer:**
 
@@ -439,7 +440,7 @@ kiwi-server client install fleet.yaml desk --here
 ```
 
 `--vpn` gives it its place on the VPN (`--group` its group; `--full` sends everything through the
-VPN, not only the network). `client invite --link` prints the short link instead of the command. `install --here` puts the agent on this computer (`sudo` asks for
+VPN, not only the network). `client invite --code` prints the join code instead of the command. `install --here` puts the agent on this computer (`sudo` asks for
 your password); `--ssh USER@ADDRESS` puts it on another one. `client invite fleet.yaml NAME` prints
 the one-time command, as the page shows it. `client list` shows the clients with their last
 report. `client remove` takes a client out of the fleet file and off the VPN.
@@ -451,13 +452,13 @@ its VPN connection, the network's CA, its disk's binding to the rings, and the a
 installed with kiwi-updater: `kiwi add https://github.com/derlocke-ng/kiwi-agent.git`, then
 `kiwi install kiwi-agent`) shows what the agent says: whether the network hears from the computer, its VPN connection (with
 a switch), its disk, its updates. Its buttons do what the commands above do, as root through
-polkit: *Join a network…* (paste the command from the page), *Bind…* (the disk's passphrase),
+polkit: *Join a network…* (the join code from the page), *Bind…* (the disk's passphrase),
 *Update now*, *Leave…*. The agent writes what the app shows into `/run/kiwi-client/status`,
 without a secret in it. The agent needs no app: on a computer without a desktop it works the same.
 
 The agent keeps itself current: when the control node has a newer one, it says so in the
 computer's profile, and the agent fetches it, checks its signature and installs it. An agent of
-2.330 cannot do that yet: run its computer's *Join command* (Devices) once more.
+2.330 cannot do that yet: join it once more with a new *Join code* (its page, its menu).
 
 **A managed computer** (a company's): `client add NAME --managed` (or `kind: managed` in its
 block). Its people log in with their accounts of the network (the accounts module, Kanidm), and
@@ -489,7 +490,9 @@ clients:
     desktop_locks: [/org/gnome/desktop/screensaver/lock-enabled]
 ```
 
-**A new computer from a stick:** `kiwi-server client iso` makes install media that installs
+**A new computer from a stick:** on its page, in its menu, *Install media*: pick its system and its
+keyboard, *Make them*, then *Fetch the install media* and write the file to a USB stick. The control
+node makes them. On a computer with kiwi-server, `kiwi-server client iso` makes the same media, which install
 Silverblue, Bluefin, Bluefin-DX or Phoenix Desktop (`phoenix`, `phoenix-dx`: Bluefin with clevis in its
 boot system, [phoenix-desktop](https://github.com/derlocke-ng/phoenix-desktop)) and joins the network at
 the computer's first start:
@@ -497,11 +500,12 @@ the computer's first start:
 ```bash
 kiwi-server client add fleet.yaml laptop-anna --vpn
 kiwi-server control push fleet.yaml
-kiwi-server client iso fleet.yaml laptop-anna --system bluefin --base Fedora-Silverblue-45.iso
+kiwi-server client iso fleet.yaml laptop-anna --system bluefin
 ```
 
-`--base` is Fedora's installer (Silverblue's ISO, or Everything's network install, from
-fedoraproject.org). The stick installs the image straight from its registry, so the computer needs
+They are made from Fedora's network installer, which kiwi-server fetches once into its cache
+(about 1.3 GB, checked against the checksum on Fedora's own server); `--base FILE` takes an
+installer you have already. The stick installs the image straight from its registry, so the computer needs
 the Internet during the install. It wipes every disk of the computer and encrypts the new one; the
 installer asks for the disk's passphrase. When it is done the computer switches off: take the stick
 out, then switch it on (left in, the stick would install again). GNOME asks for its person at the

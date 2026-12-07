@@ -93,8 +93,45 @@ hosts:
   same DNS priority.
 
 The lab check (`tests/drills/two-masters-lab.sh check`): A's VPN server stopped, the site answered
-through B at once; B's stopped, through A after 8 s. Not built yet: phones (one config with both
-masters, the Kiwi app), the exit per group and its move, the control page's view of two masters.
+through B at once; B's stopped, through A after 8 s.
+
+### Phones (7 December 2026)
+
+A phone has one WireGuard interface, so it has one key on both masters: `enroll` gives the second
+master's wg-easy the key the first one made (wg-easy has no call for it: its state file is changed
+and the VPN server started again). The phone's one config (`secrets/devices/NAME.conf`, the page's
+QR code):
+
+```ini
+[Interface]
+Address = 10.59.5.4/16, 10.60.5.3/16     # each at its range's size: what goes to B's range leaves from B's address
+DNS = 10.59.0.1, 10.60.0.1
+[Peer]                                   # A: its range, the linked networks, the Internet when it goes through the VPN
+AllowedIPs = 10.59.0.0/16
+[Peer]                                   # B: its range
+AllowedIPs = 10.60.0.0/16
+```
+
+Lab (`two-masters-lab.sh phone phone1`, then `phone-check`: the config in an empty network namespace,
+the phone's resolver asking the next DNS server when the first does not answer):
+
+| | answer | HTTP | leaves from |
+|---|---|---|---|
+| A and B on | 10.59.0.3 | 200 | 10.59.5.4 |
+| A's VPN server stopped | 10.60.0.2 | 200, 23 s | 10.60.5.3 |
+| B's VPN server stopped | 10.59.0.3 | 200 | 10.59.5.4 |
+
+Found: after A's VPN server started again, its range answered only after more than a minute. A node
+behind a NAT sends keepalives only, and those do not make WireGuard shake hands anew: the master,
+which lost the session, waits for the node's next key renewal (2 minutes).
+
+On the phone: WG Tunnel (MIT, F-Droid and Play) takes the config, switches it on by itself on mobile
+data and off on Wi-Fi names marked as trusted, and lets another app start or stop a tunnel by name
+with a key it shows. Android's own VPN settings have no WireGuard. What WG Tunnel cannot do: move the
+Internet to the other master when the first is gone, and follow a changed config without a new scan.
+
+Not built yet: the Kiwi app's part (its own tunnel, or driving WG Tunnel), the exit per group and its
+move, the control page's view of two masters.
 
 ## Decided
 

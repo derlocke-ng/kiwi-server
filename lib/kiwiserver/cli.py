@@ -5123,13 +5123,30 @@ def cmd_enroll(args):
     if len(every) > 1 and not args.master:
         # several masters in use (docs/design/two-masters.md): a place on each, a config per master
         apis = dict(x.split("=", 1) for x in str(args.api or "").split(",") if "=" in x)    # (tests: MASTER=URL,...)
+        # a device (a phone) has one interface: the same key on each master, and one config with them all
+        device = args.name not in fleet.hosts and not args.remove
+        key = None
         for m in every:
             util.say("%s: on %s (mesh %s)" % (args.name, m.name, fleet.mesh_of(m)))
             one = copy.copy(args)
             one.master = m.name
+            one.same_key = key
+            one.qr = args.qr and not device
             if apis:
                 one.api = apis.get(m.name)
             cmd_enroll(one)
+            if device and key is None:
+                key = wgeasy.private_key(util.read_text(fleet.resolve_path("secrets/devices/%s.conf" % args.name)))
+        if device:
+            parts = [(util.read_text(fleet.resolve_path("secrets/devices/%s.conf" % conf_stem(fleet, m, args.name))),
+                      fleet.mesh_of(m)) for m in every]
+            text = wgeasy.join_configs(parts)
+            dest = fleet.resolve_path("secrets/devices/%s.conf" % args.name)
+            util.write_text(dest, text, 0o600)
+            util.say("%s: one config with %s (the Internet, when it goes through the VPN, through %s)"
+                     % (dest, " and ".join(m.name for m in every), every[0].name))
+            if args.qr:
+                print(qrmod.text_blocks(text))
         return
     master = _master_of(fleet, roles, ms, args.master)
     vs = master.module_settings.get("vpn-server") or {}
@@ -5198,6 +5215,12 @@ def cmd_enroll(args):
     else:
         with remote.Tunnel(remote.reach(master, args.ssh), 51821) as url:
             text = enroll(url)
+    same = getattr(args, "same_key", None)
+    if same and not host and wgeasy.private_key(text) != same:
+        # the key it has on the network's first master (its one config reaches both)
+        backupmod.give_key(master, remote.reach(master, args.ssh), client_name, same, wgeasy.public_key(same))
+        text = wgeasy.with_key(text, same)
+        util.say("%s: %s has the same key as on the first master" % (master.name, name))
     if args.split:
         # the mesh, and the meshes of the networks linked to this one: what they open is reached
         # through the master too (federation.yaml)

@@ -9,6 +9,14 @@
   machine's own kernel WireGuard interface per master, instead of the VPN client's tunnel; each
   master's Pi-hole answers in its own range; a desktop gets a second connection (agent 14). In the
   lab a site on a node was reached by name through either master while the other was off.
+- **A phone on two masters: one config.** A device (a phone, a laptop, a router) has one WireGuard
+  interface, so `enroll` gives the second master's wg-easy the key the first one made (its state
+  file, the VPN server started again: its peers are back within seconds, the first master carries
+  the network meanwhile). `secrets/devices/NAME.conf`, which the page shows as text and QR code, then
+  holds both masters: an address in each range at the range's size (what goes to a range leaves
+  from the address there), both DNS servers, a peer each; the Internet, for a device that sends
+  everything, through the first. WG Tunnel and the WireGuard app take it as it is. A device added
+  before: `enroll NAME --existing`. In the lab a site was reached by name with either master off.
 - **A fixed address gets the router as its name server** when the fleet file names none (a machine
   taken over with a fixed address resolved no name).
 

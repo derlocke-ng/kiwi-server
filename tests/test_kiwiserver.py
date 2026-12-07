@@ -8821,6 +8821,90 @@ class TestManage(Base):
         self.assertEqual(sorted(os.listdir(os.path.join(self.tmp, "secrets", "devices"))),
                          ["annas-phone.conf", "annas-phone@gate-b.conf", "laptop@gate-b.conf"])
 
+    def test_a_phone_on_two_masters_has_one_key_and_one_config(self):
+        """docs/design/two-masters.md: a phone has one interface. The second master's wg-easy gets the key the
+        first one made (in its state file, the VPN server started again), and the phone's config carries both
+        masters: an address in each range at the range's size, a peer each, the Internet through the first."""
+        a, b = FakeWgEasy("w"), FakeWgEasy("w")
+        self.addCleanup(a.stop)
+        self.addCleanup(b.stop)
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
+        b.clients.append({"id": "id-2", "name": "sh3.kiwi", "address": "10.9.0.2", "enabled": True, "publicKey": "PUB-2"})
+        written, restarted = {}, []
+
+        def fake_run(tgt, script, data=None, runner=None, options=(), timeout=None):
+            if script.startswith("cat ") and "cat > " not in script and tgt == "root@gate-b":
+                return json.dumps({"server": {"privateKey": "S"}, "clients": {
+                    c["id"]: {"id": c["id"], "name": c["name"], "address": c["address"], "privateKey": "PRIV-" + c["id"],
+                              "publicKey": "B-PUB-" + c["id"]} for c in b.clients}}).encode()
+            if "cat > " in script:
+                written[tgt] = json.loads(data)
+                restarted.append("try-restart km-vpn-server" in script)
+                return b"given\n"
+            return b""
+        api = "gate=%s,gate-b=%s" % (a.url, b.url)
+        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name), \
+                mock.patch.object(wgeasy, "public_key", lambda k: "PUB-" + k):
+            rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--api", api)
+        self.assertEqual(rc, 0, err)
+        key = "PRIV-" + a.clients[0]["id"]
+        given = [c for c in written["root@gate-b"]["clients"].values() if c["name"] == "annas-phone"][0]
+        self.assertEqual((given["privateKey"], given["publicKey"], restarted), (key, "PUB-" + key, [True]))
+        d = os.path.join(self.tmp, "secrets", "devices")
+        self.assertIn("PrivateKey = %s\n" % key, util.read_text(os.path.join(d, "annas-phone@gate-b.conf")))
+        both = util.read_text(os.path.join(d, "annas-phone.conf"))
+        self.assertEqual(oct(os.stat(os.path.join(d, "annas-phone.conf")).st_mode & 0o777), "0o600")
+        self.assertEqual(both.count("[Peer]"), 2)
+        self.assertRegex(both, r"Address = 10\.8\.\d+\.\d+/16, 10\.9\.\d+\.\d+/16\n")
+        self.assertIn("AllowedIPs = 0.0.0.0/0, ::/0\n", both)          # the Internet through the first master
+        self.assertIn("AllowedIPs = 10.9.0.0/16\n", both)              # the second: its range
+        self.assertEqual(both.count("PrivateKey"), 1)
+        # the page still reads it: its address on the first master, everything through the VPN
+        rows = cli.wgeasy._sections(both)
+        self.assertEqual(rows[0][0], "Interface")
+
+    def test_join_configs_and_the_public_key(self):
+        one = ("[Interface]\nPrivateKey = K\nAddress = 10.8.3.2/24\nDNS = 10.8.0.1\nMTU = 1380\n\n[Peer]\nPublicKey = A\n"
+               "PresharedKey = P1\nAllowedIPs = 10.8.0.0/16, 10.10.0.0/16\nEndpoint = a.example:51820\n")
+        two = ("[Interface]\nPrivateKey = K\nAddress = 10.9.3.2/24\nDNS = 10.9.0.1\nMTU = 1280\n\n[Peer]\nPublicKey = B\n"
+               "PresharedKey = P2\nAllowedIPs = 10.9.0.0/16, 10.10.0.0/16\nEndpoint = b.example:51820\n")
+        got = wgeasy.join_configs([(one, "10.8.0.0/16"), (two, "10.9.0.0/16")])
+        self.assertEqual(got, "[Interface]\nPrivateKey = K\nAddress = 10.8.3.2/16, 10.9.3.2/16\nDNS = 10.8.0.1, 10.9.0.1\n"
+                              "MTU = 1280\n\n[Peer]\nPublicKey = A\nPresharedKey = P1\nAllowedIPs = 10.8.0.0/16, 10.10.0.0/16\n"
+                              "Endpoint = a.example:51820\n\n[Peer]\nPublicKey = B\nPresharedKey = P2\nAllowedIPs = 10.9.0.0/16\n"
+                              "Endpoint = b.example:51820\n")
+        with self.assertRaises(util.KiwiError):
+            wgeasy.join_configs([(one, "10.8.0.0/16"), (two.replace("= K", "= L"), "10.9.0.0/16")])
+        # RFC 7748 6.1, Alice's key pair
+        import base64
+        priv = base64.b64encode(bytes.fromhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")).decode()
+        pub = base64.b64encode(bytes.fromhex("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")).decode()
+        self.assertEqual(wgeasy.public_key(priv), pub)
+        self.assertEqual(wgeasy.private_key(one), "K")
+        self.assertIn("PrivateKey = X\n", wgeasy.with_key(one, "X"))
+
+    def test_give_key_changes_only_the_named_client(self):
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master()}}})
+        state = {"server": {}, "clients": {"1": {"name": "phone", "privateKey": "x", "publicKey": "y"},
+                                           "2": {"name": "laptop", "privateKey": "K2", "publicKey": "P2"}}}
+        calls = []
+
+        def run(tgt, script, data=None, runner=None):
+            calls.append(script)
+            return b"given\n" if "cat > " in script else json.dumps(state).encode()
+        with mock.patch.object(remote, "run", run):
+            self.assertTrue(backup.give_key(f.hosts["gate"], "t", "phone", "K", "P"))
+            self.assertEqual(len(calls), 2)
+            state["clients"]["1"].update(privateKey="K", publicKey="P")
+            self.assertFalse(backup.give_key(f.hosts["gate"], "t", "phone", "K", "P"))     # had it: nothing written
+            self.assertEqual(len(calls), 3)
+            with self.assertRaises(util.KiwiError):
+                backup.give_key(f.hosts["gate"], "t", "laptop", "K", "P")                 # another client's key
+            with self.assertRaises(util.KiwiError):
+                backup.give_key(f.hosts["gate"], "t", "nobody", "K", "P")
+
     def test_a_node_on_two_masters_gets_a_kernel_wireguard_interface_on_each(self):
         """The mesh part (docs/design/two-masters.md): the node's place on each master by the kernel's WireGuard,
         written as systemd-networkd files by kiwi/mesh.sh, from the configs both masters issued."""

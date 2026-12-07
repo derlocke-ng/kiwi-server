@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Two masters on the control page and in the app** (docs/design/two-masters.md). With two masters in use:
+  Home has a card *Masters*, each with its range and whether it answers now (from the last look), and who
+  carries the network while one does not answer; the Machines table shows each master's range beside its
+  name; a machine's Details its address on each master (`list --porcelain`: `masters`, and `places` per
+  machine, read from `NAME.conf` and `NAME@MASTER.conf`); Devices each device's address on each master and
+  the master that carries its Internet (its config's first peer); a desktop the master its agent says
+  carries its Internet now. The agent (17) reports it (`exit a|b`). With one master nothing changes. A second
+  master's VPN address in the listing is its own now (it was the first master's). The app no longer lists a
+  device's second-master config (`NAME@MASTER.conf`) as a device of its own. The made-up network of the
+  previews has a second master with `KIWI_PREVIEW_TWO=1` (or `failover`: the first does not answer).
 - **A desktop's Internet goes through the master that answers** (agent 16; docs/design/two-masters.md).
   A desktop that sends everything through the VPN, with two masters: its second connection can carry the
   Internet but does not; every minute the agent asks each master through its own connection, moves the

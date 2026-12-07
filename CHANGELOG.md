@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **What goes through a device's VPN can be changed** after it was added: *Change* in the Devices
+  table (everything, or only the network), and `PUT /api/devices/{name}`. The masters give the
+  config again; the page shows the new QR code. `GET /api/devices/{name}` gives a device's config
+  and a sum that changes with it: for the Kiwi app, which is to carry the phone's VPN itself
+  ([design](docs/design/phone-vpn.md)).
 - **Two masters, both in use** (docs/design/two-masters.md): the fleet takes several masters, each
   with its own mesh range (`master.mesh_subnet`; ranges that overlap are refused). A second master's
   VPN server settings are put in its own range. `enroll` gives every machine and device a place on

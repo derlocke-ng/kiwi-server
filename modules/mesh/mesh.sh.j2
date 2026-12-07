@@ -1,0 +1,62 @@
+#!/bin/bash
+# kiwi-server: this machine's place on each master in use (docs/design/two-masters.md), by the kernel's
+# WireGuard: one interface per master (kiwi-mesh-a, kiwi-mesh-b), written as systemd-networkd files from
+# the configs the masters issued. Its routes only cover each master's range, each from the machine's
+# address in that range (a master drops what comes from the other's). The machine's own Internet stays
+# as it is. Run before the stack (kn-mesh.service) and again with every apply.
+set -euo pipefail
+dir={{ docker_dir }}/kiwi/mesh
+net=${KIWI_MESH_NETWORKD:-/etc/systemd/network}
+changed=0
+put() {     # FILE MODE GROUP: the text on stdin, written only when it is another
+    local tmp; tmp=$(mktemp)
+    cat > "$tmp"
+    if [ -f "$1" ] && cmp -s "$tmp" "$1"; then rm -f "$tmp"; return 0; fi
+    install -m "$2" -o root -g "$3" "$tmp" "$1"; rm -f "$tmp"; changed=1
+}
+field() {   # SECTION KEY FILE: a value of the config
+    awk -v s="[$1]" -v k="$2" '/^\[/ {in_s = ($0 == s)} in_s && $1 == k {sub(/^[^=]*=[ \t]*/, ""); print; exit}' "$3"
+}
+one() {     # LETTER RANGE
+    local c=$dir/$1.conf range=$2 ifc=kiwi-mesh-$1 key psk pub ep addr
+    [ -s "$c" ] && [ -n "$range" ] || { rm -f "$net/50-$ifc.netdev" "$net/50-$ifc.network" "$net/$ifc.key" "$net/$ifc.psk"; return 0; }
+    key=$(field Interface PrivateKey "$c"); addr=$(field Interface Address "$c"); addr=${addr%%/*}; addr=${addr%%,*}
+    pub=$(field Peer PublicKey "$c"); psk=$(field Peer PresharedKey "$c"); ep=$(field Peer Endpoint "$c")
+    [ -n "$key" ] && [ -n "$addr" ] && [ -n "$pub" ] && [ -n "$ep" ] || { echo "mesh: $c is not a WireGuard client config" >&2; return 1; }
+    printf '%s' "$key" | put "$net/$ifc.key" 0640 systemd-network
+    if [ -n "$psk" ]; then printf '%s' "$psk" | put "$net/$ifc.psk" 0640 systemd-network; else rm -f "$net/$ifc.psk"; fi
+    put "$net/50-$ifc.netdev" 0640 systemd-network <<N
+[NetDev]
+Name=$ifc
+Kind=wireguard
+[WireGuard]
+PrivateKeyFile=$net/$ifc.key
+[WireGuardPeer]
+PublicKey=$pub
+$( [ -n "$psk" ] && echo "PresharedKeyFile=$net/$ifc.psk" )
+Endpoint=$ep
+AllowedIPs=$range
+PersistentKeepalive=25
+N
+    put "$net/50-$ifc.network" 0644 root <<N
+[Match]
+Name=$ifc
+[Network]
+Address=$addr/32
+[Route]
+Destination=$range
+PreferredSource=$addr
+N
+}
+mkdir -p "$net"
+one a "{{ mesh_a }}"
+one b "{{ mesh_b }}"
+# NetworkManager (CoreOS, desktops) leaves these interfaces to systemd-networkd
+if [ -d /etc/NetworkManager/conf.d ]; then
+    printf '[keyfile]\nunmanaged-devices=interface-name:kiwi-mesh-*\n' | put /etc/NetworkManager/conf.d/kiwi-mesh.conf 0644 root
+fi
+systemctl is-enabled -q systemd-networkd 2>/dev/null || systemctl enable -q systemd-networkd
+systemctl is-active -q systemd-networkd || systemctl start systemd-networkd
+if [ "$changed" = 1 ]; then networkctl reload; fi
+for x in a b; do ip link show "kiwi-mesh-$x" >/dev/null 2>&1 && networkctl reconfigure "kiwi-mesh-$x" >/dev/null 2>&1 || true; done
+echo "mesh: $(ip -4 -o addr show 2>/dev/null | awk '$2 ~ /^kiwi-mesh-/ {printf "%s %s  ", $2, $4}')"

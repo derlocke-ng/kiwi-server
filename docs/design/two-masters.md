@@ -69,6 +69,33 @@ What it showed:
   only one, and B's DNS server was left out until it had −50 too.
 - The node's kernel interface and its gluetun ran side by side (the route through gluetun first).
 
+## Built (7 December 2026)
+
+Step 2, the model, on the lab network with both masters set up by kiwi-server:
+
+```yaml
+defaults:
+  master: { mesh_subnet: 10.59.0.0/16 }
+hosts:
+  gate:  { role: master, ... }
+  gateb: { role: master, master: { mesh_subnet: 10.60.0.0/16, ... } }
+  deb2:  { role: node, node: { modules: [mesh, reverse-proxy, ...] } }
+```
+
+- The fleet knows its masters in use; their ranges may not overlap. A second master's VPN server
+  settings (its address, the clients' and the groups' ranges) are put at the same places in its own
+  range.
+- `enroll` gives a machine or a device a place on each master: `NAME.conf` and `NAME@MASTER.conf`.
+- The `mesh` part (kiwi-modules 0.150.0): the node's kernel WireGuard interface per master; kiwi-stack
+  0.9.49 drops the route into a VPN client that is gone.
+- Each master's Pi-hole answers in its own range.
+- A desktop's profile carries the second config; its agent (14) makes a second connection with the
+  same DNS priority.
+
+The lab check (`tests/drills/two-masters-lab.sh check`): A's VPN server stopped, the site answered
+through B at once; B's stopped, through A after 8 s. Not built yet: phones (one config with both
+masters, the Kiwi app), the exit per group and its move, the control page's view of two masters.
+
 ## Decided
 
 - The owner, 7 December 2026: the node's mesh in the machine's own kernel WireGuard (written by

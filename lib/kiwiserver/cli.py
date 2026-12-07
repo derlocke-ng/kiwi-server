@@ -476,8 +476,10 @@ class Renderer:
         if role is None:        # as validate says it: `list` came here first and ended in a KeyError
             raise KiwiError("%s: %s" % (host.name, "role is missing" if not host.role else "unknown role %r (known: %s)"
                                         % (host.role, ", ".join(sorted(self.roles)))))
+        mesh_settings(self.fleet, host)
         with reachmod.own(host.name):       # a machine's own settings, resolved: its own reads
             rolesmod.resolve_settings(role, host, self.ms)
+            master_range_settings(self.fleet, host)
             # its own copy: resolved values can be a module's default or the fleet file's block itself,
             # and a render writes into them (access rules), which then leaked into every later machine
             host.module_settings = copy.deepcopy(dict(host.module_settings))
@@ -856,6 +858,8 @@ class Renderer:
                 m = re.search(rb"(?m)^\s*Endpoint\s*=\s*(\S+):\d+\s*$", conf)
                 if m and not re.fullmatch(rb"[0-9.]+|\[[0-9a-fA-F:]+\]", m.group(1)):
                     vc["endpoint_named"] = True
+        if role.node_type == "master":
+            records = records_for_master(self.fleet, host, records)      # its Pi-hole answers in its own range
         spec = rolesmod.stack_spec(host, role, records, master_ip=self._master_ip, ca_cert=self.ca_cert(host),
                                    lan_addresses=self.lan_addresses(host, role), mesh_only=self._mesh_only,
                                    ready=self.ready_parts(host), moving=self.moving_names(),
@@ -4984,12 +4988,114 @@ def cmd_status(args):
                 print("   - %s" % n)
 
 
+def mesh_settings(fleet, host):
+    """The mesh part's settings from the fleet (docs/design/two-masters.md): each master's range, and the
+    config the second master issued (secrets/<hostname>@<master>.conf). What the fleet file says wins."""
+    raw = host.role_settings_raw or {}
+    if "mesh" not in (raw.get("modules") or []):
+        return
+    every = fleet.masters()
+    m = dict(raw.get("mesh") or {})
+    if every:
+        m.setdefault("mesh_a", fleet.mesh_of(every[0]))
+    if len(every) > 1:
+        m.setdefault("mesh_b", fleet.mesh_of(every[1]))
+        m.setdefault("config_b", "secrets/%s.conf" % conf_stem(fleet, every[1], host.hostname))
+    raw["mesh"] = m
+    host.role_settings_raw = raw
+
+
+def _conf_address(fleet, stem):
+    """The Address of a WireGuard config in secrets/ (without its prefix), or ""."""
+    path = fleet.resolve_path("secrets/%s.conf" % stem)
+    try:
+        m = re.search(r"^\s*Address\s*=\s*([0-9.]+)", util.read_text(path), re.M)
+    except OSError:
+        return ""
+    return m.group(1) if m else ""
+
+
+def records_for_master(fleet, master, records):
+    """The network's names as a master's Pi-hole answers them (docs/design/two-masters.md): every machine at
+    its address in this master's range. A peer asks both masters; when one is gone, the other's answers lead
+    through the other. The network's first master answers as before; a machine not on this master keeps its
+    address there."""
+    every = fleet.masters()
+    if len(every) < 2 or master.standby_of or master.name == every[0].name:
+        return records
+    swap = {}
+    for h in fleet.hosts.values():
+        a = _conf_address(fleet, h.hostname)
+        b = _conf_address(fleet, conf_stem(fleet, master, h.hostname))
+        if a and b:
+            swap[a] = b
+    return [(swap.get(ip, ip), name) for ip, name in records]
+
+
+def _in_range(value, frm, to):
+    """An address, a range or a pattern like 10.8.0.x of the network `frm` at the same place in `to`."""
+    v = str(value)
+    tail = ""
+    if v.endswith(".x"):
+        v, tail = v[:-2] + ".0", ".x"
+    addr, slash, bits = v.partition("/")
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return value
+    if ip not in frm:
+        return value
+    moved = to.network_address + (int(ip) - int(frm.network_address))
+    out = str(moved) + (slash + bits if slash else "")
+    return out[:-2] + tail if tail else out
+
+
+def master_range_settings(fleet, host):
+    """A second master in use (docs/design/two-masters.md) has a range of its own, while the network's VPN server
+    settings (its address, the clients' range, the groups' ranges) are written for the network's: they are put
+    at the same places in its own range. What its own block says wins."""
+    if host.role != "master" or host.standby_of or len(fleet.masters()) < 2:
+        return
+    try:
+        frm, to = ipaddress.ip_network(fleet.mesh_default(), strict=False), ipaddress.ip_network(fleet.mesh_of(host), strict=False)
+    except ValueError:
+        return
+    if frm == to:
+        return
+    own = ((host.overrides.get(host.role) or {}).get("vpn-server") or {})
+    # its resolved settings (the module's defaults among them) where it has them, else what is written
+    resolved = isinstance(getattr(host, "module_settings", None), dict) and isinstance(host.module_settings.get("vpn-server"), dict)
+    vs = dict(host.module_settings["vpn-server"] if resolved else ((host.role_settings_raw or {}).get("vpn-server") or {}))
+    for key in ("server_ip", "wg_subnet", "wg_default_address"):
+        if key in vs and key not in own:
+            vs[key] = _in_range(vs[key], frm, to)
+    if isinstance(vs.get("groups"), dict) and "groups" not in own:
+        vs["groups"] = {g: (dict(v, subnet=_in_range(v.get("subnet"), frm, to)) if isinstance(v, dict) and v.get("subnet") else v)
+                        for g, v in vs["groups"].items()}
+    if resolved:
+        host.module_settings["vpn-server"] = vs
+    else:
+        raw = host.role_settings_raw or {}
+        raw["vpn-server"] = vs
+        host.role_settings_raw = raw
+
+
+def conf_stem(fleet, master, name):
+    """The name of a WireGuard config without its .conf: NAME for the network's first master, NAME@MASTER for
+    every other master in use (docs/design/two-masters.md)."""
+    every = fleet.masters()
+    if len(every) < 2 or not every or master.name == every[0].name or getattr(master, "standby_of", None):
+        return name
+    return "%s@%s" % (name, master.name)
+
+
 def _master_of(fleet, roles, ms, name=None):
     for h in fleet.hosts.values():
         if name and h.name != name:
             continue
         if h.role in roles and roles[h.role].node_type == "master" and (name or not h.standby_of):
             errs = h.validate(roles) or settings_errors(roles, ms, h)
+            master_range_settings(fleet, h)     # a second master: its settings in its own range, as its render has them
             if errs:
                 raise KiwiError("%s: the master is not valid: %s" % (h.name, "; ".join(errs)))
             return h
@@ -5013,6 +5119,18 @@ def cmd_enroll(args):
     """A WireGuard client on the master's wg-easy, by API: a node (its config
     lands where the fleet file looks for it), a phone, a laptop, a router."""
     fleet, roles, ms = load(args)
+    every = fleet.masters()
+    if len(every) > 1 and not args.master:
+        # several masters in use (docs/design/two-masters.md): a place on each, a config per master
+        apis = dict(x.split("=", 1) for x in str(args.api or "").split(",") if "=" in x)    # (tests: MASTER=URL,...)
+        for m in every:
+            util.say("%s: on %s (mesh %s)" % (args.name, m.name, fleet.mesh_of(m)))
+            one = copy.copy(args)
+            one.master = m.name
+            if apis:
+                one.api = apis.get(m.name)
+            cmd_enroll(one)
+        return
     master = _master_of(fleet, roles, ms, args.master)
     vs = master.module_settings.get("vpn-server") or {}
     name = args.name
@@ -5063,7 +5181,7 @@ def cmd_enroll(args):
         else:
             with remote.Tunnel(remote.reach(master, args.ssh), 51821) as url:
                 was = drop(url)
-        dest = fleet.resolve_path("secrets/devices/%s.conf" % name)
+        dest = fleet.resolve_path("secrets/devices/%s.conf" % conf_stem(fleet, master, name))
         had = os.path.isfile(dest)
         if had:
             os.remove(dest)
@@ -5090,9 +5208,9 @@ def cmd_enroll(args):
     if mtu:
         text = wgeasy.with_mtu(text, mtu)
     if host:
-        dest = fleet.resolve_path("secrets/%s.conf" % host.hostname)
+        dest = fleet.resolve_path("secrets/%s.conf" % conf_stem(fleet, master, host.hostname))
     else:
-        dest = fleet.resolve_path("secrets/devices/%s.conf" % name)
+        dest = fleet.resolve_path("secrets/devices/%s.conf" % conf_stem(fleet, master, name))
     util.write_text(dest, text if text.endswith("\n") else text + "\n", 0o600)
     util.say("%s" % dest)
     if args.split and not host:

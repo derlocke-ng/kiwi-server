@@ -8,7 +8,9 @@
 #   two-masters-lab.sh master-b        B's WireGuard and DNS (keys made there; the peers' public keys given)
 #   two-masters-lab.sh node            deb2's kernel interface kiwi-mesh, both peers (systemd-networkd)
 #   two-masters-lab.sh desktop         desk1's second connection, to B
-#   two-masters-lab.sh check           a name from desk1 with A on, then with A's VPN server stopped
+#   two-masters-lab.sh check           a name from desk1 with both on, A's VPN server stopped, then B's
+#   (master-b, node and desktop are the hand-made proof; since step 2 of the design, gateb is a master of the lab
+#   network, deb2 runs the mesh part and desk1's agent makes the second connection: only `check` is needed)
 #
 # Lab values only (LAB_PASSWORD, the lab's RAM folder); nothing of it on the home LAN.
 set -euo pipefail
@@ -73,7 +75,9 @@ sudo nmcli connection modify kiwi-lab-b ipv4.dns 10.60.0.1 ipv4.dns-search '~lab
 sleep 3; ping -c1 -W3 10.60.0.1 >/dev/null && echo 'B answers from the desktop'" ;;
 check)
     say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
-    one() { desk "sudo resolvectl flush-caches; a=\$(resolvectl query -4 pastebin.lab 2>/dev/null | awk '/pastebin.lab:/ {print \$2; exit}'); c=\$(curl -sk -o /dev/null -w '%{http_code}' --max-time 8 https://pastebin.lab/); echo \"pastebin.lab -> \$a, HTTP \$c\""; }
+    # by name, tried for up to a minute: a master that restarted learns a peer's address again only at the peer's
+    # next keepalive (25 s); what is said is the answer, the status and how long it took
+    one() { desk "t0=\$(date +%s); for i in \$(seq 1 12); do sudo resolvectl flush-caches; a=\$(resolvectl query -4 pastebin.lab 2>/dev/null | awk '/pastebin.lab:/ {print \$2; exit}'); c=\$(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 https://pastebin.lab/); [ \"\$c\" = 200 ] && break; sleep 2; done; echo \"pastebin.lab -> \$a, HTTP \$c after \$(( \$(date +%s) - t0 )) s\""; }
     say "A and B on: $(one)"
     bash "$here/engine-lab.sh" on 192.168.122.250 'sudo systemctl stop km-vpn-server.service' >/dev/null 2>&1 || true
     sleep 5
@@ -81,10 +85,10 @@ check)
     bash "$here/engine-lab.sh" on 192.168.122.250 'sudo systemctl start km-vpn-server.service' >/dev/null 2>&1 || true
     sleep 10
     say "A on again: $(one)"
-    labsh 192.168.122.251 'networkctl down kiwi-b' >/dev/null 2>&1 || true
+    bash "$here/engine-lab.sh" on 192.168.122.251 'sudo systemctl stop km-vpn-server.service' >/dev/null 2>&1 || true
     sleep 5
-    say "B's WireGuard down: $(one)"
-    labsh 192.168.122.251 'networkctl up kiwi-b; networkctl reconfigure kiwi-b' >/dev/null 2>&1 || true
+    say "B's VPN server stopped: $(one)"
+    bash "$here/engine-lab.sh" on 192.168.122.251 'sudo systemctl start km-vpn-server.service' >/dev/null 2>&1 || true
     sleep 10
     say "B on again: $(one)" ;;
 *) sed -n '2,13p' "$0"; exit 2 ;;

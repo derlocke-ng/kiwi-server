@@ -179,6 +179,29 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertIn("Endpoint = 203.0.113.77:51820", self.read("imported"))
         self.assertIn("its master vpn.test is at 203.0.113.77 now", self.read("logged"))
 
+    def test_a_second_master_gets_a_connection_of_its_own(self):
+        """docs/design/two-masters.md: the second master in use, a connection of its own with the same DNS priority
+        (the lab, 7 Dec 2026: a negative priority on one shut the other's DNS out)."""
+        import base64
+        import hashlib
+        conf_b = self.conf.replace("10.9.0.40/32", "10.10.0.40/32").replace("10.9.0.0/16", "10.10.0.0/16")
+        body = self.profile.decode().replace("vpn_mode split", "vpn_mode split\nvpn_b " + base64.b64encode(conf_b.encode()).decode()).encode()
+        self.w("profile", body.decode())
+        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
+        self.answer("profile " + hashlib.sha256(body).hexdigest())
+        self.run_agent()
+        nm = self.read("nm")
+        self.assertIn("kiwi-home-b.conf", nm)
+        self.assertIn("connection modify kiwi-home-b ipv4.never-default yes ipv4.dns-search ~.,~home ipv4.dns-priority -50", nm)
+        self.assertIn("connection modify kiwi-home ipv4.never-default yes ipv4.dns-search ~.,~home ipv4.dns-priority -50", nm)
+        self.assertIn("its VPN connection kiwi-home-b is made", self.read("logged"))
+        # gone from the profile: the connection it made goes
+        self.w("profile", self.profile.decode())
+        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", self.profile))
+        self.answer("profile " + hashlib.sha256(self.profile).hexdigest())
+        self.run_agent()
+        self.assertIn("connection delete kiwi-home-b", self.read("nm"))
+
     def test_the_status_for_the_app_holds_no_secret(self):
         self.answer()
         self.run_agent()

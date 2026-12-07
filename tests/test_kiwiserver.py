@@ -2044,7 +2044,7 @@ class TestModules(Base):
 
     def test_loader_and_resolution(self):
         ms = self.ms
-        self.assertEqual(len(ms.names()), 35)
+        self.assertEqual(len(ms.names()), 36)
         self.assertEqual(ms.resolve(["cloud"]), ["vpn-client", "reverse-proxy", "cloud"])
         self.assertEqual(ms.resolve(["dhcp-relay"]), ["dns", "dhcp-relay"])
         with self.assertRaises(KiwiError):
@@ -6946,6 +6946,29 @@ class TestStandby(Base):
             "store": {"role": "node", "node": {"vpn-client": {"wireguard_config": "secrets/wg.conf"}, "vpn_ip": "10.8.0.9",
                                                "preset": "minimal"}}}})
 
+    def test_two_masters_in_use_each_have_a_mesh_range_of_their_own(self):
+        """docs/design/two-masters.md: two masters, both in use, each a hub with its own mesh range."""
+        def two(mesh_b=None):
+            b = self.master()
+            if mesh_b:
+                b["mesh_subnet"] = mesh_b
+            return self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}), "hosts": {
+                "gate-b": {"role": "master", "target": "debian", "master": b},
+                "gate": {"role": "master", "target": "debian", "master": self.master()},
+                "store": {"role": "node", "node": {"vpn-client": {"wireguard_config": "secrets/wg.conf"}, "vpn_ip": "10.8.0.9",
+                                                   "preset": "minimal"}}}})
+        f = two("10.9.0.0/16")
+        self.assertEqual([h.name for h in f.masters()], ["gate", "gate-b"])          # the network's own range first
+        self.assertEqual((f.mesh_of(f.hosts["gate"]), f.mesh_of(f.hosts["gate-b"])), ("10.8.0.0/16", "10.9.0.0/16"))
+        self.assertEqual([e for e in f.errors if "mesh" in e], [])
+        same = two()                                                                  # both on the network's range
+        self.assertTrue([e for e in same.errors if "their mesh ranges overlap" in e and "hosts.gate-b.master.mesh_subnet" in e],
+                        same.errors)
+        self.assertTrue([e for e in two("10.8.128.0/17").errors if "overlap" in e])   # a part of the other's range
+        self.assertTrue([e for e in two("ten-nine").errors if "is not a range" in e])
+        # one master and its standby: one hub, nothing to check
+        self.assertEqual([h.name for h in self.fleet_with_standby().masters()], ["gate"])
+
     def test_a_standby_is_reached_at_its_own_address_never_at_its_masters(self):
         """Seen 2 Dec 2026: crumble-b, a standby that was off, was 'reached' at its master's name and
         public address, and its disk-key script ran on the master crumble."""
@@ -8768,6 +8791,120 @@ class TestManage(Base):
         return self.fleet({"defaults": self.base_defaults(),
                            "hosts": {"gate": {"role": "master", "master": self.master(**master_over)},
                                      "sh3": {"role": "node", "node": {"preset": "minimal"}}}})
+
+    def test_enroll_on_two_masters_in_use(self):
+        """docs/design/two-masters.md: a node and a device get a place on each master in use, a config per master:
+        NAME.conf for the network's first master, NAME@MASTER.conf for the other."""
+        a, b = FakeWgEasy("w"), FakeWgEasy("w")
+        self.addCleanup(a.stop)
+        self.addCleanup(b.stop)
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")},
+                                  "sh3": {"role": "node", "node": {"preset": "minimal"}}}})
+        api = "gate=%s,gate-b=%s" % (a.url, b.url)
+        rc, out, err = self.run_cli("enroll", f.path, "sh3", "--api", api)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(([c["name"] for c in a.clients], [c["name"] for c in b.clients]), (["sh3.kiwi"], ["sh3.kiwi"]))
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "secrets", "sh3.kiwi.conf")))
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "secrets", "sh3.kiwi@gate-b.conf")))
+        rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--api", api)
+        self.assertEqual(rc, 0, err)
+        for stem in ("annas-phone", "annas-phone@gate-b"):
+            self.assertTrue(os.path.isfile(os.path.join(self.tmp, "secrets", "devices", stem + ".conf")), stem)
+        # each in its master's range (the second master's settings put in its own range, as its render has them)
+        with open(os.path.join(self.tmp, "secrets", "devices", "annas-phone@gate-b.conf")) as fh:
+            self.assertRegex(fh.read(), r"Address = 10\.9\.")
+        # one master named: that one only
+        rc, out, err = self.run_cli("enroll", f.path, "laptop", "--api", b.url, "--master", "gate-b")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.tmp, "secrets", "devices"))),
+                         ["annas-phone.conf", "annas-phone@gate-b.conf", "laptop@gate-b.conf"])
+
+    def test_a_node_on_two_masters_gets_a_kernel_wireguard_interface_on_each(self):
+        """The mesh part (docs/design/two-masters.md): the node's place on each master by the kernel's WireGuard,
+        written as systemd-networkd files by kiwi/mesh.sh, from the configs both masters issued."""
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")},
+                                  "sh3": {"role": "node", "node": {"preset": "minimal", "modules": ["mesh"], "vpn_ip": "10.8.0.2"}}}})
+        sec = os.path.join(self.tmp, "secrets")
+        os.makedirs(sec, exist_ok=True)
+        for stem, addr, ep in (("sh3.kiwi", "10.8.0.2", "a.example:51820"), ("sh3.kiwi@gate-b", "10.9.0.2", "b.example:51820")):
+            write(os.path.join(sec, stem + ".conf"), "[Interface]\nPrivateKey = KEY%s\nAddress = %s/24\n[Peer]\nPublicKey = PUB%s\n"
+                  "PresharedKey = PSK%s\nAllowedIPs = 0.0.0.0/0\nEndpoint = %s\n" % (addr, addr, addr, addr, ep))
+            os.chmod(os.path.join(sec, stem + ".conf"), 0o600)
+        f = config.Fleet.load(f.path)
+        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+        h = f.hosts["sh3"]
+        role = r.prepare(h)
+        b = r.bundle(h, role)
+        self.assertEqual((h.module_settings["mesh"]["mesh_a"], h.module_settings["mesh"]["mesh_b"]), ("10.8.0.0/16", "10.9.0.0/16"))
+        files = {k: (v[0] if isinstance(v[0], str) else v[0].decode()) for k, v in b.files.items()}
+        self.assertIn("PrivateKey = KEY10.9.0.2", files["kiwi/mesh/b.conf"])
+        self.assertEqual(b.files["kiwi/mesh/b.conf"][1], 0o600)
+        self.assertIn("kn-mesh.service", b.units)
+        # the script, run against a folder of its own: the networkd files of both interfaces
+        root = os.path.join(self.tmp, "run")
+        os.makedirs(os.path.join(root, "kiwi", "mesh"))
+        for k in ("kiwi/mesh/a.conf", "kiwi/mesh/b.conf"):
+            write(os.path.join(root, k), files[k])
+        script = files["kiwi/mesh.sh"].replace(h.module_settings.get("_docker_dir", "") or "/home/core/docker", root)
+        script = re.sub(r"^dir=.*$", "dir=%s/kiwi/mesh" % root, script, flags=re.M)
+        bindir = os.path.join(self.tmp, "bin")
+        os.makedirs(bindir)
+        for cmd in ("systemctl", "networkctl", "ip"):
+            write(os.path.join(bindir, cmd), "#!/bin/sh\nexit 0\n")
+            os.chmod(os.path.join(bindir, cmd), 0o755)
+        write(os.path.join(bindir, "install"), '#!/bin/sh\nwhile [ $# -gt 2 ]; do shift; done\ncp "$1" "$2"\n')
+        os.chmod(os.path.join(bindir, "install"), 0o755)
+        write(os.path.join(root, "mesh.sh"), script)
+        net = os.path.join(self.tmp, "network")
+        r2 = subprocess.run(["bash", os.path.join(root, "mesh.sh")], env=dict(os.environ, PATH=bindir + ":" + os.environ["PATH"],
+                            KIWI_MESH_NETWORKD=net), capture_output=True, text=True)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        b_net = util.read_text(os.path.join(net, "50-kiwi-mesh-b.network"))
+        self.assertIn("Address=10.9.0.2/32", b_net)
+        self.assertIn("Destination=10.9.0.0/16\nPreferredSource=10.9.0.2", b_net)     # its own range, from its address there
+        b_dev = util.read_text(os.path.join(net, "50-kiwi-mesh-b.netdev"))
+        for line in ("Name=kiwi-mesh-b", "PublicKey=PUB10.9.0.2", "Endpoint=b.example:51820", "AllowedIPs=10.9.0.0/16"):
+            self.assertIn(line, b_dev)
+        self.assertNotIn("0.0.0.0/0", b_dev)                                        # the machine's own Internet stays
+        self.assertNotIn("KEY10.9.0.2", b_dev)                                      # the key in a file of its own
+        self.assertEqual(util.read_text(os.path.join(net, "kiwi-mesh-b.key")), "KEY10.9.0.2")
+        self.assertIn("Address=10.8.0.2/32", util.read_text(os.path.join(net, "50-kiwi-mesh-a.network")))
+
+    def test_a_second_master_puts_the_vpn_servers_settings_in_its_own_range(self):
+        """The network's VPN server settings are written for its range; a second master in use puts them at the same
+        places in its own (lab, 7 Dec 2026: gateb gave its first client 10.59.0.2, an address of the other range)."""
+        vs = {"server_ip": "10.8.0.1", "wg_subnet": "10.8.0.0/24", "wg_default_address": "10.8.0.x",
+              "groups": {"family": {"subnet": "10.8.5.0/24", "reach": ["apps"]}}}
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16", "vpn-server": vs}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
+        cli.master_range_settings(f, f.hosts["gate-b"])
+        got = f.hosts["gate-b"].role_settings_raw["vpn-server"]
+        self.assertEqual((got["server_ip"], got["wg_subnet"], got["wg_default_address"], got["groups"]["family"]["subnet"]),
+                         ("10.9.0.1", "10.9.0.0/24", "10.9.0.x", "10.9.5.0/24"))
+        cli.master_range_settings(f, f.hosts["gate"])                      # the first master: as written
+        self.assertEqual(f.hosts["gate"].role_settings_raw["vpn-server"]["server_ip"], "10.8.0.1")
+
+    def test_each_masters_pihole_answers_in_its_own_range(self):
+        """docs/design/two-masters.md: names answered by the master asked. The second master's records carry each
+        machine's address in its own range; the first master's stay as they are."""
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")},
+                                  "sh3": {"role": "node", "node": {"preset": "minimal"}}}})
+        sec = os.path.join(self.tmp, "secrets")
+        os.makedirs(sec, exist_ok=True)
+        write(os.path.join(sec, "sh3.kiwi.conf"), "[Interface]\nAddress = 10.8.0.2/24\n")
+        write(os.path.join(sec, "sh3.kiwi@gate-b.conf"), "[Interface]\nAddress = 10.9.0.2/24\n")
+        f = config.Fleet.load(f.path)
+        records = [("10.8.0.2", "sh3.kiwi"), ("10.8.0.2", "cloud.sh3.kiwi"), ("10.8.0.7", "elsewhere.kiwi")]
+        self.assertEqual(cli.records_for_master(f, f.hosts["gate-b"], records),
+                         [("10.9.0.2", "sh3.kiwi"), ("10.9.0.2", "cloud.sh3.kiwi"), ("10.8.0.7", "elsewhere.kiwi")])
+        self.assertEqual(cli.records_for_master(f, f.hosts["gate"], records), records)
 
     def test_enroll_a_node_then_devices(self):
         api = FakeWgEasy("w")
@@ -11604,6 +11741,9 @@ class TestAddress(Base):
         self.assertIsNone(addressmod.wanted(self.host({"dhcp": False})))
         self.assertEqual(addressmod.wanted(self.host({"dhcp": False, "address": "192.168.1.30", "gateway": "192.168.1.1",
                                                       "dns": ["9.9.9.9"]})), ("192.168.1.30/24", "192.168.1.1", ["9.9.9.9"]))
+        # no name server named: the router, as the install media have it (a machine without one resolved nothing)
+        self.assertEqual(addressmod.wanted(self.host({"dhcp": False, "address": "192.168.1.30/24", "gateway": "192.168.1.1"})),
+                         ("192.168.1.30/24", "192.168.1.1", ["192.168.1.1"]))
 
     def settle(self, has, answers_new=True, can=True):
         ran, said = [], []
@@ -11706,7 +11846,7 @@ class TestCli(Base):
         self.assertEqual(data["base"], json.loads(json.dumps(formmod.BASE_GROUPS)))
         self.assertEqual(data["base"][0][1][0]["path"], ["hostname"])
         rc, out, _ = self.run_cli("modules", "--porcelain")
-        self.assertEqual(len(json.loads(out)["modules"]), 35)
+        self.assertEqual(len(json.loads(out)["modules"]), 36)
         rc, out, _ = self.run_cli("targets", "--porcelain")
         self.assertEqual(set(json.loads(out)["targets"]), {"coreos", "ucore", "debian", "armbian", "coreos-ram"})
 

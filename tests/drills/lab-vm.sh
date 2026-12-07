@@ -1,46 +1,41 @@
 #!/usr/bin/env bash
-# A lab on a VM host for what Add a machine does to machines that run already (2 Dec 2026): an
-# isolated network kiwi-lab (10.79.0.0/24, no forwarding, no route to the home LAN; the VM host at
-# .254 is the jump host), an OpenWrt router in it (its LAN 10.79.0.1 serves DHCP there, its WAN on
-# the host's NAT network `default` for the Internet) and a Debian 13 machine behind it (10.79.0.20,
-# a root password and a sudo user `lab` with the same password). Nothing of it is on the home LAN.
+# A lab on a VM host for what kiwi-server does to machines that run already, and for the engine's proof
+# (docs/design/engine.md): virtual machines only, nothing of it on the home LAN.
+#
+#   kiwi-lab     an isolated network, 10.79.0.0/24, no forwarding; the VM host at .254 is the jump host
+#   router       OpenWrt: its LAN 10.79.0.1 serves DHCP in kiwi-lab, its WAN is on the host's NAT network
+#                `default` (192.168.122.0/24) for the Internet
+#   Debian 13    cloud images, each with a root password and a sudo user `lab` with the same password:
+#                  gate   192.168.122.250   on `default`: the side a rented master stands on
+#                  ctl    10.79.0.20        behind the router
+#                  deb2   10.79.0.21        behind the router
+#                (LAB_DEBS: "NAME:NETWORK:ADDRESS:GATEWAY:MEMORY-MB ...")
 #
 #   tests/drills/lab-vm.sh up|down|status [VMHOST]
-#   tests/drills/lab-vm.sh router|deb COMMAND [VMHOST]     (a command as root there, by its password)
+#   tests/drills/lab-vm.sh sh ADDRESS COMMAND [VMHOST]     a command as root there, by its password
+#   tests/drills/lab-vm.sh router COMMAND [VMHOST]         the same on the router
 #
-# Then, from this computer, through the jump host:
-#   KIWI_SSH_JUMP=sh3 kiwi-server openwrt FLEET --router lab-router --apply root@10.79.0.1 --password-stdin
-#   KIWI_SSH_JUMP=sh3 kiwi-server add FLEET node labdeb --take-over lab@10.79.0.20 --password-stdin --gateway 10.79.0.1
-# Tried 2 Dec 2026: the router onto the VPN (its LAN resolves and reaches the master), the Debian machine taken over.
-# (the password on stdin: LAB_PASSWORD, a test value). `down` removes the VMs, their disks and the network.
-# Downloads, onto the VM host only: OpenWrt's x86-64 image (~12 MB, downloads.openwrt.org) and Debian 13's
-# cloud image (~350 MB, cloud.debian.org), each once.
+# From this computer everything goes through the jump host: KIWI_SSH_JUMP=sh3 kiwi-server ...
+# The password (LAB_PASSWORD) is a test value. `down` removes the VMs, their disks and the network; the
+# downloaded images stay. Downloads, onto the VM host only, each once: OpenWrt's x86-64 image (~12 MB,
+# downloads.openwrt.org) and Debian 13's cloud image (~350 MB, cloud.debian.org).
+# Tried 2 Dec 2026: the router onto a VPN (its LAN resolves and reaches the master), a Debian machine taken over.
 set -u
-cmd=${1:?up, down or status}; VMHOST=${2:-sh3}
+cmd=${1:?up, down, status, sh or router}
 D=/mnt/nvme_2tb/share/virt/kiwi-lab
 PW=${LAB_PASSWORD:-kiwilab1}                  # a test value: short, the same on every keyboard layout
+DEBS=${LAB_DEBS:-"gate:default:192.168.122.250:192.168.122.1:2048 ctl:kiwi-lab:10.79.0.20:10.79.0.1:3072 deb2:kiwi-lab:10.79.0.21:10.79.0.1:2048"}
 say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
-on() { ssh -o BatchMode=yes -o ConnectTimeout=15 "$VMHOST" "$@"; }
 V="virsh -c qemu:///system"
 
 case $cmd in
-down)
-    on "$V destroy kiwi-lab-router; $V undefine kiwi-lab-router --remove-all-storage; $V destroy kiwi-lab-deb; \
-        $V undefine kiwi-lab-deb --remove-all-storage --nvram; $V net-destroy kiwi-lab; $V net-undefine kiwi-lab; \
-        rm -f $D/router.qcow2 $D/deb.qcow2 $D/seed.iso $D/router.serial $D/deb.serial $D/deb.console" >/dev/null 2>&1
-    say "the lab is gone (the downloaded images stay in $D on $VMHOST)"
-    exit 0 ;;
-status)
-    on "$V net-info kiwi-lab 2>/dev/null | grep -E 'Name|Active'; $V list --all | grep kiwi-lab"
-    exit 0 ;;
-router|deb)
-    # a command as root on the lab's router or Debian machine, by its password (LAB_PASSWORD) through the
-    # launcher as askpass: never a terminal prompt, never the desktop's password dialog
-    #   tests/drills/lab-vm.sh router 'wg show' [VMHOST]
-    what=$cmd; cmd=${2:?a command}; VMHOST=${3:-sh3}
-    addr=10.79.0.1; [ "$what" = deb ] && addr=10.79.0.20
+sh|router)
+    # a command as root on a lab machine, by its password through the launcher as askpass: never a
+    # terminal prompt, never the desktop's password dialog
+    if [ "$cmd" = router ]; then addr=10.79.0.1; run=${2:?a command}; VMHOST=${3:-sh3}
+    else addr=${2:?its address}; run=${3:?a command}; VMHOST=${4:-sh3}; fi
     top=$(cd "$(dirname "$0")/../.." && pwd)
-    printf '%s\n' "$PW" | env -u DISPLAY -u WAYLAND_DISPLAY KIWI_SERVER_BIN="$top/bin/kiwi-server" python3 - "$top" "$VMHOST" "$addr" "$cmd" <<'PY'
+    prog=$(cat <<'PY'
 import sys, subprocess, tempfile
 sys.path.insert(0, sys.argv[1] + "/lib")
 from kiwiserver import remote
@@ -49,12 +44,30 @@ with tempfile.TemporaryDirectory(dir=remote.ram_folder()) as t:
     r = subprocess.run(["ssh", "-o", "ConnectTimeout=15", "-o", "ProxyJump=" + sys.argv[2], "-o", "StrictHostKeyChecking=accept-new",
                         "-o", "UserKnownHostsFile=" + t + "/kh", "-o", "NumberOfPasswordPrompts=1", "-o", "IdentitiesOnly=yes",
                         "-o", "PubkeyAuthentication=no", "root@" + sys.argv[3], sys.argv[4]],
-                       env=remote.askpass_env(pw, t), stdin=subprocess.DEVNULL, timeout=300)
+                       env=remote.askpass_env(pw, t), stdin=subprocess.DEVNULL, timeout=600)
 sys.exit(r.returncode)
 PY
+)
+    printf '%s\n' "$PW" | env -u DISPLAY -u WAYLAND_DISPLAY KIWI_SERVER_BIN="$top/bin/kiwi-server" python3 -c "$prog" "$top" "$VMHOST" "$addr" "$run"
     exit $? ;;
+esac
+
+VMHOST=${2:-sh3}
+on() { ssh -o BatchMode=yes -o ConnectTimeout=15 "$VMHOST" "$@"; }
+answers() { on "timeout 6 bash -c 'exec 3<>/dev/tcp/$1/22; head -c 4 <&3' 2>/dev/null | grep -q SSH"; }
+
+case $cmd in
+down)
+    on "for d in \$($V list --all --name | grep '^kiwi-lab-'); do $V destroy \$d; $V undefine \$d --remove-all-storage --nvram || $V undefine \$d --remove-all-storage; done
+        $V net-destroy kiwi-lab; $V net-undefine kiwi-lab
+        rm -f $D/*.serial $D/*.console $D/seed*.iso $D/router.qcow2; rm -rf $D/seed $D/seed-*" >/dev/null 2>&1
+    say "the lab is gone (the downloaded images stay in $D on $VMHOST)"
+    exit 0 ;;
+status)
+    on "$V net-info kiwi-lab 2>/dev/null | grep -E 'Name|Active'; $V list --all | grep kiwi-lab"
+    exit 0 ;;
 up) ;;
-*) echo "up, down, status, router or deb" >&2; exit 2 ;;
+*) echo "up, down, status, sh or router" >&2; exit 2 ;;
 esac
 
 on "mkdir -p $D" || exit 1
@@ -95,20 +108,19 @@ s.close()
 PY" || { say "FAIL the router's console"; exit 1; }
     sleep 10
 fi
-if on "timeout 6 bash -c 'exec 3<>/dev/tcp/10.79.0.1/22; head -c 4 <&3' 2>/dev/null | grep -q SSH"; then
-    say "PASS the router answers SSH at 10.79.0.1"
-else
-    say "FAIL the router does not answer SSH at 10.79.0.1"; exit 1
-fi
+if answers 10.79.0.1; then say "PASS the router answers SSH at 10.79.0.1"; else say "FAIL the router does not answer SSH at 10.79.0.1"; exit 1; fi
 
-# ---- the Debian machine: Debian 13's cloud image, a NoCloud seed with its address and passwords
-if ! on "$V dominfo kiwi-lab-deb" >/dev/null 2>&1; then
-    on "set -e; cd $D
-        [ -f debian-13.qcow2 ] || curl -fsSLo debian-13.qcow2 https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2
-        cp debian-13.qcow2 deb.qcow2 && qemu-img resize deb.qcow2 20G >/dev/null
-        mkdir -p seed && cd seed
-        printf 'instance-id: kiwi-lab-deb\nlocal-hostname: labdeb\n' > meta-data
-        cat > user-data <<UD
+# ---- the Debian machines: Debian 13's cloud image, a NoCloud seed with its address and passwords
+on "set -e; cd $D; [ -f debian-13.qcow2 ] || curl -fsSLo debian-13.qcow2 https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2" \
+    || { say "FAIL Debian's image"; exit 1; }
+for spec in $DEBS; do
+    IFS=: read -r name net addr gw mem <<<"$spec"
+    if ! on "$V dominfo kiwi-lab-$name" >/dev/null 2>&1; then
+        on "set -e; cd $D
+            cp debian-13.qcow2 $name.qcow2 && qemu-img resize $name.qcow2 20G >/dev/null
+            rm -rf seed-$name && mkdir seed-$name && cd seed-$name
+            printf 'instance-id: kiwi-lab-$name\nlocal-hostname: lab-$name\n' > meta-data
+            cat > user-data <<UD
 #cloud-config
 ssh_pwauth: true
 disable_root: false
@@ -125,22 +137,22 @@ write_files:
 runcmd:
   - [systemctl, restart, ssh]
 UD
-        cat > network-config <<NC
+            cat > network-config <<NC
 version: 2
 ethernets:
   lab0:
     match: {name: \"e*\"}
-    addresses: [10.79.0.20/24]
-    routes: [{to: default, via: 10.79.0.1}]
-    nameservers: {addresses: [10.79.0.1]}
+    addresses: [$addr/24]
+    routes: [{to: default, via: $gw}]
+    nameservers: {addresses: [$gw]}
 NC
-        xorriso -as mkisofs -quiet -output ../seed.iso -volid cidata -joliet -rock user-data meta-data network-config
-        cd .. && virt-install --connect qemu:///system --name kiwi-lab-deb --memory 2048 --vcpus 2 --cpu host-passthrough --boot uefi --import \
-            --disk path=$D/deb.qcow2,bus=virtio --disk path=$D/seed.iso,device=cdrom --osinfo linux2022 \
-            --graphics none --noautoconsole --network network=kiwi-lab,model=virtio \
-            --serial unix,path=$D/deb.serial,mode=bind >/dev/null
-        # its console, recorded from its start into a file of ours (the socket is qemu's)
-        nohup python3 -c 'import socket,sys,time
+            xorriso -as mkisofs -quiet -output ../seed-$name.iso -volid cidata -joliet -rock user-data meta-data network-config
+            cd .. && virt-install --connect qemu:///system --name kiwi-lab-$name --memory $mem --vcpus 2 --cpu host-passthrough --boot uefi --import \
+                --disk path=$D/$name.qcow2,bus=virtio --disk path=$D/seed-$name.iso,device=cdrom --osinfo linux2022 \
+                --graphics none --noautoconsole --network network=$net,model=virtio \
+                --serial unix,path=$D/$name.serial,mode=bind >/dev/null
+            # its console, recorded from its start into a file of ours (the socket is qemu's)
+            nohup python3 -c 'import socket,sys,time
 s=socket.socket(socket.AF_UNIX)
 for i in range(50):
     try: s.connect(sys.argv[1]); break
@@ -149,13 +161,15 @@ f=open(sys.argv[2],\"ab\")
 while True:
     d=s.recv(4096)
     if not d: break
-    f.write(d); f.flush()' $D/deb.serial $D/deb.console >/dev/null 2>&1 &" || { say "FAIL the Debian VM"; exit 1; }
-    say "Debian 13 started at 10.79.0.20"
-fi
-n=30
-while [ "$n" -gt 0 ]; do
-    on "timeout 6 bash -c 'exec 3<>/dev/tcp/10.79.0.20/22; head -c 4 <&3' 2>/dev/null | grep -q SSH" && break
-    sleep 10; n=$((n - 1))
+    f.write(d); f.flush()' $D/$name.serial $D/$name.console >/dev/null 2>&1 &" || { say "FAIL the Debian VM $name"; exit 1; }
+        say "Debian 13 '$name' started at $addr ($net)"
+    fi
 done
-[ "$n" -gt 0 ] && say "PASS the Debian machine answers SSH at 10.79.0.20" || { say "FAIL the Debian machine does not answer at 10.79.0.20 (its console: $D/deb.console on $VMHOST)"; exit 1; }
-say "the lab is up: KIWI_SSH_JUMP=$VMHOST; router root@10.79.0.1, Debian lab@10.79.0.20 / root@10.79.0.20 (LAB_PASSWORD)"
+for spec in $DEBS; do
+    IFS=: read -r name net addr gw mem <<<"$spec"
+    n=30
+    while [ "$n" -gt 0 ]; do answers "$addr" && break; sleep 10; n=$((n - 1)); done
+    if [ "$n" -gt 0 ]; then say "PASS $name answers SSH at $addr"
+    else say "FAIL $name does not answer at $addr (its console: $D/$name.console on $VMHOST)"; exit 1; fi
+done
+say "the lab is up: KIWI_SSH_JUMP=$VMHOST; the router root@10.79.0.1, Debian lab@ADDRESS or root@ADDRESS (LAB_PASSWORD)"

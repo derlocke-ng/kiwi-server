@@ -36,6 +36,7 @@ then sets up and maintains each machine over SSH. Its command is
 | [The control plane](design/control-plane.md) | where kiwi-server is going |
 | [A master in RAM](design/ram-master.md) | `target: coreos-ram` |
 | [Federation](design/federation.md) | two networks sharing services |
+| [Two masters, both in use](design/two-masters.md) | two hubs with their own ranges and exits; the network stays up when one is down (being built) |
 | [Groups of the home network](design/lans.md) | a subnet or VLAN at home given what it may reach |
 | [Recovery](design/recovery.md) | what runs by itself when something breaks, and what is planned |
 | [People's computers as clients](design/clients.md) | desktops, laptops and pentest systems known and kept by the network (designed) |

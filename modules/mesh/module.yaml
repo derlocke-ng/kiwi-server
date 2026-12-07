@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: mesh
   title: Mesh (the machine's own WireGuard)
-  version: 0.1.0
+  version: 0.2.0
   description: "The machine's place on each master in use, by the kernel's WireGuard (systemd-networkd): an interface per master, the address and route of its range. For a network with two masters in use (docs/design/two-masters.md)."
   category: network
   node_types: [node]
@@ -19,10 +19,12 @@ network:
 templates:
   mesh_script: mesh.sh.j2
   systemd_service: kn-mesh.service.j2
+  watch_service: kn-mesh-watch.service.j2
 
 outputs:
   mesh_script: { path: "kiwi/mesh.sh", mode: 0755 }
   systemd_service: { kind: host_unit, name: kn-mesh.service }
+  watch_service: { kind: host_unit, name: kn-mesh-watch.service }
   config_a: { path: "kiwi/mesh/a.conf", mode: 0600 }
   config_b: { path: "kiwi/mesh/b.conf", mode: 0600 }
 

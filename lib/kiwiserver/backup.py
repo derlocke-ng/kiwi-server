@@ -640,6 +640,38 @@ def put_back_wireguard(host, tgt, runner=subprocess.run):
     return b"restored" in out
 
 
+def give_key(host, tgt, client, private, public, runner=subprocess.run):
+    """A client of this master's wg-easy gets the key it has on the network's first master
+    (docs/design/two-masters.md): a phone's one config then reaches both. wg-easy has no call for
+    a client's key, so its state file is changed and the VPN server started again (its peers are
+    back within seconds; the other master carries the network meanwhile). False when it had it."""
+    f = _wireguard_file(host)
+    out = remote.run(tgt, "cat %s" % shlex.quote(f), runner=runner)
+    try:
+        state = json.loads(out)
+        clients = state["clients"]
+    except (ValueError, KeyError, TypeError):
+        raise KiwiError("%s: its VPN server's state is not wg-easy's" % host.name)
+    mine = [c for c in clients.values() if c.get("name") == client]
+    if not mine:
+        raise KiwiError("%s: its VPN server has no client called %s" % (host.name, client))
+    c = mine[0]
+    if c.get("privateKey") == private and c.get("publicKey") == public:
+        return False
+    if any(x is not c and x.get("publicKey") == public for x in clients.values()):
+        raise KiwiError("%s: another client there has the key of %s" % (host.name, client))
+    c["privateKey"], c["publicKey"] = private, public
+    c["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+    q = shlex.quote(f)
+    script = ('cat > %s.new\nchmod --reference=%s %s.new 2>/dev/null || chmod 600 %s.new\nmv %s.new %s\n'
+              'systemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
+              'echo given' % (q, q, q, q, q, q))
+    done = remote.run(tgt, script, (json.dumps(state, indent=2) + "\n").encode(), runner=runner)
+    if b"given" not in done:
+        raise KiwiError("%s: the key was not written" % host.name)
+    return True
+
+
 def keep_wireguard(host, tgt, runner=subprocess.run):
     """The machine's state into the fleet's secrets, when there is one worth keeping. Never a
     standby's: the master's peers are the ones it carries."""

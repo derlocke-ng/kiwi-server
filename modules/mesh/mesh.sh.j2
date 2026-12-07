@@ -5,6 +5,23 @@
 # address in that range (a master drops what comes from the other's). The machine's own Internet stays
 # as it is. Run before the stack (kn-mesh.service) and again with every apply.
 set -euo pipefail
+if [ "${1:-}" = watch ]; then
+    # kn-mesh-watch.service: a packet to each master every 10 s. WireGuard shakes hands anew when what it
+    # sent gets no answer within 15 s; keepalives alone do not count. A master whose VPN server started
+    # again knows no session and, for a machine behind a NAT, no address: without this it waits for the
+    # machine's next key renewal (up to 2 minutes, lab 7 Dec 2026). The ranges are read from the routes.
+    while :; do
+        for p in /sys/class/net/kiwi-mesh-*; do
+            [ -e "$p" ] || continue; ifc=${p##*/}
+            r=$(ip -4 route show dev "$ifc" 2>/dev/null | awk '$1 ~ /\// {print $1; exit}')
+            [ -n "$r" ] || continue
+            n=${r%/*}; to=${n%.*}.$(( ${n##*.} + 1 ))       # the master: the range's first address
+            if command -v ping >/dev/null; then ping -c 1 -W 2 -I "$ifc" "$to" >/dev/null 2>&1 || true
+            else (echo > "/dev/udp/$to/9") 2>/dev/null || true; fi
+        done
+        sleep 10
+    done
+fi
 dir={{ docker_dir }}/kiwi/mesh
 net=${KIWI_MESH_NETWORKD:-/etc/systemd/network}
 changed=0

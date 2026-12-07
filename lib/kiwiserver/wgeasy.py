@@ -121,3 +121,87 @@ def split_tunnel(config_text, allowed):
     if not done:
         raise KiwiError("the config has no AllowedIPs line")
     return "\n".join(out) + "\n"
+
+
+def _sections(config_text):
+    """[(section, [(key, value)])] of a WireGuard config, comments and empty lines left out."""
+    out = []
+    for line in config_text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            out.append((line[1:-1], []))
+        elif "=" in line and out:
+            k, v = line.split("=", 1)
+            out[-1][1].append((k.strip(), v.strip()))
+    return out
+
+
+def private_key(config_text):
+    """The PrivateKey of a client config, or ''."""
+    for name, pairs in _sections(config_text):
+        if name == "Interface":
+            return next((v for k, v in pairs if k == "PrivateKey"), "")
+    return ""
+
+
+def public_key(private):
+    """The WireGuard public key of a private key (base64)."""
+    import base64
+    from .federation import _x25519_base
+    try:
+        raw = base64.b64decode(private, validate=True)
+    except ValueError:
+        raw = b""
+    if len(raw) != 32:
+        raise KiwiError("not a WireGuard private key")
+    return base64.b64encode(_x25519_base(raw)).decode()
+
+
+def with_key(config_text, private):
+    """The config with another PrivateKey line."""
+    return re.sub(r"(?m)^(\s*PrivateKey\s*=\s*).*$", lambda m: m.group(1) + private, config_text, count=1)
+
+
+def join_configs(parts):
+    """One config for a device on several masters (docs/design/two-masters.md): [(config, mesh)]
+    with the exit's master first, each config issued by its master with the same key. One
+    [Interface] with an address in each master's range (the range's size, so that what goes to a
+    range leaves from the address there: a master drops what comes from the other one's range),
+    every DNS server, the smallest MTU; one [Peer] per master. The first keeps what its config
+    sends through it (the Internet too, for a device that sends everything); the others their
+    range only."""
+    key, addresses, dns, mtus, peers = None, [], [], [], []
+    for i, (text, mesh) in enumerate(parts):
+        secs = _sections(text)
+        iface = next((p for n, p in secs if n == "Interface"), None)
+        peer = next((p for n, p in secs if n == "Peer"), None)
+        if iface is None or peer is None:
+            raise KiwiError("a config without [Interface] or [Peer]")
+        k = next((v for n, v in iface if n == "PrivateKey"), "")
+        if key is None:
+            key = k
+        elif k != key:
+            raise KiwiError("the masters gave the device different keys")
+        net = ipaddress.ip_network(mesh, strict=False)
+        for n, v in iface:
+            if n == "Address":
+                for a in (x.strip() for x in v.split(",") if x.strip()):
+                    ip = ipaddress.ip_interface(a).ip
+                    addresses.append("%s/%d" % (ip, net.prefixlen) if ip in net else a)
+            elif n == "DNS":
+                dns += [x.strip() for x in v.split(",") if x.strip() and x.strip() not in dns]
+            elif n == "MTU":
+                mtus.append(int(v))
+        if i:
+            peer = [(n, str(net) if n == "AllowedIPs" else v) for n, v in peer]
+        peers.append(peer)
+    lines = ["[Interface]", "PrivateKey = %s" % key, "Address = %s" % ", ".join(dict.fromkeys(addresses))]
+    if dns:
+        lines.append("DNS = %s" % ", ".join(dns))
+    if mtus:
+        lines.append("MTU = %d" % min(mtus))
+    for peer in peers:
+        lines += [""] + ["[Peer]"] + ["%s = %s" % kv for kv in peer]
+    return "\n".join(lines) + "\n"

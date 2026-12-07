@@ -3,14 +3,14 @@
 ## Unreleased
 
 - **How a desktop is installed, on its page.** *Settings*, *How it is installed*: its system,
-  keyboard, time zone, language, the disk it goes on, who keeps its disk's key, its network (DHCP or
+  keyboard, time zone, language, the disk it goes on, who keeps its LUKS password, its network (DHCP or
   a fixed address), a Wi-Fi it joins and the IT department's SSH key. *Install media* makes them from
   these, in the app too.
-- **The network keeps a desktop's disk key, by default.** The stick encrypts with a one-time key;
-  after the join the agent puts the network's key in its place and binds the rings with it. Phoenix
-  is bound at the install and opens by the rings from its first start; Bluefin and Silverblue ask
-  once, at their first start, for the one-time key the page shows. "Its person types a passphrase of
-  their own" stays as the other choice.
+- **The network keeps a desktop's LUKS password, by default.** One password, 16 lowercase letters
+  and digits that are the same on every keyboard layout, on the desktop's *Overview*. The stick
+  encrypts with it and the agent binds the rings with it. Phoenix is bound at the install and opens by
+  the rings from its first start; Bluefin and Silverblue ask for the password once, at their first
+  start. "Its person sets the LUKS password at the install" stays as the other choice.
 - **Managed computers: people of the network's accounts log in** (tried for the first time in a
   virtual machine, 7 Dec 2026, which found three faults): Kanidm's lookups replaced only the first
   `sss` of each line, which stands in authselect's unused with-tlog branch; the account checks

@@ -6468,7 +6468,7 @@ class Window(Adw.ApplicationWindow):
         """A machine left out of a replacement under way: gone for good, or about to be installed anew."""
         body = {"ssh": "Its old key stops working when the others are done. Only for a machine that is gone or will be "
                        "installed anew.",
-                "ring": "It opens with the old disk keys until they go, then only with its key at the console."}.get(
+                "ring": "It opens with the old disk keys until they go, then only with its LUKS password."}.get(
                     kind, "It takes the new secrets at its next update.")
         dlg = Adw.AlertDialog(heading="Leave %s out?" % host, body=body)
         dlg.add_response("cancel", "Cancel")
@@ -7739,7 +7739,7 @@ class Window(Adw.ApplicationWindow):
         sysrow.set_selected(keys.index(inst["system"]) if inst["system"] in keys else 0)
         sysrow.connect("notify::selected", lambda r_, _p: set_install(system=keys[r_.get_selected()]))
         ins.add(sysrow)
-        for key, title in (("keymap", "Its keyboard (us, de, fr…)"), ("timezone", "Its time zone"), ("lang", "Its language")):
+        for key, title in (("keymap", "Keyboard layout (us, de, fr…)"), ("timezone", "Its time zone"), ("lang", "Its language")):
             e = Adw.EntryRow(title=title, text=str(inst[key]), show_apply_button=True)
             e.connect("apply", lambda r_, key=key: set_install(**{key: r_.get_text()}))
             ins.add(e)
@@ -7747,9 +7747,8 @@ class Window(Adw.ApplicationWindow):
                             show_apply_button=True)
         disk.connect("apply", lambda r_: set_install(disk=r_.get_text()))
         ins.add(disk)
-        dk = Adw.SwitchRow(title="The network keeps its disk's key", active=inst["disk_key"] == "network",
-                           subtitle="Its rings open it from the first start. Off: its person types a passphrase of their own "
-                                    "at the install")
+        dk = Adw.SwitchRow(title="The network keeps its LUKS password", active=inst["disk_key"] == "network",
+                           subtitle="The rings open the disk. Off: its person sets the password at the install")
         dk.connect("notify::active", lambda r_, _p: set_install(disk_key="network" if r_.get_active() else "own"))
         ins.add(dk)
         net = inst["network"] if isinstance(inst["network"], dict) else {}
@@ -7766,8 +7765,8 @@ class Window(Adw.ApplicationWindow):
             e.connect("apply", set_net)
             ins.add(e)
         wifi = inst.get("wifi") or {}
-        ssid = Adw.EntryRow(title="A Wi-Fi it joins (empty: a cable)", text=wifi.get("ssid", ""), show_apply_button=True)
-        wpw = Adw.PasswordEntryRow(title="Its password" + (" (kept: type to change it)" if wifi.get("password") else ""),
+        ssid = Adw.EntryRow(title="Wi-Fi SSID (empty: a cable)", text=wifi.get("ssid", ""), show_apply_button=True)
+        wpw = Adw.PasswordEntryRow(title="Wi-Fi password" + (" (kept: type to change it)" if wifi.get("password") else ""),
                                    show_apply_button=True)
 
         def set_wifi(*_a):
@@ -7778,7 +7777,7 @@ class Window(Adw.ApplicationWindow):
         wpw.connect("apply", set_wifi)
         ins.add(ssid)
         ins.add(wpw)
-        adm = Adw.EntryRow(title="An SSH key that may log in as its admin (the IT department)", text=str(inst.get("admin_key") or ""),
+        adm = Adw.EntryRow(title="SSH key of the IT department (logs in as kiwi)", text=str(inst.get("admin_key") or ""),
                            show_apply_button=True)
         adm.connect("apply", lambda r_: set_install(admin_key=r_.get_text()))
         ins.add(adm)

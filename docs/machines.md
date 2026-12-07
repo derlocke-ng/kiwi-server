@@ -35,7 +35,7 @@ there.
   needed for the install; Ignition is embedded for the installed system.
   The disk is encrypted: with the machine's rings when they answer at
   build time, else with its TPM standing in until the first apply binds the
-  rings (or leaves the key for its screen). The install checks for a TPM 2.0
+  rings (or leaves its LUKS password). The install checks for a TPM 2.0
   and 4 GB of memory first and stops with what to do when one is missing;
   `encryption: false` on the machine installs it plain, by choice, and every
   page says so afterwards (docs/design/encryption.md).
@@ -492,18 +492,18 @@ clients:
 
 **A new computer from a stick:** its page, *Settings*, *How it is installed* says what its install
 media are made with: its system, keyboard, time zone and language, the disk it goes on (every disk,
-or one), who keeps its disk's key, its network (from the router, or a fixed address), a Wi-Fi it
+or one), who keeps its LUKS password, its network (from the router, or a fixed address), a Wi-Fi it
 joins, and an SSH key for the IT department. Then its menu, *Install media*, *Make them*, and *Fetch
 the install media*; write the file to a USB stick. The control node makes them.
 
-**Its disk's key.** By default the network keeps it: the stick encrypts the disk with a one-time
-key, and once the computer joined, its agent puts the network's key in that key's place and binds
-the disk to the network's rings, so nobody types anything. Phoenix Desktop has clevis in its boot
-system: its disk is bound at the install and opens by the rings from its first start. Bluefin and
-Silverblue get clevis with their first profile, so at their first start, and only then, the disk
-asks for the one-time key: its page shows it (*Overview*, *Its disk's keys*), with the network's key
-for when no ring answers. Or its person keeps the key: they type a passphrase of their own at the
-install, and bind the disk to the rings later in Kiwi Agent (*Bind…*). On a computer with kiwi-server, `kiwi-server client iso` makes the same media, which install
+**Its LUKS password.** By default the network keeps it: 16 lowercase letters and digits, the same
+on every keyboard layout, shown on its *Overview*. The stick encrypts the disk with it, and the
+agent binds the disk to the network's rings with it, so nobody types anything. Phoenix Desktop has
+clevis in its boot system: its disk is bound at the install and opens by the rings from its first
+start. Bluefin and Silverblue get clevis with their first profile, so at their first start, and
+only then, they ask for the LUKS password. It stays valid: where no ring answers, it opens the disk.
+Or its person keeps it: they set the LUKS password at the install, and bind the disk to the rings
+later in Kiwi Agent (*Bind…*). On a computer with kiwi-server, `kiwi-server client iso` makes the same media, which install
 Silverblue, Bluefin, Bluefin-DX or Phoenix Desktop (`phoenix`, `phoenix-dx`: Bluefin with clevis in its
 boot system, [phoenix-desktop](https://github.com/derlocke-ng/phoenix-desktop)) and joins the network at
 the computer's first start:

@@ -62,8 +62,8 @@ a network cable, it does this by itself:
   without a TPM 2.0 (look for TPM, fTPM or PTT in its firmware settings) or with
   less than 4 GB of memory is installed without encryption only when you type
   PLAIN (or press the page's button), and it says so on every page after.
-- A machine alone at home opens with a key typed at its screen after a
-  restart (*The disk's key* among the machine's logins: *Logins…* in the app, the
+- A machine alone at home opens with its LUKS password typed at its screen after a
+  restart (*LUKS password* among the machine's logins: *Logins…* in the app, the
   *Services* tab on the page; write it down). So it never
   restarts by itself for updates; they start when you restart it.
 - When an install stops, the page says why, with what the installer said.

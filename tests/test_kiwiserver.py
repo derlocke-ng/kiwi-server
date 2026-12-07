@@ -6908,7 +6908,7 @@ class TestStory(Base):
         st = lifecycle.story("lime", now - 9000, now - 2400, False, encrypted=True, now=now)
         self.assertEqual(st["stage"], "installing")
         self.assertIn("made 40 minutes ago (it was set up before: this is a reinstall)", st["text"])
-        self.assertIn("waits at boot for its disk's key", st["text"])
+        self.assertIn("waits at boot for its LUKS password", st["text"])
         st = lifecycle.story("lime", None, now - 2400, False, waits_at="192.168.2.64", now=now)
         self.assertEqual((st["stage"], "Its first start waits at 192.168.2.64" in st["text"]), ("waits", True))
         d = os.path.join(self.tmp, "media", "lime")
@@ -17654,9 +17654,9 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("its system is one of", self.ask("/desktops/pentest-1/install", {"csrf": csrf, "system": "windows"}, cookie=cookie)[1])
         mine = self.ask("/desktops/pentest-1", cookie=cookie)[1]
         self.assertIn("Phoenix, keyboard de, /dev/nvme0n1, 192.168.1.40/24, Wi-Fi Home", mine)
-        once, key = self.c.desk_keys("pentest-1")
-        self.assertIn(key, mine)                                                # its disk's key, for its screen
-        self.assertNotIn(once, mine)                                            # (the stick's one: only before it joined)
+        luks = self.c.desk_password("pentest-1")                               # its LUKS password: short, the same on
+        self.assertRegex(luks, r"^[a-km-np-x2-9]{16}$")                        # every keyboard layout
+        self.assertIn(luks, mine)
         status, where, _c = self.ask("/desktops/pentest-1/media", {"csrf": csrf}, cookie=cookie)
         self.assertEqual(status, 303)
         self.assertTrue(where.startswith("/jobs/"), where)

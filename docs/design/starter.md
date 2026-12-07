@@ -95,7 +95,7 @@ it runs on:
   1. What Ignition would have written at an install is put in place over SSH to
      127.0.0.1 with the starter key (`adopt.run_coreos`): the files, the units, the
      fleet's keys for the admin user. A disk the stick encrypted is kept; `apply` then
-     binds it to the network's rings or the console key and removes the TPM. Encrypting a
+     binds it to the network's rings or the LUKS password and removes the TPM. Encrypting a
      plain disk, or kernel arguments of its own, are refused: they need an install.
   2. The role runs as a unit of the machine itself (`kiwi-self-apply`), since it replaces
      the container the command runs in.

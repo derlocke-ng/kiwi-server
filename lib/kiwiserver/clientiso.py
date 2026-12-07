@@ -25,7 +25,7 @@ SYSTEMS = {
 
 # as the page and the app name them, in the order they offer them
 LABELS = (("bluefin", "Bluefin"), ("bluefin-dx", "Bluefin-DX"), ("silverblue", "Fedora Silverblue"),
-          ("phoenix", "Phoenix (Bluefin, its disk opens by the rings)"), ("phoenix-dx", "Phoenix-DX"))
+          ("phoenix", "Phoenix (Bluefin with clevis in its initramfs)"), ("phoenix-dx", "Phoenix-DX"))
 
 JOIN_SCRIPT = """#!/bin/sh
 # kiwi-server: this computer joins its network, once: the agent with its key, checked against the
@@ -99,31 +99,27 @@ def _wifi_post(wifi):
             "chmod 0600 /etc/NetworkManager/system-connections/kiwi-wifi.nmconnection\n" % conf)
 
 
-def _disk_post(once, policy):
-    """%post for a disk the network keeps (install: disk_key: network): the one-time key inside the encrypted
-    disk for the agent, which puts the network's key in its place after the join. Where the installed
-    system has clevis in its boot system (phoenix), the disk is bound to the rings here already, offline
-    with their advertisements: it opens by itself from its first start."""
-    if once is None:
+def _disk_post(password, policy):
+    """%post for a disk whose LUKS password the network keeps: where the installed system has clevis in its
+    boot system (phoenix), the disk is bound to the rings here already, offline with their advertisements,
+    and opens by itself from its first start."""
+    if password is None or not policy:
         return ""
-    out = ("( umask 077; printf '%%s' %s > /etc/kiwi-client-disk.once )\n" % shlex.quote(once))
-    if policy:
-        import json
-        out += ("dev=$(blkid -t TYPE=crypto_LUKS -o device | head -n 1)\n"
-                "if [ -n \"$dev\" ] && command -v clevis >/dev/null 2>&1; then\n"
-                "    install -d -m 0700 /var/lib/kiwi-client\n"
-                "    printf '%%s' %s > /var/lib/kiwi-client/unlock.json\n"
-                "    before=$(clevis luks list -d \"$dev\" 2>/dev/null | cut -d: -f1 | sort)\n"
-                "    if clevis luks bind -y -k /etc/kiwi-client-disk.once -d \"$dev\" sss \"$(cat /var/lib/kiwi-client/unlock.json)\"; then\n"
-                "        clevis luks list -d \"$dev\" | cut -d: -f1 | sort | comm -13 <(printf '%%s\\n' \"$before\") - | head -n 1 > /var/lib/kiwi-client/unlock.slot\n"
-                "        sha256sum < /var/lib/kiwi-client/unlock.json | cut -d' ' -f1 > /var/lib/kiwi-client/unlock.sum\n"
-                "    fi\n"
-                "fi\n" % shlex.quote(json.dumps(policy, sort_keys=True, separators=(",", ":"))))
-    return out
+    import json
+    return ("dev=$(blkid -t TYPE=crypto_LUKS -o device | head -n 1)\n"
+            "if [ -n \"$dev\" ] && command -v clevis >/dev/null 2>&1; then\n"
+            "    install -d -m 0700 /var/lib/kiwi-client\n"
+            "    printf '%%s' %s > /var/lib/kiwi-client/unlock.json\n"
+            "    before=$(clevis luks list -d \"$dev\" 2>/dev/null | cut -d: -f1 | sort)\n"
+            "    if printf '%%s' %s | clevis luks bind -y -k - -d \"$dev\" sss \"$(cat /var/lib/kiwi-client/unlock.json)\"; then\n"
+            "        clevis luks list -d \"$dev\" | cut -d: -f1 | sort | comm -13 <(printf '%%s\\n' \"$before\") - | head -n 1 > /var/lib/kiwi-client/unlock.slot\n"
+            "        sha256sum < /var/lib/kiwi-client/unlock.json | cut -d' ' -f1 > /var/lib/kiwi-client/unlock.sum\n"
+            "    fi\n"
+            "fi\n" % (shlex.quote(json.dumps(policy, sort_keys=True, separators=(",", ":"))), shlex.quote(password)))
 
 
 def kickstart(name, img, join_url, ca_pem, keymap="us", timezone="UTC", lang="en_US.UTF-8", passphrase=None,
-              managed=False, admin_key=None, disk="all", network="dhcp", wifi=None, once=None, policy=None):
+              managed=False, admin_key=None, disk="all", network="dhcp", wifi=None, luks=None, policy=None):
     """The kickstart, for the text installer. It powers off at the end: a stick left in would install
     again at the next start (a VM's did, 28 Nov 2026), so the person takes it out and switches on.
     The kickstart is (Fedora 45's web installer stops at its review page
@@ -148,8 +144,8 @@ def kickstart(name, img, join_url, ca_pem, keymap="us", timezone="UTC", lang="en
         admin = ('user --name=kiwi --groups=wheel --lock --gecos="IT department access (kiwi-server)"\n'
                  'sshkey --username=kiwi "%s"\n' % key)
     secret = ""
-    if passphrase is None and once is not None:     # the network keeps its disk's key: the stick's one-time key
-        passphrase = once
+    if passphrase is None and luks is not None:     # the network keeps its LUKS password
+        passphrase = luks
     if passphrase is not None:
         if not passphrase or "'" in passphrase or "\n" in passphrase:
             raise KiwiError("the passphrase from --passphrase-file is empty or has a quote or a line break")
@@ -160,7 +156,7 @@ def kickstart(name, img, join_url, ca_pem, keymap="us", timezone="UTC", lang="en
     disks = ("ignoredisk --only-use=%s\nclearpart --all --initlabel --drives=%s --disklabel=gpt\n" % (drive, drive) if drive
              else "clearpart --all --initlabel --disklabel=gpt\n")
     # a system with clevis in its boot system whose disk the rings open: the network at boot
-    kargs = 'bootloader --append="rd.neednet=1 ip=dhcp"\n' if (once is not None and policy and img.startswith("ghcr.io/derlocke-ng/phoenix-desktop")) else ""
+    kargs = 'bootloader --append="rd.neednet=1 ip=dhcp"\n' if (luks is not None and policy and img.startswith("ghcr.io/derlocke-ng/phoenix-desktop")) else ""
     return """# kiwi-server: install media for %(name)s%(kind)s
 text
 lang %(lang)s
@@ -188,7 +184,7 @@ systemctl enable kiwi-join-once.service
 %(wifi)s%(disk)s%(sshd)s%(sign)s%%end
 """ % {"name": name, "lang": lang, "keymap": keymap, "timezone": timezone, "secret": secret, "img": img,
        "network": _network_lines(name, network, wifi), "disks": disks, "kargs": kargs,
-       "wifi": _wifi_post(wifi), "disk": _disk_post(once, policy),
+       "wifi": _wifi_post(wifi), "disk": _disk_post(luks, policy),
        "ca": ca_pem if ca_pem.endswith("\n") else ca_pem + "\n", "url": join_url, "unit": JOIN_UNIT,
        "script": JOIN_SCRIPT, "firstboot": "disable" if managed else "enable", "admin": admin,
        "sshd": ("# its admin's way in: the key only, no password to type, so sudo without one\nsystemctl enable sshd.service\n"

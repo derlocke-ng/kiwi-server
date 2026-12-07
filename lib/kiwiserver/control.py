@@ -2003,15 +2003,14 @@ class Control:
         fleet = config.Fleet.load(self.fleet_path)
         return machtable.install_of(clientagent.names(fleet).get(name) or {}, str(fleet.defaults.get("timezone") or ""))
 
-    def desk_keys(self, name):
-        """(the one-time key its install media give its disk, the network's key for it) of a desktop whose
-        disk the network keeps; None for one whose person keeps it."""
+    def desk_password(self, name):
+        """A desktop's LUKS password, when the network keeps it; None when its person does."""
         from . import clientagent, config
         fleet = config.Fleet.load(self.fleet_path)
         block = clientagent.names(fleet).get(name)
         if block is None or not clientagent.disk_by_network(block):
             return None
-        return clientagent.disk_once(fleet, name), clientagent.disk_key(fleet, name)
+        return clientagent.disk_password(fleet, name)
 
     def drop_media(self, name, user="admin"):
         m = self.media(name)

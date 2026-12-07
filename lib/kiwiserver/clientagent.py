@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 12
+VERSION = 13
 ORDERS = ("update", "profile")     # what a client's agent takes; nothing else, never a command
 
 FACTS = r'''
@@ -331,29 +331,19 @@ killswitch() {  # POLICY: kiwi-killswitch's network file (the modes, the network
     printf '%%s' "$want" | sha256sum | cut -d' ' -f1 > "$st/killswitch.sum"
     say "the kill switch's network policy is in place$([ -x /usr/local/sbin/kiwi-killswitchd ] || echo ' (kiwi-killswitch is not installed: kiwi install kiwi-killswitch)')"
 }
-disk_network() {        # [PROFILE]: the network's key for its disk in place of the stick's one-time key, and its rings bound with it
-    local key dev once=/etc/kiwi-client-disk.once tmp="$st/disk.key" boot
+disk_network() {        # [PROFILE]: its disk bound to the rings with its LUKS password, which the network keeps
+    local key dev pw="$st/disk.key" boot
     if [ -n "${1:-}" ]; then        # (kept inside the encrypted disk itself, for a bind after the next start)
-        key=$(sed -n 's/^disk_key //p' "$1" | head -n 1)
-        if [ -z "$key" ]; then rm -f "$tmp"; return 0; fi
-        ( umask 077; printf '%%s' "$key" > "$tmp" )
+        key=$(sed -n 's/^disk_password //p' "$1" | head -n 1)
+        if [ -z "$key" ]; then rm -f "$pw"; return 0; fi
+        ( umask 077; printf '%%s' "$key" > "$pw" )
     fi
-    [ -s "$tmp" ] || return 0
+    [ -s "$pw" ] || return 0
     dev=$(luks); [ -n "$dev" ] || return 0
-    if [ -s "$once" ]; then
-        if cryptsetup open --test-passphrase --key-file "$tmp" "$dev" >/dev/null 2>&1 \
-                || cryptsetup luksAddKey --key-file "$once" "$dev" "$tmp" >/dev/null 2>&1; then
-            cryptsetup luksRemoveKey "$dev" "$once" >/dev/null 2>&1
-            rm -f "$once"; say "its disk opens with the network's key now: the stick's one-time key no longer does"
-        else
-            say "its disk did not take the network's key: the stick's one-time key stays"
-        fi
-    fi
-    # bound to the rings with that key once its profile has a policy: nobody types anything. A system that
-    # needs clevis layered first (Bluefin) binds after its next start; until then it is not asked again
+    # a system that needs clevis layered first (Bluefin) binds after its next start; until then it is not asked again
     boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
-    if [ -s "$st/unlock.json" ] && [ ! -s "$st/unlock.slot" ] && [ ! -s "$once" ] && [ "$(cat "$st/bind.boot" 2>/dev/null)" != "$boot" ]; then
-        if "$0" bind --stdin < "$tmp" >> "$st/bind.log" 2>&1 && [ -s "$st/unlock.slot" ]; then
+    if [ -s "$st/unlock.json" ] && [ ! -s "$st/unlock.slot" ] && [ "$(cat "$st/bind.boot" 2>/dev/null)" != "$boot" ]; then
+        if "$0" bind --stdin < "$pw" >> "$st/bind.log" 2>&1 && [ -s "$st/unlock.slot" ]; then
             say "its disk opens by the network's rings from its next start"
         else
             echo "$boot" > "$st/bind.boot"; say "its disk is bound to the rings after its next start (clevis comes with it)"
@@ -371,7 +361,7 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
             printf '%%s\n' "$ca" > "$f" && chmod 0644 "$f" && $upd >/dev/null 2>&1 && say "the network's CA is trusted by the system now ($f)"
         fi
     fi
-    NETKEY=$(sed -n 's/^disk_key //p' "$p" | head -n 1 | cut -c1-1)
+    NETKEY=$(sed -n 's/^disk_password //p' "$p" | head -n 1 | cut -c1-1)
     unlocked "$(sed -n 's/^unlock //p' "$p" | base64 -d 2>/dev/null)"
     disk_network "$p"
     if [ "$(sed -n 's/^kind //p' "$p")" = managed ]; then echo managed > "$st/kind"; managed "$p"; software "$p"; desktop "$p"
@@ -849,22 +839,20 @@ def dconf_files(block):
     return "\n".join(out) + "\n", "\n".join(lock_lines) + ("\n" if lock_lines else "")
 
 
-def disk_once(fleet, name):
-    """The one-time key a desktop's install media encrypt its disk with (install: disk_key: network): on
-    the stick, typed at its first start where no ring opens it yet, and replaced by the agent with
-    disk_key once it joined."""
-    return fleet.derive_secret(name, "client-disk", "once")
+LUKS_LETTERS = "abcdefghijkmnpqrstuvwx23456789"     # the same key on every keyboard layout: no y, z, l, o, 0, 1
 
 
-def disk_key(fleet, name):
-    """A desktop's disk key from the network (install: disk_key: network): what opens it at its screen
-    when no ring answers; its profile brings it to the agent, which puts it in the one-time key's place
-    and binds the rings with it. The page shows it to a person who is logged in."""
-    return fleet.derive_secret(name, "client-disk", "console")
+def disk_password(fleet, name):
+    """A desktop's LUKS password when the network keeps it (install: disk_key: network, the default): 16
+    lowercase letters and digits that are the same on every keyboard layout. The install media set it,
+    the agent binds the rings with it, and it opens the disk at its screen when no ring answers."""
+    import hashlib
+    raw = hashlib.sha256(fleet.derive_secret(name, "client-disk", "luks").encode()).digest()
+    return "".join(LUKS_LETTERS[b % len(LUKS_LETTERS)] for b in raw[:16])
 
 
 def disk_by_network(block):
-    """Does the network keep this desktop's disk key (the default), or its person (install: disk_key: own)?"""
+    """Does the network keep this desktop's LUKS password (the default), or its person (install: disk_key: own)?"""
     inst = (block or {}).get("install") if isinstance((block or {}).get("install"), dict) else {}
     return inst.get("disk_key", "network") != "own"
 
@@ -908,9 +896,8 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=()):
         import json
         lines.append("unlock " + base64.b64encode(json.dumps(unlock, sort_keys=True, separators=(",", ":")).encode()).decode())
     if disk_by_network(names(fleet).get(name) or {}):
-        # the network's key for its disk: the agent puts it in place of the stick's one-time key and binds
-        # the rings with it, so nobody types anything (install: disk_key: network, the default)
-        lines.append("disk_key " + disk_key(fleet, name))
+        # its LUKS password, which the network keeps: the agent binds the rings with it, so nobody types anything
+        lines.append("disk_password " + disk_password(fleet, name))
     return ("\n".join(lines) + "\n").encode()
 
 

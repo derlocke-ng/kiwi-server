@@ -181,9 +181,8 @@ _IP = r"(?:\d{1,3}\.){3}\d{1,3}"
 def desk_install(block, **changes):
     """A desktop's `install:` block with these changes (None or absent: left as it is; "" back to its
     default), checked: its system, keyboard, time zone, language, the disk it goes on (all: every disk
-    is wiped; a device path: that one alone), whose key opens the disk (network: the network's rings
-    from the first start, with a key for its screen on the page; own: a passphrase its person types
-    at the install), its network (dhcp, or a fixed address), a Wi-Fi to join and the IT department's
+    is wiped; a device path: that one alone), who keeps its LUKS password (network: the network, and
+    its rings open the disk; own: its person, who sets it at the install), its network (dhcp, or a fixed address), a Wi-Fi to join and the IT department's
     SSH key. KiwiError says what is wrong."""
     from . import clientiso
     b = dict(block or {})
@@ -206,7 +205,7 @@ def desk_install(block, **changes):
         if key == "disk" and value != "all" and not re.fullmatch(r"/dev/(disk/by-id/)?[A-Za-z0-9._:-]{2,80}", value):
             raise KiwiError("its disk is all (every disk of the computer) or one device, like /dev/nvme0n1")
         if key == "disk_key" and value not in ("network", "own"):
-            raise KiwiError("its disk opens with the network's key and rings (network) or a passphrase of its own (own)")
+            raise KiwiError("its LUKS password is the network's (network) or its person's (own)")
         if key == "network":
             if value != "dhcp":
                 if not isinstance(value, dict) or not re.fullmatch(_IP + r"/\d{1,2}", str(value.get("address") or "")) \

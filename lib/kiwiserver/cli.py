@@ -5182,11 +5182,11 @@ def cmd_client(args):
         if args.passphrase_file:            # on the stick: test machines only
             secret = util.read_text(args.passphrase_file).strip("\n")
             util.warn("the disk's passphrase is on the stick (--passphrase-file): for a test machine, not a person's")
-        once = policy = None
+        luks = policy = None
         if secret is None and clientagent.disk_by_network(block):
-            # the network keeps its disk's key: a one-time key on the stick, replaced after the join; where the
-            # rings can be named now, the disk is bound to them at the install already (phoenix)
-            once = clientagent.disk_once(fleet, name)
+            # the network keeps its LUKS password; where the rings can be named now, the disk is bound to them at
+            # the install already (phoenix)
+            luks = clientagent.disk_password(fleet, name)
             if (block.get("unlock") or {}).get("rings"):
                 def resolve(h):
                     if h.role in roles:
@@ -5204,7 +5204,7 @@ def cmd_client(args):
                                  keymap=args.keymap or inst["keymap"], timezone=args.timezone or inst["timezone"],
                                  lang=inst["lang"], passphrase=secret, managed=block.get("kind") == "managed",
                                  admin_key=util.read_text(args.admin_key) if args.admin_key else inst.get("admin_key"),
-                                 disk=inst["disk"], network=inst["network"], wifi=inst.get("wifi"), once=once, policy=policy)
+                                 disk=inst["disk"], network=inst["network"], wifi=inst.get("wifi"), luks=luks, policy=policy)
         out = args.output or "%s-%s.iso" % (name, system)
         work = tempfile.mkdtemp(prefix="kiwi-client-iso-", dir=os.environ.get("XDG_RUNTIME_DIR") or None)
         try:
@@ -5221,8 +5221,8 @@ def cmd_client(args):
                  % (out, name, img, "every disk of the computer" if inst["disk"] == "all" else inst["disk"],
                     "takes the disk's passphrase from the stick" if secret is not None
                     else ("its disk opens by the rings from its first start" if policy else
-                          "its disk asks once for its key at its first start (the computer's page shows it), then "
-                          "the rings open it") if once else "asks for the disk's passphrase", days))
+                          "its disk asks for its LUKS password at its first start (its page shows it), then the "
+                          "rings open it") if luks else "asks for the disk's passphrase", days))
         return
     if args.action == "invite":         # the one-time command for a computer without kiwi-server, from the control node
         if not controlsync.remote_of(fleet.dir):

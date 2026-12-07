@@ -739,6 +739,7 @@ class Fleet:
             adv = domain_advice(d)
             if adv:
                 (self.errors if adv[0] == "error" else self.warnings).append(adv[1])
+        self.errors += self._masters_problems()
         b = self.defaults.get("backup") or {}
         if not isinstance(b.get("hosts") or [], list):
             self.errors.append("backup.hosts must be a list of host names")
@@ -802,6 +803,42 @@ class Fleet:
 
     def standbys(self, name):
         return [h for h in self.hosts.values() if h.standby_of == name]
+
+    # ---- several masters, both in use (docs/design/two-masters.md) -------------------------
+    def masters(self):
+        """The network's masters in use, not their standbys: the one whose mesh range is the network's
+        own (defaults' master.mesh_subnet) first, then by name. With two, each is a hub of its own: every
+        machine and device has a place on each."""
+        own = self.mesh_default()
+        ms = [h for h in self.hosts.values() if h.role == "master" and not h.standby_of]
+        return sorted(ms, key=lambda h: (self.mesh_of(h) != own, h.name))
+
+    def mesh_default(self):
+        return str(((self.defaults.get("master") or {}).get("mesh_subnet")) or "10.8.0.0/16")
+
+    def mesh_of(self, master):
+        """A master's mesh range: its own `master.mesh_subnet`, else the network's."""
+        return str(((getattr(master, "role_settings_raw", None) or {}).get("mesh_subnet")) or self.mesh_default())
+
+    def _masters_problems(self):
+        """Two masters in use need ranges of their own that do not overlap: a peer has a place on each."""
+        ms = [h for h in self.hosts.values() if h.role == "master" and not h.standby_of]
+        if len(ms) < 2:
+            return []
+        out, seen = [], []
+        for h in sorted(ms, key=lambda x: x.name):
+            try:
+                net = ipaddress.ip_network(self.mesh_of(h), strict=False)
+            except ValueError:
+                out.append("%s: master.mesh_subnet %r is not a range like 10.9.0.0/16" % (h.name, self.mesh_of(h)))
+                continue
+            for other, onet in seen:
+                if net.overlaps(onet):
+                    out.append("%s and %s are both masters in use, and their mesh ranges overlap (%s, %s): give one "
+                               "a range of its own (hosts.%s.master.mesh_subnet, like 10.9.0.0/16)"
+                               % (other, h.name, onet, net, h.name))
+            seen.append((h.name, net))
+        return out
 
     @classmethod
     def load(cls, path):

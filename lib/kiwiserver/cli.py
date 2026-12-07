@@ -4984,6 +4984,15 @@ def cmd_status(args):
                 print("   - %s" % n)
 
 
+def conf_stem(fleet, master, name):
+    """The name of a WireGuard config without its .conf: NAME for the network's first master, NAME@MASTER for
+    every other master in use (docs/design/two-masters.md)."""
+    every = fleet.masters()
+    if len(every) < 2 or not every or master.name == every[0].name or getattr(master, "standby_of", None):
+        return name
+    return "%s@%s" % (name, master.name)
+
+
 def _master_of(fleet, roles, ms, name=None):
     for h in fleet.hosts.values():
         if name and h.name != name:
@@ -5013,6 +5022,18 @@ def cmd_enroll(args):
     """A WireGuard client on the master's wg-easy, by API: a node (its config
     lands where the fleet file looks for it), a phone, a laptop, a router."""
     fleet, roles, ms = load(args)
+    every = fleet.masters()
+    if len(every) > 1 and not args.master:
+        # several masters in use (docs/design/two-masters.md): a place on each, a config per master
+        apis = dict(x.split("=", 1) for x in str(args.api or "").split(",") if "=" in x)    # (tests: MASTER=URL,...)
+        for m in every:
+            util.say("%s: on %s (mesh %s)" % (args.name, m.name, fleet.mesh_of(m)))
+            one = copy.copy(args)
+            one.master = m.name
+            if apis:
+                one.api = apis.get(m.name)
+            cmd_enroll(one)
+        return
     master = _master_of(fleet, roles, ms, args.master)
     vs = master.module_settings.get("vpn-server") or {}
     name = args.name
@@ -5063,7 +5084,7 @@ def cmd_enroll(args):
         else:
             with remote.Tunnel(remote.reach(master, args.ssh), 51821) as url:
                 was = drop(url)
-        dest = fleet.resolve_path("secrets/devices/%s.conf" % name)
+        dest = fleet.resolve_path("secrets/devices/%s.conf" % conf_stem(fleet, master, name))
         had = os.path.isfile(dest)
         if had:
             os.remove(dest)
@@ -5090,9 +5111,9 @@ def cmd_enroll(args):
     if mtu:
         text = wgeasy.with_mtu(text, mtu)
     if host:
-        dest = fleet.resolve_path("secrets/%s.conf" % host.hostname)
+        dest = fleet.resolve_path("secrets/%s.conf" % conf_stem(fleet, master, host.hostname))
     else:
-        dest = fleet.resolve_path("secrets/devices/%s.conf" % name)
+        dest = fleet.resolve_path("secrets/devices/%s.conf" % conf_stem(fleet, master, name))
     util.write_text(dest, text if text.endswith("\n") else text + "\n", 0o600)
     util.say("%s" % dest)
     if args.split and not host:

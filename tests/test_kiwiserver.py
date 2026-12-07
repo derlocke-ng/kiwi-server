@@ -6809,6 +6809,29 @@ class TestStandby(Base):
             "store": {"role": "node", "node": {"vpn-client": {"wireguard_config": "secrets/wg.conf"}, "vpn_ip": "10.8.0.9",
                                                "preset": "minimal"}}}})
 
+    def test_two_masters_in_use_each_have_a_mesh_range_of_their_own(self):
+        """docs/design/two-masters.md: two masters, both in use, each a hub with its own mesh range."""
+        def two(mesh_b=None):
+            b = self.master()
+            if mesh_b:
+                b["mesh_subnet"] = mesh_b
+            return self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}), "hosts": {
+                "gate-b": {"role": "master", "target": "debian", "master": b},
+                "gate": {"role": "master", "target": "debian", "master": self.master()},
+                "store": {"role": "node", "node": {"vpn-client": {"wireguard_config": "secrets/wg.conf"}, "vpn_ip": "10.8.0.9",
+                                                   "preset": "minimal"}}}})
+        f = two("10.9.0.0/16")
+        self.assertEqual([h.name for h in f.masters()], ["gate", "gate-b"])          # the network's own range first
+        self.assertEqual((f.mesh_of(f.hosts["gate"]), f.mesh_of(f.hosts["gate-b"])), ("10.8.0.0/16", "10.9.0.0/16"))
+        self.assertEqual([e for e in f.errors if "mesh" in e], [])
+        same = two()                                                                  # both on the network's range
+        self.assertTrue([e for e in same.errors if "their mesh ranges overlap" in e and "hosts.gate-b.master.mesh_subnet" in e],
+                        same.errors)
+        self.assertTrue([e for e in two("10.8.128.0/17").errors if "overlap" in e])   # a part of the other's range
+        self.assertTrue([e for e in two("ten-nine").errors if "is not a range" in e])
+        # one master and its standby: one hub, nothing to check
+        self.assertEqual([h.name for h in self.fleet_with_standby().masters()], ["gate"])
+
     def test_a_standby_is_reached_at_its_own_address_never_at_its_masters(self):
         """Seen 2 Dec 2026: crumble-b, a standby that was off, was 'reached' at its master's name and
         public address, and its disk-key script ran on the master crumble."""
@@ -8631,6 +8654,32 @@ class TestManage(Base):
         return self.fleet({"defaults": self.base_defaults(),
                            "hosts": {"gate": {"role": "master", "master": self.master(**master_over)},
                                      "sh3": {"role": "node", "node": {"preset": "minimal"}}}})
+
+    def test_enroll_on_two_masters_in_use(self):
+        """docs/design/two-masters.md: a node and a device get a place on each master in use, a config per master:
+        NAME.conf for the network's first master, NAME@MASTER.conf for the other."""
+        a, b = FakeWgEasy("w"), FakeWgEasy("w")
+        self.addCleanup(a.stop)
+        self.addCleanup(b.stop)
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")},
+                                  "sh3": {"role": "node", "node": {"preset": "minimal"}}}})
+        api = "gate=%s,gate-b=%s" % (a.url, b.url)
+        rc, out, err = self.run_cli("enroll", f.path, "sh3", "--api", api)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(([c["name"] for c in a.clients], [c["name"] for c in b.clients]), (["sh3.kiwi"], ["sh3.kiwi"]))
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "secrets", "sh3.kiwi.conf")))
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "secrets", "sh3.kiwi@gate-b.conf")))
+        rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--api", api)
+        self.assertEqual(rc, 0, err)
+        for stem in ("annas-phone", "annas-phone@gate-b"):
+            self.assertTrue(os.path.isfile(os.path.join(self.tmp, "secrets", "devices", stem + ".conf")), stem)
+        # one master named: that one only
+        rc, out, err = self.run_cli("enroll", f.path, "laptop", "--api", b.url, "--master", "gate-b")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.tmp, "secrets", "devices"))),
+                         ["annas-phone.conf", "annas-phone@gate-b.conf", "laptop@gate-b.conf"])
 
     def test_enroll_a_node_then_devices(self):
         api = FakeWgEasy("w")

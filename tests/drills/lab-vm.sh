@@ -13,6 +13,7 @@
 #
 #   tests/drills/lab-vm.sh up|down|status [VMHOST]
 #   tests/drills/lab-vm.sh core NAME ADDRESS IGNITION-FILE [VMHOST]   a Fedora CoreOS machine behind the router
+#   tests/drills/lab-vm.sh armbian NAME ADDRESS [VMHOST]              an Armbian machine behind the router
 #   tests/drills/lab-vm.sh sh ADDRESS COMMAND [VMHOST]     a command as root there, by its password
 #   tests/drills/lab-vm.sh router COMMAND [VMHOST]         the same on the router
 #
@@ -22,7 +23,7 @@
 # downloads.openwrt.org) and Debian 13's cloud image (~350 MB, cloud.debian.org).
 # Tried 2 Dec 2026: the router onto a VPN (its LAN resolves and reaches the master), a Debian machine taken over.
 set -u
-cmd=${1:?up, down, status, core, sh or router}
+cmd=${1:?up, down, status, core, armbian, sh or router}
 D=/mnt/nvme_2tb/share/virt/kiwi-lab
 PW=${LAB_PASSWORD:-kiwilab1}                  # a test value: short, the same on every keyboard layout
 DEBS=${LAB_DEBS:-"gate:default:192.168.122.250:192.168.122.1:2048 ctl:kiwi-lab:10.79.0.20:10.79.0.1:3072 deb2:kiwi-lab:10.79.0.21:10.79.0.1:2048"}
@@ -53,9 +54,52 @@ PY
     exit $? ;;
 esac
 
-if [ "$cmd" = core ]; then name=${2:?its name}; addr=${3:?its address}; ign=${4:?its Ignition file}; VMHOST=${5:-sh3}; else VMHOST=${2:-sh3}; fi
+if [ "$cmd" = core ]; then name=${2:?its name}; addr=${3:?its address}; ign=${4:?its Ignition file}; VMHOST=${5:-sh3}
+elif [ "$cmd" = armbian ]; then name=${2:?its name}; addr=${3:?its address}; VMHOST=${4:-sh3}
+else VMHOST=${2:-sh3}; fi
 on() { ssh -o BatchMode=yes -o ConnectTimeout=15 "$VMHOST" "$@"; }
 answers() { on "timeout 6 bash -c 'exec 3<>/dev/tcp/$1/22; head -c 4 <&3' 2>/dev/null | grep -q SSH"; }
+
+if [ "$cmd" = armbian ]; then
+    # an Armbian machine behind the router, from Armbian's own image for UEFI PCs (the stand-in for a board:
+    # the same system, on x86). Its first-login questions are answered beforehand by a preset file written
+    # into the image (root and the user `lab` with LAB_PASSWORD, its fixed address), which Armbian reads
+    # when root is logged in on its console at the first start. No Secure Boot: Armbian's bootloader is not
+    # signed for it. The download, onto the VM host only, once: Armbian uefi-x86 trixie minimal (~500 MB,
+    # dl.armbian.com), checked against the checksum beside it.
+    on "set -e; cd $D
+        if [ ! -f armbian.img ]; then
+            u=\$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://dl.armbian.com/uefi-x86/Trixie_current_minimal)
+            curl -fsSLo armbian.img.xz \"\$u\"; curl -fsSLo armbian.img.xz.sha \"\$u.sha\"
+            [ \"\$(cut -d' ' -f1 armbian.img.xz.sha)\" = \"\$(sha256sum armbian.img.xz | cut -d' ' -f1)\" ]
+            xz -d armbian.img.xz; basename \"\$u\" > armbian.version
+        fi
+        $V destroy kiwi-lab-$name >/dev/null 2>&1 || true
+        $V undefine kiwi-lab-$name --remove-all-storage --nvram >/dev/null 2>&1 || true
+        cp armbian.img $name.img
+        printf '%s\n' 'PRESET_NET_CHANGE_DEFAULTS=\"1\"' 'PRESET_NET_ETHERNET_ENABLED=\"1\"' 'PRESET_NET_WIFI_ENABLED=\"0\"' \
+            'PRESET_NET_USE_STATIC=\"1\"' 'PRESET_NET_STATIC_IP=\"$addr\"' 'PRESET_NET_STATIC_MASK=\"255.255.255.0\"' \
+            'PRESET_NET_STATIC_GATEWAY=\"10.79.0.1\"' 'PRESET_NET_STATIC_DNS=\"10.79.0.1\"' 'SET_LANG_BASED_ON_LOCATION=\"n\"' \
+            'PRESET_LOCALE=\"en_US.UTF-8\"' 'PRESET_TIMEZONE=\"Etc/UTC\"' 'PRESET_ROOT_PASSWORD=\"$PW\"' 'PRESET_USER_NAME=\"lab\"' \
+            'PRESET_USER_PASSWORD=\"$PW\"' 'PRESET_DEFAULT_REALNAME=\"Lab\"' 'PRESET_USER_SHELL=\"bash\"' > $name.preset
+        # its root filesystem is the image's last partition: the preset goes in without mounting anything
+        off=\$(( \$(/sbin/sfdisk -l -o Start armbian.img | tail -n 1) * 512 ))
+        /sbin/debugfs -w -R 'rm /root/.not_logged_in_yet' \"$name.img?offset=\$off\" >/dev/null 2>&1
+        printf '%s\n' 'write $name.preset /root/.not_logged_in_yet' 'sif /root/.not_logged_in_yet uid 0' \
+            'sif /root/.not_logged_in_yet gid 0' 'sif /root/.not_logged_in_yet mode 0100600' \
+            | /sbin/debugfs -w -f - \"$name.img?offset=\$off\" >/dev/null 2>&1
+        rm -f $name.preset
+        qemu-img convert -f raw -O qcow2 $name.img $name.qcow2 && rm -f $name.img && qemu-img resize $name.qcow2 20G >/dev/null
+        virt-install --connect qemu:///system --name kiwi-lab-$name --memory 2048 --vcpus 2 --cpu host-passthrough --import \
+            --boot uefi,firmware.feature0.name=secure-boot,firmware.feature0.enabled=no,firmware.feature1.name=enrolled-keys,firmware.feature1.enabled=no \
+            --disk path=$D/$name.qcow2,bus=virtio --osinfo linux2022 --graphics none --noautoconsole \
+            --network network=kiwi-lab,model=virtio --serial unix,path=$D/$name.serial,mode=bind >/dev/null" || { say "FAIL the Armbian VM $name"; exit 1; }
+    say "Armbian '$name' ($(on "cat $D/armbian.version")) started; it sets itself up from its preset (some minutes)"
+    n=60
+    while [ "$n" -gt 0 ]; do answers "$addr" && break; sleep 10; n=$((n - 1)); done
+    if [ "$n" -gt 0 ]; then say "PASS $name answers SSH at $addr (root or lab, LAB_PASSWORD)"; exit 0
+    else say "FAIL $name does not answer at $addr"; exit 1; fi
+fi
 
 if [ "$cmd" = core ]; then
     # a Fedora CoreOS machine behind the router, from Fedora's own disk image and an Ignition file kiwi-server
@@ -115,7 +159,7 @@ status)
     on "$V net-info kiwi-lab 2>/dev/null | grep -E 'Name|Active'; $V list --all | grep kiwi-lab"
     exit 0 ;;
 up) ;;
-*) echo "up, down, status, core, sh or router" >&2; exit 2 ;;
+*) echo "up, down, status, core, armbian, sh or router" >&2; exit 2 ;;
 esac
 
 on "mkdir -p $D" || exit 1

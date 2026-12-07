@@ -227,6 +227,8 @@ class TestClientProfileAndOrders(unittest.TestCase):
                ' "luks bind") cat > %(t)s/bind-key; echo "2: sss {}" >> %(t)s/slots ;;'
                ' "luks unbind") grep -v "^$6:" %(t)s/slots > %(t)s/slots.new; mv %(t)s/slots.new %(t)s/slots ;; esac\n' % {"t": self.t}, 0o755)
         self.w("bin/lsblk", "echo '/dev/vda3 crypto_LUKS'\n", 0o755)
+        # the bind runs as root on a computer: here as whoever runs the tests (CI is no root)
+        self.w("bin/id", '[ "$1" = -u ] && echo 0 || exec /usr/bin/id "$@"\n', 0o755)
 
     def with_unlock(self, policy):
         import base64

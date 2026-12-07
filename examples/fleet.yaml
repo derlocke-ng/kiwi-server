@@ -104,6 +104,8 @@ hosts:
     role: master
     target: debian
     disk: /dev/vda
+    debian: { encrypt: true }             # no password or key goes to a machine whose disk is not encrypted
+    unlock: { ssh: true }                 # its disk's key is given over SSH when it starts
     # vps: { server: v2202... }           # kiwi-server vps: the server at netcup (a master: found by wg_host)
     master:
       vpn-client:

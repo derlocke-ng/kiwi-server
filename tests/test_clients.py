@@ -163,6 +163,23 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.t, "run", "installed-with-key")))
         self.assertIn("its new agent is not signed by the control node", self.read("logged"))
 
+    def test_a_named_master_is_asked_for_before_the_connection_is_made(self):
+        """With every name asked through the VPN, a connection made anew while the tunnel was down could not find
+        its master by name (lab, 7 Dec 2026): its address goes in, and a new one is followed."""
+        import hashlib
+        self.w("bin/getent", 'case "$2" in vpn.test) cat %s/master-ip ;; esac\n' % self.t, 0o755)
+        self.w("master-ip", "203.0.113.9 STREAM vpn.test\n")
+        self.answer("profile " + hashlib.sha256(self.profile).hexdigest())
+        self.run_agent()
+        self.assertIn("Endpoint = 203.0.113.9:51820", self.read("imported"))
+        self.assertEqual(self.read("state/vpn.endpoint"), "vpn.test 203.0.113.9\n")
+        self.run_agent()                                                    # the same address: nothing anew
+        self.assertEqual(self.read("nm").count("connection import"), 1)
+        self.w("master-ip", "203.0.113.77 STREAM vpn.test\n")             # the master moved
+        self.run_agent()
+        self.assertIn("Endpoint = 203.0.113.77:51820", self.read("imported"))
+        self.assertIn("its master vpn.test is at 203.0.113.77 now", self.read("logged"))
+
     def test_the_status_for_the_app_holds_no_secret(self):
         self.answer()
         self.run_agent()

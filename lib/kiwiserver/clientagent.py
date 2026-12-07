@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 11
+VERSION = 12
 ORDERS = ("update", "profile")     # what a client's agent takes; nothing else, never a command
 
 FACTS = r'''
@@ -391,6 +391,22 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
         tmp=$(mktemp -d /run/kiwi-client.XXXXXX) || return 1       # nmcli names the connection after the file; in memory only
         printf '%%s' "$vpn" | base64 -d > "$tmp/$con.conf" && chmod 0600 "$tmp/$con.conf"
         [ -n "$ks" ] && sed -i 's|^[[:space:]]*AllowedIPs[[:space:]]*=.*|AllowedIPs = 0.0.0.0/0|' "$tmp/$con.conf"
+        # a master that is named: its address goes into the connection, asked now, while the connection there is
+        # still up. With every name asked through the VPN, a connection made anew while the tunnel was down could
+        # not ask for it and stayed without its master (lab, 7 Dec 2026). The name is asked again with every report
+        ep=$(sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' "$tmp/$con.conf" | head -n 1 | tr -d ' ')
+        eph=${ep%%:*}; epp=${ep##*:}
+        case $eph in
+            ""|*[!0-9.]*)
+                epi=$(getent ahostsv4 "$eph" 2>/dev/null | awk 'NR == 1 {print $1}')
+                if [ -n "$eph" ] && [ -n "$epi" ]; then
+                    sed -i "s|^\([[:space:]]*Endpoint[[:space:]]*=[[:space:]]*\).*|\1$epi:$epp|" "$tmp/$con.conf"
+                    printf '%%s %%s\n' "$eph" "$epi" > "$st/vpn.endpoint"
+                elif [ -n "$eph" ]; then
+                    say "its master's name $eph has no address now: the connection asks for it itself"; rm -f "$st/vpn.endpoint"
+                fi ;;
+            *) rm -f "$st/vpn.endpoint" ;;
+        esac
         nmcli connection delete "$con" >/dev/null 2>&1
         if ! nmcli connection import type wireguard file "$tmp/$con.conf" >/dev/null 2>"$err"; then
             say "its VPN connection could not be made: $(tr '\n' ' ' < "$err" | cut -c1-160)"; rm -rf "$tmp"; return 1
@@ -500,6 +516,10 @@ if [ "$out" = 200 ]; then
     if [ -n "$want" ] && [ "$want" != "$(cat "$st/profile.sum" 2>/dev/null)" ]; then profile
     elif [ -s "$st/unlock.slot" ] && [ -s "$st/unlock.json" ] && [ "$(sha256sum < "$st/unlock.json" | cut -d' ' -f1)" != "$(cat "$st/unlock.sum" 2>/dev/null)" ]; then
         unlocked "$(cat "$st/unlock.json")"      # a new policy that waited for its rings
+    elif [ -s "$st/vpn.endpoint" ] && read -r eph epi < "$st/vpn.endpoint" \
+            && now_ip=$(getent ahostsv4 "$eph" 2>/dev/null | awk 'NR == 1 {print $1}') && [ -n "$now_ip" ] && [ "$now_ip" != "$epi" ]; then
+        say "its master $eph is at $now_ip now (was $epi): its VPN connection is made anew"
+        rm -f "$st/vpn.sum" "$st/profile.sum"; profile
     elif [ "$(tr -cd '0-9' < "$st/agent.want" 2>/dev/null)" -gt "$VERSION" ] 2>/dev/null; then
         renew "$(tr -cd '0-9' < "$st/agent.want")"
     elif [ -s "$st/disk.key" ] && [ -s "$st/unlock.json" ] && [ ! -s "$st/unlock.slot" ] \

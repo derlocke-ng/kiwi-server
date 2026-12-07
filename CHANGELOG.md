@@ -28,6 +28,24 @@
   list of a machine's parts does. The control node keeps which part each container is of with
   the machine's checksums.
 
+- **A restore no longer empties a folder the snapshot does not hold.** restic's restore removes
+  what lies in a folder of the snapshot and is not in it. A folder a part has had only since its
+  last backup (a shared folder added to Nextcloud that evening, say) was mounted beside the
+  others, and a restore of that part emptied it. Now only the folders and volumes the snapshot
+  holds are put back; the rest is left as it is, and the restore says so (backup module, from
+  kiwi-modules).
+- **A moved part keeps what the secret store keeps for it by hand.** A move or a switch carried
+  the part's generated secrets, but not a password kept in the store by hand (`secrets keep`,
+  Vaultwarden's admin token) nor its sign-in with the network's accounts (`accounts connect`):
+  the part came up on the new machine without them. Both go with it now, and the plan says so.
+- **Restore all brings the machine's parts back.** `backups FLEET MACHINE --restore` without a
+  part (the app's *Restore all*, the page's restore of a whole machine) asked for every part with
+  snapshots, a part that had moved away and `vpn-server` among them, and kiwi-stack refused the
+  whole restore. It now asks for the parts the machine runs and names the ones it leaves out.
+- **More of a part's data is in its backup.** The sign-up pages' invite codes and the requests
+  waiting (accounts and Jabber), and SFTP's own folder on a machine without a download station
+  (`<stack folder>/sftp`), were not backed up. They are now (kiwi-modules).
+
 ## 2.335.0 — machines keep themselves current; Add a machine as one flow; no secret onto a plain disk
 
 - **Machines keep themselves current.** Until now every change waited for someone to apply it,

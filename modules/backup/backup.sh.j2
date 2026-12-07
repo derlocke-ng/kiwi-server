@@ -189,16 +189,48 @@ freshest() { # MODULE KIND EPOCH: "TARGET SHORT-ID" of the freshest copy on any 
     [[ -n $best ]] && echo "$best"
 }
 
+recorded() { # PATH: as restic names it among a snapshot's paths in its JSON: cleaned (no double
+             # slash, no /./, no slash at the end), a backslash and a quote escaped, & < > as \u00XX
+    local s=$1
+    while [[ $s == *//* ]]; do s=${s//\/\//\/}; done
+    while [[ $s == */./* ]]; do s=${s//\/.\//\/}; done
+    s=${s%/.}
+    [[ $s == / ]] || s=${s%/}
+    s=${s//\\/\\\\}
+    s=${s//\"/\\\"}
+    s=${s//&/\\u0026}
+    s=${s//</\\u003c}
+    printf '%s' "${s//>/\\u003e}"
+}
+
 put_back() { # MODULE KIND MOUNTS TARGET SNAPSHOT
-    local module=$1 kind=$2 m list mounts=()
+    local module=$1 kind=$2 m list held mounts=() left=()
     read -ra list <<<"$3"
     [[ -n ${list[*]:-} ]] || return 0
+    TARGET=$4
+    # Only the folders and volumes the snapshot holds are put back. One it does not hold (the
+    # module has it since that snapshot: a folder shared later, the sign-up page's) is left as it
+    # is. Mounted with the others, restore --delete would empty it: it lies in a folder of the
+    # snapshot's tree, and the snapshot does not know it.
+    held=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --json "$5")
+    if [[ $held != *'"paths"'* ]]; then
+        echo "backup: $module ($kind): what snapshot $5 holds could not be read" >&2
+        return 1
+    fi
     for m in "${list[@]}"; do
+        if [[ $held != *"\"$(recorded "${m##*:}")\""* ]]; then
+            left+=("${m%%:*}")
+            continue
+        fi
         [[ ${m:0:1} != / ]] || mkdir -p "${m%%:*}"
         mounts+=("${m%%:*}:/restore${m##*:}")
     done
+    if [[ -z ${mounts[*]:-} ]]; then
+        echo "backup: $module ($kind): snapshot $5 holds none of ${left[*]}: was a folder setting changed since?" >&2
+        return 1
+    fi
+    [[ -z ${left[*]:-} ]] || echo "backup: $module ($kind): snapshot $5 holds nothing of ${left[*]}, left as it is"
     excludes "$module"
-    TARGET=$4
     # SELinux labels are the machine's own business, not the copy's: restic neither sets nor
     # removes them. A copy from a machine with SELinux could not be put on one without (it cannot
     # set them), and one from a machine without could not be put on one with (it may not remove

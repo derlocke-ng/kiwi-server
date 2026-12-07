@@ -24,10 +24,12 @@ import os
 
 import yaml
 
-from . import config, names as namesmod
+from . import config, names as namesmod, util
 from .util import KiwiError
 
 PINS = "secrets/pins.json"
+ACCOUNTS = "secrets/accounts/%s-%s.json"     # a part's sign-in with the network's accounts (cli.accounts_file)
+SIGN_IN = "sign-in"                          # in kept_of's list: that file
 
 
 def _listed(host):
@@ -103,7 +105,7 @@ def plan(fleet, roles, ms, part, src_name, dst_name, applied=None, render=None, 
     (20 Nov 2026: a hidden service on the old machine still named the part that left, and the
     move found out half way)."""
     stops, notes = [], []
-    out = {"part": part, "from": src_name, "to": dst_name, "name": "", "carry": False, "pins": [], "steps": [],
+    out = {"part": part, "from": src_name, "to": dst_name, "name": "", "carry": False, "pins": [], "kept": [], "steps": [],
            "stops": stops, "notes": notes, "data": None, "name_setting": None, "name_value": None}
     src, dst = fleet.hosts.get(src_name), fleet.hosts.get(dst_name)
     for n, h in ((src_name, src), (dst_name, dst)):
@@ -157,6 +159,7 @@ def plan(fleet, roles, ms, part, src_name, dst_name, applied=None, render=None, 
             out["name_setting"] = nb["setting"]
             out["name_value"] = str(hand) if hand else (("https://" + name) if nb["url"] else name)
     out["pins"] = [s.key for s in m.settings if getattr(s, "generate", False)]
+    out["kept"] = kept_of(fleet, part, src, m)
     # a public name answers only where the proxy is open to the Internet (20 Nov 2026: the pastebin
     # moved, that setting stayed behind, and its public name was dead)
     opened = lambda h: bool(((h.role_settings_raw or {}).get(PROXY) or {}).get("public"))
@@ -215,10 +218,11 @@ def plan(fleet, roles, ms, part, src_name, dst_name, applied=None, render=None, 
     out["steps"] = [
         ("%s does not answer: %s comes from its newest backup" % (src_name, part)) if gone else
         "%s stops on %s%s" % (part, src_name, ", and %s makes one last backup" % src_name if backup else ""),
-        ("its %d generated secret%s %s, pinned to %s" % (
+        (("its %d generated secret%s %s, pinned to %s" % (
             len(out["pins"]), "" if len(out["pins"]) == 1 else "s",
             "stays what it is" if len(out["pins"]) == 1 else "stay what they are", dst_name))
-        if out["pins"] else "it has no generated secrets",
+        if out["pins"] else "it has no generated secrets") + (
+        "; %s %s with it" % (kept_words(out["kept"]), "go" if len(out["kept"]) > 1 else "goes") if out["kept"] else ""),
         "the fleet file: %s and its settings move from %s to %s%s%s" % (
             part, src_name, dst_name, "; it stays %s" % out["name"] if out["name"] else "",
             "; %s's proxy opens to the Internet for that name, as %s's is" % (dst_name, src_name) if open_too else ""),
@@ -245,22 +249,71 @@ def say(p, out=print):
         out("  note: %s" % n)
 
 
-def pin_secrets(fleet, part, src, dst, keys):
-    """The part's generated secrets as `src` has them, pinned under `dst`'s name. Returns how many."""
-    path = fleet.resolve_path(PINS)
+def _pins(fleet):
     try:
-        with open(path) as fh:
-            pins = json.load(fh)
+        with open(fleet.resolve_path(PINS)) as fh:
+            return json.load(fh)
     except (OSError, ValueError):
-        pins = {}
-    for key in keys:
-        pins["%s/%s/%s" % (dst.hostname, part, key)] = fleet.derive_secret(src.hostname, part, key)
+        return {}
+
+
+def _write_pins(fleet, pins):
+    path = fleet.resolve_path(PINS)
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     tmp = path + ".new"
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
         fh.write(json.dumps(pins, indent=1, sort_keys=True) + "\n")
     os.replace(tmp, path)
+
+
+def pin_secrets(fleet, part, src, dst, keys):
+    """The part's generated secrets as `src` has them, pinned under `dst`'s name. Returns how many."""
+    pins = _pins(fleet)
+    for key in keys:
+        pins["%s/%s/%s" % (dst.hostname, part, key)] = fleet.derive_secret(src.hostname, part, key)
+    _write_pins(fleet, pins)
     return len(keys)
+
+
+def kept_of(fleet, part, src, mod):
+    """What the secret store keeps for the part on `src` besides its generated secrets: passwords
+    set by hand and kept there (`secrets keep`, the page's and the app's fields: Vaultwarden's
+    admin token, a provider's key) and its sign-in with the network's accounts (`accounts
+    connect`). Both are kept under the machine's name, so a move carries them: without them the
+    part would come up on the new machine without its admin page, or without the accounts' sign-in.
+    [a setting's key, or SIGN_IN]"""
+    pins = _pins(fleet)
+    out = [s.key for s in getattr(mod, "settings", None) or []
+           if getattr(s, "type", "") == "secret" and not getattr(s, "generate", False)
+           and pins.get("%s/%s/%s" % (src.hostname, part, s.key)) not in (None, "")]
+    if os.path.isfile(fleet.resolve_path(ACCOUNTS % (src.name, part))):
+        out.append(SIGN_IN)
+    return out
+
+
+def kept_words(kept):
+    """kept_of's list, said: "the password kept in the store (admin_token) and its sign-in with
+    the network's accounts"."""
+    keys = [k for k in kept if k != SIGN_IN]
+    words = (["the password%s kept in the store (%s)" % ("" if len(keys) == 1 else "s", ", ".join(keys))] if keys else [])
+    return " and ".join(words + (["its sign-in with the network's accounts"] if SIGN_IN in kept else []))
+
+
+def carry_kept(fleet, part, src, dst, kept):
+    """What kept_of found for the part on `src`, under `dst`'s name now. Returns how many."""
+    pins, n = _pins(fleet), 0
+    for key in kept:
+        value = pins.get("%s/%s/%s" % (src.hostname, part, key)) if key != SIGN_IN else None
+        if value not in (None, ""):
+            pins["%s/%s/%s" % (dst.hostname, part, key)] = value
+            n += 1
+    if n:
+        _write_pins(fleet, pins)
+    was = fleet.resolve_path(ACCOUNTS % (src.name, part))
+    if SIGN_IN in kept and os.path.isfile(was):
+        util.write_text(fleet.resolve_path(ACCOUNTS % (dst.name, part)), util.read_text(was), 0o600)
+        n += 1
+    return n
 
 
 def way_in(backup_settings, src):

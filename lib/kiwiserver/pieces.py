@@ -208,7 +208,11 @@ def state(sums, told):
     if not told or (told.get("runs") is None and not told.get("failed") and not told.get("held")):
         return None
     wants = (sums.get("plain"), sums.get("secret")) if sums else None
-    out = {"state": "follows", "held": list(told.get("held") or []), "window": window_words((sums or {}).get("window")),
+    # what waits, by its part (the module's name, as every list of a machine's parts names them: "kn-nginx"
+    # is the part reverse-proxy); a container nobody can place keeps its own name
+    parts = (sums or {}).get("parts") if isinstance((sums or {}).get("parts"), dict) else {}
+    held = list(dict.fromkeys(str(parts.get(s) or s) for s in told.get("held") or []))
+    out = {"state": "follows", "held": held, "window": window_words((sums or {}).get("window")),
            "said": "", "tries": 0}
     failed = told.get("failed")
     if failed and wants and (failed["plain"], failed["secret"]) == wants:
@@ -246,7 +250,8 @@ def keep(folder_path, name, made, key_text, version, at, own="", window="-", rec
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
             fh.write(blob)
         os.replace(tmp, os.path.join(d, kind))
-    new = dict(sums, version=version, own=own, how=how, window=window)
+    # (which part each container is of: the page names what waits by its part, not by its container)
+    new = dict(sums, version=version, own=own, how=how, window=window, parts=dict(made.get("parts") or {}))
     if {k: (read_sums(folder_path, name) or {}).get(k) for k in new} != new:
         util.write_text(os.path.join(d, "sums"), json.dumps(dict(new, at=int(at))) + "\n", 0o600)
     if record and {k: (read_sums(record, name) or {}).get(k) for k in new} != new:

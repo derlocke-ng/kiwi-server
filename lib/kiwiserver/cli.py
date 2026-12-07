@@ -954,7 +954,11 @@ class Renderer:
             self.use_cache(host, role)
             b = self.bundle(host, role)
         self.reads[host.name] = seen
-        return piecesmod.make(host, role, b, VERSION, self.ms) if b is not None else None
+        if b is None:
+            return None
+        made = piecesmod.make(host, role, b, VERSION, self.ms)
+        made["parts"] = dict(b.service_modules)     # container -> the part it is of: what the page names
+        return made
 
     def write_stack(self, o, bundle, host, role):
         if os.path.isdir(o.stack):

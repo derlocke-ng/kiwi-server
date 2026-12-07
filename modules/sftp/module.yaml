@@ -45,7 +45,7 @@ logins:
 backup:
   # only a folder of its own: without sftp_dir it serves the downloads, where the machine has the
   # download station, and <stack directory>/sftp, its own, where it has not
-  paths: ["{{ sftp_dir or ('' if module_config.get('downloader', {}).get('download_dir') else docker_dir ~ '/sftp') }}"]
+  paths: ["{{ sftp_dir or ('' if module_config.get('downloader', {}).get('download_dir') else '${DOCKERDIR}/sftp') }}"]
 
 settings:
   - key: sftp_user

@@ -144,6 +144,8 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.run_agent()
         self.assertEqual(self.read("run/installed-with-key"), KEY)          # the installer ran, the key on its stdin
         self.assertIn("its agent is version %d now" % (clientagent.VERSION + 1), self.read("logged"))
+        self.assertFalse(os.path.exists(os.path.join(self.t, "state", "profile.sum")))   # the new one applies it once more
+        self.w("state/profile.sum", "x\n")
         # one not signed by the control node is left
         os.remove(os.path.join(self.t, "run", "installed-with-key"))
         os.remove(os.path.join(self.t, "state", "profile.sum"))

@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 8
+VERSION = 9
 ORDERS = ("update", "profile")     # what a client's agent takes; nothing else, never a command
 
 FACTS = r'''
@@ -397,7 +397,9 @@ renew() {       # VERSION: a newer agent from the control node, signed with this
     got=$(sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' "$h" | tr -d '\r\n'); sum=$(sha256sum < "$p" | cut -d' ' -f1)
     if [ "$code" != 200 ]; then say "its new agent ($1): $code"
     elif [ -z "$got" ] || [ "$got" != "$(printf 'agent\n%%s\n%%s' "$NAME" "$sum" | hmac)" ]; then say "its new agent is not signed by the control node: left"
-    elif sh "$p" < "$d/key" > "$err" 2>&1; then say "its agent is version $1 now (it was $VERSION)"
+    elif sh "$p" < "$d/key" > "$err" 2>&1; then
+        say "its agent is version $1 now (it was $VERSION)"
+        rm -f "$st/profile.sum"     # the new agent applies the profile once more: what it does better counts at once
     else say "its new agent did not install: $(tail -n 2 "$err" | tr '\n' ' ' | cut -c1-160)"; fi
     rm -f "$p" "$h"
 }

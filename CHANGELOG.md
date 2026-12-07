@@ -17,6 +17,10 @@
   from the address there), both DNS servers, a peer each; the Internet, for a device that sends
   everything, through the first. WG Tunnel and the WireGuard app take it as it is. A device added
   before: `enroll NAME --existing`. In the lab a site was reached by name with either master off.
+- **A master started again has its nodes back at once** (kiwi-modules 0.151.0): the `mesh` part sends
+  a packet to each master every 10 s. Keepalives alone do not make WireGuard shake hands anew, so a
+  node behind a NAT came back to a restarted master only at its next key renewal: 86 s in the lab,
+  21 s now.
 - **A fixed address gets the router as its name server** when the fleet file names none (a machine
   taken over with a fixed address resolved no name).
 

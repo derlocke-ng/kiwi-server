@@ -1,0 +1,11 @@
+[Unit]
+Description=kiwi stack: a packet to each master every 10 s, so that a master started again has this machine back at once
+After=kn-mesh.service
+
+[Service]
+ExecStart=/bin/bash {{ docker_dir }}/kiwi/mesh.sh watch
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -122,3 +122,37 @@ class TestCareful(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRestartInSteps(unittest.TestCase):
+    """--reboot: a machine whose system waits for a restart gets it, and the next one waits until it is back with
+    its disk open, its rings answering (the owner, 7 Dec 2026: "upgrades in steps, so that we wait until unlock
+    nodes and needed services are up")."""
+
+    def test_a_machine_is_restarted_and_waited_for(self):
+        h = host("lime", modules=["tang"])
+        h.role_settings_raw["tang"] = {"rings": {"infra": "7500", "home": "7501"}}
+        self.assertEqual(careful.ring_ports(h), ["7500", "7501"])
+        self.assertEqual(careful.ring_ports(host("fig")), [])
+        self.assertEqual(careful.needs_restart(h, "t", run=lambda t, s: b"needs\nboot-1\n"), (True, "boot-1"))
+        self.assertEqual(careful.needs_restart(h, "t", run=lambda t, s: b"fine\nboot-1\n"), (False, "boot-1"))
+        sent, answers, now = [], iter([KiwiError("refused"), b"boot-1\n", b"boot-2\n"]), [0.0]
+
+        def run(tgt, script):
+            sent.append(script)
+            if script.startswith("systemd-run"):
+                return b""
+            got = next(answers)
+            if isinstance(got, Exception):
+                raise got
+            return got
+        careful.restart_and_wait(h, lambda: "core@lime", "boot-1", run=run, sleep=lambda s: now.__setitem__(0, now[0] + s),
+                                 clock=lambda: now[0])
+        self.assertIn("systemctl reboot", sent[0])
+        self.assertEqual(sent.count("cat /proc/sys/kernel/random/boot_id"), 3)     # away, the same boot, then back
+        # not back in time (its disk waits for its LUKS password): said, and nothing after it goes
+        with self.assertRaisesRegex(KiwiError, "LUKS password"):
+            careful.restart_and_wait(h, lambda: "core@lime", "boot-2", run=lambda t, s: b"boot-2\n", wait=60,
+                                     sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0])
+        # its rings answer with their advertisements before the next machine goes
+        self.assertIn('curl -sf -o /dev/null --max-time 5 "http://127.0.0.1:$p/adv"', careful.RINGS_SCRIPT)

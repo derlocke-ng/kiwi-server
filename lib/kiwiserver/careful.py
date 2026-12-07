@@ -55,6 +55,54 @@ echo "bad$bad"
 
 HOLDS_SCRIPT = "ip -4 -o addr show 2>/dev/null | grep -q ' %s/' && echo holds || echo waits"
 
+# --reboot (the owner, 7 Dec 2026: "upgrades in steps, so that we wait until unlock nodes and needed services
+# are up"): a machine whose system waits for a restart gets it, and the next one waits until it is back
+NEEDS_SCRIPT = ("{ [ -e /run/reboot-required ] || [ -e /run/ostree/staged-deployment ]; } && echo needs || echo fine; "
+                "cat /proc/sys/kernel/random/boot_id")
+# detached: the session that asks for it goes with it
+REBOOT_SCRIPT = "systemd-run --quiet --collect --on-active=3 --unit=kiwi-careful-reboot systemctl reboot"
+BACK = 900          # seconds a machine gets to come back from a restart: its firmware, its disk opened by the rings
+# stdin: nothing. PORTS: the rings it serves. Each answers with its advertisement before the next machine goes:
+# the others' disks open by them at their own restart
+RINGS_SCRIPT = r'''
+bad=
+for p in $PORTS; do curl -sf -o /dev/null --max-time 5 "http://127.0.0.1:$p/adv" || bad="$bad ring:$p"; done
+echo "bad$bad"
+'''
+
+
+def needs_restart(host, tgt, run=remote.run):
+    """(whether its system waits for a restart, its boot id now)."""
+    out = run(tgt, NEEDS_SCRIPT).decode(errors="replace").split()
+    return (bool(out) and out[0] == "needs"), (out[1] if len(out) > 1 else "")
+
+
+def ring_ports(host):
+    """The ports of the rings this machine serves (the tang part's rings)."""
+    if "tang" not in (host.modules or []):
+        return []
+    rings = (((host.role_settings_raw or {}).get("tang") or {}).get("rings")) or {"infra": "7500"}
+    return [str(p) for p in rings.values()] if isinstance(rings, dict) else []
+
+
+def restart_and_wait(host, reach, boot, run=remote.run, wait=BACK, sleep=time.sleep, clock=time.monotonic):
+    """Restart the machine and wait until it answers with another boot id: its disk opened (by its rings, or
+    its LUKS password typed). KiwiError when it is not back within `wait` seconds."""
+    run(reach(), REBOOT_SCRIPT)
+    end = clock() + wait
+    sleep(20)
+    while True:
+        try:
+            now = run(reach(), "cat /proc/sys/kernel/random/boot_id").decode(errors="replace").strip()
+            if now and now != boot:
+                return
+        except (KiwiError, OSError):
+            pass
+        if clock() >= end:
+            raise KiwiError("%s is not back %d minutes after its restart: it may wait for its LUKS password (no ring "
+                            "answered: kiwi-server unlock), or it did not start" % (host.name, wait // 60))
+        sleep(10)
+
 
 def names_of(renderer, host):
     """The machine's own sites under the fleet's domain, as its reverse proxy answers them."""

@@ -106,7 +106,7 @@ Machines move one at a time; `apply` keeps working for those that have not moved
 | 3 | Names are asked, not copied: one zone on the master, a second server at each site | the lab |
 | 4 | The control node's data is the truth ([authority.md](authority.md), 1b); the apps show the page | the lab |
 | 5 | Secrets as files; modules apart from releases; a testing and a stable line | tests |
-| 6 | Cryptography: a pre-shared key on every tunnel, a trial of Rosenpass, post-quantum key exchange for HTTPS and for the secrets store, rotation of the CA and the VPN keys, AmneziaWG as an option | the lab |
+| 6 | Cryptography, combined: a classical and a post-quantum algorithm together wherever both exist (below); rotation of the CA and the VPN keys; AmneziaWG as an option | the lab |
 
 The four checks of step 2, on a made-up network of virtual machines:
 
@@ -118,6 +118,25 @@ The four checks of step 2, on a made-up network of virtual machines:
 4. The master gets a new address. Everything connects again by itself.
 
 No new feature is built before step 2 passes.
+
+## Cryptography: two algorithms together
+
+The owner, 7 December: encryption and key exchange combine an algorithm that works today with
+one meant to resist quantum computers, so that when one fails the other still holds. Step 6
+does that wherever a combined form exists:
+
+| Where | Today | Combined |
+|---|---|---|
+| The VPN | WireGuard: Curve25519, with a pre-shared key per device | a pre-shared key on every tunnel, and Rosenpass on top: its post-quantum exchange renews that key every few minutes |
+| HTTPS inside the network | whatever OpenSSL offers by default | the key exchange X25519 with ML-KEM-768 (`X25519MLKEM768`) first |
+| SSH | OpenSSH's default | its combined exchanges (`mlkem768x25519`, `sntrup761x25519`) only |
+| The secrets store | age keys of one kind: classical since 2.335, because age does not encrypt for both kinds at once and the control node's password makes a classical key | age's combined keys (ML-KEM-768 with X25519) for every way to open it; the control node's password then opens a combined key instead of making a classical one |
+| The secrets bundle | AES-256 with a key from the seed, inside HTTPS | as it is: a 256-bit key is not what a quantum computer breaks |
+
+Not combined, and said here so nobody assumes otherwise: certificates and their signatures (no
+browser accepts a combined certificate yet; the CA's key type becomes a setting that can be
+changed), and the rings (Tang's exchange is classical; opening a disk with it needs the disk
+itself as well).
 
 ## Open, to be settled while building step 2
 

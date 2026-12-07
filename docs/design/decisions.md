@@ -20,3 +20,4 @@ not built. Each line names the page that explains it.
 | The VPN stays a WireGuard hub on the master. It gets a pre-shared key on every tunnel, and AmneziaWG as an option where WireGuard is blocked. | 7 December 2026 | [engine.md](engine.md) |
 | The control page is the one interface. The desktop app and the phone app show it and add what is local: the VPN, the kill switch, notifications. | 7 December 2026 | [engine.md](engine.md) |
 | Every key type and algorithm can be changed and rotated from the control node; none is wired in. | 7 December 2026 | [engine.md](engine.md) |
+| Encryption and key exchange combine a classical and a post-quantum algorithm wherever a combined form exists: when one fails, the other still holds. | 7 December 2026 | [engine.md](engine.md) |

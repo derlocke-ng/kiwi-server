@@ -31,9 +31,9 @@ SCRIPT = r'''#!/bin/bash
 # machine's own, sent over the network's own HTTPS. The control node's answer may carry orders for
 # it, signed with the same key: restart, start or stop one of the stack's services, or run the
 # update now. Nothing else: never a command, never a service outside the stack.
-d=/etc/kiwi-server/agent
+d=${KIWI_AGENT_DIR:-/etc/kiwi-server/agent}
 . "$d/conf" || exit 0
-st=/var/lib/kiwi-server/agent; mkdir -p -m 0700 "$st" 2>/dev/null
+st=${KIWI_AGENT_STATE:-/var/lib/kiwi-server/agent}; mkdir -p -m 0700 "$st" 2>/dev/null
 body=$(mktemp) || exit 0; head=$(mktemp) || exit 0; resp=$(mktemp) || exit 0; trap 'rm -f "$body" "$head" "$resp"' EXIT
 sig() { openssl dgst -sha256 -hmac "$(cat "$d/key")" -r 2>/dev/null | cut -d' ' -f1; }
 orders() {      # the control node's answer: lines "order ID WHAT TARGET AT SIGNATURE"
@@ -63,6 +63,82 @@ orders() {      # the control node's answer: lines "order ID WHAT TARGET AT SIGN
     done < "$1"
     if [ -f "$st/done" ]; then tail -n 200 "$st/done" > "$st/done.new" && mv -f "$st/done.new" "$st/done"; fi
 }
+# ---- the pieces this machine runs (docs/design/engine.md): the control node's answer names two
+# checksums, of its stack's folder without its secrets and of the secrets; what differs from what runs
+# here is fetched, checked, unpacked beside the folder that runs and applied (kiwi-stack apply DIR)
+eng=${KIWI_ENGINE_DIR:-/var/lib/kiwi-server/engine}
+stack=${KIWI_STACK_BIN:-/usr/local/bin/kiwi-stack}
+fetch() {       # KIND CHECKSUM FILE: one piece from the control node, signed for this machine, the one asked for
+    local kind=$1 sum=$2 out=$3 when s code told have
+    when=$(date +%s)
+    s=$(printf 'pieces\n%s\n%s\n%s' "$NAME" "$when" "$kind" | sig)
+    code=$(curl -sS --max-time 300 --cacert "$d/ca.pem" -o "$out.got" -D "$out.head" -w '%{http_code}' \
+        -H "X-Kiwi-Host: $NAME" -H "X-Kiwi-Time: $when" -H "X-Kiwi-Sign: $s" "$URL/api/pieces/$kind" 2>/dev/null)
+    if [ "$code" != 200 ]; then engine_said="the control node did not give the $kind piece ($code): $(head -c 160 "$out.got" 2>/dev/null | tr '\n' ' ')"; return 1; fi
+    told=$(tr -d '\r' < "$out.head" | sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' | tail -n 1)
+    have=$(sig < "$out.got")
+    if [ -z "$told" ] || [ "$told" != "$have" ]; then engine_said="the $kind piece is not signed by the control node"; return 1; fi
+    if [ "$kind" = secret ]; then
+        openssl enc -d -aes-256-ctr -pbkdf2 -md sha256 -iter 10000 -pass "file:$d/key" -in "$out.got" -out "$out" 2>/dev/null \
+            || { engine_said="the secrets bundle did not open"; return 1; }
+    else
+        mv -f "$out.got" "$out"
+    fi
+    [ "$(sha256sum "$out" | cut -d' ' -f1)" = "$sum" ] || { engine_said="the $kind piece is not the one asked for"; return 1; }
+}
+engine() {      # the control node's answer: the line "want PLAIN SECRET AT SIGNATURE"
+    local kind plain secret at sign want now tries new rc prev x applied=0
+    while read -r kind plain secret at sign; do
+        [ "$kind" = want ] || continue
+        case "$plain$secret" in ""|*[!0-9a-f]*) continue ;; esac
+        case $at in ""|*[!0-9]*) continue ;; esac
+        want=$(printf 'want\n%s\n%s\n%s\n%s' "$NAME" "$plain" "$secret" "$at" | sig)
+        if [ -z "$want" ] || [ "$want" != "$sign" ]; then logger -t kiwi-agent "the pieces to run are not signed by the control node: left"; return 0; fi
+        now=$(date +%s)
+        if [ $((now - at)) -gt 900 ] || [ $((at - now)) -gt 300 ]; then return 0; fi
+        mkdir -p "$eng" 2>/dev/null; chmod 0700 "$eng" 2>/dev/null
+        [ "$(cat "$eng/current" 2>/dev/null)" = "$plain $secret" ] && return 0        # it runs them
+        tries=0
+        [ "$(cut -d' ' -f1,2 "$eng/failed" 2>/dev/null)" = "$plain $secret" ] && tries=$(cut -d' ' -f3 "$eng/failed")
+        case $tries in ""|*[!0-9]*) tries=0 ;; esac
+        [ "$tries" -ge 3 ] && return 0          # these failed three times: it waits for other ones
+        new="$eng/$plain-$secret"
+        rm -rf "$new.new"; mkdir -m 0700 "$new.new" || return 0
+        engine_said=""; rc=1
+        if fetch plain "$plain" "$eng/plain.tgz" && fetch secret "$secret" "$eng/secret.tgz"; then
+            if tar -xzf "$eng/plain.tgz" -C "$new.new" --no-same-owner 2>/dev/null \
+                    && tar -xzf "$eng/secret.tgz" -C "$new.new" --no-same-owner 2>/dev/null; then
+                applied=1; rc=0
+                "$stack" apply "$new.new" > "$eng/last.log" 2>&1 || rc=$?
+                [ "$rc" = 0 ] || engine_said="kiwi-stack apply ended with $rc: $(tail -n 1 "$eng/last.log" | tr -d '\r' | cut -c1-160)"
+            else
+                engine_said="the pieces did not unpack"
+            fi
+        fi
+        rm -f "$eng"/plain.tgz* "$eng"/secret.tgz*
+        prev=$(tr ' ' '-' < "$eng/current" 2>/dev/null)
+        if [ "$rc" = 0 ]; then
+            rm -rf "$new"; mv "$new.new" "$new"
+            echo "$plain $secret" > "$eng/current.new" && mv -f "$eng/current.new" "$eng/current"
+            rm -f "$eng/failed"
+            for x in "$eng"/*/; do      # the folder it runs and the one before, for a way back; older ones go
+                x=${x%/}
+                case ${x##*/} in "$plain-$secret"|"$prev") ;; *) rm -rf "$x" ;; esac
+            done
+            logger -t kiwi-agent "runs the pieces $plain $secret"
+        else
+            rm -rf "$new.new"
+            echo "$plain $secret $((tries + 1)) $engine_said" > "$eng/failed"
+            logger -t kiwi-agent "the pieces $plain $secret did not apply: $engine_said"
+            # an apply that stopped halfway: back to the folder it ran before, which is still here
+            if [ "$applied" = 1 ] && [ -n "$prev" ] && [ -f "$eng/$prev/stack.sh" ]; then
+                "$stack" apply "$eng/$prev" >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
+            fi
+        fi
+        engine_ran=1
+        return 0
+    done < "$1"
+}
 if [ "${1:-}" = last ]; then
     # its last report, when the machine goes down (kiwi-agent-last.service stops): why, so that a
     # restart and a crash are no longer the same silence (docs/design/authority.md, step 3). Only
@@ -79,10 +155,13 @@ if [ "${1:-}" = last ]; then
     printf 'kiwi-last %s %s\n' "$reason" "$why" > "$body"
     wait=8
 else
-    exec 9>/run/kiwi-agent.lock; flock -n 9 || exit 0
+    exec 9>"${KIWI_AGENT_RUN:-/run}/kiwi-agent.lock"; flock -n 9 || exit 0
     timeout 45 bash "$d/facts.sh" > "$body" 2>/dev/null
     # what the orders came to, since the last report the control node took
     [ -s "$st/told" ] && cat "$st/told" >> "$body"
+    # the pieces it runs, and the ones that did not apply
+    [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
+    [ -s "$eng/failed" ] && echo "kiwi-engine failed $(cat "$eng/failed")" >> "$body"
     wait=20
 fi
 now=$(date +%s); boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
@@ -91,18 +170,20 @@ sign=$(printf '%s\n%s\n%s\n%s' "$NAME" "$now" "$boot" "$sum" | openssl dgst -sha
 if [ -z "$sign" ]; then out="no signature (is openssl there?)"; else
 out=$(curl -sS --max-time "$wait" --cacert "$d/ca.pem" -o "$resp" -D "$head" -w '%{http_code}' -X POST \
     -H "Content-Type: text/plain" -H "X-Kiwi-Host: $NAME" -H "X-Kiwi-Time: $now" -H "X-Kiwi-Boot: $boot" \
-    -H "X-Kiwi-Sign: $sign" -H "X-Kiwi-Orders: 1" --data-binary @"$body" "$URL/api/report" 2>&1 | tail -1)
+    -H "X-Kiwi-Sign: $sign" -H "X-Kiwi-Orders: 1" -H "X-Kiwi-Engine: 1" --data-binary @"$body" "$URL/api/report" 2>&1 | tail -1)
 fi
 [ "${1:-}" = last ] && { logger -t kiwi-agent "last report to $URL ($(cut -d' ' -f2- "$body")): $out"; exit 0; }
 if [ "$out" = 200 ]; then
     : > "$st/told"                  # it has them
     orders "$resp"
-    # an order ran: what came of it goes at once, not with the next minute's report (once)
-    if [ -s "$st/told" ] && [ -z "${KIWI_AGENT_AGAIN:-}" ]; then
+    engine_ran=""
+    [ -x "$stack" ] && engine "$resp"
+    # an order ran, or other pieces were tried: what came of it goes at once, not with the next minute's report (once)
+    if { [ -s "$st/told" ] || [ -n "$engine_ran" ]; } && [ -z "${KIWI_AGENT_AGAIN:-}" ]; then
         case $0 in */kiwi-agent) exec 9>&-; KIWI_AGENT_AGAIN=1 exec "$0" ;; esac
     fi
 fi
-[ "$out" = "$(cat /run/kiwi-agent.last 2>/dev/null)" ] || { logger -t kiwi-agent "report to $URL: $out"; echo "$out" > /run/kiwi-agent.last; }
+[ "$out" = "$(cat "${KIWI_AGENT_RUN:-/run}/kiwi-agent.last" 2>/dev/null)" ] || { logger -t kiwi-agent "report to $URL: $out"; echo "$out" > "${KIWI_AGENT_RUN:-/run}/kiwi-agent.last"; }
 '''
 SERVICE = ("[Unit]\nDescription=kiwi-server: tell the control node how this machine is\nAfter=network-online.target\n\n"
            "[Service]\nType=oneshot\nExecStart=%s\n" % SCRIPT_PATH)

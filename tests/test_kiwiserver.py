@@ -17112,6 +17112,132 @@ class TestFirstRunPage(StoreBase):
         got = post(True)
         self.assertTrue(got.startswith("order %s start kn-vault " % o["id"]), got)
 
+    @unittest.skipUnless(have("openssl") and have("curl") and have("flock") and have("logger"), "openssl, curl, flock or logger not installed")
+    def test_a_machine_fetches_its_pieces_and_applies_them_by_itself(self):
+        """docs/design/engine.md, step 2: the control node keeps for each machine what it should run, as a
+        bundle without secrets and a secrets bundle; the machine's own agent is told their checksums with
+        its report's answer, fetches what differs, checks it and applies it with kiwi-stack. Nobody applies
+        anything. Here: the real agent script against the real page, kiwi-stack stood in for."""
+        from kiwiserver import machineagent as agentmod, pieces
+        self.made()
+        fleet = config.Fleet.load(self.c.fleet_path)
+        name = next(h.name for h in fleet.hosts.values() if h.role == "master")
+        key = agentmod.key(fleet, fleet.hosts[name])
+        self.c.publish(wait=True)
+        first = pieces.read_sums(self.c.pieces_dir, name)
+        self.assertTrue(first, os.listdir(self.c.run))
+        # no secret in the bundle: the compose file (every password in it) is in the secrets bundle only,
+        # and the secrets bundle rests sealed
+        plain = pieces.read(self.c.pieces_dir, name, "plain")
+        with tarfile.open(fileobj=io.BytesIO(plain)) as t:
+            names = t.getnames()
+            text = b"".join(t.extractfile(n).read() for n in names)
+        self.assertIn("stack.sh", names)
+        self.assertNotIn("docker-compose.yml", names)
+        password = fleet.derive_secret(fleet.hosts[name].hostname, "vpn-server", "wg_password")
+        self.assertNotIn(password.encode(), text)
+        sealed = pieces.read(self.c.pieces_dir, name, "secret")
+        self.assertTrue(sealed.startswith(b"Salted__"))
+        opened = pieces.unseal(key, sealed)
+        self.assertEqual(pieces.checksum(opened), first["secret"])
+        with tarfile.open(fileobj=io.BytesIO(opened)) as t:
+            self.assertIn("docker-compose.yml", t.getnames())
+        self.assertNotEqual(pieces.checksum(pieces.unseal("another machine's key", sealed)), first["secret"])   # opens to nothing of use
+
+        # the machine: its agent as it is installed, in folders of its own
+        m = os.path.join(self.tmp, "machine")
+        d, st, eng, run = (os.path.join(m, x) for x in ("agent", "state", "engine", "run"))
+        for x in (d, st, run):
+            os.makedirs(x)
+        write(os.path.join(d, "conf"), "URL=%s\nNAME=%s\n" % (self.url, name))
+        write(os.path.join(d, "key"), key)
+        write(os.path.join(d, "ca.pem"), "")
+        disk = os.path.join(m, "disk")
+        write(disk, "1")                                        # what its facts say of its disk: bound to one ring
+        write(os.path.join(d, "facts.sh"), 'echo "now=$(date +%%s)"; echo "luks=$(cat %s)"\n' % disk)
+        agent = os.path.join(m, "kiwi-agent")
+        write(agent, agentmod.SCRIPT)
+        os.chmod(agent, 0o755)
+        stack = os.path.join(m, "kiwi-stack")                   # stands in: notes the folder it is given, ends as told
+        write(stack, '#!/bin/sh\n[ "$1" = apply ] || exit 9\necho "$2" >> %s/applied\n'
+                     '[ -f "$2/stack.sh" ] && [ -f "$2/docker-compose.yml" ] || exit 8\nexit "$(cat %s/rc 2>/dev/null || echo 0)"\n' % (m, m))
+        os.chmod(stack, 0o755)
+
+        def tick():
+            env = dict(os.environ, KIWI_AGENT_DIR=d, KIWI_AGENT_STATE=st, KIWI_ENGINE_DIR=eng, KIWI_STACK_BIN=stack, KIWI_AGENT_RUN=run)
+            subprocess.run(["bash", agent], env=env, check=True, capture_output=True)
+            self.c._reported_at.pop(name, None)                 # (the page keeps one report in ten seconds, or one that says other pieces)
+
+        def applied():
+            try:
+                return util.read_text(os.path.join(m, "applied")).split()
+            except OSError:
+                return []
+
+        def reported():
+            return pieces.said(util.read_text(os.path.join(self.c.reports_dir, name + ".txt")))
+
+        tick()
+        self.assertEqual(len(applied()), 1)                     # fetched, checked, applied: nobody typed anything
+        self.assertEqual(util.read_text(os.path.join(eng, "current")).split(), [first["plain"], first["secret"]])
+        self.assertTrue(os.path.isfile(os.path.join(eng, "%s-%s" % (first["plain"], first["secret"]), "docker-compose.yml")))
+        self.assertEqual(reported()["runs"], (first["plain"], first["secret"]))    # and said so at once
+        tick()
+        self.assertEqual(len(applied()), 1)                     # it runs them: nothing to do
+
+        # the network changes: other pieces, and the machine follows with its next report
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, fleettext.put(util.read_text(path), ["hosts", name, "master", "dns", "upstream_dns"], "9.9.9.10"), 0o600)
+        self.c.publish(wait=True)
+        second = pieces.read_sums(self.c.pieces_dir, name)
+        self.assertNotEqual((first["plain"], first["secret"]), (second["plain"], second["secret"]))
+        tick()
+        self.assertEqual(len(applied()), 2)
+        self.assertEqual(reported()["runs"], (second["plain"], second["secret"]))
+        kept = sorted(x for x in os.listdir(eng) if os.path.isdir(os.path.join(eng, x)))
+        self.assertEqual(kept, sorted(["%s-%s" % (x["plain"], x["secret"]) for x in (first, second)]))   # the one before stays
+
+        # pieces that do not apply: the machine goes back to the ones before, says so, and stops after three tries
+        util.write_text(path, fleettext.put(util.read_text(path), ["hosts", name, "master", "dns", "upstream_dns"], "9.9.9.11"), 0o600)
+        self.c.publish(wait=True)
+        third = pieces.read_sums(self.c.pieces_dir, name)
+        write(os.path.join(m, "rc"), "1")
+        tick()
+        self.assertEqual(util.read_text(os.path.join(eng, "current")).split(), [second["plain"], second["secret"]])
+        self.assertEqual(applied()[-1], os.path.join(eng, "%s-%s" % (second["plain"], second["secret"])))   # back on those
+        failed = reported()["failed"]
+        self.assertEqual((failed["plain"], failed["tries"]), (third["plain"], 1))
+        self.assertIn("kiwi-stack apply ended with 1", failed["said"])
+        tick(); tick()
+        before = len(applied())
+        tick()
+        self.assertEqual(len(applied()), before)                # three tries: it waits for other pieces
+        os.remove(os.path.join(m, "rc"))
+
+        # a disk that is not encrypted gets no secrets bundle (atrest.py), unless a person accepted that
+        util.write_text(path, fleettext.put(util.read_text(path), ["hosts", name, "master", "dns", "upstream_dns"], "9.9.9.12"), 0o600)
+        self.c.publish(wait=True)
+        write(disk, "none")
+        tick()
+        self.assertIn("did not give the secret piece (403)", reported()["failed"]["said"])
+        self.assertIn("its disk is not encrypted", reported()["failed"]["said"])
+        util.write_text(path, fleettext.put(util.read_text(path), ["hosts", name, "quiet"], ["disk-plain"]), 0o600)
+        self.c.publish(wait=True)
+        tick()
+        fourth = pieces.read_sums(self.c.pieces_dir, name)
+        self.assertEqual(reported()["runs"], (fourth["plain"], fourth["secret"]))
+
+        # another machine's key fetches nothing, and a line that is not the control node's is left
+        import urllib.error
+        import urllib.request
+        when = int(time.time())
+        req = urllib.request.Request(self.url + "/api/pieces/secret", headers={
+            "X-Kiwi-Host": name, "X-Kiwi-Time": str(when), "X-Kiwi-Sign": pieces.request_signature("not its key", name, when, "secret")})
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req)
+        self.assertEqual(e.exception.code, 403)
+        e.exception.close()
+
     def test_a_client_reports_and_is_listed(self):
         """A person's computer (docs/design/clients.md): its agent's signed report is taken without a
         login and listed for a person who is logged in; a client the fleet does not list, another

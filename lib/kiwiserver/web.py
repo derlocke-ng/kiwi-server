@@ -3709,8 +3709,29 @@ def make_app(control: Control):
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
         if h.get("x-kiwi-orders") == "1":       # an agent that takes orders: its orders, one line each
-            return PlainTextResponse("".join(line + "\n" for line in control.answer(h.get("x-kiwi-host") or "", body)))
+            lines = list(control.answer(h.get("x-kiwi-host") or "", body))
+            if h.get("x-kiwi-engine") == "1" and not body.startswith(b"kiwi-last "):
+                # an agent that keeps its machine current: the pieces it should run (docs/design/engine.md)
+                try:
+                    want = await run_in_threadpool(control.want, h.get("x-kiwi-host") or "")
+                except (KiwiError, OSError, ValueError):
+                    want = None
+                if want:
+                    lines.append(want)
+            return PlainTextResponse("".join(line + "\n" for line in lines))
         return JSONResponse({"ok": True})
+
+    @app.get("/api/pieces/{kind}")
+    async def agent_piece(request: Request, kind: str):
+        """A machine fetches one of its two pieces (pieces.py). No login: the request is signed with the
+        machine's own key, and the answer with it too."""
+        h = request.headers
+        got, why = await run_in_threadpool(control.piece, h.get("x-kiwi-host") or "", h.get("x-kiwi-time") or "",
+                                           h.get("x-kiwi-sign") or "", kind)
+        if got is None:
+            return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
+        blob, sign = got
+        return Response(content=blob, media_type="application/octet-stream", headers={"X-Kiwi-Sign": sign})
 
     @app.post("/api/client/report")
     @app.post("/api/client-report")         # (2.329.0's name)

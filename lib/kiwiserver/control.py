@@ -3532,6 +3532,35 @@ class Control:
         self.audit(user, "added the device %s" % name)
         return self.device_config(name)
 
+    def device_info(self, name):
+        """{name, config, split, sum} of a device, or None: what the Kiwi app carries as the phone's VPN and
+        looks at again to follow a change (`sum`)."""
+        config = self.device_config(name)
+        if config is None:
+            return None
+        allowed = re.search(r"^\s*AllowedIPs\s*=\s*(.*)$", config, re.M)
+        return {"name": name, "config": config, "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1),
+                "sum": hashlib.sha256(config.encode()).hexdigest()[:16]}
+
+    def set_device_split(self, name, split, user="admin"):
+        """What goes through a device's VPN, changed: only the network (and the linked networks) or
+        everything. The masters give its config again (`enroll --existing`): the device needs the new one.
+        Returns it; KiwiError says why not."""
+        if self.locked():
+            raise KiwiError("the fleet is locked: log in")
+        if name not in self.devices():
+            raise KiwiError("there is no device called %s" % name)
+        argv = list(self.kiwi) + ["enroll", self.fleet_path, name, "--existing"] + (["--split"] if split else [])
+        with self.lock:
+            r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir)
+            if not self._pushed():
+                self.save_fleet()
+        if r.returncode != 0:
+            raise KiwiError(((r.stderr or r.stdout).strip().replace("error: ", "").splitlines()
+                             or ["the master did not give the config again"])[-1][:300])
+        self.audit(user, "%s: %s through the VPN" % (name, "only the network" if split else "everything"))
+        return self.device_config(name)
+
     def remove_device(self, name, user="admin"):
         """A device off the VPN (a lost phone): the master forgets its key."""
         if self.locked():

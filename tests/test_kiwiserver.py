@@ -14174,6 +14174,33 @@ class TestWeb(WebBase):
             self.assertEqual((code, out["text"], out["state"]), (200, "applied\n", "ok"))
             self.assertEqual(ask("GET", "/api/jobs/j1/log", "nope")[0], 401)
 
+    def test_what_goes_through_a_devices_vpn_is_changed_on_the_page(self):
+        """Devices, Through the VPN, Change: the masters give the config again (enroll --existing, with --split
+        for only the network); the new QR code is shown at once."""
+        self.ask("/login", {"password": self.PW})
+        tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', self.ask("/")[1]).group(1)
+        # the fake kiwi-server: only the network with --split, everything without
+        self.c.kiwi = [sys.executable, "-c", "import sys,os; d=os.path.join(os.path.dirname(sys.argv[2]),'secrets','devices'); "
+                       "os.makedirs(d,exist_ok=True); a='10.8.0.0/16' if '--split' in sys.argv else '0.0.0.0/0, ::/0'; "
+                       "open(os.path.join(d,sys.argv[3]+'.conf'),'w').write('[Interface]\\nPrivateKey = k\\nAddress = 10.8.3.2/32\\n"
+                       "[Peer]\\nAllowedIPs = %s\\n' % a); open(os.path.join(d,'argv-'+sys.argv[1]),'w').write(' '.join(sys.argv[3:]))"]
+        self.assertEqual(self.ask("/devices/add", {"name": "annas-phone", "csrf": tok})[0], 200)
+        there = self.ask("/devices")[1]
+        self.assertIn('formaction="/devices/through"', there)
+        self.assertIn("Only the network through the VPN of annas-phone", there)         # the question before it changes
+        self.assertEqual(self.ask("/devices/through", {"name": "annas-phone"})[0], 303)  # no token: nothing
+        code, body = self.ask("/devices/through", {"name": "annas-phone", "csrf": tok})
+        self.assertIn("Only the network goes through annas-phone&#39;s VPN now", body)
+        self.assertIn("<svg", body)                                                     # its new QR code
+        ddir = os.path.join(self.c.fleet_dir, "secrets", "devices")
+        self.assertEqual(util.read_text(os.path.join(ddir, "argv-enroll")), "annas-phone --existing --split")
+        self.c._gen = getattr(self.c, "_gen", 0) + 1
+        self.assertIn("Everything of annas-phone through the VPN?", self.ask("/devices")[1])   # the other way now
+        code, body = self.ask("/devices/through", {"name": "annas-phone", "csrf": tok})
+        self.assertIn("Everything of annas-phone goes through the VPN now", body)
+        self.assertEqual(util.read_text(os.path.join(ddir, "argv-enroll")), "annas-phone --existing")
+        self.assertIn("There is no device called nobody", self.ask("/devices/through", {"name": "nobody", "csrf": tok})[1])
+
     def test_a_controller_adds_and_removes_a_device(self):
         """The Android app puts its phone on the VPN by the API: one function with the page."""
         import urllib.request
@@ -14220,6 +14247,20 @@ class TestWeb(WebBase):
             self.assertEqual(ask("DELETE", "/api/devices/annas-phone", "tok")[:2], (200, {"removed": "annas-phone"}))
             self.assertEqual(gone, [("annas-phone", "phone")])                    # in its name, in the History
             self.assertEqual(ask("POST", "/api/devices", "nope", {"name": "x"})[0], 401)
+        # the Kiwi app that carries the phone's VPN: its config, and what goes through it changed
+        changed = []
+        configs = {"annas-phone": "[Interface]\nPrivateKey = k\n[Peer]\nAllowedIPs = 10.8.0.0/16\n"}
+        with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None), \
+                mock.patch.object(self.c, "device_config", lambda n: configs.get(n)), \
+                mock.patch.object(self.c, "set_device_split", lambda n, split, user="admin": changed.append((n, split, user))):
+            self.assertEqual(ask("GET", "/api/devices/annas-phone")[0], 401)
+            code, out, cache = ask("GET", "/api/devices/annas-phone", "tok")
+            self.assertEqual((code, out["config"], out["split"], len(out["sum"]), cache), (200, configs["annas-phone"], True, 16, "no-store"))
+            self.assertEqual(ask("GET", "/api/devices/nobody", "tok")[0], 404)
+            self.assertEqual(ask("PUT", "/api/devices/annas-phone", "tok", {"split": "no"})[0], 400)
+            self.assertEqual(ask("PUT", "/api/devices/annas-phone", None, {"split": False})[0], 401)
+            code, out, _ = ask("PUT", "/api/devices/annas-phone", "tok", {"split": False})
+            self.assertEqual((code, changed), (200, [("annas-phone", False, "phone")]))
 
     def test_the_accounts_buttons_on_the_page_and_for_a_controller(self):
         """The Accounts page's buttons and the API do the same, through one function."""

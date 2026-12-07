@@ -163,6 +163,9 @@ on the VPN, and whether everything or only the network goes through the VPN. Wit
 one group, the counts above the table filter by group on a click. The filter is text in the
 page's address, as on Machines: `group:staff`, a part of a name, or the start of an address
 (`10.9.8`). Each row has *QR code* (shows the device's code and file again) and *Remove*.
+*Change*, next to what goes through the VPN, turns it the other way: the masters give the
+device's config again and the page shows its new QR code. The device sends as before until it
+has the new one.
 
 **Add a machine**, at the top of Machines, asks three things in turn: what it is (a machine
 at home, a rented server, a board, a desktop, a router), how it gets its system, and what
@@ -384,6 +387,8 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/orders?host=NAME` | the orders of the last hours: `state` (waiting, sent, ok, failed, gone), `rc` and `said` when the agent answered |
 | `GET /api/devices` | the phones and laptops on the VPN by name, the groups, the group a new one goes into |
 | `POST /api/devices` | a new device, as the Devices page adds one: `{name, group, split}` gives `{name, config, qr, dns_search}`. `config` holds the device's private key and is shown this once; `dns_search` is the NetworkManager line's domains for a split config |
+| `GET /api/devices/{name}` | a device's config: `{name, config, split, sum}`. `config` holds its private key; `sum` changes with the config, so the Kiwi app sees when to take it again |
+| `PUT /api/devices/{name}` | `{split}`: only the network through the device's VPN, or everything, as *Change* on the Devices page; gives the same as `GET` |
 | `DELETE /api/devices/{name}` | takes a device off the VPN (a lost phone); the master forgets its key at once |
 | `GET /api/settings?host=NAME` | the settings form of a machine, or without `host` of the defaults: its groups and fields as the page shows them (`name`, `type`, `label`, `value`, `inherited`, `set`, `options`, `help`); a secret field says only whether it is set |
 | `POST /api/settings` | `{host, values: {field: value}, clear: [secret fields], apply}` gives `{saved, job}`: the same checks as the page, only what changed is written, `""` puts a field back to the defaults, a module list is a list of names; with `apply: true` the machines the change reaches are applied as a job. A wrong value gives 400 with `wrong: {field: why}` |

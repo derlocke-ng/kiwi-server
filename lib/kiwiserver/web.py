@@ -1144,6 +1144,7 @@ services from anywhere and browses through your network.</p>
 address as the DNS server in your router (or in the device's Wi-Fi settings). Without that, open them by address.
 Away from home they do not open: a master gives your devices the VPN.</p></div>{% endif %}
 {% if config %}<div class="card"><h2 style="margin-top:0">{{ shown }} is ready</h2>
+{% if through %}<p class="banner ok">{{ through }}. Scan this on the device again, or import the file: the one it has still sends as before.</p>{% endif %}
 <ol><li>Install the <strong>WireGuard</strong> app on the device (App Store, Play Store, wireguard.com).</li>
 <li>In the app: <strong>+</strong>, then <strong>Scan from QR code</strong>. Scan this:</li></ol>
 {% if qr %}<div class="qr">{{ qr }}</div>{% else %}<p class="warn">No QR code could be made here; use the file.</p>{% endif %}
@@ -1180,7 +1181,9 @@ href="/devices?q={{ toggled(t.q, "site", x)|urlencode }}" title="Show only this 
 {% if by_site %}<h3 id="site-{{ g.slug }}">{{ g.site or "Master not known" }} <span class="muted small">({{ g.devices|length }})</span></h3>{% endif %}
 <div class="scroll"><table class="tbl dt"><thead><tr><th>Device</th><th class="w2">Group</th><th class="w2">Address</th><th class="w3">Through the VPN</th><th></th></tr></thead><tbody>
 {% for d in g.devices %}<tr><td><b>{{ d.name }}</b></td><td class="w2">{{ d.group or "-" }}</td><td class="w2"><code class="sm">{{ d.address or "-" }}</code></td>
-<td class="w3">{{ "Only the network" if d.split else "Everything" }}</td>
+<td class="w3">{{ "Only the network" if d.split else "Everything" }}
+<button class="sm" name="name" value="{{ d.name }}" formaction="/devices/through" title="{{ "Everything through the VPN" if d.split else "Only the network through the VPN" }}"
+onclick="return confirm('{{ ("Everything of " ~ d.name ~ " through the VPN?") if d.split else ("Only the network through the VPN of " ~ d.name ~ ", its own Internet otherwise?") }} It needs its new QR code or file afterwards.')">Change</button></td>
 <td class="acts"><button name="name" value="{{ d.name }}" formaction="/devices/show">QR code</button>
 <button name="name" value="{{ d.name }}" formaction="/devices/remove" onclick="return confirm('Take '+this.value+' off the VPN? Its connection stops working at once.')">Remove</button></td></tr>
 {% endfor %}</tbody></table></div>{% endfor %}</form>{% endif %}{% endif %}
@@ -4248,6 +4251,14 @@ def make_app(control: Control):
             if what == "remove":
                 control.remove_device(name, u)
                 return devices_page(request, removed=name)
+            if what == "through":               # what goes through its VPN, the other way round
+                row = next((d for d in control.device_rows() if d["name"] == name), None)
+                if row is None:
+                    raise KiwiError("There is no device called %s." % name)
+                config = control.set_device_split(name, not row["split"], u)
+                return devices_page(request, config=config, shown=name, qr=markupsafe.Markup(control.qr_svg(config or "")),
+                                    dns_domains=split_domains(), through="Everything of %s goes through the VPN now" % name
+                                    if row["split"] else "Only the network goes through %s's VPN now" % name)
             config = control.add_device(name, group, u, split=split == "yes") if what == "add" else control.device_config(name)
         except KiwiError as e:
             return devices_page(request, error=str(e))
@@ -4303,6 +4314,37 @@ def make_app(control: Control):
             return JSONResponse({"error": "the master made no config for %s" % name}, status_code=502)
         return JSONResponse({"name": name, "config": config, "qr": control.qr_svg(config),
                              "dns_search": split_domains() if split else ""}, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/devices/{name}")
+    def api_device(request: Request, name: str):
+        """{name, config, split, sum}: a device's WireGuard config, for the Kiwi app that carries the phone's
+        VPN; `sum` changes with the config, so a look tells whether it has to be taken again."""
+        if not bearer(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        got = control.device_info(name.strip().lower())
+        if got is None:
+            return JSONResponse({"error": "there is no device called %s" % name}, status_code=404)
+        return JSONResponse(got, headers={"Cache-Control": "no-store"})
+
+    @app.put("/api/devices/{name}")
+    async def api_device_change(request: Request, name: str):
+        """{split} -> {name, config, split, sum}: only the network through the device's VPN, or everything;
+        the same as the Devices page's Change."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or not isinstance(body.get("split"), bool):
+            return JSONResponse({"error": "a JSON object: {split: true or false}"}, status_code=400)
+        name = name.strip().lower()
+        try:
+            control.set_device_split(name, body["split"], who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=404 if "no device called" in str(e) else 400)
+        return JSONResponse(control.device_info(name) or {"name": name}, headers={"Cache-Control": "no-store"})
 
     @app.delete("/api/devices/{name}")
     def api_device_remove(request: Request, name: str):

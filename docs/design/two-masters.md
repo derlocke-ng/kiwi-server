@@ -69,10 +69,12 @@ What it showed:
   only one, and B's DNS server was left out until it had −50 too.
 - The node's kernel interface and its gluetun ran side by side (the route through gluetun first).
 
+## Decided
+
+- The owner, 7 December 2026: the node's mesh in the machine's own kernel WireGuard (written by
+  kiwi-stack as systemd-networkd files), gluetun for the Mullvad exits, wg-easy on the masters.
+
 ## To decide
 
-- The node's mesh in the machine's own WireGuard instead of gluetun: the biggest change (every
-  node's stack). Without it there are two gluetun containers per node and the reverse proxy can
-  sit behind only one of them.
 - A peer behind a master's group rules: groups apply on both masters, so their ranges are kept in
   step (10.8.5.0/24 and 10.9.5.0/24 for `family`).

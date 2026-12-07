@@ -26,7 +26,11 @@ def wanted(host):
     address = str(net["address"])
     if "/" not in address:
         address += "/24"
-    return address, str(net.get("gateway") or ""), [str(d) for d in net.get("dns") or []]
+    gateway = str(net.get("gateway") or "")
+    # its name servers: the fleet file's, else the router, as the install media have it. Without any, a machine
+    # whose fixed address replaced the cloud image's settings resolved no name (gateb in the lab, 7 Dec 2026)
+    dns = [str(d) for d in net.get("dns") or []] or ([gateway] if gateway else [])
+    return address, gateway, dns
 
 
 def _known_as(old, new, port):

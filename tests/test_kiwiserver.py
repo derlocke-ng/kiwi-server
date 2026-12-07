@@ -11723,6 +11723,9 @@ class TestAddress(Base):
         self.assertIsNone(addressmod.wanted(self.host({"dhcp": False})))
         self.assertEqual(addressmod.wanted(self.host({"dhcp": False, "address": "192.168.1.30", "gateway": "192.168.1.1",
                                                       "dns": ["9.9.9.9"]})), ("192.168.1.30/24", "192.168.1.1", ["9.9.9.9"]))
+        # no name server named: the router, as the install media have it (a machine without one resolved nothing)
+        self.assertEqual(addressmod.wanted(self.host({"dhcp": False, "address": "192.168.1.30/24", "gateway": "192.168.1.1"})),
+                         ("192.168.1.30/24", "192.168.1.1", ["192.168.1.1"]))
 
     def settle(self, has, answers_new=True, can=True):
         ran, said = [], []

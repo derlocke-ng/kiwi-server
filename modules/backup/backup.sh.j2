@@ -2,7 +2,7 @@
 {% set targets = (([server] if server else []) + (servers or [])) | unique | list %}
 # {{ hostname }}'s data with restic, which runs in a container, to each of: {{ targets | join(', ') }}.
 # Each server gets a full copy of its own. What is kept is what each module declares in the
-# backup: block of its module.yaml.
+# backup: block of its module.yaml; what its `before:` says runs first (a database's dump).
 #   kiwi-stack backup [--new]       one run now (kn-backup.timer does it at {{ at }}); --new: a
 #                                   rebuilt machine starts a history of its own instead of restoring
 #   kiwi-stack snapshots [MODULE...]           what is stored, server by server
@@ -21,6 +21,7 @@
 set -uo pipefail
 
 DIR={{ docker_dir }}/kiwi/backup
+DUMPS=$DIR/dumps                # (a module's own, in before)
 HOST={{ hostname }}
 REPO_HOST=$HOST                 # whose copies are read: this machine's, or (restore --from) another's
 ENV_FILE=$DIR/restic.env        # the way into them
@@ -30,7 +31,7 @@ TARGET=${TARGETS[0]}
 AUTO_RESTORE={{ 'yes' if (restore or 'auto') == 'auto' else 'no' }}
 
 MODULES=({{ backup_sources | map(attribute='name') | join(' ') }})
-declare -A FREEZE FROZEN BULK EXCLUDE SERVICES NO_RESTORE
+declare -A FREEZE FROZEN BULK EXCLUDE SERVICES NO_RESTORE UNDONE=()
 {% for s in backup_sources %}
 FREEZE[{{ s.name }}]="{{ s.freeze | join(' ') }}"
 FROZEN[{{ s.name }}]="{{ s.frozen | join(' ') }}"
@@ -40,12 +41,59 @@ SERVICES[{{ s.name }}]="{{ s.services | join(' ') }}"
 NO_RESTORE[{{ s.name }}]="{{ s.no_restore }}"
 {% endfor %}
 
+# What a module does before a run reads anything (its `before:`), one command a line. What it
+# dumps goes into DUMPS, which is read with its frozen part.
+before() { # MODULE
+    DUMPS=$DIR/dumps/$1
+    case $1 in
+{% for s in backup_sources if s.before %}
+        {{ s.name }})
+{% for c in s.before %}
+            {{ c }} || return 1
+{% endfor %}
+            ;;
+{% endfor %}
+        *) ;;
+    esac
+}
+
+# What COMMAND, run in CONTAINER, writes, into the module's DUMPS as NAME: a database's dump.
+# Root's alone (0600, its folders 0700), and whole or not at all. A container that is not running
+# changes nothing: the dump it made before stays.
+dump() { # NAME CONTAINER COMMAND...
+    local file=$DUMPS/$1 c=$2 tmp
+    shift 2
+    { mkdir -p "$DUMPS" && chmod 0700 "$DIR/dumps" "$DUMPS"; } || return 1
+    if [[ $({{ runtime }} inspect --format '{% raw %}{{.State.Status}}{% endraw %}' "$c" 2>/dev/null) != running ]]; then
+        echo "backup: $c is not running: its dump from before is kept" >&2
+        return 0
+    fi
+    rm -f "$file".??????            # what a run killed half way left
+    tmp=$(mktemp "$file.XXXXXX") || return 1
+    if ! timeout -k 60 "$DUMP_LIMIT" {{ runtime }} exec "$c" "$@" > "$tmp"; then
+        rm -f "$tmp"
+        echo "backup: $c: its dump did not work; the one it made before, if any, stays" >&2
+        return 1
+    fi
+    mv -f "$tmp" "$file"
+}
+
+# Every database and role of a PostgreSQL (pg_dumpall), as plain SQL, into pg_dumpall.sql: a newer
+# major version, which cannot read the database's own files, takes it with psql. Plain, a day's dump
+# differs from the day before's in what changed, and restic stores only that. As the image's own
+# user (its POSTGRES_USER), the variables read in the container.
+dump_postgres() { # CONTAINER
+    # shellcheck disable=SC2016
+    dump pg_dumpall.sql "$1" sh -c 'export PGPASSWORD="${POSTGRES_PASSWORD:-}"; exec pg_dumpall --clean --if-exists --username="${POSTGRES_USER:-postgres}"'
+}
+
 # A server that hangs instead of refusing keeps restic waiting for as long as it hangs. LIMIT
 # bounds that: a database frozen meanwhile is down, and a run that never ends blocks the next.
 # A first upload that needs longer than BULK_LIMIT goes on from where it was at the next run.
 FREEZE_LIMIT=10m
 ASK_LIMIT=3m
 BULK_LIMIT=20h
+DUMP_LIMIT=3h                   # a database's dump, which a database that hangs would never end
 
 restic() { # MOUNT... -- ARGUMENT...      against $TARGET
     local mounts=()
@@ -139,6 +187,7 @@ backup_to() { # every module to $TARGET
         LIMIT=$FREEZE_LIMIT store "$m" frozen "${FROZEN[$m]}" || { ok=0; frozen_failed=1; }
         thaw
         LIMIT=$BULK_LIMIT store "$m" bulk "${BULK[$m]}" || ok=0
+        [[ -z ${UNDONE[$m]:-} ]] || ok=0
         (( ok )) || failed+=("$m")
         # A repository that could not take this database (a full disk still answers) will not
         # take the next one either, and each would sit frozen until its limit in its turn.
@@ -157,7 +206,14 @@ backup_to() { # every module to $TARGET
 }
 
 backup() { # to each server in turn: one that fails costs only its own copy
-    local t rc=0
+    local t m rc=0
+    # what a module does first: once a run, the same for every server's copy. When it fails, the
+    # module's files are stored all the same
+    for m in "${MODULES[@]}"; do
+        before "$m" && continue
+        echo "backup: $m: what it does before its backup did not work (see above); its files are stored, the run counts as failed" >&2
+        UNDONE[$m]=1
+    done
     for t in "${TARGETS[@]}"; do
         TARGET=$t
         backup_to || rc=1
@@ -187,6 +243,15 @@ freshest() { # MODULE KIND EPOCH: "TARGET SHORT-ID" of the freshest copy on any 
         if (( ${found%% *} > best_e )); then best_e=${found%% *}; best="$t ${found#* }"; fi
     done
     [[ -n $best ]] && echo "$best"
+}
+
+# The same, and for a module whose every folder was read the other way before (a game's worlds were
+# read with the server running) the snapshots made so: they hold the same folders.
+freshest_of() { # MODULE KIND EPOCH
+    local other=bulk other_folders=${BULK[$1]}
+    [[ $2 == bulk ]] && { other=frozen; other_folders=${FROZEN[$1]}; }
+    freshest "$1" "$2" "$3" && return 0
+    [[ -z $other_folders ]] && freshest "$1" "$other" "$3"
 }
 
 recorded() { # PATH: as restic names it among a snapshot's paths in its JSON: cleaned (no double
@@ -286,7 +351,7 @@ restore() { # [--at TIME] MODULE...
         for kind in frozen bulk; do
             [[ $kind == frozen ]] && list=${FROZEN[$m]} || list=${BULK[$m]}
             [[ -n $list ]] || continue
-            if ! SNAP[$m,$kind]=$(freshest "$m" "$kind" "$at"); then
+            if ! SNAP[$m,$kind]=$(freshest_of "$m" "$kind" "$at"); then
                 if [[ -n $exact ]]; then
                     echo "backup: no snapshot of $m ($kind) from $when or before: kiwi-stack snapshots $m" >&2
                     return 1

@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: downloader
   title: Downloads
-  version: 1.1.2
+  version: 1.2.0
   description: "Transmission and JDownloader inside the VPN client's network namespace — no tunnel, no traffic — with their web UIs behind the reverse proxy"
   category: storage
   node_types: [node]
@@ -34,6 +34,19 @@ storage:
     - { host: "${DOCKERDIR}/{{ container_prefix }}-transmission", type: dir, required: true }
     - { host: "${DOCKERDIR}/{{ container_prefix }}-jdownloader", type: dir, required: true }
     - { host: "{{ download_dir }}", type: dir, required: true }
+
+# their settings, Transmission's torrents and JDownloader's lists; with backup_downloads the downloads
+# too. What is still being downloaded stays out: Transmission's incomplete folder, JDownloader's .part files
+backup:
+  paths:
+    - "${DOCKERDIR}/{{ container_prefix }}-transmission"
+    - "${DOCKERDIR}/{{ container_prefix }}-jdownloader"
+    - "{{ download_dir if backup_downloads else '' }}"
+  exclude:
+    - "{{ download_dir ~ '/incomplete' if backup_downloads else '' }}"
+    - "*.part"
+    - "${DOCKERDIR}/{{ container_prefix }}-jdownloader/logs"
+    - "${DOCKERDIR}/{{ container_prefix }}-jdownloader/tmp"
 
 urls:
   - "Transmission: https://{{ transmission_hostname or 'dl.' ~ hostname }}"
@@ -70,6 +83,11 @@ settings:
     label: Download directory
     help: Absolute path on the host, e.g. /mnt/data/downloads.
     placeholder: /mnt/data/downloads
+  - key: backup_downloads
+    type: bool
+    label: Back up the downloads
+    help: "On: the download directory is in this machine's backup too, which can be a lot of data. What is still being downloaded stays out. Off: only Transmission's and JDownloader's own settings and lists are."
+    default: false
   - key: transmission_user
     help: "The login of Transmission's web UI, and of JDownloader's unless jd_web_user is set."
     default: user

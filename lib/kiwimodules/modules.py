@@ -711,13 +711,22 @@ class Renderer:
                 continue
             ctx, where = self.module_context(spec, ordered, base, name), "modules/%s/module.yaml backup" % name
             frozen = b.get("frozen") or {}
+            # commands backup.sh runs before a run reads anything, one a line: a database's dump (its
+            # function dump), which goes into kiwi/backup/dumps/<module> and is kept with the frozen part
+            before = values(b.get("before"), ctx, where)
+            if any("\n" in x for x in before):
+                raise KiwiError("%s: before: one command a line" % where)
+            dumps = ["%s/kiwi/backup/dumps/%s" % (ctx["docker_dir"], name)] if before else []
             sources.append({
                 "name": name, "services": bundle.module_services.get(name) or [],
-                "freeze": values(frozen.get("containers"), ctx, where),
-                "frozen": mounts(frozen, ctx, where), "bulk": mounts(b, ctx, where),
+                # a template may name several (one container per game server), a space between them
+                "freeze": [c for x in values(frozen.get("containers"), ctx, where) for c in x.split()],
+                "frozen": mounts(frozen, ctx, where) + ["%s:/source%s" % (d, d) for d in dumps],
+                "bulk": mounts(b, ctx, where),
                 # an absolute exclude is a path on the host; restic sees it under /source
                 "exclude": [("/source" + e) if e.startswith("/") else e for e in values(b.get("exclude"), ctx, where)],
                 "no_restore": str(b.get("no_restore") or ""),
+                "before": before,
             })
         return sources
 

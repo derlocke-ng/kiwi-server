@@ -3111,6 +3111,143 @@ class TestModules(Base):
             r = subprocess.run(["bash", "-c", fn + 'recorded "$1"', "-", given], capture_output=True, text=True)
             self.assertEqual(r.stdout, named, given)
 
+    def backup_stand_ins(self, d, **answers):
+        """bin/ with a podman that logs what it is asked and answers as `answers` say (a shell case:
+        pattern -> what it does), a systemctl that does nothing, and the backup's own folder."""
+        bindir, log = os.path.join(self.tmp, "bin"), os.path.join(self.tmp, "podman.log")
+        cases = "".join("  %s) %s ;;\n" % (k, v) for k, v in answers.items())
+        write(os.path.join(bindir, "podman"), "#!/bin/bash\necho \"$*\" >> %s\ncase \" $* \" in\n%sesac\nexit 0\n" % (log, cases))
+        write(os.path.join(bindir, "systemctl"), "#!/bin/bash\nexit 0\n")
+        for n in ("podman", "systemctl"):
+            os.chmod(os.path.join(bindir, n), 0o755)
+        os.makedirs(os.path.join(d, "kiwi", "backup"), exist_ok=True)
+        return bindir, log
+
+    def test_game_servers_are_paused_while_their_worlds_are_read(self):
+        """The owner, 7 Dec 2026: a game server pauses while it is backed up. Its worlds are read with
+        every server paused, so a world half saved is never copied; the snapshots from before, read with
+        the servers running, still come back. A part whose files are read both ways takes only its own."""
+        script, d = self.backup_script(["games", "cloud"], games={"eula": True, "servers": {
+            "survival": {"game": "minecraft"}, "doom": {"game": "zandronum"}}})
+        got = self.backup_sources(script)
+        self.assertEqual(got[("FROZEN", "games")], [d + "/kn-games"])
+        self.assertEqual(got[("BULK", "games")], [])
+        self.assertIn('FREEZE[games]="kn-game-survival kn-game-doom"', script)
+        self.assertIn('FREEZE[games]=""', self.backup_script(["games"])[0])     # no server yet: nothing to pause
+        held = os.path.join(self.tmp, "held.json")
+        write(held, json.dumps([{"time": "2025-01-01T03:00:00Z", "short_id": "bbbb2222",
+                                 "paths": ["/source%s/kn-games" % d, "/volume/nextcloud_aio_nextcloud"]}]))
+        bindir, log = self.backup_stand_ins(d, **{
+            "*' snapshots '*'--tag games,frozen'*|*' snapshots '*'--tag cloud,frozen'*": "echo '[]'",
+            "*' snapshots '*--tag*": "echo '[{\"time\":\"2025-01-01T03:00:00Z\",\"short_id\":\"bbbb2222\"}]'",
+            "*' snapshots '*": "cat " + held})
+        path = os.path.join(self.tmp, "backup.sh")
+        write(path, script)
+        r = subprocess.run(["bash", path, "restore", "games", "cloud"], env=dict(os.environ, PATH=bindir + ":" + os.environ["PATH"]),
+                           capture_output=True, text=True, timeout=60)
+        said = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, said)
+        asked = [x for x in util.read_text(log).splitlines() if " restore bbbb2222 " in x]
+        self.assertEqual(len(asked), 2, said)
+        self.assertIn("-v %s/kn-games:/restore/source%s/kn-games " % (d, d), asked[0])       # the worlds, from a bulk snapshot
+        self.assertIn("games (frozen): snapshot bbbb2222", said)
+        self.assertIn("cloud (frozen): nothing stored yet, left as it is", said)         # not from its files' snapshot
+        self.assertNotIn("nextcloud_aio_database", "".join(asked))
+
+    def test_the_download_station_keeps_its_lists_and_its_downloads_when_asked(self):
+        """The owner, 7 Dec 2026: the download station gets a backup, its downloads when that is set,
+        since they can be a lot. What is still being downloaded stays out."""
+        script, d = self.backup_script(["downloader", "sftp"], downloader={"download_dir": "/mnt/dl"})
+        got = self.backup_sources(script)
+        self.assertEqual(got[("BULK", "downloader")], [d + "/kn-transmission", d + "/kn-jdownloader"])
+        self.assertEqual(got[("FROZEN", "downloader")], [])
+        self.assertEqual(got[("BULK", "sftp")], [])                                     # (the downloads are not SFTP's)
+        self.assertTrue(recovery.keeps_data(self.ms.get("downloader")))
+        script, d = self.backup_script(["downloader"], downloader={"download_dir": "/mnt/dl", "backup_downloads": True})
+        self.assertEqual(self.backup_sources(script)[("BULK", "downloader")], [d + "/kn-transmission", d + "/kn-jdownloader", "/mnt/dl"])
+        excluded = re.search(r'^EXCLUDE\[downloader\]="([^"]*)"$', script, re.M).group(1).split()
+        self.assertIn("/source/mnt/dl/incomplete", excluded)          # Transmission's unfinished torrents
+        self.assertIn("*.part", excluded)                             # JDownloader's unfinished files
+        self.assertIn("/source%s/kn-jdownloader/logs" % d, excluded)
+
+    def test_a_database_is_dumped_before_its_backup_and_kept_with_its_files(self):
+        """The owner, 7 Dec 2026: Nextcloud's database is dumped as well, so that a restore survives a
+        new PostgreSQL major version. Each part with a PostgreSQL is dumped (pg_dumpall) before the run
+        reads anything, into kiwi/backup/dumps/<part>, root's alone, and kept with its frozen part. A dump
+        that fails fails the run, and the files are stored all the same; a database that is not running
+        keeps the dump it has."""
+        script, d = self.backup_script(["cloud", "immich", "paperless", "firefox-sync", "btcpay", "accounts", "games"],
+                                       games={"eula": True, "servers": {"s": {"game": "minecraft"}}})
+        dumps = d + "/kiwi/backup/dumps"
+        got = self.backup_sources(script)
+        self.assertEqual(got[("FROZEN", "cloud")], ["nextcloud_aio_database", dumps + "/cloud"])
+        self.assertEqual(got[("FROZEN", "paperless")], ["paperless_db", dumps + "/paperless"])
+        self.assertEqual(got[("FROZEN", "immich")], ["immich_db", dumps + "/immich"])
+        self.assertEqual(got[("FROZEN", "firefox-sync")], [d + "/kn-ffsync/db", dumps + "/firefox-sync"])
+        self.assertEqual(got[("FROZEN", "btcpay")][-1], dumps + "/btcpay")
+        self.assertEqual(got[("FROZEN", "accounts")], [d + "/kn-accounts/data", d + "/kn-accounts/signup"])   # no database: no dump
+        for part, db in (("cloud", "nextcloud-aio-database"), ("immich", "kn-immich-db"), ("paperless", "kn-paperless-db"),
+                         ("firefox-sync", "kn-ffsync-db"), ("btcpay", "kn-btcpay-db")):
+            self.assertRegex(script, r"\n        %s\)\n            dump_postgres %s \|\| return 1\n" % (part, db))
+        # a standby keeps the part's data ready, not its dump: that is made at the backup's run
+        from kiwiserver import partstandby
+        self.assertEqual(partstandby.folders(types.SimpleNamespace(files={"kiwi/backup.sh": (script, 0o700)}), "firefox-sync")["frozen"],
+                         [d + "/kn-ffsync/db"])
+        path = os.path.join(self.tmp, "backup.sh")
+        write(path, script)
+        self.assertEqual(subprocess.run(["bash", "-n", path]).returncode, 0)
+        if have("shellcheck"):
+            r = subprocess.run(["shellcheck", "-S", "warning", "-s", "bash", path], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout)
+        # podman runs the dump's command here, where pg_dumpall says how it was asked
+        bindir, log = self.backup_stand_ins(d, **{
+            "' inspect '*": '[[ " ${DOWN:-} " == *" ${*: -1} "* ]] && echo exited || echo running',
+            "' exec '*": '[[ -z ${FAIL:-} ]] || exit 1; shift 2; exec "$@"'})
+        write(os.path.join(bindir, "pg_dumpall"), '#!/bin/sh\necho "-- pg_dumpall $* (password ${PGPASSWORD:-none})"\n')
+        os.chmod(os.path.join(bindir, "pg_dumpall"), 0o755)
+
+        def run(**env):
+            if os.path.exists(log):
+                os.remove(log)
+            r = subprocess.run(["bash", path, "backup", "--new"], capture_output=True, text=True, timeout=60,
+                               env=dict(os.environ, PATH=bindir + ":" + os.environ["PATH"],
+                                        **dict({"POSTGRES_USER": "nextcloud", "POSTGRES_PASSWORD": "pw"}, **env)))
+            return r.returncode, r.stdout + r.stderr, util.read_text(log).splitlines()
+        rc, said, asked = run()
+        self.assertEqual(rc, 0, said)
+        dump = dumps + "/cloud/pg_dumpall.sql"
+        self.assertEqual(util.read_text(dump), "-- pg_dumpall --clean --if-exists --username=nextcloud (password pw)\n")
+        self.assertEqual(stat.S_IMODE(os.stat(dump).st_mode), 0o600)
+        for folder in (dumps, dumps + "/cloud"):
+            self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700)
+        self.assertEqual(os.listdir(dumps + "/cloud"), ["pg_dumpall.sql"])               # no half-made one beside it
+        self.assertEqual(sorted(os.listdir(dumps)), ["btcpay", "cloud", "firefox-sync", "immich", "paperless"])
+
+        def first(what):
+            return next(i for i, x in enumerate(asked) if what in x)
+        self.assertLess(first("exec nextcloud-aio-database sh -c"), first("pause nextcloud-aio-database"))
+        self.assertLess(first("exec kn-btcpay-db"), first(" backup --host "))           # every dump before the first read
+        stored = next(x for x in asked if "--tag cloud,frozen" in x)
+        self.assertIn("-v %s/cloud:/source%s/cloud:ro " % (dumps, dumps), stored)
+        self.assertIn("-v nextcloud_aio_database:/volume/nextcloud_aio_database:ro ", stored)
+        self.assertFalse(any(x.startswith("exec kn-game-s ") for x in asked))            # a game server has no database
+        # the dump fails: the one from before stays, the files are stored, the run fails (and is tried again)
+        rc, said, asked = run(FAIL="1")
+        self.assertEqual(rc, 1, said)
+        self.assertIn("nextcloud-aio-database: its dump did not work", said)
+        self.assertIn("backup: cloud: what it does before its backup did not work", said)
+        self.assertIn("failed: cloud immich paperless firefox-sync btcpay", said)
+        self.assertTrue(any("--tag cloud,frozen" in x for x in asked))
+        self.assertEqual(util.read_text(dump), "-- pg_dumpall --clean --if-exists --username=nextcloud (password pw)\n")
+        self.assertEqual(os.listdir(dumps + "/cloud"), ["pg_dumpall.sql"])
+        # its database is not running (a part stopped by hand): nothing new to dump, the old dump stays
+        rc, said, asked = run(DOWN="nextcloud-aio-database", POSTGRES_USER="paperless")
+        self.assertEqual(rc, 0, said)
+        self.assertIn("nextcloud-aio-database is not running: its dump from before is kept", said)
+        self.assertFalse(any(x.startswith("exec nextcloud-aio-database") for x in asked))
+        self.assertIn("username=nextcloud", util.read_text(dump))
+        self.assertIn("username=paperless", util.read_text(dumps + "/paperless/pg_dumpall.sql"))
+
 
 WG_CONF = """# wg-easy client config for the router
 [Interface]

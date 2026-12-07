@@ -185,6 +185,24 @@ A rebuilt machine finds itself in the backups at its first apply and restores
 every module by itself before it backs up again. `backup.restore: hold` makes
 it wait for `kiwi-stack restore` instead.
 
+### How some parts are kept
+
+- A database is read with its part's containers paused, so its files are
+  what they were at one moment.
+- A game server is paused while its worlds are read, so a world is never
+  copied half saved. Its players wait for those seconds. A server that sleeps
+  is stopped and is read as it is.
+- A part with a PostgreSQL database (Nextcloud, Immich, Paperless, Firefox
+  Sync, BTCPay) is dumped with `pg_dumpall` too, just before each backup. The
+  dump is `kiwi/backup/dumps/<part>/pg_dumpall.sql` in the stack folder,
+  readable by root alone, and is kept with the database's files (see
+  [A newer PostgreSQL](#a-newer-postgresql)). A dump that fails makes the
+  run fail, and the part's files are stored all the same.
+- The download station keeps the settings of Transmission and JDownloader,
+  with their torrents and lists. The downloads themselves are kept only with
+  `downloader: { backup_downloads: true }`, as they can be a lot of data.
+  What is still being downloaded stays out.
+
 ### A copy at another place
 
 For 3-2-1 (three copies, two kinds of place, one elsewhere), a backup store can
@@ -265,6 +283,28 @@ under Backups ("Bring something back", "Start new").
 the machine runs. It leaves out the snapshots of a part that moved to another
 machine, and those of `vpn-server`, which is not restored from a backup, and
 it names them.
+
+### A newer PostgreSQL
+
+A restore puts a database's own files back. Only the PostgreSQL major version
+that wrote them can read them. When the part's image has a newer one by then,
+the database does not start, and its log says *database files are incompatible
+with server*. The dump from the same backup brings the data back. These steps
+have not been tried on a real machine yet. For Nextcloud on a uCore node:
+
+```bash
+sudo systemctl stop nextcloud-aio-nextcloud nextcloud-aio-database
+sudo podman volume rm nextcloud_aio_database        # the old files: the backups keep them
+sudo systemctl start nextcloud-aio-database         # an empty database of the new version
+sudo cat ~/docker/kiwi/backup/dumps/cloud/pg_dumpall.sql | sudo podman exec -i nextcloud-aio-database \
+    sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -U "${POSTGRES_USER:-postgres}" -d postgres'
+sudo kiwi-stack start
+```
+
+psql says that the user `nextcloud` exists and cannot be dropped. That is
+expected, because the new database has it already. For another part, take its
+database container, its database's volume or folder (the part's `backup:`
+block names it), and its folder under `dumps`.
 
 ## Moving a part to another machine
 

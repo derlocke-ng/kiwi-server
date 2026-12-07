@@ -174,9 +174,9 @@ document it and are not tried.
 - **Two servers of games that share a port**: `port:` moves one of them. Its
   other ports move with it.
 - **What is kept.** A server's worlds are in `kn-games/<server>` on the machine
-  and in its backup. What a game downloads (Enshrouded, Abiotic Factor and
-  Valheim fetch several GB at the first start) is in `kn-games-files/<server>`
-  and is not backed up.
+  and in its backup, read with the server paused. What a game downloads
+  (Enshrouded, Abiotic Factor and Valheim fetch several GB at the first start)
+  is in `kn-games-files/<server>` and is not backed up.
 - **A modded Minecraft.** Put the server pack's archive into
   `kn-games-files/<server>/modpacks` on the machine and name the mod loader and
   the pack in `env:` (the settings of the image, itzg/minecraft-server):

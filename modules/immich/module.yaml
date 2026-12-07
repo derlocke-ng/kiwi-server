@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: immich
   title: Photos (Immich)
-  version: 1.2.2
+  version: 1.3.0
   description: "Immich, photos and videos from your phone, behind the reverse proxy at immich.<hostname>"
   category: productivity
   node_types: [node]
@@ -73,6 +73,9 @@ backup:
   frozen:
     containers: ["{{ container_prefix }}-immich-db"]
     volumes: [immich_db]
+  # and a dump of the database (pg_dumpall), made just before: its own files come back on the same
+  # PostgreSQL major version only, the dump on a newer one too (docs/backups.md)
+  before: ["dump_postgres {{ container_prefix }}-immich-db"]
   paths: ["{{ library_path }}"]
   # made again from the originals
   exclude: ["{{ library_path }}/thumbs", "{{ library_path }}/encoded-video"]

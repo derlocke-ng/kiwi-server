@@ -17166,7 +17166,7 @@ class TestFirstRunPage(StoreBase):
         its report's answer, fetches what differs, checks it and applies it with kiwi-stack. Nobody applies
         anything. Here: the real agent script against the real page, kiwi-stack stood in for."""
         from kiwiserver import machineagent as agentmod, pieces
-        self.made()
+        cookie, csrf = self.made()
         fleet = config.Fleet.load(self.c.fleet_path)
         name = next(h.name for h in fleet.hosts.values() if h.role == "master")
         key = agentmod.key(fleet, fleet.hosts[name])
@@ -17280,6 +17280,38 @@ class TestFirstRunPage(StoreBase):
         self.assertFalse(os.path.exists(pending))
         self.assertEqual(util.read_text(os.path.join(m, "heldnow")).split(), ["now", "now"])
         second = pieces.read_sums(self.c.pieces_dir, name)      # (what it runs now, for what follows)
+
+        # the page: such a machine has no "changes not applied yet"; it says how it stands, and what waits has Now
+        self.assertEqual(self.c.engine()[name]["state"], "current")
+        body = self.ask("/hosts/" + name, cookie=cookie)[1]
+        self.assertIn("Keeps itself current: it runs what the network says for it.", body)
+        default("timezone", "Europe/Vienna")
+        tick()
+        self.assertEqual((self.c.engine()[name]["state"], self.c.engine()[name]["held"]), ("held", ["km-test"]))
+        home = self.ask("/", cookie=cookie)[1]
+        self.assertIn("km-test restarts in its update window (every day from ", home)
+        self.assertIn('action="/hosts/%s/now"' % name, home)
+        self.assertNotIn("Changes not applied yet", home)
+        status, where, _c = self.ask("/hosts/%s/now" % name, {"csrf": csrf}, cookie=cookie)
+        self.assertEqual((status, where), (303, "/hosts/" + name))
+        tick()
+        self.assertFalse(os.path.exists(pending))
+        self.assertEqual(self.c.engine()[name]["state"], "current")
+        second = pieces.read_sums(self.c.pieces_dir, name)
+        # the control node restarted (its RAM is empty): what the machine had is on record, so an effect is
+        # still held and not taken for the machine's first pieces
+        shutil.rmtree(self.c.pieces_dir)
+        self.c._pieces_stamp = None
+        default("timezone", "Europe/Berlin")
+        self.assertEqual(json.loads(util.read_text(os.path.join(self.c.pieces_dir, name, "sums")))["how"], "hold")
+        tick()
+        self.assertTrue(os.path.exists(pending))
+        self.c.order(name, "held")
+        tick()
+        second = pieces.read_sums(self.c.pieces_dir, name)
+        self.assertEqual(pieces.window_words("Sun@03:30+90"), "Sunday from 03:30")
+        self.assertEqual(pieces.window_words("Sat,Sun@04:00+60"), "Saturday and Sunday from 04:00")
+        self.assertEqual(pieces.window_words("-"), "")
 
         # pieces that do not apply: the machine goes back to the ones before, says so, and stops after three tries
         util.write_text(path, fleettext.put(util.read_text(path), ["hosts", name, "master", "dns", "upstream_dns"], "9.9.9.11"), 0o600)

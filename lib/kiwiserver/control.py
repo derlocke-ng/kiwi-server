@@ -2444,7 +2444,8 @@ class Control:
                 if not block and time.monotonic() - self._pieces_failed < 60:
                     return      # the last run failed: once a minute, not with every machine's report
                 os.makedirs(self.pieces_dir, mode=0o700, exist_ok=True)
-                r = subprocess.run(list(self.kiwi) + ["pieces", self.fleet_path, "--out", self.pieces_dir], capture_output=True,
+                r = subprocess.run(list(self.kiwi) + ["pieces", self.fleet_path, "--out", self.pieces_dir,
+                                                      "--record", os.path.join(self.fleet_dir, "control", "pieces")], capture_output=True,
                                    text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
                 if r.returncode != 0:
                     self._pieces_failed = time.monotonic()
@@ -2458,6 +2459,27 @@ class Control:
             run(True)
         else:
             threading.Thread(target=run, args=(False,), daemon=True).start()
+
+    def engine(self):
+        """{machine: how it stands to its pieces} for the machines that keep themselves current
+        (pieces.state): what the page says of each instead of "changes not applied yet"."""
+        from . import pieces
+        out = {}
+        if self.locked():
+            return out
+        try:
+            names = list(self._agent_keys())
+        except (KiwiError, OSError, ValueError):
+            return out
+        for name in names:
+            try:
+                told = pieces.said(util.read_text(os.path.join(self.reports_dir, name + ".txt")))
+            except OSError:
+                continue
+            st = pieces.state(pieces.read_sums(self.pieces_dir, name), told)
+            if st:
+                out[name] = st
+        return out
 
     def want(self, name):
         """The line that tells a machine which pieces to run, signed with its key; None when there are none

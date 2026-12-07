@@ -2554,7 +2554,7 @@ def cmd_pieces(args):
                 continue
             own = hashlib.sha256(json.dumps(h.overrides, sort_keys=True, default=str).encode()).hexdigest()
             sums = piecesmod.keep(args.out, h.name, made, machineagent.key(fleet, h), VERSION, time.time(),
-                                  own=own, window=piecesmod.window_of(h.updates()))
+                                  own=own, window=piecesmod.window_of(h.updates()), record=args.record)
             print("%s %s %s" % (h.name, sums["plain"], sums["secret"]))
         except KiwiError as e:
             if NOT_ENROLLED in str(e):      # no place on the VPN yet: nothing to fetch yet, and nothing wrong
@@ -7847,6 +7847,7 @@ def build_parser():
     s.add_argument("--no-test", action="store_true", help="connect --apply: no test answer and tool call at the end")
     s = sub("pieces", cmd_pieces); s.add_argument("fleet"); s.add_argument("hosts", nargs="*")
     s.add_argument("--out", required=True, metavar="DIR", help="where they are kept: a folder in RAM on the control node")
+    s.add_argument("--record", metavar="DIR", help="a folder on the disk for their checksums alone: what each machine had, after a restart")
     s = sub("history", cmd_history); s.add_argument("fleet"); s.add_argument("host")
     s.add_argument("--days", type=int, default=30, help="how far back (default 30)")
     s.add_argument("--ssh", metavar="USER@ADDR")

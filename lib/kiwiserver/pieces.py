@@ -182,19 +182,58 @@ def check_request(key_text, name, when, sign, kind, now):
     return None
 
 
+_DAY = {"Mon": "Monday", "Tue": "Tuesday", "Wed": "Wednesday", "Thu": "Thursday", "Fri": "Friday", "Sat": "Saturday",
+        "Sun": "Sunday"}
+
+
+def window_words(window):
+    """An update window as a person reads it: "Sunday from 03:30"; "" when there is none."""
+    m = re.fullmatch(r"([A-Za-z,]+)@(\d\d:\d\d)\+\d+", str(window or ""))
+    if not m:
+        return ""
+    days = [d for d in m.group(1).split(",") if d in _DAY]
+    if not days:
+        return ""
+    if len(set(days)) == 7:
+        return "every day from %s" % m.group(2)
+    names = [_DAY[d] for d in days]
+    return "%s from %s" % (names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1], m.group(2))
+
+
+def state(sums, told):
+    """How a machine stands to the pieces the control node has for it. `sums`: read_sums; `told`: said() of
+    its last report. None for a machine that does not keep itself current (its report says nothing of
+    pieces). Else {state, held, window, said, tries}: `failed` (the pieces it should run did not apply),
+    `held` (it runs them, and services wait for its window), `current`, or `follows` (it has not got them yet)."""
+    if not told or (told.get("runs") is None and not told.get("failed") and not told.get("held")):
+        return None
+    wants = (sums.get("plain"), sums.get("secret")) if sums else None
+    out = {"state": "follows", "held": list(told.get("held") or []), "window": window_words((sums or {}).get("window")),
+           "said": "", "tries": 0}
+    failed = told.get("failed")
+    if failed and wants and (failed["plain"], failed["secret"]) == wants:
+        out.update(state="failed", said=failed["said"], tries=failed["tries"])
+    elif wants and told.get("runs") == wants:
+        out["state"] = "held" if out["held"] else "current"
+    return out
+
+
 # ---- kept on the control node: <dir>/<machine>/{plain,secret,sums} ------------------------------
 
-def keep(folder_path, name, made, key_text, version, at, own="", window="-"):
+def keep(folder_path, name, made, key_text, version, at, own="", window="-", record=None):
     """Write a machine's pieces where the control node serves them from (its RAM): the bundle as it is, the
     secrets bundle sealed. Unchanged pieces are left alone, so their files' times say since when they hold.
     `own`: a fingerprint of what the network says about this machine itself; `window`: its update window
     (window_of). Other pieces whose machine's own settings changed too are applied `now`: a person asked
     for it there. Others came as an effect (another machine's change, a module's new version, a rotated
-    key): what restarts for them is held for the window, when the machine has one."""
+    key): what restarts for them is held for the window, when the machine has one.
+    `record`: a folder on the disk for the checksums alone (no piece, no secret): what a machine had is
+    known again after the control node restarted, when its RAM is empty (7 Dec 2026, the lab: the first
+    change after a restart counted as a machine's first pieces and was applied at once, not held)."""
     d = os.path.join(folder_path, name)
     os.makedirs(d, mode=0o700, exist_ok=True)
     sums = {kind: checksum(made[kind]) for kind in KINDS}
-    old = read_sums(folder_path, name) or {}
+    old = read_sums(folder_path, name) or (read_sums(record, name) if record else None) or {}
     if {k: old.get(k) for k in KINDS} == sums:
         how = old.get("how") or "now"
     else:
@@ -208,8 +247,11 @@ def keep(folder_path, name, made, key_text, version, at, own="", window="-"):
             fh.write(blob)
         os.replace(tmp, os.path.join(d, kind))
     new = dict(sums, version=version, own=own, how=how, window=window)
-    if {k: old.get(k) for k in new} != new:
+    if {k: (read_sums(folder_path, name) or {}).get(k) for k in new} != new:
         util.write_text(os.path.join(d, "sums"), json.dumps(dict(new, at=int(at))) + "\n", 0o600)
+    if record and {k: (read_sums(record, name) or {}).get(k) for k in new} != new:
+        os.makedirs(os.path.join(record, name), mode=0o700, exist_ok=True)
+        util.write_text(os.path.join(record, name, "sums"), json.dumps(dict(new, at=int(at))) + "\n", 0o600)
     return sums
 
 

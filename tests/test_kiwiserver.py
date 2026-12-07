@@ -8812,6 +8812,9 @@ class TestManage(Base):
         self.assertEqual(rc, 0, err)
         for stem in ("annas-phone", "annas-phone@gate-b"):
             self.assertTrue(os.path.isfile(os.path.join(self.tmp, "secrets", "devices", stem + ".conf")), stem)
+        # each in its master's range (the second master's settings put in its own range, as its render has them)
+        with open(os.path.join(self.tmp, "secrets", "devices", "annas-phone@gate-b.conf")) as fh:
+            self.assertRegex(fh.read(), r"Address = 10\.9\.")
         # one master named: that one only
         rc, out, err = self.run_cli("enroll", f.path, "laptop", "--api", b.url, "--master", "gate-b")
         self.assertEqual(rc, 0, err)

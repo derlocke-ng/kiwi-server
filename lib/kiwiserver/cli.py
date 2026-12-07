@@ -477,9 +477,9 @@ class Renderer:
             raise KiwiError("%s: %s" % (host.name, "role is missing" if not host.role else "unknown role %r (known: %s)"
                                         % (host.role, ", ".join(sorted(self.roles)))))
         mesh_settings(self.fleet, host)
-        master_range_settings(self.fleet, host)
         with reachmod.own(host.name):       # a machine's own settings, resolved: its own reads
             rolesmod.resolve_settings(role, host, self.ms)
+            master_range_settings(self.fleet, host)
             # its own copy: resolved values can be a module's default or the fleet file's block itself,
             # and a render writes into them (access rules), which then leaked into every later machine
             host.module_settings = copy.deepcopy(dict(host.module_settings))
@@ -5054,7 +5054,6 @@ def master_range_settings(fleet, host):
     """A second master in use (docs/design/two-masters.md) has a range of its own, while the network's VPN server
     settings (its address, the clients' range, the groups' ranges) are written for the network's: they are put
     at the same places in its own range. What its own block says wins."""
-    raw = host.role_settings_raw or {}
     if host.role != "master" or host.standby_of or len(fleet.masters()) < 2:
         return
     try:
@@ -5064,15 +5063,21 @@ def master_range_settings(fleet, host):
     if frm == to:
         return
     own = ((host.overrides.get(host.role) or {}).get("vpn-server") or {})
-    vs = dict(raw.get("vpn-server") or {})
+    # its resolved settings (the module's defaults among them) where it has them, else what is written
+    resolved = isinstance(getattr(host, "module_settings", None), dict) and isinstance(host.module_settings.get("vpn-server"), dict)
+    vs = dict(host.module_settings["vpn-server"] if resolved else ((host.role_settings_raw or {}).get("vpn-server") or {}))
     for key in ("server_ip", "wg_subnet", "wg_default_address"):
         if key in vs and key not in own:
             vs[key] = _in_range(vs[key], frm, to)
     if isinstance(vs.get("groups"), dict) and "groups" not in own:
         vs["groups"] = {g: (dict(v, subnet=_in_range(v.get("subnet"), frm, to)) if isinstance(v, dict) and v.get("subnet") else v)
                         for g, v in vs["groups"].items()}
-    raw["vpn-server"] = vs
-    host.role_settings_raw = raw
+    if resolved:
+        host.module_settings["vpn-server"] = vs
+    else:
+        raw = host.role_settings_raw or {}
+        raw["vpn-server"] = vs
+        host.role_settings_raw = raw
 
 
 def conf_stem(fleet, master, name):
@@ -5090,6 +5095,7 @@ def _master_of(fleet, roles, ms, name=None):
             continue
         if h.role in roles and roles[h.role].node_type == "master" and (name or not h.standby_of):
             errs = h.validate(roles) or settings_errors(roles, ms, h)
+            master_range_settings(fleet, h)     # a second master: its settings in its own range, as its render has them
             if errs:
                 raise KiwiError("%s: the master is not valid: %s" % (h.name, "; ".join(errs)))
             return h

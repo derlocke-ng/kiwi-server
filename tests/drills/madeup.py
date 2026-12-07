@@ -126,9 +126,9 @@ def move_plan(part, src, dst):
     parts = next((m for name, _role, m, *_rest in MACHINES if name == src), [])
     name = "%s.%s.example" % (part, src)
     if part not in parts:
-        return {"part": part, "from": src, "to": dst, "name": "", "carry": False, "pins": [], "steps": [], "notes": [],
+        return {"part": part, "from": src, "to": dst, "name": "", "carry": False, "pins": [], "kept": [], "steps": [], "notes": [],
                 "stops": ["%s is not among %s's parts (%s)" % (part, src, ", ".join(parts) or "none")]}
-    return {"part": part, "from": src, "to": dst, "name": name, "carry": True, "pins": ["admin_token"], "stops": [],
+    return {"part": part, "from": src, "to": dst, "name": name, "carry": True, "pins": ["admin_token"], "kept": [], "stops": [],
             "open": False, "closes": False,
             "steps": ["%s stops on %s, and %s makes one last backup" % (part, src, src),
                       "its 1 generated secret stays what it is, pinned to %s" % dst,

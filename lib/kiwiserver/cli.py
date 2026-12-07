@@ -5602,6 +5602,17 @@ def restore_from(fleet, roles, ms, dst, src, parts, at=None, tgt=None, out_dir=N
     return body
 
 
+def restorable(h, ms):
+    """The parts of machine `h` its backups bring back: those with a backup block, but not one
+    whose snapshots are not restored from there (vpn-server's: the fleet keeps it)."""
+    out = set()
+    for m in h.modules or []:
+        b = getattr(ms.modules.get(m), "backup", None) or {}
+        if b and not b.get("no_restore"):
+            out.add(m)
+    return out
+
+
 def cmd_backups(args):
     """A machine's own backups: what each backup server keeps of it, a backup now, or modules
     brought back. The fleet folder's backup is `backup`."""
@@ -5633,15 +5644,25 @@ def cmd_backups(args):
     if args.now or args.new:
         rc = remote.run_stream(tgt, "kiwi-stack backup" + (" --new" if args.new else ""))
     elif args.restore:
-        if not args.modules:            # everything there is a snapshot of
+        if getattr(args, "from_host", None) and not args.modules:
+            raise KiwiError("which part? kiwi-server backups <fleet> %s <part> --restore --from %s" % (h.name, args.from_host))
+        if not args.modules:            # everything there is a snapshot of, of the parts it runs now
             found = parse_snapshots(remote.run(tgt, "kiwi-stack snapshots --json").decode(errors="replace"))
-            mods = " ".join(sorted({sn["module"] for sv in found for sn in sv["snapshots"] if sn["module"]}))
-            if not mods:
+            kept = {sn["module"] for sv in found for sn in sv["snapshots"] if sn["module"]}
+            if not kept:
                 raise KiwiError("%s: the backup servers keep nothing of it" % h.name)
+            # not a part that moved to another machine (its copies from here stay in this machine's
+            # history), nor one whose snapshots are not brought back (vpn-server): kiwi-stack refuses
+            # the whole restore for one of those, and nothing came back
+            mine = restorable(h, ms)
+            if kept - mine:
+                util.say("%s: not brought back: %s (no longer among its parts, or not restored from a backup)"
+                         % (h.name, ", ".join(sorted(kept - mine))))
+            mods = " ".join(shlex.quote(m) for m in sorted(kept & mine))
+            if not mods:
+                raise KiwiError("%s: the backup servers keep nothing of the parts it runs now" % h.name)
         at = " --at %s" % shlex.quote(args.at) if args.at else ""
         if getattr(args, "from_host", None):        # a part that moved here: the other machine's copies of it
-            if not args.modules:
-                raise KiwiError("which part? kiwi-server backups <fleet> %s <part> --restore --from %s" % (h.name, args.from_host))
             out = restore_from(fleet, roles, ms, h, fleet.select([args.from_host])[0], args.modules, at=args.at, tgt=tgt)
             sys.stdout.write(out)
             return
@@ -6747,6 +6768,8 @@ def move_part(args, part, src_name, dst_name):
     n = partmove.pin_secrets(fleet, part, src, dst, p["pins"])
     if n:
         util.say("%s: %s kept for %s" % (part, util.count(n, "generated secret"), dst_name))
+    if partmove.carry_kept(fleet, part, src, dst, p.get("kept") or []):
+        util.say("%s: %s kept for %s too" % (part, partmove.kept_words(p["kept"]), dst_name))
     def again(argv):            # a command of this kiwi-server, its exit status (a refused fleet ends with SystemExit)
         try:
             return main(argv) or 0
@@ -6997,6 +7020,8 @@ def cmd_switch(args):
     n = partmove.pin_secrets(fleet, part, src, dst, p["pins"])
     if n:
         util.say("%s: %s kept for %s" % (part, util.count(n, "generated secret"), dst_name))
+    if partmove.carry_kept(fleet, part, src, dst, p.get("kept") or []):
+        util.say("%s: %s kept for %s too" % (part, partmove.kept_words(p["kept"]), dst_name))
     try:
         ready = (Renderer(fleet, roles, out_dir, None, ms).script(dst)[1].module_services or {}).get(part) or []
     except KiwiError:

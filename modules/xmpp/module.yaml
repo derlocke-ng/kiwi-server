@@ -193,7 +193,8 @@ nginx:
 backup:
   frozen:
     containers: ["{{ container_prefix }}-xmpp", "{% if two %}{{ container_prefix }}-xmpp-public{% endif %}"]
-    paths: ["${DOCKERDIR}/{{ container_prefix }}-xmpp/hosts"]
+    # and the sign-up page's folder: the invite codes given out, the requests waiting
+    paths: ["${DOCKERDIR}/{{ container_prefix }}-xmpp/hosts", "${DOCKERDIR}/{{ container_prefix }}-xmpp/join"]
 
 settings:
   - key: image

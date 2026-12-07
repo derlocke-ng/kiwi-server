@@ -78,10 +78,11 @@ nginx:
   comment: Accounts (Kanidm)
 
 backup:
-  # its database is one file: saved while the service stands still
+  # its database is one file: saved while the service stands still. With it the sign-up page's
+  # folder: the invite codes given out, the requests waiting, its key to Kanidm
   frozen:
     containers: ["{{ container_prefix }}-accounts"]
-    paths: ["${DOCKERDIR}/{{ container_prefix }}-accounts/data"]
+    paths: ["${DOCKERDIR}/{{ container_prefix }}-accounts/data", "${DOCKERDIR}/{{ container_prefix }}-accounts/signup"]
 
 settings:
   - key: accounts_hostname

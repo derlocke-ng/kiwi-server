@@ -36,6 +36,7 @@ pages:
   - design/onion.md: "Design: hidden services"
   - design/starter.md: "Design: the starter image"
   - design/standby.md: "Design: a standby master"
+  - design/two-masters.md: "Design: two masters, both in use"
   - design/encryption.md: "Design: encrypted disks by default"
   - design/unlock.md: "Design: who opens whom"
   - design/ui.md: "Design: the page and the apps as server management"

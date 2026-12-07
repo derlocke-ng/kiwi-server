@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# The lab proof of two masters, both in use (docs/design/two-masters.md): master A is the lab's gate
+# (wg-easy, mesh 10.59.0.0/16), master B is gateb (the machine's own kernel WireGuard, mesh 10.60.0.0/16,
+# dnsmasq answering the lab's names with B's addresses). A node (deb2) gets a kernel WireGuard interface
+# with a peer on each master; a desktop (desk1) a second connection to B. Then a name is reached through B
+# while A is off.
+#
+#   two-masters-lab.sh master-b        B's WireGuard and DNS (keys made there; the peers' public keys given)
+#   two-masters-lab.sh node            deb2's kernel interface kiwi-mesh, both peers (systemd-networkd)
+#   two-masters-lab.sh desktop         desk1's second connection, to B
+#   two-masters-lab.sh check           a name from desk1 with A on, then with A's VPN server stopped
+#
+# Lab values only (LAB_PASSWORD, the lab's RAM folder); nothing of it on the home LAN.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+L=${KIWI_LAB_DIR:-/run/user/1000/kiwi-lab}
+DESK=${LAB_DESK:-10.79.0.172}
+PUBS=${LAB_PUBS:?a file with the lines "deb2k PUBKEY" and "desk1 PUBKEY"}
+pub() { awk -v n="$1" '$1 == n {print $2}' "$PUBS"; }
+labsh() { LAB_PASSWORD=${LAB_PASSWORD:?} bash "$here/lab-vm.sh" sh "$@"; }
+desk() { ssh -o ControlMaster=no -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=15 -o ProxyJump=sh3 -o IdentitiesOnly=yes \
+    -i "$L/secrets/admin_ed25519" -o UserKnownHostsFile="$L/desk_known" -o StrictHostKeyChecking=accept-new "kiwi@$DESK" "$@"; }
+
+case ${1:-} in
+master-b)
+    labsh 192.168.122.251 "set -e
+umask 077; mkdir -p /etc/systemd/network
+[ -s /etc/systemd/network/kiwi-b.key ] || wg genkey > /etc/systemd/network/kiwi-b.key
+chown root:systemd-network /etc/systemd/network/kiwi-b.key; chmod 0640 /etc/systemd/network/kiwi-b.key
+cat > /etc/systemd/network/50-kiwi-b.netdev <<N
+[NetDev]
+Name=kiwi-b
+Kind=wireguard
+[WireGuard]
+PrivateKeyFile=/etc/systemd/network/kiwi-b.key
+ListenPort=51820
+[WireGuardPeer]
+PublicKey=$(pub deb2k)
+AllowedIPs=10.60.0.21/32
+[WireGuardPeer]
+PublicKey=$(pub desk1)
+AllowedIPs=10.60.5.2/32
+N
+printf '[Match]\nName=kiwi-b\n[Network]\nAddress=10.60.0.1/16\nIPv4Forwarding=yes\n' > /etc/systemd/network/50-kiwi-b.network
+chmod 0644 /etc/systemd/network/50-kiwi-b.network; chown root:systemd-network /etc/systemd/network/50-kiwi-b.netdev; chmod 0640 /etc/systemd/network/50-kiwi-b.netdev
+sysctl -qw net.ipv4.ip_forward=1
+networkctl reload; sleep 2
+printf 'interface=kiwi-b\nbind-dynamic\nno-resolv\nserver=192.168.122.1\naddress=/pastebin.lab/10.60.0.21\n' > /etc/dnsmasq.d/kiwi-b.conf
+systemctl restart dnsmasq
+wg show kiwi-b public-key; ip -4 -o addr show kiwi-b | awk '{print \$4}'" ;;
+node)
+    k=$(sed -n 's/^PrivateKey *= *//p' "$L/secrets/devices/deb2k.conf"); psk=$(sed -n 's/^PresharedKey *= *//p' "$L/secrets/devices/deb2k.conf")
+    apub=$(sed -n 's/^PublicKey *= *//p' "$L/secrets/devices/deb2k.conf"); a=$(sed -n 's/^Address *= *\([0-9.]*\).*/\1/p' "$L/secrets/devices/deb2k.conf")
+    bpub=$(labsh 192.168.122.251 "wg show kiwi-b public-key" 2>/dev/null | tail -n 1)
+    printf '%s\n%s\n' "$k" "$psk" | bash "$here/engine-lab.sh" on 10.79.0.21 "set -e; read -r k; read -r psk; umask 077; sudo mkdir -p /etc/systemd/network
+printf '%s' \"\$k\" | sudo tee /etc/systemd/network/kiwi-mesh.key >/dev/null; printf '%s' \"\$psk\" | sudo tee /etc/systemd/network/kiwi-mesh-a.psk >/dev/null
+sudo chown root:systemd-network /etc/systemd/network/kiwi-mesh.key /etc/systemd/network/kiwi-mesh-a.psk; sudo chmod 0640 /etc/systemd/network/kiwi-mesh.key /etc/systemd/network/kiwi-mesh-a.psk
+printf '[NetDev]\nName=kiwi-mesh\nKind=wireguard\n[WireGuard]\nPrivateKeyFile=/etc/systemd/network/kiwi-mesh.key\n[WireGuardPeer]\nPublicKey=$apub\nPresharedKeyFile=/etc/systemd/network/kiwi-mesh-a.psk\nEndpoint=192.168.122.250:51820\nAllowedIPs=10.59.0.0/16\nPersistentKeepalive=25\n[WireGuardPeer]\nPublicKey=$bpub\nEndpoint=192.168.122.251:51820\nAllowedIPs=10.60.0.0/16\nPersistentKeepalive=25\n' | sudo tee /etc/systemd/network/50-kiwi-mesh.netdev >/dev/null
+# each master's range from the node's address in it (a master drops what comes from the other's range);
+# 10.59.0.0/16 also leads through the node's gluetun while it runs: that route stays first
+printf '[Match]\nName=kiwi-mesh\n[Network]\nAddress=$a/32\nAddress=10.60.0.21/32\n[Route]\nDestination=10.59.0.0/16\nPreferredSource=$a\nMetric=500\n[Route]\nDestination=10.60.0.0/16\nPreferredSource=10.60.0.21\n' | sudo tee /etc/systemd/network/50-kiwi-mesh.network >/dev/null
+sudo chmod 0644 /etc/systemd/network/50-kiwi-mesh.network
+sudo chown root:systemd-network /etc/systemd/network/50-kiwi-mesh.netdev; sudo chmod 0640 /etc/systemd/network/50-kiwi-mesh.netdev
+sudo networkctl reload; sleep 3; ip -4 -o addr show kiwi-mesh | awk '{print \$4}'; ping -c1 -W3 10.60.0.1 >/dev/null && echo 'B answers'; ping -c1 -W3 10.59.0.1 >/dev/null && echo 'A answers'" ;;
+desktop)
+    k=$(sed -n 's/^PrivateKey *= *//p' "$L/secrets/devices/desk1.conf")
+    bpub=$(labsh 192.168.122.251 "wg show kiwi-b public-key" 2>/dev/null | tail -n 1)
+    printf '%s\n' "$k" | desk "set -e; read -r k; t=\$(mktemp -d); umask 077
+printf '[Interface]\nPrivateKey = %s\nAddress = 10.60.5.2/32\nDNS = 10.60.0.1\n[Peer]\nPublicKey = $bpub\nEndpoint = 192.168.122.251:51820\nAllowedIPs = 10.60.0.0/16\nPersistentKeepalive = 25\n' \"\$k\" > \$t/kiwi-lab-b.conf
+sudo nmcli connection delete kiwi-lab-b >/dev/null 2>&1 || true
+sudo nmcli connection import type wireguard file \$t/kiwi-lab-b.conf >/dev/null; rm -rf \$t
+sudo nmcli connection modify kiwi-lab-b ipv4.dns 10.60.0.1 ipv4.dns-search '~lab' ipv4.dns-priority -50 ipv4.never-default yes; sudo nmcli connection up kiwi-lab-b >/dev/null
+sleep 3; ping -c1 -W3 10.60.0.1 >/dev/null && echo 'B answers from the desktop'" ;;
+check)
+    say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
+    one() { desk "sudo resolvectl flush-caches; a=\$(resolvectl query -4 pastebin.lab 2>/dev/null | awk '/pastebin.lab:/ {print \$2; exit}'); c=\$(curl -sk -o /dev/null -w '%{http_code}' --max-time 8 https://pastebin.lab/); echo \"pastebin.lab -> \$a, HTTP \$c\""; }
+    say "A and B on: $(one)"
+    bash "$here/engine-lab.sh" on 192.168.122.250 'sudo systemctl stop km-vpn-server.service' >/dev/null 2>&1 || true
+    sleep 5
+    say "A's VPN server stopped: $(one)"
+    bash "$here/engine-lab.sh" on 192.168.122.250 'sudo systemctl start km-vpn-server.service' >/dev/null 2>&1 || true
+    sleep 10
+    say "A on again: $(one)"
+    labsh 192.168.122.251 'networkctl down kiwi-b' >/dev/null 2>&1 || true
+    sleep 5
+    say "B's WireGuard down: $(one)"
+    labsh 192.168.122.251 'networkctl up kiwi-b; networkctl reconfigure kiwi-b' >/dev/null 2>&1 || true
+    sleep 10
+    say "B on again: $(one)" ;;
+*) sed -n '2,13p' "$0"; exit 2 ;;
+esac

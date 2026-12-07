@@ -84,6 +84,19 @@ it; it says so and keeps its changes in memory until you take the other copy.
 
 ## Encrypted disks
 
+**No password or key goes to a machine whose disk is not encrypted.** A machine's passwords
+and keys rest in files on its disk; on an encrypted disk nobody reads them while the machine
+is off, on a plain one whoever takes the disk does. So before `apply` sends a machine its
+role script, it asks the machine what its disk is, and a plain disk is refused. The same holds
+when a running machine is taken over, and for install media that carry the whole role
+(`--offline`): there kiwi-server goes by how the machine is written. A bare machine gets
+no password or key, so its disk is not asked about.
+
+A plain disk can be accepted for one machine, by a person: leave out its warning *The disk
+is not encrypted* (its setting `quiet: [disk-plain]`; on the page and in the app where the
+warning is shown, or the tick in *Add a machine*). The machine then gets its passwords and
+keys as before, and its page keeps the note.
+
 A Debian machine at home is always written with an encrypted disk (`debian.encrypt`), as the
 master is. **Encrypted Debian disks** install with a one-time key. Type the one in
 `secrets/luks/<host>.once` at the first boot, and the first `apply` replaces

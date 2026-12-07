@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **No password or key goes to a machine whose disk is not encrypted.** A machine's secrets rest
+  in files on its disk, and on a plain disk whoever takes it reads them. `apply` now asks the
+  machine what its disk is before it sends the role script, and refuses a plain one; taking over
+  a running machine asks with its first login and leaves a plain one untouched; install media
+  with the whole role (`--offline`) are not made for a machine written without an encrypted
+  disk. A person can accept a plain disk for one machine: leave out its warning *The disk is not
+  encrypted* (`quiet: [disk-plain]`), on the page, in the app, or with the new tick in *Add a
+  machine* for a machine that runs Debian already and for a board's image
+  (`add --accept-plain-disk`). Machines that run unencrypted today need that once, or their next
+  apply is refused. The owner's decision of 7 December 2026: "encrypted disk, enforced".
 - **Add a machine is one flow, on the control page and in the app, and the control node does
   every way of it.** It asks what it is (a machine at home, a rented server, a board, a desktop, a
   router), how it gets its system, and what it does with its name. *What it does* lists every part

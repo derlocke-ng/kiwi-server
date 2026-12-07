@@ -4281,6 +4281,12 @@ class AddMachineDialog(Adw.Dialog):
         if not board:
             system = Adw.ComboRow(title="System", model=Gtk.StringList.new(["uCore (updates itself, rolls back)", "Debian 13"]))
             g.add(system)
+        plain = None
+        if board:           # the image made here is not encrypted: no secret goes to it unless that is accepted
+            plain = Adw.SwitchRow(title="Its card is not encrypted, and I accept that",
+                                  subtitle="Its passwords and keys rest on a card that whoever takes it can read. "
+                                           "Without this, the board gets none of them and is not set up.")
+            g.add(plain)
         g.add(Gtk.Label(label="Then its page shows each next step: its place on your VPN, its %s, and Set it up once it runs."
                         % ("image, written to its card" if board else "install media"),
                         wrap=True, xalign=0, css_classes=["dim-label"], margin_top=8))
@@ -4292,8 +4298,9 @@ class AddMachineDialog(Adw.Dialog):
                 return
             target = ["--target", "armbian", "--board", which.get_text().strip().lower()] if board else \
                 ["--target", "debian" if system.get_selected() == 1 else "ucore"]
-            self.run(["add", "{fleet}", "node", n, "--home", "--preset", preset(), "--modules", ",".join(ticked())] + target + more(),
-                     "Adding %s…" % n, then=lambda: self.win.select_scope(n))
+            accept = ["--accept-plain-disk"] if plain is not None and plain.get_active() else []
+            self.run(["add", "{fleet}", "node", n, "--home", "--preset", preset(), "--modules", ",".join(ticked())] + target + accept
+                     + more(), "Adding %s…" % n, then=lambda: self.win.select_scope(n))
         return self.page(w["title"], g, parts, self.go_button("Add it", go))
 
     def board_form(self, w):
@@ -4310,7 +4317,10 @@ class AddMachineDialog(Adw.Dialog):
         known = next((str(h["network"]["gateway"]) for h in raw.values() if isinstance(h, dict)
                       and isinstance(h.get("network"), dict) and h["network"].get("gateway")), "")
         router = Adw.EntryRow(title="Its router's address (of the network it is in now)", text=known)
-        for r in (addr, login, pw, name, router):
+        plain = Adw.SwitchRow(title="Its disk is not encrypted, and I accept that",
+                              subtitle="Its passwords and keys then rest on a disk that whoever takes it can read. Without "
+                                       "this, a machine whose disk is not encrypted gets none of them and is not taken over.")
+        for r in (addr, login, pw, name, router, plain):
             g.add(r)
         parts, preset, ticked = self.parts_group()
         board = getattr(self, "kind", "") == "board"
@@ -4324,6 +4334,8 @@ class AddMachineDialog(Adw.Dialog):
                 return
             args = ["add", "{fleet}", "node", n, "--take-over", "%s@%s" % (user, a), "--password-stdin",
                     "--preset", preset(), "--modules", ",".join(ticked())] + (["--arch", "arm64"] if board else [])
+            if plain.get_active():
+                args += ["--accept-plain-disk"]
             if router.get_text().strip():
                 args += ["--gateway", router.get_text().strip()]
             self.run(args, "Taking over %s at %s…" % (n, a), then=lambda: self.win.select_scope(n), secret=pw.get_text())

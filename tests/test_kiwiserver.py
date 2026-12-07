@@ -40,7 +40,7 @@ os.environ["KIWI_SERVER_HOME"] = ROOT
 import yaml  # noqa: E402
 
 from kiwiserver import VERSION, backup, certs, cli, config, federation as fedmod, iso, modules as modmod, remote, roles as rolesmod, router, wgeasy  # noqa: E402
-from kiwiserver import address as addressmod, adopt as adoptmod, control as controlmod, controlsync, facts, form as formmod, luks, mtu, plan as planmod, recovery, setup as setupmod, sshca, sshport, store, unlock  # noqa: E402
+from kiwiserver import address as addressmod, adopt as adoptmod, atrest, control as controlmod, controlsync, facts, form as formmod, luks, mtu, plan as planmod, recovery, setup as setupmod, sshca, sshport, store, unlock  # noqa: E402
 from kiwiserver.targets import armbian as armbian_t, coreos as coreos_t, debian as debian_t  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 from kiwiserver import util  # noqa: E402
@@ -1261,7 +1261,7 @@ class TestAdopt(Base):
         """Add a machine, It runs Debian already: no terminal on the control node, so the login's
         password comes once on stdin; ssh asks a helper that reads it from RAM, sudo takes it on its
         stdin; nothing of it stays."""
-        h = self.host()
+        h = self.host(role="node", quiet=["disk-plain"])    # its disk is not encrypted, and a person accepted that
         calls, seen = [], {}
 
         def runner(argv, **kw):
@@ -1283,6 +1283,43 @@ class TestAdopt(Base):
         self.assertNotIn("-t", take[0])                                    # no terminal asked for
         self.assertEqual(take[1]["input"], b"s3cret pass\n")
         self.assertFalse(any("s3cret" in " ".join(map(str, argv)) for argv, _kw in calls))   # never on a command line
+
+    def test_a_machine_with_a_plain_disk_is_not_taken_over_unless_accepted(self):
+        """No secret goes to a machine whose disk is not encrypted (docs/security.md, Encrypted disks):
+        the machine itself is asked with the first login, and one that says `none` is left as it was,
+        unless a person accepted that for it. A disk in LUKS needs no acceptance."""
+        def take(host, disk):
+            calls = []
+
+            def runner(argv, **kw):
+                calls.append(argv)
+                out = ("kiwi-disk %s\n" % disk).encode() if "tar -xz" in argv[-1] else b""
+                return types.SimpleNamespace(returncode=0, stdout=out, stderr=b"")
+            with mock.patch.object(adoptmod, "bundle", lambda host: b"bundle"), \
+                    mock.patch.object(adoptmod.remote, "run_ok", lambda tgt: True), \
+                    mock.patch.dict(os.environ, {"KIWI_SERVER_BIN": os.path.join(ROOT, "bin", "kiwi-server")}):
+                adoptmod.run(host, "odroid@192.168.2.40", runner=runner, password="pw")
+            return calls
+        told = []
+        with self.assertRaisesRegex(KiwiError, "its disk is not encrypted, so no secret goes to it.*Nothing was changed on it"):
+            with mock.patch.object(util, "say", lambda *a: told.append(a)):
+                take(self.host(role="node"), "none")
+        self.assertFalse(told)                                              # "taking it over" was never said
+        ran = take(self.host(role="node", quiet=["disk-plain"]), "none")    # accepted: taken over
+        self.assertTrue(any("adopt.sh" in argv[-1] for argv in ran))
+        ran = take(self.host(role="node"), "luks")                          # in LUKS: nothing to accept
+        self.assertTrue(any("adopt.sh" in argv[-1] for argv in ran))
+        ran = take(self.host(), "none")                                     # a bare machine gets no secret: taken over
+        self.assertTrue(any("adopt.sh" in argv[-1] for argv in ran))
+        # a machine that could not say: as the network writes it (Debian with encrypt: true)
+        self.assertIsNone(atrest.refusal(self.host(role="node", debian={"encrypt": True}), ""))
+        self.assertIsNotNone(atrest.refusal(self.host(role="node"), ""))
+        self.assertIsNotNone(atrest.refusal(self.host(mounts=["LABEL=data /mnt/data"]), ""))    # a data disk's key is one
+        self.assertEqual(atrest.said(b"Warning: banner\nkiwi-disk luks\n"), "luks")
+        self.assertEqual(atrest.said(b"kiwi-disk whatever\n"), "")
+        p = os.path.join(self.tmp, "probe.sh")
+        write(p, atrest.PROBE)
+        self.assertEqual(subprocess.run(["sh", "-n", p]).returncode, 0)
 
     def coreos_host(self, **over):
         f = self.fleet({"defaults": self.base_defaults(target="coreos", timezone="Europe/Berlin",
@@ -3217,6 +3254,10 @@ class TestSetup(Base):
         rc, _o, err = self.run_cli("add", path, "node", "plum", "--home", "--preset", "cloud", "--modules", "git,backup",
                                    "--address", "192.168.1.31/16", "--gateway", "192.168.1.1")
         self.assertIn(rc, (0, None), err)
+        rc, _o, err = self.run_cli("add", path, "node", "sloe", "--home", "--target", "armbian", "--board", "odroidn2",
+                                   "--accept-plain-disk")
+        self.assertIn(rc, (0, None), err)               # a board's plain image, accepted with it
+        self.assertEqual(yaml.safe_load(util.read_text(path))["hosts"]["sloe"]["quiet"], ["disk-plain"])
         rc, _o, err = self.run_cli("add", path, "node", "lab", "--home", "--address", "10.79.0.20", "--gateway", "10.79.0.1")
         self.assertIn(rc, (0, None), err)               # behind another router: not the prefix of plum's network
         rc, _o, err = self.run_cli("add", path, "node", "fig", "--home", "--target", "armbian", "--board", "odroidm1")
@@ -8781,6 +8822,41 @@ class TestManage(Base):
     def sent_role(self, calls):
         return any("role.sh.tmp" in script for script, _data in calls)
 
+    def plain_apply(self, disk, **host):
+        """An apply of a Debian machine whose own answer about its disk is `disk`."""
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "d": dict({"role": "master", "target": "debian", "master": self.master()}, **host)}})
+        calls = []
+
+        def fake_run(tgt, script, data=None, runner=None, **kw):
+            calls.append((script, data))
+            return ("kiwi-disk %s\n" % disk).encode() if script == atrest.PROBE else b""
+        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "run_stream", lambda *a, **k: 0):
+            rc, out, err = self.run_cli("apply", f.path, "d", "--ssh", "core@1.2.3.4")
+        return rc, err, calls
+
+    def test_no_role_script_goes_to_a_plain_disk(self):
+        """The gate of docs/security.md, Encrypted disks: the machine is asked what its disk is before its role
+        script, which holds its secrets, is sent. `none` is refused, unless a person left the warning
+        "The disk is not encrypted" out for that machine; what the network writes does not outvote
+        the machine's own answer."""
+        rc, err, calls = self.plain_apply("none")
+        self.assertEqual(rc, 1)
+        self.assertIn("its disk is not encrypted, so no secret goes to it", err)
+        self.assertFalse(self.sent_role(calls))
+        rc, err, calls = self.plain_apply("none", quiet=["disk-plain"])     # accepted for this machine
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(self.sent_role(calls))
+        rc, err, calls = self.plain_apply("luks")                           # written plain, in LUKS in fact
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(self.sent_role(calls))
+        rc, err, calls = self.plain_apply("none", debian={"encrypt": True})  # written encrypted, plain in fact
+        self.assertEqual(rc, 1)
+        self.assertFalse(self.sent_role(calls))
+        rc, err, calls = self.plain_apply("none", role="bare", master=None)  # a bare machine gets no secret
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(self.sent_role(calls))
+
     def test_apply_swaps_the_one_time_key_before_the_role_arrives(self):
         rc, out, err, calls = self.luks_apply(self.luks_host())
         self.assertEqual(rc, 0, err)
@@ -8808,7 +8884,8 @@ class TestManage(Base):
         self.assertIn("cryptsetup reencrypt", calls[1][0])
         self.assertNotIn("exec cryptsetup", calls[1][0])     # the EXIT trap removes the key; exec would skip it
         self.assertEqual(calls[1][1].decode(), "%s\n/dev/vda5\n" % new)
-        self.assertIn("role.sh.tmp", calls[2][0])
+        self.assertIn("kiwi-disk", calls[2][0])              # its disk is asked before a secret goes (atrest.py)
+        self.assertIn("role.sh.tmp", calls[3][0])
 
     @unittest.skipUnless(have("shellcheck"), "shellcheck not installed")
     def test_luks_scripts_pass_shellcheck(self):
@@ -11550,9 +11627,24 @@ class TestCli(Base):
         self.assertNotIn("wg_password", err)                       # left out: generated
         self.assertIn("vpn-client.wireguard_private_key: a password written in the fleet file", err)   # nothing makes that one
 
-    def media_fleet(self):
+    def media_fleet(self, **more):
         return self.fleet({"defaults": self.base_defaults(), "hosts": {
-            "gate": {"role": "master", "target": "debian", "master": self.master()}}})
+            "gate": dict({"role": "master", "target": "debian", "master": self.master(), "debian": {"encrypt": True}}, **more)}})
+
+    def test_offline_media_are_not_made_for_a_plain_disk(self):
+        """The whole role, with its secrets, never for a machine written without an encrypted disk
+        (docs/security.md, Encrypted disks), unless a person accepted that for the machine."""
+        plain = self.media_fleet(debian={"encrypt": False})
+        rc, out, err = self.run_cli("script", plain.path, "gate", "--offline")
+        self.assertEqual(rc, 1)
+        self.assertIn("its disk is not encrypted, so no secret goes to it", err)
+        self.assertNotIn("KS_FILES", out)
+        rc, out, err = self.run_cli("script", plain.path, "gate")          # bare: no secret in it
+        self.assertEqual(rc, 0, err)
+        accepted = self.media_fleet(debian={"encrypt": False}, quiet=["disk-plain"])
+        rc, out, err = self.run_cli("script", accepted.path, "gate", "--offline")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("KS_FILES[stack/docker-compose.yml]=", out)
 
     def test_script_is_bare_unless_offline(self):
         f = self.media_fleet()
@@ -15747,6 +15839,17 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(hosts["quince"]["target"], "debian")
         self.assertNotIn("disk", hosts["quince"])                                 # nothing installed: no disk to erase
         self.assertNotIn("encrypt", json.dumps(hosts["quince"]))
+        self.assertNotIn("quiet", hosts["quince"])                                # not ticked: its disk is not accepted as plain
+        status, where, _c = self.ask("/machines/adopt", [("csrf", csrf), ("address", "192.168.1.35"), ("login", "root"),
+                                                         ("password", "pw once"), ("name", "sloe"), ("plain", "1")], cookie=cookie)
+        self.assertTrue(where.startswith("/jobs/"), where)
+        hosts = yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]
+        self.assertEqual(hosts["sloe"]["quiet"], ["disk-plain"])                  # ticked: accepted, with the machine
+        status, page, _c = self.ask("/machines/add?kind=home&way=debian", cookie=cookie)
+        self.assertIn('name="plain"', page)
+        self.assertIn("Its disk is not encrypted, and I accept that", page)
+        status, page, _c = self.ask("/machines/add?kind=board&way=image", cookie=cookie)
+        self.assertIn("Its card is not encrypted, and I accept that", page)
         argv = self.c.argv("adopt-debian", ["quince"], "odroid@192.168.1.32", "", False)
         self.assertIn("--password-stdin", argv)
         self.assertNotIn("pw once", " ".join(argv))

@@ -22,7 +22,7 @@ FRESH = 150         # seconds a report counts as how the machine is now (it come
 SKEW = 300          # seconds a report's own time may be off the control node's
 LIMIT = 512 * 1024  # bytes of a report
 
-ORDERS = ("restart", "start", "stop", "update")       # what the agent takes; nothing else, never a command
+ORDERS = ("restart", "start", "stop", "update", "held")    # what the agent takes; nothing else, never a command
 ORDER_AGE = 900     # seconds an order counts; older ones are answered "too old" and not run
 
 SCRIPT = r'''#!/bin/bash
@@ -56,6 +56,8 @@ orders() {      # the control node's answer: lines "order ID WHAT TARGET AT SIGN
             update)
                 said=$(systemd-run --quiet --collect --unit="kiwi-order-$id" /usr/local/bin/kiwi-stack update 2>&1); rc=$?
                 [ $rc = 0 ] && said="started (journalctl -u kiwi-order-$id)" ;;
+            held)       # what waits for the update window restarts now: a person said so
+                said=$(timeout 600 "${KIWI_STACK_BIN:-/usr/local/bin/kiwi-stack}" held 2>&1); rc=$? ;;
             *) echo "kiwi-done $id 2 not an order this agent takes: $what" >> "$st/told"; continue ;;
         esac
         logger -t kiwi-agent "order $id from the control node: $what $target: exit $rc"
@@ -68,6 +70,7 @@ orders() {      # the control node's answer: lines "order ID WHAT TARGET AT SIGN
 # here is fetched, checked, unpacked beside the folder that runs and applied (kiwi-stack apply DIR)
 eng=${KIWI_ENGINE_DIR:-/var/lib/kiwi-server/engine}
 stack=${KIWI_STACK_BIN:-/usr/local/bin/kiwi-stack}
+pending=${KIWI_PENDING_FILE:-/etc/kiwi-server/restart-pending}      # what kiwi-stack holds for the update window
 fetch() {       # KIND CHECKSUM FILE: one piece from the control node, signed for this machine, the one asked for
     local kind=$1 sum=$2 out=$3 when s code told have
     when=$(date +%s)
@@ -86,18 +89,37 @@ fetch() {       # KIND CHECKSUM FILE: one piece from the control node, signed fo
     fi
     [ "$(sha256sum "$out" | cut -d' ' -f1)" = "$sum" ] || { engine_said="the $kind piece is not the one asked for"; return 1; }
 }
-engine() {      # the control node's answer: the line "want PLAIN SECRET AT SIGNATURE"
-    local kind plain secret at sign want now tries new rc prev x applied=0
-    while read -r kind plain secret at sign; do
+in_window() {   # "Sun,Sat@03:30+90": is it one of those days, within that many minutes after that time?
+    local w=$1 days at len start now s d
+    case $w in *@*+*) ;; *) return 1 ;; esac
+    days=${w%%@*}; at=${w#*@}; len=${at#*+}; at=${at%+*}
+    case $len in ""|*[!0-9]*) return 1 ;; esac
+    start=$(date -d "today $at" +%s 2>/dev/null) || return 1
+    now=$(date +%s)
+    for d in 0 86400; do            # (a window that began yesterday and runs past midnight counts)
+        s=$((start - d))
+        if [ "$now" -ge "$s" ] && [ "$now" -lt $((s + len * 60)) ]; then
+            case ",$days," in *",$(LC_ALL=C date -d "@$s" +%a),"*) return 0 ;; esac
+        fi
+    done
+    return 1
+}
+engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW WINDOW SIGNATURE"
+    local kind plain secret at how window sign want now tries new rc prev x applied=0 hold=0
+    while read -r kind plain secret at how window sign; do
         [ "$kind" = want ] || continue
         case "$plain$secret" in ""|*[!0-9a-f]*) continue ;; esac
         case $at in ""|*[!0-9]*) continue ;; esac
-        want=$(printf 'want\n%s\n%s\n%s\n%s' "$NAME" "$plain" "$secret" "$at" | sig)
+        want=$(printf 'want\n%s\n%s\n%s\n%s\n%s\n%s' "$NAME" "$plain" "$secret" "$at" "$how" "$window" | sig)
         if [ -z "$want" ] || [ "$want" != "$sign" ]; then logger -t kiwi-agent "the pieces to run are not signed by the control node: left"; return 0; fi
         now=$(date +%s)
         if [ $((now - at)) -gt 900 ] || [ $((at - now)) -gt 300 ]; then return 0; fi
         mkdir -p "$eng" 2>/dev/null; chmod 0700 "$eng" 2>/dev/null
+        echo "$window" > "$eng/window"
         [ "$(cat "$eng/current" 2>/dev/null)" = "$plain $secret" ] && return 0        # it runs them
+        # an effect of a change elsewhere: what restarts for it waits for this machine's update window. Not
+        # its first pieces, and not a change a person made to this machine's own settings (how: now)
+        [ "$how" = hold ] && [ -s "$eng/current" ] && hold=1
         tries=0
         [ "$(cut -d' ' -f1,2 "$eng/failed" 2>/dev/null)" = "$plain $secret" ] && tries=$(cut -d' ' -f3 "$eng/failed")
         case $tries in ""|*[!0-9]*) tries=0 ;; esac
@@ -109,7 +131,7 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT SIGN
             if tar -xzf "$eng/plain.tgz" -C "$new.new" --no-same-owner 2>/dev/null \
                     && tar -xzf "$eng/secret.tgz" -C "$new.new" --no-same-owner 2>/dev/null; then
                 applied=1; rc=0
-                "$stack" apply "$new.new" > "$eng/last.log" 2>&1 || rc=$?
+                KS_HOLD_RESTARTS=$hold "$stack" apply "$new.new" > "$eng/last.log" 2>&1 || rc=$?
                 [ "$rc" = 0 ] || engine_said="kiwi-stack apply ended with $rc: $(tail -n 1 "$eng/last.log" | tr -d '\r' | cut -c1-160)"
             else
                 engine_said="the pieces did not unpack"
@@ -165,6 +187,7 @@ else
     # the pieces it runs, and the ones that did not apply
     [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
     [ -s "$eng/failed" ] && echo "kiwi-engine failed $(cat "$eng/failed")" >> "$body"
+    [ -s "$pending" ] && echo "kiwi-engine held $(tr '\n' ' ' < "$pending")" >> "$body"
     wait=20
 fi
 now=$(date +%s); boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
@@ -181,6 +204,12 @@ if [ "$out" = 200 ]; then
     orders "$resp"
     engine_ran=""
     [ -x "$stack" ] && engine "$resp"
+    # what was held restarts in this machine's update window
+    if [ -x "$stack" ] && [ -s "$pending" ] && in_window "$(cat "$eng/window" 2>/dev/null)"; then
+        logger -t kiwi-agent "the update window: what was held restarts ($(tr '\n' ' ' < "$pending"))"
+        "$stack" held >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "not all of what was held restarted: kiwi-stack status"
+        engine_ran=1
+    fi
     # an order ran, or other pieces were tried: what came of it goes at once, not with the next minute's report (once)
     if { [ -s "$st/told" ] || [ -n "$engine_ran" ]; } && [ -z "${KIWI_AGENT_AGAIN:-}" ]; then
         case $0 in */kiwi-agent) exec 9>&-; KIWI_AGENT_AGAIN=1 exec "$0" ;; esac

@@ -2469,8 +2469,10 @@ class Control:
         if not sums or not key:
             return None
         at = int(self.clock())
-        return "want %s %s %d %s" % (sums["plain"], sums["secret"], at,
-                                     pieces.want_signature(key, name, sums["plain"], sums["secret"], at))
+        how = "hold" if sums.get("how") == "hold" else "now"
+        window = sums.get("window") if re.fullmatch(r"[A-Za-z,]+@\d\d:\d\d\+\d+", str(sums.get("window") or "")) else "-"
+        return "want %s %s %d %s %s %s" % (sums["plain"], sums["secret"], at, how, window,
+                                           pieces.want_signature(key, name, sums["plain"], sums["secret"], at, how, window))
 
     def piece(self, name, when, sign, kind):
         """(the piece as it travels, its signature) for the machine that asks, or (None, why not). The
@@ -2841,7 +2843,7 @@ class Control:
         kinds = clientagent.ORDERS if client else agent.ORDERS
         if what not in kinds:
             raise KiwiError("%s takes %s, not %r" % ("a computer's agent" if client else "an agent", ", ".join(kinds), what))
-        target = "-" if client or what == "update" else str(target or "")
+        target = "-" if client or what in ("update", "held") else str(target or "")
         if target != "-" and not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$", target):
             raise KiwiError("which service? (a container of the machine, like kn-vault)")
         o = {"id": "%x-%s" % (int(self.clock()), pysecrets.token_hex(4)), "host": host, "what": what, "target": target,

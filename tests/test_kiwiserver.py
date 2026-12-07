@@ -17206,12 +17206,17 @@ class TestFirstRunPage(StoreBase):
         write(agent, agentmod.SCRIPT)
         os.chmod(agent, 0o755)
         stack = os.path.join(m, "kiwi-stack")                   # stands in: notes the folder it is given, ends as told
-        write(stack, '#!/bin/sh\n[ "$1" = apply ] || exit 9\necho "$2" >> %s/applied\n'
-                     '[ -f "$2/stack.sh" ] && [ -f "$2/docker-compose.yml" ] || exit 8\nexit "$(cat %s/rc 2>/dev/null || echo 0)"\n' % (m, m))
+        pending = os.path.join(m, "restart-pending")            # (and, told to hold, what it would have restarted)
+        write(stack, '#!/bin/sh\ncase $1 in\nheld) rm -f %(p)s; echo now >> %(m)s/heldnow; exit 0 ;;\napply) ;;\n*) exit 9 ;;\nesac\n'
+                     'echo "$2" >> %(m)s/applied\necho "${KS_HOLD_RESTARTS:-0}" >> %(m)s/hold\n'
+                     '[ "${KS_HOLD_RESTARTS:-0}" = 1 ] && echo km-test > %(p)s\n'
+                     '[ -f "$2/stack.sh" ] && [ -f "$2/docker-compose.yml" ] || exit 8\nexit "$(cat %(m)s/rc 2>/dev/null || echo 0)"\n'
+                     % {"m": m, "p": pending})
         os.chmod(stack, 0o755)
 
         def tick():
-            env = dict(os.environ, KIWI_AGENT_DIR=d, KIWI_AGENT_STATE=st, KIWI_ENGINE_DIR=eng, KIWI_STACK_BIN=stack, KIWI_AGENT_RUN=run)
+            env = dict(os.environ, KIWI_AGENT_DIR=d, KIWI_AGENT_STATE=st, KIWI_ENGINE_DIR=eng, KIWI_STACK_BIN=stack, KIWI_AGENT_RUN=run,
+                       KIWI_PENDING_FILE=pending)
             subprocess.run(["bash", agent], env=env, check=True, capture_output=True)
             self.c._reported_at.pop(name, None)                 # (the page keeps one report in ten seconds, or one that says other pieces)
 
@@ -17243,6 +17248,38 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(reported()["runs"], (second["plain"], second["secret"]))
         kept = sorted(x for x in os.listdir(eng) if os.path.isdir(os.path.join(eng, x)))
         self.assertEqual(kept, sorted(["%s-%s" % (x["plain"], x["secret"]) for x in (first, second)]))   # the one before stays
+        self.assertEqual(util.read_text(os.path.join(m, "hold")).split(), ["0", "0"])   # its first pieces, and a change a person made to it
+
+        # an effect of a change elsewhere (here a default of the network): what restarts for it is held for
+        # the machine's update window. Its files are written, the control node hears what waits
+        def default(key, value):
+            util.write_text(path, fleettext.put(util.read_text(path), ["defaults", key], value), 0o600)
+            self.c.publish(wait=True)
+
+        def window(seconds, minutes):
+            at = time.localtime(time.time() + seconds)
+            default("updates", {"enabled": True, "days": list(pieces.DAYS), "time": "%02d:%02d" % (at.tm_hour, at.tm_min),
+                                "length_minutes": minutes})
+        window(2 * 3600, 5)                                     # in two hours: not now
+        default("timezone", "Europe/Vienna")
+        tick()
+        self.assertEqual(util.read_text(os.path.join(m, "hold")).split()[-1], "1")
+        self.assertEqual(reported()["held"], ["km-test"])
+        tick()
+        self.assertTrue(os.path.exists(pending))                # not its window yet: it waits
+        window(-60, 10)                                         # its window, since a minute
+        tick()
+        self.assertFalse(os.path.exists(pending))               # restarted in its window
+        self.assertEqual(reported()["held"], [])
+        window(2 * 3600, 5)
+        default("timezone", "Europe/Berlin")
+        tick()
+        self.assertTrue(os.path.exists(pending))
+        self.c.order(name, "held")                              # or at once, when a person says so
+        tick()
+        self.assertFalse(os.path.exists(pending))
+        self.assertEqual(util.read_text(os.path.join(m, "heldnow")).split(), ["now", "now"])
+        second = pieces.read_sums(self.c.pieces_dir, name)      # (what it runs now, for what follows)
 
         # pieces that do not apply: the machine goes back to the ones before, says so, and stops after three tries
         util.write_text(path, fleettext.put(util.read_text(path), ["hosts", name, "master", "dns", "upstream_dns"], "9.9.9.11"), 0o600)

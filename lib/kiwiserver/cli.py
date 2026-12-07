@@ -2552,7 +2552,9 @@ def cmd_pieces(args):
             made = r.pieces(h)
             if made is None:        # a bare machine: nothing to fetch
                 continue
-            sums = piecesmod.keep(args.out, h.name, made, machineagent.key(fleet, h), VERSION, time.time())
+            own = hashlib.sha256(json.dumps(h.overrides, sort_keys=True, default=str).encode()).hexdigest()
+            sums = piecesmod.keep(args.out, h.name, made, machineagent.key(fleet, h), VERSION, time.time(),
+                                  own=own, window=piecesmod.window_of(h.updates()))
             print("%s %s %s" % (h.name, sums["plain"], sums["secret"]))
         except KiwiError as e:
             if NOT_ENROLLED in str(e):      # no place on the VPN yet: nothing to fetch yet, and nothing wrong

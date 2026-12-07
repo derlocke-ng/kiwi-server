@@ -15,6 +15,7 @@ import hmac
 import io
 import json
 import os
+import re
 import subprocess
 import tarfile
 
@@ -134,10 +135,30 @@ def signature(key_text, blob):
     return hmac.new(key_text.encode(), blob, hashlib.sha256).hexdigest()
 
 
-def want_signature(key_text, name, plain, secret, at):
-    """What signs the checksums a machine is told to run. 'want' first: no other signed line passes for it."""
-    text = "want\n%s\n%s\n%s\n%s" % (name, plain, secret, at)
+def want_signature(key_text, name, plain, secret, at, how="now", window="-"):
+    """What signs the checksums a machine is told to run, how (now, or hold what restarts for the window)
+    and its update window. 'want' first: no other signed line passes for it."""
+    text = "want\n%s\n%s\n%s\n%s\n%s\n%s" % (name, plain, secret, at, how, window)
     return hmac.new(key_text.encode(), text.encode(), hashlib.sha256).hexdigest()
+
+
+DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def window_of(updates):
+    """A machine's update window as its agent reads it: "Sun,Sat@03:30+90" (those days, from that time, for
+    that many minutes), or "-" when the machine has none (updates off, or written in a way nobody can read)."""
+    u = updates or {}
+    days = [str(d)[:3].capitalize() for d in (u.get("days") or [])]
+    at = str(u.get("time") or "")
+    try:
+        length = int(u.get("length_minutes") or 0)
+    except (TypeError, ValueError):
+        length = 0
+    if not u.get("enabled", True) or not days or any(d not in DAYS for d in days) \
+            or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at) or not 0 < length <= 24 * 60:
+        return "-"
+    return "%s@%s+%d" % (",".join(days), at, length)
 
 
 def request_signature(key_text, name, when, kind):
@@ -163,13 +184,21 @@ def check_request(key_text, name, when, sign, kind, now):
 
 # ---- kept on the control node: <dir>/<machine>/{plain,secret,sums} ------------------------------
 
-def keep(folder_path, name, made, key_text, version, at):
+def keep(folder_path, name, made, key_text, version, at, own="", window="-"):
     """Write a machine's pieces where the control node serves them from (its RAM): the bundle as it is, the
-    secrets bundle sealed. Unchanged pieces are left alone, so their files' times say since when they hold."""
+    secrets bundle sealed. Unchanged pieces are left alone, so their files' times say since when they hold.
+    `own`: a fingerprint of what the network says about this machine itself; `window`: its update window
+    (window_of). Other pieces whose machine's own settings changed too are applied `now`: a person asked
+    for it there. Others came as an effect (another machine's change, a module's new version, a rotated
+    key): what restarts for them is held for the window, when the machine has one."""
     d = os.path.join(folder_path, name)
     os.makedirs(d, mode=0o700, exist_ok=True)
     sums = {kind: checksum(made[kind]) for kind in KINDS}
     old = read_sums(folder_path, name) or {}
+    if {k: old.get(k) for k in KINDS} == sums:
+        how = old.get("how") or "now"
+    else:
+        how = "now" if not old or old.get("own") != own or window == "-" else "hold"
     for kind in KINDS:
         if old.get(kind) == sums[kind] and os.path.isfile(os.path.join(d, kind)):
             continue
@@ -178,8 +207,9 @@ def keep(folder_path, name, made, key_text, version, at):
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
             fh.write(blob)
         os.replace(tmp, os.path.join(d, kind))
-    if {k: old.get(k) for k in KINDS} != sums or old.get("version") != version:
-        util.write_text(os.path.join(d, "sums"), json.dumps(dict(sums, version=version, at=int(at))) + "\n", 0o600)
+    new = dict(sums, version=version, own=own, how=how, window=window)
+    if {k: old.get(k) for k in new} != new:
+        util.write_text(os.path.join(d, "sums"), json.dumps(dict(new, at=int(at))) + "\n", 0o600)
     return sums
 
 
@@ -205,13 +235,15 @@ def read(folder_path, name, kind):
 
 def said(body):
     """What a machine's report says about its pieces: {"runs": (plain, secret) or None, "failed": {plain,
-    secret, tries, said} or None}."""
-    out = {"runs": None, "failed": None}
+    secret, tries, said} or None, "held": [the services that restart in its window]}."""
+    out = {"runs": None, "failed": None, "held": []}
     for line in (body.decode(errors="replace") if isinstance(body, bytes) else str(body or "")).splitlines():
         parts = line.split(" ", 5)
         if parts[0] != "kiwi-engine" or len(parts) < 4:
             continue
-        if parts[1] == "runs":
+        if parts[1] == "held":
+            out["held"] = [w[:80] for w in line.split()[2:22]]
+        elif parts[1] == "runs":
             out["runs"] = (parts[2][:64], parts[3][:64])
         elif parts[1] == "failed":
             out["failed"] = {"plain": parts[2][:64], "secret": parts[3][:64],

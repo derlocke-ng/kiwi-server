@@ -98,6 +98,44 @@ PY
     rm -f "$L/desk-media.py"
     printf '%s\n' "${LAB_CONTROL_PASSWORD:-kiwilab-control1}" | on "$CTL" "sudo podman exec -i kn-control python3 /tmp/desk-media.py $name" \
         | ssh -o BatchMode=yes "$VMHOST" "cat > '$dest.part' && mv '$dest.part' '$dest' && ls -la '$dest'" ;;
+walk)
+    # a check of the page as a person clicks it (a Python file with steps; `ask` and `cookie` given), run inside the
+    # control node's container: the page at 127.0.0.1, the password by stdin, nothing of it on a command line
+    file=${2:?a Python file with the steps}; shift 2
+    { cat <<'PY'
+import json, re, sys, time, urllib.request, urllib.parse, urllib.error
+pw = sys.stdin.readline().rstrip("\n")
+B = "http://127.0.0.1:8740"
+class Stay(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **kw): return None
+op = urllib.request.build_opener(Stay)
+def ask(path, form=None, cookie="", timeout=600):
+    req = urllib.request.Request(B + path, data=urllib.parse.urlencode(form).encode() if form is not None else None,
+                                 headers={"Origin": "null", "Cookie": cookie})
+    try:
+        r = op.open(req, timeout=timeout); return r.status, r.headers, r.read().decode(errors="replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers, e.read().decode(errors="replace")
+st, h, _ = ask("/login", {"password": pw})
+cookie = (h.get("set-cookie") or "").split(";")[0]
+assert st == 303 and cookie, "not logged in: %s" % st
+def csrf(path="/"):
+    return re.search(r'name="csrf" value="([^"]+)"', ask(path, cookie=cookie)[2]).group(1)
+def job(location):
+    """A task's end: its state and the end of its log."""
+    import glob
+    jid = location.rsplit("/", 1)[1]
+    for _ in range(360):
+        meta = json.load(open(glob.glob("/run/kiwi/*/jobs/%s.json" % jid)[0]))
+        if meta.get("state") in ("ok", "failed"):
+            break
+        time.sleep(5)
+    return meta.get("state"), open(glob.glob("/run/kiwi/*/jobs/%s.log" % jid)[0], errors="replace").read()[-1500:]
+PY
+      cat "$file"; } > "$L/walk.py"
+    on "$CTL" 'cat > /tmp/walk.py && sudo podman cp /tmp/walk.py kn-control:/tmp/walk.py; rm -f /tmp/walk.py' < "$L/walk.py"
+    rm -f "$L/walk.py"
+    printf '%s\n' "${LAB_CONTROL_PASSWORD:-kiwilab-control1}" | on "$CTL" "sudo podman exec -i kn-control python3 /tmp/walk.py $*" ;;
 state)
     for a in $MACHINES; do
         echo "== $a"
@@ -106,5 +144,5 @@ state)
             journalctl -t kiwi-agent --no-pager -n 2 -o cat | cut -c1-200"' 2>&1 | tail -n 6
     done ;;
 *)
-    echo "kiwi ARGS | on ADDRESS COMMAND | image | login | state" >&2; exit 2 ;;
+    echo "kiwi ARGS | on ADDRESS COMMAND | image | login | walk FILE | state" >&2; exit 2 ;;
 esac

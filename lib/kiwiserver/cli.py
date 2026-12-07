@@ -5123,8 +5123,10 @@ def cmd_enroll(args):
     if len(every) > 1 and not args.master:
         # several masters in use (docs/design/two-masters.md): a place on each, a config per master
         apis = dict(x.split("=", 1) for x in str(args.api or "").split(",") if "=" in x)    # (tests: MASTER=URL,...)
-        # a device (a phone) has one interface: the same key on each master, and one config with them all
-        device = args.name not in fleet.hosts and not args.remove
+        # a device (a phone) has one interface: the same key on each master, and one config with them all. A
+        # computer of the network (clients:) is not: its agent makes a connection per master from the configs
+        from . import clientagent
+        device = args.name not in fleet.hosts and args.name not in clientagent.names(fleet) and not args.remove
         key = None
         for m in every:
             util.say("%s: on %s (mesh %s)" % (args.name, m.name, fleet.mesh_of(m)))

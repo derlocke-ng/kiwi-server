@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: vpn-server
   title: VPN server (WireGuard)
-  version: 1.1.1
+  version: 1.2.1
   description: "wg-easy — the entry point for every client and node; its default route points at the VPN client for the double hop"
   category: core
   node_types: [master]
@@ -27,6 +27,7 @@ templates:
   start_script: start.sh.j2
   fed_dns: fed-dns.py.j2
   fed_dns_conf: fed-dns.json.j2
+  wg_conntrack_service: kn-wg-conntrack.service.j2
 
 derived:
   # a partner seen under another domain or mesh here (kiwi-server: federation.yaml seen_as)
@@ -36,6 +37,7 @@ outputs:
   start_script: { path: "{{ container_prefix }}-vpn-server/start.sh", mode: 0755 }
   fed_dns: { path: "{{ container_prefix }}-vpn-server/fed-dns/fed-dns.py", mode: 0644, when: translated }
   fed_dns_conf: { path: "{{ container_prefix }}-vpn-server/fed-dns/fed-dns.json", mode: 0644, when: translated }
+  wg_conntrack_service: { kind: host_unit, name: kn-wg-conntrack.service }
 
 storage:
   bind_mounts:

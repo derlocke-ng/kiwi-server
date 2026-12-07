@@ -4,9 +4,9 @@ This page says how a change reaches a machine without a person applying it. It r
 way kiwi-server has worked so far: one finished script per machine, made on the control node
 and pushed over SSH. Built in 2.335.0: step 1, and of step 2 the pieces, the agent that fetches
 and applies them, restarts that wait for the update window, and the page's view of each machine.
-Not built yet: the three steps that needed SSH, a machine's first contact from its install media,
-and the machine's own system (users, firewall, update policy) through the pieces. The steps at
-the end say the order.
+Built in 2.336.0: the machine's own system (users, firewall, update policy) through the pieces,
+with kiwi-stack and the agent itself. Not built yet: the three steps that needed SSH and a
+machine's first contact from its install media. The steps at the end say the order.
 
 The owner, 7 December: the network is static in many places and needs steps by hand all the
 time, and a machine's role script is a wall of long lines with its secrets in them.

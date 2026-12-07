@@ -490,9 +490,20 @@ clients:
     desktop_locks: [/org/gnome/desktop/screensaver/lock-enabled]
 ```
 
-**A new computer from a stick:** on its page, in its menu, *Install media*: pick its system and its
-keyboard, *Make them*, then *Fetch the install media* and write the file to a USB stick. The control
-node makes them. On a computer with kiwi-server, `kiwi-server client iso` makes the same media, which install
+**A new computer from a stick:** its page, *Settings*, *How it is installed* says what its install
+media are made with: its system, keyboard, time zone and language, the disk it goes on (every disk,
+or one), who keeps its disk's key, its network (from the router, or a fixed address), a Wi-Fi it
+joins, and an SSH key for the IT department. Then its menu, *Install media*, *Make them*, and *Fetch
+the install media*; write the file to a USB stick. The control node makes them.
+
+**Its disk's key.** By default the network keeps it: the stick encrypts the disk with a one-time
+key, and once the computer joined, its agent puts the network's key in that key's place and binds
+the disk to the network's rings, so nobody types anything. Phoenix Desktop has clevis in its boot
+system: its disk is bound at the install and opens by the rings from its first start. Bluefin and
+Silverblue get clevis with their first profile, so at their first start, and only then, the disk
+asks for the one-time key: its page shows it (*Overview*, *Its disk's keys*), with the network's key
+for when no ring answers. Or its person keeps the key: they type a passphrase of their own at the
+install, and bind the disk to the rings later in Kiwi Agent (*Bind…*). On a computer with kiwi-server, `kiwi-server client iso` makes the same media, which install
 Silverblue, Bluefin, Bluefin-DX or Phoenix Desktop (`phoenix`, `phoenix-dx`: Bluefin with clevis in its
 boot system, [phoenix-desktop](https://github.com/derlocke-ng/phoenix-desktop)) and joins the network at
 the computer's first start:
@@ -509,7 +520,10 @@ installer you have already. The stick installs the image straight from its regis
 the Internet during the install. It wipes every disk of the computer and encrypts the new one; the
 installer asks for the disk's passphrase. When it is done the computer switches off: take the stick
 out, then switch it on (left in, the stick would install again). GNOME asks for its person at the
-first start.
+first start (a managed computer has none: its people log in with the network's accounts).
+Tried on 7 December 2026 in a virtual machine: media made on the control page, Phoenix installed,
+its disk opened by the rings at its first start, it joined, and a person of the network's accounts
+logged in while one outside the allowed group could not.
 Universal Blue's images (Bluefin) are switched to their signed origin after the install, so their
 updates are checked against the signature. The stick carries a one-time join code that works for
 14 days (`--days`), once: whoever has the stick within that time can join as that computer.

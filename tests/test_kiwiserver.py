@@ -17550,7 +17550,7 @@ class TestFirstRunPage(StoreBase):
         # the page shows the code, and no command anywhere
         status, page, _ = self.ask("/devices/computer-join", {"csrf": csrf, "name": "pentest-1"}, cookie=cookie)
         self.assertIn("pentest-1: its join code", page)
-        self.assertRegex(page, r'<span class="muted">control\.test\.home/</span><b>([0-9A-HJKMNP-TV-Z]{5}-){4}[0-9A-HJKMNP-TV-Z]{5}</b>')
+        self.assertRegex(page, r'<span class="muted">control\.test\.home/</span>(<br>)?<b>([0-9A-HJKMNP-TV-Z]{5}-){4}[0-9A-HJKMNP-TV-Z]{5}</b>')
         for no in ("sudo", "base64 -d", "<textarea", "#ca=", "kiwi-server client", "kiwi install"):
             self.assertNotIn(no, page)
         mine = self.ask("/desktops/pentest-1/join", {"csrf": csrf}, cookie=cookie)[1]

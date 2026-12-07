@@ -857,6 +857,8 @@ class Renderer:
                 m = re.search(rb"(?m)^\s*Endpoint\s*=\s*(\S+):\d+\s*$", conf)
                 if m and not re.fullmatch(rb"[0-9.]+|\[[0-9a-fA-F:]+\]", m.group(1)):
                     vc["endpoint_named"] = True
+        if role.node_type == "master":
+            records = records_for_master(self.fleet, host, records)      # its Pi-hole answers in its own range
         spec = rolesmod.stack_spec(host, role, records, master_ip=self._master_ip, ca_cert=self.ca_cert(host),
                                    lan_addresses=self.lan_addresses(host, role), mesh_only=self._mesh_only,
                                    ready=self.ready_parts(host), moving=self.moving_names(),
@@ -5000,6 +5002,33 @@ def mesh_settings(fleet, host):
         m.setdefault("config_b", "secrets/%s.conf" % conf_stem(fleet, every[1], host.hostname))
     raw["mesh"] = m
     host.role_settings_raw = raw
+
+
+def _conf_address(fleet, stem):
+    """The Address of a WireGuard config in secrets/ (without its prefix), or ""."""
+    path = fleet.resolve_path("secrets/%s.conf" % stem)
+    try:
+        m = re.search(r"^\s*Address\s*=\s*([0-9.]+)", util.read_text(path), re.M)
+    except OSError:
+        return ""
+    return m.group(1) if m else ""
+
+
+def records_for_master(fleet, master, records):
+    """The network's names as a master's Pi-hole answers them (docs/design/two-masters.md): every machine at
+    its address in this master's range. A peer asks both masters; when one is gone, the other's answers lead
+    through the other. The network's first master answers as before; a machine not on this master keeps its
+    address there."""
+    every = fleet.masters()
+    if len(every) < 2 or master.standby_of or master.name == every[0].name:
+        return records
+    swap = {}
+    for h in fleet.hosts.values():
+        a = _conf_address(fleet, h.hostname)
+        b = _conf_address(fleet, conf_stem(fleet, master, h.hostname))
+        if a and b:
+            swap[a] = b
+    return [(swap.get(ip, ip), name) for ip, name in records]
 
 
 def conf_stem(fleet, master, name):

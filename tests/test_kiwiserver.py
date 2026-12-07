@@ -8734,6 +8734,23 @@ class TestManage(Base):
         self.assertEqual(util.read_text(os.path.join(net, "kiwi-mesh-b.key")), "KEY10.9.0.2")
         self.assertIn("Address=10.8.0.2/32", util.read_text(os.path.join(net, "50-kiwi-mesh-a.network")))
 
+    def test_each_masters_pihole_answers_in_its_own_range(self):
+        """docs/design/two-masters.md: names answered by the master asked. The second master's records carry each
+        machine's address in its own range; the first master's stay as they are."""
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")},
+                                  "sh3": {"role": "node", "node": {"preset": "minimal"}}}})
+        sec = os.path.join(self.tmp, "secrets")
+        os.makedirs(sec, exist_ok=True)
+        write(os.path.join(sec, "sh3.kiwi.conf"), "[Interface]\nAddress = 10.8.0.2/24\n")
+        write(os.path.join(sec, "sh3.kiwi@gate-b.conf"), "[Interface]\nAddress = 10.9.0.2/24\n")
+        f = config.Fleet.load(f.path)
+        records = [("10.8.0.2", "sh3.kiwi"), ("10.8.0.2", "cloud.sh3.kiwi"), ("10.8.0.7", "elsewhere.kiwi")]
+        self.assertEqual(cli.records_for_master(f, f.hosts["gate-b"], records),
+                         [("10.9.0.2", "sh3.kiwi"), ("10.9.0.2", "cloud.sh3.kiwi"), ("10.8.0.7", "elsewhere.kiwi")])
+        self.assertEqual(cli.records_for_master(f, f.hosts["gate"], records), records)
+
     def test_enroll_a_node_then_devices(self):
         api = FakeWgEasy("w")
         self.addCleanup(api.stop)

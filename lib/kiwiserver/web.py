@@ -817,13 +817,21 @@ without your VPN. <a href="/access#tor">Make a service a hidden service, or say 
 <p class="muted">{{ d.kind }}{% if f.os %} · {{ f.os }}{% endif %} · at {{ d.site }}{% if d.line %} · {{ d.line }}{% endif %}</p>
 {% if said %}<p class="banner ok">{{ said }}</p>{% endif %}{% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 {% if join %}{{ join_card(d.name, join) }}{% endif %}
+{% if media %}<div class="card"><p><b>Its install media</b> ({{ (media / 1048576)|round|int }} MB): write them to a USB stick (balenaEtcher,
+Rufus, GNOME Disks) and start {{ d.name }} from it. It installs its system on an encrypted disk (its passphrase is asked at the install)
+and joins the network at its first start, once, within 14 days.</p>
+<div class="actions"><a class="btn primary" href="/desktops/{{ d.name }}/media">Fetch the install media</a>
+<form class="inline" method="post" action="/desktops/{{ d.name }}/media-drop">{{ tok }}<button>Remove them from here</button></form></div></div>{% endif %}
 <div class="actions">{% if takes %}<form class="inline" method="post" action="/desktops/{{ d.name }}/update">{{ tok }}<button title="Its system's update, now: rpm-ostree or apt">Update now</button></form>
 <form class="inline" method="post" action="/desktops/{{ d.name }}/profile">{{ tok }}<button title="The network's CA and its VPN connection, set up again">Apply its profile</button></form>{% endif %}
 <details class="menu"><summary title="Install media, its join code, remove it">⋮</summary><div class="card">
 <form method="post" action="/desktops/{{ d.name }}/join">{{ tok }}<button>Join code</button>
 <span class="muted small">a new one-time code for Kiwi Agent on it: it puts the network's agent there</span></form>
-<p><b>Install media</b> <span class="muted small">on the computer that keeps the network:
-<code>kiwi-server client iso FLEET {{ d.name }} --system bluefin --base FEDORA-INSTALLER.iso</code>, or the app's Install media…</span></p>
+<form method="post" action="/desktops/{{ d.name }}/media">{{ tok }}<b>Install media</b>
+<select name="system" aria-label="Its system">{% for k, label in desk_systems %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select>
+<input name="keymap" value="us" size="4" aria-label="Its keyboard" title="Its keyboard at the install and at the disk's prompt (us, de, fr…)">
+<button>Make them</button>
+<span class="muted small">a stick that installs it on an encrypted disk and joins it at its first start (a file of about 1.3 GB)</span></form>
 <form method="post" action="/desktops/{{ d.name }}/remove" onsubmit="return confirm('Remove {{ d.name }}? The network refuses its reports from now on, and its place on the VPN goes.')">{{ tok }}
 <button>Remove {{ d.name }}…</button></form></div></details></div>
 <nav class="tabs">{% for k, label in (("overview", "Overview"), ("settings", "Settings"), ("history", "History")) %}
@@ -3228,6 +3236,16 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=400)
         return RedirectResponse("/jobs/" + jid, status_code=303)
 
+    @app.get("/desktops/{name}/media")
+    def desk_media_file(request: Request, name: str):
+        if not user(request):
+            return login_page()
+        m = control.media(name)
+        if not m:
+            return RedirectResponse("/desktops/" + urllib.parse.quote(name), status_code=303)
+        control.audit(user(request), "install media fetched", hosts=[name], address=address(request))
+        return FileResponse(m[0], media_type="application/x-iso9660-image", filename=os.path.basename(m[0]))
+
     def desktop_page(request, name, **kw):
         """A person's computer, as a machine is shown: who it is and how it is, Overview, Settings,
         History, and its menu (Join code, Install media, Remove)."""
@@ -3258,7 +3276,10 @@ def make_app(control: Control):
         links = ", ".join(v.get("link") or "" for v in f.get("vpn") or [] if v.get("link"))
         conf = os.path.join(control.fleet_dir, "secrets", "devices", name + ".conf")
         agent = str(f.get("agent") or "0")
+        from . import clientiso
+        kw.setdefault("media", (control.media(name) or (None, 0))[1])
         return page("desktop.html", request, "/machines", d=d, f=f, tab=tab, orders=orders,
+                    desk_systems=clientiso.LABELS,
                     when=lambda at: time.strftime("%d %b %H:%M", time.localtime(int(at or 0))),
                     seen=(time.time() - report["seen"]) if report and report.get("seen") else None, box_of=(report or {}).get("box_of"),
                     takes=agent.isdigit() and int(agent) >= 2, managed=block.get("kind") == "managed",
@@ -3288,6 +3309,14 @@ def make_app(control: Control):
             if what == "join":
                 _command, _link, code = control.client_invite(name, u, both=True)
                 return desktop_page(request, name, join=code)
+            if what == "media":         # install media, made here (Fedora's installer, its system, a join code)
+                form = await request.form()
+                jid = control.desk_media(name, str(form.get("system") or "bluefin"), keymap=str(form.get("keymap") or ""),
+                                         timezone=str(form.get("timezone") or ""), user=u)
+                return RedirectResponse("/jobs/" + jid, status_code=303)
+            if what == "media-drop":
+                control.drop_media(name, user=u)
+                return RedirectResponse("/desktops/%s" % urllib.parse.quote(name), status_code=303)
             if what == "managed":
                 control.set_computer_kind(name, managed == "yes", user=u)
                 return RedirectResponse("/desktops/%s?tab=settings" % urllib.parse.quote(name), status_code=303)
@@ -3694,12 +3723,12 @@ def make_app(control: Control):
         if not j:
             return RedirectResponse("/activity", status_code=303)
         what = " ".join(j["hosts"]) or "all machines"
-        title = "%s %s" % (VERB.get(j["action"], j["action"]), what if j["action"] in ("status", "plan", "apply", "save", "setup", "build", "restore", "unlock", "wake", "remove", "start-new", "prune", "service", "reboot", "poweroff") else "")
+        title = "%s %s" % (VERB.get(j["action"], j["action"]), what if j["action"] in ("status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "start-new", "prune", "service", "reboot", "poweroff") else "")
         say = {"waiting": "Waiting for another task to finish…", "running": "Working… this can take a few minutes.",
                "ok": "Done.", "failed": "That did not work. The lines below say why."}
         if j["action"] == "plan":
             say["ok"] = "Done. Nothing was changed; the lines below say what Apply would do."
-        if j["action"] == "build":
+        if j["action"] in ("build", "desk-build"):
             say["ok"] = "Done. Go back: the machine's page has the install media and says what to do with them."
         if j["action"] == "setup":
             say["ok"] = "Done. Go back for the next step."
@@ -3708,6 +3737,7 @@ def make_app(control: Control):
                              "the lines below say why.")
         back = ("/" if j["action"] == "remove" else "/backups" if j["action"] in ("save", "backup", "restore", "start-new", "prune") else "/controllers" if j["action"] in ("rotate", "rotate-seed", "rotate-ring")
                 else "/help" if j["action"] == "doctor"
+                else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
                 else "/hosts/" + j["hosts"][0] if j["hosts"] else "/")
         return page("job.html", request, "/activity", job=j, title=title.strip(), say=say, back=back)
 

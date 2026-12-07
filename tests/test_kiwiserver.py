@@ -17448,7 +17448,7 @@ class TestFirstRunPage(StoreBase):
         # its own page, as a machine has one: Overview, Settings, History, and what is done with it
         self.assertIn('<a href="/desktops/pentest-1"><b>pentest-1</b></a>', there)
         mine = self.ask("/desktops/pentest-1", cookie=cookie)[1]
-        for words in ("Kali GNU/Linux Rolling", "%s&#39;s hardware" % machine, "Join code", "client iso", "Remove pentest-1…",
+        for words in ("Kali GNU/Linux Rolling", "%s&#39;s hardware" % machine, "Join code", "Install media", "Remove pentest-1…",
                       'href="/desktops/pentest-1?tab=settings"', 'href="/desktops/pentest-1?tab=history"'):
             self.assertIn(words, mine)
         self.assertNotIn("Update now", mine)                                 # an agent of 2.329.0 takes no orders
@@ -17554,6 +17554,41 @@ class TestFirstRunPage(StoreBase):
         mine = self.ask("/desktops/pentest-1/join", {"csrf": csrf}, cookie=cookie)[1]
         self.assertIn("pentest-1: its join code", mine)
         self.assertNotIn("sudo", mine)
+        # install media, made on the control node (the owner, 7 Dec 2026: "we want iso for everything"): a job
+        # with its system and keyboard, the join command on its input (never on its command line), then a file
+        # to fetch from the computer's page
+        self.assertIn('action="/desktops/pentest-1/media"', mine)
+        self.assertNotIn("--base FEDORA", mine)
+        made = []
+
+        def build(meta, argv, secret=None):
+            made.append((list(argv), secret))
+            out = argv[argv.index("--output") + 1]
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            write(out, "an iso")
+        self.enterContext(mock.patch.object(self.c, "_run", build))
+        status, where, _c = self.ask("/desktops/pentest-1/media", {"csrf": csrf, "system": "phoenix", "keymap": "de"}, cookie=cookie)
+        self.assertEqual(status, 303)
+        self.assertTrue(where.startswith("/jobs/"), where)
+        for _ in range(50):
+            if made:
+                break
+            time.sleep(0.05)
+        argv, secret = made[0]
+        self.assertEqual(argv[argv.index("client"):argv.index("client") + 2], ["client", "iso"])
+        for x in (["--system", "phoenix"], ["--keymap", "de"], ["--timezone", "UTC"]):
+            self.assertEqual(argv[argv.index(x[0]):argv.index(x[0]) + 2], x)
+        self.assertIn("--join-stdin", argv)
+        self.assertNotIn("--base", argv)
+        self.assertIn("/api/client/join/", secret)
+        self.assertFalse(any("/api/client/join/" in a for a in argv))     # (the code on no command line)
+        page_now = self.ask("/desktops/pentest-1", cookie=cookie)[1]
+        self.assertIn("Fetch the install media", page_now)
+        status, body, _c = self.ask("/desktops/pentest-1/media", cookie=cookie)
+        self.assertEqual((status, body), (200, "an iso"))
+        self.assertIn("which system?", self.ask("/desktops/pentest-1/media", {"csrf": csrf, "system": "windows"}, cookie=cookie)[1])
+        self.ask("/desktops/pentest-1/media-drop", {"csrf": csrf}, cookie=cookie)
+        self.assertNotIn("Fetch the install media", self.ask("/desktops/pentest-1", cookie=cookie)[1])
 
     def test_a_machine_reports_and_is_looked_at_without_a_login(self):
         """The agent (docs/design/scale.md): a machine's signed report is its state for the look, and

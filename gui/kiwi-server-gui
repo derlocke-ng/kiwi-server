@@ -7785,12 +7785,12 @@ class Window(Adw.ApplicationWindow):
         dlg = Adw.AlertDialog(heading="Install media for %s" % name,
                               body="A stick that installs its system on an encrypted disk and joins it to the network at its "
                                    "first start. Its disk's passphrase is typed at the install; the stick carries a join code "
-                                   "for 14 days. Made from Fedora's installer (fedoraproject.org).")
+                                   "for 14 days. Made from Fedora's installer, which Kiwi Server fetches once (about 1.3 GB).")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         system = Gtk.DropDown.new_from_strings([label for _k, label in systems])
         box.append(system)
         base_line = Gtk.Box(spacing=6)
-        base = Gtk.Entry(placeholder_text="Fedora's installer: the .iso file", hexpand=True)
+        base = Gtk.Entry(placeholder_text="Optional: a Fedora installer you have already", hexpand=True)
         base_line.append(base)
         pick = Gtk.Button(label="Choose…")
 
@@ -7810,10 +7810,9 @@ class Window(Adw.ApplicationWindow):
             if r != "make":
                 return
             key = systems[system.get_selected()][0]
-            if not base.get_text().strip():
-                return self.toast("Fedora's installer is needed: its .iso file")
             out = os.path.join(self.doc.dir, "output", "%s-%s.iso" % (name, key))
-            self.spawn(["client", "iso", self.doc.path, name, "--system", key, "--base", base.get_text().strip(), "--output", out],
+            given = ["--base", base.get_text().strip()] if base.get_text().strip() else []
+            self.spawn(["client", "iso", self.doc.path, name, "--system", key, "--output", out] + given,
                        "Making the install media of %s (%s)…" % (name, key))
         dlg.connect("response", resp)
         dlg.present(self)

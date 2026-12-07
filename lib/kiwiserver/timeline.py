@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 # what the control node's actions are called, as the page and the app say them (done, not doing)
 VERBS = {"status": "Checked", "plan": "Previewed", "apply": "Applied", "check": "Checked the names",
          "backup": "Saved the network", "watch": "Looked for restarted masters", "save": "Saved the data",
-         "update": "Updated", "rotate": "Replaced the SSH keys", "setup": "Set up", "build": "Made the install media",
+         "update": "Updated", "rotate": "Replaced the SSH keys", "setup": "Set up", "build": "Made the install media", "desk-build": "Made the install media",
          "restore": "Brought back data", "unlock": "Unlocked", "remove": "Removed", "rotate-seed": "Replaced the secrets inside the services",
          "tell-test": "Sent a test message", "start-new": "Started a new backup history", "prune": "Removed old snapshots",
          "doctor": "Checked the tools of the control node", "adopt": "Took in", "service": "Looked after a container",
@@ -28,7 +28,7 @@ VERBS = {"status": "Checked", "plan": "Previewed", "apply": "Applied", "check": 
 # while it runs or waits (the control page's words since 2.200)
 DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "check": "Checking the names",
         "backup": "Saving the network", "watch": "Looking for restarted masters", "save": "Saving the data of",
-        "update": "Updating every machine", "rotate": "Replacing the SSH keys", "setup": "Setting up", "build": "Making the install media of", "restore": "Bringing back on", "unlock": "Unlocking", "wake": "Waking", "remove": "Removing", "reboot": "Restarting", "poweroff": "Switching off",
+        "update": "Updating every machine", "rotate": "Replacing the SSH keys", "setup": "Setting up", "build": "Making the install media of", "desk-build": "Making the install media of", "restore": "Bringing back on", "unlock": "Unlocking", "wake": "Waking", "remove": "Removing", "reboot": "Restarting", "poweroff": "Switching off",
         "rotate-seed": "Replacing the secrets inside the services", "tell-test": "Sending a test message",
         "rotate-ring": "Replacing the keys of an unlock ring",
         "window": "Letting it open by itself for a while:",

@@ -15961,7 +15961,7 @@ class TestFirstRunPage(StoreBase):
         self.assertTrue(where.startswith("/jobs/"), where)
         argv = self.c.argv("router", ["router"], "root@192.168.1.1", "", False)
         self.assertEqual(argv[-3:], ["--apply", "root@192.168.1.1", "--password-stdin"])
-        # a desktop: its form, and its own page with the command that joins it
+        # a desktop: its form, and its own page with the code that joins it
         body = self.ask("/machines/add?kind=desktop&way=desktop", cookie=cookie)[1]
         self.assertIn('name="back" value="desktop"', body)
         def added(control, name, **_k):          # as add_computer writes it, without its agent's invite
@@ -15969,10 +15969,12 @@ class TestFirstRunPage(StoreBase):
             data = yaml.safe_load(util.read_text(path))
             data.setdefault("clients", {})[name] = {}
             util.write_text(path, yaml.safe_dump(data, sort_keys=False), 0o600)
-            return "curl join %s" % name, "link"
+            return "curl join %s" % name, "link", "control.test.home/AAAAA-BBBBB-CCCCC-DDDDD-EEEEE"
         with mock.patch.object(controlmod.Control, "add_computer", added):
             body = self.ask("/devices/computer-add", {"csrf": csrf, "name": "desk", "back": "desktop"}, cookie=cookie)[1]
-        self.assertIn("curl join desk", body)
+        self.assertIn("desk: its join code", body)
+        self.assertIn("<b>AAAAA-BBBBB-CCCCC-DDDDD-EEEEE</b>", body)
+        self.assertNotIn("curl join desk", body)
 
     def test_add_a_master_at_netcup_from_the_page(self):
         """"Add a master" in a network without one: sign in at netcup, pick the server; the fleet

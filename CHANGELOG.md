@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A board's encrypted image is built by the network itself** (the owner, 7 Dec 2026: every image built
+  in). `armbian.builder: control` builds on the control node's machine, a machine's name on that
+  machine, as root and with Docker or Podman; an SSH name as before. The framework's checkout is made
+  inside the build container, as the folder's owner (CoreOS has no git). Tried: the preparation on the
+  existing sh3 builder; a whole build on a machine of the fleet not yet.
 - **The app's devices: Change, and no command.** Each phone or laptop under Devices says what goes through
   its VPN and has *Change*, as on the control page; a split config's hint names *Add a computer* instead of
   an `nmcli` line.

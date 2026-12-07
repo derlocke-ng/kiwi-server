@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 9
+VERSION = 10
 ORDERS = ("update", "profile")     # what a client's agent takes; nothing else, never a command
 
 FACTS = r'''
@@ -230,10 +230,31 @@ managed() {     # PROFILE: a managed computer: its people log in with the networ
     # with-tlog branch, and the lines in use kept sss: the network's people were not found, lab 7 Dec 2026). A
     # profile made so by an older agent is repaired the same way
     prof=/etc/authselect/custom/kanidm
+    fix=
     if grep -Eq '^(passwd|group):.*[^a-z_]sss([^a-z_]|$)' "$prof/nsswitch.conf" 2>/dev/null; then
         sed -i -e '/^\(passwd\|group\):/ s/\bsss\b/kanidm/g' -e '/^\(passwd\|group\):/! { s/{if [^}:]*:sss }//g; s/ sss\b//g; }' "$prof/nsswitch.conf"
+        fix=1
+    fi
+    # who may log in: the computer's own accounts by pam_unix, the network's by pam_kanidm and its allowed groups,
+    # nobody else (Kanidm's book). sssd's lines had pam_unix required, which refuses every network account (no
+    # shadow entry), and pam_permit last, which would let in a network account outside the allowed groups
+    for f in system-auth password-auth; do
+        if grep -Eq '^account[[:space:]]+required[[:space:]]+pam_(unix|permit)\.so' "$prof/$f" 2>/dev/null; then
+            sed -i -e 's/^account\([[:space:]]\+\)required\([[:space:]]\+\)pam_unix\.so/account\1sufficient\2pam_unix.so/' \
+                   -e 's/^account\([[:space:]]\+\)required\([[:space:]]\+\)pam_permit\.so/account\1required\2pam_deny.so/' "$prof/$f"
+            fix=1
+        fi
+    done
+    if [ -n "$fix" ]; then
         authselect apply-changes >/dev/null 2>"$err" || { say "authselect: $(tail -n 1 "$err" | cut -c1-160)"; return 1; }
         changed=1
+    fi
+    # SELinux (Fedora): kanidm-unixd runs unconfined, and logins (sshd, GDM, sudo: nsswitch_domain) may not reach its
+    # socket without a rule, so the network's people were refused at sign-in (lab, 7 Dec 2026). Kanidm brings none
+    if command -v semodule >/dev/null 2>&1 && ! semodule -l 2>/dev/null | grep -qx kiwi-kanidm; then
+        cil=$(mktemp -d) && printf '(allow nsswitch_domain unconfined_service_t (unix_stream_socket (connectto)))\n' > "$cil/kiwi-kanidm.cil" \
+            && semodule -i "$cil/kiwi-kanidm.cil" 2>"$err" && changed=1 || say "SELinux's rule for Kanidm's client did not go in: $(tail -n 1 "$err" | cut -c1-160)"
+        rm -rf "$cil"
     fi
     systemctl enable -q --now kanidm-unixd.service kanidm-unixd-tasks.service 2>/dev/null
     [ -n "$changed" ] && systemctl restart kanidm-unixd.service kanidm-unixd-tasks.service 2>/dev/null

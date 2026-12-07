@@ -300,7 +300,9 @@ class TestClientProfileAndOrders(unittest.TestCase):
         "auth        sufficient                                   pam_sss.so forward_pass\n"
         "auth        required                                     pam_deny.so\n"
         "account     required                                     pam_unix.so\n"
+        "account     sufficient                                   pam_localuser.so\n"
         "account     [default=bad success=ok user_unknown=ignore] pam_sss.so\n"
+        "account     required                                     pam_permit.so\n"
         "password    sufficient                                   pam_sss.so use_authtok\n"
         "session     optional                                     pam_sss.so\n")
     # as Fedora 45's authselect sssd profile has them: its with-tlog branch names sss first (lab, 7 Dec 2026)
@@ -314,6 +316,8 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.w("auth-current", current + "\n")
         self.w("bin/kanidm_unixd", "exit 0\n", 0o755)
         self.w("bin/visudo", "exit 0\n", 0o755)
+        self.w("bin/semodule", 'echo "semodule $*" >> %(t)s/said\ncase $1 in -l) cat %(t)s/modules 2>/dev/null ;;'
+               ' -i) cp "$2" %(t)s/cil; basename "$2" .cil >> %(t)s/modules ;; esac\n' % {"t": self.t}, 0o755)
         self.w("bin/systemctl", 'echo "systemctl $*" >> %s/said\n' % self.t, 0o755)
         self.w("bin/authselect", (
             'echo "authselect $*" >> %(t)s/said\n'
@@ -353,6 +357,13 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertIn("session     optional                                     pam_kanidm.so", auth)
         self.assertNotIn("pam_sss", auth)
         self.assertIn("pam_unix.so", auth)                                   # the computer's own accounts still work
+        # who may log in: pam_unix for the computer's own, pam_kanidm (its allowed groups) for the network's, and
+        # nobody else (lab, 7 Dec 2026: pam_unix required refused every network account; pam_permit let in any)
+        self.assertRegex(auth, r"account +sufficient +pam_unix\.so")
+        self.assertRegex(auth, r"account +required +pam_deny\.so")
+        self.assertNotIn("pam_permit", auth)
+        # SELinux: logins may reach Kanidm's client (its socket belongs to an unconfined service)
+        self.assertEqual(self.read("cil"), "(allow nsswitch_domain unconfined_service_t (unix_stream_socket (connectto)))\n")
         nss = self.read("sys/authselect/custom/kanidm/nsswitch.conf")
         self.assertIn('passwd:     {if "with-tlog":kanidm }files altfiles {if not "with-tlog":kanidm }systemd', nss)
         self.assertNotIn("sss", nss.replace("sudoers:    files sss", ""))   # every line in use asks Kanidm
@@ -367,6 +378,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.run_managed()
         self.assertNotIn("authselect select", self.read("said"))
         self.assertNotIn("apply-changes", self.read("said"))
+        self.assertNotIn("semodule -i", self.read("said"))                  # in once: not again
 
     def test_a_profile_an_older_agent_made_is_repaired(self):
         """Agents before 8 changed only the first sss of each line: the lines in use kept sss and the

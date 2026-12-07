@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 7
+VERSION = 8
 ORDERS = ("update", "profile")     # what a client's agent takes; nothing else, never a command
 
 FACTS = r'''
@@ -223,8 +223,16 @@ managed() {     # PROFILE: a managed computer: its people log in with the networ
                    -e '/^password.*pam_sss\.so/d' -e '/pam_sss_gss\.so/d' \
                    -e 's/^session\([[:space:]]\+\)optional\([[:space:]]\+\)pam_sss\.so.*/session     optional                                     pam_kanidm.so/' "$prof/$f"
         done
-        sed -i -e '/^\(passwd\|group\):/ s/\bsss\b/kanidm/' -e '/^\(passwd\|group\):/! s/ sss\b//' "$prof/nsswitch.conf"
         authselect select custom/kanidm --force >/dev/null 2>"$err" || { say "authselect: $(tail -n 1 "$err" | cut -c1-160)"; return 1; }
+        changed=1
+    fi
+    # names through Kanidm: every sss of the profile's lines, not only the first (that one stands in authselect's
+    # with-tlog branch, and the lines in use kept sss: the network's people were not found, lab 7 Dec 2026). A
+    # profile made so by an older agent is repaired the same way
+    prof=/etc/authselect/custom/kanidm
+    if grep -Eq '^(passwd|group):.*[^a-z_]sss([^a-z_]|$)' "$prof/nsswitch.conf" 2>/dev/null; then
+        sed -i -e '/^\(passwd\|group\):/ s/\bsss\b/kanidm/g' -e '/^\(passwd\|group\):/! { s/{if [^}:]*:sss }//g; s/ sss\b//g; }' "$prof/nsswitch.conf"
+        authselect apply-changes >/dev/null 2>"$err" || { say "authselect: $(tail -n 1 "$err" | cut -c1-160)"; return 1; }
         changed=1
     fi
     systemctl enable -q --now kanidm-unixd.service kanidm-unixd-tasks.service 2>/dev/null

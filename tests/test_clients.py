@@ -301,7 +301,10 @@ class TestClientProfileAndOrders(unittest.TestCase):
         "account     [default=bad success=ok user_unknown=ignore] pam_sss.so\n"
         "password    sufficient                                   pam_sss.so use_authtok\n"
         "session     optional                                     pam_sss.so\n")
-    SSSD_NSS = "passwd:     files sss systemd\ngroup:      files sss systemd\nnetgroup:   files sss\nsudoers:    files sss\n"
+    # as Fedora 45's authselect sssd profile has them: its with-tlog branch names sss first (lab, 7 Dec 2026)
+    SSSD_NSS = ('passwd:     {if "with-tlog":sss }files altfiles {if not "with-tlog":sss }systemd\n'
+                'group:      {if "with-tlog":sss }files altfiles {if not "with-tlog":sss }systemd {exclude if "with-group-merging"}\n'
+                'netgroup:   files {if not "with-tlog":sss }\nsudoers:    files sss\n')
 
     def managed_stubs(self, current="sssd"):
         for d in ("kanidm", "authselect", "sudoers.d", "polkit-1/rules.d"):
@@ -315,7 +318,8 @@ class TestClientProfileAndOrders(unittest.TestCase):
             'case "$1" in current) cat %(t)s/auth-current ;;\n'
             '  create-profile) p=%(t)s/sys/authselect/custom/kanidm; mkdir -p $p; printf %%s "$SA" > $p/system-auth;'
             ' printf %%s "$SA" > $p/password-auth; printf %%s "$NS" > $p/nsswitch.conf ;;\n'
-            '  select) echo custom/kanidm > %(t)s/auth-current ;; esac\n') % {"t": self.t}, 0o755)
+            '  select) echo custom/kanidm > %(t)s/auth-current ;;\n'
+            '  apply-changes) : ;; esac\n') % {"t": self.t}, 0o755)
 
     def run_managed(self):
         import hashlib
@@ -348,8 +352,9 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertNotIn("pam_sss", auth)
         self.assertIn("pam_unix.so", auth)                                   # the computer's own accounts still work
         nss = self.read("sys/authselect/custom/kanidm/nsswitch.conf")
-        self.assertIn("passwd:     files kanidm systemd", nss)
-        self.assertIn("netgroup:   files\n", nss)
+        self.assertIn('passwd:     {if "with-tlog":kanidm }files altfiles {if not "with-tlog":kanidm }systemd', nss)
+        self.assertNotIn("sss", nss.replace("sudoers:    files sss", ""))   # every line in use asks Kanidm
+        self.assertNotIn("sss", nss.split("netgroup:")[1].split("\n")[0])
         self.assertIn("authselect select custom/kanidm --force", self.read("said"))
         self.assertIn("enable -q --now kanidm-unixd.service kanidm-unixd-tasks.service", self.read("said"))
         self.assertEqual(self.read("sys/sudoers.d/kiwi-network"), "# kiwi-server: the network's admins on this computer "
@@ -358,6 +363,21 @@ class TestClientProfileAndOrders(unittest.TestCase):
         os.remove(os.path.join(self.t, "said"))
         os.remove(os.path.join(self.t, "state", "profile.sum"))
         self.run_managed()
+        self.assertNotIn("authselect select", self.read("said"))
+        self.assertNotIn("apply-changes", self.read("said"))
+
+    def test_a_profile_an_older_agent_made_is_repaired(self):
+        """Agents before 8 changed only the first sss of each line: the lines in use kept sss and the
+        network's people were not found. The next profile repairs it."""
+        self.managed_stubs(current="custom/kanidm")
+        p = os.path.join(self.t, "sys", "authselect", "custom", "kanidm")
+        os.makedirs(p, exist_ok=True)
+        self.w("sys/authselect/custom/kanidm/nsswitch.conf",
+               'passwd:     {if "with-tlog":kanidm }files altfiles {if not "with-tlog":sss }systemd\n')
+        self.run_managed()
+        self.assertEqual(self.read("sys/authselect/custom/kanidm/nsswitch.conf"),
+                         'passwd:     {if "with-tlog":kanidm }files altfiles {if not "with-tlog":kanidm }systemd\n')
+        self.assertIn("authselect apply-changes", self.read("said"))
         self.assertNotIn("authselect select", self.read("said"))
 
     def test_a_managed_computer_without_kanidm_layers_it_and_restarts_only_when_nobody_is_on(self):

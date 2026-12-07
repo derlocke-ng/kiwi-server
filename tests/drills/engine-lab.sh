@@ -10,6 +10,7 @@
 #   engine-lab.sh image               the control image built from this checkout on the VM host, loaded onto ctl
 #   engine-lab.sh login               the control node opens the network (its password, a test value, on stdin there)
 #   engine-lab.sh state               what each machine runs: its pieces, what failed, its agent's last words
+#   engine-lab.sh desk-media NAME DEST  a desktop's install media made on its page (Make them, Fetch), to DEST on the VM host
 #
 # The network (made by hand on 7 Dec 2026, see notes at the end): gate 192.168.122.250 (master), ctl
 # 10.79.0.20 (control node), deb2 10.79.0.21 (a node with a web part); all Debian 13 cloud images taken
@@ -52,6 +53,51 @@ PY
     on "$CTL" 'cat > /tmp/login.py && sudo podman cp /tmp/login.py kn-control:/tmp/login.py; rm -f /tmp/login.py' < "$L/login.py"
     rm -f "$L/login.py"
     printf '%s\n' "${LAB_CONTROL_PASSWORD:-kiwilab-control1}" | on "$CTL" 'sudo podman exec -i kn-control python3 /tmp/login.py' ;;
+desk-media)
+    # a desktop's install media as a person makes them on its page: log in, Install media, Make them, wait for the
+    # task, Fetch the install media. The file goes from the control node straight to the VM host (DEST there)
+    name=${2:?the desktop}; dest=${3:?where on the VM host}
+    cat > "$L/desk-media.py" <<'PY'
+import re, sys, time, urllib.request, urllib.parse, urllib.error
+pw, name = sys.stdin.readline().rstrip("\n"), sys.argv[1]
+B = "http://127.0.0.1:8740"
+class Stay(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **kw): return None
+op = urllib.request.build_opener(Stay)
+def ask(path, form=None, cookie=""):
+    req = urllib.request.Request(B + path, data=urllib.parse.urlencode(form).encode() if form is not None else None,
+                                 headers={"Origin": "null", "Cookie": cookie})
+    try:
+        r = op.open(req, timeout=600); return r.status, r.headers, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers, e.read()
+st, h, _ = ask("/login", {"password": pw})
+cookie = (h.get("set-cookie") or "").split(";")[0]
+assert st == 303 and cookie, "not logged in: %s" % st
+csrf = re.search(rb'name="csrf" value="([^"]+)"', ask("/desktops/" + name, cookie=cookie)[2]).group(1).decode()
+st, h, body = ask("/desktops/%s/media" % name, {"csrf": csrf}, cookie)
+job = h.get("location") or ""
+assert st == 303 and job.startswith("/jobs/"), "Make them: %s %s" % (st, body[:300])
+print("task", job, file=sys.stderr)
+import glob, json
+jid = job.rsplit("/", 1)[1]
+for _ in range(360):            # the task as the control node keeps it (its page says the same)
+    meta = json.load(open(glob.glob("/run/kiwi/*/jobs/%s.json" % jid)[0]))
+    if meta.get("state") in ("ok", "failed"):
+        break
+    time.sleep(10)
+log = open(glob.glob("/run/kiwi/*/jobs/%s.log" % jid)[0], errors="replace").read()
+print(meta.get("state"), log[-1200:], file=sys.stderr)
+if meta.get("state") != "ok":
+    sys.exit(1)
+st, h, data = ask("/desktops/%s/media" % name, cookie=cookie)
+assert st == 200 and len(data) > 100 * 2**20, "Fetch the install media: %s, %d bytes" % (st, len(data))
+sys.stdout.buffer.write(data)
+PY
+    on "$CTL" 'cat > /tmp/desk-media.py && sudo podman cp /tmp/desk-media.py kn-control:/tmp/desk-media.py; rm -f /tmp/desk-media.py' < "$L/desk-media.py"
+    rm -f "$L/desk-media.py"
+    printf '%s\n' "${LAB_CONTROL_PASSWORD:-kiwilab-control1}" | on "$CTL" "sudo podman exec -i kn-control python3 /tmp/desk-media.py $name" \
+        | ssh -o BatchMode=yes "$VMHOST" "cat > '$dest.part' && mv '$dest.part' '$dest' && ls -la '$dest'" ;;
 state)
     for a in $MACHINES; do
         echo "== $a"

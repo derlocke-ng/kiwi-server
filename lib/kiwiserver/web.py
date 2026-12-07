@@ -146,6 +146,7 @@ h1{font-size:1.4rem;font-weight:650;margin:14px 0 2px;letter-spacing:-.015em}h2{
 .sub{color:var(--muted);font-size:.9rem;margin:0 0 14px}p{margin:8px 0}
 a{color:var(--accent)}.muted{color:var(--muted);font-size:.92rem}.small{font-size:.85rem}
 .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin:10px 0}
+.jc{font-family:ui-monospace,monospace;margin:6px 0}.jc span{font-size:.85rem}.jc b{white-space:nowrap;letter-spacing:.04em;font-size:clamp(.8rem,4.1vw,1.35rem)}
 .row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 .banner{border-radius:8px;padding:12px 16px;margin:12px 0;font-size:1rem;font-weight:600;border:1px solid transparent}
 .banner.ok{border-color:color-mix(in srgb,var(--ok) 35%,transparent)}.banner.bad{border-color:color-mix(in srgb,var(--bad) 35%,transparent)}.banner.warn{border-color:color-mix(in srgb,var(--warn) 35%,transparent)}
@@ -815,14 +816,22 @@ without your VPN. <a href="/access#tor">Make a service a hidden service, or say 
 <h1>{{ d.name }} <span class="badge {{ d.level if d.level != 'dim' }}" style="font-size:1rem">{{ d.state }}</span></h1>
 <p class="muted">{{ d.kind }}{% if f.os %} · {{ f.os }}{% endif %} · at {{ d.site }}{% if d.line %} · {{ d.line }}{% endif %}</p>
 {% if said %}<p class="banner ok">{{ said }}</p>{% endif %}{% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
-{% if join %}<div class="card"><p>Run this once on {{ d.name }}, in a terminal, within a day:</p><pre class="code">{{ join }}</pre></div>{% endif %}
+{% if join %}{{ join_card(d.name, join) }}{% endif %}
+{% if media %}<div class="card"><p><b>Its install media</b> ({{ (media / 1048576)|round|int }} MB): write them to a USB stick (balenaEtcher,
+Rufus, GNOME Disks) and start {{ d.name }} from it. It installs its system on an encrypted disk (its passphrase is asked at the install)
+and joins the network at its first start, once, within 14 days.</p>
+<div class="actions"><a class="btn primary" href="/desktops/{{ d.name }}/media">Fetch the install media</a>
+<form class="inline" method="post" action="/desktops/{{ d.name }}/media-drop">{{ tok }}<button>Remove them from here</button></form></div></div>{% endif %}
 <div class="actions">{% if takes %}<form class="inline" method="post" action="/desktops/{{ d.name }}/update">{{ tok }}<button title="Its system's update, now: rpm-ostree or apt">Update now</button></form>
 <form class="inline" method="post" action="/desktops/{{ d.name }}/profile">{{ tok }}<button title="The network's CA and its VPN connection, set up again">Apply its profile</button></form>{% endif %}
-<details class="menu"><summary title="Install media, its join command, remove it">⋮</summary><div class="card">
-<form method="post" action="/desktops/{{ d.name }}/join">{{ tok }}<button>Join command</button>
-<span class="muted small">a new one-time command that puts the network's agent on it</span></form>
-<p><b>Install media</b> <span class="muted small">on the computer that keeps the network:
-<code>kiwi-server client iso FLEET {{ d.name }} --system bluefin --base FEDORA-INSTALLER.iso</code>, or the app's Install media…</span></p>
+<details class="menu"><summary title="Install media, its join code, remove it">⋮</summary><div class="card">
+<form method="post" action="/desktops/{{ d.name }}/join">{{ tok }}<button>Join code</button>
+<span class="muted small">a new one-time code for Kiwi Agent on it: it puts the network's agent there</span></form>
+<form method="post" action="/desktops/{{ d.name }}/media">{{ tok }}<b>Install media</b>
+<label for="dsys">Its system</label><select id="dsys" name="system">{% for k, label in desk_systems %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select>
+<label for="dkey">Its keyboard <span class="muted small">(at the install and at the disk's prompt: us, de, fr…)</span></label><input id="dkey" name="keymap" value="us" size="4">
+<button>Make them</button>
+<span class="muted small">a stick that installs it on an encrypted disk and joins it at its first start (a file of about 1.3 GB)</span></form>
 <form method="post" action="/desktops/{{ d.name }}/remove" onsubmit="return confirm('Remove {{ d.name }}? The network refuses its reports from now on, and its place on the VPN goes.')">{{ tok }}
 <button>Remove {{ d.name }}…</button></form></div></details></div>
 <nav class="tabs">{% for k, label in (("overview", "Overview"), ("settings", "Settings"), ("history", "History")) %}
@@ -834,7 +843,7 @@ without your VPN. <a href="/access#tor">Make a service a hidden service, or say 
 <dt>VPN</dt><dd>{% if f.vpn %}{{ f.vpn | map(attribute="link") | join(", ") }}{% else %}none{% endif %}</dd>
 <dt>Disk</dt><dd>{% if f.crypt %}encrypted{% if f.clevis %}, opens by the network's rings{% else %}, opens with its passphrase{% endif %}{% elif f.crypt == 0 %}not encrypted{% else %}-{% endif %}</dd>
 {% set u = f.updates %}<dt>Updates</dt><dd>{{ "-" if not u else "one waits for a restart" if u == "staged" else "none waiting" if u in ("none-staged", "0") else u ~ " waiting" }}</dd>
-<dt>Its agent</dt><dd>{% if f.agent %}version {{ f.agent }}{% if not takes %} (takes no orders: its join command renews it){% endif %}{% else %}-{% endif %}</dd>
+<dt>Its agent</dt><dd>{% if f.agent %}version {{ f.agent }}{% if not takes %} (takes no orders: a new join code renews it){% endif %}{% else %}-{% endif %}</dd>
 <dt>Its profile</dt><dd>{{ f.profile or "-" }}</dd></dl></div>
 {% elif tab == "settings" %}<div class="card"><h2 style="margin-top:0">This desktop</h2>
 <form method="post" action="/desktops/{{ d.name }}/managed">{{ tok }}<label><input type="checkbox" name="managed" value="yes"{% if managed %} checked{% endif %}
@@ -1152,15 +1161,7 @@ href="/devices?q={{ toggled(t.q, "site", x)|urlencode }}" title="Show only this 
 {% endfor %}</tbody></table></div>{% endfor %}</form>{% endif %}{% endif %}
 {% if removed %}<p class="banner ok">{{ removed }} is off the VPN. Its connection no longer works.</p>{% endif %}
 <h2 id="add-computer">Add a computer</h2>
-{% if join %}<div class="card"><h2 style="margin-top:0">{{ joining }}: run this on it</h2>
-{% if join_link %}<p>In <strong>Kiwi Agent</strong> on the computer (<code>kiwi install kiwi-agent</code>), <em>Join a Network…</em>: this link.</p>
-<input readonly style="width:100%;font-family:monospace;font-size:.8rem" onclick="this.select()" value="{{ join_link }}">
-<p class="muted small">Or, without the app, this command in a terminal on the computer:</p>{% else %}
-<p>In a terminal on the computer, at home or on the VPN:</p>{% endif %}
-<textarea readonly rows="4" style="width:100%;font-family:monospace;font-size:.8rem" onclick="this.select()">{{ join }}</textarea>
-<p class="muted small">It asks for the computer's password (<code>sudo</code>), puts the network's agent on it, and from then on the
-computer shows below.</p>
-<p class="warn small">Works once, within a day. Whoever runs it makes their computer this one: do not send it around.</p></div>{% endif %}
+{% if join %}{{ join_card(joining, join) }}{% endif %}
 <form method="post" action="/devices/computer-add" class="card">{{ tok }}
 <p class="muted small">A desktop, a laptop, a system on a portable disk: the network sees it run, puts its CA and its VPN
 on it, and updates it when you ask.</p>
@@ -1191,9 +1192,8 @@ computer is. A computer is its installed system: a system on a portable disk sho
 <form class="inline" method="post" action="/devices/computer-profile">{{ tok }}<input type="hidden" name="name" value="{{ c.name }}">
 <button title="The network's CA and its VPN connection, set up again as the network says">Apply its profile</button></form>{% endif %}
 <form class="inline" method="post" action="/devices/computer-join">{{ tok }}<input type="hidden" name="name" value="{{ c.name }}">
-<button title="A new one-time command that puts the agent on it: for one that has not joined, or whose agent is too old to renew itself">Join command</button></form></td></tr>
-{% endfor %}</tbody></table></div>
-<p class="muted small">A computer joins with <code>kiwi-server client add</code> and <code>client install</code> (docs: Machines, "People's computers").</p>{% endif %}
+<button title="A new one-time code for Kiwi Agent on it: for one that has not joined, or whose agent is too old to renew itself">Join code</button></form></td></tr>
+{% endfor %}</tbody></table></div>{% endif %}
 <details><summary>Lost device</summary><p class="muted">Remove it here. From that moment it cannot reach
 your network, even with the WireGuard app still on it.</p></details>
 {% endblock %}""",
@@ -2182,6 +2182,21 @@ def make_app(control: Control):
             return "It sets itself up: it is fetching what the network says for it."
         return "It is fetching what changed; it follows within a minute."
     env.globals.update(engine_words=engine_words)
+
+    def join_card(name, code):
+        """How a person's computer joins, as the page shows it: its join code, to copy into Kiwi Agent. Never
+        a command (the owner, 7 Dec 2026: "use nice looking tokens, not shell commands")."""
+        page, _, key = str(code).partition("/")
+        esc = markupsafe.escape
+        return markupsafe.Markup(
+            '<div class="card joincode"><h2 style="margin-top:0">%s: its join code</h2>'
+            '<p>On the computer, in <strong>Kiwi Agent</strong>, <em>Join a Network…</em>: this code.</p>'
+            '<p class="jc"><span class="muted">%s/</span><br><b>%s</b><span id="jc" hidden>%s</span></p>'
+            '<p><button type="button" class="primary" onclick="navigator.clipboard.writeText(document.getElementById(\'jc\')'
+            '.textContent);this.textContent=\'Copied\'">Copy</button></p>'
+            '<p class="muted small">It works once, within a day. Whoever uses it makes their computer this one: '
+            'do not send it around.</p></div>' % (esc(name), esc(page), esc(key), esc(code)))
+    env.globals.update(join_card=join_card)
 
     def parts(names):
         """A machine's parts as the Machines table shows them: a chip each with the module's name
@@ -3227,9 +3242,19 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=400)
         return RedirectResponse("/jobs/" + jid, status_code=303)
 
+    @app.get("/desktops/{name}/media")
+    def desk_media_file(request: Request, name: str):
+        if not user(request):
+            return login_page()
+        m = control.media(name)
+        if not m:
+            return RedirectResponse("/desktops/" + urllib.parse.quote(name), status_code=303)
+        control.audit(user(request), "install media fetched", hosts=[name], address=address(request))
+        return FileResponse(m[0], media_type="application/x-iso9660-image", filename=os.path.basename(m[0]))
+
     def desktop_page(request, name, **kw):
         """A person's computer, as a machine is shown: who it is and how it is, Overview, Settings,
-        History, and its menu (Join command, Install media, Remove)."""
+        History, and its menu (Join code, Install media, Remove)."""
         import yaml
         try:
             raw = (yaml.safe_load(util.read_text(os.path.realpath(control.fleet_path))) or {}).get("clients") or {}
@@ -3257,7 +3282,10 @@ def make_app(control: Control):
         links = ", ".join(v.get("link") or "" for v in f.get("vpn") or [] if v.get("link"))
         conf = os.path.join(control.fleet_dir, "secrets", "devices", name + ".conf")
         agent = str(f.get("agent") or "0")
+        from . import clientiso
+        kw.setdefault("media", (control.media(name) or (None, 0))[1])
         return page("desktop.html", request, "/machines", d=d, f=f, tab=tab, orders=orders,
+                    desk_systems=clientiso.LABELS,
                     when=lambda at: time.strftime("%d %b %H:%M", time.localtime(int(at or 0))),
                     seen=(time.time() - report["seen"]) if report and report.get("seen") else None, box_of=(report or {}).get("box_of"),
                     takes=agent.isdigit() and int(agent) >= 2, managed=block.get("kind") == "managed",
@@ -3285,8 +3313,16 @@ def make_app(control: Control):
                 return desktop_page(request, name, said="Its agent takes it with its next report, within a minute: %s." % (
                     "the system's update starts" if what == "update" else "its profile is applied again"))
             if what == "join":
-                command, _link = control.client_invite(name, u, both=True)
-                return desktop_page(request, name, join=command)
+                _command, _link, code = control.client_invite(name, u, both=True)
+                return desktop_page(request, name, join=code)
+            if what == "media":         # install media, made here (Fedora's installer, its system, a join code)
+                form = await request.form()
+                jid = control.desk_media(name, str(form.get("system") or "bluefin"), keymap=str(form.get("keymap") or ""),
+                                         timezone=str(form.get("timezone") or ""), user=u)
+                return RedirectResponse("/jobs/" + jid, status_code=303)
+            if what == "media-drop":
+                control.drop_media(name, user=u)
+                return RedirectResponse("/desktops/%s" % urllib.parse.quote(name), status_code=303)
             if what == "managed":
                 control.set_computer_kind(name, managed == "yes", user=u)
                 return RedirectResponse("/desktops/%s?tab=settings" % urllib.parse.quote(name), status_code=303)
@@ -3706,12 +3742,12 @@ def make_app(control: Control):
         if not j:
             return RedirectResponse("/activity", status_code=303)
         what = " ".join(j["hosts"]) or "all machines"
-        title = "%s %s" % (VERB.get(j["action"], j["action"]), what if j["action"] in ("status", "plan", "apply", "save", "setup", "build", "restore", "unlock", "wake", "remove", "start-new", "prune", "service", "reboot", "poweroff") else "")
+        title = "%s %s" % (VERB.get(j["action"], j["action"]), what if j["action"] in ("status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "start-new", "prune", "service", "reboot", "poweroff") else "")
         say = {"waiting": "Waiting for another task to finish…", "running": "Working… this can take a few minutes.",
                "ok": "Done.", "failed": "That did not work. The lines below say why."}
         if j["action"] == "plan":
             say["ok"] = "Done. Nothing was changed; the lines below say what Apply would do."
-        if j["action"] == "build":
+        if j["action"] in ("build", "desk-build"):
             say["ok"] = "Done. Go back: the machine's page has the install media and says what to do with them."
         if j["action"] == "setup":
             say["ok"] = "Done. Go back for the next step."
@@ -3720,6 +3756,7 @@ def make_app(control: Control):
                              "the lines below say why.")
         back = ("/" if j["action"] == "remove" else "/backups" if j["action"] in ("save", "backup", "restore", "start-new", "prune") else "/controllers" if j["action"] in ("rotate", "rotate-seed", "rotate-ring")
                 else "/help" if j["action"] == "doctor"
+                else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
                 else "/hosts/" + j["hosts"][0] if j["hosts"] else "/")
         return page("job.html", request, "/activity", job=j, title=title.strip(), say=say, back=back)
 
@@ -3831,13 +3868,23 @@ def make_app(control: Control):
         `sudo sh` on that computer."""
         script = control.client_join(code[:64]) if re.fullmatch(r"[A-Za-z0-9_-]{16,64}", code or "") else None
         if script is None:
-            return PlainTextResponse("kiwi-server: this join command is used up, too old or unknown: make a new one on the "
-                                     "control page (Devices, the computer's Join command)\n", status_code=410)
+            return PlainTextResponse("kiwi-server: this join code is used up, too old or unknown: make a new one on the "
+                                     "control page (the computer's page, Join code)\n", status_code=410)
         return PlainTextResponse(script, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/client/code/{code_id}")
+    def client_code(code_id: str):
+        """The start of a join by code (no login): the network's CA, and its sum made with the join code.
+        The computer that holds the code checks the sum and trusts the CA then; it asks with a sum of the
+        code, never the code, because it cannot know this page yet."""
+        got = control.client_code_ca(code_id)
+        if not got:
+            return JSONResponse({"error": "this join code is used up, too old or unknown"}, status_code=404)
+        return JSONResponse({"ca": got[0].decode(), "mac": got[1]}, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/client/invite")
     async def client_invite_api(request: Request):
-        """A computer's one-time join command, for a person who is logged in (or a key of the network)."""
+        """A computer's one-time join code (and its command and link), for a person who is logged in (or a key of the network)."""
         who = user(request) or bearer(request)
         if not who:
             return JSONResponse({"error": "log in"}, status_code=401)
@@ -3851,8 +3898,8 @@ def make_app(control: Control):
         except (TypeError, ValueError):
             hours = 0
         try:
-            command, link = control.client_invite(name, user=who if isinstance(who, str) else "api", hours=hours or None, both=True)
-            return {"command": command, "link": link}
+            command, link, code = control.client_invite(name, user=who if isinstance(who, str) else "api", hours=hours or None, both=True)
+            return {"command": command, "link": link, "code": code}
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 
@@ -4131,17 +4178,17 @@ def make_app(control: Control):
         try:
             if what == "computer-add":          # a person's computer: the command that puts its agent on it
                 try:
-                    command, link = control.add_computer(name, vpn=vpn == "yes", group=group, full=split == "full", user=u)
+                    _command, _link, code = control.add_computer(name, vpn=vpn == "yes", group=group, full=split == "full", user=u)
                 except KiwiError as e:
                     if back == "desktop":       # from Add a machine: back to its step
                         return back_to_add("desktop", "desktop", error=str(e))
                     raise
-                if back == "desktop":           # its own page, with the command that joins it
-                    return desktop_page(request, name, join=command)
-                return devices_page(request, join=command, join_link=link, joining=name)
-            if what == "computer-join":         # a new command for one that has not joined, or lost it
-                command, link = control.client_invite(name, u, both=True)
-                return devices_page(request, join=command, join_link=link, joining=name)
+                if back == "desktop":           # its own page, with the code that joins it
+                    return desktop_page(request, name, join=code)
+                return devices_page(request, join=code, joining=name)
+            if what == "computer-join":         # a new code for one that has not joined, or lost it
+                _command, _link, code = control.client_invite(name, u, both=True)
+                return devices_page(request, join=code, joining=name)
             if what in ("computer-update", "computer-profile"):     # an order for a person's computer's agent
                 control.order(name, what.split("-", 1)[1], user=u)
                 return devices_page(request, ordered="%s's agent takes it with its next report, within a minute: %s." % (

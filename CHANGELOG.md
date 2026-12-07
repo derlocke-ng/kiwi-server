@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **A computer joins with a code, not a command.** The control page and the app show a person's
+  computer its join code, like `control.papaya.home/7K2QX-M0PD9-RTA4H-PCW3N-B5E8G`, with a Copy
+  button; Kiwi Agent 0.4.0 takes it in one line (any case, with or without the dashes). No shell
+  command is shown anywhere on the page. The control page proves itself with the code: it sends
+  the network's CA with an HMAC that only the page and the holder of the code can make, and the
+  computer asks for it with a sum of the code, never the code. `client invite --code` prints it.
+- **A desktop's install media from its page.** Its menu has *Install media*: its system (Bluefin,
+  Bluefin-DX, Silverblue, Phoenix) and its keyboard, *Make them*; the control node makes the
+  stick's file, and the page offers *Fetch the install media*. kiwi-server fetches Fedora's
+  network installer itself, once, into its cache, checked against the checksum on Fedora's own
+  server: `client iso` no longer needs `--base`.
 - **A machine's own system follows by itself too.** Its pieces now carry its whole role: the role
   script, which reads every file from the pieces' folder and holds no file itself, kiwi-stack and
   its library, and what installs the agent. A change to the machine's own system (its time zone,

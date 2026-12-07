@@ -5166,10 +5166,10 @@ def cmd_client(args):
         from . import clientiso
         import base64
         import tempfile
-        if not args.base:
-            raise KiwiError("--base FEDORA_INSTALLER_ISO: the installer the media is made from (Fedora Silverblue's, or "
-                            "Fedora Everything's network install, from fedoraproject.org)")
-        if not controlsync.remote_of(fleet.dir):
+        # --join-stdin: the control node makes the media itself, and gives its own join command on the input
+        # (control.py, desk-build): nothing to ask over the network, and the command on no command line
+        given = sys.stdin.read().strip() if getattr(args, "join_stdin", False) else ""
+        if not given and not controlsync.remote_of(fleet.dir):
             raise KiwiError("the join code comes from the control node: join it first (kiwi-server control join %s LINK)"
                             % typed_path(args.fleet))
         img = clientiso.image(args.system or "bluefin", args.container)
@@ -5178,7 +5178,7 @@ def cmd_client(args):
             secret = util.read_text(args.passphrase_file).strip("\n")
             util.warn("the disk's passphrase is on the stick (--passphrase-file): for a test machine, not a person's")
         days = max(1, min(int(args.days or 14), 14))
-        command = controlsync.client_invite_api(fleet.dir, name, hours=days * 24)
+        command = given or controlsync.client_invite_api(fleet.dir, name, hours=days * 24)
         m = re.search(r"echo\s+([A-Za-z0-9+/=]+)\s*\|\s*base64 -d.*?(https://[^\s);\"']+/api/client/join/[A-Za-z0-9_-]{16,64})", command)
         if not m:
             raise KiwiError("the control node's join command is not of a kind this kiwi-server reads")
@@ -5189,7 +5189,12 @@ def cmd_client(args):
         out = args.output or "%s-%s.iso" % (name, args.system or "bluefin")
         work = tempfile.mkdtemp(prefix="kiwi-client-iso-", dir=os.environ.get("XDG_RUNTIME_DIR") or None)
         try:
-            clientiso.build(make_tc(args), os.path.abspath(args.base), os.path.abspath(out), ks, work)
+            tc = make_tc(args)
+            # Fedora's installer: the file named, or fetched here once (about 1.3 GB, into the cache)
+            base = os.path.abspath(args.base) if args.base else clientiso.fedora_base_iso(tc, cache_dir_for(args))
+            os.makedirs(util.parent(os.path.abspath(out)), exist_ok=True)
+            clientiso.build(tc, base, os.path.abspath(out), ks, work)
+            os.chmod(os.path.abspath(out), 0o600)       # it carries the join code
         finally:
             shutil.rmtree(work, ignore_errors=True)
         util.say("%s: install media for %s (%s); a USB stick from it with any image writer. It installs from the "
@@ -5201,10 +5206,11 @@ def cmd_client(args):
         if not controlsync.remote_of(fleet.dir):
             raise KiwiError("the command comes from the control node: join it first (kiwi-server control join %s LINK)"
                             % typed_path(args.fleet))
-        print(controlsync.client_invite_api(fleet.dir, name, link=args.link))
+        print(controlsync.client_invite_api(fleet.dir, name, link=args.link, code=getattr(args, "code", False)))
         # not on stdout: that is the command alone, as `$(kiwi-server client invite …)` takes it
-        print(":: run that on %s, once, within a day: it puts the agent on it (sudo asks there for its password)" % name,
-              file=sys.stderr)
+        print(":: %s, once, within a day: it puts the agent on it" % (
+            "type that into Kiwi Agent on %s (Join a Network…)" % name if getattr(args, "code", False) or args.link
+            else "run that on %s (sudo asks there for its password)" % name), file=sys.stderr)
         return
     if args.action == "install":
         if bool(args.here) == bool(args.ssh):
@@ -7670,13 +7676,15 @@ def build_parser():
     s.add_argument("--system", choices=["silverblue", "bluefin", "bluefin-dx", "phoenix", "phoenix-dx"],
                    help="iso: what is installed (bluefin; phoenix: Bluefin with clevis, its disk opens by the rings)")
     s.add_argument("--container", metavar="IMAGE", help="iso: another bootc image to install, like ghcr.io/ublue-os/aurora:stable")
-    s.add_argument("--base", metavar="ISO", help="iso: the Fedora installer it is made from")
+    s.add_argument("--base", metavar="ISO", help="iso: this Fedora installer file, instead of the one kiwi-server fetches (about 1.3 GB, once)")
+    s.add_argument("--join-stdin", action="store_true", help=argparse.SUPPRESS)     # the control node's own: its join command on the input
     s.add_argument("--output", metavar="ISO", help="iso: where it goes (NAME-SYSTEM.iso)")
     s.add_argument("--days", type=int, help="iso: how long its join code works (14, at most 14)")
     s.add_argument("--keymap", help="iso: the keyboard at the install and at the disk's prompt (us)")
     s.add_argument("--timezone", help="iso: the computer's time zone (UTC)")
     s.add_argument("--passphrase-file", metavar="FILE", help="iso: the disk's passphrase on the stick, for test machines only")
     s.add_argument("--link", action="store_true", help="invite: the short link for Kiwi Agent, not the shell command")
+    s.add_argument("--code", action="store_true", help="invite: the join code for Kiwi Agent (as the control page shows it), not the shell command")
     s.add_argument("--admin-key", metavar="FILE", help="iso: an SSH public key: a local admin `kiwi` who logs in by it only "
                                                        "(the IT department's way in), and sshd on")
     s.add_argument("--ssh", metavar="USER@ADDR", help="install, remove: on another computer, over SSH")

@@ -107,7 +107,7 @@ and *Apply profile*. A click opens its own page: *Overview* (state, where it
 is, system, the hardware it runs on, VPN, disk, updates, its agent),
 *Settings* (*A managed desktop*), *History* (its updates and profiles), and
 its menu: *Install media…* (Bluefin, Bluefin-DX, Silverblue or Phoenix, made
-from Fedora's installer), *Join command…*, *Remove…*. *Add a machine*, *A
+from Fedora's installer), *Join code…*, *Remove…*. *Add a machine*, *A
 desktop*, adds a new one. `role:desktop` shows the desktops alone; a filter by
 state or part is about the machines.
 
@@ -227,9 +227,9 @@ starts.
 network ([machines.md](machines.md#peoples-computers)), each with what the control node
 last heard of it: on or away, its system, its VPN, its disk, its updates. A computer's row
 opens to what one can do with it: *Update now* and *Apply its profile* (orders its agent
-takes within a minute), *Join command* (a new one-time command that puts the network's
-agent on it, or the link for *Kiwi Agent*) and *Remove*. *Add a computer…* asks for a name
-and whether it gets a place on the VPN, and then shows the join command. The command, the
+takes within a minute), *Join code* (a new one-time code for *Kiwi Agent* on it, which
+puts the network's agent there) and *Remove*. *Add a computer…* asks for a name and whether it
+gets a place on the VPN, and then shows its join code. The code, the
 orders and the reports go through the control node: without one, the computers are listed
 by name.
 

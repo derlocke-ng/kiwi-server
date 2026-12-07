@@ -17,6 +17,19 @@ URL = "https://control.papaya.home/api/client/join/abcdefghijklmnop_QRST"
 
 
 class TestClientIso(unittest.TestCase):
+    def test_fedoras_installer_is_found_by_its_checksum_file(self):
+        listing = ('<a href="Fedora-Everything-45-1.4-x86_64-CHECKSUM">x</a> '
+                   '<a href="Fedora-Everything-netinst-x86_64-45-1.4.iso">y</a>')
+        self.assertEqual(clientiso.resolve_installer(listing), "Fedora-Everything-45-1.4-x86_64-CHECKSUM")
+        sums = ("-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\n"
+                "# Fedora-Everything-netinst-x86_64-45-1.4.iso: 1261156352 bytes\n"
+                "SHA256 (Fedora-Everything-netinst-x86_64-45-1.4.iso) = " + "ab" * 32 + "\n")
+        self.assertEqual(clientiso.resolve_installer(None, sums), ("Fedora-Everything-netinst-x86_64-45-1.4.iso", "ab" * 32))
+        with self.assertRaises(KiwiError):
+            clientiso.resolve_installer("nothing here")
+        with self.assertRaises(KiwiError):
+            clientiso.resolve_installer(None, "SHA256 (something-else.iso) = " + "ab" * 32)
+
     def test_the_kickstart_installs_the_image_encrypted_and_joins_once(self):
         ks = clientiso.kickstart("desk", clientiso.image("bluefin-dx"), URL, CA, keymap="de")
         self.assertIn("ostreecontainer --url=ghcr.io/ublue-os/bluefin-dx:stable --transport=registry", ks)

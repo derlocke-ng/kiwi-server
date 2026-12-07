@@ -189,7 +189,7 @@ def script(win):
                              "access": ("family", "guests", "kiwi2", "annas-phone"),
                              "devices": ("People's computers", "annas-laptop", "on · Bluefin 43 · VPN kiwi-home · encrypted, opens by rings",
                                          "runs on annas-laptop's hardware", "a company's computer · has not joined yet",
-                                         "Add a computer…", "Update now", "Apply its profile", "Join command", "Remove")}[key]:
+                                         "Add a computer…", "Update now", "Apply its profile", "Join code", "Remove")}[key]:
                     if not any(word in s for s in said):
                         raise RuntimeError("the area %s does not show %r: %s" % (title, word, [s for s in said if s][:16]))
                 if key == "devices":
@@ -211,13 +211,16 @@ def script(win):
                     rows = [x.get_subtitle() or "" for x in walk(area) if isinstance(x, Adw.ExpanderRow)]
                     if not any(s.startswith("on · Bluefin") for s in rows):
                         raise RuntimeError("Devices after the secrets opened again says %s" % rows)
-                    at("Devices: a computer's join command")
+                    at("Devices: a computer's join code")
                     area.join_command("annas-laptop")
                     yield from settled(700)
                     d = win.get_visible_dialog()
                     shown = [x.get_label() for x in walk(d) if isinstance(x, Gtk.Label) and x.get_visible()] if d else []
-                    if not any("api/client/join" in s for s in shown):
-                        raise RuntimeError("the join command's dialog shows %s" % shown)
+                    # a code to type into Kiwi Agent, and no command anywhere (the owner, 7 Dec 2026)
+                    if "MADE0-UP000-C0DE0-00000-00000" not in shown or "control.papaya.example/" not in shown:
+                        raise RuntimeError("the join code's dialog shows %s" % shown)
+                    if any(w in s for s in shown for w in ("sudo", "base64", "api/client/join", "terminal")):
+                        raise RuntimeError("the join code's dialog shows a command: %s" % shown)
                     close_dialogs(win)
                     at("Devices: Add a computer")
                     area.add_computer_page()
@@ -702,7 +705,7 @@ def script(win):
         said = [x.get_title() for x in walk(page) if isinstance(x, Adw.ActionRow)]
         if not FRESH and "System" not in said:
             raise RuntimeError("a desktop's Overview says %s" % said)
-        at("Machines: a desktop's join command")
+        at("Machines: a desktop's join code")
         win.desk_join()
         yield from settled(600)
         close_dialogs(win)

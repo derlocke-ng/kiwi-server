@@ -5164,7 +5164,7 @@ class DeviceDialog(Area):
             description="A desktop, a laptop, a system on a portable disk: the network sees it run, puts its CA and its "
                         "VPN on it, and updates it when you ask.")
         self.people.set_header_suffix(help_button(
-            "A computer gets the network's agent with a one-time command (Join command). From then on it reports to "
+            "A computer gets the network's agent with a one-time join code, typed into Kiwi Agent there. From then on it reports to "
             "the control node every minute, and shows here.", DOCS + "docs/machines.md#peoples-computers"))
         box.append(self.people)
         self.people_rows = []
@@ -5250,7 +5250,7 @@ class DeviceDialog(Area):
         return " · ".join(parts)
 
     def fill_people(self, reports=None, why=""):
-        """The network's people's computers, each with its join command again and a way out; how each is
+        """The network's people's computers, each with its join code again and a way out; how each is
         comes from the control node, asked beside the window."""
         for row in self.people_rows:
             self.people.remove(row)
@@ -5279,7 +5279,7 @@ class DeviceDialog(Area):
                    "Update", lambda n=name: self.order(n, "update"))
                 do("Apply its profile", "The network's CA and its VPN connection, set up again as the network says.",
                    "Apply", lambda n=name: self.order(n, "profile"))
-            do("Join command", "A new one-time command that puts the network's agent on it: for a computer that has not "
+            do("Join code", "A new one-time code for Kiwi Agent on it, which puts the network's agent there: for a computer that has not "
                                "joined, or whose agent is too old to renew itself.", "Show…", lambda n=name: self.join_command(n))
             do("Remove", "The network refuses its reports from now on, and its place on the VPN goes.",
                "Remove…", lambda n=name: self.ask_remove_computer(n))
@@ -5310,7 +5310,7 @@ class DeviceDialog(Area):
                       margin_start=18, margin_end=18)
         g = Adw.PreferencesGroup(title="Add a computer",
                                  description="It is written into the network's file. Then it gets the network's agent with "
-                                             "a one-time command, which the next step shows.")
+                                             "a one-time join code, which the next step shows.")
         name = Adw.EntryRow(title="Name, like annas-laptop")
         g.add(name)
         vpn = Adw.SwitchRow(title="A place on the VPN", subtitle="Its connection is set up on it, and kept", active=True)
@@ -5407,7 +5407,7 @@ class DeviceDialog(Area):
         threading.Thread(target=work, daemon=True).start()
 
     def add_computer(self, name, vpn, full, group, failed=None, managed=False):
-        """`kiwi-server client add`: into the network's file (and onto the VPN), then its join command."""
+        """`kiwi-server client add`: into the network's file (and onto the VPN), then its join code."""
         win, path = self.win, self.win.doc.path
         failed = failed or win.toast
         if win.doc.dirty:               # the command writes the file, and the app reads it again
@@ -5428,7 +5428,7 @@ class DeviceDialog(Area):
                 win.sync(after_save=True)
                 return win.toast("%s is a computer of the network, without its place on the VPN" % name, "warn", why)
             win.toast("%s is a computer of the network" % name)
-            # the control node learns the new computer first: its join command comes from there. Without a
+            # the control node learns the new computer first: its join code comes from there. Without a
             # control node the same dialog says where the command comes from, and what to do instead.
             win.sync(after_save=True, then=lambda: win.doc.path == path and ComputerJoinDialog(win, name).present(win))
         self.client_command(args, name, True, then)
@@ -5617,64 +5617,63 @@ class DeviceDialog(Area):
 
 
 class ComputerJoinDialog(Adw.Dialog):
-    """A person's computer joins: the one-time command from the control node (`kiwi-server client
-    invite`), to run on the computer; or the link for Kiwi Agent there."""
+    """A person's computer joins: its one-time join code from the control node (`kiwi-server client
+    invite --code`), for Kiwi Agent on the computer. A code to type or paste, never a command (the
+    owner, 7 Dec 2026)."""
 
     def __init__(self, win, name):
-        super().__init__(title="%s: join the network" % name, content_width=560)
+        super().__init__(title="%s: its join code" % name, content_width=520)
         self.win, self.name = win, name
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_bottom=18,
                       margin_start=18, margin_end=18)
         self.lead = Gtk.Label(label="Asking the control node…", wrap=True, xalign=0)
         box.append(self.lead)
-        self.text = Gtk.Label(wrap=True, wrap_mode=2, xalign=0, selectable=True, css_classes=["monospace"],
-                              margin_top=10, margin_bottom=10, margin_start=12, margin_end=12)
-        self.frame = Adw.Bin(child=self.text, css_classes=["card"], visible=False)
+        self.page = Gtk.Label(xalign=0.5, selectable=True, css_classes=["dim-label", "monospace"])
+        self.text = Gtk.Label(wrap=True, wrap_mode=2, xalign=0.5, selectable=True, css_classes=["monospace", "title-3"])
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_top=14, margin_bottom=14,
+                        margin_start=12, margin_end=12)
+        inner.append(self.page)
+        inner.append(self.text)
+        self.frame = Adw.Bin(child=inner, css_classes=["card"], visible=False)
         box.append(self.frame)
         self.more = Gtk.Label(wrap=True, xalign=0, visible=False, css_classes=["dim-label", "caption"],
-                              label="It asks for the computer's password (sudo), puts the network's agent on it, and from "
-                                    "then on the computer shows under Devices. It works once, within a day. Whoever runs it "
-                                    "makes their computer this one: do not send it around.")
+                              label="It puts the network's agent on the computer, and from then on the computer shows "
+                                    "among the machines. It works once, within a day. Whoever uses it makes their "
+                                    "computer this one: do not send it around.")
         box.append(self.more)
-        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
-        self.copy = Gtk.Button(label="Copy", css_classes=["suggested-action"], visible=False)
-        self.copy.connect("clicked", lambda *_: (self.get_clipboard().set(self.text.get_label()), win.toast("Copied")))
-        buttons.append(self.copy)
-        self.other = Gtk.Button(label="A link for Kiwi Agent instead", visible=False,
-                                tooltip_text="For the app Kiwi Agent on the computer: Join a Network…")
-        self.other.connect("clicked", lambda *_: self.ask(True))
-        buttons.append(self.other)
-        box.append(buttons)
+        self.copy = Gtk.Button(label="Copy", css_classes=["suggested-action", "pill"], visible=False, halign=Gtk.Align.CENTER)
+        self.copy.connect("clicked", lambda *_: (self.get_clipboard().set(self.code), win.toast("Copied")))
+        box.append(self.copy)
+        self.code = ""
         tb = Adw.ToolbarView(content=box)
         tb.add_top_bar(Adw.HeaderBar())
         self.set_child(tb)
-        self.ask(False)
+        self.ask()
 
-    def ask(self, link):
+    def ask(self):
         path, cli, name = self.win.doc.path, self.win.cli, self.name
-        self.other.set_sensitive(False)
 
         def work():
-            rc, out, err = run_cli(cli, ["client", "invite", path, name] + (["--link"] if link else []), timeout=180)
-            GLib.idle_add(self.show_answer, rc, out, err, link)
+            rc, out, err = run_cli(cli, ["client", "invite", path, name, "--code"], timeout=180)
+            GLib.idle_add(self.show_answer, rc, out, err)
         threading.Thread(target=work, daemon=True).start()
 
-    def show_answer(self, rc, out, err, link):
+    def show_answer(self, rc, out, err):
         got = "\n".join(x for x in out.strip().splitlines() if not x.startswith(":: "))
         if rc != 0 or not got:
             why = (err.strip().replace("error: ", "").splitlines() or ["the control node did not answer"])[-1]
             if "join it first" in why:
-                why = ("The command comes from the control node, and this copy of the network belongs to none: Controllers, "
-                       "The control node. Without one: kiwi-server client install on the computer itself.")
+                why = ("The code comes from the control node, and this copy of the network belongs to none: Controllers, "
+                       "The control node.")
             self.lead.set_label(why)
             return False
-        self.lead.set_label("In Kiwi Agent on the computer, Join a Network…: this link." if link and got.startswith("http") else
-                            "In a terminal on the computer, at home or on the VPN:")
-        self.text.set_label(got)
+        self.code = got
+        page, _, key = got.partition("/")
+        self.lead.set_label("On the computer, in Kiwi Agent, Join a Network…: this code.")
+        self.page.set_label(page + "/")
+        self.text.set_label(key)
         for w in (self.frame, self.more, self.copy):
             w.set_visible(True)
-        self.other.set_visible(not link)
-        self.other.set_sensitive(True)
         return False
 
 
@@ -7594,7 +7593,7 @@ class Window(Adw.ApplicationWindow):
 
     def devices_area(self):
         """The Devices area's page (DeviceDialog), made when it is not yet: what a desktop's page and its
-        menu do is done there (an order, its join command, removing it)."""
+        menu do is done there (an order, its join code, removing it)."""
         holder = self.area_bins.get("devices") if hasattr(self, "area_bins") else None
         if holder is None:
             return None
@@ -7604,7 +7603,7 @@ class Window(Adw.ApplicationWindow):
 
     def render_desktop(self, name):
         """A person's computer, as a machine is shown: who it is and how it is on top, then Overview,
-        Settings and History, and its menu (Install media, Join command, Remove)."""
+        Settings and History, and its menu (Install media, Join code, Remove)."""
         block = self.clients_of().get(name)
         if block is None:                   # removed meanwhile
             return GLib.idle_add(lambda: (self.select_scope(":machines"), False)[1])
@@ -7630,15 +7629,15 @@ class Window(Adw.ApplicationWindow):
         top.append(heads)
         menu = Gio.Menu()
         menu.append("Install media…", "win.desk-media")
-        menu.append("Join command…", "win.desk-join")
+        menu.append("Join code…", "win.desk-join")
         menu.append("Remove…", "win.desk-remove")
         top.append(Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu, valign=Gtk.Align.CENTER,
-                                  tooltip_text="Install media, its join command, remove it"))
+                                  tooltip_text="Install media, its join code, remove it"))
         page.append(top)
         acts = Gtk.Box(spacing=8)
         for label, what, tip in (("Update now", "update", "Its system's update, now: rpm-ostree or apt"),
                                  ("Apply its profile", "profile", "The network's CA and its VPN connection, set up again")):
-            b = Gtk.Button(label=label, tooltip_text=tip if takes else "Its agent is too old for this: its join command renews it",
+            b = Gtk.Button(label=label, tooltip_text=tip if takes else "Its agent is too old for this: a new join code renews it",
                            sensitive=takes and not self.locked())
             b.connect("clicked", lambda _b, w=what: self.desk_order([name], w))
             acts.append(b)
@@ -7665,7 +7664,7 @@ class Window(Adw.ApplicationWindow):
         u = f.get("updates")
         info(g, "Updates", "one waits for a restart" if u == "staged" else "none waiting" if u in ("none-staged", "0")
              else "%s waiting" % u if u else "")
-        info(g, "Its agent", ("version %s" % agent) + ("" if takes else " (takes no orders: its join command renews it)") if report else "")
+        info(g, "Its agent", ("version %s" % agent) + ("" if takes else " (takes no orders: a new join code renews it)") if report else "")
         info(g, "Its profile", f.get("profile"))
         over = Adw.PreferencesPage()
         over.add(g)
@@ -7786,12 +7785,12 @@ class Window(Adw.ApplicationWindow):
         dlg = Adw.AlertDialog(heading="Install media for %s" % name,
                               body="A stick that installs its system on an encrypted disk and joins it to the network at its "
                                    "first start. Its disk's passphrase is typed at the install; the stick carries a join code "
-                                   "for 14 days. Made from Fedora's installer (fedoraproject.org).")
+                                   "for 14 days. Made from Fedora's installer, which Kiwi Server fetches once (about 1.3 GB).")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         system = Gtk.DropDown.new_from_strings([label for _k, label in systems])
         box.append(system)
         base_line = Gtk.Box(spacing=6)
-        base = Gtk.Entry(placeholder_text="Fedora's installer: the .iso file", hexpand=True)
+        base = Gtk.Entry(placeholder_text="Optional: a Fedora installer you have already", hexpand=True)
         base_line.append(base)
         pick = Gtk.Button(label="Choose…")
 
@@ -7811,10 +7810,9 @@ class Window(Adw.ApplicationWindow):
             if r != "make":
                 return
             key = systems[system.get_selected()][0]
-            if not base.get_text().strip():
-                return self.toast("Fedora's installer is needed: its .iso file")
             out = os.path.join(self.doc.dir, "output", "%s-%s.iso" % (name, key))
-            self.spawn(["client", "iso", self.doc.path, name, "--system", key, "--base", base.get_text().strip(), "--output", out],
+            given = ["--base", base.get_text().strip()] if base.get_text().strip() else []
+            self.spawn(["client", "iso", self.doc.path, name, "--system", key, "--output", out] + given,
                        "Making the install media of %s (%s)…" % (name, key))
         dlg.connect("response", resp)
         dlg.present(self)

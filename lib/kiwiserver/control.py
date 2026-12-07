@@ -37,6 +37,7 @@ SESSION_HOURS = 12             # a login lasts this long at most
 SESSION_IDLE_MINUTES = 30      # and ends this long after its last use (the page's own looks do not count)
 MIN_PASSWORD = 12
 MEDIA_ROOM = 1000 * 1024 * 1024     # what one machine's install media may take
+DESK_ROOM = 1400 * 1024 * 1024      # ...and a person's computer's: Fedora's installer with its kickstart
 # what a page may start: the command and whether it takes hosts
 ACTIONS = {
     "status": ("status", True), "plan": ("plan", True), "apply": ("apply", True),
@@ -62,8 +63,9 @@ ACTIONS = {
     "poweroff": ("power", True),
     "move": ("move", True),             # a part to another machine (partmove.py): hosts [from, to], module: the part
     "switch": ("switch", True),         # a part to the machine that keeps it ready: hosts [where it runs], module: the part
+    "desk-build": ("client", True),     # a person's computer's install media (desk_media): hosts [it], module: its system
 }
-CHANGES = {"apply", "backup", "update", "save", "rotate", "rotate-seed", "rotate-ring", "setup", "build", "restore", "unlock", "window",
+CHANGES = {"apply", "backup", "update", "save", "rotate", "rotate-seed", "rotate-ring", "setup", "build", "desk-build", "restore", "unlock", "window",
            "ring-off", "ring-on", "ring-window", "remove",
            "start-new", "prune", "service", "reboot", "poweroff", "move", "switch"}
 MODULE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
@@ -1224,6 +1226,23 @@ class Control:
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
             return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--window"]
+        if action == "desk-build":  # a person's computer: Fedora's installer with its system and a join code
+            from . import clientiso
+            if len(hosts) != 1:
+                raise KiwiError("which computer?")
+            if module not in clientiso.SYSTEMS:
+                raise KiwiError("which system? one of %s" % ", ".join(sorted(clientiso.SYSTEMS)))
+            m = re.fullmatch(r"([a-z0-9-]{2,24}) ([A-Za-z0-9_+-]{1,32}(?:/[A-Za-z0-9_+-]{1,32}){0,2})", at or "us UTC")
+            if not m:
+                raise KiwiError("its keyboard is a layout's short name (us, de), its time zone one like Europe/Berlin")
+            os.makedirs(self.media_dir(), mode=0o700, exist_ok=True)
+            if shutil.disk_usage(self.media_dir()).free < DESK_ROOM:
+                raise KiwiError("there is no room for more install media here: remove another's first (on its page), "
+                                "or give this machine more memory for them (the control module's ram_mb)")
+            out = os.path.join(self.media_dir(), hosts[0], hosts[0] + ".iso")
+            # its join command comes on the input (desk_media): made here, on no command line
+            return list(self.kiwi) + ["client", "iso", self.fleet_path, hosts[0], "--system", module, "--output", out,
+                                      "--keymap", m.group(1), "--timezone", m.group(2), "--join-stdin"]
         if action == "build":       # about 1 GB of memory each: one at a time, asked for by name
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -1285,7 +1304,7 @@ class Control:
             self._busy = union()
 
     # the jobs that work on the machines they name and on nothing the others share: they run side by side
-    SIDE_BY_SIDE = ("apply", "status", "plan", "reboot", "poweroff", "service")
+    SIDE_BY_SIDE = ("apply", "status", "plan", "reboot", "poweroff", "service", "desk-build")
 
     def _machines_of(self, meta):
         """The machines a job works on, or EVERY: a job without names, or one that changes more
@@ -1940,6 +1959,18 @@ class Control:
             if os.path.isfile(path):
                 return path, os.path.getsize(path)
         return None
+
+    def desk_media(self, name, system, keymap="", timezone="", user="admin"):
+        """Install media for a person's computer, made here: a job; its id. Fedora's installer (fetched once,
+        into this node's cache) with the computer's system and a join code that works once within 14 days."""
+        if name not in self._client_keys():
+            raise KiwiError("no computer called %s" % name)
+        old = self.media(name)
+        if old:
+            os.remove(old[0])
+        command = self.client_invite(name, user, hours=14 * 24)
+        return self.start("desk-build", [name], user=user, module=system,
+                          at="%s %s" % (keymap.strip() or "us", timezone.strip() or "UTC"), secret=command)
 
     def drop_media(self, name, user="admin"):
         m = self.media(name)
@@ -2744,7 +2775,9 @@ class Control:
         ca = fleet.resolve_path("secrets/ca/kiwiCA.pem")
         if not url or not os.path.isfile(ca):
             raise KiwiError("the network has no control page address or no CA yet")
-        code = pysecrets.token_urlsafe(24)
+        # the join code (clientagent.new_code): kept here as sums only. Its own sum finds it again when
+        # it is used; `id` and `mac` are what proves this page's CA to the computer that holds the code
+        code = clientagent.new_code()
         with self._orders_lock:
             try:
                 held = json.loads(util.read_text(self._invites_path()))
@@ -2753,12 +2786,32 @@ class Control:
             now = int(self.clock())
             held = {k: v for k, v in held.items() if v.get("until", 0) > now and v.get("name") != name}
             hours = max(1, min(int(hours or self.INVITE_HOURS), 14 * 24))
-            held[hashlib.sha256(code.encode()).hexdigest()] = {"name": name, "until": now + hours * 3600}
+            held[hashlib.sha256(clientagent.plain_code(code).encode()).hexdigest()] = {
+                "name": name, "until": now + hours * 3600, "id": clientagent.code_id(code),
+                "mac": clientagent.code_mac(code, util.read_bytes(ca))}
             util.write_text(self._invites_path(), json.dumps(held) + "\n", 0o600)
-        self.audit(user, "made the join command of the computer %s (one use, %d hours)" % (name, hours))
+        self.audit(user, "made the join code of the computer %s (one use, %d hours)" % (name, hours))
         command = clientagent.join_command(url, code, base64.b64encode(util.read_bytes(ca)).decode())
-        # `both`: (the command, the short link for Kiwi Agent), for the same one-time code
-        return (command, clientagent.join_link(url, code, util.read_bytes(ca))) if both else command
+        # `both`: (the command for a terminal, the link, the join code as the page shows it), all for the
+        # same one-time code. The page and the app show the code; the command is the CLI's
+        return (command, clientagent.join_link(url, code, util.read_bytes(ca)), clientagent.join_code(url, code)) if both else command
+
+    def client_code_ca(self, code_id):
+        """(the network's CA, its sum made with the join code) for the computer that holds that code:
+        the start of a join by code. The computer checks the sum with its code and trusts the CA then;
+        nobody else can make that sum. None for a code this page does not know, or one that is too old."""
+        if self.locked() or not re.fullmatch(r"[0-9a-f]{32}", code_id or ""):
+            return None
+        with self._orders_lock:
+            try:
+                held = json.loads(util.read_text(self._invites_path()))
+            except (OSError, ValueError):
+                return None
+        got = next((v for v in held.values() if hmac.compare_digest(str(v.get("id") or ""), code_id)), None)
+        ca = self.client_ca()
+        if not got or got.get("until", 0) < self.clock() or not ca or not got.get("mac"):
+            return None
+        return ca, got["mac"]
 
     def client_ca(self):
         """The network's CA certificate (public): the start of a join by link, checked against its sum."""
@@ -2772,6 +2825,7 @@ class Control:
         from . import clientagent, config, machineagent
         if self.locked() or not code:
             return None
+        code = clientagent.plain_code(code) or code     # however it was typed
         digest = hashlib.sha256(code.encode()).hexdigest()
         with self._orders_lock:
             try:

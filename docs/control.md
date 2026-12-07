@@ -134,8 +134,8 @@ marked *moved here*. Each site's people's computers are under its machines, as *
 or *Managed desktop*, with whether they are on and their system; one at a place no
 machine stands at is under *elsewhere*. Ticked desktops get *Update* and *Apply profile*.
 A desktop's name leads to its own page: Overview, Settings (*A managed desktop*), History
-(its updates and profiles), and *Join command*, *Remove* and how to make its install
-media.
+(its updates and profiles), and in its menu *Join code*, *Install media* (its system and
+keyboard; the control node makes them, then *Fetch the install media*) and *Remove*.
 
 A machine has one state: fine, wants a look, has a problem, not reachable, waits for unlock
 (its disk waits for its key), being installed, not set up yet, asleep, or not checked yet.

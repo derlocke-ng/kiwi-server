@@ -15961,7 +15961,7 @@ class TestFirstRunPage(StoreBase):
         self.assertTrue(where.startswith("/jobs/"), where)
         argv = self.c.argv("router", ["router"], "root@192.168.1.1", "", False)
         self.assertEqual(argv[-3:], ["--apply", "root@192.168.1.1", "--password-stdin"])
-        # a desktop: its form, and its own page with the command that joins it
+        # a desktop: its form, and its own page with the code that joins it
         body = self.ask("/machines/add?kind=desktop&way=desktop", cookie=cookie)[1]
         self.assertIn('name="back" value="desktop"', body)
         def added(control, name, **_k):          # as add_computer writes it, without its agent's invite
@@ -15969,10 +15969,12 @@ class TestFirstRunPage(StoreBase):
             data = yaml.safe_load(util.read_text(path))
             data.setdefault("clients", {})[name] = {}
             util.write_text(path, yaml.safe_dump(data, sort_keys=False), 0o600)
-            return "curl join %s" % name, "link"
+            return "curl join %s" % name, "link", "control.test.home/AAAAA-BBBBB-CCCCC-DDDDD-EEEEE"
         with mock.patch.object(controlmod.Control, "add_computer", added):
             body = self.ask("/devices/computer-add", {"csrf": csrf, "name": "desk", "back": "desktop"}, cookie=cookie)[1]
-        self.assertIn("curl join desk", body)
+        self.assertIn("desk: its join code", body)
+        self.assertIn("<b>AAAAA-BBBBB-CCCCC-DDDDD-EEEEE</b>", body)
+        self.assertNotIn("curl join desk", body)
 
     def test_add_a_master_at_netcup_from_the_page(self):
         """"Add a master" in a network without one: sign in at netcup, pick the server; the fleet
@@ -17509,7 +17511,7 @@ class TestFirstRunPage(StoreBase):
         # its own page, as a machine has one: Overview, Settings, History, and what is done with it
         self.assertIn('<a href="/desktops/pentest-1"><b>pentest-1</b></a>', there)
         mine = self.ask("/desktops/pentest-1", cookie=cookie)[1]
-        for words in ("Kali GNU/Linux Rolling", "%s&#39;s hardware" % machine, "Join command", "client iso", "Remove pentest-1…",
+        for words in ("Kali GNU/Linux Rolling", "%s&#39;s hardware" % machine, "Join code", "Install media", "Remove pentest-1…",
                       'href="/desktops/pentest-1?tab=settings"', 'href="/desktops/pentest-1?tab=history"'):
             self.assertIn(words, mine)
         self.assertNotIn("Update now", mine)                                 # an agent of 2.329.0 takes no orders
@@ -17579,14 +17581,77 @@ class TestFirstRunPage(StoreBase):
             urllib.request.urlopen(req)
         e.exception.close()
         # the short link for Kiwi Agent: the CA from the page, checked against the sum in the link
-        _command, link = self.c.client_invite("pentest-1", both=True)
+        _command, link, shown = self.c.client_invite("pentest-1", both=True)
         self.assertRegex(link, r"^https://control\.test\.home/api/client/join/[A-Za-z0-9_-]+#ca=[0-9a-f]{64}$")
         status, ca_text, _ = self.ask("/api/client/ca")
         self.assertEqual(status, 200)
         self.assertEqual(hashlib.sha256(ca_text.encode()).hexdigest(), link.split("#ca=")[1])
+        # the join code: what a person sees and types (the owner, 7 Dec 2026: tokens, not shell commands).
+        # The page's name and five groups of five; the page proves its CA to the holder of the code with a
+        # sum only the two can make, asked for with a sum of the code (never the code, before the CA holds)
+        self.assertRegex(shown, r"^control\.test\.home/([0-9A-HJKMNP-TV-Z]{5}-){4}[0-9A-HJKMNP-TV-Z]{5}$")
+        code = shown.split("/", 1)[1]
+        self.assertIn(code, link)
+        status, got, _ = self.ask("/api/client/code/" + clientagent.code_id(code))
+        self.assertEqual(status, 200)
+        got = json.loads(got)
+        self.assertEqual(got["ca"], ca_text)
+        self.assertEqual(got["mac"], clientagent.code_mac(code, got["ca"]))
+        self.assertNotEqual(got["mac"], clientagent.code_mac(clientagent.new_code(), got["ca"]))    # another code proves nothing
+        self.assertEqual(self.ask("/api/client/code/" + "0" * 32)[0], 404)
+        self.assertEqual(self.ask("/api/client/code/" + code)[0], 404)         # (the code itself is no question to ask)
+        # typed as people type: lower case, no dashes, the letter O for the digit
+        typed = code.replace("-", "").lower().replace("0", "o")
+        self.assertEqual(clientagent.plain_code(typed), code.replace("-", ""))
+        status, script, _ = self.ask("/api/client/join/" + typed)
+        self.assertEqual(status, 200)
+        self.assertIn("NAME=pentest-1\n", script)
+        self.assertEqual(self.ask("/api/client/join/" + code)[0], 410)         # once
+        self.assertEqual(self.ask("/api/client/code/" + clientagent.code_id(code))[0], 404)     # and its proof is gone with it
+        # the page shows the code, and no command anywhere
         status, page, _ = self.ask("/devices/computer-join", {"csrf": csrf, "name": "pentest-1"}, cookie=cookie)
-        self.assertIn("pentest-1: run this on it", page)
-        self.assertIn("#ca=", page)                                            # the link, beside the command
+        self.assertIn("pentest-1: its join code", page)
+        self.assertRegex(page, r'<span class="muted">control\.test\.home/</span>(<br>)?<b>([0-9A-HJKMNP-TV-Z]{5}-){4}[0-9A-HJKMNP-TV-Z]{5}</b>')
+        for no in ("sudo", "base64 -d", "<textarea", "#ca=", "kiwi-server client", "kiwi install"):
+            self.assertNotIn(no, page)
+        mine = self.ask("/desktops/pentest-1/join", {"csrf": csrf}, cookie=cookie)[1]
+        self.assertIn("pentest-1: its join code", mine)
+        self.assertNotIn("sudo", mine)
+        # install media, made on the control node (the owner, 7 Dec 2026: "we want iso for everything"): a job
+        # with its system and keyboard, the join command on its input (never on its command line), then a file
+        # to fetch from the computer's page
+        self.assertIn('action="/desktops/pentest-1/media"', mine)
+        self.assertNotIn("--base FEDORA", mine)
+        made = []
+
+        def build(meta, argv, secret=None):
+            made.append((list(argv), secret))
+            out = argv[argv.index("--output") + 1]
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            write(out, "an iso")
+        self.enterContext(mock.patch.object(self.c, "_run", build))
+        status, where, _c = self.ask("/desktops/pentest-1/media", {"csrf": csrf, "system": "phoenix", "keymap": "de"}, cookie=cookie)
+        self.assertEqual(status, 303)
+        self.assertTrue(where.startswith("/jobs/"), where)
+        for _ in range(50):
+            if made:
+                break
+            time.sleep(0.05)
+        argv, secret = made[0]
+        self.assertEqual(argv[argv.index("client"):argv.index("client") + 2], ["client", "iso"])
+        for x in (["--system", "phoenix"], ["--keymap", "de"], ["--timezone", "UTC"]):
+            self.assertEqual(argv[argv.index(x[0]):argv.index(x[0]) + 2], x)
+        self.assertIn("--join-stdin", argv)
+        self.assertNotIn("--base", argv)
+        self.assertIn("/api/client/join/", secret)
+        self.assertFalse(any("/api/client/join/" in a for a in argv))     # (the code on no command line)
+        page_now = self.ask("/desktops/pentest-1", cookie=cookie)[1]
+        self.assertIn("Fetch the install media", page_now)
+        status, body, _c = self.ask("/desktops/pentest-1/media", cookie=cookie)
+        self.assertEqual((status, body), (200, "an iso"))
+        self.assertIn("which system?", self.ask("/desktops/pentest-1/media", {"csrf": csrf, "system": "windows"}, cookie=cookie)[1])
+        self.ask("/desktops/pentest-1/media-drop", {"csrf": csrf}, cookie=cookie)
+        self.assertNotIn("Fetch the install media", self.ask("/desktops/pentest-1", cookie=cookie)[1])
 
     def test_a_machine_reports_and_is_looked_at_without_a_login(self):
         """The agent (docs/design/scale.md): a machine's signed report is its state for the look, and

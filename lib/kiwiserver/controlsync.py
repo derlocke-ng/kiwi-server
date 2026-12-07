@@ -660,14 +660,19 @@ def orders_api(fleet_dir, host=None, key=None):
     return out.get("orders") or []
 
 
-def client_invite_api(fleet_dir, name, key=None, hours=None, link=False):
-    """A computer's one-time join command, from the control node; `hours` it stays valid (a day)."""
+def client_invite_api(fleet_dir, name, key=None, hours=None, link=False, code=False):
+    """A computer's one-time join command, from the control node; `hours` it stays valid (a day).
+    `code`: its join code, as the page and the app show it (for Kiwi Agent); `link`: the link."""
     api, _key = api_for(fleet_dir, key)
     status, out = api.call("POST", "/api/client/invite", dict({"name": name}, **({"hours": hours} if hours else {})))
     if status == 404:
         raise KiwiError("the control node is too old to make join commands: update it (kiwi-server apply <fleet> <its machine> --update)")
     if status != 200 or not isinstance(out, dict):
         raise KiwiError("the control node refused: %s" % ((out or {}).get("error") if isinstance(out, dict) else status))
+    if code:
+        if not out.get("code"):
+            raise KiwiError("the control node is too old to make join codes: update it (its machine's page, Update)")
+        return out["code"]
     return out.get("link") if link and out.get("link") else out["command"]
 
 

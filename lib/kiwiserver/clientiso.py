@@ -23,6 +23,10 @@ SYSTEMS = {
     "phoenix-dx": "ghcr.io/derlocke-ng/phoenix-desktop-dx:stable",
 }
 
+# as the page and the app name them, in the order they offer them
+LABELS = (("bluefin", "Bluefin"), ("bluefin-dx", "Bluefin-DX"), ("silverblue", "Fedora Silverblue"),
+          ("phoenix", "Phoenix (Bluefin, its disk opens by the rings)"), ("phoenix-dx", "Phoenix-DX"))
+
 JOIN_SCRIPT = """#!/bin/sh
 # kiwi-server: this computer joins its network, once: the agent with its key, checked against the
 # network's CA; the code is spent with it. A code that is used up or too old says so in the journal;
@@ -148,6 +152,75 @@ def grub_with_kickstart(text, label):
             line = re.sub(r"default=\S+", 'default="0"', line)
         out.append(line)
     return "\n".join(out) + "\n"
+
+
+# ---- Fedora's installer, fetched here --------------------------------------------------
+# The media are made from Fedora's network installer (about 1.3 GB), which installs the image
+# straight from its registry. Until 2.336 a person had to fetch that file and name it (--base); now
+# kiwi-server fetches it, once, into its cache (the owner, 7 Dec 2026: "we want iso for everything").
+# Its checksum comes from Fedora's own server over HTTPS, the file from a mirror or the LAN's cache.
+FEDORA = "45"
+FEDORA_OWN = "https://dl.fedoraproject.org/pub/fedora/linux/releases/%s/Everything/x86_64/iso/"
+FEDORA_MIRRORS = "https://download.fedoraproject.org/pub/fedora/linux/releases/%s/Everything/x86_64/iso/"
+
+
+def resolve_installer(listing, checksums=None):
+    """From the folder's listing: the name of its CHECKSUM file. With that file's text: (the network
+    installer's name, its SHA-256)."""
+    if checksums is None:
+        m = re.search(r'"(Fedora-Everything-[0-9][0-9.-]*-x86_64-CHECKSUM)"', listing or "")
+        if not m:
+            raise KiwiError("Fedora's server lists no checksum file for its installer")
+        return m.group(1)
+    m = re.search(r"^SHA256 \((Fedora-Everything-netinst-x86_64-[0-9][0-9.-]*\.iso)\) = ([0-9a-f]{64})\s*$", checksums, re.M)
+    if not m:
+        raise KiwiError("Fedora's checksum file names no network installer")
+    return m.group(1), m.group(2)
+
+
+def fedora_base_iso(tc, cache_dir, release=None):
+    """Fedora's network installer in the cache, checked against the checksum of Fedora's own server:
+    its path. Fetched once; a copy that is there and whole is used again, also without the Internet."""
+    from . import iso as isomod
+    os.makedirs(cache_dir, exist_ok=True)
+    release = str(release or FEDORA)
+    have = sorted(f for f in os.listdir(cache_dir) if re.fullmatch(r"Fedora-Everything-netinst-x86_64-%s-[0-9.]+\.iso" % re.escape(release), f))
+    base = FEDORA_OWN % release
+    r = tc.run(["curl", "-fsSL", "--retry", "3", base], mounts=[cache_dir], capture=True, check=False)
+    if r.returncode != 0:
+        # no way to Fedora's server now: a copy that was checked when it was fetched (its .sha256 beside it)
+        for f in reversed(have):
+            path = os.path.join(cache_dir, f)
+            try:
+                if util.read_text(path + ".sha256").split()[0] == util.sha256_file(path):
+                    util.say("using cached %s (Fedora's server does not answer)" % f)
+                    return path
+            except (OSError, IndexError):
+                pass
+        raise KiwiError("Fedora's installer could not be fetched: %s does not answer (%s)"
+                        % (base, (r.stderr or "").strip().splitlines()[-1:] or "no word"))
+    sums = tc.run(["curl", "-fsSL", "--retry", "3", base + resolve_installer(r.stdout)], mounts=[cache_dir], capture=True)
+    name, sha = resolve_installer(None, sums.stdout)
+    path = os.path.join(cache_dir, name)
+    if os.path.isfile(path) and util.sha256_file(path) == sha:
+        util.say("using cached %s" % name)
+    elif not (isomod.through_cache(tc, base + name, path, cache_dir) and util.sha256_file(path) == sha):
+        url = (FEDORA_MIRRORS % release) + name
+        util.say("downloading %s (about 1.3 GB, once)" % url)
+        tc.run(["curl", "-fL", "--retry", "3", "-o", path + ".part", url], mounts=[cache_dir])
+        if util.sha256_file(path + ".part") != sha:
+            os.unlink(path + ".part")
+            raise KiwiError("checksum mismatch for %s — download corrupted?" % name)
+        os.replace(path + ".part", path)
+    util.write_text(path + ".sha256", sha + "\n", 0o644)
+    for f in have:              # an installer of this release from before: one copy is kept
+        if f != name:
+            for x in (f, f + ".sha256"):
+                try:
+                    os.unlink(os.path.join(cache_dir, x))
+                except OSError:
+                    pass
+    return path
 
 
 def build(tc, base_iso, out_iso, ks_text, workdir):

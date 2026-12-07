@@ -12,6 +12,7 @@
 #   two-masters-lab.sh phone DEVICE    a phone stand-in: the device's one config (both masters, one key, from
 #                                      `kiwi-server enroll`) in a network namespace of its own on ctl
 #   two-masters-lab.sh phone-check     a name from there with both on, A's VPN server stopped, then B's
+#   two-masters-lab.sh phone-back      A's VPN server started again: how long until A's range answers again
 #   two-masters-lab.sh phone-off       the namespace gone
 #   (master-b, node and desktop are the hand-made proof; since step 2 of the design, gateb is a master of the lab
 #   network, deb2 runs the mesh part and desk1's agent makes the second connection: only `check` is needed)
@@ -138,6 +139,19 @@ PROBE
     bash "$here/engine-lab.sh" on 192.168.122.251 'sudo systemctl start km-vpn-server.service' >/dev/null 2>&1 || true
     sleep 10
     say "B on again: $(one)" ;;
+phone-back)
+    # only through A (its DNS server, its address of the site), from the moment its VPN server is up again
+    bash "$here/engine-lab.sh" on 192.168.122.250 'sudo systemctl restart km-vpn-server.service' >/dev/null 2>&1 || true
+    bash "$here/engine-lab.sh" on "$CTL" "sudo ip netns exec ph bash -s" <<'PROBE'
+t0=$(date +%s)
+for i in $(seq 1 90); do
+  a=$(dig +short +time=2 +tries=1 @10.59.0.1 pastebin.lab 2>/dev/null | grep -E '^[0-9.]+$' | tail -n 1)
+  c=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 3 --resolve "pastebin.lab:443:${a:-10.59.0.3}" https://pastebin.lab/ 2>/dev/null)
+  [ "$c" = 200 ] && break; sleep 1
+done
+echo "A started again: pastebin.lab -> $a, HTTP $c after $(( $(date +%s) - t0 )) s"
+PROBE
+    ;;
 phone-off)
     bash "$here/engine-lab.sh" on "$CTL" 'sudo ip netns del ph 2>/dev/null; echo gone' ;;
 *) sed -n '2,17p' "$0"; exit 2 ;;

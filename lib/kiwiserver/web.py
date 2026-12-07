@@ -146,7 +146,7 @@ h1{font-size:1.4rem;font-weight:650;margin:14px 0 2px;letter-spacing:-.015em}h2{
 .sub{color:var(--muted);font-size:.9rem;margin:0 0 14px}p{margin:8px 0}
 a{color:var(--accent)}.muted{color:var(--muted);font-size:.92rem}.small{font-size:.85rem}
 .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin:10px 0}
-.jc{font-family:ui-monospace,monospace;font-size:1.15rem;overflow-wrap:anywhere}.jc b{letter-spacing:.06em}.jc button{font-family:inherit;font-size:.9rem;margin-left:8px}
+.jc{font-family:ui-monospace,monospace;margin:6px 0}.jc span{font-size:.85rem}.jc b{white-space:nowrap;letter-spacing:.04em;font-size:clamp(.8rem,4.1vw,1.35rem)}
 .row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 .banner{border-radius:8px;padding:12px 16px;margin:12px 0;font-size:1rem;font-weight:600;border:1px solid transparent}
 .banner.ok{border-color:color-mix(in srgb,var(--ok) 35%,transparent)}.banner.bad{border-color:color-mix(in srgb,var(--bad) 35%,transparent)}.banner.warn{border-color:color-mix(in srgb,var(--warn) 35%,transparent)}
@@ -828,8 +828,8 @@ and joins the network at its first start, once, within 14 days.</p>
 <form method="post" action="/desktops/{{ d.name }}/join">{{ tok }}<button>Join code</button>
 <span class="muted small">a new one-time code for Kiwi Agent on it: it puts the network's agent there</span></form>
 <form method="post" action="/desktops/{{ d.name }}/media">{{ tok }}<b>Install media</b>
-<select name="system" aria-label="Its system">{% for k, label in desk_systems %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select>
-<input name="keymap" value="us" size="4" aria-label="Its keyboard" title="Its keyboard at the install and at the disk's prompt (us, de, fr…)">
+<label for="dsys">Its system</label><select id="dsys" name="system">{% for k, label in desk_systems %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select>
+<label for="dkey">Its keyboard <span class="muted small">(at the install and at the disk's prompt: us, de, fr…)</span></label><input id="dkey" name="keymap" value="us" size="4">
 <button>Make them</button>
 <span class="muted small">a stick that installs it on an encrypted disk and joins it at its first start (a file of about 1.3 GB)</span></form>
 <form method="post" action="/desktops/{{ d.name }}/remove" onsubmit="return confirm('Remove {{ d.name }}? The network refuses its reports from now on, and its place on the VPN goes.')">{{ tok }}
@@ -2186,8 +2186,8 @@ def make_app(control: Control):
         return markupsafe.Markup(
             '<div class="card joincode"><h2 style="margin-top:0">%s: its join code</h2>'
             '<p>On the computer, in <strong>Kiwi Agent</strong>, <em>Join a Network…</em>: this code.</p>'
-            '<p class="jc"><span class="muted">%s/</span><b>%s</b><span id="jc" hidden>%s</span> '
-            '<button type="button" class="primary" onclick="navigator.clipboard.writeText(document.getElementById(\'jc\')'
+            '<p class="jc"><span class="muted">%s/</span><br><b>%s</b><span id="jc" hidden>%s</span></p>'
+            '<p><button type="button" class="primary" onclick="navigator.clipboard.writeText(document.getElementById(\'jc\')'
             '.textContent);this.textContent=\'Copied\'">Copy</button></p>'
             '<p class="muted small">It works once, within a day. Whoever uses it makes their computer this one: '
             'do not send it around.</p></div>' % (esc(name), esc(page), esc(key), esc(code)))

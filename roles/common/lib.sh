@@ -1644,6 +1644,37 @@ WantedBy=timers.target
 UNIT
         ks_enable --now kiwi-stack-vpn-restart.timer
     fi
+    # the master by name: kiwi-stack resolves it before the VPN client starts (kiwi-stack start), and looks
+    # every minute whether the name answers with another address (kiwi-stack endpoint)
+    if [[ -n $KS_STACK_VPN_CONTAINER ]] && grep -Eq '^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*[^0-9[[:space:]]' \
+            "$KS_STACK_DIR/$KS_STACK_PREFIX-vpn-client/wg0.conf" 2>/dev/null; then
+        ks_unit kiwi-stack-endpoint.service <<UNIT
+[Unit]
+Description=Kiwi Server: where the master's name points now
+After=$rt_unit network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/kiwi-stack endpoint
+UNIT
+        ks_unit kiwi-stack-endpoint.timer <<UNIT
+[Unit]
+Description=Kiwi Server: follow the master's name every minute
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+UNIT
+        ks_enable --now kiwi-stack-endpoint.timer
+    elif [[ -f ${KS_SYSTEMD_DIR:-/etc/systemd/system}/kiwi-stack-endpoint.timer ]]; then
+        ks_disable --now kiwi-stack-endpoint.timer
+        rm -f "${KS_SYSTEMD_DIR:-/etc/systemd/system}"/kiwi-stack-endpoint.{timer,service}
+        KS_RELOAD_DUE=1
+    fi
     if [[ -n $weekly ]]; then
         ks_unit kiwi-stack-update.service <<UNIT
 [Unit]

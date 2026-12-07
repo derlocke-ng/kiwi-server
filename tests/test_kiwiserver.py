@@ -6776,6 +6776,53 @@ class TestStandby(Base):
             "gate": {"role": "master", "target": "debian", "master": self.master()}}})
         self.assertEqual(cli.Renderer(bare, self.roles, self.tmp, None, self.ms).standby_endpoints(), [])
 
+    def test_a_node_follows_a_master_that_is_named(self):
+        """The master by name (a dynamic DNS name): gluetun takes only an address in its config, and a
+        node's VPN client ended at once on a name (the lab, 7 Dec 2026). The node's VPN client reads the
+        config kiwi-stack wrote with the name's address, resolved on the machine before the stack starts
+        and every minute after (kiwi-stack endpoint); a master given by its address stays as it was."""
+        def compose(endpoint):
+            f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+                "gate": {"role": "master", "target": "debian", "master": self.master()},
+                "m1": {"role": "node", "node": {"modules": ["vpn-client"]}}}})
+            write(os.path.join(self.tmp, "secrets", "m1.kiwi.conf"), WG_CONF.replace("vpn.example.org:51820", endpoint))
+            r = cli.Renderer(f, self.roles, self.tmp, None, self.ms)
+            _script, b = r.script(f.hosts["m1"])
+            text = b.files["docker-compose.yml"][0]
+            return (text if isinstance(text, str) else text.decode()), f.hosts["m1"].module_settings["vpn-client"]
+        text, vc = compose("vpn.example.org:51820")
+        self.assertTrue(vc.get("endpoint_named"))
+        self.assertIn("kn-vpn-client/wg0.resolved.conf:/gluetun/wireguard/wg0.conf", text)
+        text, vc = compose("203.0.113.7:51820")
+        self.assertFalse(vc.get("endpoint_named"))
+        self.assertIn("kn-vpn-client/wg0.conf:/gluetun/wireguard/wg0.conf", text)
+        # on the machine: the name resolved into the config the VPN client reads; 10 says "another address than before"
+        d = os.path.join(self.tmp, "stack", "kn-vpn-client")
+        os.makedirs(d)
+        write(os.path.join(d, "wg0.conf"), WG_CONF.replace("vpn.example.org:51820", "localhost:51820"))
+        stack = util.read_text(os.path.join(ROOT, "roles", "common", "kiwi-stack"))
+        fn = stack[stack.index("vpn_endpoint() {"):stack.index("vpn_endpoint_watch() {")]
+
+        resolver = os.path.join(self.tmp, "resolver")            # stands in for getent: one name it knows
+        write(resolver, '#!/bin/sh\n[ "$1" = localhost ] && echo "192.0.2.7 STREAM localhost" || exit 2\n')
+        os.chmod(resolver, 0o755)
+
+        def run():
+            return subprocess.run(["bash", "-c", fn + "STACK_DIR=%s; STACK_PREFIX=kn; KIWI_STACK_RESOLVER=%s; vpn_endpoint; echo rc=$?"
+                                   % (shlex.quote(os.path.join(self.tmp, "stack")), shlex.quote(resolver))],
+                                  capture_output=True, text=True).stdout
+        self.assertIn("rc=10", run())
+        resolved = util.read_text(os.path.join(d, "wg0.resolved.conf"))
+        self.assertIn("Endpoint = 192.0.2.7:51820", resolved)
+        self.assertIn("PrivateKey = cHJpdmF0ZS1rZXktdGVzdA==", resolved)             # the rest as the master issued it
+        self.assertEqual(oct(os.stat(os.path.join(d, "wg0.resolved.conf")).st_mode & 0o777), "0o600")
+        self.assertIn("rc=0", run())                                                    # the same address: nothing written
+        write(os.path.join(d, "wg0.conf"), WG_CONF.replace("vpn.example.org:51820", "no-such-name.invalid:51820"))
+        self.assertIn("rc=0", run())                                                    # no answer now: the address it had
+        self.assertIn("Endpoint = 192.0.2.7:51820", util.read_text(os.path.join(d, "wg0.resolved.conf")))
+        os.remove(os.path.join(d, "wg0.resolved.conf"))
+        self.assertIn("rc=1", run())                                                    # and none before: said, not guessed
+
     def test_the_devices_are_sent_to_the_standby_and_back(self):
         from kiwiserver import watchdog
         f = self.fleet_with_standby()

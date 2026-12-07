@@ -55,7 +55,7 @@ PY
 state)
     for a in $MACHINES; do
         echo "== $a"
-        on "$a" 'sudo sh -c "hostname; printf \"runs: \"; cut -c1-12 /var/lib/kiwi-server/engine/current 2>/dev/null || echo nothing yet; \
+        on "$a" 'sudo sh -c "hostname; printf \"runs: \"; awk \"{print substr(\\\$1,1,10), substr(\\\$2,1,10)}\" /var/lib/kiwi-server/engine/current 2>/dev/null || echo nothing yet; \
             [ -s /var/lib/kiwi-server/engine/failed ] && { printf \"failed: \"; cut -d\" \" -f3- /var/lib/kiwi-server/engine/failed | cut -c1-220; }; \
             journalctl -t kiwi-agent --no-pager -n 2 -o cat | cut -c1-200"' 2>&1 | tail -n 6
     done ;;

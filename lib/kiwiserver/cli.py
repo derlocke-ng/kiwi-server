@@ -847,6 +847,15 @@ class Renderer:
                 ends = self.standby_endpoints()
                 if ends:
                     vc.update(standby_endpoints=ends, standby_ping=self._master_ip)
+                # its master is named, not numbered (a dynamic DNS name, a master whose address may change):
+                # gluetun takes only an address in its config, so the machine resolves the name itself before
+                # its VPN client starts, and again when it changes (`kiwi-stack endpoint`). Found in the lab,
+                # 7 Dec 2026: with a name every node's VPN client ended at once
+                conf = (host.module_files or {}).get("vpn-client/wireguard_config") or b""
+                conf = conf if isinstance(conf, bytes) else str(conf).encode()
+                m = re.search(rb"(?m)^\s*Endpoint\s*=\s*(\S+):\d+\s*$", conf)
+                if m and not re.fullmatch(rb"[0-9.]+|\[[0-9a-fA-F:]+\]", m.group(1)):
+                    vc["endpoint_named"] = True
         spec = rolesmod.stack_spec(host, role, records, master_ip=self._master_ip, ca_cert=self.ca_cert(host),
                                    lan_addresses=self.lan_addresses(host, role), mesh_only=self._mesh_only,
                                    ready=self.ready_parts(host), moving=self.moving_names(),

@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 13
+VERSION = 14
 ORDERS = ("update", "profile")     # what a client's agent takes; nothing else, never a command
 
 FACTS = r'''
@@ -413,6 +413,34 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
             ipv6.method disabled connection.autoconnect yes
     fi
     nmcli connection up "$con" >/dev/null 2>&1 || say "its VPN connection $con did not come up now: NetworkManager tries again"
+    # the second master in use (docs/design/two-masters.md): a connection of its own to its range, its DNS asked as
+    # the first one's (the same priority: a negative one shuts every other link's DNS out). When one master is
+    # gone, the other answers, and its answers lead through it
+    vpnb=$(sed -n 's/^vpn_b //p' "$p"); conb=$con-b
+    if [ -z "$vpnb" ]; then
+        if [ -f "$st/vpn-b.sum" ]; then nmcli connection delete "$conb" >/dev/null 2>&1; rm -f "$st/vpn-b.sum"; say "its VPN connection $conb is gone: the profile has none"; fi
+        return 0
+    fi
+    if [ "$(printf '%%s' "$vpnb" | sha256sum | cut -d' ' -f1)" != "$(cat "$st/vpn-b.sum" 2>/dev/null)" ] || ! nmcli -t -f NAME connection show | grep -qx "$conb"; then
+        tmp=$(mktemp -d /run/kiwi-client.XXXXXX) || return 1
+        printf '%%s' "$vpnb" | base64 -d > "$tmp/$conb.conf" && chmod 0600 "$tmp/$conb.conf"
+        ep=$(sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' "$tmp/$conb.conf" | head -n 1 | tr -d ' ')
+        eph=${ep%%:*}; epp=${ep##*:}
+        case $eph in ""|*[!0-9.]*)
+            epi=$(getent ahostsv4 "$eph" 2>/dev/null | awk 'NR == 1 {print $1}')
+            [ -n "$eph" ] && [ -n "$epi" ] && sed -i "s|^\([[:space:]]*Endpoint[[:space:]]*=[[:space:]]*\).*|\1$epi:$epp|" "$tmp/$conb.conf" ;;
+        esac
+        nmcli connection delete "$conb" >/dev/null 2>&1
+        if ! nmcli connection import type wireguard file "$tmp/$conb.conf" >/dev/null 2>"$err"; then
+            say "its VPN connection $conb could not be made: $(tr '\n' ' ' < "$err" | cut -c1-160)"; rm -rf "$tmp"; return 1
+        fi
+        rm -rf "$tmp"
+        printf '%%s' "$vpnb" | sha256sum | cut -d' ' -f1 > "$st/vpn-b.sum"
+        say "its VPN connection $conb is made"
+    fi
+    nmcli connection modify "$conb" ipv4.never-default yes ipv4.dns-search "~.,$search" ipv4.dns-priority -50 \
+        ipv6.method disabled connection.autoconnect yes
+    nmcli connection up "$conb" >/dev/null 2>&1 || say "its VPN connection $conb did not come up now: NetworkManager tries again"
     return 0
 }
 renew() {       # VERSION: a newer agent from the control node, signed with this computer's key, installs itself
@@ -877,6 +905,11 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=()):
         full = any(re.match(r"\s*AllowedIPs\s*=.*\b0\.0\.0\.0/0", line) for line in data.decode(errors="replace").splitlines())
         lines += ["vpn " + base64.b64encode(data).decode(), "vpn_mode " + ("full" if full else "split"),
                   "search " + ",".join(["~" + domain] + ["~" + d for d in sorted(set(linked)) if d and d != domain])]
+    every = fleet.masters() if hasattr(fleet, "masters") else []
+    if len(every) > 1:          # the second master in use: its own connection (docs/design/two-masters.md)
+        conf_b = os.path.join(os.path.dirname(conf), "%s@%s.conf" % (os.path.basename(conf)[:-len(".conf")], every[1].name))
+        if os.path.isfile(conf_b):
+            lines.append("vpn_b " + base64.b64encode(util.read_bytes(conf_b)).decode())
     if os.path.isfile(conf):    # its kill switch's policy (kiwi-killswitch): the modes, the network's gateways
         import json
         block = names(fleet).get(name) or {}

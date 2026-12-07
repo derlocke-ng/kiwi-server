@@ -468,7 +468,8 @@ HINTS = {
     "certificate": "Apply the machine to renew it. A public name: its DNS record must point at the master.",
     "standby-old": "Look whether the machine that runs the part answers; its next apply sets the fetch up again. "
                    "On this machine: journalctl -t kiwi-standby.",
-    "disk-plain": "Install it again with encryption when it suits you, or leave this warning out in its settings.",
+    "disk-plain": "No password or key goes to a machine like this. Install it again with an encrypted disk, or accept "
+                  "it as it is: leave this warning out in its settings.",
     "data-disk-plain": "Its data disk is encrypted when it is set up again empty, or leave this warning out in its settings.",
 }
 # What a person can do about a problem, beside the hint: [{label, page, app, run}]. `page`: a

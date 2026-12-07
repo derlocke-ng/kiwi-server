@@ -21,7 +21,7 @@ import subprocess
 import tarfile
 import tempfile
 
-from . import remote, unlock, util
+from . import atrest, remote, unlock, util
 from .targets import coreos, debian
 from .util import KiwiError
 
@@ -338,11 +338,19 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None):
             if not remote.KNOWN_HOSTS:
                 opts += ["-o", "StrictHostKeyChecking=accept-new"]
             opts += ["-o", "NumberOfPasswordPrompts=1", "-o", "BatchMode=no"]
-        r = runner(["ssh"] + opts + [login, "rm -rf %s && mkdir -m 0700 %s && tar -xz -C %s" % (dest, dest, dest)],
-                   input=bundle(host), env=env)
+        # with the copy: what its disk is (atrest.py). A disk that is not encrypted gets no secret, so a machine
+        # nobody accepted like that is not taken over at all
+        r = runner(["ssh"] + opts + [login, "rm -rf %s && mkdir -m 0700 %s && tar -xz -C %s && { %s}"
+                                     % (dest, dest, dest, atrest.PROBE)],
+                   input=bundle(host), env=env, stdout=subprocess.PIPE)
         if r.returncode != 0:
             raise KiwiError("%s: could not copy the adopt files to %s (a board flashed again shows a new "
                             "host key: --new-host-key forgets the old one)" % (host.name, login))
+        why = atrest.refusal(host, atrest.said(r.stdout or b""))
+        if why:
+            runner(["ssh"] + opts + [login, "rm -rf %s" % dest], env=env)
+            runner(["ssh"] + opts + ["-O", "exit", login], capture_output=True)
+            raise KiwiError(why + ". Nothing was changed on it")
         if password is not None:            # sudo takes it on its stdin, once
             util.say("%s: taking it over" % host.name)
             inner = "sh %s/adopt.sh; rc=$?; rm -rf %s; exit $rc" % (dest, dest)

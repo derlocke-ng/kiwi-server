@@ -42,7 +42,7 @@ def router_on_record(data):
 
 
 def add_home_machine(path, preset, address="", name="", target="", gateway="", dry=False, modules=None, as_is=False,
-                     arch="", board=""):
+                     arch="", board="", accept_plain=False):
     """A machine at home, added to the fleet file as the first run's questions add one: its name
     (made up when none is given). `address`: its fixed address at home, with the prefix and gateway
     of the machines the file has. `gateway`: the router's address, typed by the person: needed with a
@@ -51,7 +51,8 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
     (what would be refused is said before a waiting machine is told anything). `modules`: the parts
     ticked for it (Add a machine), in place of the preset's; its VPN connection comes with them
     while the network has a master. `as_is`: a machine that runs its system already and is taken over
-    (adopt): nothing is installed, so no disk to erase and no install key for its disk."""
+    (adopt): nothing is installed, so no disk to erase and no install key for its disk. `accept_plain`:
+    a person accepted that its disk is not encrypted (atrest.py): without, such a machine gets no secret."""
     import ipaddress
     import yaml
     if preset not in PRESETS:
@@ -130,6 +131,8 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
         if arch not in ("amd64", "arm64"):
             raise KiwiError("its processor is amd64 or arm64")
         more.append("    debian: { arch: %s }" % arch)
+    if accept_plain:        # its disk is not encrypted and a person accepted that: the warning left out (atrest.py)
+        more.append("    quiet: [disk-plain]")
     # (as lines of its block: put at the file's end afterwards, they landed under `clients:` in a network
     # with a person's computer, and the file no longer read)
     if modules is not None:

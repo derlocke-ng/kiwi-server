@@ -175,12 +175,15 @@ it runs. Every way is a form the control node carries out itself:
   button: its place on the VPN, its install media, *Set it up* once it runs.
 - *It runs Debian already* (or Armbian, on a board): its address, its login and its password.
   The password is used once, to put the network's key on it and for `sudo`, and kept nowhere;
-  then the machine is taken over and set up as it is, at the address it has.
+  then the machine is taken over and set up as it is, at the address it has. A machine whose
+  disk is not encrypted is taken over only with the tick *Its disk is not encrypted, and I
+  accept that* ([why](security.md#encrypted-disks)).
 - *Only its system, a role later*: a bare machine; its role later, in its settings.
 - *A rented server*: the master while the network has none (below); once it has one, a second
   rented server that stands by for it.
 - *A board*, *An image made for it*: Armbian for the board (its name at dl.armbian.com),
-  made here as an image for its card.
+  made here as an image for its card. That image is not encrypted, so the board is set up
+  only with the tick *Its card is not encrypted, and I accept that*.
 - *A router*: its address and root password. The control node gives it its place on the VPN
   and runs the router's script on it; the password is used once and kept nowhere.
 - *A desktop*: its form, then its page with the command that joins it.
@@ -242,7 +245,8 @@ that time and goes by itself ten minutes after it. *Packets were cut into pieces
 Every problem a machine reports says what to do about it. A warning that is so on
 purpose (an unencrypted disk on a machine that must start by itself, say) has
 *Leave it out*: from then on it is a note on the machine's page, not a warning,
-and no message is sent about it. It is the machine's setting `quiet` (*Warnings
+and no message is sent about it. For an unencrypted disk it is also the acceptance
+without which the machine gets no password or key ([Encrypted disks](security.md#encrypted-disks)). It is the machine's setting `quiet` (*Warnings
 left out*), which takes `disk-plain`, `data-disk-plain`, `clock`, `memory`,
 `failed-units`, `unhealthy` and `not-applied`. Something broken never goes quiet.
 

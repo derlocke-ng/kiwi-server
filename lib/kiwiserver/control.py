@@ -2015,10 +2015,13 @@ class Control:
         self.fleet_info(fresh=True)
         return name
 
-    def adopt_debian(self, address, login, password, preset, name="", user="admin", gateway="", modules=None, arch=""):
+    def adopt_debian(self, address, login, password, preset, name="", user="admin", gateway="", modules=None, arch="",
+                     accept_plain=False):
         """A machine that runs Debian already, taken over as it is: added with the address it has (fixed
         from now on), then a job logs in with its own login's password, given here once and kept
-        nowhere, puts the network's key on it and sets it up (`adopt --password-stdin`). The job's id."""
+        nowhere, puts the network's key on it and sets it up (`adopt --password-stdin`). The job's id.
+        `accept_plain`: the person ticked that its disk is not encrypted and that this is accepted; without,
+        such a machine is not taken over (atrest.py)."""
         import ipaddress
         try:
             ip = str(ipaddress.ip_address((address or "").strip()))
@@ -2029,12 +2032,13 @@ class Control:
             raise KiwiError("Its login is a user name like root or odroid.")
         if not password:
             raise KiwiError("Its login's password: used once to put the network's key on it, kept nowhere.")
-        made = self.add_machine(preset, ip, name, "debian", user=user, gateway=gateway, modules=modules, as_is=True, arch=arch)
+        made = self.add_machine(preset, ip, name, "debian", user=user, gateway=gateway, modules=modules, as_is=True, arch=arch,
+                                accept_plain=accept_plain)
         self.audit(user, "a running Debian machine taken over", hosts=[made], address=ip)
         return made, self.start("adopt-debian", [made], user=user, at="%s@%s" % (login, ip), secret=password)
 
     def add_machine(self, preset, address="", name="", target="", user="admin", gateway="", modules=None, as_is=False, arch="",
-                    board=""):
+                    board="", accept_plain=False):
         """A machine at home, added to the fleet file as the first run's questions add one. `gateway`: the
         router's address, when the person was asked for it (no machine of the network names one yet)."""
         from . import setup as setupmod
@@ -2042,7 +2046,7 @@ class Control:
             raise KiwiError("the fleet is locked: log in")
         with self.lock:
             name = setupmod.add_home_machine(os.path.realpath(self.fleet_path), preset, address, name, target, gateway,
-                                             modules=modules, as_is=as_is, arch=arch, board=board)
+                                             modules=modules, as_is=as_is, arch=arch, board=board, accept_plain=accept_plain)
             self.save_fleet()
         self.audit(user, "machine added", hosts=[name])
         self.fleet_info(fresh=True)

@@ -661,6 +661,9 @@ network says where the router is yet, and this one keeps the address it has. Lik
 <label for="d_gateway">Its router's address</label><p class="muted" style="margin:0 0 4px">The router of the network it is in
 now{% if router and router != "?" %} (filled in: your network's; change it for a machine elsewhere){% endif %}.</p>
 <input id="d_gateway" name="gateway" placeholder="192.168.1.1" value="{{ router if router and router != "?" else "" }}">
+<label class="check"><input type="checkbox" name="plain" value="1"><span>Its disk is not encrypted, and I accept that
+<span class="muted small">(its passwords and keys then rest on a disk that whoever takes it can read; without this, a machine
+whose disk is not encrypted gets none of them and is not taken over)</span></span></label>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <p class="muted small">Then it is taken over and set up; its page shows how it goes.</p>
 <div class="actions"><button class="primary">Take it over</button></div></form>
@@ -742,6 +745,9 @@ network that nothing else uses, like 192.168.1.30. Empty: your router gives it o
 {% if not router %}<label for="b_gateway">Your router's address</label><p class="muted" style="margin:0 0 4px">Needed with a fixed
 address: no machine of this network says where the router is yet. Like 192.168.1.1.</p><input id="b_gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
 <label for="b_name">Name</label><p class="muted" style="margin:0 0 4px">Empty: it is named after a fruit.</p><input id="b_name" name="name">
+<label class="check"><input type="checkbox" name="plain" value="1"><span>Its card is not encrypted, and I accept that
+<span class="muted small">(the image made here is not encrypted: its passwords and keys rest on a card that whoever takes it
+can read; without this, the board gets none of them and is not set up)</span></span></label>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <p class="muted small">Then its page shows each next step: its place on your VPN, its image (made here, about 1 GB, written to its card), and <em>Set it up</em> once it runs.</p>
 <div class="actions"><button class="primary">Add it</button></div></form>
@@ -3086,7 +3092,7 @@ def make_app(control: Control):
     @app.post("/machines/adopt")
     async def machines_adopt(request: Request, address: str = Form(""), login: str = Form("root"), password: str = Form(""),
                              preset: str = Form("cloud"), name: str = Form(""), gateway: str = Form(""), kind: str = Form("home"),
-                             csrf: str = Form("")):
+                             plain: str = Form(""), csrf: str = Form("")):
         """It runs Debian already: taken over by a job, its login's password given once (adopt_debian)."""
         u = posted(request, csrf)
         if not u:
@@ -3095,14 +3101,15 @@ def make_app(control: Control):
         kind = kind if kind in ("home", "board") else "home"
         try:
             _made, jid = await run_in_threadpool(control.adopt_debian, address, login, password, preset, name, user=u,
-                                                 gateway=gateway, modules=modules, arch="arm64" if kind == "board" else "")
+                                                 gateway=gateway, modules=modules, arch="arm64" if kind == "board" else "",
+                                                 accept_plain=bool(plain))
         except KiwiError as e:
             return back_to_add(kind, "debian", error=str(e))
         return RedirectResponse("/jobs/%s" % jid, status_code=303)
 
     @app.post("/machines/board")
     async def machines_board(request: Request, board: str = Form(""), preset: str = Form("cloud"), name: str = Form(""),
-                             address: str = Form(""), gateway: str = Form(""), csrf: str = Form("")):
+                             address: str = Form(""), gateway: str = Form(""), plain: str = Form(""), csrf: str = Form("")):
         """A board: Armbian for it, made here (its page's next steps: VPN, image, set-up)."""
         u = posted(request, csrf)
         if not u:
@@ -3110,7 +3117,7 @@ def make_app(control: Control):
         modules = ticked(await request.form())
         try:
             made = await run_in_threadpool(control.add_machine, preset, address, name, "armbian", user=u, gateway=gateway,
-                                           modules=modules, board=board.strip().lower())
+                                           modules=modules, board=board.strip().lower(), accept_plain=bool(plain))
         except KiwiError as e:
             return back_to_add("board", "image", error=str(e))
         return RedirectResponse("/hosts/" + made, status_code=303)

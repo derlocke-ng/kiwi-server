@@ -56,7 +56,9 @@ root after the network is up, and never again once
 - On uCore the unit also waits for `/etc/ucore-autorebase/signed`, so the
   role always runs on the final image.
 - The script carries every secret of the machine, so it removes itself once it has
-  run without a fault; one that failed stays for the next boot's try. To run the role
+  run without a fault. After an `apply` it is removed however the run ended: the next
+  apply sends it anew. Only the script install media put there stays after a failed
+  first start, for the next boot's try. To run the role
   again, apply the machine from your computer (`kiwi-server apply`): that sends a fresh copy.
 
 ## A second disk for the data

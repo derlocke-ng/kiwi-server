@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
+from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy
 from . import machineagent as agentmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod
 from .config import TARGETS
@@ -1305,7 +1305,8 @@ def cmd_add(args):
                                          take_over.split("@", 1)[1] if take_over else args.address or "", args.name or "",
                                          "debian" if take_over else args.target or "", args.gateway or "",
                                          modules=[m for m in args.modules.split(",") if m] if args.modules is not None else None,
-                                         as_is=bool(take_over), arch=args.arch or "", board=args.board or "")
+                                         as_is=bool(take_over), arch=args.arch or "", board=args.board or "",
+                                         accept_plain=bool(getattr(args, "accept_plain_disk", False)))
         util.say("added %s as a node at home to %s" % (name, args.fleet))
         if take_over:
             import io as _io
@@ -2504,6 +2505,15 @@ def cmd_targets(args):
         print("%-11s %s" % (k, v))
 
 
+def run_role(flags=""):
+    """The role script of an apply, run on the machine, and gone when it ends, however it ends; `$rc` is
+    what it came to, and the last command says the same. The script holds the machine's secrets. A run
+    that failed used to leave it there for the next boot's try; an apply does not need that, the next one
+    sends it anew (the gates, 7 December 2026). Install media keep theirs: it is their only copy."""
+    return ("bash /var/lib/kiwi-server/role.sh --force%s; rc=$?; rm -f /var/lib/kiwi-server/role.sh; [ \"$rc\" = 0 ]"
+            % flags)
+
+
 def make_bare(fleet, hosts, note):
     """Media without the stack: the role script carries the base system only
     (hostname, network, the admin user, the update policy) and the machine
@@ -2533,6 +2543,8 @@ def cmd_script(args):
     if not args.offline:
         make_bare(fleet, [h], lambda m: print(":: %s" % m, file=sys.stderr))   # stdout is the script
     check(fleet, roles, ms, [h])
+    if args.offline:
+        atrestmod.check(h)      # the whole role: not for a machine written without an encrypted disk (atrest.py)
     tc = make_tc(args)
     util.QUIET = True   # stdout is the script; the CA / certificate notes would end up inside it
     script, _bundle = Renderer(fleet, roles, out_dir_for(args, fleet), tc, ms, media_dir_for(args, fleet)).script(h)
@@ -3830,6 +3842,7 @@ def cmd_apply(args):
                 util.say("%s: its WireGuard identity is back from the fleet's copy" % h.name)
             if not args.no_run and h.target == "coreos-ram" and ram_t.put_back(h, tgt):
                 util.say("%s: its certificates are back from the fleet's copy" % h.name)
+            atrestmod.check(h, tgt)     # no secret onto a disk that is not encrypted (docs/security.md, Encrypted disks)
             util.say("%s: sending the role script to %s" % (h.name, tgt))
             remote.put(tgt, script.encode(), "/var/lib/kiwi-server/role.sh", "0700")
             if args.no_run:
@@ -3857,7 +3870,7 @@ def cmd_apply(args):
                 # asked a second time while it still applies itself (a second "Set it up"): that is no error,
                 # the first one goes on (20 Nov 2026: "Unit kiwi-self-apply.service was already loaded")
                 out = remote.run(tgt, SELF_APPLY % shlex.quote(
-                    "bash /var/lib/kiwi-server/role.sh --force" + (" && { " + UPDATE_OWN_GUARDED + "\n}" if update else "")
+                    "{ " + run_role() + "; }" + (" && { " + UPDATE_OWN_GUARDED + "\n}" if update else "")
                     + " && { [ ! -x %s ] || %s; }" % (startermod.DONE, startermod.DONE))).decode(errors="replace")
                 if "kiwi-self-apply: running" in out:
                     util.say("%s: it is applying itself already: nothing started a second time; on the machine: "
@@ -3879,7 +3892,7 @@ def cmd_apply(args):
             only = not update and stack_only(fleet, h.name, script)
             util.say("%s: applying%s (the output below is the machine's)" % (h.name, ": only its stack changed" if only else ""))
             times = "KS_TIMES=1 " if os.environ.get("KIWI_APPLY_TIMES") == "1" else ""     # each step of the role with its time
-            rc = remote.run_stream(tgt, times + "bash /var/lib/kiwi-server/role.sh --force" + (" --stack-only" if only else ""), prefix=prefix)
+            rc = remote.run_stream(tgt, times + run_role(" --stack-only" if only else "") + "; exit $rc", prefix=prefix)
             if rc != 0:
                 raise KiwiError("the role script exited with %d — journalctl -u kiwi-role on the machine" % rc)
             if update:      # an apply fetches newer images; this brings them into use (only what changed restarts)
@@ -5358,6 +5371,9 @@ def _render_or_build(args, build):
     if args.bare or (build and not offline):       # an ISO is bare unless it is asked for by name
         make_bare(fleet, hosts, util.say)
     check(fleet, roles, ms, hosts)
+    if build and offline:       # media with the whole role: not for a machine written without an encrypted disk (atrest.py)
+        for h in hosts:
+            atrestmod.check(h)
     tc = make_tc(args)
     out_dir = out_dir_for(args, fleet)
     r = Renderer(fleet, roles, out_dir, tc, ms, media_dir_for(args, fleet))
@@ -7474,6 +7490,9 @@ def build_parser():
     s.add_argument("--take-over", metavar="USER@ADDR", help="a node that runs Debian already: added, then taken over (adopt)")
     s.add_argument("--password-stdin", action="store_true", help="with --take-over: its login's password on stdin, used once")
     s.add_argument("--arch", choices=["amd64", "arm64"], help="with --take-over: its processor (a board: arm64)")
+    s.add_argument("--accept-plain-disk", action="store_true",
+                   help="its disk is not encrypted (a machine taken over, a board's plain image) and that is accepted; "
+                        "without, such a machine gets no secret")
     s.add_argument("--board", metavar="NAME", help="with --target armbian: the board's name at dl.armbian.com")
     s = sub("remove", cmd_remove); s.add_argument("fleet"); s.add_argument("host")
     s.add_argument("--yes", action="store_true", help="do not ask")

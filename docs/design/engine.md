@@ -2,7 +2,8 @@
 
 This page says how a change reaches a machine without a person applying it. It replaces the
 way kiwi-server has worked so far: one finished script per machine, made on the control node
-and pushed over SSH. Built so far: step 1. The steps at the end say the order.
+and pushed over SSH. Built so far: step 1, and of step 2 what the four checks at the end need,
+on a branch; they pass on virtual machines (7 December 2026). The steps at the end say the order.
 
 The owner, 7 December: the network is static in many places and needs steps by hand all the
 time, and a machine's role script is a wall of long lines with its secrets in them.
@@ -118,6 +119,13 @@ The four checks of step 2, on a made-up network of virtual machines:
 4. The master gets a new address. Everything connects again by itself.
 
 No new feature is built before step 2 passes.
+
+On 7 December 2026 the four checks passed on a made-up network of virtual machines (a master, a
+control node, two Debian machines, a Fedora CoreOS machine with its root in LUKS), driven by
+`tests/drills/engine-lab.sh`. What that run did not cover: Armbian; a part's restart held for
+the update window (everything was applied at once); a machine's first contact from its install
+media (each machine was applied once by a push); a ring's address inside a disk; devices and
+linked networks when the master's address changes.
 
 ## Cryptography: two algorithms together
 

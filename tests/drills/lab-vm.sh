@@ -94,7 +94,13 @@ while True:
     say "Fedora CoreOS '$name' ($(on "cat $D/fcos.version")) started; its first start encrypts its root (some minutes)"
     n=60
     while [ "$n" -gt 0 ]; do answers "$addr" && break; sleep 10; n=$((n - 1)); done
-    if [ "$n" -gt 0 ]; then say "PASS $name answers SSH at $addr"; on "rm -f $D/$name.ign"; exit 0
+    if [ "$n" -gt 0 ]; then
+        say "PASS $name answers SSH at $addr"
+        # the Ignition file is read at the first start only: out of the VM's definition (it would not start
+        # again without the file), then gone
+        on "$V dumpxml --inactive kiwi-lab-$name > /dev/shm/kiwi-lab-$name.xml && python3 -c 'import re,sys; p=sys.argv[1]; s=open(p).read(); open(p,\"w\").write(re.sub(r\"\\s*<sysinfo type=.fwcfg.>.*?</sysinfo>\", \"\", s, flags=re.S))' /dev/shm/kiwi-lab-$name.xml \
+            && $V define /dev/shm/kiwi-lab-$name.xml >/dev/null; rm -f /dev/shm/kiwi-lab-$name.xml $D/$name.ign"
+        exit 0
     else say "FAIL $name does not answer at $addr (its console: $D/$name.console on $VMHOST)"; exit 1; fi
 fi
 

@@ -80,6 +80,12 @@ nginx:
     - path: "^~ /api/client/"
       proxy: true
       config: "allow all;"
+    # a machine fetches the pieces it should run (kiwi-server's pieces.py). Its request is signed with
+    # its own key and so is the answer, and the secrets bundle is sealed for that machine: no login
+    # and no address rule, as for its report (found in the lab, 7 Dec 2026: the proxy answered 403)
+    - path: "^~ /api/pieces/"
+      proxy: true
+      config: "allow all;"
   servers:
     # the status page: how the network is, for everyone on it, without a login. Whatever is asked
     # for at this name, the control part is asked for /status and nothing else. It is no admin

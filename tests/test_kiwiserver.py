@@ -17221,6 +17221,9 @@ class TestFirstRunPage(StoreBase):
         tick()
         self.assertIn("did not give the secret piece (403)", reported()["failed"]["said"])
         self.assertIn("its disk is not encrypted", reported()["failed"]["said"])
+        self.assertEqual(reported()["failed"]["tries"], 0)       # nothing was applied: asked for again, however often
+        tick(); tick(); tick()
+        self.assertEqual(reported()["failed"]["tries"], 0)
         util.write_text(path, fleettext.put(util.read_text(path), ["hosts", name, "quiet"], ["disk-plain"]), 0o600)
         self.c.publish(wait=True)
         tick()

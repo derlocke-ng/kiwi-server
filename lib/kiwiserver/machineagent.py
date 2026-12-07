@@ -116,7 +116,7 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT SIGN
             fi
         fi
         rm -f "$eng"/plain.tgz* "$eng"/secret.tgz*
-        prev=$(tr ' ' '-' < "$eng/current" 2>/dev/null)
+        prev=""; [ -s "$eng/current" ] && prev=$(tr ' ' '-' < "$eng/current")
         if [ "$rc" = 0 ]; then
             rm -rf "$new"; mv "$new.new" "$new"
             echo "$plain $secret" > "$eng/current.new" && mv -f "$eng/current.new" "$eng/current"
@@ -128,7 +128,10 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT SIGN
             logger -t kiwi-agent "runs the pieces $plain $secret"
         else
             rm -rf "$new.new"
-            echo "$plain $secret $((tries + 1)) $engine_said" > "$eng/failed"
+            # only an apply that ran and failed counts as a try: pieces that could not be fetched (the control
+            # node locked or away, a proxy in between) are asked for again with the next report
+            [ "$applied" = 1 ] && tries=$((tries + 1))
+            echo "$plain $secret $tries $engine_said" > "$eng/failed"
             logger -t kiwi-agent "the pieces $plain $secret did not apply: $engine_said"
             # an apply that stopped halfway: back to the folder it ran before, which is still here
             if [ "$applied" = 1 ] && [ -n "$prev" ] && [ -f "$eng/$prev/stack.sh" ]; then

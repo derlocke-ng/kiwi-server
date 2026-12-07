@@ -1227,22 +1227,16 @@ class Control:
                 raise KiwiError("which machine?")
             return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--window"]
         if action == "desk-build":  # a person's computer: Fedora's installer with its system and a join code
-            from . import clientiso
             if len(hosts) != 1:
                 raise KiwiError("which computer?")
-            if module not in clientiso.SYSTEMS:
-                raise KiwiError("which system? one of %s" % ", ".join(sorted(clientiso.SYSTEMS)))
-            m = re.fullmatch(r"([a-z0-9-]{2,24}) ([A-Za-z0-9_+-]{1,32}(?:/[A-Za-z0-9_+-]{1,32}){0,2})", at or "us UTC")
-            if not m:
-                raise KiwiError("its keyboard is a layout's short name (us, de), its time zone one like Europe/Berlin")
             os.makedirs(self.media_dir(), mode=0o700, exist_ok=True)
             if shutil.disk_usage(self.media_dir()).free < DESK_ROOM:
                 raise KiwiError("there is no room for more install media here: remove another's first (on its page), "
                                 "or give this machine more memory for them (the control module's ram_mb)")
             out = os.path.join(self.media_dir(), hosts[0], hosts[0] + ".iso")
-            # its join command comes on the input (desk_media): made here, on no command line
-            return list(self.kiwi) + ["client", "iso", self.fleet_path, hosts[0], "--system", module, "--output", out,
-                                      "--keymap", m.group(1), "--timezone", m.group(2), "--join-stdin"]
+            # how it is installed comes from its settings (its page, Settings); its join command on the input
+            # (desk_media): made here, on no command line
+            return list(self.kiwi) + ["client", "iso", self.fleet_path, hosts[0], "--output", out, "--join-stdin"]
         if action == "build":       # about 1 GB of memory each: one at a time, asked for by name
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -1960,17 +1954,54 @@ class Control:
                 return path, os.path.getsize(path)
         return None
 
-    def desk_media(self, name, system, keymap="", timezone="", user="admin"):
+    def desk_media(self, name, user="admin"):
         """Install media for a person's computer, made here: a job; its id. Fedora's installer (fetched once,
-        into this node's cache) with the computer's system and a join code that works once within 14 days."""
+        into this node's cache) with what its settings say (its system, disk, network, keys) and a join
+        code that works once within 14 days."""
         if name not in self._client_keys():
             raise KiwiError("no computer called %s" % name)
         old = self.media(name)
         if old:
             os.remove(old[0])
         command = self.client_invite(name, user, hours=14 * 24)
-        return self.start("desk-build", [name], user=user, module=system,
-                          at="%s %s" % (keymap.strip() or "us", timezone.strip() or "UTC"), secret=command)
+        return self.start("desk-build", [name], user=user, secret=command)
+
+    def set_desk_install(self, name, user="admin", **changes):
+        """How a desktop is installed (machtable.desk_install), checked, into the network's file: what its
+        next install media are made with."""
+        from . import fleettext, machtable
+        import yaml
+        if self.locked():
+            raise KiwiError("the fleet is locked: log in")
+        with self.lock:
+            path = os.path.realpath(self.fleet_path)
+            before = util.read_text(path)
+            raw = (yaml.safe_load(before) or {}).get("clients") or {}
+            if not isinstance(raw, dict) or name not in raw:
+                raise KiwiError("no computer called %s" % name)
+            block = machtable.desk_install(raw[name] if isinstance(raw[name], dict) else {}, **changes)
+            text = fleettext.put(before, ["clients", name], block)
+            if text is None:
+                raise KiwiError("the network's file could not be changed in place: change clients: %s by hand" % name)
+            util.write_text(path, text, 0o600)
+            self.save_fleet()
+        self.audit(user, "changed how the computer %s is installed" % name)
+
+    def desk_install_now(self, name):
+        """How a desktop is installed, every setting filled in (machtable.install_of)."""
+        from . import clientagent, config, machtable
+        fleet = config.Fleet.load(self.fleet_path)
+        return machtable.install_of(clientagent.names(fleet).get(name) or {}, str(fleet.defaults.get("timezone") or ""))
+
+    def desk_keys(self, name):
+        """(the one-time key its install media give its disk, the network's key for it) of a desktop whose
+        disk the network keeps; None for one whose person keeps it."""
+        from . import clientagent, config
+        fleet = config.Fleet.load(self.fleet_path)
+        block = clientagent.names(fleet).get(name)
+        if block is None or not clientagent.disk_by_network(block):
+            return None
+        return clientagent.disk_once(fleet, name), clientagent.disk_key(fleet, name)
 
     def drop_media(self, name, user="admin"):
         m = self.media(name)

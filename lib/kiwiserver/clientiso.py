@@ -69,8 +69,61 @@ def image(system, override=None):
     return SYSTEMS[system]
 
 
+def _network_lines(name, network, wifi):
+    """The installer's network line (it needs the Internet: the image comes from its registry), and the
+    Wi-Fi the installed system joins at its first start (its join needs the network too)."""
+    import ipaddress
+    net = network if isinstance(network, dict) else None
+    if net:
+        iface = ipaddress.ip_interface(net["address"])
+        how = "--bootproto=static --ip=%s --netmask=%s --gateway=%s%s" % (
+            iface.ip, iface.network.netmask, net["gateway"],
+            " --nameserver=%s" % ",".join(net["dns"]) if net.get("dns") else " --nameserver=%s" % net["gateway"])
+    else:
+        how = "--bootproto=dhcp"
+    if wifi:
+        key = " --wpakey=%s" % shlex.quote(wifi["password"]) if wifi.get("password") else ""
+        return "network %s --essid=%s%s --activate --hostname=%s" % (how, shlex.quote(wifi["ssid"]), key, name)
+    return "network %s --device=link --activate --hostname=%s" % (how, name)
+
+
+def _wifi_post(wifi):
+    """%post: the Wi-Fi as a NetworkManager connection of the installed system, read by root only."""
+    if not wifi:
+        return ""
+    sec = ("[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n" % wifi["password"]) if wifi.get("password") else ""
+    conf = ("[connection]\nid=%s\ntype=wifi\nautoconnect=true\n\n[wifi]\nmode=infrastructure\nssid=%s\n\n%s"
+            "[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n" % (wifi["ssid"], wifi["ssid"], sec))
+    return ("install -d -m 0700 /etc/NetworkManager/system-connections\n"
+            "cat > /etc/NetworkManager/system-connections/kiwi-wifi.nmconnection <<'KIWI_EOF'\n%sKIWI_EOF\n"
+            "chmod 0600 /etc/NetworkManager/system-connections/kiwi-wifi.nmconnection\n" % conf)
+
+
+def _disk_post(once, policy):
+    """%post for a disk the network keeps (install: disk_key: network): the one-time key inside the encrypted
+    disk for the agent, which puts the network's key in its place after the join. Where the installed
+    system has clevis in its boot system (phoenix), the disk is bound to the rings here already, offline
+    with their advertisements: it opens by itself from its first start."""
+    if once is None:
+        return ""
+    out = ("( umask 077; printf '%%s' %s > /etc/kiwi-client-disk.once )\n" % shlex.quote(once))
+    if policy:
+        import json
+        out += ("dev=$(blkid -t TYPE=crypto_LUKS -o device | head -n 1)\n"
+                "if [ -n \"$dev\" ] && command -v clevis >/dev/null 2>&1; then\n"
+                "    install -d -m 0700 /var/lib/kiwi-client\n"
+                "    printf '%%s' %s > /var/lib/kiwi-client/unlock.json\n"
+                "    before=$(clevis luks list -d \"$dev\" 2>/dev/null | cut -d: -f1 | sort)\n"
+                "    if clevis luks bind -y -k /etc/kiwi-client-disk.once -d \"$dev\" sss \"$(cat /var/lib/kiwi-client/unlock.json)\"; then\n"
+                "        clevis luks list -d \"$dev\" | cut -d: -f1 | sort | comm -13 <(printf '%%s\\n' \"$before\") - | head -n 1 > /var/lib/kiwi-client/unlock.slot\n"
+                "        sha256sum < /var/lib/kiwi-client/unlock.json | cut -d' ' -f1 > /var/lib/kiwi-client/unlock.sum\n"
+                "    fi\n"
+                "fi\n" % shlex.quote(json.dumps(policy, sort_keys=True, separators=(",", ":"))))
+    return out
+
+
 def kickstart(name, img, join_url, ca_pem, keymap="us", timezone="UTC", lang="en_US.UTF-8", passphrase=None,
-              managed=False, admin_key=None):
+              managed=False, admin_key=None, disk="all", network="dhcp", wifi=None, once=None, policy=None):
     """The kickstart, for the text installer. It powers off at the end: a stick left in would install
     again at the next start (a VM's did, 28 Nov 2026), so the person takes it out and switches on.
     The kickstart is (Fedora 45's web installer stops at its review page
@@ -95,20 +148,28 @@ def kickstart(name, img, join_url, ca_pem, keymap="us", timezone="UTC", lang="en
         admin = ('user --name=kiwi --groups=wheel --lock --gecos="IT department access (kiwi-server)"\n'
                  'sshkey --username=kiwi "%s"\n' % key)
     secret = ""
+    if passphrase is None and once is not None:     # the network keeps its disk's key: the stick's one-time key
+        passphrase = once
     if passphrase is not None:
         if not passphrase or "'" in passphrase or "\n" in passphrase:
             raise KiwiError("the passphrase from --passphrase-file is empty or has a quote or a line break")
         secret = " --passphrase=%s" % shlex.quote(passphrase)
+    if disk != "all" and not re.fullmatch(r"/dev/(disk/by-id/)?[A-Za-z0-9._:-]{2,80}", str(disk)):
+        raise KiwiError("its disk is all, or one device like /dev/nvme0n1")
+    drive = "" if disk == "all" else disk[len("/dev/"):]
+    disks = ("ignoredisk --only-use=%s\nclearpart --all --initlabel --drives=%s --disklabel=gpt\n" % (drive, drive) if drive
+             else "clearpart --all --initlabel --disklabel=gpt\n")
+    # a system with clevis in its boot system whose disk the rings open: the network at boot
+    kargs = 'bootloader --append="rd.neednet=1 ip=dhcp"\n' if (once is not None and policy and img.startswith("ghcr.io/derlocke-ng/phoenix-desktop")) else ""
     return """# kiwi-server: install media for %(name)s%(kind)s
 text
 lang %(lang)s
 keyboard --vckeymap=%(keymap)s
 timezone %(timezone)s --utc
-network --bootproto=dhcp --device=link --activate --hostname=%(name)s
+%(network)s
 rootpw --lock
 %(admin)szerombr
-clearpart --all --initlabel --disklabel=gpt
-autopart --type=btrfs --encrypted --luks-version=luks2%(secret)s
+%(disks)s%(kargs)sautopart --type=btrfs --encrypted --luks-version=luks2%(secret)s
 ostreecontainer --url=%(img)s --transport=registry --no-signature-verification
 firstboot --%(firstboot)s
 poweroff
@@ -124,8 +185,10 @@ cat > /etc/kiwi-client-join/join.sh <<'KIWI_EOF'
 cat > /etc/systemd/system/kiwi-join-once.service <<'KIWI_EOF'
 %(unit)sKIWI_EOF
 systemctl enable kiwi-join-once.service
-%(sshd)s%(sign)s%%end
+%(wifi)s%(disk)s%(sshd)s%(sign)s%%end
 """ % {"name": name, "lang": lang, "keymap": keymap, "timezone": timezone, "secret": secret, "img": img,
+       "network": _network_lines(name, network, wifi), "disks": disks, "kargs": kargs,
+       "wifi": _wifi_post(wifi), "disk": _disk_post(once, policy),
        "ca": ca_pem if ca_pem.endswith("\n") else ca_pem + "\n", "url": join_url, "unit": JOIN_UNIT,
        "script": JOIN_SCRIPT, "firstboot": "disable" if managed else "enable", "admin": admin,
        "sshd": ("# its admin's way in: the key only, no password to type, so sudo without one\nsystemctl enable sshd.service\n"

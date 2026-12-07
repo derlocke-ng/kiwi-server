@@ -828,15 +828,16 @@ and joins the network at its first start, once, within 14 days.</p>
 <form method="post" action="/desktops/{{ d.name }}/join">{{ tok }}<button>Join code</button>
 <span class="muted small">a new one-time code for Kiwi Agent on it: it puts the network's agent there</span></form>
 <form method="post" action="/desktops/{{ d.name }}/media">{{ tok }}<b>Install media</b>
-<label for="dsys">Its system</label><select id="dsys" name="system">{% for k, label in desk_systems %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select>
-<label for="dkey">Its keyboard <span class="muted small">(at the install and at the disk's prompt: us, de, fr…)</span></label><input id="dkey" name="keymap" value="us" size="4">
-<button>Make them</button>
-<span class="muted small">a stick that installs it on an encrypted disk and joins it at its first start (a file of about 1.3 GB)</span></form>
+<p class="muted small">{{ inst_words }} (<a href="/desktops/{{ d.name }}?tab=settings#install">Settings</a>). A stick that installs it on an
+encrypted disk and joins it at its first start: a file of about 1.3 GB.</p><button>Make them</button></form>
 <form method="post" action="/desktops/{{ d.name }}/remove" onsubmit="return confirm('Remove {{ d.name }}? The network refuses its reports from now on, and its place on the VPN goes.')">{{ tok }}
 <button>Remove {{ d.name }}…</button></form></div></details></div>
 <nav class="tabs">{% for k, label in (("overview", "Overview"), ("settings", "Settings"), ("history", "History")) %}
 <a href="/desktops/{{ d.name }}{{ '' if k == 'overview' else '?tab=' ~ k }}" class="{{ 'on' if tab == k }}">{{ label }}</a>{% endfor %}</nav>
-{% if tab == "overview" %}<div class="card"><dl>
+{% if tab == "overview" %}{% if disk_keys %}<details class="card"><summary><b>Its disk's keys</b> <span class="muted small">(for its screen: when no ring answers)</span></summary>
+{% if d.state == "not joined" %}<p>At its first start it may ask once for its disk's key: <code class="jc">{{ disk_keys[0] }}</code></p>{% endif %}
+<p>After it joined, the network's key opens it when no ring answers: <code class="jc">{{ disk_keys[1] }}</code></p></details>{% endif %}
+<div class="card"><dl>
 <dt>State</dt><dd>{{ d.state }}{% if seen %} <span class="muted">(its last report {{ age(seen) }} ago)</span>{% endif %}</dd>
 <dt>Where it is</dt><dd>{{ d.site }}</dd><dt>System</dt><dd>{{ f.os or "-" }}</dd>
 <dt>Runs on the hardware of</dt><dd>{{ box_of or ("its own" if f.box else "-") }}</dd>
@@ -858,6 +859,31 @@ no admins on it. Its next profile brings it.</p></form>
 <h3>Its disk</h3>{% if rings %}<p class="muted small">Opens at boot by these rings of the network (and with its passphrase at its screen):</p>
 {% for r in rings %}<label class="inline"><input type="checkbox" name="rings" value="{{ r }}"{% if r in desk_rings %} checked{% endif %}> {{ r }}</label> {% endfor %}
 <input type="hidden" name="rings_shown" value="1">{% else %}<p class="muted">With its passphrase: the network serves no ring.</p>{% endif %}
+<div class="actions"><button class="primary">Save</button></div></form></div>
+<div class="card" id="install"><h2 style="margin-top:0">How it is installed</h2>
+<p class="muted small">What its next install media are made with (its menu, Install media).</p>
+<form method="post" action="/desktops/{{ d.name }}/install">{{ tok }}
+<label for="i_sys">Its system</label><select id="i_sys" name="system">{% for k, label in desk_systems %}<option value="{{ k }}"{% if inst.system == k %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+<label for="i_key">Its keyboard <span class="muted small">(us, de, fr…: at the install and at the disk's prompt)</span></label><input id="i_key" name="keymap" value="{{ inst.keymap }}">
+<label for="i_tz">Its time zone</label><input id="i_tz" name="timezone" value="{{ inst.timezone }}">
+<label for="i_lang">Its language</label><input id="i_lang" name="lang" value="{{ inst.lang }}">
+<h3>Its disk</h3>
+<label class="check"><input type="radio" name="disk" value="all"{% if inst.disk == "all" %} checked{% endif %}><span>Every disk of the computer is wiped, its system goes on the first</span></label>
+<label class="check"><input type="radio" name="disk" value="one"{% if inst.disk != "all" %} checked{% endif %}><span>Only this disk: <input name="disk_path" value="{{ inst.disk if inst.disk != "all" else "" }}" placeholder="/dev/nvme0n1" size="22"></span></label>
+<label class="check"><input type="radio" name="disk_key" value="network"{% if inst.disk_key == "network" %} checked{% endif %}><span>The network keeps its key: its rings open it at every start
+<span class="muted small">(a key for its screen, for when no ring answers, is on its Overview)</span></span></label>
+<label class="check"><input type="radio" name="disk_key" value="own"{% if inst.disk_key == "own" %} checked{% endif %}><span>Its person types a passphrase of their own at the install
+<span class="muted small">(the rings come once they bind it: Kiwi Agent, Bind)</span></span></label>
+<h3>Its network</h3>
+<label class="check"><input type="radio" name="net" value="dhcp"{% if inst.network == "dhcp" %} checked{% endif %}><span>From the router (DHCP)</span></label>
+<label class="check"><input type="radio" name="net" value="fixed"{% if inst.network != "dhcp" %} checked{% endif %}><span>A fixed address</span></label>
+<div class="row"><input name="address" value="{{ inst.network.address if inst.network != "dhcp" else "" }}" placeholder="192.168.1.40/24" aria-label="Its address">
+<input name="gateway" value="{{ inst.network.gateway if inst.network != "dhcp" else "" }}" placeholder="the router: 192.168.1.1" aria-label="Its router">
+<input name="dns" value="{{ (inst.network.dns or [])|join(", ") if inst.network != "dhcp" else "" }}" placeholder="name servers (the router)" aria-label="Its name servers"></div>
+<label for="i_ssid">A Wi-Fi it joins <span class="muted small">(empty: a cable)</span></label><input id="i_ssid" name="ssid" value="{{ (inst.wifi or {}).ssid or "" }}" placeholder="its name">
+<input type="password" name="wifi_pw" placeholder="{{ "its password is kept: type to change it" if (inst.wifi or {}).password else "its password" }}" aria-label="The Wi-Fi's password" autocomplete="off">
+<h3>The IT department</h3>
+<label for="i_admin">An SSH key that may log in as its admin <span class="muted small">(empty: none)</span></label><input id="i_admin" name="admin_key" value="{{ inst.admin_key or "" }}" placeholder="ssh-ed25519 AAAA… it@company">
 <div class="actions"><button class="primary">Save</button></div></form></div>
 {% else %}<div class="card"><h2 style="margin-top:0">Orders</h2>{% if orders %}<table class="tbl"><tbody>
 {% for o in orders %}<tr><td>{{ {"update": "Its system's update", "profile": "Its profile applied again"}.get(o.what, o.what) }}</td>
@@ -3284,8 +3310,15 @@ def make_app(control: Control):
         agent = str(f.get("agent") or "0")
         from . import clientiso
         kw.setdefault("media", (control.media(name) or (None, 0))[1])
+        inst = control.desk_install_now(name)
+        sysname = dict(clientiso.LABELS).get(inst["system"], inst["system"])
+        inst_words = "%s, keyboard %s, %s, %s%s" % (
+            sysname.split(" (")[0], inst["keymap"], "every disk" if inst["disk"] == "all" else inst["disk"],
+            "DHCP" if inst["network"] == "dhcp" else inst["network"]["address"],
+            ", Wi-Fi %s" % inst["wifi"]["ssid"] if inst.get("wifi") else "")
         return page("desktop.html", request, "/machines", d=d, f=f, tab=tab, orders=orders,
-                    desk_systems=clientiso.LABELS,
+                    desk_systems=clientiso.LABELS, inst=inst, inst_words=inst_words,
+                    disk_keys=control.desk_keys(name) if tab == "overview" else None,
                     when=lambda at: time.strftime("%d %b %H:%M", time.localtime(int(at or 0))),
                     seen=(time.time() - report["seen"]) if report and report.get("seen") else None, box_of=(report or {}).get("box_of"),
                     takes=agent.isdigit() and int(agent) >= 2, managed=block.get("kind") == "managed",
@@ -3315,11 +3348,24 @@ def make_app(control: Control):
             if what == "join":
                 _command, _link, code = control.client_invite(name, u, both=True)
                 return desktop_page(request, name, join=code)
-            if what == "media":         # install media, made here (Fedora's installer, its system, a join code)
-                form = await request.form()
-                jid = control.desk_media(name, str(form.get("system") or "bluefin"), keymap=str(form.get("keymap") or ""),
-                                         timezone=str(form.get("timezone") or ""), user=u)
+            if what == "media":         # install media, made here from its settings (Fedora's installer, a join code)
+                jid = control.desk_media(name, user=u)
                 return RedirectResponse("/jobs/" + jid, status_code=303)
+            if what == "install":       # how it is installed: what its next install media are made with
+                form = await request.form()
+                f = {k: str(form.get(k) or "").strip() for k in ("system", "keymap", "timezone", "lang", "disk", "disk_key",
+                                                                 "net", "address", "gateway", "dns", "ssid", "wifi_pw", "admin_key")}
+                wifi = {"ssid": f["ssid"], "password": f["wifi_pw"]} if f["ssid"] else {}
+                if f["ssid"] and not f["wifi_pw"]:      # an empty password field keeps the one it has
+                    have = (control.desk_install_now(name).get("wifi") or {})
+                    if have.get("ssid") == f["ssid"] and have.get("password"):
+                        wifi["password"] = have["password"]
+                control.set_desk_install(
+                    name, user=u, system=f["system"], keymap=f["keymap"], timezone=f["timezone"], lang=f["lang"],
+                    disk=f["disk"] if f["disk"] != "one" else str(form.get("disk_path") or "").strip(), disk_key=f["disk_key"],
+                    network="dhcp" if f["net"] != "fixed" else {"address": f["address"], "gateway": f["gateway"], "dns": f["dns"]},
+                    wifi=wifi, admin_key=f["admin_key"])
+                return RedirectResponse("/desktops/%s?tab=settings&saved=1" % urllib.parse.quote(name), status_code=303)
             if what == "media-drop":
                 control.drop_media(name, user=u)
                 return RedirectResponse("/desktops/%s" % urllib.parse.quote(name), status_code=303)

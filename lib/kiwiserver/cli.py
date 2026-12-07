@@ -5102,7 +5102,7 @@ def cmd_client(args):
     agent that reports to the control node."""
     import yaml
     from . import clientagent, controlsync
-    fleet, roles, ms = load(args, need_roles=args.action == "policy")
+    fleet, roles, ms = load(args, need_roles=args.action in ("policy", "iso"))
     have = clientagent.names(fleet)
     if args.action == "policy":         # its disk's clevis policy, as its profile carries it (the control node asks)
         if args.name not in have:
@@ -5172,21 +5172,40 @@ def cmd_client(args):
         if not given and not controlsync.remote_of(fleet.dir):
             raise KiwiError("the join code comes from the control node: join it first (kiwi-server control join %s LINK)"
                             % typed_path(args.fleet))
-        img = clientiso.image(args.system or "bluefin", args.container)
+        from . import machtable
+        block = have.get(name) or {}
+        # how it is installed: its settings (the desktop's page, Settings), each overridden by an option given here
+        inst = machtable.install_of(block, str(fleet.defaults.get("timezone") or ""))
+        system = args.system or inst["system"]
+        img = clientiso.image(system, args.container)
         secret = None
         if args.passphrase_file:            # on the stick: test machines only
             secret = util.read_text(args.passphrase_file).strip("\n")
             util.warn("the disk's passphrase is on the stick (--passphrase-file): for a test machine, not a person's")
+        once = policy = None
+        if secret is None and clientagent.disk_by_network(block):
+            # the network keeps its disk's key: a one-time key on the stick, replaced after the join; where the
+            # rings can be named now, the disk is bound to them at the install already (phoenix)
+            once = clientagent.disk_once(fleet, name)
+            if (block.get("unlock") or {}).get("rings"):
+                def resolve(h):
+                    if h.role in roles:
+                        rolesmod.resolve_settings(roles[h.role], h, ms)
+                try:
+                    policy = clientagent.unlock_tree(name, block, unlock.ring_servers(fleet, resolve), unlock.ring_facts)
+                except (KiwiError, OSError) as e:
+                    util.warn("%s: its rings could not be asked now (%s): its disk is bound to them after it joined" % (name, e))
         days = max(1, min(int(args.days or 14), 14))
         command = given or controlsync.client_invite_api(fleet.dir, name, hours=days * 24)
         m = re.search(r"echo\s+([A-Za-z0-9+/=]+)\s*\|\s*base64 -d.*?(https://[^\s);\"']+/api/client/join/[A-Za-z0-9_-]{16,64})", command)
         if not m:
             raise KiwiError("the control node's join command is not of a kind this kiwi-server reads")
         ks = clientiso.kickstart(name, img, m.group(2), base64.b64decode(m.group(1)).decode(),
-                                 keymap=args.keymap or "us", timezone=args.timezone or "UTC", passphrase=secret,
-                                 managed=(have.get(name) or {}).get("kind") == "managed",
-                                 admin_key=util.read_text(args.admin_key) if args.admin_key else None)
-        out = args.output or "%s-%s.iso" % (name, args.system or "bluefin")
+                                 keymap=args.keymap or inst["keymap"], timezone=args.timezone or inst["timezone"],
+                                 lang=inst["lang"], passphrase=secret, managed=block.get("kind") == "managed",
+                                 admin_key=util.read_text(args.admin_key) if args.admin_key else inst.get("admin_key"),
+                                 disk=inst["disk"], network=inst["network"], wifi=inst.get("wifi"), once=once, policy=policy)
+        out = args.output or "%s-%s.iso" % (name, system)
         work = tempfile.mkdtemp(prefix="kiwi-client-iso-", dir=os.environ.get("XDG_RUNTIME_DIR") or None)
         try:
             tc = make_tc(args)
@@ -5198,9 +5217,12 @@ def cmd_client(args):
         finally:
             shutil.rmtree(work, ignore_errors=True)
         util.say("%s: install media for %s (%s); a USB stick from it with any image writer. It installs from the "
-                 "Internet, wipes every disk of the computer, %s, and joins the network at its first start: within "
-                 "%d days, once" % (out, name, img, "takes the disk's passphrase from the stick" if secret is not None
-                                    else "asks for the disk's passphrase", days))
+                 "Internet, wipes %s, %s, and joins the network at its first start: within %d days, once"
+                 % (out, name, img, "every disk of the computer" if inst["disk"] == "all" else inst["disk"],
+                    "takes the disk's passphrase from the stick" if secret is not None
+                    else ("its disk opens by the rings from its first start" if policy else
+                          "its disk asks once for its key at its first start (the computer's page shows it), then "
+                          "the rings open it") if once else "asks for the disk's passphrase", days))
         return
     if args.action == "invite":         # the one-time command for a computer without kiwi-server, from the control node
         if not controlsync.remote_of(fleet.dir):

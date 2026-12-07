@@ -171,6 +171,83 @@ def desk_settings(block, managed=None, mode=None, rings=None, network_rings=()):
     return b
 
 
+# ---- how a desktop is installed (its install media read these; the owner, 7 Dec 2026: "what about others?
+# disk? network? and so on") -----------------------------------------------------------------
+INSTALL_DEFAULTS = {"system": "bluefin", "keymap": "us", "timezone": "", "lang": "en_US.UTF-8", "disk": "all",
+                    "disk_key": "network", "network": "dhcp"}
+_IP = r"(?:\d{1,3}\.){3}\d{1,3}"
+
+
+def desk_install(block, **changes):
+    """A desktop's `install:` block with these changes (None or absent: left as it is; "" back to its
+    default), checked: its system, keyboard, time zone, language, the disk it goes on (all: every disk
+    is wiped; a device path: that one alone), whose key opens the disk (network: the network's rings
+    from the first start, with a key for its screen on the page; own: a passphrase its person types
+    at the install), its network (dhcp, or a fixed address), a Wi-Fi to join and the IT department's
+    SSH key. KiwiError says what is wrong."""
+    from . import clientiso
+    b = dict(block or {})
+    inst = dict(b.get("install") or {}) if isinstance(b.get("install"), dict) else {}
+    for key, value in changes.items():
+        if value is None:
+            continue
+        value = value.strip() if isinstance(value, str) else value
+        if value in ("", {}, []) or value == INSTALL_DEFAULTS.get(key):
+            inst.pop(key, None)
+            continue
+        if key == "system" and value not in clientiso.SYSTEMS:
+            raise KiwiError("its system is one of %s" % ", ".join(sorted(clientiso.SYSTEMS)))
+        if key == "keymap" and not re.fullmatch(r"[a-z0-9-]{2,24}", value):
+            raise KiwiError("its keyboard is a layout's short name, like us, de or fr")
+        if key == "timezone" and not re.fullmatch(r"[A-Za-z0-9_+-]{1,32}(/[A-Za-z0-9_+-]{1,32}){0,2}", value):
+            raise KiwiError("its time zone is one like Europe/Berlin")
+        if key == "lang" and not re.fullmatch(r"[a-z]{2,3}_[A-Z]{2}(\.UTF-8)?", value):
+            raise KiwiError("its language is one like en_US.UTF-8 or de_DE.UTF-8")
+        if key == "disk" and value != "all" and not re.fullmatch(r"/dev/(disk/by-id/)?[A-Za-z0-9._:-]{2,80}", value):
+            raise KiwiError("its disk is all (every disk of the computer) or one device, like /dev/nvme0n1")
+        if key == "disk_key" and value not in ("network", "own"):
+            raise KiwiError("its disk opens with the network's key and rings (network) or a passphrase of its own (own)")
+        if key == "network":
+            if value != "dhcp":
+                if not isinstance(value, dict) or not re.fullmatch(_IP + r"/\d{1,2}", str(value.get("address") or "")) \
+                        or not re.fullmatch(_IP, str(value.get("gateway") or "")):
+                    raise KiwiError("its network is dhcp, or a fixed address with its router: 192.168.1.40/24 and 192.168.1.1")
+                dns = value.get("dns") or []
+                if isinstance(dns, str):
+                    dns = [x for x in re.split(r"[\s,]+", dns) if x]
+                if not all(re.fullmatch(_IP, str(x)) for x in dns):
+                    raise KiwiError("its name servers are addresses, like 192.168.1.1")
+                value = {"address": value["address"], "gateway": value["gateway"], **({"dns": list(dns)} if dns else {})}
+        if key == "wifi":
+            if not isinstance(value, dict) or not value.get("ssid"):
+                raise KiwiError("a Wi-Fi has its name")
+            ssid, pw = str(value.get("ssid")), str(value.get("password") or "")
+            if len(ssid) > 32 or re.search(r"[\"'\\\n]", ssid):
+                raise KiwiError("the Wi-Fi's name is up to 32 characters, without quotes")
+            if pw and (not 8 <= len(pw) <= 63 or re.search(r"[\"'\\\n]", pw)):
+                raise KiwiError("the Wi-Fi's password is 8 to 63 characters, without quotes")
+            value = {"ssid": ssid, **({"password": pw} if pw else {})}
+        if key == "admin_key":
+            if "\n" in value or not re.match(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) [A-Za-z0-9+/=]+( [^\"]*)?$", value):
+                raise KiwiError("the IT department's key is one SSH public key, like ssh-ed25519 AAAA… it@company")
+        if key not in ("system", "keymap", "timezone", "lang", "disk", "disk_key", "network", "wifi", "admin_key"):
+            raise KiwiError("a desktop's install has no setting %s" % key)
+        inst[key] = value
+    if inst:
+        b["install"] = inst
+    else:
+        b.pop("install", None)
+    return b
+
+
+def install_of(block, fleet_timezone=""):
+    """A desktop's install settings, every one filled in: its own, else the defaults."""
+    inst = (block or {}).get("install") if isinstance((block or {}).get("install"), dict) else {}
+    out = dict(INSTALL_DEFAULTS, **{k: v for k, v in inst.items() if v not in (None, "")})
+    out["timezone"] = out.get("timezone") or fleet_timezone or "UTC"
+    return out
+
+
 def where(machines, desks=()):
     """Where each machine and desktop stands, worked out from where it reports from (the owner, 2 Dec
     2026: "as dynamic as possible", because nodes move too). Each agent reports its router's card,

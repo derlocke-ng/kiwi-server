@@ -85,7 +85,10 @@ class TestClientProfileAndOrders(unittest.TestCase):
                        .replace("/etc/dconf", self.t + "/sys/dconf")
                        .replace("/etc/kiwi-killswitch", self.t + "/sys/kiwi-killswitch")
                        .replace("/usr/local/sbin/kiwi-killswitchd", self.t + "/bin/kiwi-killswitchd")
-                       .replace("/run/kiwi-client", self.t + "/run/kiwi-client"))
+                       .replace("/run/kiwi-client", self.t + "/run/kiwi-client")
+                       .replace("/etc/kiwi-client-disk.once", self.t + "/disk.once")
+                       .replace("/proc/sys/kernel/random/boot_id", self.t + "/boot_id"))
+        w("boot_id", "boot-1\n")
         for path in ("/etc/", "/usr/local/share", "/var/lib/"):
             self.assertNotIn(path, self.script.replace(self.t, ""), "a system path left in the script under test")
 
@@ -213,6 +216,59 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertIn("192.168.2.30", self.read("state/unlock.json"))
         self.assertIn("sudo kiwi-client-agent bind", self.read("logged"))
         self.assertNotIn("luks bind", self.read("clevis"))                 # nothing bound without the person
+
+    def test_the_networks_disk_key_replaces_the_sticks_and_binds_the_rings(self):
+        """install: disk_key: network (the default): the stick's one-time key is replaced by the network's
+        key from the profile, and the disk is bound to the rings with it: nobody types anything."""
+        import base64
+        import hashlib
+        self.clevis_stub()
+        self.w("disk.once", "the-sticks-key", 0o600)
+        # cryptsetup on /dev/vda3: which keys open it, in a file; added and removed keys written down
+        self.w("keys", "the-sticks-key\n")
+        self.w("bin/cryptsetup", 'echo "cryptsetup $*" >> %(t)s/crypt\n'
+               'case $1 in open) grep -qxF "$(cat "$4")" %(t)s/keys ;;\n'
+               ' luksAddKey) grep -qxF "$(cat "$3")" %(t)s/keys && { cat "$5"; echo; } >> %(t)s/keys ;;\n'
+               ' luksRemoveKey) grep -vxF "$(cat "$3")" %(t)s/keys > %(t)s/keys.new; mv %(t)s/keys.new %(t)s/keys ;; esac\n'
+               % {"t": self.t}, 0o755)
+        policy = '{"t":1,"pins":{"tang":[{"url":"http://192.168.2.30:7500"}]}}'
+        body = self.profile.decode().replace("ca ", "unlock %s\ndisk_key the-networks-key\nca " % base64.b64encode(policy.encode()).decode(), 1).encode()
+        self.w("profile", body.decode())
+        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
+        self.answer("profile " + hashlib.sha256(body).hexdigest())
+        self.run_agent()
+        self.assertEqual(self.read("keys").split(), ["the-networks-key"])     # the stick's key opens nothing any more
+        self.assertFalse(os.path.exists(os.path.join(self.t, "disk.once")))
+        self.assertIn("luks bind -y -k - -d /dev/vda3 sss", self.read("clevis"))
+        self.assertEqual(self.read("bind-key"), "the-networks-key")
+        self.assertEqual(self.read("state/unlock.slot").strip(), "2")
+        self.assertIn("opens by the network's rings", self.read("logged"))
+        self.assertNotIn("sudo kiwi-client-agent bind", self.read("logged"))  # nobody is asked to
+
+    def test_a_disk_waits_for_its_next_start_when_clevis_comes_with_it(self):
+        """Bluefin: clevis is layered first and counts from the next start; the bind is not tried again
+        before it, and then without anyone."""
+        import base64
+        import hashlib
+        self.clevis_stub()
+        self.w("bin/cryptsetup", "exit 0\n", 0o755)
+        real = self.read("bin/clevis")
+        self.w("bin/clevis", 'echo "clevis $*" >> %s/clevis-tries\nexit 1\n' % self.t, 0o755)       # not there yet
+        policy = '{"t":1,"pins":{"tang":[{"url":"http://192.168.2.30:7500"}]}}'
+        body = self.profile.decode().replace("ca ", "unlock %s\ndisk_key the-networks-key\nca " % base64.b64encode(policy.encode()).decode(), 1).encode()
+        self.w("profile", body.decode())
+        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
+        self.answer("profile " + hashlib.sha256(body).hexdigest())
+        self.run_agent()
+        self.assertEqual(self.read("state/bind.boot").strip(), "boot-1")
+        self.assertEqual(self.read("state/unlock.slot"), "")
+        self.run_agent()                                                    # the same start: not tried again
+        self.assertEqual(self.read("bind.log").count("bind"), 0)
+        self.w("bin/clevis", real, 0o755)                                   # the next start: clevis is there
+        self.w("boot_id", "boot-2\n")
+        self.run_agent()
+        self.assertEqual(self.read("state/unlock.slot").strip(), "2")
+        self.assertEqual(self.read("bind-key"), "the-networks-key")
 
     def test_a_bound_disk_follows_its_policy_without_a_passphrase(self):
         self.clevis_stub()

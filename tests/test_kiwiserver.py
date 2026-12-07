@@ -8871,6 +8871,21 @@ class TestManage(Base):
         self.assertEqual(util.read_text(os.path.join(net, "kiwi-mesh-b.key")), "KEY10.9.0.2")
         self.assertIn("Address=10.8.0.2/32", util.read_text(os.path.join(net, "50-kiwi-mesh-a.network")))
 
+    def test_a_second_master_puts_the_vpn_servers_settings_in_its_own_range(self):
+        """The network's VPN server settings are written for its range; a second master in use puts them at the same
+        places in its own (lab, 7 Dec 2026: gateb gave its first client 10.59.0.2, an address of the other range)."""
+        vs = {"server_ip": "10.8.0.1", "wg_subnet": "10.8.0.0/24", "wg_default_address": "10.8.0.x",
+              "groups": {"family": {"subnet": "10.8.5.0/24", "reach": ["apps"]}}}
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16", "vpn-server": vs}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
+        cli.master_range_settings(f, f.hosts["gate-b"])
+        got = f.hosts["gate-b"].role_settings_raw["vpn-server"]
+        self.assertEqual((got["server_ip"], got["wg_subnet"], got["wg_default_address"], got["groups"]["family"]["subnet"]),
+                         ("10.9.0.1", "10.9.0.0/24", "10.9.0.x", "10.9.5.0/24"))
+        cli.master_range_settings(f, f.hosts["gate"])                      # the first master: as written
+        self.assertEqual(f.hosts["gate"].role_settings_raw["vpn-server"]["server_ip"], "10.8.0.1")
+
     def test_each_masters_pihole_answers_in_its_own_range(self):
         """docs/design/two-masters.md: names answered by the master asked. The second master's records carry each
         machine's address in its own range; the first master's stay as they are."""

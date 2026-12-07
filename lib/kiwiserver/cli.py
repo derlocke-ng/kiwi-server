@@ -477,6 +477,7 @@ class Renderer:
             raise KiwiError("%s: %s" % (host.name, "role is missing" if not host.role else "unknown role %r (known: %s)"
                                         % (host.role, ", ".join(sorted(self.roles)))))
         mesh_settings(self.fleet, host)
+        master_range_settings(self.fleet, host)
         with reachmod.own(host.name):       # a machine's own settings, resolved: its own reads
             rolesmod.resolve_settings(role, host, self.ms)
             # its own copy: resolved values can be a module's default or the fleet file's block itself,
@@ -5029,6 +5030,49 @@ def records_for_master(fleet, master, records):
         if a and b:
             swap[a] = b
     return [(swap.get(ip, ip), name) for ip, name in records]
+
+
+def _in_range(value, frm, to):
+    """An address, a range or a pattern like 10.8.0.x of the network `frm` at the same place in `to`."""
+    v = str(value)
+    tail = ""
+    if v.endswith(".x"):
+        v, tail = v[:-2] + ".0", ".x"
+    addr, slash, bits = v.partition("/")
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return value
+    if ip not in frm:
+        return value
+    moved = to.network_address + (int(ip) - int(frm.network_address))
+    out = str(moved) + (slash + bits if slash else "")
+    return out[:-2] + tail if tail else out
+
+
+def master_range_settings(fleet, host):
+    """A second master in use (docs/design/two-masters.md) has a range of its own, while the network's VPN server
+    settings (its address, the clients' range, the groups' ranges) are written for the network's: they are put
+    at the same places in its own range. What its own block says wins."""
+    raw = host.role_settings_raw or {}
+    if host.role != "master" or host.standby_of or len(fleet.masters()) < 2:
+        return
+    try:
+        frm, to = ipaddress.ip_network(fleet.mesh_default(), strict=False), ipaddress.ip_network(fleet.mesh_of(host), strict=False)
+    except ValueError:
+        return
+    if frm == to:
+        return
+    own = ((host.overrides.get(host.role) or {}).get("vpn-server") or {})
+    vs = dict(raw.get("vpn-server") or {})
+    for key in ("server_ip", "wg_subnet", "wg_default_address"):
+        if key in vs and key not in own:
+            vs[key] = _in_range(vs[key], frm, to)
+    if isinstance(vs.get("groups"), dict) and "groups" not in own:
+        vs["groups"] = {g: (dict(v, subnet=_in_range(v.get("subnet"), frm, to)) if isinstance(v, dict) and v.get("subnet") else v)
+                        for g, v in vs["groups"].items()}
+    raw["vpn-server"] = vs
+    host.role_settings_raw = raw
 
 
 def conf_stem(fleet, master, name):

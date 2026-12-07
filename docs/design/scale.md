@@ -82,7 +82,8 @@ when an apply waits for it. Later the same message carries the machine's state (
 look asks over SSH today), so 70 machines cost the control node 70 small messages instead
 of 70 logins.
 
-The machine does not apply itself. An apply is more than the role script: the control node
+(Changed on 7 December 2026: machines apply themselves, see [engine.md](engine.md). What
+follows is why they did not.) The machine does not apply itself. An apply is more than the role script: the control node
 also binds the disk to its rings, signs the SSH host certificate and tells the backup
 servers, and those need keys only the control node holds. So the machine says "I am up",
 and the control node applies.

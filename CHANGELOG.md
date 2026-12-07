@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **What waits for a machine's update window is named by its part.** The page said `kn-nginx
+  restarts in its update window`; it now says `reverse-proxy`, the part's module name, as every
+  list of a machine's parts does. The control node keeps which part each container is of with
+  the machine's checksums.
+
 ## 2.335.0 — machines keep themselves current; Add a machine as one flow; no secret onto a plain disk
 
 - **Machines keep themselves current.** Until now every change waited for someone to apply it,

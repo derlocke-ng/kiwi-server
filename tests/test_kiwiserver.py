@@ -17209,7 +17209,7 @@ class TestFirstRunPage(StoreBase):
         pending = os.path.join(m, "restart-pending")            # (and, told to hold, what it would have restarted)
         write(stack, '#!/bin/sh\ncase $1 in\nheld) rm -f %(p)s; echo now >> %(m)s/heldnow; exit 0 ;;\napply) ;;\n*) exit 9 ;;\nesac\n'
                      'echo "$2" >> %(m)s/applied\necho "${KS_HOLD_RESTARTS:-0}" >> %(m)s/hold\n'
-                     '[ "${KS_HOLD_RESTARTS:-0}" = 1 ] && echo km-test > %(p)s\n'
+                     '[ "${KS_HOLD_RESTARTS:-0}" = 1 ] && printf "km-pihole\\nkm-unknown\\n" > %(p)s\n'
                      '[ -f "$2/stack.sh" ] && [ -f "$2/docker-compose.yml" ] || exit 8\nexit "$(cat %(m)s/rc 2>/dev/null || echo 0)"\n'
                      % {"m": m, "p": pending})
         os.chmod(stack, 0o755)
@@ -17264,7 +17264,7 @@ class TestFirstRunPage(StoreBase):
         default("timezone", "Europe/Vienna")
         tick()
         self.assertEqual(util.read_text(os.path.join(m, "hold")).split()[-1], "1")
-        self.assertEqual(reported()["held"], ["km-test"])
+        self.assertEqual(reported()["held"], ["km-pihole", "km-unknown"])        # its containers, as the machine says
         tick()
         self.assertTrue(os.path.exists(pending))                # not its window yet: it waits
         window(-60, 10)                                         # its window, since a minute
@@ -17287,9 +17287,11 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("Keeps itself current: it runs what the network says for it.", body)
         default("timezone", "Europe/Vienna")
         tick()
-        self.assertEqual((self.c.engine()[name]["state"], self.c.engine()[name]["held"]), ("held", ["km-test"]))
+        # named by their parts, as every list of a machine's parts (the owner, 7 Dec 2026): km-pihole is the part dns
+        self.assertEqual((self.c.engine()[name]["state"], self.c.engine()[name]["held"]), ("held", ["dns", "km-unknown"]))
         home = self.ask("/", cookie=cookie)[1]
-        self.assertIn("km-test restarts in its update window (every day from ", home)
+        self.assertIn("dns, km-unknown restart in its update window (every day from ", home)
+        self.assertNotIn("km-pihole", home)
         self.assertIn('action="/hosts/%s/now"' % name, home)
         self.assertNotIn("Changes not applied yet", home)
         status, where, _c = self.ask("/hosts/%s/now" % name, {"csrf": csrf}, cookie=cookie)

@@ -24,6 +24,12 @@
   asked for again. A desktop whose master is a name could lose its VPN when the connection was made
   anew with the tunnel down: the master's address now goes into the connection and is followed.
   A renewed agent applies its profile once more. Agent 12.
+- **Update everything goes in steps.** The control page's *Update everything* runs
+  `apply --update --careful --reboot`: one machine after the other, the least important first and
+  the masters and the control node last. A machine whose system's update waits for a restart is
+  restarted, and the next one waits until it is back with its disk opened by its rings, the rings
+  it serves answering and its sites and services well. The first that is not well stops it, and
+  the message names the machines not touched. `--reboot` is new for `apply --careful`.
 
 - **A computer joins with a code, not a command.** The control page and the app show a person's
   computer its join code, like `control.papaya.home/7K2QX-M0PD9-RTA4H-PCW3N-B5E8G`, with a Copy

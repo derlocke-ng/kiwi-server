@@ -12163,7 +12163,7 @@ class TestControl(StoreBase):
             c.argv("rotate-ring", [], module="house; rm -rf /")
         self.assertEqual(c.argv("rotate")[-3:], ["rotate", self.f.path, "ssh"])
         with mock.patch.object(c, "fleet_info", lambda **_k: {"hosts": [{"name": "a"}]}):
-            self.assertEqual(c.argv("update")[-4:], ["apply", self.f.path, "--update", "a"])    # newer images into use
+            self.assertEqual(c.argv("update")[-6:], ["apply", self.f.path, "--update", "--careful", "--reboot", "a"])    # newer images into use, in steps
 
     def test_settings_are_saved_only_when_the_check_says_so(self):
         self.init()
@@ -12299,7 +12299,7 @@ class TestControl(StoreBase):
         with self.assertRaisesRegex(KiwiError, "no machines"):
             c.argv("update")
         util.write_text(os.path.join(c.run, "fleet.json"), json.dumps({"hosts": [{"name": "a"}, {"name": "b"}]}))
-        self.assertEqual(c.argv("update")[-5:], ["apply", c.fleet_path, "--update", "a", "b"])
+        self.assertEqual(c.argv("update")[-7:], ["apply", c.fleet_path, "--update", "--careful", "--reboot", "a", "b"])
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "a"}):
             self.assertEqual(c.argv("update")[-2:], ["b", "a"])               # the control node itself comes last
         with self.assertRaises(KiwiError):

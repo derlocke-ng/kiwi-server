@@ -1114,7 +1114,10 @@ class Control:
                 raise KiwiError("there are no machines yet")
             me = os.environ.get("KIWI_CONTROL_HOST")    # this node last: its own apply may restart this page
             names = [n for n in names if n != me] + [n for n in names if n == me]
-            return list(self.kiwi) + ["apply", self.fleet_path, "--update"] + names
+            # in steps (the owner, 7 Dec 2026): the least important first, each one's sites and services asked,
+            # restarted where its system waits for it and back with its disk open and its rings answering before
+            # the next; the first that is not well stops it (careful.py)
+            return list(self.kiwi) + ["apply", self.fleet_path, "--update", "--careful", "--reboot"] + names
         if action == "backup":              # the network's own copy: where the fleet file says, else every machine that is set up
             argv = list(self.kiwi) + ["backup", self.fleet_path]
             if self._backup_hosts():

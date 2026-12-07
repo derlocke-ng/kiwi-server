@@ -4133,6 +4133,22 @@ def cmd_apply(args):
                 raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, "; ".join(what), left))
             util.say("%s: %s, no service reports unhealthy%s" % (h.name, "its %s" % util.count(len(names), "site answers", "sites answer")
                                                             if names else "it has no site to ask", through))
+            if getattr(args, "reboot", False):
+                # its system's update waits for a restart: now, and the next machine waits until it is back with
+                # its disk open, its rings answering and its sites and services well (careful.py)
+                needs, boot = carefulmod.needs_restart(h, remote.reach(h))
+                if needs:
+                    util.say("%s: its system's update waits for a restart: restarting it" % h.name)
+                    carefulmod.restart_and_wait(h, lambda: remote.reach(h), boot)
+                    ports = carefulmod.ring_ports(h)
+                    bad = carefulmod.answers(h, remote.reach(h), names) + (
+                        carefulmod.answers(h, remote.reach(h), [], script="PORTS=%s\n%s" % (" ".join(ports), carefulmod.RINGS_SCRIPT))
+                        if ports else [])
+                    if bad:
+                        raise KiwiError("%s is back from its restart, and not well: %s. Stopped here. Not touched: %s"
+                                        % (h.name, ", ".join(dict.fromkeys(bad)), left))
+                    util.say("%s: back from its restart, its disk open%s, its sites and services well" % (
+                        h.name, ", its %s" % util.count(len(ports), "ring answers", "rings answer") if ports else ""))
         hosts_waves = []
     else:
         hosts_waves = apply_waves(fleet, roles, [h for h in hosts if h.name in scripts])
@@ -7702,6 +7718,9 @@ def build_parser():
                    help="every machine with changes not applied yet (its role script is another now), besides those named")
     s.add_argument("--at-once", type=int, metavar="N",
                    help="at most N machines at the same time (default: all that may go together)")
+    s.add_argument("--reboot", action="store_true",
+                   help="with --careful: a machine whose system's update waits for a restart is restarted, and the next "
+                        "one waits until it is back (its disk open, its rings answering, its sites and services well)")
     s.add_argument("--careful", action="store_true",
                    help="one machine after the other, the least important first; after each its sites are asked, and the "
                         "first that fails stops it. For a change nobody tried yet")

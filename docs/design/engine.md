@@ -50,7 +50,8 @@ on the folder (kiwi-stack reads a folder already: `kiwi-stack apply DIR`).
 | A change that | Happens |
 |---|---|
 | needs no part to restart (a name, an address, a certificate, a ring's address, a file a service reads again while it runs) | at once |
-| restarts a part | in the machine's update window, or at once when a person presses *Now* for that change on the page |
+| a person made to that machine's own settings | at once, restarts too: they asked for it there |
+| restarts a part as an effect of something else (another machine's change, a module's new version, a rotated key) | in the machine's update window (Sunday 03:30 unless set otherwise), or at once when a person presses *Now* for it on the page |
 | is the machine's first run | at once, all of it |
 
 kiwi-stack tells these apart already (what changed, what a service reads again, what must

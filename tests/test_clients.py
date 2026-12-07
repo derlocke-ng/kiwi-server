@@ -145,10 +145,19 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertEqual(self.read("run/installed-with-key"), KEY)          # the installer ran, the key on its stdin
         self.assertIn("its agent is version %d now" % (clientagent.VERSION + 1), self.read("logged"))
         self.assertFalse(os.path.exists(os.path.join(self.t, "state", "profile.sum")))   # the new one applies it once more
-        self.w("state/profile.sum", "x\n")
+        # a fetch that failed is asked for again with the next report, though the profile stays the same
+        self.w("state/profile.sum", hashlib.sha256(newer).hexdigest() + "\n")
+        self.w("agent.sign", "not-its-signature")
+        os.remove(os.path.join(self.t, "run", "installed-with-key"))
+        self.run_agent()
+        self.assertFalse(os.path.exists(os.path.join(self.t, "run", "installed-with-key")))
+        self.w("agent.sign", clientagent.agent_signature(KEY, "desk", installer.encode()))
+        self.run_agent()
+        self.assertEqual(self.read("run/installed-with-key"), KEY)
         # one not signed by the control node is left
         os.remove(os.path.join(self.t, "run", "installed-with-key"))
-        os.remove(os.path.join(self.t, "state", "profile.sum"))
+        if os.path.exists(os.path.join(self.t, "state", "profile.sum")):
+            os.remove(os.path.join(self.t, "state", "profile.sum"))
         self.w("agent.sign", clientagent.agent_signature("other", "desk", installer.encode()))
         self.run_agent()
         self.assertFalse(os.path.exists(os.path.join(self.t, "run", "installed-with-key")))
@@ -730,3 +739,33 @@ class TestClientAgent(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDiskPolicyIsSteady(unittest.TestCase):
+    def test_a_ring_that_signs_anew_does_not_change_the_policy(self):
+        """A ring signs its advertisement anew each time (ECDSA): the policy served stays the one kept while the
+        rings and their keys are the same (lab, 7 Dec 2026: a desktop bound its disk anew every five minutes)."""
+        import json
+        import tempfile
+        from unittest import mock
+        from kiwiserver import control as controlmod
+        d = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, d)
+
+        def policy(sig, payload="keys-1"):
+            return {"t": 1, "pins": {"tang": [{"url": "http://10.79.0.21:7500", "adv": {"payload": payload, "signatures": [{"signature": sig}]}}]}}
+        c = mock.Mock()
+        c.run, c.fleet_path, c.fleet_dir, c.kiwi = d, os.path.join(d, "fleet.yaml"), d, ["kiwi-server"]
+        fleet = mock.Mock()
+        answers = []
+
+        def run(*_a, **_k):
+            return mock.Mock(returncode=0, stdout=json.dumps(answers.pop(0)), stderr="")
+        with mock.patch.object(controlmod.subprocess, "run", run), \
+                mock.patch("kiwiserver.clientagent.names", lambda f: {"desk": {"unlock": {"rings": ["infra"]}}}):
+            answers.append(policy("sig-a"))
+            first = controlmod.Control._client_unlock(c, fleet, "desk")
+            answers.append(policy("sig-b"))                          # the same keys, signed anew
+            self.assertEqual(controlmod.Control._client_unlock(c, fleet, "desk"), first)
+            answers.append(policy("sig-c", payload="keys-2"))       # the ring has new keys: the new policy
+            self.assertEqual(controlmod.Control._client_unlock(c, fleet, "desk"), policy("sig-c", payload="keys-2"))

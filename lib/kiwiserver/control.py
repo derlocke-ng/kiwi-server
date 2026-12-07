@@ -222,6 +222,16 @@ class Gate:
                 self._c.notify_all()
 
 
+def _policy_shape(policy):
+    """A clevis policy without what changes each time a ring is asked: an advertisement's signatures (its
+    payload, the ring's keys, stays)."""
+    if isinstance(policy, dict):
+        return {k: (v.get("payload") if k == "adv" and isinstance(v, dict) else _policy_shape(v)) for k, v in policy.items()}
+    if isinstance(policy, list):
+        return [_policy_shape(x) for x in policy]
+    return policy
+
+
 class Control:
     def __init__(self, fleet_path, kiwi_cmd=None, status_minutes=10, watch_seconds=60, clock=time.time, run_dir=None):
         self.fleet_path = os.path.abspath(fleet_path)
@@ -2667,12 +2677,23 @@ class Control:
             got = json.loads(r.stdout) if r.returncode == 0 else None
         except ValueError:
             got = None
+        try:
+            kept = json.loads(util.read_text(keep))
+        except (OSError, ValueError):
+            kept = None
         if got:
+            # a ring signs its advertisement anew each time it is asked (ECDSA): the same keys, other bytes. The
+            # policy it is part of stays the one kept while its rings and their keys are the same, else every
+            # profile was another and the computer bound its disk anew every five minutes (lab, 7 Dec 2026)
+            if kept and _policy_shape(kept) == _policy_shape(got):
+                return kept
             os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
             util.write_text(keep, json.dumps(got) + "\n", 0o600)
             return got
         try:
-            return json.loads(util.read_text(keep))
+            if kept is None:
+                raise ValueError("none kept")
+            return kept
         except (OSError, ValueError):
             util.warn("control: the disk policy of %s: %s" % (name, ((r.stderr or "").strip().splitlines() or ["no answer"])[-1][:200]))
             return None

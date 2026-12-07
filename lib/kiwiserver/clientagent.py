@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 10
+VERSION = 11
 ORDERS = ("update", "profile")     # what a client's agent takes; nothing else, never a command
 
 FACTS = r'''
@@ -437,7 +437,9 @@ profile() {     # the profile from the control node, signed with this computer's
         NETWORK=$(sed -n 's/^network //p' "$p" | tr -cd 'a-z0-9-'); NETWORK=${NETWORK:-kiwi}
         if apply "$p"; then echo "$sum" > "$st/profile.sum"; say "its profile is applied (${sum:0:12})"; fi
         av=$(sed -n 's/^agent_version //p' "$p" | tr -cd '0-9')
-        if [ -n "$av" ] && [ "$av" -gt "$VERSION" ]; then renew "$av"; fi
+        # the newer agent its profile names: asked for now, and with every report until it runs (a fetch that
+        # failed once, the control node restarting, was not asked again while the profile stayed the same)
+        if [ -n "$av" ] && [ "$av" -gt "$VERSION" ]; then echo "$av" > "$st/agent.want"; renew "$av"; else rm -f "$st/agent.want"; fi
     fi
     rm -f "$p" "$h"
 }
@@ -498,6 +500,8 @@ if [ "$out" = 200 ]; then
     if [ -n "$want" ] && [ "$want" != "$(cat "$st/profile.sum" 2>/dev/null)" ]; then profile
     elif [ -s "$st/unlock.slot" ] && [ -s "$st/unlock.json" ] && [ "$(sha256sum < "$st/unlock.json" | cut -d' ' -f1)" != "$(cat "$st/unlock.sum" 2>/dev/null)" ]; then
         unlocked "$(cat "$st/unlock.json")"      # a new policy that waited for its rings
+    elif [ "$(tr -cd '0-9' < "$st/agent.want" 2>/dev/null)" -gt "$VERSION" ] 2>/dev/null; then
+        renew "$(tr -cd '0-9' < "$st/agent.want")"
     elif [ -s "$st/disk.key" ] && [ -s "$st/unlock.json" ] && [ ! -s "$st/unlock.slot" ] \
             && [ "$(cat "$st/bind.boot" 2>/dev/null)" != "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ]; then
         disk_network                            # the bind that waited for this start (clevis layered before it)

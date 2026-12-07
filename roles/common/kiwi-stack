@@ -204,8 +204,17 @@ quiet_conmon() { grep -v -E 'conmon\[[0-9]+\]: conmon [0-9a-f]+ <nwarn>: Failed 
 # server on a master): one route via that container's address on the stack bridge.
 # The bridge comes and goes with the stack, so the route is set after every start.
 mesh_route() {
-    [[ -n ${STACK_MESH_VIA:-} && -n ${STACK_MESH_SUBNET:-} ]] || return 0
-    ip route replace "$STACK_MESH_SUBNET" via "$STACK_MESH_VIA" 2>/dev/null || true
+    [[ -n ${STACK_MESH_SUBNET:-} ]] || return 0
+    if [[ -n ${STACK_MESH_VIA:-} ]]; then
+        ip route replace "$STACK_MESH_SUBNET" via "$STACK_MESH_VIA" 2>/dev/null || true
+        return 0
+    fi
+    # no VPN client in the stack (the machine's own WireGuard, kiwi-modules' mesh part): a route into the container it
+    # had goes, or it wins over the machine's interface and the mesh is out of reach (lab, 7 Dec 2026)
+    local r
+    while read -r r; do
+        [[ -n $r ]] && ip route del $r 2>/dev/null || true      # (split on purpose: the route's words)
+    done < <(ip route show "$STACK_MESH_SUBNET" 2>/dev/null | grep -E ' dev (podman|knet|br-|docker)[^ ]*' || true)
 }
 misrouted() {
     # A container the machine cannot reach on its own stack network: a route for its address

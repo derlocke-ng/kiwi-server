@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Two masters, both in use** (docs/design/two-masters.md): the fleet takes several masters, each
+  with its own mesh range (`master.mesh_subnet`; ranges that overlap are refused). A second master's
+  VPN server settings are put in its own range. `enroll` gives every machine and device a place on
+  each (`NAME.conf`, `NAME@MASTER.conf`). The new `mesh` part (kiwi-modules 0.150.0) gives a node the
+  machine's own kernel WireGuard interface per master, instead of the VPN client's tunnel; each
+  master's Pi-hole answers in its own range; a desktop gets a second connection (agent 14). In the
+  lab a site on a node was reached by name through either master while the other was off.
+- **A fixed address gets the router as its name server** when the fleet file names none (a machine
+  taken over with a fixed address resolved no name).
+
 - **Backups: game servers pause, the download station is kept, databases are dumped** (the owner's
   answers of 7 Dec 2026). A game server is paused while its worlds are read, so a world is never
   copied half saved; the snapshots from before, made with the servers running, still restore. The

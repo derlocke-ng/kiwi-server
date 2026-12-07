@@ -22,7 +22,7 @@ FRESH = 150         # seconds a report counts as how the machine is now (it come
 SKEW = 300          # seconds a report's own time may be off the control node's
 LIMIT = 512 * 1024  # bytes of a report
 
-ORDERS = ("restart", "start", "stop", "update", "held")    # what the agent takes; nothing else, never a command
+ORDERS = ("restart", "start", "stop", "update", "held", "again")   # what the agent takes; nothing else, never a command
 ORDER_AGE = 900     # seconds an order counts; older ones are answered "too old" and not run
 
 SCRIPT = r'''#!/bin/bash
@@ -58,6 +58,8 @@ orders() {      # the control node's answer: lines "order ID WHAT TARGET AT SIGN
                 [ $rc = 0 ] && said="started (journalctl -u kiwi-order-$id)" ;;
             held)       # what waits for the update window restarts now: a person said so
                 said=$(timeout 600 "${KIWI_STACK_BIN:-/usr/local/bin/kiwi-stack}" held 2>&1); rc=$? ;;
+            again)      # pieces that failed three times are tried once more: a person said so
+                rm -f "${KIWI_ENGINE_DIR:-/var/lib/kiwi-server/engine}/failed"; said="it tries them again"; rc=0 ;;
             *) echo "kiwi-done $id 2 not an order this agent takes: $what" >> "$st/told"; continue ;;
         esac
         logger -t kiwi-agent "order $id from the control node: $what $target: exit $rc"
@@ -104,6 +106,24 @@ in_window() {   # "Sun,Sat@03:30+90": is it one of those days, within that many 
     done
     return 1
 }
+whole() {       # DIR PREV: does DIR bring another role than the folder PREV that runs, or the first one?
+    [ -f "$1/role.sh" ] || return 1
+    [ -n "$2" ] && [ -s "$eng/$2/role.sum" ] && [ "$(cat "$1/role.sum" 2>/dev/null)" = "$(cat "$eng/$2/role.sum")" ] && return 1
+    return 0
+}
+run_pieces() {  # DIR PREV HOLD: the whole role when the machine's own part is another, else its stack alone
+    if whole "$1" "$2"; then
+        echo "kiwi-agent: the whole role (the machine's own part is another than before, or this is its first)"
+        KS_HOLD_RESTARTS=$3 ${KIWI_ROLE_BASH:-bash} "$1/role.sh" --force || return $?
+        # the agent itself, as this release has it: it takes this script's place, and the next run is the new one
+        if [ -f "$1/role/agent.sh" ] && [ -f "$1/role/agent.key" ]; then
+            ${KIWI_ROLE_BASH:-bash} "$1/role/agent.sh" < "$1/role/agent.key" || return $?
+        fi
+    else
+        [ -x "$stack" ] || { echo "kiwi-stack is not on this machine, and these pieces bring no role"; return 1; }
+        KS_HOLD_RESTARTS=$3 "$stack" apply "$1"
+    fi
+}
 engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW WINDOW SIGNATURE"
     local kind plain secret at how window sign want now tries new rc prev x applied=0 hold=0
     while read -r kind plain secret at how window sign; do
@@ -126,19 +146,19 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
         [ "$tries" -ge 3 ] && return 0          # these failed three times: it waits for other ones
         new="$eng/$plain-$secret"
         rm -rf "$new.new"; mkdir -m 0700 "$new.new" || return 0
+        prev=""; [ -s "$eng/current" ] && prev=$(tr ' ' '-' < "$eng/current")
         engine_said=""; rc=1
         if fetch plain "$plain" "$eng/plain.tgz" && fetch secret "$secret" "$eng/secret.tgz"; then
             if tar -xzf "$eng/plain.tgz" -C "$new.new" --no-same-owner 2>/dev/null \
                     && tar -xzf "$eng/secret.tgz" -C "$new.new" --no-same-owner 2>/dev/null; then
                 applied=1; rc=0
-                KS_HOLD_RESTARTS=$hold "$stack" apply "$new.new" > "$eng/last.log" 2>&1 || rc=$?
-                [ "$rc" = 0 ] || engine_said="kiwi-stack apply ended with $rc: $(tail -n 1 "$eng/last.log" | tr -d '\r' | cut -c1-160)"
+                run_pieces "$new.new" "$prev" "$hold" > "$eng/last.log" 2>&1 || rc=$?
+                [ "$rc" = 0 ] || engine_said="applying them ended with $rc: $(tail -n 1 "$eng/last.log" | tr -d '\r' | cut -c1-160)"
             else
                 engine_said="the pieces did not unpack"
             fi
         fi
         rm -f "$eng"/plain.tgz* "$eng"/secret.tgz*
-        prev=""; [ -s "$eng/current" ] && prev=$(tr ' ' '-' < "$eng/current")
         if [ "$rc" = 0 ]; then
             rm -rf "$new"; mv "$new.new" "$new"
             echo "$plain $secret" > "$eng/current.new" && mv -f "$eng/current.new" "$eng/current"
@@ -149,16 +169,21 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
             done
             logger -t kiwi-agent "runs the pieces $plain $secret"
         else
-            rm -rf "$new.new"
             # only an apply that ran and failed counts as a try: pieces that could not be fetched (the control
             # node locked or away, a proxy in between) are asked for again with the next report
             [ "$applied" = 1 ] && tries=$((tries + 1))
             echo "$plain $secret $tries $engine_said" > "$eng/failed"
             logger -t kiwi-agent "the pieces $plain $secret did not apply: $engine_said"
-            # an apply that stopped halfway: back to the folder it ran before, which is still here
+            # an apply that stopped halfway: back to the folder it ran before, which is still here (its whole
+            # role, when the ones that failed brought another)
             if [ "$applied" = 1 ] && [ -n "$prev" ] && [ -f "$eng/$prev/stack.sh" ]; then
-                "$stack" apply "$eng/$prev" >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
+                if whole "$new.new" "$prev" && [ -f "$eng/$prev/role.sh" ]; then
+                    ${KIWI_ROLE_BASH:-bash} "$eng/$prev/role.sh" --force >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
+                elif [ -x "$stack" ]; then
+                    "$stack" apply "$eng/$prev" >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
+                fi
             fi
+            rm -rf "$new.new"
         fi
         engine_ran=1
         return 0
@@ -184,7 +209,8 @@ else
     timeout 45 bash "$d/facts.sh" > "$body" 2>/dev/null
     # what the orders came to, since the last report the control node took
     [ -s "$st/told" ] && cat "$st/told" >> "$body"
-    # the pieces it runs, and the ones that did not apply
+    # the pieces it runs, and the ones that did not apply (agent 2: it runs the whole role its pieces bring)
+    echo "kiwi-engine agent 2" >> "$body"
     [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
     [ -s "$eng/failed" ] && echo "kiwi-engine failed $(cat "$eng/failed")" >> "$body"
     [ -s "$pending" ] && echo "kiwi-engine held $(tr '\n' ' ' < "$pending")" >> "$body"
@@ -203,7 +229,7 @@ if [ "$out" = 200 ]; then
     : > "$st/told"                  # it has them
     orders "$resp"
     engine_ran=""
-    [ -x "$stack" ] && engine "$resp"
+    engine "$resp"      # (a machine from its install media has no kiwi-stack yet: its first pieces bring the role)
     # what was held restarts in this machine's update window
     if [ -x "$stack" ] && [ -s "$pending" ] && in_window "$(cat "$eng/window" 2>/dev/null)"; then
         logger -t kiwi-agent "the update window: what was held restarts ($(tr '\n' ' ' < "$pending"))"
@@ -348,20 +374,29 @@ def fresh_report_at(folder, name, now=None):
         return None
 
 
+def install_text(fleet, host, ms):
+    """What puts the agent on a machine (a script for root, the agent's key on its input), or None for a
+    network without a control node: nobody to report to, nothing is asked of the machine."""
+    where = url(fleet, ms)
+    if not where:
+        return None
+    ca = util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))
+    from . import clientagent
+    return INSTALL % {"dir": DIR, "url": where, "name": host.name, "ca": ca if ca.endswith("\n") else ca + "\n",
+                      "salt": clientagent.salt(fleet),
+                      "facts": facts.SCRIPT, "path": SCRIPT_PATH, "script": SCRIPT, "unit": UNIT,
+                      "service": SERVICE, "timer": TIMER, "last": LAST_SERVICE}
+
+
 def after_apply(fleet, host, tgt, ms, runner=None):
     """The machine's agent: installed with its key and where to report, when the network has a
     control node."""
     run = runner or remote.run
     try:
+        script = install_text(fleet, host, ms)
+        if not script:                  # (an agent left from before logs once that nobody answers)
+            return
         where = url(fleet, ms)
-        if not where:                   # a network without a control node: nobody to report to, nothing is asked
-            return                      # of the machine (an agent left from before logs once that nobody answers)
-        ca = util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))
-        from . import clientagent
-        script = INSTALL % {"dir": DIR, "url": where, "name": host.name, "ca": ca if ca.endswith("\n") else ca + "\n",
-                            "salt": clientagent.salt(fleet),
-                            "facts": facts.SCRIPT, "path": SCRIPT_PATH, "script": SCRIPT, "unit": UNIT,
-                            "service": SERVICE, "timer": TIMER, "last": LAST_SERVICE}
         run(tgt, script, key(fleet, host).encode())
         util.say("%s: reports to %s every minute" % (host.name, where))
     except (KiwiError, OSError) as e:

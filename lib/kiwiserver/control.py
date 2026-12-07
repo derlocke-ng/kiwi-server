@@ -246,6 +246,7 @@ class Control:
         self._boots = {}                      # machine -> the boot its last report came from
         self._reported_at = {}                # machine -> when its last report was taken
         self._engine_said = {}                # machine -> what its last kept report said of its pieces (pieces.said)
+        self._noted = {}                      # machine -> the pieces it runs that the fleet's memory knows of (_note_runs)
         self._pieces_making = threading.Lock()    # the machines' pieces: one making at a time (publish)
         self._pieces_stamp = None             # the network as it was when they were made last
         self._pieces_failed = -1e9            # when a making of them failed last (time.monotonic)
@@ -2865,7 +2866,7 @@ class Control:
         kinds = clientagent.ORDERS if client else agent.ORDERS
         if what not in kinds:
             raise KiwiError("%s takes %s, not %r" % ("a computer's agent" if client else "an agent", ", ".join(kinds), what))
-        target = "-" if client or what in ("update", "held") else str(target or "")
+        target = "-" if client or what in ("update", "held", "again") else str(target or "")
         if target != "-" and not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$", target):
             raise KiwiError("which service? (a container of the machine, like kn-vault)")
         o = {"id": "%x-%s" % (int(self.clock()), pysecrets.token_hex(4)), "host": host, "what": what, "target": target,
@@ -2981,6 +2982,7 @@ class Control:
             return None
         self._engine_said[name] = engine
         self._reported_at[name] = self.clock()
+        self._note_runs(name, engine)
         os.makedirs(self.reports_dir, mode=0o700, exist_ok=True)
         path = os.path.join(self.reports_dir, name + ".txt")
         tmp = "%s.%d.tmp" % (path, threading.get_ident())
@@ -2995,6 +2997,34 @@ class Control:
             # it is back (or started anew): look at it now, from its report, and give it what waited
             threading.Thread(target=self._back, args=(name,), daemon=True).start()
         return None
+
+    def _note_runs(self, name, engine):
+        """A machine says it runs the pieces made for it, its whole role among them: it has what an apply of
+        that role script would have given it, and the network remembers so (when, and the script's
+        fingerprints: `list` no longer counts it as changed, and a later apply knows what it has)."""
+        from . import fleetstate, pieces
+        runs = (engine or {}).get("runs")
+        if not runs or (engine.get("agent") or 0) < pieces.WHOLE_AGENT or self._noted.get(name) == tuple(runs):
+            return
+        sums = pieces.read_sums(self.pieces_dir, name) or {}
+        if (sums.get("plain"), sums.get("secret")) != tuple(runs) or not sums.get("print"):
+            return
+
+        def note(state):
+            if (state.get("rendered") or {}).get(name) == sums["print"] and name in (state.get("applied") or {}):
+                return
+            state.setdefault("rendered", {})[name] = sums["print"]
+            state.setdefault("rendered_system", {})[name] = sums.get("system") or ""
+            state.setdefault("applied", {})[name] = int(self.clock())
+        try:
+            fleetstate.change(self.fleet_dir, note)
+            self._noted[name] = tuple(runs)
+            try:                    # what the fleet remembers is another: the page's list of machines is read anew
+                os.remove(os.path.join(self.run, "fleet.json"))
+            except OSError:
+                pass
+        except (OSError, ValueError) as e:
+            util.warn("control: %s runs its pieces, and that could not be noted: %s" % (name, e))
 
     def _back(self, name):
         with self._book:

@@ -17169,6 +17169,13 @@ class TestFirstRunPage(StoreBase):
         cookie, csrf = self.made()
         fleet = config.Fleet.load(self.c.fleet_path)
         name = next(h.name for h in fleet.hosts.values() if h.role == "master")
+        # a machine at home is the control node (the page of this test stands for it): the agents report there
+        home = next(h for h in fleet.hosts.values() if h.role != "master")
+        path = os.path.realpath(self.c.fleet_path)
+        mods = list((home.role_settings_raw or {}).get("modules") or [])
+        util.write_text(path, fleettext.put(util.read_text(path), ["hosts", home.name, home.role, "modules"], mods + ["control"]), 0o600)
+        fleet = config.Fleet.load(self.c.fleet_path)
+        self.assertEqual(agentmod.control_host(fleet).name, home.name)
         key = agentmod.key(fleet, fleet.hosts[name])
         self.c.publish(wait=True)
         first = pieces.read_sums(self.c.pieces_dir, name)
@@ -17213,10 +17220,17 @@ class TestFirstRunPage(StoreBase):
                      '[ -f "$2/stack.sh" ] && [ -f "$2/docker-compose.yml" ] || exit 8\nexit "$(cat %(m)s/rc 2>/dev/null || echo 0)"\n'
                      % {"m": m, "p": pending})
         os.chmod(stack, 0o755)
+        # the whole role its pieces bring (role.sh there) and what installs the agent anew: stood in for as
+        # well. A role counts as an apply of its folder (the stack's steps are among its own)
+        rolebash = os.path.join(m, "role-bash")
+        write(rolebash, '#!/bin/sh\ncase $1 in\n*/role/agent.sh) cat > %(m)s/agent-key; echo "$1" >> %(m)s/agents; exit 0 ;;\n'
+                        '*/role.sh) [ "$2" = --force ] || exit 7; echo "${1%%/role.sh}" >> %(m)s/roles; exec %(s)s apply "${1%%/role.sh}" ;;\n'
+                        'esac\nexit 9\n' % {"m": m, "s": stack})
+        os.chmod(rolebash, 0o755)
 
         def tick():
             env = dict(os.environ, KIWI_AGENT_DIR=d, KIWI_AGENT_STATE=st, KIWI_ENGINE_DIR=eng, KIWI_STACK_BIN=stack, KIWI_AGENT_RUN=run,
-                       KIWI_PENDING_FILE=pending)
+                       KIWI_PENDING_FILE=pending, KIWI_ROLE_BASH=rolebash)
             subprocess.run(["bash", agent], env=env, check=True, capture_output=True)
             self.c._reported_at.pop(name, None)                 # (the page keeps one report in ten seconds, or one that says other pieces)
 
@@ -17229,8 +17243,36 @@ class TestFirstRunPage(StoreBase):
         def reported():
             return pieces.said(util.read_text(os.path.join(self.c.reports_dir, name + ".txt")))
 
+        def whole():
+            try:
+                return util.read_text(os.path.join(m, "roles")).split()
+            except OSError:
+                return []
+
+        # its pieces are its whole role: the role script reads every file from the folder (none inside it),
+        # kiwi-stack and its library come along, and so does what installs the agent as this release has it
+        with tarfile.open(fileobj=io.BytesIO(opened)) as t:
+            role = t.extractfile("role.sh").read().decode()
+            self.assertIn("role/agent.sh", t.getnames())
+            self.assertEqual(t.extractfile("role/agent.key").read().decode(), key)
+        self.assertNotIn("KS_FILES[", role.split("# ---- common library")[0])
+        self.assertIn('. "$KS_BUNDLE_DIR/role/lib.sh"', role)
+        self.assertIn("ks_main", role)
+        self.assertTrue({"role/kiwi-stack", "role/lib.sh", "role.sum"} <= set(names), names)
+        self.assertNotIn("role.sh", names)                      # (its settings may hold a secret: with the secrets)
+
         tick()
         self.assertEqual(len(applied()), 1)                     # fetched, checked, applied: nobody typed anything
+        # its first pieces: the whole role, and the agent put in place with its key
+        self.assertEqual(whole(), [os.path.join(eng, "%s-%s.new" % (first["plain"], first["secret"]))])
+        self.assertEqual(util.read_text(os.path.join(m, "agent-key")), key)
+        self.assertEqual(reported()["agent"], pieces.WHOLE_AGENT)
+        # and the network remembers what it has: an apply of that role script would have given it the same
+        from kiwiserver import fleetstate
+        noted = fleetstate.read(self.c.fleet_dir)
+        self.assertEqual(noted["rendered"][name], first["print"])
+        self.assertEqual(noted["rendered_system"][name], first["system"])
+        self.assertIn(name, noted["applied"])
         self.assertEqual(util.read_text(os.path.join(eng, "current")).split(), [first["plain"], first["secret"]])
         self.assertTrue(os.path.isfile(os.path.join(eng, "%s-%s" % (first["plain"], first["secret"]), "docker-compose.yml")))
         self.assertEqual(reported()["runs"], (first["plain"], first["secret"]))    # and said so at once
@@ -17245,7 +17287,11 @@ class TestFirstRunPage(StoreBase):
         self.assertNotEqual((first["plain"], first["secret"]), (second["plain"], second["secret"]))
         tick()
         self.assertEqual(len(applied()), 2)
+        self.assertEqual(len(whole()), 1)                       # a part's setting: its stack alone (kiwi-stack apply)
+        self.assertEqual(second["system"], first["system"])
         self.assertEqual(reported()["runs"], (second["plain"], second["secret"]))
+        self.assertEqual(fleetstate.read(self.c.fleet_dir)["rendered"][name], second["print"])
+        self.assertNotIn(name, self.c.fleet_info(fresh=True).get("changed") or [])      # nothing left to apply there
         kept = sorted(x for x in os.listdir(eng) if os.path.isdir(os.path.join(eng, x)))
         self.assertEqual(kept, sorted(["%s-%s" % (x["plain"], x["secret"]) for x in (first, second)]))   # the one before stays
         self.assertEqual(util.read_text(os.path.join(m, "hold")).split(), ["0", "0"])   # its first pieces, and a change a person made to it
@@ -17263,6 +17309,9 @@ class TestFirstRunPage(StoreBase):
         window(2 * 3600, 5)                                     # in two hours: not now
         default("timezone", "Europe/Vienna")
         tick()
+        # the machine's own system is another (its time zone): the whole role ran, with what restarts held too
+        self.assertEqual(len(whole()), 2)
+        self.assertEqual(len(util.read_text(os.path.join(m, "agents")).split()), 2)
         self.assertEqual(util.read_text(os.path.join(m, "hold")).split()[-1], "1")
         self.assertEqual(reported()["held"], ["km-pihole", "km-unknown"])        # its containers, as the machine says
         tick()
@@ -17325,12 +17374,24 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(applied()[-1], os.path.join(eng, "%s-%s" % (second["plain"], second["secret"])))   # back on those
         failed = reported()["failed"]
         self.assertEqual((failed["plain"], failed["tries"]), (third["plain"], 1))
-        self.assertIn("kiwi-stack apply ended with 1", failed["said"])
+        self.assertIn("applying them ended with 1", failed["said"])
         tick(); tick()
         before = len(applied())
         tick()
         self.assertEqual(len(applied()), before)                # three tries: it waits for other pieces
+        # the page says so, with Try again: an order that has the machine try those once more
+        state = self.c.engine()[name]
+        self.assertEqual((state["state"], state["tries"], state["whole"]), ("failed", 3, True))
+        body = self.ask("/hosts/" + name, cookie=cookie)[1]
+        self.assertIn("What changed did not apply here (tried 3 times)", body)
+        self.assertIn('action="/hosts/%s/again"' % name, body)
+        status, where, _c = self.ask("/hosts/%s/again" % name, {"csrf": csrf}, cookie=cookie)
+        self.assertEqual((status, where), (303, "/hosts/" + name))
+        tick()
+        self.assertEqual(reported()["failed"]["tries"], 1)      # tried again (and failed again: it still ends with 1)
         os.remove(os.path.join(m, "rc"))
+        tick()
+        self.assertEqual(reported()["runs"], (third["plain"], third["secret"]))
 
         # a disk that is not encrypted gets no secrets bundle (atrest.py), unless a person accepted that
         util.write_text(path, fleettext.put(util.read_text(path), ["hosts", name, "master", "dns", "upstream_dns"], "9.9.9.12"), 0o600)

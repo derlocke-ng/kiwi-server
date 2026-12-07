@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
+from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy
 from . import machineagent as agentmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod
 from .config import TARGETS
@@ -847,6 +847,15 @@ class Renderer:
                 ends = self.standby_endpoints()
                 if ends:
                     vc.update(standby_endpoints=ends, standby_ping=self._master_ip)
+                # its master is named, not numbered (a dynamic DNS name, a master whose address may change):
+                # gluetun takes only an address in its config, so the machine resolves the name itself before
+                # its VPN client starts, and again when it changes (`kiwi-stack endpoint`). Found in the lab,
+                # 7 Dec 2026: with a name every node's VPN client ended at once
+                conf = (host.module_files or {}).get("vpn-client/wireguard_config") or b""
+                conf = conf if isinstance(conf, bytes) else str(conf).encode()
+                m = re.search(rb"(?m)^\s*Endpoint\s*=\s*(\S+):\d+\s*$", conf)
+                if m and not re.fullmatch(rb"[0-9.]+|\[[0-9a-fA-F:]+\]", m.group(1)):
+                    vc["endpoint_named"] = True
         spec = rolesmod.stack_spec(host, role, records, master_ip=self._master_ip, ca_cert=self.ca_cert(host),
                                    lan_addresses=self.lan_addresses(host, role), mesh_only=self._mesh_only,
                                    ready=self.ready_parts(host), moving=self.moving_names(),
@@ -935,6 +944,17 @@ class Renderer:
             out = rolesmod.render_script(host, role, VERSION, bundle=b, ca_cert=self.ca_cert(host)), b
         self.reads[host.name] = seen
         return out
+
+    def pieces(self, host):
+        """The two pieces a machine fetches itself (pieces.py): the folder of its stack, split by what is
+        secret. None for a machine without a stack."""
+        seen = set()
+        with reachmod.reading(host.name, seen):
+            role = self.prepare(host)
+            self.use_cache(host, role)
+            b = self.bundle(host, role)
+        self.reads[host.name] = seen
+        return piecesmod.make(host, role, b, VERSION, self.ms) if b is not None else None
 
     def write_stack(self, o, bundle, host, role):
         if os.path.isdir(o.stack):
@@ -2512,6 +2532,37 @@ def run_role(flags=""):
     sends it anew (the gates, 7 December 2026). Install media keep theirs: it is their only copy."""
     return ("bash /var/lib/kiwi-server/role.sh --force%s; rc=$?; rm -f /var/lib/kiwi-server/role.sh; [ \"$rc\" = 0 ]"
             % flags)
+
+
+def cmd_pieces(args):
+    """What each machine should run, written as the two pieces it fetches itself (pieces.py), where the
+    control node serves them from. One line per machine: its name and the two checksums."""
+    from . import machineagent
+    fleet, roles, ms = load(args)
+    hosts = fleet.select(args.hosts)
+    r = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet))
+    failed = []
+    for h in hosts:
+        try:
+            errs = check(fleet, roles, ms, [h], strict=False)
+            if any(NOT_ENROLLED in e for e in errs):    # no place on the VPN yet: nothing to fetch yet, and nothing wrong
+                continue
+            if errs:
+                raise KiwiError("; ".join(errs[:3]))
+            made = r.pieces(h)
+            if made is None:        # a bare machine: nothing to fetch
+                continue
+            own = hashlib.sha256(json.dumps(h.overrides, sort_keys=True, default=str).encode()).hexdigest()
+            sums = piecesmod.keep(args.out, h.name, made, machineagent.key(fleet, h), VERSION, time.time(),
+                                  own=own, window=piecesmod.window_of(h.updates()), record=args.record)
+            print("%s %s %s" % (h.name, sums["plain"], sums["secret"]))
+        except KiwiError as e:
+            if NOT_ENROLLED in str(e):      # no place on the VPN yet: nothing to fetch yet, and nothing wrong
+                continue
+            failed.append(h.name)
+            print("error: %s: %s" % (h.name, e), file=sys.stderr)
+    if failed:
+        raise KiwiError("no pieces for: %s" % ", ".join(failed))
 
 
 def make_bare(fleet, hosts, note):
@@ -7794,6 +7845,9 @@ def build_parser():
     s.add_argument("--local-only", action="store_true", help="connect: hide OpenCode's own cloud models, so no answer comes from outside")
     s.add_argument("--top-k", type=int, metavar="N", help="connect, bench: sent with every request (default 20; Studio's own 0 is a third slower)")
     s.add_argument("--no-test", action="store_true", help="connect --apply: no test answer and tool call at the end")
+    s = sub("pieces", cmd_pieces); s.add_argument("fleet"); s.add_argument("hosts", nargs="*")
+    s.add_argument("--out", required=True, metavar="DIR", help="where they are kept: a folder in RAM on the control node")
+    s.add_argument("--record", metavar="DIR", help="a folder on the disk for their checksums alone: what each machine had, after a restart")
     s = sub("history", cmd_history); s.add_argument("fleet"); s.add_argument("host")
     s.add_argument("--days", type=int, default=30, help="how far back (default 30)")
     s.add_argument("--ssh", metavar="USER@ADDR")
@@ -7885,7 +7939,7 @@ def save_store(args):
 
 
 # commands the machines and the control node run themselves: not in the help, never suggested
-INNER = {"agent", "notify", "serve-public", "recover", "help", "version"}
+INNER = {"agent", "notify", "pieces", "serve-public", "recover", "help", "version"}
 
 
 def main(argv=None):

@@ -6776,6 +6776,53 @@ class TestStandby(Base):
             "gate": {"role": "master", "target": "debian", "master": self.master()}}})
         self.assertEqual(cli.Renderer(bare, self.roles, self.tmp, None, self.ms).standby_endpoints(), [])
 
+    def test_a_node_follows_a_master_that_is_named(self):
+        """The master by name (a dynamic DNS name): gluetun takes only an address in its config, and a
+        node's VPN client ended at once on a name (the lab, 7 Dec 2026). The node's VPN client reads the
+        config kiwi-stack wrote with the name's address, resolved on the machine before the stack starts
+        and every minute after (kiwi-stack endpoint); a master given by its address stays as it was."""
+        def compose(endpoint):
+            f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+                "gate": {"role": "master", "target": "debian", "master": self.master()},
+                "m1": {"role": "node", "node": {"modules": ["vpn-client"]}}}})
+            write(os.path.join(self.tmp, "secrets", "m1.kiwi.conf"), WG_CONF.replace("vpn.example.org:51820", endpoint))
+            r = cli.Renderer(f, self.roles, self.tmp, None, self.ms)
+            _script, b = r.script(f.hosts["m1"])
+            text = b.files["docker-compose.yml"][0]
+            return (text if isinstance(text, str) else text.decode()), f.hosts["m1"].module_settings["vpn-client"]
+        text, vc = compose("vpn.example.org:51820")
+        self.assertTrue(vc.get("endpoint_named"))
+        self.assertIn("kn-vpn-client/wg0.resolved.conf:/gluetun/wireguard/wg0.conf", text)
+        text, vc = compose("203.0.113.7:51820")
+        self.assertFalse(vc.get("endpoint_named"))
+        self.assertIn("kn-vpn-client/wg0.conf:/gluetun/wireguard/wg0.conf", text)
+        # on the machine: the name resolved into the config the VPN client reads; 10 says "another address than before"
+        d = os.path.join(self.tmp, "stack", "kn-vpn-client")
+        os.makedirs(d)
+        write(os.path.join(d, "wg0.conf"), WG_CONF.replace("vpn.example.org:51820", "localhost:51820"))
+        stack = util.read_text(os.path.join(ROOT, "roles", "common", "kiwi-stack"))
+        fn = stack[stack.index("vpn_endpoint() {"):stack.index("vpn_endpoint_watch() {")]
+
+        resolver = os.path.join(self.tmp, "resolver")            # stands in for getent: one name it knows
+        write(resolver, '#!/bin/sh\n[ "$1" = localhost ] && echo "192.0.2.7 STREAM localhost" || exit 2\n')
+        os.chmod(resolver, 0o755)
+
+        def run():
+            return subprocess.run(["bash", "-c", fn + "STACK_DIR=%s; STACK_PREFIX=kn; KIWI_STACK_RESOLVER=%s; vpn_endpoint; echo rc=$?"
+                                   % (shlex.quote(os.path.join(self.tmp, "stack")), shlex.quote(resolver))],
+                                  capture_output=True, text=True).stdout
+        self.assertIn("rc=10", run())
+        resolved = util.read_text(os.path.join(d, "wg0.resolved.conf"))
+        self.assertIn("Endpoint = 192.0.2.7:51820", resolved)
+        self.assertIn("PrivateKey = cHJpdmF0ZS1rZXktdGVzdA==", resolved)             # the rest as the master issued it
+        self.assertEqual(oct(os.stat(os.path.join(d, "wg0.resolved.conf")).st_mode & 0o777), "0o600")
+        self.assertIn("rc=0", run())                                                    # the same address: nothing written
+        write(os.path.join(d, "wg0.conf"), WG_CONF.replace("vpn.example.org:51820", "no-such-name.invalid:51820"))
+        self.assertIn("rc=0", run())                                                    # no answer now: the address it had
+        self.assertIn("Endpoint = 192.0.2.7:51820", util.read_text(os.path.join(d, "wg0.resolved.conf")))
+        os.remove(os.path.join(d, "wg0.resolved.conf"))
+        self.assertIn("rc=1", run())                                                    # and none before: said, not guessed
+
     def test_the_devices_are_sent_to_the_standby_and_back(self):
         from kiwiserver import watchdog
         f = self.fleet_with_standby()
@@ -17111,6 +17158,204 @@ class TestFirstRunPage(StoreBase):
         self.assertIn('"ok"', post(False))
         got = post(True)
         self.assertTrue(got.startswith("order %s start kn-vault " % o["id"]), got)
+
+    @unittest.skipUnless(have("openssl") and have("curl") and have("flock") and have("logger"), "openssl, curl, flock or logger not installed")
+    def test_a_machine_fetches_its_pieces_and_applies_them_by_itself(self):
+        """docs/design/engine.md, step 2: the control node keeps for each machine what it should run, as a
+        bundle without secrets and a secrets bundle; the machine's own agent is told their checksums with
+        its report's answer, fetches what differs, checks it and applies it with kiwi-stack. Nobody applies
+        anything. Here: the real agent script against the real page, kiwi-stack stood in for."""
+        from kiwiserver import machineagent as agentmod, pieces
+        cookie, csrf = self.made()
+        fleet = config.Fleet.load(self.c.fleet_path)
+        name = next(h.name for h in fleet.hosts.values() if h.role == "master")
+        key = agentmod.key(fleet, fleet.hosts[name])
+        self.c.publish(wait=True)
+        first = pieces.read_sums(self.c.pieces_dir, name)
+        self.assertTrue(first, os.listdir(self.c.run))
+        # no secret in the bundle: the compose file (every password in it) is in the secrets bundle only,
+        # and the secrets bundle rests sealed
+        plain = pieces.read(self.c.pieces_dir, name, "plain")
+        with tarfile.open(fileobj=io.BytesIO(plain)) as t:
+            names = t.getnames()
+            text = b"".join(t.extractfile(n).read() for n in names)
+        self.assertIn("stack.sh", names)
+        self.assertNotIn("docker-compose.yml", names)
+        password = fleet.derive_secret(fleet.hosts[name].hostname, "vpn-server", "wg_password")
+        self.assertNotIn(password.encode(), text)
+        sealed = pieces.read(self.c.pieces_dir, name, "secret")
+        self.assertTrue(sealed.startswith(b"Salted__"))
+        opened = pieces.unseal(key, sealed)
+        self.assertEqual(pieces.checksum(opened), first["secret"])
+        with tarfile.open(fileobj=io.BytesIO(opened)) as t:
+            self.assertIn("docker-compose.yml", t.getnames())
+        self.assertNotEqual(pieces.checksum(pieces.unseal("another machine's key", sealed)), first["secret"])   # opens to nothing of use
+
+        # the machine: its agent as it is installed, in folders of its own
+        m = os.path.join(self.tmp, "machine")
+        d, st, eng, run = (os.path.join(m, x) for x in ("agent", "state", "engine", "run"))
+        for x in (d, st, run):
+            os.makedirs(x)
+        write(os.path.join(d, "conf"), "URL=%s\nNAME=%s\n" % (self.url, name))
+        write(os.path.join(d, "key"), key)
+        write(os.path.join(d, "ca.pem"), "")
+        disk = os.path.join(m, "disk")
+        write(disk, "1")                                        # what its facts say of its disk: bound to one ring
+        write(os.path.join(d, "facts.sh"), 'echo "now=$(date +%%s)"; echo "luks=$(cat %s)"\n' % disk)
+        agent = os.path.join(m, "kiwi-agent")
+        write(agent, agentmod.SCRIPT)
+        os.chmod(agent, 0o755)
+        stack = os.path.join(m, "kiwi-stack")                   # stands in: notes the folder it is given, ends as told
+        pending = os.path.join(m, "restart-pending")            # (and, told to hold, what it would have restarted)
+        write(stack, '#!/bin/sh\ncase $1 in\nheld) rm -f %(p)s; echo now >> %(m)s/heldnow; exit 0 ;;\napply) ;;\n*) exit 9 ;;\nesac\n'
+                     'echo "$2" >> %(m)s/applied\necho "${KS_HOLD_RESTARTS:-0}" >> %(m)s/hold\n'
+                     '[ "${KS_HOLD_RESTARTS:-0}" = 1 ] && echo km-test > %(p)s\n'
+                     '[ -f "$2/stack.sh" ] && [ -f "$2/docker-compose.yml" ] || exit 8\nexit "$(cat %(m)s/rc 2>/dev/null || echo 0)"\n'
+                     % {"m": m, "p": pending})
+        os.chmod(stack, 0o755)
+
+        def tick():
+            env = dict(os.environ, KIWI_AGENT_DIR=d, KIWI_AGENT_STATE=st, KIWI_ENGINE_DIR=eng, KIWI_STACK_BIN=stack, KIWI_AGENT_RUN=run,
+                       KIWI_PENDING_FILE=pending)
+            subprocess.run(["bash", agent], env=env, check=True, capture_output=True)
+            self.c._reported_at.pop(name, None)                 # (the page keeps one report in ten seconds, or one that says other pieces)
+
+        def applied():
+            try:
+                return util.read_text(os.path.join(m, "applied")).split()
+            except OSError:
+                return []
+
+        def reported():
+            return pieces.said(util.read_text(os.path.join(self.c.reports_dir, name + ".txt")))
+
+        tick()
+        self.assertEqual(len(applied()), 1)                     # fetched, checked, applied: nobody typed anything
+        self.assertEqual(util.read_text(os.path.join(eng, "current")).split(), [first["plain"], first["secret"]])
+        self.assertTrue(os.path.isfile(os.path.join(eng, "%s-%s" % (first["plain"], first["secret"]), "docker-compose.yml")))
+        self.assertEqual(reported()["runs"], (first["plain"], first["secret"]))    # and said so at once
+        tick()
+        self.assertEqual(len(applied()), 1)                     # it runs them: nothing to do
+
+        # the network changes: other pieces, and the machine follows with its next report
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, fleettext.put(util.read_text(path), ["hosts", name, "master", "dns", "upstream_dns"], "9.9.9.10"), 0o600)
+        self.c.publish(wait=True)
+        second = pieces.read_sums(self.c.pieces_dir, name)
+        self.assertNotEqual((first["plain"], first["secret"]), (second["plain"], second["secret"]))
+        tick()
+        self.assertEqual(len(applied()), 2)
+        self.assertEqual(reported()["runs"], (second["plain"], second["secret"]))
+        kept = sorted(x for x in os.listdir(eng) if os.path.isdir(os.path.join(eng, x)))
+        self.assertEqual(kept, sorted(["%s-%s" % (x["plain"], x["secret"]) for x in (first, second)]))   # the one before stays
+        self.assertEqual(util.read_text(os.path.join(m, "hold")).split(), ["0", "0"])   # its first pieces, and a change a person made to it
+
+        # an effect of a change elsewhere (here a default of the network): what restarts for it is held for
+        # the machine's update window. Its files are written, the control node hears what waits
+        def default(key, value):
+            util.write_text(path, fleettext.put(util.read_text(path), ["defaults", key], value), 0o600)
+            self.c.publish(wait=True)
+
+        def window(seconds, minutes):
+            at = time.localtime(time.time() + seconds)
+            default("updates", {"enabled": True, "days": list(pieces.DAYS), "time": "%02d:%02d" % (at.tm_hour, at.tm_min),
+                                "length_minutes": minutes})
+        window(2 * 3600, 5)                                     # in two hours: not now
+        default("timezone", "Europe/Vienna")
+        tick()
+        self.assertEqual(util.read_text(os.path.join(m, "hold")).split()[-1], "1")
+        self.assertEqual(reported()["held"], ["km-test"])
+        tick()
+        self.assertTrue(os.path.exists(pending))                # not its window yet: it waits
+        window(-60, 10)                                         # its window, since a minute
+        tick()
+        self.assertFalse(os.path.exists(pending))               # restarted in its window
+        self.assertEqual(reported()["held"], [])
+        window(2 * 3600, 5)
+        default("timezone", "Europe/Berlin")
+        tick()
+        self.assertTrue(os.path.exists(pending))
+        self.c.order(name, "held")                              # or at once, when a person says so
+        tick()
+        self.assertFalse(os.path.exists(pending))
+        self.assertEqual(util.read_text(os.path.join(m, "heldnow")).split(), ["now", "now"])
+        second = pieces.read_sums(self.c.pieces_dir, name)      # (what it runs now, for what follows)
+
+        # the page: such a machine has no "changes not applied yet"; it says how it stands, and what waits has Now
+        self.assertEqual(self.c.engine()[name]["state"], "current")
+        body = self.ask("/hosts/" + name, cookie=cookie)[1]
+        self.assertIn("Keeps itself current: it runs what the network says for it.", body)
+        default("timezone", "Europe/Vienna")
+        tick()
+        self.assertEqual((self.c.engine()[name]["state"], self.c.engine()[name]["held"]), ("held", ["km-test"]))
+        home = self.ask("/", cookie=cookie)[1]
+        self.assertIn("km-test restarts in its update window (every day from ", home)
+        self.assertIn('action="/hosts/%s/now"' % name, home)
+        self.assertNotIn("Changes not applied yet", home)
+        status, where, _c = self.ask("/hosts/%s/now" % name, {"csrf": csrf}, cookie=cookie)
+        self.assertEqual((status, where), (303, "/hosts/" + name))
+        tick()
+        self.assertFalse(os.path.exists(pending))
+        self.assertEqual(self.c.engine()[name]["state"], "current")
+        second = pieces.read_sums(self.c.pieces_dir, name)
+        # the control node restarted (its RAM is empty): what the machine had is on record, so an effect is
+        # still held and not taken for the machine's first pieces
+        shutil.rmtree(self.c.pieces_dir)
+        self.c._pieces_stamp = None
+        default("timezone", "Europe/Berlin")
+        self.assertEqual(json.loads(util.read_text(os.path.join(self.c.pieces_dir, name, "sums")))["how"], "hold")
+        tick()
+        self.assertTrue(os.path.exists(pending))
+        self.c.order(name, "held")
+        tick()
+        second = pieces.read_sums(self.c.pieces_dir, name)
+        self.assertEqual(pieces.window_words("Sun@03:30+90"), "Sunday from 03:30")
+        self.assertEqual(pieces.window_words("Sat,Sun@04:00+60"), "Saturday and Sunday from 04:00")
+        self.assertEqual(pieces.window_words("-"), "")
+
+        # pieces that do not apply: the machine goes back to the ones before, says so, and stops after three tries
+        util.write_text(path, fleettext.put(util.read_text(path), ["hosts", name, "master", "dns", "upstream_dns"], "9.9.9.11"), 0o600)
+        self.c.publish(wait=True)
+        third = pieces.read_sums(self.c.pieces_dir, name)
+        write(os.path.join(m, "rc"), "1")
+        tick()
+        self.assertEqual(util.read_text(os.path.join(eng, "current")).split(), [second["plain"], second["secret"]])
+        self.assertEqual(applied()[-1], os.path.join(eng, "%s-%s" % (second["plain"], second["secret"])))   # back on those
+        failed = reported()["failed"]
+        self.assertEqual((failed["plain"], failed["tries"]), (third["plain"], 1))
+        self.assertIn("kiwi-stack apply ended with 1", failed["said"])
+        tick(); tick()
+        before = len(applied())
+        tick()
+        self.assertEqual(len(applied()), before)                # three tries: it waits for other pieces
+        os.remove(os.path.join(m, "rc"))
+
+        # a disk that is not encrypted gets no secrets bundle (atrest.py), unless a person accepted that
+        util.write_text(path, fleettext.put(util.read_text(path), ["hosts", name, "master", "dns", "upstream_dns"], "9.9.9.12"), 0o600)
+        self.c.publish(wait=True)
+        write(disk, "none")
+        tick()
+        self.assertIn("did not give the secret piece (403)", reported()["failed"]["said"])
+        self.assertIn("its disk is not encrypted", reported()["failed"]["said"])
+        self.assertEqual(reported()["failed"]["tries"], 0)       # nothing was applied: asked for again, however often
+        tick(); tick(); tick()
+        self.assertEqual(reported()["failed"]["tries"], 0)
+        util.write_text(path, fleettext.put(util.read_text(path), ["hosts", name, "quiet"], ["disk-plain"]), 0o600)
+        self.c.publish(wait=True)
+        tick()
+        fourth = pieces.read_sums(self.c.pieces_dir, name)
+        self.assertEqual(reported()["runs"], (fourth["plain"], fourth["secret"]))
+
+        # another machine's key fetches nothing, and a line that is not the control node's is left
+        import urllib.error
+        import urllib.request
+        when = int(time.time())
+        req = urllib.request.Request(self.url + "/api/pieces/secret", headers={
+            "X-Kiwi-Host": name, "X-Kiwi-Time": str(when), "X-Kiwi-Sign": pieces.request_signature("not its key", name, when, "secret")})
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req)
+        self.assertEqual(e.exception.code, 403)
+        e.exception.close()
 
     def test_a_client_reports_and_is_listed(self):
         """A person's computer (docs/design/clients.md): its agent's signed report is taken without a

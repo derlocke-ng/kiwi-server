@@ -1086,6 +1086,17 @@ ks_stack_note_pending() {
     fi
     return 0
 }
+# KS_HOLD_RESTARTS=1 (kiwi-server's engine, for a change that came to this machine by itself and that no
+# person made to its own settings): what must restart waits for the machine's update window. Its files are
+# written and what is new runs; the services named stay in $KS_PENDING, and `kiwi-stack held` restarts them
+# (the agent runs it in the window, or at once when a person says so). True when they are held.
+ks_stack_hold() { # SERVICE...
+    [[ ${KS_HOLD_RESTARTS:-0} == 1 ]] && (( $# )) || return 1
+    printf '%s\n' "$@" | sort -u > "$KS_PENDING.tmp" && ks_replace "$KS_PENDING.tmp" "$KS_PENDING"
+    ks_say "held for the update window: $* (kiwi-stack held restarts them now)"
+    KS_HELD=1
+    return 0
+}
 ks_stack_restart_due() {        # what changed now, and what an earlier run did not get to
     # (no file is the usual case: under the role's ERR trap and pipefail nothing here may fail)
     local due
@@ -1644,6 +1655,37 @@ WantedBy=timers.target
 UNIT
         ks_enable --now kiwi-stack-vpn-restart.timer
     fi
+    # the master by name: kiwi-stack resolves it before the VPN client starts (kiwi-stack start), and looks
+    # every minute whether the name answers with another address (kiwi-stack endpoint)
+    if [[ -n $KS_STACK_VPN_CONTAINER ]] && grep -Eq '^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*[^0-9[[:space:]]' \
+            "$KS_STACK_DIR/$KS_STACK_PREFIX-vpn-client/wg0.conf" 2>/dev/null; then
+        ks_unit kiwi-stack-endpoint.service <<UNIT
+[Unit]
+Description=Kiwi Server: where the master's name points now
+After=$rt_unit network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/kiwi-stack endpoint
+UNIT
+        ks_unit kiwi-stack-endpoint.timer <<UNIT
+[Unit]
+Description=Kiwi Server: follow the master's name every minute
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+UNIT
+        ks_enable --now kiwi-stack-endpoint.timer
+    elif [[ -f ${KS_SYSTEMD_DIR:-/etc/systemd/system}/kiwi-stack-endpoint.timer ]]; then
+        ks_disable --now kiwi-stack-endpoint.timer
+        rm -f "${KS_SYSTEMD_DIR:-/etc/systemd/system}"/kiwi-stack-endpoint.{timer,service}
+        KS_RELOAD_DUE=1
+    fi
     if [[ -n $weekly ]]; then
         ks_unit kiwi-stack-update.service <<UNIT
 [Unit]
@@ -1706,7 +1748,8 @@ ks_stack_apply() {
         ks_say "the stack is running: restarting what changed (${changed[*]:-nothing}), starting what is new"
         KS_RELOADED=1 /usr/local/bin/kiwi-stack up || ks_die "the stack did not start — journalctl -u kiwi-stack"
         local failed=0
-        for svc in "${changed[@]}"; do
+        if ks_stack_hold "${changed[@]}"; then failed=1; fi      # (held: the list of what waits stays)
+        (( failed )) || for svc in "${changed[@]}"; do
             if [[ " ${KS_STACK_LEASED[*]:-} " == *" $svc "* ]]; then    # only if it runs: it runs by its permission
                 systemctl try-restart "$svc.service" || { ks_warn "$svc did not restart — kiwi-stack logs $svc"; failed=1; }
                 continue
@@ -1725,7 +1768,8 @@ ks_stack_apply() {
     /usr/local/bin/kiwi-stack verify || ks_die "the stack is not up — the containers above are not running (kiwi-stack logs <name>)"
     ks_took "kiwi-stack verify"
     for step in ks_stack_ready ks_stack_leased ks_stack_prune; do "$step"; ks_took "$step"; done
-    ks_stack_units_start "$restarted"
+    # (held restarts: a part's own script waits with its container; `kiwi-stack held` runs them after it)
+    (( ${KS_HELD:-0} )) || ks_stack_units_start "$restarted"
     # what was just written, forced to the disk: after a power cut in the next minute the
     # stack's files would otherwise come back empty, and nothing would start
     sync -f "$KS_STACK_DIR" 2>/dev/null || sync
@@ -1750,7 +1794,8 @@ ks_stack_parts() {
         ks_stack_names_now; changed+=("${KS_NAMES_FAILED[@]}")
         ks_say "restarting what changed (${changed[*]:-nothing}), starting what is new"
         KS_RELOADED=1 /usr/local/bin/kiwi-stack up || ks_die "the stack did not start — journalctl -u kiwi-stack"
-        for svc in "${changed[@]}"; do
+        if ks_stack_hold "${changed[@]}"; then failed=1; fi      # (held: the list of what waits stays)
+        (( failed )) || for svc in "${changed[@]}"; do
             if [[ " ${KS_STACK_LEASED[*]:-} " == *" $svc "* ]]; then
                 systemctl try-restart "$svc.service" || { ks_warn "$svc did not restart — kiwi-stack logs $svc"; failed=1; }
                 continue
@@ -1770,7 +1815,8 @@ ks_stack_parts() {
     # a part's own script on the machine (its sign-in set-up, its shared folders, a gateway's routes)
     # runs again when something of the stack changed: until 0.9.37 this path left them, and a
     # setting that such a script applies waited for the next full apply
-    ks_stack_units_start "$restarted"
+    # (held restarts: a part's own script waits with its container; `kiwi-stack held` runs them after it)
+    (( ${KS_HELD:-0} )) || ks_stack_units_start "$restarted"
     sync -f "$KS_STACK_DIR" 2>/dev/null || sync
     return 0
 }

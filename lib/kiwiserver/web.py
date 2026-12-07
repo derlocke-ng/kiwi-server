@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from . import addflow
 from .areas import ICONS, NAV
 from . import VERSION, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util
-from .control import ACTIONS, Control
+from .control import ACTIONS, HOST, Control
 
 controlmod_job = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")      # a job's id, as Control.start makes it
 from .util import KiwiError
@@ -546,6 +546,9 @@ machines at home, then your phone{% endif %}.</p>{% endblock %}""",
 <p>{{ changed|join(", ") }}: {{ "its" if changed|length == 1 else "their" }} settings changed, a new kiwi-server release changes what {{ "it gets" if changed|length == 1 else "they get" }}, or something elsewhere that reaches
 {{ "it" if changed|length == 1 else "them" }} (a new name the DNS must know, a public name the master hands on). Until applied,
 {{ "it keeps" if changed|length == 1 else "they keep" }} the old.</p></div>{% endif %}
+{% for m in machines if m.engine and m.engine.state != "current" %}<div class="card"><div class="row"><strong><span class="dot {{ "bad" if m.engine.state == "failed" else "warn" }}"></span>{{ m.name }}</strong>
+{% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now" onsubmit="return confirm('Restart {{ m.engine.held|join(", ") }} on {{ m.name }} now?')">{{ tok }}<button class="primary">Now</button></form>{% else %}<a class="btn" href="/hosts/{{ m.name }}">Open</a>{% endif %}</div>
+<p>{{ engine_words(m.engine) }}</p></div>{% endfor %}
 {% set todo = machines|selectattr("problems")|list %}{% if todo %}<h2>Needs a look</h2>
 {% for m in todo %}{% for p in m.problems %}<div class="card"><div class="row"><strong><span class="dot {{ p.level }}"></span>{{ m.name }}</strong>
 <a class="btn" href="/hosts/{{ m.name }}">Open</a></div><p>{{ p.text }}</p>
@@ -858,6 +861,8 @@ no admins on it. Its next profile brings it.</p></form>
 <p class="muted">{{ kind(m.role, m.standby_of) }}{% for t in m.tags %} · {{ t }}{% endfor %} · {{ m.hostname }}{% if m.facts.os %} · {{ m.facts.os }}{% endif %}</p>
 {% if chips %}<div class="chips">{% for c in chips %}<span class="chip {{ c.level }}">{{ c.text }}</span>{% endfor %}</div>{% endif %}
 {% if m.waiting %}<p class="banner warn">An apply did not reach this machine. It gets it by itself as soon as it answers again; nothing to do here.</p>{% endif %}
+{% if m.engine %}<p class="banner {{ "bad" if m.engine.state == "failed" else "warn" if m.engine.state != "current" else "" }}">{{ engine_words(m.engine) }}
+{% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now">{{ tok }}<button>Now</button></form>{% endif %}</p>{% endif %}
 <nav class="tabs">{% for t, label in (("overview", "Overview"), ("services", "Services"), ("history", "History"), ("backups", "Backups")) %}
 <a href="/hosts/{{ m.name }}{{ '' if t == 'overview' else '?tab=' ~ t }}" class="{{ 'on' if tab == t }}">{{ label }}</a>{% endfor %}
 <a href="/hosts/{{ m.name }}/settings">Settings</a></nav>
@@ -2159,6 +2164,20 @@ def make_app(control: Control):
     from .facts import QUIETABLE
     env.globals.update(quietable=QUIETABLE)
 
+    def engine_words(e):
+        """What the page says of a machine that keeps itself current (pieces.state)."""
+        if e["state"] == "current":
+            return "Keeps itself current: it runs what the network says for it."
+        if e["state"] == "held":
+            n = len(e["held"])
+            return "%s restart%s in its update window%s. Everything else of the change is in place." % (
+                ", ".join(e["held"]), "s" if n == 1 else "", " (%s)" % e["window"] if e["window"] else "")
+        if e["state"] == "failed":
+            return "What changed did not apply here%s: %s. It runs what it ran before." % (
+                " (tried %d time%s)" % (e["tries"], "" if e["tries"] == 1 else "s") if e["tries"] else "", e["said"] or "no word of why")
+        return "It is fetching what changed; it follows within a minute."
+    env.globals.update(engine_words=engine_words)
+
     def parts(names):
         """A machine's parts as the Machines table shows them: a chip each with the module's name
         (what runs), its title only when pointed at; the titles belong to Settings (2 Dec 2026)."""
@@ -2266,6 +2285,12 @@ def make_app(control: Control):
     def login_page():
         return RedirectResponse("/login", status_code=303)
 
+    def to_apply(ms, info):
+        """The machines whose changes a person still has to apply: `list`'s changed, without the machines
+        that keep themselves current (they fetch what changed by themselves)."""
+        own = {m["name"] for m in ms if m.get("engine")}
+        return [n for n in (info or {}).get("changed") or [] if n not in own]
+
     def machines():
         """Every machine of the fleet file with what it last said: (machines, status, fleet)."""
         st = control.status() or {}
@@ -2292,7 +2317,9 @@ def make_app(control: Control):
                         "problems": (s or {}).get("problems") or [], "notes": (s or {}).get("notes") or [],
                         "facts": (s or {}).get("facts") or {}, "output": (s or {}).get("output") or ""})
         ready = all(m["phase"] == "applied" for m in out if m["role"] == "master")
+        engine = control.engine()
         for m in out:
+            m["engine"] = engine.get(m["name"])         # keeps itself current (docs/design/engine.md), or None
             m["master_ready"] = ready
             m["bars"], m["tags"] = bars(m["facts"]), tags(m["modules"], m["facts"])
             m["chips"] = [SERVICES.get(x.split(".", 1)[0], x.split(".", 1)[0].capitalize()) for x in m["sites"]]
@@ -2897,8 +2924,8 @@ def make_app(control: Control):
         up = {m["name"] for m in ms if m["state"] in ("ok", "warn", "bad")}
         silent = [s for s in control.health().get("services") or [] if not s["ok"] and s["host"] in up]
         return page("index.html", request, "/", live=True, machines=ms, tiles=with_logins(tiles(ms), _info), looked=st.get("time"),
-                    changed=[n for n in (_info or {}).get("changed") or [] if n != os.environ.get("KIWI_CONTROL_HOST")]
-                            + [n for n in (_info or {}).get("changed") or [] if n == os.environ.get("KIWI_CONTROL_HOST")],
+                    changed=[n for n in to_apply(ms, _info) if n != os.environ.get("KIWI_CONTROL_HOST")]
+                            + [n for n in to_apply(ms, _info) if n == os.environ.get("KIWI_CONTROL_HOST")],
                     stats=stats(ms, devs), wide=picture(ms, len(devs), 4, (_info or {}).get("linked")),
                     narrow=picture(ms, len(devs), 1, (_info or {}).get("linked")), silent=silent, now=time.time(),
                     error=st.get("error"), looking=control.looking, presets=setupmod.PRESETS, gone=control.gone(),
@@ -3420,7 +3447,8 @@ def make_app(control: Control):
             info = control.fleet_info(fresh=True) or {}
             names = [h["name"] for h in info.get("hosts") or [] if h.get("phase") == "applied"]
             todo = ([host] if host else names) + [n for n in info.get("changed") or [] if n != host]
-            todo = [n for n in dict.fromkeys(todo) if n in names]
+            follow = set(control.engine())         # they fetch what changed by themselves: no apply for them
+            todo = [n for n in dict.fromkeys(todo) if n in names and n not in follow]
             if todo:
                 try:
                     done["job"] = control.start("apply", todo, user=u)
@@ -3612,6 +3640,18 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=400)
         return RedirectResponse("/jobs/" + jid, status_code=303)
 
+    @app.post("/hosts/{name}/now")
+    def host_now(request: Request, name: str, csrf: str = Form("")):
+        """What waits for the machine's update window restarts now: an order for its agent (held)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            control.order(name, "held", user=u)
+        except KiwiError:
+            pass
+        return RedirectResponse("/hosts/%s" % name if HOST.match(name or "") else "/", status_code=303)
+
     @app.post("/run-many")
     async def run_many(request: Request):
         """One action on the ticked machines (after Foreman): check, preview or apply."""
@@ -3709,8 +3749,29 @@ def make_app(control: Control):
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
         if h.get("x-kiwi-orders") == "1":       # an agent that takes orders: its orders, one line each
-            return PlainTextResponse("".join(line + "\n" for line in control.answer(h.get("x-kiwi-host") or "", body)))
+            lines = list(control.answer(h.get("x-kiwi-host") or "", body))
+            if h.get("x-kiwi-engine") == "1" and not body.startswith(b"kiwi-last "):
+                # an agent that keeps its machine current: the pieces it should run (docs/design/engine.md)
+                try:
+                    want = await run_in_threadpool(control.want, h.get("x-kiwi-host") or "")
+                except (KiwiError, OSError, ValueError):
+                    want = None
+                if want:
+                    lines.append(want)
+            return PlainTextResponse("".join(line + "\n" for line in lines))
         return JSONResponse({"ok": True})
+
+    @app.get("/api/pieces/{kind}")
+    async def agent_piece(request: Request, kind: str):
+        """A machine fetches one of its two pieces (pieces.py). No login: the request is signed with the
+        machine's own key, and the answer with it too."""
+        h = request.headers
+        got, why = await run_in_threadpool(control.piece, h.get("x-kiwi-host") or "", h.get("x-kiwi-time") or "",
+                                           h.get("x-kiwi-sign") or "", kind)
+        if got is None:
+            return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
+        blob, sign = got
+        return Response(content=blob, media_type="application/octet-stream", headers={"X-Kiwi-Sign": sign})
 
     @app.post("/api/client/report")
     @app.post("/api/client-report")         # (2.329.0's name)

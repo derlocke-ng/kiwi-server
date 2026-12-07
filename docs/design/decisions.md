@@ -14,4 +14,10 @@ not built. Each line names the page that explains it.
 | The kill switch has three modes: `full`, `network`, `off`. In both VPN modes every name is asked at the network's DNS. On a person's own computer the kill switch is theirs; on a managed computer the network sets it and its people cannot change it. | 2.334.0 | [machines.md](../machines.md) |
 | Only a managed computer is restricted. Nothing a person can do on their own computer is taken away by the network. | 2.334.0 | [clients.md](clients.md) |
 | In a list of a machine's parts, a part is named by its module name, what runs. Titles are for Settings, where there is room. | 2.334.0 | [ui.md](ui.md) |
-| The control page and the app offer the same things. A gap in either is a bug. | 15 November 2026 | [ui.md](ui.md) |
+| The control page and the app offer the same things. A gap in either is a bug. (Until the apps show the page: see the line of 7 December below.) | 15 November 2026 | [ui.md](ui.md) |
+| Machines keep themselves current: each asks the control node what it should run, fetches it and applies it. A change that restarts a part waits for the machine's update window; everything else happens at once. | 7 December 2026 | [engine.md](engine.md) |
+| No secret goes to a machine whose disk is not encrypted and bound to a ring. A machine taken over without one needs a person's mark. | 7 December 2026 | [engine.md](engine.md) |
+| The VPN stays a WireGuard hub on the master. It gets a pre-shared key on every tunnel, and AmneziaWG as an option where WireGuard is blocked. | 7 December 2026 | [engine.md](engine.md) |
+| The control page is the one interface. The desktop app and the phone app show it and add what is local: the VPN, the kill switch, notifications. | 7 December 2026 | [engine.md](engine.md) |
+| Every key type and algorithm can be changed and rotated from the control node; none is wired in. | 7 December 2026 | [engine.md](engine.md) |
+| Encryption and key exchange combine a classical and a post-quantum algorithm wherever a combined form exists: when one fails, the other still holds. | 7 December 2026 | [engine.md](engine.md) |

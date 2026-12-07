@@ -245,6 +245,10 @@ class Control:
         self._book = threading.Lock()         # for _retrying
         self._boots = {}                      # machine -> the boot its last report came from
         self._reported_at = {}                # machine -> when its last report was taken
+        self._engine_said = {}                # machine -> what its last kept report said of its pieces (pieces.said)
+        self._pieces_making = threading.Lock()    # the machines' pieces: one making at a time (publish)
+        self._pieces_stamp = None             # the network as it was when they were made last
+        self._pieces_failed = -1e9            # when a making of them failed last (time.monotonic)
         self._orders_lock = threading.Lock()  # orders.json
         self._coming = set()                  # machines a look after their report is under way for
         self._reads = {}                      # what a `--porcelain` read worked out, until the fleet changes (_read_once)
@@ -2419,6 +2423,111 @@ class Control:
     def reports_dir(self):
         return os.path.join(self.run, "reports")
 
+    # ---- what each machine should run, fetched by itself (pieces.py, docs/design/engine.md) ----
+    @property
+    def pieces_dir(self):
+        return os.path.join(self.run, "pieces")
+
+    def publish(self, wait=False):
+        """The pieces of every machine, made anew when the network changed since they were made: in the
+        background, one run at a time (`kiwi-server pieces`). `wait`: until they are made (tests)."""
+        if self.locked():
+            return
+
+        def run(block):
+            if not self._pieces_making.acquire(blocking=block):
+                return          # a run is under way; the next report asks again
+            try:
+                stamp = (self._gen, self._rev(), tuple(self.kiwi))
+                if self._pieces_stamp == stamp or self.locked():
+                    return
+                if not block and time.monotonic() - self._pieces_failed < 60:
+                    return      # the last run failed: once a minute, not with every machine's report
+                os.makedirs(self.pieces_dir, mode=0o700, exist_ok=True)
+                r = subprocess.run(list(self.kiwi) + ["pieces", self.fleet_path, "--out", self.pieces_dir,
+                                                      "--record", os.path.join(self.fleet_dir, "control", "pieces")], capture_output=True,
+                                   text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
+                if r.returncode != 0:
+                    self._pieces_failed = time.monotonic()
+                    util.warn("control: the machines' pieces: %s" % (r.stderr.strip().splitlines() or ["?"])[-1][:300])
+                    if not r.stdout.strip():        # nothing was made at all: tried again; else the rest holds
+                        return
+                self._pieces_stamp = stamp
+            finally:
+                self._pieces_making.release()
+        if wait:
+            run(True)
+        else:
+            threading.Thread(target=run, args=(False,), daemon=True).start()
+
+    def engine(self):
+        """{machine: how it stands to its pieces} for the machines that keep themselves current
+        (pieces.state): what the page says of each instead of "changes not applied yet"."""
+        from . import pieces
+        out = {}
+        if self.locked():
+            return out
+        try:
+            names = list(self._agent_keys())
+        except (KiwiError, OSError, ValueError):
+            return out
+        for name in names:
+            try:
+                told = pieces.said(util.read_text(os.path.join(self.reports_dir, name + ".txt")))
+            except OSError:
+                continue
+            st = pieces.state(pieces.read_sums(self.pieces_dir, name), told)
+            if st:
+                out[name] = st
+        return out
+
+    def want(self, name):
+        """The line that tells a machine which pieces to run, signed with its key; None when there are none
+        (a bare machine, or none made yet). Asking also has them made anew when the network changed."""
+        from . import pieces
+        self.publish()
+        sums = pieces.read_sums(self.pieces_dir, name)
+        key = self._agent_keys().get(name)
+        if not sums or not key:
+            return None
+        at = int(self.clock())
+        how = "hold" if sums.get("how") == "hold" else "now"
+        window = sums.get("window") if re.fullmatch(r"[A-Za-z,]+@\d\d:\d\d\+\d+", str(sums.get("window") or "")) else "-"
+        return "want %s %s %d %s %s %s" % (sums["plain"], sums["secret"], at, how, window,
+                                           pieces.want_signature(key, name, sums["plain"], sums["secret"], at, how, window))
+
+    def piece(self, name, when, sign, kind):
+        """(the piece as it travels, its signature) for the machine that asks, or (None, why not). The
+        secrets bundle goes only to a machine whose disk is encrypted, or accepted as it is (atrest.py):
+        its own last report says which."""
+        from . import atrest, config, facts, pieces
+        if self.locked():
+            return None, "the control node is locked"
+        if not HOST.match(name or ""):
+            return None, "no such machine"
+        key = self._agent_keys().get(name)
+        if not key:
+            return None, "no such machine"
+        why = pieces.check_request(key, name, when, sign, kind, self.clock())
+        if why:
+            return None, why
+        if kind == "secret":
+            try:
+                host = config.Fleet.load(self.fleet_path).hosts.get(name)
+                said = facts.parse(util.read_text(os.path.join(self.reports_dir, name + ".txt"))).get("encryption")
+            except (KiwiError, OSError, ValueError):
+                host, said = None, None
+            state = {"none": "none", "ram": "ram", "key": "luks", "bound": "luks"}.get(said or "", "")
+            if host is None or not state:
+                return None, "its disk is not known yet: it says with its next report"
+            why = atrest.refusal(host, state)
+            if why:
+                return None, why
+        blob = pieces.read(self.pieces_dir, name, kind)
+        if blob is None:
+            return None, "no pieces for this machine yet"
+        return (blob, pieces.signature(key, blob)), None
+
     def _agent_keys(self):
         """{machine: its key for reports}, from the seed; kept while the fleet's files stay."""
         from . import machineagent as agent, config
@@ -2756,7 +2865,7 @@ class Control:
         kinds = clientagent.ORDERS if client else agent.ORDERS
         if what not in kinds:
             raise KiwiError("%s takes %s, not %r" % ("a computer's agent" if client else "an agent", ", ".join(kinds), what))
-        target = "-" if client or what == "update" else str(target or "")
+        target = "-" if client or what in ("update", "held") else str(target or "")
         if target != "-" and not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$", target):
             raise KiwiError("which service? (a container of the machine, like kn-vault)")
         o = {"id": "%x-%s" % (int(self.clock()), pysecrets.token_hex(4)), "host": host, "what": what, "target": target,
@@ -2864,8 +2973,13 @@ class Control:
                                                           " (%s)" % said[:120] if said else ""), host=name)
             return None
         last = self._reported_at.get(name, 0)
-        if self.clock() - last < 10:        # it reports every minute; more often is nothing to keep
+        from . import pieces
+        engine = pieces.said(body)
+        # it reports every minute; more often is nothing to keep, unless it says other pieces than before:
+        # a machine that just applied some says so at once (docs/design/engine.md)
+        if self.clock() - last < 10 and engine == self._engine_said.get(name):
             return None
+        self._engine_said[name] = engine
         self._reported_at[name] = self.clock()
         os.makedirs(self.reports_dir, mode=0o700, exist_ok=True)
         path = os.path.join(self.reports_dir, name + ".txt")

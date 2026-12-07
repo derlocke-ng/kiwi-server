@@ -538,9 +538,9 @@ follows it: it asks again at once instead of once a minute.
 ## Orders for a machine's agent
 
 Every machine's agent reports to the control node once a minute. The control node's answer can
-carry an order for it: restart, start or stop one of the machine's own services, or run its
-update now. Nothing else: no command, no service outside the machine's stack, and no apply
-(that needs keys the machine does not have). The order is signed with the machine's own key,
+carry an order for it: restart, start or stop one of the machine's own services, run its
+update now, or restart now what waits for its update window (`held`, the page's *Now*). Nothing
+else: no command, and no service outside the machine's stack. The order is signed with the machine's own key,
 which only the machine and the control node have; the agent runs an order once, refuses one
 older than fifteen minutes, and says what came of it with its next report. So a machine is
 told without a login, also where no SSH reaches it.
@@ -596,6 +596,36 @@ page says which release it runs.
   machines the change reaches. It keeps each machine's fingerprint beside the output while
   nothing a script is made from has changed (an hour at most), instead of rendering every
   machine again each time.
+
+## Machines keep themselves current
+
+A change no longer waits for someone to apply it. The control node keeps, for each machine,
+what it should run, in two pieces: a bundle without secrets, and a secrets bundle sealed with
+that machine's own key. The answer to the agent's report names their checksums. When they
+differ from what the machine runs, its agent fetches the pieces over the VPN, checks them
+and applies them with kiwi-stack. A machine that was off asks when it is back.
+
+| A change that | Happens |
+|---|---|
+| needs no part to restart: a name, an address, a certificate | at once |
+| a person made to that machine's own settings | at once, restarts too |
+| restarts a part as an effect of something else: another machine's change, a certificate issued anew | in the machine's update window, or at once with *Now* |
+| is the machine's first | at once |
+
+The machine's page says how it stands: it runs what the network says for it, it is fetching
+what changed, what restarts in its update window (with *Now*), or what did not apply and why.
+An apply that fails leaves the machine on what it ran before, and after three tries it waits
+for other pieces. Such a machine is not listed under *Changes not applied yet*.
+
+What this needs: a control node that is logged in (a locked one hands out nothing), and
+machines applied once with kiwi-server 2.335.0 or later, which brings their agent and
+kiwi-stack up to it. Until then a machine is applied as before. Not through this way yet: the
+machine's own system (its users, its firewall, its update policy), its disk's rings and its
+SSH certificate. Those still come with an apply. The design, and what is still to build, is
+in [design/engine.md](design/engine.md).
+
+The secrets bundle goes only to a machine whose disk is encrypted, or accepted as it is
+([Encrypted disks](security.md#encrypted-disks)).
 
 ## The agent: machines report by themselves
 

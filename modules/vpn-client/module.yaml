@@ -177,6 +177,12 @@ settings:
     label: The master and its standbys
     help: "address:WireGuard port:SSH port of the master, then of each standby. kiwi-server fills it in for a node whose master has a standby (docs/design/standby.md): the tunnel moves to the next one after three minutes without the master, and back once the master's machine has answered for ten."
     default: []
+  - key: endpoint_named
+    type: bool
+    group: Advanced
+    label: The master is named
+    help: "kiwi-server sets it for a node whose client config names its master (a dynamic DNS name) instead of giving an address. gluetun takes only an address, so kiwi-stack resolves the name on the machine before the VPN client starts and whenever it changes, and the VPN client reads the config written with it (wg0.resolved.conf)."
+    default: false
   - key: standby_ping
     group: Advanced
     label: The master's mesh address

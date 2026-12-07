@@ -55,7 +55,8 @@ class TestAgentOrders(unittest.TestCase):
         with open(path, "w") as f:
             f.write(self.script)
         os.chmod(path, 0o755)
-        r = subprocess.run([path], env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]),
+        r = subprocess.run([path], env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"], KIWI_AGENT_RUN=self.t + "/run",
+                                            KIWI_ENGINE_DIR=self.t + "/engine", KIWI_STACK_BIN=self.t + "/no-kiwi-stack"),
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
 

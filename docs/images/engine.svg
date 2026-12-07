@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 470" width="860" height="470" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">How a change reaches a machine</title>
+  <desc id="d">The control node keeps a bundle and a secrets bundle for each machine. The machine's agent reports every minute, is told which checksums it should run, fetches what is new over the VPN, applies it and reports what it runs.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#33506b"/></marker>
+  </defs>
+  <rect width="860" height="470" fill="#ffffff"/>
+
+  <!-- control node -->
+  <rect x="20" y="40" width="300" height="400" rx="10" fill="#f3f7fb" stroke="#33506b" stroke-width="1.5"/>
+  <text x="170" y="68" text-anchor="middle" font-size="17" font-weight="600" fill="#17293a">Control node</text>
+  <text x="170" y="87" text-anchor="middle" font-size="12.5" fill="#4a5f73">at home</text>
+
+  <rect x="45" y="108" width="250" height="66" rx="7" fill="#ffffff" stroke="#8aa1b6"/>
+  <text x="170" y="134" text-anchor="middle" font-size="14" font-weight="600" fill="#17293a">The network</text>
+  <text x="170" y="155" text-anchor="middle" font-size="12.5" fill="#4a5f73">what a person decided</text>
+
+  <line x1="170" y1="174" x2="170" y2="208" stroke="#33506b" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="182" y="196" font-size="12" fill="#4a5f73">a change makes new pieces</text>
+
+  <rect x="45" y="212" width="250" height="198" rx="7" fill="#ffffff" stroke="#8aa1b6"/>
+  <text x="170" y="236" text-anchor="middle" font-size="14" font-weight="600" fill="#17293a">For each machine</text>
+  <rect x="62" y="250" width="216" height="62" rx="6" fill="#eaf3ea" stroke="#5f8f66"/>
+  <text x="170" y="274" text-anchor="middle" font-size="13.5" font-weight="600" fill="#1f3d24">Bundle</text>
+  <text x="170" y="294" text-anchor="middle" font-size="12" fill="#3d5a41">files, units, settings · signed</text>
+  <rect x="62" y="326" width="216" height="62" rx="6" fill="#fbf0e4" stroke="#b9853f"/>
+  <text x="170" y="350" text-anchor="middle" font-size="13.5" font-weight="600" fill="#5a3c10">Secrets bundle</text>
+  <text x="170" y="370" text-anchor="middle" font-size="12" fill="#6e5022">encrypted for this machine only</text>
+
+  <!-- machine -->
+  <rect x="540" y="40" width="300" height="400" rx="10" fill="#f3f7fb" stroke="#33506b" stroke-width="1.5"/>
+  <text x="690" y="68" text-anchor="middle" font-size="17" font-weight="600" fill="#17293a">Machine</text>
+  <text x="690" y="87" text-anchor="middle" font-size="12.5" fill="#4a5f73">CoreOS, Debian or Armbian · encrypted disk</text>
+
+  <rect x="565" y="108" width="250" height="66" rx="7" fill="#ffffff" stroke="#8aa1b6"/>
+  <text x="690" y="134" text-anchor="middle" font-size="14" font-weight="600" fill="#17293a">Agent</text>
+  <text x="690" y="155" text-anchor="middle" font-size="12.5" fill="#4a5f73">asks every minute</text>
+
+  <line x1="690" y1="174" x2="690" y2="208" stroke="#33506b" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="702" y="196" font-size="12" fill="#4a5f73">4 · applies</text>
+
+  <rect x="565" y="212" width="250" height="110" rx="7" fill="#ffffff" stroke="#8aa1b6"/>
+  <text x="690" y="236" text-anchor="middle" font-size="14" font-weight="600" fill="#17293a">kiwi-stack</text>
+  <text x="690" y="259" text-anchor="middle" font-size="12.5" fill="#1f3d24">names, addresses, certificates: at once</text>
+  <text x="690" y="280" text-anchor="middle" font-size="12.5" fill="#5a3c10">a part restarts: in the update window</text>
+  <text x="690" y="301" text-anchor="middle" font-size="12.5" fill="#4a5f73">a failed run keeps what it had</text>
+
+  <line x1="690" y1="322" x2="690" y2="346" stroke="#33506b" stroke-width="1.5" marker-end="url(#a)"/>
+  <rect x="565" y="350" width="250" height="60" rx="7" fill="#ffffff" stroke="#8aa1b6"/>
+  <text x="690" y="376" text-anchor="middle" font-size="14" font-weight="600" fill="#17293a">Its parts</text>
+  <text x="690" y="396" text-anchor="middle" font-size="12.5" fill="#4a5f73">start from the disk, without the control node</text>
+
+  <!-- arrows between -->
+  <text x="430" y="30" text-anchor="middle" font-size="12.5" fill="#4a5f73">over the VPN only</text>
+
+  <line x1="565" y1="124" x2="324" y2="124" stroke="#33506b" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="430" y="116" text-anchor="middle" font-size="12.5" fill="#17293a">1 · report: what I run</text>
+
+  <line x1="320" y1="158" x2="561" y2="158" stroke="#33506b" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="430" y="150" text-anchor="middle" font-size="12.5" fill="#17293a">2 · answer: what you should run</text>
+
+  <path d="M565 168 C 470 230, 420 290, 284 300" fill="none" stroke="#33506b" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#a)"/>
+  <text x="446" y="318" text-anchor="middle" font-size="12.5" fill="#17293a">3 · fetches what is new</text>
+  <text x="446" y="335" text-anchor="middle" font-size="12" fill="#4a5f73">and checks it</text>
+
+  <line x1="540" y1="412" x2="324" y2="412" stroke="#33506b" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="432" y="403" text-anchor="middle" font-size="12.5" fill="#17293a">5 · reports what it runs,</text>
+  <text x="432" y="430" text-anchor="middle" font-size="12.5" fill="#17293a">what waits, what failed</text>
+</svg>

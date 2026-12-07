@@ -150,7 +150,30 @@ def _on_record(address, port=22):
     return False
 
 
+def _through_jump(address, port, timeout, greeting=False):
+    """With KIWI_SSH_JUMP: is the port open as the jump host sees it (and does SSH greet there)? None
+    without a jump host. Where every login goes through it, "answers from where we are" means from there:
+    asked from this computer, a machine in a lab network never answered and its name was tried instead,
+    which the jump host cannot resolve (7 Dec 2026)."""
+    jump = os.environ.get("KIWI_SSH_JUMP", "").strip()
+    if not jump:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9._:-]+", str(address or "")):
+        return False
+    probe = "exec 3<>/dev/tcp/%s/%d" % (address, int(port)) + ("; head -c 4 <&3 | grep -q SSH-" if greeting else "")
+    try:
+        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", jump,
+                            "timeout %d bash -c %s 2>/dev/null" % (int(timeout) + 1, shlex.quote(probe))],
+                           capture_output=True, timeout=int(timeout) + 15)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0
+
+
 def _answers(address, port=22, timeout=2):
+    via = _through_jump(address, port, timeout)
+    if via is not None:
+        return via
     try:
         socket.create_connection((address, port), timeout=timeout).close()
         return True
@@ -161,6 +184,9 @@ def _answers(address, port=22, timeout=2):
 def speaks_ssh(address, port=22, timeout=4):
     """Does an SSH server answer there (its greeting, not only an open port)? A forwarding in
     between (QEMU's, a NAT) can take the connection although nothing listens behind it."""
+    via = _through_jump(address, port, timeout, greeting=True)
+    if via is not None:
+        return via
     try:
         with socket.create_connection((address, port), timeout=timeout) as s:
             s.settimeout(timeout)

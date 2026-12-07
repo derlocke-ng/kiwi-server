@@ -1,0 +1,294 @@
+"""What a machine should run, as two pieces it fetches itself (docs/design/engine.md).
+
+The control node keeps for each machine the folder `kiwi-stack apply DIR` reads (stack.sh, the stack's
+files, host-units/, quadlets/), split in two: the **bundle**, with no secret in it, and the **secrets
+bundle**, every file that holds one. Each is a tar with a checksum; the machine's agent is told the two
+checksums it should run, fetches what differs and applies it (machineagent.py).
+
+Both travel signed, and the secrets bundle encrypted, with the machine's own key: the one its reports
+are signed with, which derives from the seed, so only the control node and that machine have it and a
+machine installed anew has it again. OpenSSL does the work on both sides: it is on every machine.
+"""
+import gzip
+import hashlib
+import hmac
+import io
+import json
+import os
+import re
+import subprocess
+import tarfile
+
+from . import roles as rolesmod, util
+from .util import KiwiError
+
+KINDS = ("plain", "secret")
+SHORTEST = 6            # a secret shorter than this is not searched for in a file's text (it would match by chance)
+ITER = 10000            # PBKDF2 rounds from the machine's key to the cipher's; the key is random, not a password
+WANT_AGE = 900          # seconds a "want" line counts, as an order does
+
+
+def secret_values(host, ms):
+    """Every secret this machine's stack was rendered with: the values of its secret settings, and the
+    contents of the files its settings name (keys, VPN configs)."""
+    out = set()
+    for name, cfg in (getattr(host, "module_settings", None) or {}).items():
+        try:
+            mod = ms.get(name)
+        except (KiwiError, KeyError):
+            continue
+        for s in mod.settings:
+            if s.type == "secret" and (cfg or {}).get(s.key):
+                out.add(str(cfg[s.key]).encode())
+    for data in (getattr(host, "module_files", None) or {}).values():
+        if data:
+            out.add(data if isinstance(data, bytes) else str(data).encode())
+    return out
+
+
+def folder(host, role, bundle, version):
+    """{path in the folder: (bytes, mode)}: what `kiwi-stack apply DIR` reads."""
+    out = {}
+    for rel, (content, mode) in bundle.files.items():
+        out[rel] = (content if isinstance(content, bytes) else str(content).encode(), mode)
+    for name, text in bundle.units.items():
+        out["host-units/" + name] = (text.encode(), 0o644)
+    for name, text in (getattr(bundle, "quadlets", None) or {}).items():
+        out["quadlets/" + name] = (text.encode(), 0o600)
+    out["stack.sh"] = (rolesmod.stack_manifest(host, role, version, bundle).encode(), 0o644)
+    for rel in out:
+        if rel.startswith("/") or ".." in rel.split("/"):
+            raise KiwiError("%s: %r is not a path inside its stack's folder" % (host.name, rel))
+    return out
+
+
+def is_secret(rel, data, mode, secrets):
+    """True for a file that goes into the secrets bundle: one only root may read, or one whose text holds
+    a secret of this machine. Erring this way costs nothing: both pieces land in the same folder."""
+    if mode & 0o077 == 0:
+        return True
+    return any(len(s) >= SHORTEST and s in data for s in secrets)
+
+
+def tar(files):
+    """A tar.gz of {path: (bytes, mode)} that is the same bytes for the same files: sorted, no times, no owners."""
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as t:
+        for rel in sorted(files):
+            data, mode = files[rel]
+            info = tarfile.TarInfo(rel)
+            info.size, info.mode, info.mtime = len(data), mode, 0
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            t.addfile(info, io.BytesIO(data))
+    out = io.BytesIO()
+    with gzip.GzipFile(fileobj=out, mode="wb", mtime=0) as z:
+        z.write(raw.getvalue())
+    return out.getvalue()
+
+
+def make(host, role, bundle, version, ms):
+    """{"plain": bytes, "secret": bytes}: the two pieces of a machine, each a tar.gz."""
+    secrets = secret_values(host, ms)
+    parts = {"plain": {}, "secret": {}}
+    for rel, (data, mode) in folder(host, role, bundle, version).items():
+        parts["secret" if is_secret(rel, data, mode, secrets) else "plain"][rel] = (data, mode)
+    return {kind: tar(parts[kind]) for kind in KINDS}
+
+
+def checksum(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _openssl(args, data, key_text):
+    """openssl enc with the key on a pipe of its own: never on a command line, never in a file."""
+    r, w = os.pipe()
+    try:
+        os.write(w, key_text.encode() + b"\n")
+        os.close(w)
+        w = None
+        p = subprocess.run(["openssl", "enc"] + args + ["-aes-256-ctr", "-pbkdf2", "-md", "sha256", "-iter", str(ITER),
+                                                        "-pass", "fd:%d" % r],
+                           input=data, capture_output=True, pass_fds=(r,))
+    except FileNotFoundError:
+        raise KiwiError("openssl is not installed")
+    finally:
+        os.close(r)
+        if w is not None:
+            os.close(w)
+    if p.returncode != 0:
+        raise KiwiError("openssl: %s" % p.stderr.decode(errors="replace").strip()[:200])
+    return p.stdout
+
+
+def seal(key_text, data):
+    """A secrets bundle as it travels and rests on the control node: AES-256 with a key from the machine's own."""
+    return _openssl(["-e", "-salt"], data, key_text)
+
+
+def unseal(key_text, blob):
+    return _openssl(["-d"], blob, key_text)
+
+
+def signature(key_text, blob):
+    """What proves a piece comes from the control node, to this machine: an HMAC with the machine's key."""
+    return hmac.new(key_text.encode(), blob, hashlib.sha256).hexdigest()
+
+
+def want_signature(key_text, name, plain, secret, at, how="now", window="-"):
+    """What signs the checksums a machine is told to run, how (now, or hold what restarts for the window)
+    and its update window. 'want' first: no other signed line passes for it."""
+    text = "want\n%s\n%s\n%s\n%s\n%s\n%s" % (name, plain, secret, at, how, window)
+    return hmac.new(key_text.encode(), text.encode(), hashlib.sha256).hexdigest()
+
+
+DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def window_of(updates):
+    """A machine's update window as its agent reads it: "Sun,Sat@03:30+90" (those days, from that time, for
+    that many minutes), or "-" when the machine has none (updates off, or written in a way nobody can read)."""
+    u = updates or {}
+    days = [str(d)[:3].capitalize() for d in (u.get("days") or [])]
+    at = str(u.get("time") or "")
+    try:
+        length = int(u.get("length_minutes") or 0)
+    except (TypeError, ValueError):
+        length = 0
+    if not u.get("enabled", True) or not days or any(d not in DAYS for d in days) \
+            or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at) or not 0 < length <= 24 * 60:
+        return "-"
+    return "%s@%s+%d" % (",".join(days), at, length)
+
+
+def request_signature(key_text, name, when, kind):
+    """What a machine signs to fetch a piece."""
+    text = "pieces\n%s\n%s\n%s" % (name, when, kind)
+    return hmac.new(key_text.encode(), text.encode(), hashlib.sha256).hexdigest()
+
+
+def check_request(key_text, name, when, sign, kind, now):
+    """None when the request is this machine's and of now; else why not."""
+    try:
+        t = int(when)
+    except (TypeError, ValueError):
+        return "no time"
+    if abs(now - t) > 300:
+        return "its clock and this one's are more than 5 minutes apart"
+    if kind not in KINDS:
+        return "no such piece"
+    if not hmac.compare_digest(request_signature(key_text, name, when, kind), str(sign or "").strip().lower()):
+        return "the signature is not this machine's"
+    return None
+
+
+_DAY = {"Mon": "Monday", "Tue": "Tuesday", "Wed": "Wednesday", "Thu": "Thursday", "Fri": "Friday", "Sat": "Saturday",
+        "Sun": "Sunday"}
+
+
+def window_words(window):
+    """An update window as a person reads it: "Sunday from 03:30"; "" when there is none."""
+    m = re.fullmatch(r"([A-Za-z,]+)@(\d\d:\d\d)\+\d+", str(window or ""))
+    if not m:
+        return ""
+    days = [d for d in m.group(1).split(",") if d in _DAY]
+    if not days:
+        return ""
+    if len(set(days)) == 7:
+        return "every day from %s" % m.group(2)
+    names = [_DAY[d] for d in days]
+    return "%s from %s" % (names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1], m.group(2))
+
+
+def state(sums, told):
+    """How a machine stands to the pieces the control node has for it. `sums`: read_sums; `told`: said() of
+    its last report. None for a machine that does not keep itself current (its report says nothing of
+    pieces). Else {state, held, window, said, tries}: `failed` (the pieces it should run did not apply),
+    `held` (it runs them, and services wait for its window), `current`, or `follows` (it has not got them yet)."""
+    if not told or (told.get("runs") is None and not told.get("failed") and not told.get("held")):
+        return None
+    wants = (sums.get("plain"), sums.get("secret")) if sums else None
+    out = {"state": "follows", "held": list(told.get("held") or []), "window": window_words((sums or {}).get("window")),
+           "said": "", "tries": 0}
+    failed = told.get("failed")
+    if failed and wants and (failed["plain"], failed["secret"]) == wants:
+        out.update(state="failed", said=failed["said"], tries=failed["tries"])
+    elif wants and told.get("runs") == wants:
+        out["state"] = "held" if out["held"] else "current"
+    return out
+
+
+# ---- kept on the control node: <dir>/<machine>/{plain,secret,sums} ------------------------------
+
+def keep(folder_path, name, made, key_text, version, at, own="", window="-", record=None):
+    """Write a machine's pieces where the control node serves them from (its RAM): the bundle as it is, the
+    secrets bundle sealed. Unchanged pieces are left alone, so their files' times say since when they hold.
+    `own`: a fingerprint of what the network says about this machine itself; `window`: its update window
+    (window_of). Other pieces whose machine's own settings changed too are applied `now`: a person asked
+    for it there. Others came as an effect (another machine's change, a module's new version, a rotated
+    key): what restarts for them is held for the window, when the machine has one.
+    `record`: a folder on the disk for the checksums alone (no piece, no secret): what a machine had is
+    known again after the control node restarted, when its RAM is empty (7 Dec 2026, the lab: the first
+    change after a restart counted as a machine's first pieces and was applied at once, not held)."""
+    d = os.path.join(folder_path, name)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    sums = {kind: checksum(made[kind]) for kind in KINDS}
+    old = read_sums(folder_path, name) or (read_sums(record, name) if record else None) or {}
+    if {k: old.get(k) for k in KINDS} == sums:
+        how = old.get("how") or "now"
+    else:
+        how = "now" if not old or old.get("own") != own or window == "-" else "hold"
+    for kind in KINDS:
+        if old.get(kind) == sums[kind] and os.path.isfile(os.path.join(d, kind)):
+            continue
+        blob = seal(key_text, made[kind]) if kind == "secret" else made[kind]
+        tmp = os.path.join(d, kind + ".tmp")
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
+            fh.write(blob)
+        os.replace(tmp, os.path.join(d, kind))
+    new = dict(sums, version=version, own=own, how=how, window=window)
+    if {k: (read_sums(folder_path, name) or {}).get(k) for k in new} != new:
+        util.write_text(os.path.join(d, "sums"), json.dumps(dict(new, at=int(at))) + "\n", 0o600)
+    if record and {k: (read_sums(record, name) or {}).get(k) for k in new} != new:
+        os.makedirs(os.path.join(record, name), mode=0o700, exist_ok=True)
+        util.write_text(os.path.join(record, name, "sums"), json.dumps(dict(new, at=int(at))) + "\n", 0o600)
+    return sums
+
+
+def read_sums(folder_path, name):
+    """{"plain": checksum, "secret": checksum, "version", "at"} of a machine's pieces, or None."""
+    try:
+        got = json.loads(util.read_text(os.path.join(folder_path, name, "sums")))
+    except (OSError, ValueError):
+        return None
+    return got if isinstance(got, dict) and all(isinstance(got.get(k), str) for k in KINDS) else None
+
+
+def read(folder_path, name, kind):
+    """A piece as it is served, or None."""
+    if kind not in KINDS:
+        return None
+    try:
+        with open(os.path.join(folder_path, name, kind), "rb") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def said(body):
+    """What a machine's report says about its pieces: {"runs": (plain, secret) or None, "failed": {plain,
+    secret, tries, said} or None, "held": [the services that restart in its window]}."""
+    out = {"runs": None, "failed": None, "held": []}
+    for line in (body.decode(errors="replace") if isinstance(body, bytes) else str(body or "")).splitlines():
+        parts = line.split(" ", 5)
+        if parts[0] != "kiwi-engine" or len(parts) < 4:
+            continue
+        if parts[1] == "held":
+            out["held"] = [w[:80] for w in line.split()[2:22]]
+        elif parts[1] == "runs":
+            out["runs"] = (parts[2][:64], parts[3][:64])
+        elif parts[1] == "failed":
+            out["failed"] = {"plain": parts[2][:64], "secret": parts[3][:64],
+                             "tries": int(parts[4]) if len(parts) > 4 and parts[4].isdigit() else 0,
+                             "said": (parts[5] if len(parts) > 5 else "")[:200]}
+    return out

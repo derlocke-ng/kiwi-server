@@ -5189,10 +5189,11 @@ def cmd_client(args):
         if not controlsync.remote_of(fleet.dir):
             raise KiwiError("the command comes from the control node: join it first (kiwi-server control join %s LINK)"
                             % typed_path(args.fleet))
-        print(controlsync.client_invite_api(fleet.dir, name, link=args.link))
+        print(controlsync.client_invite_api(fleet.dir, name, link=args.link, code=getattr(args, "code", False)))
         # not on stdout: that is the command alone, as `$(kiwi-server client invite …)` takes it
-        print(":: run that on %s, once, within a day: it puts the agent on it (sudo asks there for its password)" % name,
-              file=sys.stderr)
+        print(":: %s, once, within a day: it puts the agent on it" % (
+            "type that into Kiwi Agent on %s (Join a Network…)" % name if getattr(args, "code", False) or args.link
+            else "run that on %s (sudo asks there for its password)" % name), file=sys.stderr)
         return
     if args.action == "install":
         if bool(args.here) == bool(args.ssh):
@@ -7665,6 +7666,7 @@ def build_parser():
     s.add_argument("--timezone", help="iso: the computer's time zone (UTC)")
     s.add_argument("--passphrase-file", metavar="FILE", help="iso: the disk's passphrase on the stick, for test machines only")
     s.add_argument("--link", action="store_true", help="invite: the short link for Kiwi Agent, not the shell command")
+    s.add_argument("--code", action="store_true", help="invite: the join code for Kiwi Agent (as the control page shows it), not the shell command")
     s.add_argument("--admin-key", metavar="FILE", help="iso: an SSH public key: a local admin `kiwi` who logs in by it only "
                                                        "(the IT department's way in), and sshd on")
     s.add_argument("--ssh", metavar="USER@ADDR", help="install, remove: on another computer, over SSH")

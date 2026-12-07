@@ -17448,7 +17448,7 @@ class TestFirstRunPage(StoreBase):
         # its own page, as a machine has one: Overview, Settings, History, and what is done with it
         self.assertIn('<a href="/desktops/pentest-1"><b>pentest-1</b></a>', there)
         mine = self.ask("/desktops/pentest-1", cookie=cookie)[1]
-        for words in ("Kali GNU/Linux Rolling", "%s&#39;s hardware" % machine, "Join command", "client iso", "Remove pentest-1…",
+        for words in ("Kali GNU/Linux Rolling", "%s&#39;s hardware" % machine, "Join code", "client iso", "Remove pentest-1…",
                       'href="/desktops/pentest-1?tab=settings"', 'href="/desktops/pentest-1?tab=history"'):
             self.assertIn(words, mine)
         self.assertNotIn("Update now", mine)                                 # an agent of 2.329.0 takes no orders
@@ -17518,14 +17518,42 @@ class TestFirstRunPage(StoreBase):
             urllib.request.urlopen(req)
         e.exception.close()
         # the short link for Kiwi Agent: the CA from the page, checked against the sum in the link
-        _command, link = self.c.client_invite("pentest-1", both=True)
+        _command, link, shown = self.c.client_invite("pentest-1", both=True)
         self.assertRegex(link, r"^https://control\.test\.home/api/client/join/[A-Za-z0-9_-]+#ca=[0-9a-f]{64}$")
         status, ca_text, _ = self.ask("/api/client/ca")
         self.assertEqual(status, 200)
         self.assertEqual(hashlib.sha256(ca_text.encode()).hexdigest(), link.split("#ca=")[1])
+        # the join code: what a person sees and types (the owner, 7 Dec 2026: tokens, not shell commands).
+        # The page's name and five groups of five; the page proves its CA to the holder of the code with a
+        # sum only the two can make, asked for with a sum of the code (never the code, before the CA holds)
+        self.assertRegex(shown, r"^control\.test\.home/([0-9A-HJKMNP-TV-Z]{5}-){4}[0-9A-HJKMNP-TV-Z]{5}$")
+        code = shown.split("/", 1)[1]
+        self.assertIn(code, link)
+        status, got, _ = self.ask("/api/client/code/" + clientagent.code_id(code))
+        self.assertEqual(status, 200)
+        got = json.loads(got)
+        self.assertEqual(got["ca"], ca_text)
+        self.assertEqual(got["mac"], clientagent.code_mac(code, got["ca"]))
+        self.assertNotEqual(got["mac"], clientagent.code_mac(clientagent.new_code(), got["ca"]))    # another code proves nothing
+        self.assertEqual(self.ask("/api/client/code/" + "0" * 32)[0], 404)
+        self.assertEqual(self.ask("/api/client/code/" + code)[0], 404)         # (the code itself is no question to ask)
+        # typed as people type: lower case, no dashes, the letter O for the digit
+        typed = code.replace("-", "").lower().replace("0", "o")
+        self.assertEqual(clientagent.plain_code(typed), code.replace("-", ""))
+        status, script, _ = self.ask("/api/client/join/" + typed)
+        self.assertEqual(status, 200)
+        self.assertIn("NAME=pentest-1\n", script)
+        self.assertEqual(self.ask("/api/client/join/" + code)[0], 410)         # once
+        self.assertEqual(self.ask("/api/client/code/" + clientagent.code_id(code))[0], 404)     # and its proof is gone with it
+        # the page shows the code, and no command anywhere
         status, page, _ = self.ask("/devices/computer-join", {"csrf": csrf, "name": "pentest-1"}, cookie=cookie)
-        self.assertIn("pentest-1: run this on it", page)
-        self.assertIn("#ca=", page)                                            # the link, beside the command
+        self.assertIn("pentest-1: its join code", page)
+        self.assertRegex(page, r'<span class="muted">control\.test\.home/</span><b>([0-9A-HJKMNP-TV-Z]{5}-){4}[0-9A-HJKMNP-TV-Z]{5}</b>')
+        for no in ("sudo", "base64 -d", "<textarea", "#ca=", "kiwi-server client", "kiwi install"):
+            self.assertNotIn(no, page)
+        mine = self.ask("/desktops/pentest-1/join", {"csrf": csrf}, cookie=cookie)[1]
+        self.assertIn("pentest-1: its join code", mine)
+        self.assertNotIn("sudo", mine)
 
     def test_a_machine_reports_and_is_looked_at_without_a_login(self):
         """The agent (docs/design/scale.md): a machine's signed report is its state for the look, and

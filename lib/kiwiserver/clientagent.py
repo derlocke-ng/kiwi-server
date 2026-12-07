@@ -810,6 +810,43 @@ def join_script(fleet, name, url, ca):
     return script.replace("key=$(cat)\n", "key='%s'\n" % secret, 1)
 
 
+# ---- the join code: what a person types (or pastes) into Kiwi Agent, instead of a command -------
+# Twenty-five characters in five groups (125 bits, made by the control node, one use). The code proves
+# the control page to the computer: the page's answer carries the network's CA and a sum of it made
+# with the code, which only the two of them know. So the code needs no CA in it, and stays short.
+CODE_LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"      # no I, L, O, U: none is taken for another
+
+
+def new_code():
+    """A new join code, as it is shown: XXXXX-XXXXX-XXXXX-XXXXX-XXXXX."""
+    import secrets as pysecrets
+    raw = "".join(pysecrets.choice(CODE_LETTERS) for _ in range(25))
+    return "-".join(raw[i:i + 5] for i in range(0, 25, 5))
+
+
+def plain_code(text):
+    """A join code as it is kept and compared (25 characters, no dashes), however it was typed: lower
+    case, spaces, O for 0, I or L for 1. None for anything that is not one."""
+    t = re.sub(r"[\s-]", "", str(text or "")).upper().replace("O", "0").replace("I", "1").replace("L", "1")
+    return t if len(t) == 25 and all(c in CODE_LETTERS for c in t) else None
+
+
+def code_id(code):
+    """What a computer asks the control page with before it trusts it: not the code, a sum of it."""
+    return hashlib.sha256(b"kiwi-join-id\n" + plain_code(code).encode()).hexdigest()[:32]
+
+
+def code_mac(code, ca_pem):
+    """The sum that proves a CA to the holder of the code: HMAC-SHA256 of the CA with the code as key."""
+    ca = ca_pem.encode() if isinstance(ca_pem, str) else ca_pem
+    return hmac.new(plain_code(code).encode(), b"kiwi-join-ca\n" + ca, hashlib.sha256).hexdigest()
+
+
+def join_code(url, code):
+    """What the page and the app show: the control page's name and the code, one line to copy."""
+    return "%s/%s" % (re.sub(r"^https?://", "", str(url).rstrip("/")), code)
+
+
 def join_link(url, code, ca_pem):
     """The short form for Kiwi Agent (and `kiwi-agent join`): the join address, and after `#ca=` the
     SHA-256 of the network's CA. The app fetches the CA from the control page, checks it against that

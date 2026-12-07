@@ -2743,7 +2743,9 @@ class Control:
         ca = fleet.resolve_path("secrets/ca/kiwiCA.pem")
         if not url or not os.path.isfile(ca):
             raise KiwiError("the network has no control page address or no CA yet")
-        code = pysecrets.token_urlsafe(24)
+        # the join code (clientagent.new_code): kept here as sums only. Its own sum finds it again when
+        # it is used; `id` and `mac` are what proves this page's CA to the computer that holds the code
+        code = clientagent.new_code()
         with self._orders_lock:
             try:
                 held = json.loads(util.read_text(self._invites_path()))
@@ -2752,12 +2754,32 @@ class Control:
             now = int(self.clock())
             held = {k: v for k, v in held.items() if v.get("until", 0) > now and v.get("name") != name}
             hours = max(1, min(int(hours or self.INVITE_HOURS), 14 * 24))
-            held[hashlib.sha256(code.encode()).hexdigest()] = {"name": name, "until": now + hours * 3600}
+            held[hashlib.sha256(clientagent.plain_code(code).encode()).hexdigest()] = {
+                "name": name, "until": now + hours * 3600, "id": clientagent.code_id(code),
+                "mac": clientagent.code_mac(code, util.read_bytes(ca))}
             util.write_text(self._invites_path(), json.dumps(held) + "\n", 0o600)
-        self.audit(user, "made the join command of the computer %s (one use, %d hours)" % (name, hours))
+        self.audit(user, "made the join code of the computer %s (one use, %d hours)" % (name, hours))
         command = clientagent.join_command(url, code, base64.b64encode(util.read_bytes(ca)).decode())
-        # `both`: (the command, the short link for Kiwi Agent), for the same one-time code
-        return (command, clientagent.join_link(url, code, util.read_bytes(ca))) if both else command
+        # `both`: (the command for a terminal, the link, the join code as the page shows it), all for the
+        # same one-time code. The page and the app show the code; the command is the CLI's
+        return (command, clientagent.join_link(url, code, util.read_bytes(ca)), clientagent.join_code(url, code)) if both else command
+
+    def client_code_ca(self, code_id):
+        """(the network's CA, its sum made with the join code) for the computer that holds that code:
+        the start of a join by code. The computer checks the sum with its code and trusts the CA then;
+        nobody else can make that sum. None for a code this page does not know, or one that is too old."""
+        if self.locked() or not re.fullmatch(r"[0-9a-f]{32}", code_id or ""):
+            return None
+        with self._orders_lock:
+            try:
+                held = json.loads(util.read_text(self._invites_path()))
+            except (OSError, ValueError):
+                return None
+        got = next((v for v in held.values() if hmac.compare_digest(str(v.get("id") or ""), code_id)), None)
+        ca = self.client_ca()
+        if not got or got.get("until", 0) < self.clock() or not ca or not got.get("mac"):
+            return None
+        return ca, got["mac"]
 
     def client_ca(self):
         """The network's CA certificate (public): the start of a join by link, checked against its sum."""
@@ -2771,6 +2793,7 @@ class Control:
         from . import clientagent, config, machineagent
         if self.locked() or not code:
             return None
+        code = clientagent.plain_code(code) or code     # however it was typed
         digest = hashlib.sha256(code.encode()).hexdigest()
         with self._orders_lock:
             try:

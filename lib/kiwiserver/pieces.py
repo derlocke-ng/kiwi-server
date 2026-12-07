@@ -26,6 +26,7 @@ KINDS = ("plain", "secret")
 SHORTEST = 6            # a secret shorter than this is not searched for in a file's text (it would match by chance)
 ITER = 10000            # PBKDF2 rounds from the machine's key to the cipher's; the key is random, not a password
 WANT_AGE = 900          # seconds a "want" line counts, as an order does
+WHOLE_AGENT = 2         # the agent that runs the whole role from its pieces (machineagent.SCRIPT says which it is)
 
 
 def secret_values(host, ms):
@@ -46,8 +47,10 @@ def secret_values(host, ms):
     return out
 
 
-def folder(host, role, bundle, version):
-    """{path in the folder: (bytes, mode)}: what `kiwi-stack apply DIR` reads."""
+def folder(host, role, bundle, version, whole=None):
+    """{path in the folder: (bytes, mode)}: what `kiwi-stack apply DIR` reads. `whole`: the machine's role
+    beside its stack (role_files), so that the folder is all a machine needs to set itself up and to follow
+    a change of its own system, not only of its stack."""
     out = {}
     for rel, (content, mode) in bundle.files.items():
         out[rel] = (content if isinstance(content, bytes) else str(content).encode(), mode)
@@ -56,9 +59,41 @@ def folder(host, role, bundle, version):
     for name, text in (getattr(bundle, "quadlets", None) or {}).items():
         out["quadlets/" + name] = (text.encode(), 0o600)
     out["stack.sh"] = (rolesmod.stack_manifest(host, role, version, bundle).encode(), 0o644)
+    for rel, got in (whole or {}).items():
+        if rel in out and out[rel][0] != got[0]:
+            raise KiwiError("%s: its stack has a file %r, which is the role's place in its pieces" % (host.name, rel))
+        out[rel] = got
     for rel in out:
         if rel.startswith("/") or ".." in rel.split("/"):
             raise KiwiError("%s: %r is not a path inside its stack's folder" % (host.name, rel))
+    return out
+
+
+ROLE = "role.sh"            # the machine's role: its settings and steps, reading every file from the folder
+ROLE_SUM = "role.sum"       # a fingerprint of the role without its stack's files: another one, the whole role runs
+AGENT = "role/agent.sh"     # the machine's agent as this release has it; it puts itself in place after a role
+AGENT_KEY = "role/agent.key"
+CA = "kiwi/ca/kiwiCA.crt"
+
+
+def role_files(script, system, cli, lib, ca=None, agent=None, key=None):
+    """The role's part of a machine's folder. `script`: its role script in the folder's form
+    (roles.render_script, folder); `system`: the fingerprint of its role without the stack's own lines;
+    `cli`, `lib`: kiwi-stack and its library as this release has them; `ca`: the network's CA;
+    `agent`, `key`: what installs its agent, and the agent's key."""
+    def raw(x):
+        return x if isinstance(x, bytes) else str(x).encode()
+    out = {ROLE: (raw(script), 0o600),
+           rolesmod.FOLDER_CLI: (raw(cli), 0o755),
+           rolesmod.FOLDER_LIB: (raw(lib), 0o644)}
+    told = str(system)
+    if ca:
+        out[CA] = (raw(ca), 0o644)
+    if agent and key:
+        out[AGENT] = (raw(agent), 0o600)
+        out[AGENT_KEY] = (raw(key), 0o600)
+        told += " " + hashlib.sha256(raw(agent)).hexdigest()
+    out[ROLE_SUM] = ((told + "\n").encode(), 0o644)
     return out
 
 
@@ -87,11 +122,11 @@ def tar(files):
     return out.getvalue()
 
 
-def make(host, role, bundle, version, ms):
+def make(host, role, bundle, version, ms, whole=None):
     """{"plain": bytes, "secret": bytes}: the two pieces of a machine, each a tar.gz."""
     secrets = secret_values(host, ms)
     parts = {"plain": {}, "secret": {}}
-    for rel, (data, mode) in folder(host, role, bundle, version).items():
+    for rel, (data, mode) in folder(host, role, bundle, version, whole).items():
         parts["secret" if is_secret(rel, data, mode, secrets) else "plain"][rel] = (data, mode)
     return {kind: tar(parts[kind]) for kind in KINDS}
 
@@ -205,15 +240,19 @@ def state(sums, told):
     its last report. None for a machine that does not keep itself current (its report says nothing of
     pieces). Else {state, held, window, said, tries}: `failed` (the pieces it should run did not apply),
     `held` (it runs them, and services wait for its window), `current`, or `follows` (it has not got them yet)."""
-    if not told or (told.get("runs") is None and not told.get("failed") and not told.get("held")):
+    if not told or (told.get("runs") is None and not told.get("failed") and not told.get("held")
+                    and not told.get("agent")):
         return None
     wants = (sums.get("plain"), sums.get("secret")) if sums else None
     # what waits, by its part (the module's name, as every list of a machine's parts names them: "kn-nginx"
     # is the part reverse-proxy); a container nobody can place keeps its own name
     parts = (sums or {}).get("parts") if isinstance((sums or {}).get("parts"), dict) else {}
     held = list(dict.fromkeys(str(parts.get(s) or s) for s in told.get("held") or []))
+    # whole: its agent runs the whole role its pieces bring (WHOLE_AGENT); an older one applies its stack
+    # only, and a change to the machine's own system still takes an apply there
     out = {"state": "follows", "held": held, "window": window_words((sums or {}).get("window")),
-           "said": "", "tries": 0}
+           "said": "", "tries": 0, "whole": (told.get("agent") or 0) >= WHOLE_AGENT,
+           "first": told.get("runs") is None}
     failed = told.get("failed")
     if failed and wants and (failed["plain"], failed["secret"]) == wants:
         out.update(state="failed", said=failed["said"], tries=failed["tries"])
@@ -251,7 +290,10 @@ def keep(folder_path, name, made, key_text, version, at, own="", window="-", rec
             fh.write(blob)
         os.replace(tmp, os.path.join(d, kind))
     # (which part each container is of: the page names what waits by its part, not by its container)
-    new = dict(sums, version=version, own=own, how=how, window=window, parts=dict(made.get("parts") or {}))
+    # (and the fingerprints of the role script these pieces are: a machine that runs them has what an apply
+    # of that script would have given it, and the control node notes so: cli.note_runs)
+    new = dict(sums, version=version, own=own, how=how, window=window, parts=dict(made.get("parts") or {}),
+               print=str(made.get("print") or ""), system=str(made.get("system") or ""))
     if {k: (read_sums(folder_path, name) or {}).get(k) for k in new} != new:
         util.write_text(os.path.join(d, "sums"), json.dumps(dict(new, at=int(at))) + "\n", 0o600)
     if record and {k: (read_sums(record, name) or {}).get(k) for k in new} != new:
@@ -282,13 +324,18 @@ def read(folder_path, name, kind):
 
 def said(body):
     """What a machine's report says about its pieces: {"runs": (plain, secret) or None, "failed": {plain,
-    secret, tries, said} or None, "held": [the services that restart in its window]}."""
-    out = {"runs": None, "failed": None, "held": []}
+    secret, tries, said} or None, "held": [the services that restart in its window], "agent": which agent
+    it is (0: one that says nothing of it, and applies its stack only)}."""
+    out = {"runs": None, "failed": None, "held": [], "agent": 0}
     for line in (body.decode(errors="replace") if isinstance(body, bytes) else str(body or "")).splitlines():
         parts = line.split(" ", 5)
-        if parts[0] != "kiwi-engine" or len(parts) < 4:
+        if parts[0] != "kiwi-engine" or len(parts) < 3:
             continue
-        if parts[1] == "held":
+        if parts[1] == "agent":         # which agent it is: from 2 on it runs the whole role its pieces bring
+            out["agent"] = int(parts[2]) if parts[2].isdigit() else 0
+        elif len(parts) < 4:
+            continue
+        elif parts[1] == "held":
             out["held"] = [w[:80] for w in line.split()[2:22]]
         elif parts[1] == "runs":
             out["runs"] = (parts[2][:64], parts[3][:64])

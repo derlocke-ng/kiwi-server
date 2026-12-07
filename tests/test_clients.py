@@ -85,7 +85,9 @@ class TestClientProfileAndOrders(unittest.TestCase):
                        .replace("/etc/dconf", self.t + "/sys/dconf")
                        .replace("/etc/kiwi-killswitch", self.t + "/sys/kiwi-killswitch")
                        .replace("/usr/local/sbin/kiwi-killswitchd", self.t + "/bin/kiwi-killswitchd")
-                       .replace("/run/kiwi-client", self.t + "/run/kiwi-client"))
+                       .replace("/run/kiwi-client", self.t + "/run/kiwi-client")
+                       .replace("/proc/sys/kernel/random/boot_id", self.t + "/boot_id"))
+        w("boot_id", "boot-1\n")
         for path in ("/etc/", "/usr/local/share", "/var/lib/"):
             self.assertNotIn(path, self.script.replace(self.t, ""), "a system path left in the script under test")
 
@@ -141,13 +143,41 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.run_agent()
         self.assertEqual(self.read("run/installed-with-key"), KEY)          # the installer ran, the key on its stdin
         self.assertIn("its agent is version %d now" % (clientagent.VERSION + 1), self.read("logged"))
+        self.assertFalse(os.path.exists(os.path.join(self.t, "state", "profile.sum")))   # the new one applies it once more
+        # a fetch that failed is asked for again with the next report, though the profile stays the same
+        self.w("state/profile.sum", hashlib.sha256(newer).hexdigest() + "\n")
+        self.w("agent.sign", "not-its-signature")
+        os.remove(os.path.join(self.t, "run", "installed-with-key"))
+        self.run_agent()
+        self.assertFalse(os.path.exists(os.path.join(self.t, "run", "installed-with-key")))
+        self.w("agent.sign", clientagent.agent_signature(KEY, "desk", installer.encode()))
+        self.run_agent()
+        self.assertEqual(self.read("run/installed-with-key"), KEY)
         # one not signed by the control node is left
         os.remove(os.path.join(self.t, "run", "installed-with-key"))
-        os.remove(os.path.join(self.t, "state", "profile.sum"))
+        if os.path.exists(os.path.join(self.t, "state", "profile.sum")):
+            os.remove(os.path.join(self.t, "state", "profile.sum"))
         self.w("agent.sign", clientagent.agent_signature("other", "desk", installer.encode()))
         self.run_agent()
         self.assertFalse(os.path.exists(os.path.join(self.t, "run", "installed-with-key")))
         self.assertIn("its new agent is not signed by the control node", self.read("logged"))
+
+    def test_a_named_master_is_asked_for_before_the_connection_is_made(self):
+        """With every name asked through the VPN, a connection made anew while the tunnel was down could not find
+        its master by name (lab, 7 Dec 2026): its address goes in, and a new one is followed."""
+        import hashlib
+        self.w("bin/getent", 'case "$2" in vpn.test) cat %s/master-ip ;; esac\n' % self.t, 0o755)
+        self.w("master-ip", "203.0.113.9 STREAM vpn.test\n")
+        self.answer("profile " + hashlib.sha256(self.profile).hexdigest())
+        self.run_agent()
+        self.assertIn("Endpoint = 203.0.113.9:51820", self.read("imported"))
+        self.assertEqual(self.read("state/vpn.endpoint"), "vpn.test 203.0.113.9\n")
+        self.run_agent()                                                    # the same address: nothing anew
+        self.assertEqual(self.read("nm").count("connection import"), 1)
+        self.w("master-ip", "203.0.113.77 STREAM vpn.test\n")             # the master moved
+        self.run_agent()
+        self.assertIn("Endpoint = 203.0.113.77:51820", self.read("imported"))
+        self.assertIn("its master vpn.test is at 203.0.113.77 now", self.read("logged"))
 
     def test_the_status_for_the_app_holds_no_secret(self):
         self.answer()
@@ -197,6 +227,8 @@ class TestClientProfileAndOrders(unittest.TestCase):
                ' "luks bind") cat > %(t)s/bind-key; echo "2: sss {}" >> %(t)s/slots ;;'
                ' "luks unbind") grep -v "^$6:" %(t)s/slots > %(t)s/slots.new; mv %(t)s/slots.new %(t)s/slots ;; esac\n' % {"t": self.t}, 0o755)
         self.w("bin/lsblk", "echo '/dev/vda3 crypto_LUKS'\n", 0o755)
+        # the bind runs as root on a computer: here as whoever runs the tests (CI is no root)
+        self.w("bin/id", '[ "$1" = -u ] && echo 0 || exec /usr/bin/id "$@"\n', 0o755)
 
     def with_unlock(self, policy):
         import base64
@@ -213,6 +245,48 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertIn("192.168.2.30", self.read("state/unlock.json"))
         self.assertIn("sudo kiwi-client-agent bind", self.read("logged"))
         self.assertNotIn("luks bind", self.read("clevis"))                 # nothing bound without the person
+
+    def test_the_luks_password_the_network_keeps_binds_the_rings(self):
+        """install: disk_key: network (the default): the disk is bound to the rings with its LUKS password from the
+        profile, nobody types anything; the password stays what it is."""
+        import base64
+        import hashlib
+        self.clevis_stub()
+        policy = '{"t":1,"pins":{"tang":[{"url":"http://192.168.2.30:7500"}]}}'
+        body = self.profile.decode().replace("ca ", "unlock %s\ndisk_password abcdefgh23456789\nca " % base64.b64encode(policy.encode()).decode(), 1).encode()
+        self.w("profile", body.decode())
+        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
+        self.answer("profile " + hashlib.sha256(body).hexdigest())
+        self.run_agent()
+        self.assertIn("luks bind -y -k - -d /dev/vda3 sss", self.read("clevis"))
+        self.assertEqual(self.read("bind-key"), "abcdefgh23456789")
+        self.assertEqual(self.read("state/unlock.slot").strip(), "2")
+        self.assertIn("opens by the network's rings", self.read("logged"))
+        self.assertNotIn("sudo kiwi-client-agent bind", self.read("logged"))  # nobody is asked to
+
+    def test_a_disk_waits_for_its_next_start_when_clevis_comes_with_it(self):
+        """Bluefin: clevis is layered first and counts from the next start; the bind is not tried again
+        before it, and then without anyone."""
+        import base64
+        import hashlib
+        self.clevis_stub()
+        real = self.read("bin/clevis")
+        self.w("bin/clevis", 'echo "clevis $*" >> %s/clevis-tries\nexit 1\n' % self.t, 0o755)       # not there yet
+        policy = '{"t":1,"pins":{"tang":[{"url":"http://192.168.2.30:7500"}]}}'
+        body = self.profile.decode().replace("ca ", "unlock %s\ndisk_password the-networks-key\nca " % base64.b64encode(policy.encode()).decode(), 1).encode()
+        self.w("profile", body.decode())
+        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
+        self.answer("profile " + hashlib.sha256(body).hexdigest())
+        self.run_agent()
+        self.assertEqual(self.read("state/bind.boot").strip(), "boot-1")
+        self.assertEqual(self.read("state/unlock.slot"), "")
+        self.run_agent()                                                    # the same start: not tried again
+        self.assertEqual(self.read("bind.log").count("bind"), 0)
+        self.w("bin/clevis", real, 0o755)                                   # the next start: clevis is there
+        self.w("boot_id", "boot-2\n")
+        self.run_agent()
+        self.assertEqual(self.read("state/unlock.slot").strip(), "2")
+        self.assertEqual(self.read("bind-key"), "the-networks-key")
 
     def test_a_bound_disk_follows_its_policy_without_a_passphrase(self):
         self.clevis_stub()
@@ -242,10 +316,15 @@ class TestClientProfileAndOrders(unittest.TestCase):
         "auth        sufficient                                   pam_sss.so forward_pass\n"
         "auth        required                                     pam_deny.so\n"
         "account     required                                     pam_unix.so\n"
+        "account     sufficient                                   pam_localuser.so\n"
         "account     [default=bad success=ok user_unknown=ignore] pam_sss.so\n"
+        "account     required                                     pam_permit.so\n"
         "password    sufficient                                   pam_sss.so use_authtok\n"
         "session     optional                                     pam_sss.so\n")
-    SSSD_NSS = "passwd:     files sss systemd\ngroup:      files sss systemd\nnetgroup:   files sss\nsudoers:    files sss\n"
+    # as Fedora 45's authselect sssd profile has them: its with-tlog branch names sss first (lab, 7 Dec 2026)
+    SSSD_NSS = ('passwd:     {if "with-tlog":sss }files altfiles {if not "with-tlog":sss }systemd\n'
+                'group:      {if "with-tlog":sss }files altfiles {if not "with-tlog":sss }systemd {exclude if "with-group-merging"}\n'
+                'netgroup:   files {if not "with-tlog":sss }\nsudoers:    files sss\n')
 
     def managed_stubs(self, current="sssd"):
         for d in ("kanidm", "authselect", "sudoers.d", "polkit-1/rules.d"):
@@ -253,13 +332,16 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.w("auth-current", current + "\n")
         self.w("bin/kanidm_unixd", "exit 0\n", 0o755)
         self.w("bin/visudo", "exit 0\n", 0o755)
+        self.w("bin/semodule", 'echo "semodule $*" >> %(t)s/said\ncase $1 in -l) cat %(t)s/modules 2>/dev/null ;;'
+               ' -i) cp "$2" %(t)s/cil; basename "$2" .cil >> %(t)s/modules ;; esac\n' % {"t": self.t}, 0o755)
         self.w("bin/systemctl", 'echo "systemctl $*" >> %s/said\n' % self.t, 0o755)
         self.w("bin/authselect", (
             'echo "authselect $*" >> %(t)s/said\n'
             'case "$1" in current) cat %(t)s/auth-current ;;\n'
             '  create-profile) p=%(t)s/sys/authselect/custom/kanidm; mkdir -p $p; printf %%s "$SA" > $p/system-auth;'
             ' printf %%s "$SA" > $p/password-auth; printf %%s "$NS" > $p/nsswitch.conf ;;\n'
-            '  select) echo custom/kanidm > %(t)s/auth-current ;; esac\n') % {"t": self.t}, 0o755)
+            '  select) echo custom/kanidm > %(t)s/auth-current ;;\n'
+            '  apply-changes) : ;; esac\n') % {"t": self.t}, 0o755)
 
     def run_managed(self):
         import hashlib
@@ -291,9 +373,17 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertIn("session     optional                                     pam_kanidm.so", auth)
         self.assertNotIn("pam_sss", auth)
         self.assertIn("pam_unix.so", auth)                                   # the computer's own accounts still work
+        # who may log in: pam_unix for the computer's own, pam_kanidm (its allowed groups) for the network's, and
+        # nobody else (lab, 7 Dec 2026: pam_unix required refused every network account; pam_permit let in any)
+        self.assertRegex(auth, r"account +sufficient +pam_unix\.so")
+        self.assertRegex(auth, r"account +required +pam_deny\.so")
+        self.assertNotIn("pam_permit", auth)
+        # SELinux: logins may reach Kanidm's client (its socket belongs to an unconfined service)
+        self.assertEqual(self.read("cil"), "(allow nsswitch_domain unconfined_service_t (unix_stream_socket (connectto)))\n")
         nss = self.read("sys/authselect/custom/kanidm/nsswitch.conf")
-        self.assertIn("passwd:     files kanidm systemd", nss)
-        self.assertIn("netgroup:   files\n", nss)
+        self.assertIn('passwd:     {if "with-tlog":kanidm }files altfiles {if not "with-tlog":kanidm }systemd', nss)
+        self.assertNotIn("sss", nss.replace("sudoers:    files sss", ""))   # every line in use asks Kanidm
+        self.assertNotIn("sss", nss.split("netgroup:")[1].split("\n")[0])
         self.assertIn("authselect select custom/kanidm --force", self.read("said"))
         self.assertIn("enable -q --now kanidm-unixd.service kanidm-unixd-tasks.service", self.read("said"))
         self.assertEqual(self.read("sys/sudoers.d/kiwi-network"), "# kiwi-server: the network's admins on this computer "
@@ -302,6 +392,22 @@ class TestClientProfileAndOrders(unittest.TestCase):
         os.remove(os.path.join(self.t, "said"))
         os.remove(os.path.join(self.t, "state", "profile.sum"))
         self.run_managed()
+        self.assertNotIn("authselect select", self.read("said"))
+        self.assertNotIn("apply-changes", self.read("said"))
+        self.assertNotIn("semodule -i", self.read("said"))                  # in once: not again
+
+    def test_a_profile_an_older_agent_made_is_repaired(self):
+        """Agents before 8 changed only the first sss of each line: the lines in use kept sss and the
+        network's people were not found. The next profile repairs it."""
+        self.managed_stubs(current="custom/kanidm")
+        p = os.path.join(self.t, "sys", "authselect", "custom", "kanidm")
+        os.makedirs(p, exist_ok=True)
+        self.w("sys/authselect/custom/kanidm/nsswitch.conf",
+               'passwd:     {if "with-tlog":kanidm }files altfiles {if not "with-tlog":sss }systemd\n')
+        self.run_managed()
+        self.assertEqual(self.read("sys/authselect/custom/kanidm/nsswitch.conf"),
+                         'passwd:     {if "with-tlog":kanidm }files altfiles {if not "with-tlog":kanidm }systemd\n')
+        self.assertIn("authselect apply-changes", self.read("said"))
         self.assertNotIn("authselect select", self.read("said"))
 
     def test_a_managed_computer_without_kanidm_layers_it_and_restarts_only_when_nobody_is_on(self):
@@ -640,3 +746,33 @@ class TestClientAgent(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDiskPolicyIsSteady(unittest.TestCase):
+    def test_a_ring_that_signs_anew_does_not_change_the_policy(self):
+        """A ring signs its advertisement anew each time (ECDSA): the policy served stays the one kept while the
+        rings and their keys are the same (lab, 7 Dec 2026: a desktop bound its disk anew every five minutes)."""
+        import json
+        import tempfile
+        from unittest import mock
+        from kiwiserver import control as controlmod
+        d = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, d)
+
+        def policy(sig, payload="keys-1"):
+            return {"t": 1, "pins": {"tang": [{"url": "http://10.79.0.21:7500", "adv": {"payload": payload, "signatures": [{"signature": sig}]}}]}}
+        c = mock.Mock()
+        c.run, c.fleet_path, c.fleet_dir, c.kiwi = d, os.path.join(d, "fleet.yaml"), d, ["kiwi-server"]
+        fleet = mock.Mock()
+        answers = []
+
+        def run(*_a, **_k):
+            return mock.Mock(returncode=0, stdout=json.dumps(answers.pop(0)), stderr="")
+        with mock.patch.object(controlmod.subprocess, "run", run), \
+                mock.patch("kiwiserver.clientagent.names", lambda f: {"desk": {"unlock": {"rings": ["infra"]}}}):
+            answers.append(policy("sig-a"))
+            first = controlmod.Control._client_unlock(c, fleet, "desk")
+            answers.append(policy("sig-b"))                          # the same keys, signed anew
+            self.assertEqual(controlmod.Control._client_unlock(c, fleet, "desk"), first)
+            answers.append(policy("sig-c", payload="keys-2"))       # the ring has new keys: the new policy
+            self.assertEqual(controlmod.Control._client_unlock(c, fleet, "desk"), policy("sig-c", payload="keys-2"))

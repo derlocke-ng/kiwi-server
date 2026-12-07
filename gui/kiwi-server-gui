@@ -6468,7 +6468,7 @@ class Window(Adw.ApplicationWindow):
         """A machine left out of a replacement under way: gone for good, or about to be installed anew."""
         body = {"ssh": "Its old key stops working when the others are done. Only for a machine that is gone or will be "
                        "installed anew.",
-                "ring": "It opens with the old disk keys until they go, then only with its key at the console."}.get(
+                "ring": "It opens with the old disk keys until they go, then only with its LUKS password."}.get(
                     kind, "It takes the new secrets at its next update.")
         dlg = Adw.AlertDialog(heading="Leave %s out?" % host, body=body)
         dlg.add_response("cancel", "Cancel")
@@ -7716,10 +7716,76 @@ class Window(Adw.ApplicationWindow):
             ring_rows[ring] = sw
             sw.connect("notify::active", lambda _r, _p: change(rings=[x for x, w in ring_rows.items() if w.get_active()]))
             r.add(sw)
+        # how it is installed: what its next install media are made with (machtable.desk_install, as on the page)
+        inst = machtable.install_of(block, str((self.doc.data.get("defaults") or {}).get("timezone") or ""))
+
+        def set_install(**what):
+            have = dict(self.clients_of())
+            try:
+                have[name] = machtable.desk_install(have.get(name) or {}, **what)
+            except KiwiError as e:
+                self.toast(str(e))
+                return False
+            self.doc.data["clients"] = have
+            self.doc.dirty = True
+            self.mark_dirty()
+            return True
+        from kiwiserver import clientiso
+        ins = Adw.PreferencesGroup(title="How it is installed", description="What its next install media are made with "
+                                   "(its menu, Install media…)")
+        labels = [label for _k, label in clientiso.LABELS]
+        keys = [k_ for k_, _l in clientiso.LABELS]
+        sysrow = Adw.ComboRow(title="Its system", model=Gtk.StringList.new(labels))
+        sysrow.set_selected(keys.index(inst["system"]) if inst["system"] in keys else 0)
+        sysrow.connect("notify::selected", lambda r_, _p: set_install(system=keys[r_.get_selected()]))
+        ins.add(sysrow)
+        for key, title in (("keymap", "Keyboard layout (us, de, fr…)"), ("timezone", "Its time zone"), ("lang", "Its language")):
+            e = Adw.EntryRow(title=title, text=str(inst[key]), show_apply_button=True)
+            e.connect("apply", lambda r_, key=key: set_install(**{key: r_.get_text()}))
+            ins.add(e)
+        disk = Adw.EntryRow(title="Its disk (all: every disk is wiped; or one, like /dev/nvme0n1)", text=str(inst["disk"]),
+                            show_apply_button=True)
+        disk.connect("apply", lambda r_: set_install(disk=r_.get_text()))
+        ins.add(disk)
+        dk = Adw.SwitchRow(title="The network keeps its LUKS password", active=inst["disk_key"] == "network",
+                           subtitle="The rings open the disk. Off: its person sets the password at the install")
+        dk.connect("notify::active", lambda r_, _p: set_install(disk_key="network" if r_.get_active() else "own"))
+        ins.add(dk)
+        net = inst["network"] if isinstance(inst["network"], dict) else {}
+        addr = Adw.EntryRow(title="A fixed address (empty: from the router)", text=net.get("address", ""), show_apply_button=True)
+        gw = Adw.EntryRow(title="Its router", text=net.get("gateway", ""), show_apply_button=True)
+        dns = Adw.EntryRow(title="Its name servers (empty: the router)", text=", ".join(net.get("dns") or []), show_apply_button=True)
+
+        def set_net(*_a):
+            if not addr.get_text().strip():
+                return set_install(network="dhcp")
+            return set_install(network={"address": addr.get_text().strip(), "gateway": gw.get_text().strip(),
+                                        "dns": dns.get_text()})
+        for e in (addr, gw, dns):
+            e.connect("apply", set_net)
+            ins.add(e)
+        wifi = inst.get("wifi") or {}
+        ssid = Adw.EntryRow(title="Wi-Fi SSID (empty: a cable)", text=wifi.get("ssid", ""), show_apply_button=True)
+        wpw = Adw.PasswordEntryRow(title="Wi-Fi password" + (" (kept: type to change it)" if wifi.get("password") else ""),
+                                   show_apply_button=True)
+
+        def set_wifi(*_a):
+            if not ssid.get_text().strip():
+                return set_install(wifi={})
+            return set_install(wifi={"ssid": ssid.get_text().strip(), "password": wpw.get_text() or wifi.get("password", "")})
+        ssid.connect("apply", set_wifi)
+        wpw.connect("apply", set_wifi)
+        ins.add(ssid)
+        ins.add(wpw)
+        adm = Adw.EntryRow(title="SSH key of the IT department (logs in as kiwi)", text=str(inst.get("admin_key") or ""),
+                           show_apply_button=True)
+        adm.connect("apply", lambda r_: set_install(admin_key=r_.get_text()))
+        ins.add(adm)
         sp = Adw.PreferencesPage()
         sp.add(s)
         sp.add(k)
         sp.add(r)
+        sp.add(ins)
         stack.add_titled_with_icon(sp, "settings", "Settings", "emblem-system-symbolic")
         # History: the orders it got, from the control node
         h = Adw.PreferencesGroup(title="Orders", description="Its updates and profiles of the last hours")
@@ -7775,45 +7841,35 @@ class Window(Adw.ApplicationWindow):
             area.ask_remove_computer(self.desk_now())
 
     def desk_media(self, *_a):
-        """Install media for this desktop: Fedora's installer with its system and a one-time join code,
-        made by `kiwi-server client iso` into the network's output folder."""
+        """Install media for this desktop: Fedora's installer (fetched once) with what its settings say (its
+        system, disk, network, keys) and a one-time join code, made by `kiwi-server client iso` into the
+        network's output folder."""
         name = self.desk_now()
         if not name:
             return
-        systems = [("bluefin", "Bluefin"), ("bluefin-dx", "Bluefin-DX"), ("silverblue", "Fedora Silverblue"),
-                   ("phoenix", "Phoenix (Bluefin, its disk opens by the rings)"), ("phoenix-dx", "Phoenix-DX")]
+        from kiwiserver import clientiso
+        block = dict(self.clients_of()).get(name) or {}
+        inst = machtable.install_of(block, str((self.doc.data.get("defaults") or {}).get("timezone") or ""))
+        words = "%s, keyboard %s, %s, %s%s" % (
+            dict(clientiso.LABELS).get(inst["system"], inst["system"]).split(" (")[0], inst["keymap"],
+            "every disk" if inst["disk"] == "all" else inst["disk"],
+            "DHCP" if inst["network"] == "dhcp" else inst["network"]["address"],
+            ", Wi-Fi %s" % inst["wifi"]["ssid"] if inst.get("wifi") else "")
         dlg = Adw.AlertDialog(heading="Install media for %s" % name,
-                              body="A stick that installs its system on an encrypted disk and joins it to the network at its "
-                                   "first start. Its disk's passphrase is typed at the install; the stick carries a join code "
-                                   "for 14 days. Made from Fedora's installer, which Kiwi Server fetches once (about 1.3 GB).")
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        system = Gtk.DropDown.new_from_strings([label for _k, label in systems])
-        box.append(system)
-        base_line = Gtk.Box(spacing=6)
-        base = Gtk.Entry(placeholder_text="Optional: a Fedora installer you have already", hexpand=True)
-        base_line.append(base)
-        pick = Gtk.Button(label="Choose…")
-
-        def choose(*_a):
-            fd = Gtk.FileDialog(title="Fedora's installer")
-            fd.open(self, None, lambda d, res: base.set_text(d.open_finish(res).get_path()) if not res.had_error() else None)
-        pick.connect("clicked", choose)
-        base_line.append(pick)
-        box.append(base_line)
-        dlg.set_extra_child(box)
+                              body="A stick that installs it on an encrypted disk and joins it to the network at its first "
+                                   "start: %s (its Settings). Made from Fedora's installer, which Kiwi Server fetches once "
+                                   "(about 1.3 GB); the stick carries a join code for 14 days." % words)
         dlg.add_response("cancel", "Cancel")
-        dlg.add_response("make", "Make it")
+        dlg.add_response("make", "Make them")
         dlg.set_response_appearance("make", Adw.ResponseAppearance.SUGGESTED)
         dlg.set_close_response("cancel")
 
         def resp(_d, r):
             if r != "make":
                 return
-            key = systems[system.get_selected()][0]
-            out = os.path.join(self.doc.dir, "output", "%s-%s.iso" % (name, key))
-            given = ["--base", base.get_text().strip()] if base.get_text().strip() else []
-            self.spawn(["client", "iso", self.doc.path, name, "--system", key, "--output", out] + given,
-                       "Making the install media of %s (%s)…" % (name, key))
+            out = os.path.join(self.doc.dir, "output", "%s-%s.iso" % (name, inst["system"]))
+            self.spawn(["client", "iso", self.doc.path, name, "--output", out],
+                       "Making the install media of %s (%s)…" % (name, inst["system"]))
         dlg.connect("response", resp)
         dlg.present(self)
 

@@ -110,7 +110,7 @@ less, use `target: debian`.
 
 **The starter stick** encrypts too, before there is any ring: the machine's
 TPM 2.0 opens the disk until the network takes it in. Then `apply` adds the key
-for the console, binds the network's rings (or leaves the console key alone,
+for the console, binds the network's rings (or leaves the LUKS password alone,
 when there is no ring yet) and removes the TPM: from then on the TPM opens
 nothing. A machine without a TPM is installed plain only after PLAIN at its
 screen. A disk that opens only with its key (no ring) means the machine no
@@ -122,7 +122,7 @@ overview ("Needs a look"), on the machine's page and in `status`.
 when they answer at build time, else the TPM until the first apply. The first
 run picks the rings: the first machine at home with a fixed address serves the
 ring `home`, the others open with it at boot by themselves; that first machine
-opens with the key for its screen (a ring cannot open the machine it runs on).
+opens with its LUKS password (a ring cannot open the machine it runs on).
 After a power cut someone types that one key; the rest follow. A machine added
 later with a fixed address binds `home` too. `encryption: false` on a machine
 keeps it plain, by choice.

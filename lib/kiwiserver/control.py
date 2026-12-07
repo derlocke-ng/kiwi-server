@@ -222,6 +222,16 @@ class Gate:
                 self._c.notify_all()
 
 
+def _policy_shape(policy):
+    """A clevis policy without what changes each time a ring is asked: an advertisement's signatures (its
+    payload, the ring's keys, stays)."""
+    if isinstance(policy, dict):
+        return {k: (v.get("payload") if k == "adv" and isinstance(v, dict) else _policy_shape(v)) for k, v in policy.items()}
+    if isinstance(policy, list):
+        return [_policy_shape(x) for x in policy]
+    return policy
+
+
 class Control:
     def __init__(self, fleet_path, kiwi_cmd=None, status_minutes=10, watch_seconds=60, clock=time.time, run_dir=None):
         self.fleet_path = os.path.abspath(fleet_path)
@@ -1230,22 +1240,16 @@ class Control:
                 raise KiwiError("which machine?")
             return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--window"]
         if action == "desk-build":  # a person's computer: Fedora's installer with its system and a join code
-            from . import clientiso
             if len(hosts) != 1:
                 raise KiwiError("which computer?")
-            if module not in clientiso.SYSTEMS:
-                raise KiwiError("which system? one of %s" % ", ".join(sorted(clientiso.SYSTEMS)))
-            m = re.fullmatch(r"([a-z0-9-]{2,24}) ([A-Za-z0-9_+-]{1,32}(?:/[A-Za-z0-9_+-]{1,32}){0,2})", at or "us UTC")
-            if not m:
-                raise KiwiError("its keyboard is a layout's short name (us, de), its time zone one like Europe/Berlin")
             os.makedirs(self.media_dir(), mode=0o700, exist_ok=True)
             if shutil.disk_usage(self.media_dir()).free < DESK_ROOM:
                 raise KiwiError("there is no room for more install media here: remove another's first (on its page), "
                                 "or give this machine more memory for them (the control module's ram_mb)")
             out = os.path.join(self.media_dir(), hosts[0], hosts[0] + ".iso")
-            # its join command comes on the input (desk_media): made here, on no command line
-            return list(self.kiwi) + ["client", "iso", self.fleet_path, hosts[0], "--system", module, "--output", out,
-                                      "--keymap", m.group(1), "--timezone", m.group(2), "--join-stdin"]
+            # how it is installed comes from its settings (its page, Settings); its join command on the input
+            # (desk_media): made here, on no command line
+            return list(self.kiwi) + ["client", "iso", self.fleet_path, hosts[0], "--output", out, "--join-stdin"]
         if action == "build":       # about 1 GB of memory each: one at a time, asked for by name
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -1963,17 +1967,53 @@ class Control:
                 return path, os.path.getsize(path)
         return None
 
-    def desk_media(self, name, system, keymap="", timezone="", user="admin"):
+    def desk_media(self, name, user="admin"):
         """Install media for a person's computer, made here: a job; its id. Fedora's installer (fetched once,
-        into this node's cache) with the computer's system and a join code that works once within 14 days."""
+        into this node's cache) with what its settings say (its system, disk, network, keys) and a join
+        code that works once within 14 days."""
         if name not in self._client_keys():
             raise KiwiError("no computer called %s" % name)
         old = self.media(name)
         if old:
             os.remove(old[0])
         command = self.client_invite(name, user, hours=14 * 24)
-        return self.start("desk-build", [name], user=user, module=system,
-                          at="%s %s" % (keymap.strip() or "us", timezone.strip() or "UTC"), secret=command)
+        return self.start("desk-build", [name], user=user, secret=command)
+
+    def set_desk_install(self, name, user="admin", **changes):
+        """How a desktop is installed (machtable.desk_install), checked, into the network's file: what its
+        next install media are made with."""
+        from . import fleettext, machtable
+        import yaml
+        if self.locked():
+            raise KiwiError("the fleet is locked: log in")
+        with self.lock:
+            path = os.path.realpath(self.fleet_path)
+            before = util.read_text(path)
+            raw = (yaml.safe_load(before) or {}).get("clients") or {}
+            if not isinstance(raw, dict) or name not in raw:
+                raise KiwiError("no computer called %s" % name)
+            block = machtable.desk_install(raw[name] if isinstance(raw[name], dict) else {}, **changes)
+            text = fleettext.put(before, ["clients", name], block)
+            if text is None:
+                raise KiwiError("the network's file could not be changed in place: change clients: %s by hand" % name)
+            util.write_text(path, text, 0o600)
+            self.save_fleet()
+        self.audit(user, "changed how the computer %s is installed" % name)
+
+    def desk_install_now(self, name):
+        """How a desktop is installed, every setting filled in (machtable.install_of)."""
+        from . import clientagent, config, machtable
+        fleet = config.Fleet.load(self.fleet_path)
+        return machtable.install_of(clientagent.names(fleet).get(name) or {}, str(fleet.defaults.get("timezone") or ""))
+
+    def desk_password(self, name):
+        """A desktop's LUKS password, when the network keeps it; None when its person does."""
+        from . import clientagent, config
+        fleet = config.Fleet.load(self.fleet_path)
+        block = clientagent.names(fleet).get(name)
+        if block is None or not clientagent.disk_by_network(block):
+            return None
+        return clientagent.disk_password(fleet, name)
 
     def drop_media(self, name, user="admin"):
         m = self.media(name)
@@ -2639,12 +2679,23 @@ class Control:
             got = json.loads(r.stdout) if r.returncode == 0 else None
         except ValueError:
             got = None
+        try:
+            kept = json.loads(util.read_text(keep))
+        except (OSError, ValueError):
+            kept = None
         if got:
+            # a ring signs its advertisement anew each time it is asked (ECDSA): the same keys, other bytes. The
+            # policy it is part of stays the one kept while its rings and their keys are the same, else every
+            # profile was another and the computer bound its disk anew every five minutes (lab, 7 Dec 2026)
+            if kept and _policy_shape(kept) == _policy_shape(got):
+                return kept
             os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
             util.write_text(keep, json.dumps(got) + "\n", 0o600)
             return got
         try:
-            return json.loads(util.read_text(keep))
+            if kept is None:
+                raise ValueError("none kept")
+            return kept
         except (OSError, ValueError):
             util.warn("control: the disk policy of %s: %s" % (name, ((r.stderr or "").strip().splitlines() or ["no answer"])[-1][:200]))
             return None

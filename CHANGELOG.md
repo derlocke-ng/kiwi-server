@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **How a desktop is installed, on its page.** *Settings*, *How it is installed*: its system,
+  keyboard, time zone, language, the disk it goes on, who keeps its LUKS password, its network (DHCP or
+  a fixed address), a Wi-Fi it joins and the IT department's SSH key. *Install media* makes them from
+  these, in the app too.
+- **The network keeps a desktop's LUKS password, by default.** One password, 16 lowercase letters
+  and digits that are the same on every keyboard layout, on the desktop's *Overview*. The stick
+  encrypts with it and the agent binds the rings with it. Phoenix is bound at the install and opens by
+  the rings from its first start; Bluefin and Silverblue ask for the password once, at their first
+  start. "Its person sets the LUKS password at the install" stays as the other choice.
+- **Managed computers: people of the network's accounts log in** (tried for the first time in a
+  virtual machine, 7 Dec 2026, which found three faults): Kanidm's lookups replaced only the first
+  `sss` of each line, which stands in authselect's unused with-tlog branch; the account checks
+  refused every network account (`pam_unix` required) and would have let in one outside the allowed
+  groups (`pam_permit` last), now as Kanidm's book has them (`pam_deny` last); and SELinux kept
+  logins from reaching Kanidm's client, now a small rule allows it. Older computers repair
+  themselves with their next profile.
+- **Desktops: a disk policy that stays put, a newer agent asked for until it runs, a named master.**
+  A ring signs its advertisement anew each time it is asked, so every profile was another and a
+  desktop bound its disk anew every five minutes. A newer agent whose fetch failed once was not
+  asked for again. A desktop whose master is a name could lose its VPN when the connection was made
+  anew with the tunnel down: the master's address now goes into the connection and is followed.
+  A renewed agent applies its profile once more. Agent 12.
 - **A named master with a standby: nodes follow the switch.** With a master reached by name the
   VPN client reads the resolved config; the switch to the standby wrote the other one and the client
   stayed on the master's address. kiwi-stack 0.9.48 and kiwi-modules 0.148.0, vendored.

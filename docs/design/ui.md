@@ -15,7 +15,7 @@ search, groups and sites as Machines.
 
 ## What was found in our code
 
-- A machine installed anew waits at boot for its disk's key, and `status` calls it
+- A machine installed anew waits at boot for its LUKS password, and `status` calls it
   "unreachable": it knows "disk locked" only for a boot system whose key is on record, which a
   fresh install's is not. `kiwi-server next` does know this case.
 - Hints are plain text in two tables; "If something breaks." has no link, on the page or in
@@ -69,7 +69,7 @@ v Main building (12)   11 fine · 1 waits for unlock
 
 ```
 lime  [waits for unlock]        Main building · Node
-Reinstalled 21:40 from lime-encrypted.img (admin). First start: waits for its disk's key.
+Reinstalled 21:40 from lime-encrypted.img (admin). First start: waits for its LUKS password.
 [Unlock it]   Disk unlock   Recovery
 Overview | Services | History | Backups | Settings
 ```

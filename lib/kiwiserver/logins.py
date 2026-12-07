@@ -61,7 +61,7 @@ def disk(host):
         key = ""
     if not key:
         return []
-    return [{"module": "disk", "label": "The disk's key", "address": "", "user": "", "password": key, "has_password": True,
+    return [{"module": "disk", "label": "LUKS password", "address": "", "user": "", "password": key, "has_password": True,
              "note": "Typed at the machine's screen when it starts and nothing opens its disk by itself. "
                      "Write it down and keep it away from the machine."}]
 

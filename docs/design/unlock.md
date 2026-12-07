@@ -10,7 +10,7 @@ than "always by itself". This design is the one place for all of it.
 
 - **Rings** (the `tang` module): a ring holds half of a key and answers anyone who reaches it.
   A machine's `unlock.rings` names the rings it opens with, `unlock.threshold` how many of them
-  it needs. The other half stays on its own disk. Its console key is in
+  it needs. The other half stays on its own disk. Its LUKS password is in
   `secrets/luks/<host>.key`.
 - A master at a hoster reaches no ring at boot: the control node opens a tunnel into its boot
   system (`unlock.via`, the watchdog). Machines at another site ask through the master (relay).
@@ -24,7 +24,7 @@ than "always by itself". This design is the one place for all of it.
 | Way | What happens at boot | For |
 |---|---|---|
 | `by-itself` (built) | its rings open it, N of them | servers |
-| `by-a-person` | it waits: its key at its screen, `unlock --manual`, or **Open now** on the page or in the app | a machine that should never open alone |
+| `by-a-person` | it waits: its LUKS password at its screen, `unlock --manual`, or **Open now** on the page or in the app | a machine that should never open alone |
 | `at-home` | its rings on its own LAN open it; anywhere else it asks for its passphrase | laptops, desktops (below: their policy) |
 
 - Switching the way is an apply: it binds or unbinds the rings (unbinding exists since 2.234).

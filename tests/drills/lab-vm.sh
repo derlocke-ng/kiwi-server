@@ -14,6 +14,9 @@
 #   tests/drills/lab-vm.sh up|down|status [VMHOST]
 #   tests/drills/lab-vm.sh core NAME ADDRESS IGNITION-FILE [VMHOST]   a Fedora CoreOS machine behind the router
 #   tests/drills/lab-vm.sh armbian NAME ADDRESS [VMHOST]              an Armbian machine behind the router
+#   tests/drills/lab-vm.sh desk NAME ISO [VMHOST]          a person's computer behind the router, from its install media
+#   tests/drills/lab-vm.sh desk-start NAME [VMHOST]        ...started from its disk after the install (the stick out)
+#   tests/drills/lab-vm.sh shot NAME [VMHOST]              its screen as NAME.png in the lab's folder on the VM host
 #   tests/drills/lab-vm.sh sh ADDRESS COMMAND [VMHOST]     a command as root there, by its password
 #   tests/drills/lab-vm.sh router COMMAND [VMHOST]         the same on the router
 #
@@ -149,6 +152,26 @@ while True:
 fi
 
 case $cmd in
+desk)
+    # a person's computer behind the router, from install media made on its page (engine-lab.sh desk-media):
+    # UEFI, 4 GB, a 40 GB disk; it installs from the stick and powers off; `desk-start` then starts it from its disk
+    name=${2:?its name}; iso=${3:?its install media on the VM host}; VMHOST=${4:-sh3}
+    on "$V destroy kiwi-lab-$name >/dev/null 2>&1; $V undefine kiwi-lab-$name --remove-all-storage --nvram >/dev/null 2>&1
+        virt-install --connect qemu:///system --name kiwi-lab-$name --memory 4096 --vcpus 2 --cpu host-passthrough --boot uefi \
+            --disk path=$D/$name.qcow2,size=40,bus=virtio --cdrom '$iso' --osinfo fedora-unknown \
+            --graphics vnc,listen=127.0.0.1 --noautoconsole --network network=kiwi-lab,model=virtio >/dev/null && $V domstate kiwi-lab-$name"
+    exit $? ;;
+desk-start)
+    # from its disk now: the stick out (as a person takes it out after the install powered the computer off)
+    name=${2:?its name}; VMHOST=${3:-sh3}
+    on "$V domstate kiwi-lab-$name; t=\$($V domblklist kiwi-lab-$name | awk '/\.iso/ {print \$1}'); [ -n \"\$t\" ] && $V change-media kiwi-lab-$name \$t --eject --config >/dev/null
+        $V start kiwi-lab-$name >/dev/null && $V domstate kiwi-lab-$name"
+    exit $? ;;
+shot)
+    # what its screen shows, as a picture on the VM host (NAME.png in the lab's folder)
+    name=${2:?its name}; VMHOST=${3:-sh3}
+    on "$V screenshot kiwi-lab-$name $D/$name.png >/dev/null && ls -la $D/$name.png"
+    exit $? ;;
 down)
     on "for d in \$($V list --all --name | grep '^kiwi-lab-'); do $V destroy \$d; $V undefine \$d --remove-all-storage --nvram || $V undefine \$d --remove-all-storage; done
         $V net-destroy kiwi-lab; $V net-undefine kiwi-lab

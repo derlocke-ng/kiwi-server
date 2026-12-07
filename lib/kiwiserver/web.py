@@ -146,6 +146,8 @@ h1{font-size:1.4rem;font-weight:650;margin:14px 0 2px;letter-spacing:-.015em}h2{
 .sub{color:var(--muted);font-size:.9rem;margin:0 0 14px}p{margin:8px 0}
 a{color:var(--accent)}.muted{color:var(--muted);font-size:.92rem}.small{font-size:.85rem}
 .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin:10px 0}
+.info{position:relative;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;margin-left:6px;border:1.5px solid var(--muted);border-radius:50%;color:var(--muted);font:italic 700 12px/1 Georgia,serif;cursor:help;vertical-align:-3px}
+.info:hover::after,.info:focus::after{content:attr(data-tip);position:absolute;left:50%;top:1.6em;transform:translateX(-50%);z-index:9;width:max-content;max-width:min(320px,80vw);padding:7px 10px;border-radius:6px;background:var(--card);border:1px solid var(--line);color:var(--fg);font:400 .82rem/1.35 system-ui,sans-serif;white-space:normal;box-shadow:0 2px 8px rgba(0,0,0,.18)}
 .jc{font-family:ui-monospace,monospace;margin:6px 0}.jc span{font-size:.85rem}.jc b{white-space:nowrap;letter-spacing:.04em;font-size:clamp(.8rem,4.1vw,1.35rem)}
 .row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 .banner{border-radius:8px;padding:12px 16px;margin:12px 0;font-size:1rem;font-weight:600;border:1px solid transparent}
@@ -217,7 +219,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:var(--card);border:1px
 padding:12px;font-size:.85rem;max-height:60vh;overflow:auto}
 input,select,textarea{font:inherit;padding:9px;border-radius:8px;border:1px solid var(--line);width:100%;background:var(--card);color:var(--fg)}
 input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-input[type=checkbox]{width:auto;margin:0}.check{display:flex;gap:8px;align-items:baseline;font-weight:400;margin:8px 0}
+input[type=checkbox],input[type=radio]{width:auto;margin:0}.check{display:flex;gap:8px;align-items:baseline;font-weight:400;margin:8px 0}
 details.card>summary{font-weight:600}
 label{display:block;margin:10px 0 4px;font-weight:600}details{margin:8px 0}summary{cursor:pointer;color:var(--accent)}
 .qr{background:#fff;padding:10px;border-radius:10px;display:inline-block}.qr svg{display:block;width:260px;height:260px}
@@ -828,15 +830,15 @@ and joins the network at its first start, once, within 14 days.</p>
 <form method="post" action="/desktops/{{ d.name }}/join">{{ tok }}<button>Join code</button>
 <span class="muted small">a new one-time code for Kiwi Agent on it: it puts the network's agent there</span></form>
 <form method="post" action="/desktops/{{ d.name }}/media">{{ tok }}<b>Install media</b>
-<label for="dsys">Its system</label><select id="dsys" name="system">{% for k, label in desk_systems %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select>
-<label for="dkey">Its keyboard <span class="muted small">(at the install and at the disk's prompt: us, de, fr…)</span></label><input id="dkey" name="keymap" value="us" size="4">
-<button>Make them</button>
-<span class="muted small">a stick that installs it on an encrypted disk and joins it at its first start (a file of about 1.3 GB)</span></form>
+<p class="muted small">{{ inst_words }} (<a href="/desktops/{{ d.name }}?tab=settings#install">Settings</a>). A stick that installs it on an
+encrypted disk and joins it at its first start: a file of about 1.3 GB.</p><button>Make them</button></form>
 <form method="post" action="/desktops/{{ d.name }}/remove" onsubmit="return confirm('Remove {{ d.name }}? The network refuses its reports from now on, and its place on the VPN goes.')">{{ tok }}
 <button>Remove {{ d.name }}…</button></form></div></details></div>
 <nav class="tabs">{% for k, label in (("overview", "Overview"), ("settings", "Settings"), ("history", "History")) %}
 <a href="/desktops/{{ d.name }}{{ '' if k == 'overview' else '?tab=' ~ k }}" class="{{ 'on' if tab == k }}">{{ label }}</a>{% endfor %}</nav>
-{% if tab == "overview" %}<div class="card"><dl>
+{% if tab == "overview" %}{% if luks_password %}<details class="card"><summary><b>LUKS password</b>{{ info("The rings open the disk at every start by themselves. Where no ring answers, the disk asks for this password.") }}</summary>
+<p><code class="jc">{{ luks_password }}</code></p></details>{% endif %}
+<div class="card"><dl>
 <dt>State</dt><dd>{{ d.state }}{% if seen %} <span class="muted">(its last report {{ age(seen) }} ago)</span>{% endif %}</dd>
 <dt>Where it is</dt><dd>{{ d.site }}</dd><dt>System</dt><dd>{{ f.os or "-" }}</dd>
 <dt>Runs on the hardware of</dt><dd>{{ box_of or ("its own" if f.box else "-") }}</dd>
@@ -858,6 +860,29 @@ no admins on it. Its next profile brings it.</p></form>
 <h3>Its disk</h3>{% if rings %}<p class="muted small">Opens at boot by these rings of the network (and with its passphrase at its screen):</p>
 {% for r in rings %}<label class="inline"><input type="checkbox" name="rings" value="{{ r }}"{% if r in desk_rings %} checked{% endif %}> {{ r }}</label> {% endfor %}
 <input type="hidden" name="rings_shown" value="1">{% else %}<p class="muted">With its passphrase: the network serves no ring.</p>{% endif %}
+<div class="actions"><button class="primary">Save</button></div></form></div>
+<div class="card" id="install"><h2 style="margin-top:0">How it is installed</h2>
+<p class="muted small">Its next install media are made with these.</p>
+<form method="post" action="/desktops/{{ d.name }}/install">{{ tok }}
+<label for="i_sys">Its system</label><select id="i_sys" name="system">{% for k, label in desk_systems %}<option value="{{ k }}"{% if inst.system == k %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+<label for="i_key">Its keyboard layout{{ info("us, de, fr…: at the install and at the LUKS password prompt.") }}</label><input id="i_key" name="keymap" value="{{ inst.keymap }}">
+<label for="i_tz">Its time zone</label><input id="i_tz" name="timezone" value="{{ inst.timezone }}">
+<label for="i_lang">Its language</label><input id="i_lang" name="lang" value="{{ inst.lang }}">
+<h3>Its disk</h3>
+<label class="check"><input type="radio" name="disk" value="all"{% if inst.disk == "all" %} checked{% endif %}><span>Every disk of the computer is wiped, its system goes on the first</span></label>
+<label class="check"><input type="radio" name="disk" value="one"{% if inst.disk != "all" %} checked{% endif %}><span>Only this disk: <input name="disk_path" value="{{ inst.disk if inst.disk != "all" else "" }}" placeholder="/dev/nvme0n1" size="22"></span></label>
+<label class="check"><input type="radio" name="disk_key" value="network"{% if inst.disk_key == "network" %} checked{% endif %}><span>LUKS password: the network's{{ info("The network makes it and keeps it; it is on the desktop's Overview. The rings open the disk by themselves.") }}</span></label>
+<label class="check"><input type="radio" name="disk_key" value="own"{% if inst.disk_key == "own" %} checked{% endif %}><span>LUKS password: its person's{{ info("Its person sets it at the install. The rings open the disk once they bind it in Kiwi Agent (Bind).") }}</span></label>
+<h3>Its network</h3>
+<label class="check"><input type="radio" name="net" value="dhcp"{% if inst.network == "dhcp" %} checked{% endif %}><span>From the router (DHCP)</span></label>
+<label class="check"><input type="radio" name="net" value="fixed"{% if inst.network != "dhcp" %} checked{% endif %}><span>A fixed address</span></label>
+<div class="row"><input name="address" value="{{ inst.network.address if inst.network != "dhcp" else "" }}" placeholder="192.168.1.40/24" aria-label="Its address">
+<input name="gateway" value="{{ inst.network.gateway if inst.network != "dhcp" else "" }}" placeholder="the router: 192.168.1.1" aria-label="Its router">
+<input name="dns" value="{{ (inst.network.dns or [])|join(", ") if inst.network != "dhcp" else "" }}" placeholder="name servers (the router)" aria-label="Its name servers"></div>
+<label for="i_ssid">Wi-Fi{{ info("Its SSID and password. Empty: a cable.") }}</label><input id="i_ssid" name="ssid" value="{{ (inst.wifi or {}).ssid or "" }}" placeholder="SSID">
+<input type="password" name="wifi_pw" placeholder="{{ "its password is kept: type to change it" if (inst.wifi or {}).password else "its password" }}" aria-label="The Wi-Fi's password" autocomplete="off">
+<h3>The IT department</h3>
+<label for="i_admin">SSH key of the IT department{{ info("An SSH public key that may log in as the local admin kiwi. Empty: none.") }}</label><input id="i_admin" name="admin_key" value="{{ inst.admin_key or "" }}" placeholder="ssh-ed25519 AAAA… it@company">
 <div class="actions"><button class="primary">Save</button></div></form></div>
 {% else %}<div class="card"><h2 style="margin-top:0">Orders</h2>{% if orders %}<table class="tbl"><tbody>
 {% for o in orders %}<tr><td>{{ {"update": "Its system's update", "profile": "Its profile applied again"}.get(o.what, o.what) }}</td>
@@ -1464,7 +1489,7 @@ Nothing restarts.</span></p>
 <form class="inline" method="post" action="/run" onsubmit="return confirm('New keys for the ring {{ r.name }}, and every disk it opens bound to them again?')">{{ tok }}
 <input type="hidden" name="action" value="rotate-ring"><input type="hidden" name="module" value="{{ r.name }}"><button class="small">Replace</button></form>
 {% for n in r.pending %}<form class="inline" method="post" action="/run"
-onsubmit="return confirm('Leave {{ n }} out? It opens with the old keys until they go, then only with its key at the console.')">{{ tok }}
+onsubmit="return confirm('Leave {{ n }} out? It opens with the old keys until they go, then only with its LUKS password.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-ring"><input type="hidden" name="module" value="{{ r.name }}"><input type="hidden" name="host" value="{{ n }}">
 <button class="small">Leave {{ n }} out</button></form>{% endfor %}</div>{% endfor %}{% endif %}
 <p style="margin-top:18px"><strong>{{ 4 if rot.rings else 3 }}. The password of this page</strong></p>
@@ -2197,6 +2222,13 @@ def make_app(control: Control):
             '<p class="muted small">It works once, within a day. Whoever uses it makes their computer this one: '
             'do not send it around.</p></div>' % (esc(name), esc(page), esc(key), esc(code)))
     env.globals.update(join_card=join_card)
+
+    def info(text):
+        """An info mark beside a term: what it means, on hover or a tap, so the term itself stays the real one
+        (the owner, 7 Dec 2026: "a notice what it means, an info symbol")."""
+        t = markupsafe.escape(text)
+        return markupsafe.Markup('<span class="info" tabindex="0" role="note" aria-label="%s" data-tip="%s">i</span>' % (t, t))
+    env.globals.update(info=info)
 
     def parts(names):
         """A machine's parts as the Machines table shows them: a chip each with the module's name
@@ -3284,8 +3316,15 @@ def make_app(control: Control):
         agent = str(f.get("agent") or "0")
         from . import clientiso
         kw.setdefault("media", (control.media(name) or (None, 0))[1])
+        inst = control.desk_install_now(name)
+        sysname = dict(clientiso.LABELS).get(inst["system"], inst["system"])
+        inst_words = "%s, keyboard %s, %s, %s%s" % (
+            sysname.split(" (")[0], inst["keymap"], "every disk" if inst["disk"] == "all" else inst["disk"],
+            "DHCP" if inst["network"] == "dhcp" else inst["network"]["address"],
+            ", Wi-Fi %s" % inst["wifi"]["ssid"] if inst.get("wifi") else "")
         return page("desktop.html", request, "/machines", d=d, f=f, tab=tab, orders=orders,
-                    desk_systems=clientiso.LABELS,
+                    desk_systems=clientiso.LABELS, inst=inst, inst_words=inst_words,
+                    luks_password=control.desk_password(name) if tab == "overview" else None,
                     when=lambda at: time.strftime("%d %b %H:%M", time.localtime(int(at or 0))),
                     seen=(time.time() - report["seen"]) if report and report.get("seen") else None, box_of=(report or {}).get("box_of"),
                     takes=agent.isdigit() and int(agent) >= 2, managed=block.get("kind") == "managed",
@@ -3315,11 +3354,24 @@ def make_app(control: Control):
             if what == "join":
                 _command, _link, code = control.client_invite(name, u, both=True)
                 return desktop_page(request, name, join=code)
-            if what == "media":         # install media, made here (Fedora's installer, its system, a join code)
-                form = await request.form()
-                jid = control.desk_media(name, str(form.get("system") or "bluefin"), keymap=str(form.get("keymap") or ""),
-                                         timezone=str(form.get("timezone") or ""), user=u)
+            if what == "media":         # install media, made here from its settings (Fedora's installer, a join code)
+                jid = control.desk_media(name, user=u)
                 return RedirectResponse("/jobs/" + jid, status_code=303)
+            if what == "install":       # how it is installed: what its next install media are made with
+                form = await request.form()
+                f = {k: str(form.get(k) or "").strip() for k in ("system", "keymap", "timezone", "lang", "disk", "disk_key",
+                                                                 "net", "address", "gateway", "dns", "ssid", "wifi_pw", "admin_key")}
+                wifi = {"ssid": f["ssid"], "password": f["wifi_pw"]} if f["ssid"] else {}
+                if f["ssid"] and not f["wifi_pw"]:      # an empty password field keeps the one it has
+                    have = (control.desk_install_now(name).get("wifi") or {})
+                    if have.get("ssid") == f["ssid"] and have.get("password"):
+                        wifi["password"] = have["password"]
+                control.set_desk_install(
+                    name, user=u, system=f["system"], keymap=f["keymap"], timezone=f["timezone"], lang=f["lang"],
+                    disk=f["disk"] if f["disk"] != "one" else str(form.get("disk_path") or "").strip(), disk_key=f["disk_key"],
+                    network="dhcp" if f["net"] != "fixed" else {"address": f["address"], "gateway": f["gateway"], "dns": f["dns"]},
+                    wifi=wifi, admin_key=f["admin_key"])
+                return RedirectResponse("/desktops/%s?tab=settings&saved=1" % urllib.parse.quote(name), status_code=303)
             if what == "media-drop":
                 control.drop_media(name, user=u)
                 return RedirectResponse("/desktops/%s" % urllib.parse.quote(name), status_code=303)

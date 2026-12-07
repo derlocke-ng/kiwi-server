@@ -6993,7 +6993,7 @@ class TestStory(Base):
         st = lifecycle.story("lime", now - 9000, now - 2400, False, encrypted=True, now=now)
         self.assertEqual(st["stage"], "installing")
         self.assertIn("made 40 minutes ago (it was set up before: this is a reinstall)", st["text"])
-        self.assertIn("waits at boot for its disk's key", st["text"])
+        self.assertIn("waits at boot for its LUKS password", st["text"])
         st = lifecycle.story("lime", None, now - 2400, False, waits_at="192.168.2.64", now=now)
         self.assertEqual((st["stage"], "Its first start waits at 192.168.2.64" in st["text"]), ("waits", True))
         d = os.path.join(self.tmp, "media", "lime")
@@ -17715,7 +17715,34 @@ class TestFirstRunPage(StoreBase):
             os.makedirs(os.path.dirname(out), exist_ok=True)
             write(out, "an iso")
         self.enterContext(mock.patch.object(self.c, "_run", build))
-        status, where, _c = self.ask("/desktops/pentest-1/media", {"csrf": csrf, "system": "phoenix", "keymap": "de"}, cookie=cookie)
+        # how it is installed: its settings (the owner, 7 Dec 2026: "what about others? disk? network?")
+        status, where, _c = self.ask("/desktops/pentest-1/install", {
+            "csrf": csrf, "system": "phoenix", "keymap": "de", "timezone": "Europe/Vienna", "lang": "de_AT.UTF-8",
+            "disk": "one", "disk_path": "/dev/nvme0n1", "disk_key": "network", "net": "fixed", "address": "192.168.1.40/24",
+            "gateway": "192.168.1.1", "dns": "192.168.1.1", "ssid": "Home", "wifi_pw": "wifi-pass-1", "admin_key": ""}, cookie=cookie)
+        self.assertEqual(status, 303, where)
+        block = yaml.safe_load(util.read_text(os.path.realpath(self.c.fleet_path)))["clients"]["pentest-1"]["install"]
+        self.assertEqual(block, {"system": "phoenix", "keymap": "de", "timezone": "Europe/Vienna", "lang": "de_AT.UTF-8",
+                                 "disk": "/dev/nvme0n1", "network": {"address": "192.168.1.40/24", "gateway": "192.168.1.1",
+                                                                    "dns": ["192.168.1.1"]},
+                                 "wifi": {"ssid": "Home", "password": "wifi-pass-1"}})
+        settings = self.ask("/desktops/pentest-1?tab=settings", cookie=cookie)[1]
+        self.assertIn("How it is installed", settings)
+        self.assertNotIn("wifi-pass-1", settings)                               # a password is never shown again
+        self.ask("/desktops/pentest-1/install", {"csrf": csrf, "system": "phoenix", "keymap": "de", "timezone": "Europe/Vienna",
+                                                 "lang": "de_AT.UTF-8", "disk": "one", "disk_path": "/dev/nvme0n1",
+                                                 "disk_key": "network", "net": "fixed", "address": "192.168.1.40/24",
+                                                 "gateway": "192.168.1.1", "dns": "192.168.1.1", "ssid": "Home", "wifi_pw": ""},
+                 cookie=cookie)
+        block = yaml.safe_load(util.read_text(os.path.realpath(self.c.fleet_path)))["clients"]["pentest-1"]["install"]
+        self.assertEqual(block["wifi"], {"ssid": "Home", "password": "wifi-pass-1"})    # an empty field keeps it
+        self.assertIn("its system is one of", self.ask("/desktops/pentest-1/install", {"csrf": csrf, "system": "windows"}, cookie=cookie)[1])
+        mine = self.ask("/desktops/pentest-1", cookie=cookie)[1]
+        self.assertIn("Phoenix, keyboard de, /dev/nvme0n1, 192.168.1.40/24, Wi-Fi Home", mine)
+        luks = self.c.desk_password("pentest-1")                               # its LUKS password: short, the same on
+        self.assertRegex(luks, r"^[a-km-np-x2-9]{16}$")                        # every keyboard layout
+        self.assertIn(luks, mine)
+        status, where, _c = self.ask("/desktops/pentest-1/media", {"csrf": csrf}, cookie=cookie)
         self.assertEqual(status, 303)
         self.assertTrue(where.startswith("/jobs/"), where)
         for _ in range(50):
@@ -17724,9 +17751,8 @@ class TestFirstRunPage(StoreBase):
             time.sleep(0.05)
         argv, secret = made[0]
         self.assertEqual(argv[argv.index("client"):argv.index("client") + 2], ["client", "iso"])
-        for x in (["--system", "phoenix"], ["--keymap", "de"], ["--timezone", "UTC"]):
-            self.assertEqual(argv[argv.index(x[0]):argv.index(x[0]) + 2], x)
         self.assertIn("--join-stdin", argv)
+        self.assertNotIn("--system", argv)                  # (its settings say it: client iso reads them)
         self.assertNotIn("--base", argv)
         self.assertIn("/api/client/join/", secret)
         self.assertFalse(any("/api/client/join/" in a for a in argv))     # (the code on no command line)
@@ -17734,7 +17760,6 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("Fetch the install media", page_now)
         status, body, _c = self.ask("/desktops/pentest-1/media", cookie=cookie)
         self.assertEqual((status, body), (200, "an iso"))
-        self.assertIn("which system?", self.ask("/desktops/pentest-1/media", {"csrf": csrf, "system": "windows"}, cookie=cookie)[1])
         self.ask("/desktops/pentest-1/media-drop", {"csrf": csrf}, cookie=cookie)
         self.assertNotIn("Fetch the install media", self.ask("/desktops/pentest-1", cookie=cookie)[1])
 

@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 6
+VERSION = 13
 ORDERS = ("update", "profile")     # what a client's agent takes; nothing else, never a command
 
 FACTS = r'''
@@ -162,7 +162,8 @@ unlocked() {    # POLICY or nothing: a disk a person bound (bind) kept bound to 
     sum=$(sha256sum < "$st/unlock.json" | cut -d' ' -f1)
     [ -n "$dev" ] || return 0
     if [ -z "$slot" ]; then
-        [ -f "$st/unlock.told" ] || { say "its disk waits to be bound to the network's rings: sudo kiwi-client-agent bind, once, at the computer (it asks for the disk's passphrase)"; : > "$st/unlock.told"; }
+        # (the network keeps its key: the agent binds it itself, disk_network; else its person does, once)
+        [ -f "$st/unlock.told" ] || [ -n "${NETKEY:-}" ] || { say "its disk waits to be bound to the network's rings: sudo kiwi-client-agent bind, once, at the computer (it asks for the disk's passphrase)"; : > "$st/unlock.told"; }
         return 0
     fi
     [ "$sum" = "$(cat "$st/unlock.sum" 2>/dev/null)" ] && return 0
@@ -222,9 +223,38 @@ managed() {     # PROFILE: a managed computer: its people log in with the networ
                    -e '/^password.*pam_sss\.so/d' -e '/pam_sss_gss\.so/d' \
                    -e 's/^session\([[:space:]]\+\)optional\([[:space:]]\+\)pam_sss\.so.*/session     optional                                     pam_kanidm.so/' "$prof/$f"
         done
-        sed -i -e '/^\(passwd\|group\):/ s/\bsss\b/kanidm/' -e '/^\(passwd\|group\):/! s/ sss\b//' "$prof/nsswitch.conf"
         authselect select custom/kanidm --force >/dev/null 2>"$err" || { say "authselect: $(tail -n 1 "$err" | cut -c1-160)"; return 1; }
         changed=1
+    fi
+    # names through Kanidm: every sss of the profile's lines, not only the first (that one stands in authselect's
+    # with-tlog branch, and the lines in use kept sss: the network's people were not found, lab 7 Dec 2026). A
+    # profile made so by an older agent is repaired the same way
+    prof=/etc/authselect/custom/kanidm
+    fix=
+    if grep -Eq '^(passwd|group):.*[^a-z_]sss([^a-z_]|$)' "$prof/nsswitch.conf" 2>/dev/null; then
+        sed -i -e '/^\(passwd\|group\):/ s/\bsss\b/kanidm/g' -e '/^\(passwd\|group\):/! { s/{if [^}:]*:sss }//g; s/ sss\b//g; }' "$prof/nsswitch.conf"
+        fix=1
+    fi
+    # who may log in: the computer's own accounts by pam_unix, the network's by pam_kanidm and its allowed groups,
+    # nobody else (Kanidm's book). sssd's lines had pam_unix required, which refuses every network account (no
+    # shadow entry), and pam_permit last, which would let in a network account outside the allowed groups
+    for f in system-auth password-auth; do
+        if grep -Eq '^account[[:space:]]+required[[:space:]]+pam_(unix|permit)\.so' "$prof/$f" 2>/dev/null; then
+            sed -i -e 's/^account\([[:space:]]\+\)required\([[:space:]]\+\)pam_unix\.so/account\1sufficient\2pam_unix.so/' \
+                   -e 's/^account\([[:space:]]\+\)required\([[:space:]]\+\)pam_permit\.so/account\1required\2pam_deny.so/' "$prof/$f"
+            fix=1
+        fi
+    done
+    if [ -n "$fix" ]; then
+        authselect apply-changes >/dev/null 2>"$err" || { say "authselect: $(tail -n 1 "$err" | cut -c1-160)"; return 1; }
+        changed=1
+    fi
+    # SELinux (Fedora): kanidm-unixd runs unconfined, and logins (sshd, GDM, sudo: nsswitch_domain) may not reach its
+    # socket without a rule, so the network's people were refused at sign-in (lab, 7 Dec 2026). Kanidm brings none
+    if command -v semodule >/dev/null 2>&1 && ! semodule -l 2>/dev/null | grep -qx kiwi-kanidm; then
+        cil=$(mktemp -d) && printf '(allow nsswitch_domain unconfined_service_t (unix_stream_socket (connectto)))\n' > "$cil/kiwi-kanidm.cil" \
+            && semodule -i "$cil/kiwi-kanidm.cil" 2>"$err" && changed=1 || say "SELinux's rule for Kanidm's client did not go in: $(tail -n 1 "$err" | cut -c1-160)"
+        rm -rf "$cil"
     fi
     systemctl enable -q --now kanidm-unixd.service kanidm-unixd-tasks.service 2>/dev/null
     [ -n "$changed" ] && systemctl restart kanidm-unixd.service kanidm-unixd-tasks.service 2>/dev/null
@@ -301,6 +331,25 @@ killswitch() {  # POLICY: kiwi-killswitch's network file (the modes, the network
     printf '%%s' "$want" | sha256sum | cut -d' ' -f1 > "$st/killswitch.sum"
     say "the kill switch's network policy is in place$([ -x /usr/local/sbin/kiwi-killswitchd ] || echo ' (kiwi-killswitch is not installed: kiwi install kiwi-killswitch)')"
 }
+disk_network() {        # [PROFILE]: its disk bound to the rings with its LUKS password, which the network keeps
+    local key dev pw="$st/disk.key" boot
+    if [ -n "${1:-}" ]; then        # (kept inside the encrypted disk itself, for a bind after the next start)
+        key=$(sed -n 's/^disk_password //p' "$1" | head -n 1)
+        if [ -z "$key" ]; then rm -f "$pw"; return 0; fi
+        ( umask 077; printf '%%s' "$key" > "$pw" )
+    fi
+    [ -s "$pw" ] || return 0
+    dev=$(luks); [ -n "$dev" ] || return 0
+    # a system that needs clevis layered first (Bluefin) binds after its next start; until then it is not asked again
+    boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+    if [ -s "$st/unlock.json" ] && [ ! -s "$st/unlock.slot" ] && [ "$(cat "$st/bind.boot" 2>/dev/null)" != "$boot" ]; then
+        if "$0" bind --stdin < "$pw" >> "$st/bind.log" 2>&1 && [ -s "$st/unlock.slot" ]; then
+            say "its disk opens by the network's rings from its next start"
+        else
+            echo "$boot" > "$st/bind.boot"; say "its disk is bound to the rings after its next start (clevis comes with it)"
+        fi
+    fi
+}
 apply() {       # PROFILE: the network's CA into the system's trust, the VPN as a NetworkManager connection
     local p=$1 ca f upd vpn con mode search tmp ks nd
     ca=$(sed -n 's/^ca //p' "$p" | base64 -d 2>/dev/null)
@@ -312,7 +361,9 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
             printf '%%s\n' "$ca" > "$f" && chmod 0644 "$f" && $upd >/dev/null 2>&1 && say "the network's CA is trusted by the system now ($f)"
         fi
     fi
+    NETKEY=$(sed -n 's/^disk_password //p' "$p" | head -n 1 | cut -c1-1)
     unlocked "$(sed -n 's/^unlock //p' "$p" | base64 -d 2>/dev/null)"
+    disk_network "$p"
     if [ "$(sed -n 's/^kind //p' "$p")" = managed ]; then echo managed > "$st/kind"; managed "$p"; software "$p"; desktop "$p"
     else rm -f "$st/kind"; fi
     killswitch "$(sed -n 's/^killswitch //p' "$p" | base64 -d 2>/dev/null)"
@@ -330,6 +381,22 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
         tmp=$(mktemp -d /run/kiwi-client.XXXXXX) || return 1       # nmcli names the connection after the file; in memory only
         printf '%%s' "$vpn" | base64 -d > "$tmp/$con.conf" && chmod 0600 "$tmp/$con.conf"
         [ -n "$ks" ] && sed -i 's|^[[:space:]]*AllowedIPs[[:space:]]*=.*|AllowedIPs = 0.0.0.0/0|' "$tmp/$con.conf"
+        # a master that is named: its address goes into the connection, asked now, while the connection there is
+        # still up. With every name asked through the VPN, a connection made anew while the tunnel was down could
+        # not ask for it and stayed without its master (lab, 7 Dec 2026). The name is asked again with every report
+        ep=$(sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' "$tmp/$con.conf" | head -n 1 | tr -d ' ')
+        eph=${ep%%:*}; epp=${ep##*:}
+        case $eph in
+            ""|*[!0-9.]*)
+                epi=$(getent ahostsv4 "$eph" 2>/dev/null | awk 'NR == 1 {print $1}')
+                if [ -n "$eph" ] && [ -n "$epi" ]; then
+                    sed -i "s|^\([[:space:]]*Endpoint[[:space:]]*=[[:space:]]*\).*|\1$epi:$epp|" "$tmp/$con.conf"
+                    printf '%%s %%s\n' "$eph" "$epi" > "$st/vpn.endpoint"
+                elif [ -n "$eph" ]; then
+                    say "its master's name $eph has no address now: the connection asks for it itself"; rm -f "$st/vpn.endpoint"
+                fi ;;
+            *) rm -f "$st/vpn.endpoint" ;;
+        esac
         nmcli connection delete "$con" >/dev/null 2>&1
         if ! nmcli connection import type wireguard file "$tmp/$con.conf" >/dev/null 2>"$err"; then
             say "its VPN connection could not be made: $(tr '\n' ' ' < "$err" | cut -c1-160)"; rm -rf "$tmp"; return 1
@@ -357,7 +424,9 @@ renew() {       # VERSION: a newer agent from the control node, signed with this
     got=$(sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' "$h" | tr -d '\r\n'); sum=$(sha256sum < "$p" | cut -d' ' -f1)
     if [ "$code" != 200 ]; then say "its new agent ($1): $code"
     elif [ -z "$got" ] || [ "$got" != "$(printf 'agent\n%%s\n%%s' "$NAME" "$sum" | hmac)" ]; then say "its new agent is not signed by the control node: left"
-    elif sh "$p" < "$d/key" > "$err" 2>&1; then say "its agent is version $1 now (it was $VERSION)"
+    elif sh "$p" < "$d/key" > "$err" 2>&1; then
+        say "its agent is version $1 now (it was $VERSION)"
+        rm -f "$st/profile.sum"     # the new agent applies the profile once more: what it does better counts at once
     else say "its new agent did not install: $(tail -n 2 "$err" | tr '\n' ' ' | cut -c1-160)"; fi
     rm -f "$p" "$h"
 }
@@ -374,7 +443,9 @@ profile() {     # the profile from the control node, signed with this computer's
         NETWORK=$(sed -n 's/^network //p' "$p" | tr -cd 'a-z0-9-'); NETWORK=${NETWORK:-kiwi}
         if apply "$p"; then echo "$sum" > "$st/profile.sum"; say "its profile is applied (${sum:0:12})"; fi
         av=$(sed -n 's/^agent_version //p' "$p" | tr -cd '0-9')
-        if [ -n "$av" ] && [ "$av" -gt "$VERSION" ]; then renew "$av"; fi
+        # the newer agent its profile names: asked for now, and with every report until it runs (a fetch that
+        # failed once, the control node restarting, was not asked again while the profile stayed the same)
+        if [ -n "$av" ] && [ "$av" -gt "$VERSION" ]; then echo "$av" > "$st/agent.want"; renew "$av"; else rm -f "$st/agent.want"; fi
     fi
     rm -f "$p" "$h"
 }
@@ -435,6 +506,15 @@ if [ "$out" = 200 ]; then
     if [ -n "$want" ] && [ "$want" != "$(cat "$st/profile.sum" 2>/dev/null)" ]; then profile
     elif [ -s "$st/unlock.slot" ] && [ -s "$st/unlock.json" ] && [ "$(sha256sum < "$st/unlock.json" | cut -d' ' -f1)" != "$(cat "$st/unlock.sum" 2>/dev/null)" ]; then
         unlocked "$(cat "$st/unlock.json")"      # a new policy that waited for its rings
+    elif [ -s "$st/vpn.endpoint" ] && read -r eph epi < "$st/vpn.endpoint" \
+            && now_ip=$(getent ahostsv4 "$eph" 2>/dev/null | awk 'NR == 1 {print $1}') && [ -n "$now_ip" ] && [ "$now_ip" != "$epi" ]; then
+        say "its master $eph is at $now_ip now (was $epi): its VPN connection is made anew"
+        rm -f "$st/vpn.sum" "$st/profile.sum"; profile
+    elif [ "$(tr -cd '0-9' < "$st/agent.want" 2>/dev/null)" -gt "$VERSION" ] 2>/dev/null; then
+        renew "$(tr -cd '0-9' < "$st/agent.want")"
+    elif [ -s "$st/disk.key" ] && [ -s "$st/unlock.json" ] && [ ! -s "$st/unlock.slot" ] \
+            && [ "$(cat "$st/bind.boot" 2>/dev/null)" != "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ]; then
+        disk_network                            # the bind that waited for this start (clevis layered before it)
     fi
     orders "$resp"
     # an order ran: what came of it goes at once, not with the next minute's report (once)
@@ -759,6 +839,24 @@ def dconf_files(block):
     return "\n".join(out) + "\n", "\n".join(lock_lines) + ("\n" if lock_lines else "")
 
 
+LUKS_LETTERS = "abcdefghijkmnpqrstuvwx23456789"     # the same key on every keyboard layout: no y, z, l, o, 0, 1
+
+
+def disk_password(fleet, name):
+    """A desktop's LUKS password when the network keeps it (install: disk_key: network, the default): 16
+    lowercase letters and digits that are the same on every keyboard layout. The install media set it,
+    the agent binds the rings with it, and it opens the disk at its screen when no ring answers."""
+    import hashlib
+    raw = hashlib.sha256(fleet.derive_secret(name, "client-disk", "luks").encode()).digest()
+    return "".join(LUKS_LETTERS[b % len(LUKS_LETTERS)] for b in raw[:16])
+
+
+def disk_by_network(block):
+    """Does the network keep this desktop's LUKS password (the default), or its person (install: disk_key: own)?"""
+    inst = (block or {}).get("install") if isinstance((block or {}).get("install"), dict) else {}
+    return inst.get("disk_key", "network") != "own"
+
+
 def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=()):
     """The client's profile, as the agent reads it: one fact a line. The network's CA; its VPN (a
     WireGuard config, as NetworkManager imports it) when it has a place on the VPN, with how much
@@ -797,6 +895,9 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=()):
     if unlock:          # its disk's policy (unlock_tree): kept bound by the agent once a person bound it
         import json
         lines.append("unlock " + base64.b64encode(json.dumps(unlock, sort_keys=True, separators=(",", ":")).encode()).decode())
+    if disk_by_network(names(fleet).get(name) or {}):
+        # its LUKS password, which the network keeps: the agent binds the rings with it, so nobody types anything
+        lines.append("disk_password " + disk_password(fleet, name))
     return ("\n".join(lines) + "\n").encode()
 
 

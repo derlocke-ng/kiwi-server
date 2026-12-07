@@ -236,7 +236,7 @@ become one procedure that runs in a fixed order and ends in one conclusion:
 | Check, in this order | Conclusion | What follows |
 |---|---|---|
 | Was it told to restart, update or switch off? | planned | wait, no message |
-| Does its boot system answer? | it waits for its disk's key | its ring is forwarded |
+| Does its boot system answer? | it waits for its LUKS password | its ring is forwarded |
 | What does its provider say? | switched off; or running and silent | started; or restarted |
 | Do other machines at its site answer? | the whole site is away | nothing to restart: said so |
 | Does its standby or a witness reach it? | only the way from here is cut | nothing is done |

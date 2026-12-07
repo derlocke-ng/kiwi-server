@@ -17,6 +17,30 @@ URL = "https://control.papaya.home/api/client/join/abcdefghijklmnop_QRST"
 
 
 class TestClientIso(unittest.TestCase):
+    def test_its_disk_network_and_key_come_from_its_settings(self):
+        ks = clientiso.kickstart("desk", clientiso.image("phoenix"), URL, CA, keymap="de", lang="de_DE.UTF-8", disk="/dev/nvme0n1",
+                                 network={"address": "192.168.1.40/24", "gateway": "192.168.1.1", "dns": ["192.168.1.2"]},
+                                 wifi={"ssid": "Home", "password": "wifi-pass-1"}, luks="abcdefgh23456789",
+                                 policy={"t": 1, "pins": {"tang": [{"url": "http://192.168.1.30:7500", "adv": {"keys": []}}]}})
+        self.assertIn("lang de_DE.UTF-8\n", ks)
+        self.assertIn("ignoredisk --only-use=nvme0n1\nclearpart --all --initlabel --drives=nvme0n1 --disklabel=gpt\n", ks)
+        self.assertIn("network --bootproto=static --ip=192.168.1.40 --netmask=255.255.255.0 --gateway=192.168.1.1 "
+                      "--nameserver=192.168.1.2 --essid=Home --wpakey=wifi-pass-1 --activate --hostname=desk\n", ks)
+        self.assertIn("ssid=Home\n", ks)                                     # and the installed system joins it
+        self.assertIn("psk=wifi-pass-1\n", ks)
+        self.assertIn("autopart --type=btrfs --encrypted --luks-version=luks2 --passphrase=abcdefgh23456789\n", ks)
+        self.assertIn("printf '%s' abcdefgh23456789 | clevis luks bind -y -k - -d", ks)    # phoenix: its rings from its first start
+        self.assertNotIn("kiwi-client-disk", ks)                             # the password is nowhere on the disk
+        self.assertIn('bootloader --append="rd.neednet=1 ip=dhcp"', ks)
+        plain = clientiso.kickstart("desk", clientiso.image("bluefin"), URL, CA)
+        self.assertIn("clearpart --all --initlabel --disklabel=gpt\n", plain)   # every disk; DHCP; its person's passphrase
+        self.assertIn("network --bootproto=dhcp --device=link --activate --hostname=desk\n", plain)
+        self.assertIn("--luks-version=luks2\n", plain)
+        for no in ("clevis luks bind", "essid", "bootloader --append", "ignoredisk"):
+            self.assertNotIn(no, plain)
+        with self.assertRaises(KiwiError):
+            clientiso.kickstart("desk", clientiso.image("bluefin"), URL, CA, disk="/dev/sda; rm")
+
     def test_fedoras_installer_is_found_by_its_checksum_file(self):
         listing = ('<a href="Fedora-Everything-45-1.4-x86_64-CHECKSUM">x</a> '
                    '<a href="Fedora-Everything-netinst-x86_64-45-1.4.iso">y</a>')

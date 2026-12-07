@@ -359,6 +359,9 @@ kiwi-server move ~/kiwi/fleet.yaml git medlar lychee --gone          # the plan
 kiwi-server move ~/kiwi/fleet.yaml git medlar lychee --gone --yes    # do it
 ```
 
+On the control page: the dead machine's page, *Move a part*, tick *… is dead*; in the app, the same
+switch in *Move a part*. Recovery's case "A machine is dead" leads there.
+
 What came after that backup is lost: a person decides that. Steps 1 and 5 leave the dead
 machine out. A move refuses `--gone` while the machine answers, and refuses a plain move
 while it does not. Should the machine answer again, it still runs its old copy of the part

@@ -315,9 +315,9 @@ TEMPLATES = {
 {% if damaged %}<div class="banner bad">This machine's copy of your network is damaged: {{ damaged | join(", ") }}
 {{ "is" if damaged|length == 1 else "are" }} empty. That is what a power cut in the middle of a change left behind on
 older versions. No password opens it as it is.</div>
-<div class="card"><p><strong>Bring it back.</strong> From a computer that manages the network, over SSH (this machine no longer
-knows which computers may sync with it):</p>
-<pre>kiwi-server control push &lt;fleet&gt; --ssh &lt;admin&gt;@&lt;this machine's address&gt; --force</pre>
+<div class="card"><p><strong>Bring it back.</strong> From a computer that manages the network: the kiwi-server app offers
+<em>Send this computer's copy</em> at its next sync (or Sync now in its menu). It goes over SSH, since this machine no
+longer knows which computers may sync with it.</p>
 <p>Without such a computer: the newest copy of the network is on your other machines and in this machine's own
 backups. Start this machine's page anew and choose <em>bring it back from a copy</em>, with your recovery key
 (<a href="/help">Help</a>).</p></div>{% endif %}
@@ -991,6 +991,8 @@ onsubmit="return confirm('Give {{ l.part }} to {{ l.ready_on }} now? It stops on
 {% if targets %}<form method="get" action="/hosts/{{ m.name }}/move" class="card">
 <label for="mv_part">Part</label><select id="mv_part" name="part">{% for p in m.modules %}<option value="{{ p }}">{{ ptitle(p) }}</option>{% endfor %}</select>
 <label for="mv_to">To the machine</label><select id="mv_to" name="to">{% for t in targets %}<option value="{{ t }}">{{ t }}</option>{% endfor %}</select>
+<label class="check"><input type="checkbox" name="gone" value="1"><span>{{ m.name }} is dead
+<span class="muted small">(the part comes from its newest backup; what came after that backup is lost)</span></span></label>
 <div class="actions"><button>See what would happen</button></div></form>{% endif %}{% endif %}
 {% endif %}{% if tab == "history" %}
 <p class="muted">What was done to {{ m.name }} and what it did, newest first: from this page, the app or a terminal,
@@ -1045,6 +1047,7 @@ is named first.</span></p>
 <span class="muted small">{{ o.help }}{% if o.needs %} (needs {{ o.needs|join(", ") }}){% endif %}</span></span></label>{% endfor %}
 {% else %}<label for="{{ id }}">{{ f.label }}{% if host and f.set and not f.secret %} <span class="chip">set here</span>{% endif %}</label>
 {% if f.help %}<p class="muted" style="margin:0 0 4px">{{ f.help }}</p>{% endif %}
+{% if host and f.name == "mounts" %}<p style="margin:0 0 6px"><a class="btn small" href="/hosts/{{ host }}/disks">Disks it has</a></p>{% endif %}
 {% if f.secret %}<input id="{{ id }}" type="password" name="f:{{ f.name }}" autocomplete="new-password"
 placeholder="{{ "set; leave empty to keep it" if f.set else "set for every machine; leave empty to keep it" if f.inherited_set else "" }}">
 {% if f.set %}<label class="check"><input type="checkbox" name="clear:{{ f.name }}" value="1"><span>Remove it</span></label>{% endif %}
@@ -1117,10 +1120,26 @@ if(d.state=="waiting"||d.state=="running")setTimeout(poll,1500)}
 poll();
 </script>{% endblock %}""",
 
+    "disks.html": """{% extends "base.html" %}{% block main %}
+<p><a href="/hosts/{{ name }}/settings">← {{ name }}'s settings</a></p>
+<h1>Disks of {{ name }}</h1><p class="muted">As {{ name }} sees them. A filesystem that is not mounted can become a data
+disk: it is mounted before the services start and never erased.</p>
+{% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
+{% if added %}{% if added.startswith("not added") %}<p class="banner bad">{{ added }}</p>{% else %}<div class="banner ok">{{ added }} is in
+its Data disks now. Apply mounts it.<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="apply">
+<input type="hidden" name="host" value="{{ name }}"><button>Apply {{ name }}</button></form></div>{% endif %}{% endif %}
+{% if disks %}<div class="scroll"><table class="tbl"><thead><tr><th>Disk</th><th>Size</th><th>Type</th><th>Filesystem</th><th>Label</th><th>Mounted at</th><th></th></tr></thead><tbody>
+{% for r in disks %}<tr><td><code class="sm">{{ r.NAME }}</code></td><td>{{ r.SIZE }}</td><td>{{ r.TYPE }}</td><td>{{ r.FSTYPE or "-" }}</td>
+<td>{{ r.LABEL or "-" }}</td><td>{{ r.MOUNTPOINT or "-" }}</td>
+<td class="acts">{% if r.mounts and r.mounts.split()[0] not in set_up %}<form class="inline" method="post" action="/hosts/{{ name }}/disks">{{ tok }}
+<input type="hidden" name="line" value="{{ r.mounts }}"><button>Use it as a data disk</button></form>{% elif r.mounts %}<span class="muted small">a data disk</span>{% endif %}</td></tr>
+{% endfor %}</tbody></table></div>{% elif not error %}<p class="muted">It said nothing about its disks.</p>{% endif %}
+{% endblock %}""",
+
     "move.html": """{% extends "base.html" %}{% block main %}
 <p><a href="/hosts/{{ src }}?tab=services#move">← {{ src }}</a></p>
 <h1>Move {{ ptitle(plan.part) }}</h1>
-<p class="muted">From {{ src }} to {{ dst }}{% if plan.name %}. It stays <b>{{ plan.name }}</b>{% endif %}.</p>
+<p class="muted">From {{ src }}{% if gone %} (dead: from its newest backup){% endif %} to {{ dst }}{% if plan.name %}. It stays <b>{{ plan.name }}</b>{% endif %}.</p>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 {% if plan.stops %}<div class="banner warn">It cannot be done as things are.</div>
 <ul>{% for x in plan.stops %}<li>{{ x }}</li>{% endfor %}</ul>
@@ -1129,10 +1148,10 @@ poll();
 <div class="actions"><form class="inline" method="post" action="/hosts/{{ src }}/move"
 onsubmit="return confirm('Move {{ plan.part }} from {{ src }} to {{ dst }} now? It is away for the minutes the move takes.')">{{ tok }}
 <input type="hidden" name="part" value="{{ plan.part }}"><input type="hidden" name="to" value="{{ dst }}">
-<button class="primary">Move it</button></form>
-<form class="inline" method="post" action="/hosts/{{ src }}/keep-ready">{{ tok }}
+{% if gone %}<input type="hidden" name="gone" value="1">{% endif %}<button class="primary">Move it</button></form>
+{% if not gone %}<form class="inline" method="post" action="/hosts/{{ src }}/keep-ready">{{ tok }}
 <input type="hidden" name="part" value="{{ plan.part }}"><input type="hidden" name="to" value="{{ dst }}">
-<button title="It stays on {{ src }}; {{ dst }} fetches its data every minute and can take it over">Keep it ready on {{ dst }} instead</button></form></div>
+<button title="It stays on {{ src }}; {{ dst }} fetches its data every minute and can take it over">Keep it ready on {{ dst }} instead</button></form>{% endif %}</div>
 {% endif %}{% endblock %}""",
 
     "devices.html": """{% extends "base.html" %}{% block main %}
@@ -1864,9 +1883,8 @@ itself, and what you do.</p>
 <p><strong>By itself:</strong> {{ k.by_itself }}</p><p><strong>What you do:</strong> {{ k.you }}</p>
 {% set links = k.how|selectattr("page")|list %}{% if links %}<div class="actions">{% for h in links
 if h.page.startswith("/") and not h.page.startswith("//") %}<a class="btn" href="{{ h.page }}">{{ h.label }}</a>{% endfor %}</div>{% endif %}
-{% set cmds = k.how|selectattr("command")|list %}{% if cmds %}<details><summary>In a terminal</summary>
-<pre>{% for h in cmds %}{{ h.command }}
-{% endfor %}</pre></details>{% endif %}</details>{% endfor %}{% endif %}
+{% set apps = k.how|rejectattr("page")|selectattr("app")|list %}{% if apps %}<p class="muted small">On a computer, in the kiwi-server app:
+{% for h in apps %}<em>{{ {"restore-copy": "Restore a network from a copy"}.get(h.app, h.label) }}</em>{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}</details>{% endfor %}{% endif %}
 {% endblock %}"""
 
 
@@ -3425,26 +3443,28 @@ def make_app(control: Control):
                 and x["phase"] not in machtable.FRESH]
 
     @app.get("/hosts/{name}/move")
-    def move_plan_page(request: Request, name: str, part: str = "", to: str = ""):
-        """What moving a part of this machine to another would do, before anything is done."""
+    def move_plan_page(request: Request, name: str, part: str = "", to: str = "", gone: str = ""):
+        """What moving a part of this machine to another would do, before anything is done. `gone`: this
+        machine is dead; the part comes from its newest backup."""
         if not user(request):
             return login_page()
         try:
-            plan = control.move_plan(part, name, to)
+            plan = control.move_plan(part, name, to, gone=bool(gone))
         except KiwiError as e:
             plan = {"part": part, "name": "", "steps": [], "notes": [], "stops": [str(e)]}
-        return page("move.html", request, "/machines", plan=plan, src=name, dst=to, error=request.query_params.get("error"))
+        return page("move.html", request, "/machines", plan=plan, src=name, dst=to, gone=bool(gone),
+                    error=request.query_params.get("error"))
 
     @app.post("/hosts/{name}/move")
-    def move_do(request: Request, name: str, part: str = Form(""), to: str = Form(""), csrf: str = Form("")):
+    def move_do(request: Request, name: str, part: str = Form(""), to: str = Form(""), gone: str = Form(""), csrf: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
         try:
-            jid = control.start("move", [name, to], user=u, module=part)
+            jid = control.start("move-gone" if gone else "move", [name, to], user=u, module=part)
         except KiwiError as e:
-            return RedirectResponse("/hosts/%s/move?part=%s&to=%s&error=%s" % (name, urllib.parse.quote(part), urllib.parse.quote(to),
-                                                                                urllib.parse.quote(str(e))), status_code=303)
+            return RedirectResponse("/hosts/%s/move?part=%s&to=%s%s&error=%s" % (name, urllib.parse.quote(part), urllib.parse.quote(to),
+                                                                                  "&gone=1" if gone else "", urllib.parse.quote(str(e))), status_code=303)
         return RedirectResponse("/jobs/" + jid, status_code=303)
 
     @app.post("/hosts/{name}/keep-ready")
@@ -3605,6 +3625,30 @@ def make_app(control: Control):
     @app.post("/settings")
     async def settings_do(request: Request):
         return await settings_post(request, None)
+
+    @app.get("/hosts/{name}/disks")
+    def host_disks(request: Request, name: str):
+        """The disks a machine has: a filesystem that is not mounted becomes a data disk with one button."""
+        if not user(request):
+            return login_page()
+        try:
+            got, error = control.disks(name), None
+        except KiwiError as e:
+            got, error = {"disks": [], "mounts": []}, str(e)
+        set_up = [m[0] for m in got.get("mounts") or []]
+        return page("disks.html", request, "/machines", name=name, disks=got.get("disks") or [], set_up=set_up, error=error,
+                    added=request.query_params.get("added", "")[:200])
+
+    @app.post("/hosts/{name}/disks")
+    def host_disks_do(request: Request, name: str, line: str = Form(""), csrf: str = Form("")):
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            control.add_data_disk(name, line, user=u)
+        except KiwiError as e:
+            return RedirectResponse("/hosts/%s/disks?added=%s" % (name, urllib.parse.quote("not added: " + str(e))), status_code=303)
+        return RedirectResponse("/hosts/%s/disks?added=%s" % (name, urllib.parse.quote(line)), status_code=303)
 
     @app.get("/hosts/{name}/settings")
     def host_settings(request: Request, name: str):
@@ -3838,7 +3882,7 @@ def make_app(control: Control):
         at, module = str(body.get("at") or ""), str(body.get("module") or "")
         try:
             jid = control.start(action, hosts, user=who, at=at if action in ("setup", "restore", "service") else "",
-                                module=module if action in ("restore", "service", "rotate-ring", "move", "switch") else "",
+                                module=module if action in ("restore", "service", "rotate-ring", "move", "move-gone", "switch") else "",
                                 only=bool(body.get("only")) and action == "setup")      # {"only": true}: set up, never install
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)

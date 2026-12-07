@@ -62,12 +62,13 @@ ACTIONS = {
     "reboot": ("power", True),          # a machine restarted, or switched off (power.py)
     "poweroff": ("power", True),
     "move": ("move", True),             # a part to another machine (partmove.py): hosts [from, to], module: the part
+    "move-gone": ("move", True),        # the same from a machine that is dead: the part from its newest backup
     "switch": ("switch", True),         # a part to the machine that keeps it ready: hosts [where it runs], module: the part
     "desk-build": ("client", True),     # a person's computer's install media (desk_media): hosts [it], module: its system
 }
 CHANGES = {"apply", "backup", "update", "save", "rotate", "rotate-seed", "rotate-ring", "setup", "build", "desk-build", "restore", "unlock", "window",
            "ring-off", "ring-on", "ring-window", "remove",
-           "start-new", "prune", "service", "reboot", "poweroff", "move", "switch"}
+           "start-new", "prune", "service", "reboot", "poweroff", "move", "move-gone", "switch"}
 MODULE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?$")      # a snapshot's time, as `backups --porcelain` gives it     # these change machines or the fleet: the audit log says who
 
@@ -1148,10 +1149,11 @@ class Control:
                 return list(self.kiwi) + ["prune", self.fleet_path, hosts[0]]
             return list(self.kiwi) + ["backups", self.fleet_path, hosts[0], "--new"]
         # new SSH keys, or a new seed, on every machine that still has the old ones
-        if action == "move":                # module: the part; hosts: the machine it is on, the machine it goes to
+        if action in ("move", "move-gone"):     # module: the part; hosts: the machine it is on, the machine it goes to
             if len(hosts) != 2 or not MODULE.match(module or ""):
                 raise KiwiError("which part, from which machine, to which?")
-            return list(self.kiwi) + ["move", self.fleet_path, module, hosts[0], hosts[1], "--yes"]
+            return list(self.kiwi) + ["move", self.fleet_path, module, hosts[0], hosts[1], "--yes"] + (
+                ["--gone"] if action == "move-gone" else [])
         if action == "switch":              # module: the part; hosts: the machine it runs on
             if len(hosts) != 1 or not MODULE.match(module or ""):
                 raise KiwiError("which part, on which machine?")
@@ -1286,7 +1288,7 @@ class Control:
             more = {k: v for k, v in (("part", module.strip()), ("from", at.strip())) if v and action == "restore"}
             if action == "service":
                 more = {"part": "%s: %s" % (module.strip(), at.strip())}
-            if action in ("move", "switch"):
+            if action in ("move", "move-gone", "switch"):
                 more = {"part": module.strip()}
             self.audit(user, action, hosts=list(hosts), job=jid, **more)
         t = threading.Thread(target=self._run, args=(meta, argv, secret), daemon=True)
@@ -1619,14 +1621,15 @@ class Control:
 
     # ---- hidden services ---------------------------------------------------------------
     # ---- a part to another machine, and its standby (partmove.py, partstandby.py) ------
-    def move_plan(self, part, src, dst):
+    def move_plan(self, part, src, dst, gone=False):
         """What a move would do, and what stands in its way: {part, from, to, name, steps, stops,
-        notes} (`move --porcelain` without --yes: nothing changes)."""
+        notes} (`move --porcelain` without --yes: nothing changes). `gone`: the machine it leaves is
+        dead; the part comes from its newest backup."""
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
         if not (MODULE.match(part or "") and HOST.match(src or "") and HOST.match(dst or "")):
             raise KiwiError("which part, from which machine, to which?")
-        r = subprocess.run(list(self.kiwi) + ["move", self.fleet_path, part, src, dst, "--porcelain"], capture_output=True,
+        r = subprocess.run(list(self.kiwi) + ["move", self.fleet_path, part, src, dst, "--porcelain"] + (["--gone"] if gone else []), capture_output=True,
                            text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
         try:
             plan = json.loads(r.stdout)
@@ -2280,6 +2283,37 @@ class Control:
                    keys=[a for a in args[1:2]])
         self.fleet_info(fresh=True)
         return True, said
+
+    def disks(self, name):
+        """A machine's disks as it sees them (`disks --porcelain`): {host, disks: [{NAME, SIZE, TYPE, FSTYPE,
+        LABEL, UUID, MOUNTPOINT, mounts}], mounts: [[disk, where]]}. `mounts`, on a filesystem that is not
+        mounted: the line of Data disks that makes it one."""
+        if self.locked():
+            raise KiwiError("the fleet is locked: log in")
+        if not HOST.match(name or ""):
+            raise KiwiError("which machine?")
+        r = subprocess.run(list(self.kiwi) + ["disks", self.fleet_path, name, "--porcelain"], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=180)
+        try:
+            got = json.loads(r.stdout)
+        except ValueError:
+            raise KiwiError((r.stderr.strip().splitlines() or ["its disks could not be read"])[-1].replace("error: ", ""))
+        if not isinstance(got, dict):
+            raise KiwiError("its disks could not be read")
+        return got
+
+    def add_data_disk(self, name, line, user="admin"):
+        """A disk the machine has, as a data disk: its line (as `disks` gave it, nothing else) added to the
+        machine's Data disks. Apply mounts it."""
+        got = self.disks(name)
+        offered = [r["mounts"] for r in got.get("disks") or [] if r.get("mounts")]
+        if line not in offered:
+            raise KiwiError("%s has no such disk free" % name)
+        if line.split()[0] in [str(m[0]) for m in got.get("mounts") or []]:
+            return []
+        from . import form
+        now = form.Doc.parse(util.read_text(os.path.realpath(self.fleet_path))).get(name, ("mounts",)) or []
+        return self.save_settings(name, {("mounts",): list(now) + [line]}, user=user)
 
     def save_settings(self, host, changes, user="admin"):
         """Changed settings of a machine, or of the defaults (host None), into the fleet file:

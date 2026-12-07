@@ -65,7 +65,9 @@ root after the network is up, and never again once
 
 The install media take one disk, the system disk (`disk`), and erase it. A
 machine with a second disk for the data says so in its settings ("Data disks"
-in the app and on the page), or in the fleet file:
+in the app and on the page), or in the fleet file. *Disks it has*, next to Data disks, lists
+the disks the machine sees; a filesystem that is not mounted gets *Use it as a data disk*,
+which adds its line (Apply mounts it):
 
 ```yaml
 hosts:

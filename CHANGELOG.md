@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Buttons where the page and the app still showed commands.** Recovery's cases: every step is a
+  button (the page's, or in the app), "In a terminal" is gone, and its hints name buttons. A part
+  from a dead machine: *… is dead* in Move a part, on the page and in the app (`move --gone`).
+  *Disks it has*, next to a machine's Data disks: its disks, and *Use it as a data disk* for a
+  filesystem that is not mounted. A control node that lost its copy: the app offers *Send this
+  computer's copy* when a sync is refused (`control push --by-ssh --force`, new). *Disconnect* in
+  the app's Connect this computer.
 - **No commands on the control page where a button or the app does it.** Forgot the password: the
   kiwi-server app's *The control node*; a split device's names: *Add a computer*; a network from a
   copy: the app's *Restore a network from a copy*; a linked network's card: their control page; a

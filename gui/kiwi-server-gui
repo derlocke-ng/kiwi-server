@@ -103,8 +103,8 @@ BASE_GROUPS = [
              help="WIPED by the install media without asking — /dev/sda, /dev/nvme0n1, /dev/vda"),
         dict(path=("mounts",), type="lines", label="Data disks", scope="host", default=[],
              help="A second disk for the data, one per line: the disk, then where it goes, like LABEL=data /mnt/data. "
-                  "The disk by its label (LABEL=…), its UUID=… or /dev/disk/by-id/…; kiwi-server disks <fleet> <machine> "
-                  "lists what the machine has. It is mounted before the services start and never erased"),
+                  "The disk by its label (LABEL=…), its UUID=… or /dev/disk/by-id/…; Disks it has lists what the "
+                  "machine has and adds one. It is mounted before the services start and never erased"),
         dict(path=("quiet",), type="list", label="Warnings left out", scope="host", default=[],
              help="Warnings this machine does not show, by their key: disk-plain (its disk is not encrypted), "
                   "data-disk-plain, clock, memory, failed-units, unhealthy, not-applied. They stay as notes. "
@@ -692,6 +692,14 @@ class Form:
     def current(self, field):
         return self.doc.get(self.scope, field["path"])
 
+    def add_line(self, field, line):
+        """One more line in a lines setting (a data disk from Disks it has), shown at once."""
+        now = list(self.current(field) or [])
+        if line not in now:
+            self.doc.set(self.scope, field["path"], now + [line])
+            self.win.mark_dirty()
+            GLib.idle_add(self.rebuild)
+
     def forget_kept(self, field):
         """A kept password out of the secret store again (`secrets forget`)."""
         path = tuple(field["path"])
@@ -781,6 +789,10 @@ class Form:
             row = self.enum_row(field)
         else:
             row = self.entry_row(field)
+        if field["path"] == ("mounts",) and self.scope not in (None, "defaults"):
+            look = Gtk.Button(label="Disks it has…", valign=Gtk.Align.CENTER, css_classes=["flat"])
+            look.connect("clicked", lambda _b, f=field: DisksDialog(self.win, self.scope, lambda line: self.add_line(f, line)).present(self.win))
+            row.add_suffix(look)
         if field.get("help"):
             btn = help_button(field["help"], DOCS + field.get("doc", "docs/fleet.md"))
             if isinstance(row, Adw.ExpanderRow):
@@ -1586,6 +1598,58 @@ class Area(Adw.Bin):
         return self.area_title
 
 
+class DisksDialog(Adw.Dialog):
+    """The disks a machine has, as it sees them (`disks --porcelain`): a filesystem that is not mounted
+    can become a data disk with one button (its line goes into Data disks; Apply mounts it)."""
+
+    def __init__(self, win, host, use):
+        super().__init__(title="Disks of %s" % host, content_width=640, content_height=520)
+        self.win, self.host, self.use = win, host, use
+        tb = Adw.ToolbarView()
+        tb.add_top_bar(Adw.HeaderBar())
+        self.page = Adw.PreferencesPage()
+        self.status = Adw.StatusPage(title="Asking %s…" % host, child=Gtk.Spinner(spinning=True, halign=Gtk.Align.CENTER))
+        self.stack = Gtk.Stack()
+        self.stack.add_named(self.status, "wait")
+        self.stack.add_named(self.page, "list")
+        tb.set_content(self.stack)
+        self.set_child(tb)
+
+        def work():
+            rc, out, err = run_cli(win.cli, ["disks", win.doc.path, host, "--porcelain"], timeout=120)
+            try:
+                got = json.loads(out) if rc == 0 else None
+            except ValueError:
+                got = None
+            GLib.idle_add(self.show, got, (err or out).strip().replace("error: ", ""))
+        threading.Thread(target=work, daemon=True).start()
+
+    def show(self, got, err):
+        if got is None:
+            self.status.set_title("No answer")
+            self.status.set_description((err.splitlines() or [""])[-1])
+            self.status.set_child(None)
+            return False
+        set_up = {m[0] for m in got.get("mounts") or []}
+        g = Adw.PreferencesGroup(description="A filesystem that is not mounted can become a data disk: Apply mounts it.")
+        for r in got.get("disks") or []:
+            what = " · ".join(x for x in (r.get("SIZE"), r.get("TYPE"), r.get("FSTYPE"), r.get("LABEL")) if x)
+            at = r.get("MOUNTPOINT")
+            row = long_row(r.get("NAME", "?"), what + ((" · at " + at) if at else ""))
+            line = r.get("mounts")
+            if line and line.split()[0] not in set_up:
+                b = Gtk.Button(label="Use it as a data disk", valign=Gtk.Align.CENTER)
+                b.connect("clicked", lambda _b, ln=line: (self.use(ln), self.close(),
+                                                          self.win.toast("%s: in Data disks; Apply mounts it" % ln, "ok")))
+                row.add_suffix(b)
+            elif line:
+                row.set_subtitle(row.get_subtitle() + " · a data disk already")
+            g.add(row)
+        self.page.add(g)
+        self.stack.set_visible_child_name("list")
+        return False
+
+
 class SnapshotsDialog(Adw.Dialog):
     """What the backup servers keep of one machine, a module per group, each time with Restore."""
 
@@ -1760,7 +1824,7 @@ class RecoveryDialog(Area):
     ICONS = {True: ("emblem-ok-symbolic", "success"), False: ("dialog-warning-symbolic", "warning"),
              None: ("dialog-question-symbolic", "dim-label")}
     BUTTONS = {"snapshots": "Snapshots…", "rebuild": "Steps…", "unlock": "Unlock", "copy": "Save a copy…",
-               "restore-copy": "Restore…", "rotate": "Replace…", "device": "Devices…"}
+               "restore-copy": "Restore…", "rotate": "Replace…", "device": "Devices…", "move": "Move…"}
 
     def __init__(self, win):
         super().__init__(title="Recovery", content_width=680, content_height=720)
@@ -1800,10 +1864,11 @@ class RecoveryDialog(Area):
         """What the app does for a case's step, or None where it has nothing for it."""
         w = self.win
         kind, _, host = (app or "").partition(":")
-        if kind in ("snapshots", "rebuild", "unlock") and host not in w.doc.hosts():
+        if kind in ("snapshots", "rebuild", "unlock", "move") and host not in w.doc.hosts():
             return None
         return {"snapshots": lambda: SnapshotsDialog(w, host).present(w),
                 "rebuild": lambda: RebuildDialog(w, host).present(w),
+                "move": lambda: MoveDialog(w, host, gone=True).present(w),
                 "unlock": lambda: w.spawn(["unlock", w.doc.path, host], "Unlocking %s…" % host),
                 "copy": lambda: CopyDialog(w).present(w),
                 "restore-copy": lambda: CopyDialog(w, restore=True).present(w),
@@ -1836,9 +1901,10 @@ class RecoveryDialog(Area):
                 exp.add_row(long_row(title, text, css_classes=["property"]))
             for h in k["how"]:
                 act = self.action(h.get("app"))
-                if not act and not h.get("command"):
+                if not act and not h.get("page"):
                     continue
-                row = long_row(h["label"], h.get("command") or "")
+                # a button here, or the control page's: no command to type (the owner, 7 Dec 2026)
+                row = long_row(h["label"], "" if act else "On the control page")
                 if act:
                     b = Gtk.Button(label=self.BUTTONS.get(h["app"].partition(":")[0], "Open…"), valign=Gtk.Align.CENTER)
                     b.connect("clicked", lambda _b, a=act: (self.close(), a()))
@@ -3320,7 +3386,7 @@ class MoveDialog(Adw.Dialog):
     """A part of a machine to another machine (`kiwi-server move`): which part, where to, what
     would happen (the plan, and what stands in its way), then the move."""
 
-    def __init__(self, win, host):
+    def __init__(self, win, host, gone=False):
         super().__init__(title="Move a part of %s" % host, content_width=620, content_height=560)
         self.win, self.host = win, host
         mine = win.status.get(host) or {}
@@ -3335,6 +3401,9 @@ class MoveDialog(Adw.Dialog):
         self.to = Adw.ComboRow(title="To the machine", model=Gtk.StringList.new(self.targets))
         g.add(self.part)
         g.add(self.to)
+        self.gone = Adw.SwitchRow(title="%s is dead" % host, active=gone,
+                                  subtitle="The part comes from its newest backup; what came after that backup is lost")
+        g.add(self.gone)
         see = Adw.ButtonRow(title="See what would happen")
         see.connect("activated", lambda *_: self.plan())
         g.add(see)
@@ -3364,7 +3433,8 @@ class MoveDialog(Adw.Dialog):
         self.out.set_label("Looking at both machines…")
 
         def work():
-            rc, out, err = run_cli(self.win.cli, ["move", self.win.doc.path, part, self.host, to], timeout=180)
+            rc, out, err = run_cli(self.win.cli, ["move", self.win.doc.path, part, self.host, to]
+                                   + (["--gone"] if self.gone.get_active() else []), timeout=180)
             text = (out or err or "no answer").strip()
             GLib.idle_add(lambda: (self.out.set_label(text.replace("Nothing was changed. With --yes it is done: ", "Nothing was changed yet.\n")
                                                       .split("kiwi-server move ")[0].strip()),
@@ -3376,7 +3446,8 @@ class MoveDialog(Adw.Dialog):
         if not part:
             return
         self.close()
-        self.win.spawn(["move", self.win.doc.path, part, self.host, to, "--yes"], "Moving %s from %s to %s…" % (part, self.host, to))
+        self.win.spawn(["move", self.win.doc.path, part, self.host, to, "--yes"] + (["--gone"] if self.gone.get_active() else []),
+                       "Moving %s from %s to %s…" % (part, self.host, to))
 
 
 class ServiceLogDialog(Adw.Dialog):
@@ -6372,6 +6443,28 @@ class Window(Adw.ApplicationWindow):
             return False
         threading.Thread(target=work, daemon=True).start()
 
+    def control_lost_copy(self, path):
+        """The control node knows no computer: its copy is damaged, or it was installed anew. This
+        computer's copy goes there over SSH, as its admin (`control push --by-ssh --force`)."""
+        if getattr(self, "_lost_asked", False):
+            return
+        self._lost_asked = True
+        dlg = Adw.AlertDialog(
+            heading="The control node does not know this computer",
+            body="Its copy of the network is damaged, or it was installed anew. This computer's copy can go there "
+                 "over SSH: it replaces what the control node has, and the node knows this computer again.")
+        dlg.add_response("cancel", "Not now")
+        dlg.add_response("go", "Send this computer's copy")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_close_response("cancel")
+
+        def answered(_d, r):
+            self._lost_asked = False
+            if r == "go":
+                self.spawn(["control", "push", path, "--by-ssh", "--force"], "Sending this computer's copy to the control node…")
+        dlg.connect("response", answered)
+        dlg.present(self)
+
     def connect_dialog(self):
         """This computer on the network (`kiwi-server connect`): the same as a phone gets with
         its QR code, set up by itself where NetworkManager runs."""
@@ -6382,8 +6475,9 @@ class Window(Adw.ApplicationWindow):
             body="This computer gets its own place on your network's VPN. The connection carries only your "
                  "network: its machines and services open by name, and everything else on this computer stays "
                  "as it is. Your browsers learn to trust the network's certificates.\n\n"
-                 "To undo it later: kiwi-server connect <fleet> --remove.")
+                 "Connected already: Disconnect takes it off the VPN again.")
         dlg.add_response("cancel", "Cancel")
+        dlg.add_response("off", "Disconnect")
         dlg.add_response("go", "Connect")
         dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
         dlg.set_close_response("cancel")
@@ -6391,6 +6485,8 @@ class Window(Adw.ApplicationWindow):
         def resp(_d, r):
             if r == "go":
                 self.spawn(["connect", self.doc.path], "Connecting this computer…")
+            elif r == "off":
+                self.spawn(["connect", self.doc.path, "--remove"], "Taking this computer off the VPN…")
         dlg.connect("response", resp)
         dlg.present(self)
 
@@ -6544,6 +6640,8 @@ class Window(Adw.ApplicationWindow):
                 return False
             if rc != 0 and "changed on both sides" in text:
                 self.both_changed(path, text)
+            elif rc != 0 and "does not know a controller" in text:
+                self.control_lost_copy(path)
             elif rc != 0 and ("is locked" in text or "has a password" in text):
                 # the sync runs while the store is locked (this computer's key opens what it needs in
                 # memory); only a key with a password of its own waits for the unlock

@@ -21,7 +21,7 @@ VERBS = {"status": "Checked", "plan": "Previewed", "apply": "Applied", "check": 
          "restore": "Brought back data", "unlock": "Unlocked", "remove": "Removed", "rotate-seed": "Replaced the secrets inside the services",
          "tell-test": "Sent a test message", "start-new": "Started a new backup history", "prune": "Removed old snapshots",
          "doctor": "Checked the tools of the control node", "adopt": "Took in", "service": "Looked after a container",
-         "reboot": "Restarted", "poweroff": "Switched off", "wake": "Woke", "move": "Moved a part", "switch": "Gave a part to its standby",
+         "reboot": "Restarted", "poweroff": "Switched off", "wake": "Woke", "move": "Moved a part", "move-gone": "Moved a part from a dead machine", "switch": "Gave a part to its standby",
          "mtu": "Measured the MTU", "rotate-ring": "Replaced the keys of an unlock ring",
          "window": "Let it open by itself for a while:", "ring-off": "Switched auto-unlock off:",
          "ring-on": "Switched auto-unlock on:", "ring-window": "Let a machine unlock for a while:"}
@@ -34,10 +34,10 @@ DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "ch
         "window": "Letting it open by itself for a while:",
         "ring-off": "Switching auto-unlock off:", "ring-on": "Switching auto-unlock on:",
         "ring-window": "Letting a machine unlock for a while:",
-        "move": "Moving a part between", "switch": "Giving a part to its standby, from",
+        "move": "Moving a part between", "move-gone": "Moving a part from its newest backup, between", "switch": "Giving a part to its standby, from",
         "start-new": "Starting a new backup history of", "prune": "Removing old snapshots on",
         "doctor": "Checking the tools of this machine", "service": "Looking after a container on"}
-KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "change", "switch": "change", "remove": "change",
+KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "change", "move-gone": "change", "switch": "change", "remove": "change",
            "adopt": "change", "rotate": "change", "rotate-seed": "change", "rotate-ring": "change", "update": "update",
            "backup": "backup", "save": "backup", "prune": "backup", "start-new": "backup", "reboot": "start", "wake": "start",
            "poweroff": "start", "unlock": "start"}

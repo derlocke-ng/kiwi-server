@@ -217,7 +217,7 @@ device named after the computer), and where NetworkManager runs, a connection ca
 Your browsers learn to trust the network's certificates (Chromium and its kin, each
 Firefox profile, Flatpak browsers), without an administrator. For every other program
 the command prints one line to run with `sudo`. The app has the same under
-"Connect this computer…". `kiwi-server connect <fleet> --remove` undoes it.
+"Connect this computer…", and its *Disconnect* undoes it, as `kiwi-server connect <fleet> --remove` does.
 
 Run it on the computer itself, in its own desktop session: over SSH NetworkManager
 refuses to add a connection.

@@ -29,8 +29,8 @@ BASE_GROUPS = [
              help="WIPED by the install media without asking — /dev/sda, /dev/nvme0n1, /dev/vda"),
         dict(path=("mounts",), type="lines", label="Data disks", scope="host", default=[],
              help="A second disk for the data, one per line: the disk, then where it goes, like LABEL=data /mnt/data. "
-                  "The disk by its label (LABEL=…), its UUID=… or /dev/disk/by-id/…; kiwi-server disks <fleet> <machine> "
-                  "lists what the machine has. It is mounted before the services start and never erased"),
+                  "The disk by its label (LABEL=…), its UUID=… or /dev/disk/by-id/…; Disks it has lists what the "
+                  "machine has and adds one. It is mounted before the services start and never erased"),
         dict(path=("quiet",), type="list", label="Warnings left out", scope="host", default=[],
              help="Warnings this machine does not show, by their key: disk-plain (its disk is not encrypted), "
                   "data-disk-plain, clock, memory, failed-units, unhealthy, not-applied. They stay as notes. "

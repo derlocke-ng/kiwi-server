@@ -36,6 +36,12 @@ def main():
                  "    print(json.dumps(madeup.move_plan(*sys.argv[3:6])))\n"
                  "elif what == 'access' and '--porcelain' in sys.argv:  # the groups and the sites, for Access rules\n"
                  "    print(json.dumps(madeup.access(json.loads(%r))))\n"
+                 "elif what == 'disks':                                 # Disks it has: a system disk and one not mounted\n"
+                 "    print(json.dumps({'host': sys.argv[3], 'mounts': [], 'disks': ["
+                 "{'NAME': 'nvme0n1', 'SIZE': '512G', 'TYPE': 'disk', 'FSTYPE': '', 'LABEL': '', 'MOUNTPOINT': ''}, "
+                 "{'NAME': 'nvme0n1p3', 'SIZE': '510G', 'TYPE': 'part', 'FSTYPE': 'crypto_LUKS', 'LABEL': 'root', 'MOUNTPOINT': ''}, "
+                 "{'NAME': 'sda1', 'SIZE': '3.6T', 'TYPE': 'part', 'FSTYPE': 'xfs', 'LABEL': 'data', 'MOUNTPOINT': '', "
+                 "'mounts': 'LABEL=data /mnt/data'}]}))\n"
                  "else:\n"
                  "    print(%r if what == 'list' else %r if what == 'status' else 'ran ' + ' '.join(sys.argv[1:]))\n"
                  % (HERE, json.dumps(listed), json.dumps(listed), json.dumps(status)))

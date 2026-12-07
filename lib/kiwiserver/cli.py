@@ -4492,7 +4492,7 @@ def cmd_control(args):
         for line in activity_lines(out):
             print(line)
         return
-    if controlsync.remote_of(fleet_dir) and not args.ssh:      # joined: through the control node's API
+    if controlsync.remote_of(fleet_dir) and not args.ssh and not getattr(args, "by_ssh", False):    # joined: its API
         if args.action == "push":
             try:
                 n = controlsync.push_api(fleet_dir, fleet_name, args.force, key, keep=getattr(args, "keep", None))
@@ -4500,7 +4500,7 @@ def cmd_control(args):
                 if "does not know a controller" in str(e):
                     # a node whose copy is damaged (or was installed anew) knows no computer any more
                     raise KiwiError("%s. If its copy is damaged or it was installed anew, this computer's copy goes there over "
-                                    "SSH: kiwi-server control push %s --ssh <admin>@<its address> --force" % (e, fleet_name))
+                                    "SSH: kiwi-server control push %s --by-ssh --force" % (e, fleet_name))
                 raise
             util.say("the control node holds this copy now (%d files)" % n)
             old = controlsync.older_node(fleet_dir, VERSION, key)
@@ -7918,6 +7918,9 @@ def build_parser():
     s.add_argument("--identity", metavar="FILE",
                    help="a file with this computer's age secret key, instead of the keyring (join writes it)")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the control node")
+    s.add_argument("--by-ssh", action="store_true",
+                   help="push, pull: over SSH to the control node's machine as the fleet names it, not through its "
+                        "page (a control node whose copy is damaged, or that was installed anew, knows no computer)")
     s = sub("accounts", cmd_accounts); s.add_argument("fleet"); s.add_argument("what"); s.add_argument("arg", nargs="*")
     s.add_argument("--to", metavar="HOST", help="the machine with the accounts module, when there are several")
     s.add_argument("--jabber", action="store_true", help="Jabber's sign-up page instead: its invite codes and requests")

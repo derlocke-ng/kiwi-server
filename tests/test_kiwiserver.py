@@ -1469,6 +1469,38 @@ class TestAdopt(Base):
                 mock.patch.object(controlsync, "status_api", refuses), mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": ""}):
             self.assertIsNone(cli.status_from_control(f, args))
 
+    def test_a_control_node_that_lost_its_copy_gets_this_one_over_ssh(self):
+        """A control node whose copy is damaged knows no computer: the API refuses. The error names --by-ssh (the
+        app's "Send this computer's copy" runs it), which goes over SSH to the machine the fleet names."""
+        from kiwiserver import controlsync
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}})
+        sent = []
+
+        def run_cli(*args):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    rc = cli.main(list(args))
+                except SystemExit as e:
+                    rc = e.code
+            return rc or 0, out.getvalue(), err.getvalue()
+
+        def refuses(*a, **k):
+            raise KiwiError("the control node does not know a controller with this key")
+        with mock.patch.object(controlsync, "remote_of", lambda d: {"url": "https://control.x"}), \
+                mock.patch.object(controlsync, "push_api", refuses), \
+                mock.patch.object(controlsync, "control_host", lambda fleet, to=None: fleet.hosts["a"]), \
+                mock.patch.object(controlsync, "push", lambda fleet, h, tgt, force: sent.append((h.name, tgt, force)) or 3), \
+                mock.patch.object(controlsync, "remember", lambda *a: None), \
+                mock.patch.object(remote, "reach", lambda h, o=None: "admin@" + h.name):
+            rc, out, err = run_cli("control", "push", f.path)
+            self.assertEqual(rc, 1)
+            self.assertIn("kiwi-server control push fleet.yaml --by-ssh --force", err)
+            self.assertEqual(sent, [])
+            rc, out, err = run_cli("control", "push", f.path, "--by-ssh", "--force")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(sent, [("a", "admin@a", True)])
+
     def test_a_second_set_it_up_does_not_start_the_self_apply_twice(self):
         """The control node's own machine applies itself as a unit that outlives the connection. Asked
         again while that unit runs (a second "Set it up" on the starter's page), nothing is started and
@@ -16726,6 +16758,33 @@ class TestFirstRunPage(StoreBase):
         on_disk = sorted(n for n in os.listdir(self.dir) if not os.path.islink(os.path.join(self.dir, n)))
         self.assertEqual(on_disk, ["control", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
 
+    def test_disks_it_has_adds_a_data_disk(self):
+        """Settings, Data disks, Disks it has: the machine's disks as `disks --porcelain` gives them; a filesystem
+        that is not mounted becomes a data disk with one button (only a line it offered); no command to type."""
+        cookie, csrf = self.made()
+        node = self.node()
+        there = self.ask("/hosts/%s/settings" % node, cookie=cookie)[1]
+        self.assertIn('href="/hosts/%s/disks">Disks it has</a>' % node, there)
+        self.assertNotIn("kiwi-server disks", there)
+        said = {"host": node, "mounts": [], "disks": [
+            {"NAME": "sda", "SIZE": "100G", "TYPE": "disk", "FSTYPE": "", "LABEL": "", "UUID": "", "MOUNTPOINT": ""},
+            {"NAME": "sdb1", "SIZE": "2T", "TYPE": "part", "FSTYPE": "xfs", "LABEL": "data", "UUID": "u-1", "MOUNTPOINT": "",
+             "mounts": "LABEL=data /mnt/data"}]}
+        real = self.c.kiwi
+        self.c.kiwi = [sys.executable, "-c", "import json,sys; print(json.dumps(%r))" % said]
+        self.addCleanup(setattr, self.c, "kiwi", real)
+        self.assertEqual(self.ask("/hosts/%s/disks" % node)[:2], (303, "/login"))
+        body = self.ask("/hosts/%s/disks" % node, cookie=cookie)[1]
+        self.assertIn("<h1>Disks of %s</h1>" % node, body)
+        self.assertIn('name="line" value="LABEL=data /mnt/data"', body)
+        self.assertEqual(self.ask("/hosts/%s/disks" % node, {"line": "LABEL=data /mnt/data", "csrf": "x"}, cookie)[:2], (303, "/login"))
+        status, where, _ = self.ask("/hosts/%s/disks" % node, {"line": "/dev/sda /mnt/x", "csrf": csrf}, cookie)
+        self.assertIn("not%20added", where)                                   # not a line it offered
+        status, where, _ = self.ask("/hosts/%s/disks" % node, {"line": "LABEL=data /mnt/data", "csrf": csrf}, cookie)
+        self.assertEqual(status, 303, where)
+        self.c.kiwi = real
+        self.assertEqual(self.data()["hosts"][node].get("mounts"), ["LABEL=data /mnt/data"])
+
     def test_a_machines_time_zone_and_update_time_are_changed_on_its_page(self):
         cookie, csrf = self.made()
         node, page = self.node(), "/hosts/%s/settings" % self.node()
@@ -18614,7 +18673,9 @@ class TestFirstRunPage(StoreBase):
         for link in ("/backups/network.tar", "/devices", "/controllers", "/hosts/%s#rebuild" % node,
                      "/hosts/%s#rebuild" % master):
             self.assertIn('href="%s"' % link, body)
-        self.assertIn("kiwi-server rotate", body)                   # the terminal's way, under each case
+        self.assertNotIn("In a terminal", body)                     # buttons and the app, never a command (7 Dec 2026)
+        self.assertNotRegex(body, r"kiwi-server (?!app\b)[a-z-]+ ")
+        self.assertIn("<em>Restore a network from a copy</em>", body)  # what only the app does: named
         self.assertIn('href="/recovery"', self.ask("/", cookie=cookie)[1])       # a tile on Home
         self.assertIn('href="/recovery"', self.ask("/help", cookie=cookie)[1])
         # what it can tell from the last look: how old a machine's backup is
@@ -19261,7 +19322,7 @@ class TestRecovery(Base):
         oks = [c["ok"] for c in rep["checks"]]
         self.assertEqual(oks, sorted(oks, key=lambda o: {False: 0, None: 1, True: 2}[o]))      # gaps first
         self.assertIs(checks["copy"]["ok"], False)                  # never made
-        self.assertIn("backup fleet.yaml", checks["copy"]["fix"])
+        self.assertIn('"Back up the network now" in the app', checks["copy"]["fix"])     # buttons, no command
         self.assertIs(checks["data:quince"]["ok"], False)           # data, no backup
         self.assertIn("vault", checks["data:quince"]["text"])
         self.assertIs(checks["data:lychee"]["ok"], False)           # the ring keys are data too
@@ -19328,7 +19389,7 @@ class TestRecovery(Base):
         _r, checks = self.report(f, looked(last=1, age=40 * 3600, held="", copies=[]), now=now)
         self.assertIs(checks["data:papaya"]["ok"], False)
         self.assertIn("40 hours old", checks["data:papaya"]["text"])
-        self.assertIn("backups fleet.yaml papaya --now", checks["data:papaya"]["fix"])
+        self.assertIn('"Save now" on the Backups page', checks["data:papaya"]["fix"])
         _r, checks = self.report(f, looked(last=0, age=None, held="", copies=[]), now=now)
         self.assertIs(checks["data:papaya"]["ok"], False)
         _r, checks = self.report(f, {"hosts": [{"host": "papaya", "ok": False, "facts": {}}]}, now=now)
@@ -19351,7 +19412,7 @@ class TestRecovery(Base):
         _r, checks = self.report(f)
         self.assertIs(checks["unlock:papaya"]["ok"], False)
         self.assertIn("If lychee is lost, papaya stays locked", checks["unlock:papaya"]["text"])
-        self.assertIn("unlock fleet.yaml papaya --manual", checks["unlock:papaya"]["fix"])
+        self.assertIn("Until then: Unlock on its page", checks["unlock:papaya"]["fix"])
         node = {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
         f = self.network(quince={"network": {"address": "192.168.2.31/24"}, "role": "node",
                                  "node": dict(node, modules=["vpn-client", "reverse-proxy", "tang"], tang={"rings": {"attic": 7501}})},
@@ -19441,7 +19502,7 @@ class TestRecovery(Base):
         cli.record_applied(f, "sorbet")
         _r, checks = self.report(f)
         self.assertIs(checks["master-vpn:sorbet"]["ok"], False)
-        self.assertIn("apply fleet.yaml sorbet", checks["master-vpn:sorbet"]["fix"])
+        self.assertIn("Apply sorbet once, on its page", checks["master-vpn:sorbet"]["fix"])
         write(f.resolve_path("secrets/wg-easy/sorbet.json"), '{"server": {"privateKey": "K"}}')
         rep, checks = self.report(f)
         self.assertIs(checks["master-vpn:sorbet"]["ok"], True)
@@ -19453,7 +19514,7 @@ class TestRecovery(Base):
         f = self.network(sorbet={"role": "master", "target": "coreos-ram", "master": self.master()})
         _r, checks = self.report(f)
         self.assertIs(checks["master-watch:sorbet"]["ok"], False)
-        self.assertIn("watch fleet.yaml --timer on", checks["master-watch:sorbet"]["fix"])
+        self.assertIn("A control node does it by itself", checks["master-watch:sorbet"]["fix"])
         self.assertIn("by hand", checks["master-install:sorbet"]["text"])
         from kiwiserver.targets import ram as ram_t
         write(os.path.join(self.units, ram_t._unit(f.path) + ".timer"), "[Timer]\n")
@@ -19495,7 +19556,10 @@ class TestRecovery(Base):
         self.assertIn("Kept ready on a second machine: vault of papaya on lychee. That copy is for moving a part while its "
                       "machine runs", machine["by_itself"])
         self.assertFalse(any("switch" in (h["command"] or "") for h in machine["how"]))     # not from a dead machine
-        self.assertEqual(machine["how"][0]["command"], "kiwi-server move fleet.yaml <part> <dead machine> <other machine> --gone")
+        gone = next(h for h in machine["how"] if h["command"].endswith("--gone"))   # per machine with backups: a button
+        self.assertRegex(gone["command"], r"^kiwi-server move fleet\.yaml <part> [a-z]+ <other machine> --gone$")
+        self.assertRegex(gone["page"], r"^/hosts/[a-z]+\?tab=services#move$")
+        self.assertTrue(gone["app"].startswith("move:"))
         self.assertNotIn("rebuild:sorbet", rebuild)                 # the master has its own case
         self.assertEqual([h["app"] for h in by["computer"]["how"]], [None, "rotate"])
         self.assertEqual([h["app"] for h in by["network"]["how"]], ["restore-copy", "copy"])

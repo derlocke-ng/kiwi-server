@@ -11645,6 +11645,47 @@ peers=4 3
         self.assertEqual(notes[0], "kn-cloud is still starting")
         self.assertTrue(notes[1].startswith("disk /var 10% of"), notes)
 
+    def test_a_restore_test_that_failed_is_a_warning_and_one_that_passed_a_note(self):
+        """backup.restore_test: the machine's kiwi/backup/restore-test, a line a part, as the probe says it."""
+        now = 1000000
+        base = "now=%d\napplied=x\nos=Debian\nclock=yes\nuptime=99999\nbackup=%d\n" % (now, now - 3 * 3600)
+        ok = "backup_test=%d vault ok 0 %d aaaaaaaa,bbbbbbbb backup.lychee.home 12 34567 restored -\n" % (now - 2 * 86400, now - 2 * 86400 - 7200)
+        f = facts.parse(base + ok + "backup_test=garbage\nbackup_test=%d cloud odd 0\n" % now, local_now=now)
+        t = f["backup"]["tests"]
+        self.assertEqual(t, [{"at": now - 2 * 86400, "part": "vault", "ok": True, "untested": False, "fails": 0,
+                              "snapshot": now - 2 * 86400 - 7200,
+                              "ids": ["aaaaaaaa", "bbbbbbbb"], "server": "backup.lychee.home", "files": 12, "bytes": 34567,
+                              "read": False, "dump": False, "why": "", "age": 2 * 86400}])
+        state, problems, notes = facts.assess(f)
+        self.assertEqual((state, problems), ("ok", []))
+        self.assertIn("restore last tested 2 days ago", notes)
+        bad = "backup_test=%d cloud failed 1 %d cccccccc backup.lychee.home 3 900 restored - its database dump is not whole\n" % (
+            now - 3600, now - 7200)
+        state, problems, notes = facts.assess(facts.parse(base + ok + bad, local_now=now))
+        self.assertEqual(state, "warn")
+        self.assertEqual([(p["key"], p["text"]) for p in problems],
+                         [("restore-test", "the restore test of cloud failed: its database dump is not whole")])
+        self.assertEqual([a["label"] for a in problems[0]["actions"]], ["Recovery", "Backups"])
+        self.assertTrue(problems[0]["hint"])
+        self.assertFalse([x for x in notes if x.startswith("restore last tested")])
+        # a part with no room to test: a note, no warning
+        un = "backup_test=%d cloud untested 0 %d cccccccc backup.lychee.home 0 0 - - no room in /var/tmp to restore its database part\n" % (
+            now - 3600, now - 7200)
+        state, problems, notes = facts.assess(facts.parse(base + ok + un, local_now=now))
+        self.assertEqual((state, problems), ("ok", []))
+        self.assertIn("restore test of cloud not run: no room in /var/tmp to restore its database part", notes)
+        self.assertIn("restore last tested 60 minutes ago", notes)
+        # whether its timer is set up, and a turn it missed for a backup that ran
+        f = facts.parse(base + "backup_test_on=yes\nbackup_test_missed=%d waited\n" % (now - 7200), local_now=now)
+        self.assertEqual((f["backup"]["test_on"], f["backup"]["test_missed"]), (True, {"age": 7200, "how": "waited"}))
+        self.assertIs(facts.parse(base + "backup_test_on=no\n", local_now=now)["backup"]["test_on"], False)
+        # a machine whose test is off, or that has none yet: nothing said
+        self.assertNotIn("tests", facts.parse(base, local_now=now)["backup"])
+        self.assertNotIn("test_on", facts.parse(base, local_now=now)["backup"])
+        # the probe says the results only while the test's timer is set up, of parts the machine still has
+        self.assertIn("systemctl is-enabled kn-backup-test.timer", facts.SCRIPT)
+        self.assertIn('case "$mods" in *" $p "*) kv backup_test "$line" ;; esac', facts.SCRIPT)
+
     def test_held_backups_say_why(self):
         base = "now=100000\napplied=x\nos=Debian\nclock=yes\nuptime=99999\nbackup=0\n"
         state, problems, _ = facts.assess(facts.parse(base + "backup_held=backup: lychee holds snapshots of sorbet.home and this machine made none of them \n", local_now=100000))
@@ -20058,6 +20099,94 @@ class TestRecovery(Base):
                                               backup={"servers": ["https://backup.papaya.kiwi"]})})
         _r, checks = self.report(f)
         self.assertIn("only on itself", checks["data:papaya"]["text"])
+
+    def test_the_report_says_when_each_machine_last_tested_a_restore(self):
+        """Proposal 4 of docs/design/compliance.md: backup.restore_test. Made-up facts only."""
+        f = self.network()
+        cli.record_applied(f, "papaya")
+        now = time.time()
+        _r, checks = self.report(f)
+        self.assertIsNone(checks["restore:papaya"]["ok"])                        # off: a question mark
+        self.assertIn("papaya does not test whether its backups can be restored", checks["restore:papaya"]["text"])
+        self.assertIn("Restore test to weekly", checks["restore:papaya"]["fix"])
+        self.assertNotIn("restore:quince", checks)                               # no backup part: the data check says it
+        self.assertNotIn("restore:sorbet", checks)
+        weekly = recovery._resolved
+
+        def resolved(fleet, roles, ms):
+            hosts = weekly(fleet, roles, ms)
+            hosts["papaya"].module_settings["backup"] = dict(hosts["papaya"].module_settings["backup"], restore_test="weekly")
+            return hosts
+
+        def looked(*tests, on=True, missed=None):
+            return {"time": now - 600, "hosts": [{"host": "papaya", "ok": True, "facts": {"backup": dict(
+                last=1, age=3 * 3600, held="", copies=[], test_on=on, **({"tests": list(tests)} if tests else {}),
+                **({"test_missed": missed} if missed else {}))}}]}
+
+        def test(part, ok, age, why="", **more):
+            return dict({"at": 1, "part": part, "ok": ok, "untested": False, "fails": 0 if ok else 1, "snapshot": 1, "ids": ["aaaaaaaa"],
+                         "server": "backup.lychee.kiwi", "files": 1204, "bytes": 3 * 1024 ** 3, "read": False, "dump": True,
+                         "why": why, "age": age}, **more)
+        with mock.patch.object(recovery, "_resolved", resolved):
+            _r, checks = self.report(f)
+            self.assertIsNone(checks["restore:papaya"]["ok"])                    # no look: not known
+            _r, checks = self.report(f, looked(), now=now)
+            self.assertIsNone(checks["restore:papaya"]["ok"])                    # applied just now: not yet
+            self.assertIn("has not tested a restore of its backups yet", checks["restore:papaya"]["text"])
+            cli.change_state(f, lambda st: st["applied"].update(papaya=int(now - 20 * 86400)))
+            _r, checks = self.report(f, looked(), now=now)
+            self.assertIs(checks["restore:papaya"]["ok"], False)                 # applied 20 days ago, never tested: a gap
+            self.assertIn("Apply papaya", checks["restore:papaya"]["fix"])
+            _r, checks = self.report(f, looked(test("vault", True, 3 * 86400)), now=now)
+            c = checks["restore:papaya"]
+            self.assertIs(c["ok"], True, c["text"])
+            self.assertEqual(c["text"], "papaya: restore last tested 3 days ago, ok (vault from lychee: 1204 files, 3 GB, "
+                                        "its database dump whole).")
+            _r, checks = self.report(f, looked(test("vault", True, 15 * 86400)), now=now)
+            self.assertIs(checks["restore:papaya"]["ok"], False)                 # older than two weeks: a gap
+            self.assertIn("restore last tested 15 days ago", checks["restore:papaya"]["text"])
+            mods = list(f.hosts["papaya"].modules)
+
+            def resolved_more(fleet, roles, ms):
+                hosts = resolved(fleet, roles, ms)
+                hosts["papaya"].modules = mods + ["cloud", "paste"]
+                return hosts
+            with mock.patch.object(recovery, "_resolved", resolved_more):
+                _r, checks = self.report(f, looked(test("vault", True, 86400),
+                                                   test("cloud", False, 2 * 86400, "its database dump is not whole"),
+                                                   test("paste", False, 9 * 86400, "no backup server answered")), now=now)
+            c = checks["restore:papaya"]
+            self.assertIs(c["ok"], False)
+            self.assertEqual(c["text"], "papaya: restore of cloud last tested 2 days ago, failed: its database dump is not whole. "
+                                        "The last test of paste failed too.")
+            self.assertIn("Save now", c["fix"])
+            self.assertNotIn("kiwi-server", c["fix"] + c["text"])               # buttons, never a command
+            _r, checks = self.report(f, looked(test("vault", True, 86400, read=True, dump=False)), now=now)
+            self.assertIn("read without writing them", checks["restore:papaya"]["text"])
+            # a part the machine no longer has: its old line says nothing
+            _r, checks = self.report(f, looked(test("vault", True, 86400), test("gone", False, 3600, "x")), now=now)
+            self.assertIs(checks["restore:papaya"]["ok"], True)
+            # set, and the machine not applied since: its timer is not there yet
+            _r, checks = self.report(f, looked(on=False), now=now)
+            self.assertIsNone(checks["restore:papaya"]["ok"])
+            self.assertIn("Apply papaya", checks["restore:papaya"]["fix"])
+            # a part it could not test (no room for its database part): a question mark, not a gap
+            _r, checks = self.report(f, looked(test("vault", True, 86400),
+                                               test("vault", False, 3600, "no room in /var/tmp to restore its database part",
+                                                    untested=True)), now=now)
+            c = checks["restore:papaya"]
+            self.assertIsNone(c["ok"], c["text"])
+            self.assertIn("vault could not be tested: no room in /var/tmp", c["text"])
+            # a test that kept giving way to a backup that ran: the gap says so
+            _r, checks = self.report(f, looked(test("vault", True, 20 * 86400), missed={"age": 86400, "how": "waited"}), now=now)
+            c = checks["restore:papaya"]
+            self.assertIs(c["ok"], False)
+            self.assertIn("kept giving way to a backup or a restore", c["text"])
+            self.assertIn("how long they take", c["fix"])
+            _r, checks = self.report(f, looked(test("vault", True, 20 * 86400), missed={"age": 25 * 86400, "how": "waited"}), now=now)
+            self.assertNotIn("giving way", checks["restore:papaya"]["text"])         # an old note, before that test
+            _r, checks = self.report(f, {"hosts": [{"host": "papaya", "ok": False, "facts": {}}]}, now=now)
+            self.assertIsNone(checks["restore:papaya"]["ok"])                    # did not answer: cannot tell
 
     def test_a_disk_whose_rings_are_all_on_one_machine(self):
         f = self.network()

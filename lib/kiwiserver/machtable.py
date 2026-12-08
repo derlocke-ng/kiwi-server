@@ -545,8 +545,29 @@ def internet_master(text, masters):
     return next((x["name"] for x in masters if _in(first, x.get("mesh"))), "")
 
 
+def internet_of(configs, masters, groups=None, exits=None):
+    """The master that carries a device's Internet, from its configs ({master: config text}, the network's first
+    master's under its name). A phone's one config has a peer per master: its first peer says it (internet_master).
+    A computer has a config per master, and its agent makes its first connection to its group's exit
+    (`exits`: {group: master}, `groups`: {group: subnet}), else to the network's first master."""
+    first = (configs or {}).get(masters[0]["name"], "") if masters else ""
+    if not first:
+        return ""
+    if len(re.findall(r"(?im)^\s*\[Peer\]\s*$", first)) != 1:
+        return internet_master(first, masters)
+    addr = (_addresses(first) or [""])[0]
+    group = next((g for g, net in (groups or {}).items() if _in(addr, net)), "")
+    way = (exits or {}).get(group) or masters[0]["name"]
+    return internet_master(configs.get(way) or first, masters)
+
+
 def desk_exit(facts, masters):
-    """The master that carries a desktop's Internet now, as its agent reports it (`exit a` or `exit b`: agent 17
-    and later, with two masters and everything through the VPN); "" when it does not say."""
-    i = {"a": 0, "b": 1}.get(str((facts or {}).get("exit") or ""))
+    """The master that carries a desktop's Internet now, as its agent reports it: the master's address
+    (`exit_via`, agent 18), else `exit a` or `exit b` (agent 17: a was the network's first master, before a group
+    could name its exit); "" when it does not say (one master, or not everything through the VPN)."""
+    facts = facts or {}
+    via = str(facts.get("exit_via") or "")
+    if via:
+        return next((x["name"] for x in masters or [] if _in(via, x.get("mesh"))), "")
+    i = {"a": 0, "b": 1}.get(str(facts.get("exit") or ""))
     return masters[i]["name"] if i is not None and i < len(masters or []) else ""

@@ -7025,6 +7025,38 @@ class TestStandby(Base):
         # one master and its standby: one hub, nothing to check
         self.assertEqual([h.name for h in self.fleet_with_standby().masters()], ["gate"])
 
+    def two_masters_with_groups(self, exit):
+        groups = {"family": {"subnet": "10.8.5.0/24", "reach": ["apps"], "exit": exit},
+                  "devices": {"subnet": "10.8.3.0/24", "reach": ["all"], "admin": True}}
+        return self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16", "vpn-server": {"groups": groups}}),
+                           "hosts": {"gate": {"role": "master", "target": "debian", "master": self.master()},
+                                     "gate-b": {"role": "master", "target": "debian", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
+
+    def test_two_masters_a_group_names_the_master_its_internet_goes_through(self):
+        """docs/design/two-masters.md, the exit per group: vpn-server.groups.NAME.exit names the master a group's
+        Internet goes through; without it, the network's first master. A peer's group is by its address on the
+        first master."""
+        f = self.two_masters_with_groups("gate-b")
+        self.assertEqual([e for e in f.errors if "exit" in e], [])
+        self.assertEqual(f.exit_of("10.8.5.7").name, "gate-b")
+        self.assertEqual([m.name for m in f.exit_order("10.8.5.7/24")], ["gate-b", "gate"])
+        for other in ("10.8.3.2", "10.8.0.9", "", "not an address"):          # another group, none, nothing
+            self.assertEqual([m.name for m in f.exit_order(other)], ["gate", "gate-b"], other)
+        self.assertEqual(self.two_masters_with_groups("gate").exit_of("10.8.5.7").name, "gate")
+        # the second master has the groups at the same places in its range, the exit with them
+        cli.master_range_settings(f, f.hosts["gate-b"])
+        self.assertEqual(f.hosts["gate-b"].role_settings_raw["vpn-server"]["groups"]["family"],
+                         {"subnet": "10.9.5.0/24", "reach": ["apps"], "exit": "gate-b"})
+        # a name that is no master in use
+        for bad in ("lychee", True):
+            errs = [e for e in self.two_masters_with_groups(bad).errors if "exit" in e]
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("vpn-server.groups.family: exit %s is not a master in use (there is: gate, gate-b)" % bad, errs[0])
+        # one master: its own name is its exit already; another is none
+        one = self.fleet({"defaults": dict(self.base_defaults(), master={"vpn-server": {"groups": {
+            "family": {"subnet": "10.8.5.0/24", "exit": "gate"}}}}), "hosts": {"gate": {"role": "master", "master": self.master()}}})
+        self.assertEqual(([e for e in one.errors if "exit" in e], one.exit_of("10.8.5.7").name), ([], "gate"))
+
     def test_a_standby_is_reached_at_its_own_address_never_at_its_masters(self):
         """Seen 2 Dec 2026: crumble-b, a standby that was off, was 'reached' at its master's name and
         public address, and its disk-key script ran on the master crumble."""
@@ -8931,6 +8963,134 @@ class TestManage(Base):
         self.assertEqual(util.read_text(os.path.join(d, "desk.conf")).count("[Peer]"), 1)
         self.assertEqual(util.read_text(os.path.join(d, "desk@gate-b.conf")).count("[Peer]"), 1)
 
+    def test_two_masters_a_group_leaves_through_its_exit(self):
+        """docs/design/two-masters.md, the exit per group: a phone of a group whose exit is the second master has that
+        master's peer first in its one config (its address there first: what leaves for the Internet leaves from it);
+        a desktop's first connection is to that master. Changing the exit re-orders the phones' configs here, without
+        asking a master, and changes no machine's rules."""
+        import base64
+        from kiwiserver import clientagent
+        a, b = FakeWgEasy("w"), FakeWgEasy("w")
+        self.addCleanup(a.stop)
+        self.addCleanup(b.stop)
+        groups = {"family": {"subnet": "10.8.5.0/24", "reach": ["apps"], "exit": "gate-b"},
+                  "devices": {"subnet": "10.8.3.0/24", "reach": ["all"], "admin": True}}
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16", "vpn-server": {"groups": groups}}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}},
+                        "clients": {"desk": {"kind": "personal"}}})
+
+        def fake_run(tgt, script, data=None, runner=None, options=(), timeout=None):
+            if script.startswith("cat ") and "cat > " not in script and tgt == "root@gate-b":
+                return json.dumps({"server": {"privateKey": "S"}, "clients": {
+                    c["id"]: {"id": c["id"], "name": c["name"], "address": c["address"], "privateKey": "PRIV-" + c["id"],
+                              "publicKey": "B-PUB-" + c["id"]} for c in b.clients}}).encode()
+            return b"given\n" if "cat > " in script else b""
+        api = "gate=%s,gate-b=%s" % (a.url, b.url)
+        d = os.path.join(self.tmp, "secrets", "devices")
+        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name), \
+                mock.patch.object(wgeasy, "public_key", lambda k: "PUB-" + k):
+            rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--api", api)        # family: the default group
+            self.assertEqual(rc, 0, err)
+            rc, out2, err2 = self.run_cli("enroll", f.path, "desk", "--api", api)
+            self.assertEqual(rc, 0, err2)
+        self.assertIn("(the Internet, when it goes through the VPN, through gate-b)", out + err)
+        phone = util.read_text(os.path.join(d, "annas-phone.conf"))
+        self.assertRegex(phone, r"Address = 10\.9\.5\.\d+/16, 10\.8\.5\.\d+/16\n")
+        self.assertLess(phone.index("AllowedIPs = 0.0.0.0/0, ::/0\n"), phone.index("AllowedIPs = 10.8.0.0/16\n"))
+        # the desktop: its first connection to gate-b, the second to gate (the agent moves the Internet as before)
+        prof = clientagent.profile(config.Fleet.load(f.path), "desk").decode()
+        conf = lambda key: base64.b64decode(prof.split("\n%s " % key)[1].split("\n")[0]).decode()      # noqa: E731
+        self.assertRegex(conf("vpn"), r"Address = 10\.9\.5\.\d+/24")
+        self.assertIn("AllowedIPs = 10.9.0.0/16, 0.0.0.0/0", conf("vpn"))
+        self.assertRegex(conf("vpn_b"), r"Address = 10\.8\.5\.\d+/24")
+        self.assertIn("vpn_mode full\n", prof)
+        # the rules as the page reads them: both masters, the group's exit, its devices by their place on gate
+        rc, out, err = self.run_cli("access", f.path, "--porcelain")
+        self.assertEqual(rc, 0, err)
+        rules = json.loads(out)
+        family = next(w for w in rules["who"] if w["name"] == "family")
+        self.assertEqual((rules["masters"], family["exit"], family["devices"]), (["gate", "gate-b"], "gate-b", ["annas-phone", "desk"]))
+        rc, out, err = self.run_cli("list", f.path, "--porcelain")                        # what the Devices table reads
+        self.assertEqual((rc, json.loads(out)["exits"]), (0, {"family": "gate-b"}))
+        rc, out, err = self.run_cli("access", f.path)
+        self.assertRegex(out, r"family .*internet: through gate-b")
+        self.assertRegex(out, r"devices .*internet: through gate,")
+        # back to the first master: the phone's config re-ordered, the key gone from the file, nothing to apply
+        rc, out, err = self.run_cli("access", f.path, "family", "--exit", "gate")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("annas-phone: its config has the Internet through gate now", out + err)
+        self.assertNotIn("kiwi-server apply", out + err)
+        back = util.read_text(os.path.join(d, "annas-phone.conf"))
+        self.assertRegex(back, r"Address = 10\.8\.5\.\d+/16, 10\.9\.5\.\d+/16\n")
+        self.assertLess(back.index("AllowedIPs = 0.0.0.0/0, ::/0\n"), back.index("AllowedIPs = 10.9.0.0/16\n"))
+        self.assertEqual(oct(os.stat(os.path.join(d, "annas-phone.conf")).st_mode & 0o777), "0o600")
+        self.assertEqual(util.read_text(os.path.join(d, "desk.conf")).count("[Peer]"), 1)      # a desktop's follows its profile
+        fleet = config.Fleet.load(f.path)
+        self.assertNotIn("exit", fleet.vpn_groups()["family"])
+        self.assertEqual(fleet.vpn_groups()["family"]["reach"], ["apps"])                    # what it reaches stays
+        prof = clientagent.profile(fleet, "desk").decode()
+        self.assertRegex(conf("vpn"), r"Address = 10\.8\.5\.\d+/24")
+        # and to gate-b again; a name that is no master in use is refused
+        rc, out, err = self.run_cli("access", f.path, "family", "--exit", "gate-b")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(util.read_text(os.path.join(d, "annas-phone.conf")), phone)
+        self.assertEqual(config.Fleet.load(f.path).vpn_groups()["family"]["exit"], "gate-b")
+        rc, out, err = self.run_cli("access", f.path, "family", "--exit", "lychee")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("lychee is not a master in use (there is: gate, gate-b)", err)
+
+    def test_two_masters_the_groups_live_in_the_defaults(self):
+        """With two masters in use the groups belong to both: `access` takes the network's first master's range
+        for a new group (whatever the file's order), and moves groups from that master's own block into the
+        defaults, where the other master finds them (its render puts them in its own range)."""
+        groups = {"family": {"subnet": "10.8.5.0/24", "reach": ["apps"], "internet": False},
+                  "devices": {"subnet": "10.8.3.0/24", "reach": ["all"], "admin": True}}
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")},
+                                  "gate": {"role": "master", "master": self.master(**{"vpn-server": {
+                                      "wg_host": "vpn.example.org", "wg_password": "w", "groups": groups}})}}})
+        self.assertIn("gate has VPN groups of its own, gate-b has not", " ".join(config.Fleet.load(f.path).warnings))
+        rc, out, err = self.run_cli("access", f.path, "kids", "--new", "apps")
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(out + err, r"apply \S*fleet\.yaml gate gate-b")                # both masters keep the rules
+        data = yaml.safe_load(util.read_text(f.path))
+        self.assertNotIn("groups", data["hosts"]["gate"]["master"]["vpn-server"])
+        moved = data["defaults"]["master"]["vpn-server"]["groups"]
+        self.assertEqual(moved["family"], groups["family"])
+        self.assertRegex(moved["kids"]["subnet"], r"^10\.8\.\d+\.0/24$")                 # the network's own range
+        fleet = config.Fleet.load(f.path)
+        self.assertEqual([w for w in fleet.warnings if "VPN groups" in w], [])
+        cli.master_range_settings(fleet, fleet.hosts["gate-b"])
+        on_b = fleet.hosts["gate-b"].role_settings_raw["vpn-server"]["groups"]
+        self.assertEqual(on_b["family"], dict(groups["family"], subnet="10.9.5.0/24"))   # what it may reach, on B too
+        self.assertRegex(on_b["kids"]["subnet"], r"^10\.9\.\d+\.0/24$")
+
+    def test_two_masters_a_new_place_on_the_other_master_is_in_the_devices_group(self):
+        """`enroll --existing` for a device that has no place on the second master yet (a master added later): the
+        place made there is in its group on the first master, not in the plain range."""
+        a, b = FakeWgEasy("w"), FakeWgEasy("w")
+        self.addCleanup(a.stop)
+        self.addCleanup(b.stop)
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
+        a.clients.append({"id": "id-7", "name": "annas-phone", "address": "10.8.5.7", "enabled": True, "publicKey": "PUB-7"})
+
+        def fake_run(tgt, script, data=None, runner=None, options=(), timeout=None):
+            if script.startswith("cat ") and "cat > " not in script and tgt == "root@gate-b":
+                return json.dumps({"server": {"privateKey": "S"}, "clients": {
+                    c["id"]: {"id": c["id"], "name": c["name"], "address": c["address"], "privateKey": "PRIV-" + c["id"],
+                              "publicKey": "B-PUB-" + c["id"]} for c in b.clients}}).encode()
+            return b"given\n" if "cat > " in script else b""
+        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name), \
+                mock.patch.object(wgeasy, "public_key", lambda k: "PUB-" + k):
+            rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--existing", "--api", "gate=%s,gate-b=%s" % (a.url, b.url))
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(a.clients[0]["address"], "10.8.5.7")                            # its place on gate stays
+        self.assertRegex(b.clients[0]["address"], r"^10\.9\.5\.\d+$")                     # family on gate-b too
+        self.assertIn("(group family)", out + err)
+
     def test_join_configs_and_the_public_key(self):
         one = ("[Interface]\nPrivateKey = K\nAddress = 10.8.3.2/24\nDNS = 10.8.0.1\nMTU = 1380\n\n[Peer]\nPublicKey = A\n"
                "PresharedKey = P1\nAllowedIPs = 10.8.0.0/16, 10.10.0.0/16\nEndpoint = a.example:51820\n")
@@ -8950,6 +9110,30 @@ class TestManage(Base):
         self.assertEqual(wgeasy.public_key(priv), pub)
         self.assertEqual(wgeasy.private_key(one), "K")
         self.assertIn("PrivateKey = X\n", wgeasy.with_key(one, "X"))
+
+    def test_a_joined_config_gets_another_master_first(self):
+        """wgeasy.exit_first: the same config join_configs makes with the masters in the other order, from the
+        joined one alone (a group's exit changed; no master is asked)."""
+        one = ("[Interface]\nPrivateKey = K\nAddress = 10.8.3.2/24\nDNS = 10.8.0.1\nMTU = 1380\n\n[Peer]\nPublicKey = A\n"
+               "PresharedKey = P1\nAllowedIPs = 10.8.0.0/16, 10.10.0.0/16\nEndpoint = a.example:51820\n")
+        two = ("[Interface]\nPrivateKey = K\nAddress = 10.9.3.2/24\nDNS = 10.9.0.1\nMTU = 1280\n\n[Peer]\nPublicKey = B\n"
+               "PresharedKey = P2\nAllowedIPs = 10.9.0.0/16, 10.10.0.0/16\nEndpoint = b.example:51820\n")
+        meshes = ["10.8.0.0/16", "10.9.0.0/16"]
+        ab = wgeasy.join_configs([(one, meshes[0]), (two, meshes[1])])
+        ba = wgeasy.join_configs([(two, meshes[1]), (one, meshes[0])])
+        self.assertEqual(wgeasy.exit_first(ab, meshes, "10.9.0.0/16"), ba)
+        self.assertEqual(wgeasy.exit_first(ba, meshes, "10.8.0.0/16"), ab)
+        self.assertEqual(wgeasy.exit_first(ab, meshes, "10.8.0.0/16"), ab)                  # first already
+        self.assertEqual(wgeasy.exit_first(one, meshes, "10.9.0.0/16"), one)                # one master's config
+        full = ab.replace("AllowedIPs = 10.8.0.0/16, 10.10.0.0/16", "AllowedIPs = 0.0.0.0/0, ::/0")
+        moved = wgeasy.exit_first(full, meshes, "10.9.0.0/16")
+        self.assertLess(moved.index("PublicKey = B"), moved.index("PublicKey = A"))
+        self.assertIn("PublicKey = B\nPresharedKey = P2\nAllowedIPs = 0.0.0.0/0, ::/0\n", moved)
+        self.assertIn("PublicKey = A\nPresharedKey = P1\nAllowedIPs = 10.8.0.0/16\n", moved)
+        with self.assertRaises(util.KiwiError):
+            wgeasy.exit_first(ab, ["10.8.0.0/16", "10.11.0.0/16"], "10.11.0.0/16")          # not these masters' peers
+        # a range written with an address in it (master.mesh_subnet: 10.8.0.1/16): the same range
+        self.assertEqual(wgeasy.exit_first(ab, ["10.8.0.1/16", "10.9.0.1/16"], "10.9.0.1/16"), ba)
 
     def test_give_key_changes_only_the_named_client(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master()}}})
@@ -13984,6 +14168,37 @@ class TestWeb(WebBase):
             code, where = self.ask("/hosts/papaya/settings", {"csrf": csrf, "then": ""})[:2]
             self.assertEqual(where, "/hosts/papaya/settings?saved=0")              # Save alone applies nothing
 
+    def test_two_masters_the_page_chooses_the_master_a_group_leaves_through(self):
+        """docs/design/two-masters.md, the exit per group: with two masters in use the access rules offer "Internet
+        through" per group, and a choice goes to `access --exit`; with one master there is no choice."""
+        import copy
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.wait_look()
+        rules = {"master": "gate", "masters": ["gate", "gate-b"], "machines": [],
+                 "who": [{"kind": "group", "name": "family", "range": "10.8.5.0/24", "reach": ["apps"], "says": "every app",
+                          "open": {"all": False, "apps": True, "machines": {}, "other": []}, "devices": ["annas-phone"],
+                          "peers": True, "internet": True, "admin": False, "exit": "gate-b"}]}
+        ran, real = [], subprocess.run
+
+        def run(argv, *a, **kw):
+            if "access" in argv:
+                ran.append(list(argv[argv.index("access") + 2:]))
+            return real(argv, *a, **kw)
+        with mock.patch.object(self.c, "access", lambda: copy.deepcopy(rules)), mock.patch.object(self.c, "onion", lambda: {}), \
+                mock.patch.object(controlmod.subprocess, "run", run):
+            body = self.ask("/access")[1]
+            self.assertIn('name="exit.family"', body)
+            self.assertIn('<option value="gate-b" selected>gate-b</option>', body)
+            csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+            shown = {"csrf": csrf, "apps.family": "on", "peers.family": "on", "internet.family": "on"}
+            self.assertEqual(self.ask("/access", dict(shown, **{"exit.family": "gate-b"})), (303, "/access"))   # as it is
+            self.assertEqual(ran, [])
+            self.assertEqual(self.ask("/access", dict(shown, **{"exit.family": "gate"})), (303, "/access?saved=family"))
+            self.assertEqual(ran, [["family", "--add", "--exit", "gate"]])
+            self.assertIn("lychee is not a master in use", self.ask("/access", dict(shown, **{"exit.family": "lychee"}))[1])
+            rules["masters"] = ["gate"]
+            self.assertNotIn('name="exit.family"', self.ask("/access")[1])
+
     def test_a_removed_machine_leaves_the_last_look_at_once(self):
         """The owner, 19 Nov: kumquat removed on the page stayed "half there" until the next look,
         and a second Remove said "no such machine"."""
@@ -14939,6 +15154,8 @@ class TestWeb(WebBase):
             self.assertEqual((code, out), (200, {"saved": ["family", "kids"]}))
             self.assertEqual(saved[-1], ({"family": {"reach": ["apps", "papaya:22"], "peers": True, "internet": True, "admin": False}},
                                          "kids", "nothing", "phone"))                       # the flags as they were
+            code, out = api("POST", "/api/access", "tok", {"who": {"family": {"exit": "gate-b"}}})   # two masters: its way out
+            self.assertEqual((code, saved[-1][0]["family"]["exit"], saved[-1][0]["family"]["reach"]), (200, "gate-b", ["apps"]))
             self.assertEqual(api("POST", "/api/access", "tok", {"who": {"nobody": {}}})[0], 400)
             self.assertEqual(api("POST", "/api/access", "tok", {"who": {"family": {"reach": "all"}}})[0], 400)
             code, out = api("GET", "/api/federation", "tok")

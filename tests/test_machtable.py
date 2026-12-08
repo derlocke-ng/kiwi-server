@@ -295,6 +295,23 @@ class TestTwoMasters(unittest.TestCase):
         self.assertEqual(mt.desk_exit({"exit": "a"}, two), "gate")
         self.assertEqual(mt.desk_exit({"exit": "b"}, two), "gate-b")
         self.assertEqual(mt.desk_exit({}, two), "")                                  # an older agent says nothing
+        # agent 18 says the master's address too: its first connection goes to its group's exit, which may be B
+        self.assertEqual(mt.desk_exit({"exit": "a", "exit_via": "10.9.0.1"}, two), "gate-b")
+        self.assertEqual(mt.desk_exit({"exit": "b", "exit_via": "10.8.0.1"}, two), "gate")
+        self.assertEqual(mt.desk_exit({"exit": "a", "exit_via": "10.9.0.1"}, []), "")    # one master: nothing to say
+
+    def test_a_computers_internet_goes_by_its_groups_exit(self):
+        """A computer has a config per master; its agent's first connection goes to its group's exit."""
+        two = [self.A, self.B]
+        desk_a = "[Interface]\nAddress = 10.8.5.40/24\n[Peer]\nAllowedIPs = 0.0.0.0/0\nEndpoint = a.example:51820\n"
+        desk_b = "[Interface]\nAddress = 10.9.5.40/24\n[Peer]\nAllowedIPs = 0.0.0.0/0\nEndpoint = b.example:51820\n"
+        both, groups = {"gate": desk_a, "gate-b": desk_b}, {"family": "10.8.5.0/24", "devices": "10.8.3.0/24"}
+        self.assertEqual(mt.internet_of(both, two, groups, {"family": "gate-b"}), "gate-b")
+        self.assertEqual(mt.internet_of(both, two, groups, {"devices": "gate-b"}), "gate")      # another group's
+        self.assertEqual(mt.internet_of(both, two, groups, {}), "gate")
+        self.assertEqual(mt.internet_of({"gate": desk_a}, two, groups, {"family": "gate-b"}), "gate")   # no place on B yet
+        self.assertEqual(mt.internet_of({"gate": self.PHONE}, two, groups, {"family": "gate-b"}), "gate")   # a phone: its config
+        self.assertEqual(mt.internet_of({}, two), "")
 
 
 if __name__ == "__main__":

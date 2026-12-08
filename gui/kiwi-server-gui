@@ -1175,6 +1175,8 @@ class Form:
             self.section("base:" + title, SECTION_LABELS.get(title, title), [g])
         if advanced:
             self.section("base:Advanced", "Advanced", advanced)
+        if self.scope == "defaults":        # what the control page's Settings for every machine has below them
+            self.section("base:Documents", "Documents for audits", [self.documents_group()])
         self.rebuild_role_group()
         self.loading = False
         self.select(getattr(self.win, "settings_section", None))
@@ -1194,6 +1196,46 @@ class Form:
             GLib.idle_add(lambda: win.toast("Test message sent: look on your phone or in your mail" if rc == 0
                                             else "Not sent: %s" % (said or "no channel is set")) and False)
         threading.Thread(target=work, daemon=True).start()
+
+    def documents_group(self):
+        """Documents for audits, as on the control page's Settings for every machine: drafts written
+        from the network's file (kiwi-server compliance), saved as one zip where the person chooses."""
+        g = Adw.PreferencesGroup(
+            title="Documents for audits",
+            description="Drafts of what an audit asks for, written from what the network knows: the technical and "
+                        "organisational measures, the record of processing, the crypto and backup concepts, an outline "
+                        "of a Verfahrensdokumentation (GoBD), and the machines with their parts. Your data protection "
+                        "officer, tax advisor or security officer checks them and fills in the blanks. They hold no "
+                        "password, key or address.")
+        lang = Adw.ComboRow(title="Language", model=Gtk.StringList.new(["Deutsch", "English"]))
+        g.add(lang)
+        save = Adw.ButtonRow(title="Save the documents…", start_icon_name="document-save-symbolic")
+        save.connect("activated", lambda *_: self.save_documents(("de", "en")[min(1, lang.get_selected())]))
+        g.add(save)
+        return g
+
+    def save_documents(self, lang):
+        """The zip the page's Download gives, written here from the network's file (saved first)."""
+        win = self.win
+        if win.doc.dirty and not win.save():
+            return
+        name = "%s-%s-%s.zip" % ("pruefunterlagen" if lang == "de" else "audit-documents", time.strftime("%Y-%m-%d"), lang)
+        dlg = Gtk.FileDialog(title="Save the documents for audits", initial_name=name)
+
+        def chosen(d, res):
+            try:
+                dest = d.save_finish(res).get_path()
+            except GLib.Error:
+                return
+            win.toast("Writing the documents…")
+
+            def done(rc, out, err):
+                if rc == 0:
+                    win.toast("Saved: drafts for your data protection officer, tax advisor or security officer")
+                else:
+                    win.alert("Nothing was written", ((err or out).strip().replace("error: ", "").splitlines() or ["?"])[-1])
+            run_cli_then(win.cli, ["compliance", win.doc.path, "--lang", lang, "--zip", dest], done)
+        dlg.save(win, None, chosen)
 
     def folded(self, title, subtitle, fields, settings=False):
         """Rows that are rarely changed, folded away under one row that opens them."""

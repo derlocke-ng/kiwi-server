@@ -1,0 +1,14 @@
+[Unit]
+{% set hour, minute = at.split(':') %}
+Description=Restore test of {{ hostname }}'s backups: asked every day, one part a week
+
+# Two hours after the nightly backup. kn-backup-test.service runs a test only when one is due
+# (backup.sh test-due): a week after the last, a day after one that failed once, never before the
+# machine's first backup of its own. A backup still running is waited for, six hours at most.
+[Timer]
+OnCalendar=*-*-* {{ "%02d"|format((hour|int + 2) % 24) }}:{{ minute }}:00
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

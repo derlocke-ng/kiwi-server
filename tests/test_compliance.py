@@ -1,0 +1,471 @@
+"""Documents for audits (compliance.py, docs/design/compliance.md proposal 3): drafts written from
+a made-up fleet, in German and English, with the facts the fleet holds and no secret in them."""
+import argparse
+import contextlib
+import copy
+import datetime
+import io
+import os
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+import zipfile
+from unittest import mock
+
+import yaml
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+from kiwiserver import cli, compliance  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
+
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMadeUpKeyMadeUpKeyMadeUpKeyMadeUpKey0001 test"
+# every value below is made up; none of them may show up in a document
+SECRETS = ("made-up-admin-password-77", "made-up-mail-password-12", "made-up-ntfy-token-34", "made-up-wg-private-key-56",
+           "made-up-wg-password-78", "made-up-pihole-password-90", "made-up-cloud-password-11",
+           "made-up-offsite-password-22", "ops@example.org", "someone@example.org", "secret-topic-name")
+ADDRESSES = ("203.0.113.7", "192.0.2.10", "192.0.2.11", "192.0.2.1", "10.8.0.25", "10.8.0.26", "10.66.1.2")
+FLEET = {
+    "defaults": {
+        "target": "ucore", "role": "bare", "domain": "home", "timezone": "Europe/Berlin", "disk": "/dev/sda",
+        "admin": {"user": "core", "password": "made-up-admin-password-77", "ssh_keys": [KEY]},
+        "notify": {"mail": {"host": "smtp.example.org", "user": "mailer", "password": "made-up-mail-password-12",
+                            "to": ["ops@example.org"]},
+                   "ntfy": {"url": "https://ntfy.example.org/secret-topic-name", "token": "made-up-ntfy-token-34"}},
+    },
+    "hosts": {
+        "sorbet": {"role": "master", "target": "debian", "debian": {"encrypt": True}, "vps": {"provider": "netcup"},
+                   "master": {"vpn-client": {"vpn_provider": "mullvad", "wireguard_private_key": "made-up-wg-private-key-56",
+                                             "wireguard_addresses": "10.66.1.2/32", "server_countries": "Germany"},
+                              "vpn-server": {"wg_host": "203.0.113.7", "wg_password": "made-up-wg-password-78"},
+                              "dns": {"pihole_password": "made-up-pihole-password-90"}}},
+        "papaya": {"role": "node", "network": {"dhcp": False, "address": "192.0.2.10/24", "gateway": "192.0.2.1"},
+                   "unlock": {"rings": ["home2"]},
+                   "node": {"vpn_ip": "10.8.0.25",
+                            "modules": ["vpn-client", "reverse-proxy", "cloud", "paperless", "accounts", "backup", "control"],
+                            "vpn-client": {"wireguard_config": "secrets/wg.conf"},
+                            "cloud": {"admin_password": "made-up-cloud-password-11"},
+                            "paperless": {"ocr_language": "deu+eng"},
+                            "backup": {"servers": ["https://backup.lychee.home"]},
+                            "accounts": {"second_factor": True}}},
+        "lychee": {"role": "node", "encryption": False, "quiet": ["disk-plain"],
+                   "network": {"dhcp": False, "address": "192.0.2.11/24", "gateway": "192.0.2.1", "site": "friend"},
+                   "node": {"vpn_ip": "10.8.0.26",
+                            "modules": ["vpn-client", "reverse-proxy", "backup-server", "tang", "immich", "backup"],
+                            "vpn-client": {"wireguard_config": "secrets/wg.conf"},
+                            "backup-server": {"clients": ["papaya.home", "lychee.home"],
+                                              "offsite_url": "sftp://u12345.your-storagebox.de:23/kiwi",
+                                              "offsite_user": "someone@example.org",
+                                              "offsite_password": "made-up-offsite-password-22", "keep_monthly": 12},
+                            "backup": {"servers": ["https://backup.lychee.home"]},
+                            "tang": {"rings": {"home2": 7500}}}},
+    },
+}
+NOW = datetime.datetime(2026, 12, 8, 9, 30)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kiwi-compliance-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        os.makedirs(os.path.join(self.tmp, "secrets"))
+        with open(os.path.join(self.tmp, "secrets", "seed"), "w") as f:
+            f.write("S" * 32)
+        with open(os.path.join(self.tmp, "secrets", "wg.conf"), "w") as f:
+            f.write("[Interface]\nPrivateKey=made-up-node-key-0000000000000000000000000=\n")
+        env = mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": os.path.join(self.tmp, "run")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def load(self, data=None):
+        path = os.path.join(self.tmp, "fleet.yaml")
+        with open(path, "w") as f:
+            yaml.safe_dump(data or FLEET, f, sort_keys=False)
+        with contextlib.redirect_stderr(io.StringIO()):
+            return cli.load(argparse.Namespace(fleet=path, porcelain=True))
+
+    def make(self, lang, data=None):
+        fleet, roles, ms = self.load(data)
+        return compliance.make(fleet, roles, ms, lang, now=NOW)
+
+
+class TestDocuments(Base):
+    def test_both_languages_write_every_document_as_a_marked_draft(self):
+        for lang, draft, blank in (("de", "**Entwurf.**", "_[auszufüllen]_"), ("en", "**Draft.**", "_[to be filled in]_")):
+            docs = self.make(lang)
+            self.assertEqual(sorted(docs), sorted(compliance.FILES[lang].values()))
+            for name, text in docs.items():
+                self.assertIn(draft, text, name)
+                self.assertIn("2026-12-08", text, name)
+                self.assertTrue(text.startswith("# "), name)
+                self.assertNotIn("\n\n\n", text, name)
+            self.assertIn(blank, docs[compliance.FILES[lang]["tom"]])
+        with self.assertRaisesRegex(KiwiError, "de or en"):
+            compliance.write({}, "fr")
+
+    def test_what_the_documents_say_comes_from_the_fleet(self):
+        en = self.make("en")
+        tom, rec, crypto, backup, proc, lists = (en[compliance.FILES["en"][k]] for k in
+                                                 ("tom", "processing", "crypto", "backup", "procedure", "lists"))
+        # encryption at rest per machine, the plain one with the mark a person set
+        self.assertIn("| sorbet | yes (LUKS2) | its LUKS password | none |", tom)
+        self.assertIn("| papaya | yes (LUKS2) | 1 ring (Tang) by itself, else its LUKS password | none |", tom)
+        self.assertIn("| lychee | no, accepted by a person |", tom)
+        self.assertIn("**Not encrypted:** lychee.", tom)
+        self.assertIn("A second factor (a passkey,\n  or a code from an authenticator app) is required.", tom)
+        self.assertIn("**The control page** on papaya answers the VPN only.", tom)
+        self.assertIn("| Pi-hole's query log | sorbet |", tom)
+        self.assertIn("| sorbet | Debian | unattended-upgrades | Sun at 03:30, 90 minutes |", tom)
+        # the record: processors from vps.provider, the exit, the offsite place; activities per part
+        for who in ("| netcup |", "| Mullvad |", "| Cloudflare |", "| Hetzner (Storage Box) |",
+                    "| example.org | Gets the network's messages by mail"):
+            self.assertIn(who, rec)
+        self.assertNotIn("smtp.example.org", rec)                      # the registrable domain only
+        for title in ("Files (Nextcloud)", "Documents (Paperless)", "Photos (Immich)", "Accounts (Kanidm)",
+                      "VPN and name lookups", "Control page"):
+            self.assertRegex(rec, r"### \d\. %s\n" % re.escape(title))
+        self.assertIn("Faces recognised by machine learning", rec)
+        self.assertIn("Deleted data stays in the backups until they are pruned; pruned, for up to 12 months.", rec)
+        self.assertIn("Recipients | The people the controller lets in; the hoster of sorbet; Mullvad and Cloudflare |", rec)
+        self.assertIn("Name lookups with the device's address: 91 days", rec)
+        # the crypto concept with its TR-02102 notes
+        self.assertIn("RSA 4096 bit", crypto)
+        self.assertIn("RSA with 3000 bit or more is listed.", crypto)
+        self.assertIn("X25519 and ChaCha20-Poly1305 are not listed.", crypto)
+        self.assertIn("ML-KEM", crypto)
+        self.assertIn("The disk of lychee is not encrypted", crypto)
+        # the backup concept: schedules, retention, the offsite copy, restore by the page's buttons
+        self.assertIn("| papaya | cloud, paperless, accounts, control | cloud, paperless | lychee | 03:00 |", backup)
+        self.assertIn("| lychee | friend | 7 days, 4 weeks, 12 months | Hetzner (Storage Box), every night at 05:30", backup)
+        self.assertIn("**Gap:** lychee keeps its backups only on itself.", backup)
+        self.assertIn("**Old snapshots go only when someone prunes them.**", backup)
+        self.assertIn("a timer that prunes is **not** set up. The last prune noted here: none.", backup)
+        # no secret store in this fleet: the copies are openssl's, with a passphrase, and not signed
+        self.assertIn("openssl (AES-256) with a passphrase, and not signed", backup)
+        self.assertIn("**The passphrase** opens every copy", backup)
+        self.assertNotIn("recovery key", backup + crypto)
+        self.assertIn("PBKDF2 (HMAC-SHA-256, 600,000 rounds); not signed", crypto)
+        self.assertIn("**Gap:** copies of the network are locked with a passphrase and not signed", tom)
+        self.assertIn("On uCore and Fedora CoreOS kiwi-server encrypts it unless a person switched that off", tom)
+        self.assertIn("provider's VPN tunnel (WireGuard)", tom)
+        self.assertIn("*Bring something back*", backup)
+        self.assertIn("sorbet, lychee, papaya", backup)
+        # the Verfahrensdokumentation for the parts with tax-relevant documents
+        self.assertIn("| Documents (Paperless) | papaya | home | uCore (Fedora CoreOS) | yes (LUKS2) |", proc)
+        self.assertIn("OCR, language `deu+eng`", proc)
+        self.assertIn("**Nextcloud:**", proc)
+        # the lists
+        self.assertIn("| sorbet | sorbet.home | Master | Debian | at a hoster (netcup) | yes (LUKS2) |", lists)
+        self.assertIn("| lychee | lychee.home | Node | uCore (Fedora CoreOS) | site friend | no, accepted by a person |", lists)
+        self.assertIn("`immich` (Photos (Immich))", lists)
+        de = self.make("de")
+        self.assertIn("| lychee | nein, von einer Person akzeptiert |", de[compliance.FILES["de"]["tom"]])
+        self.assertIn("So um 03:30, 90 Minuten", de[compliance.FILES["de"]["tom"]])
+        self.assertIn("Verzeichnis von Verarbeitungstätigkeiten", de[compliance.FILES["de"]["processing"]])
+        self.assertIn("Datenzugriff der Finanzverwaltung", de[compliance.FILES["de"]["procedure"]])
+
+    def test_no_secret_and_no_address_is_in_any_document(self):
+        fleet, roles, ms = self.load()
+        from kiwiserver import recovery
+        known = compliance.secret_values(fleet, recovery._resolved(fleet, roles, ms), ms)
+        self.assertTrue({s for s in SECRETS if len(s) >= 8} <= set(known))
+        generated = [v for v, where in known.items() if where.endswith(".backup.repo_password")]
+        self.assertTrue(generated, "the generated secrets are checked too")
+        with open(os.path.join(self.tmp, "secrets", "wg.conf")) as f:
+            node_key = f.read().split("PrivateKey=")[1].strip()
+        for lang in compliance.LANGS:
+            docs = compliance.make(fleet, roles, ms, lang, now=NOW)
+            for name, text in docs.items():
+                for value in list(SECRETS) + list(known) + list(ADDRESSES) + ["S" * 32, node_key, KEY.split()[1], "u12345"]:
+                    self.assertNotIn(value, text, "%s shows %s" % (name, value))
+                self.assertIsNone(re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b", text), name)
+
+    def test_a_document_that_would_show_a_secret_is_not_written(self):
+        fleet, roles, ms = self.load()
+        with mock.patch.object(compliance, "write", lambda facts, lang: {"a.md": "the key is made-up-wg-password-78"}):
+            with self.assertRaises(KiwiError) as said:
+                compliance.make(fleet, roles, ms, "en")
+        self.assertIn("sorbet.master.vpn-server.wg_password", str(said.exception))
+        self.assertNotIn("made-up-wg-password-78", str(said.exception))
+        self.assertEqual(compliance.leaks({"a.md": "nothing here"}, {"made-up-wg-password-78": "x"}), [])
+
+    def test_a_network_without_personal_data_still_gets_every_document(self):
+        data = {"defaults": dict(FLEET["defaults"]), "hosts": {"quince": {}}}
+        for lang, nothing in (("en", "No part of this network holds personal data"),
+                              ("de", "Kein Teil dieses Netzwerks hält personenbezogene Daten")):
+            docs = self.make(lang, data)
+            self.assertEqual(len(docs), len(compliance.DOCS))
+            self.assertIn(nothing, docs[compliance.FILES[lang]["processing"]])
+            self.assertIn("BTCPay", docs[compliance.FILES[lang]["procedure"]])
+
+    def test_every_branch_of_the_templates_renders(self):
+        """Facts the made-up fleet does not have (standbys, two masters, parts kept ready, linked
+        networks, hidden services, public names, data disks, no store, an exit of one's own): every
+        template still renders, in both languages."""
+        fleet, roles, ms = self.load()
+        f = compliance.gather(fleet, roles, ms, now=NOW)
+        f = copy.deepcopy(f)
+        f["standbys"] = [("sorbet", "crumble")]
+        f["masters"] = ["sorbet", "compote"]
+        f["ready"] = [{"machine": "papaya", "part": "vault", "on": "lychee"}]
+        f["partners"] = ["friends"]
+        f["onion"] = ["papaya"]
+        f["ssh"]["ca"], f["ssh"]["password"] = True, ["lychee"]
+        f["accounts"], f["control"], f["groups"] = None, None, []
+        f["processors"].append({"kind": "exit", "name": "", "machine": "compote", "proto": "openvpn"})
+        f["processors"].append({"kind": "hoster", "name": "", "machine": "compote"})
+        f["activities"].append(dict(f["activities"][0], part="btcpay", kept=[("keep_days", 30), ("paste_expire", "1day"),
+                                                                             ("history_days", 365), ("file_days", 0)]))
+        f["tax"] = [a for a in f["activities"] if a["part"] in compliance.TAX]
+        for m in f["machines"]:
+            m["public"], m["hsts"] = m["name"] == "papaya", m["name"] != "lychee"
+            m["data_disks"] = [{"at": "/mnt/data", "state": "encrypted"}, {"at": "/mnt/old", "state": "as-found"}]
+            m["updates"]["enabled"] = m["name"] != "sorbet"
+            m["leash"], m["opens"] = m["name"] == "papaya", "by-itself"
+        f["netcopy"].update(store=True, signed=True, computers=2, hosts=["papaya"], last="2026-12-01")
+        f["clients"] = [{"name": "annas-laptop", "managed": True}]
+        f["groups"] = [{"name": "office", "reach": ["@range", "papaya"], "admin": False, "peers": True, "internet": True}]
+        f["backups"].append({"machine": "quince", "site": "home", "parts": ["vault"], "dumped": [], "backed": False,
+                             "servers": [], "elsewhere": [], "at": "", "restore": "auto", "months": None, "offsite": [],
+                             "together": False, "itself": False})
+        for lang in compliance.LANGS:
+            docs = compliance.write(f, lang)
+            joined = "\n".join(docs.values())
+            for said in ("crumble", "compote", "friends", "vault", "/mnt/data", "annas-laptop"):
+                self.assertIn(said, joined, lang)
+            self.assertNotIn("\n\n\n", joined)
+
+
+class TestReview(Base):
+    """What the first review of the documents found (PR 520)."""
+
+    def fleet_with(self, **change):
+        data = copy.deepcopy(FLEET)
+        for path, value in change.items():
+            node = data
+            keys = path.split("__")
+            for k in keys[:-1]:
+                node = node.setdefault(k, {})
+            node[keys[-1]] = value
+        return data
+
+    def test_a_machine_whose_parts_do_not_resolve_stops_the_documents(self):
+        data = self.fleet_with(hosts__papaya__node__modules=["vpn-client", "cloud", "paperless", "backup", "nosuchpart"])
+        with self.assertRaises(KiwiError) as said:
+            self.make("en", data)
+        self.assertIn("the parts of papaya could not be worked out", str(said.exception))
+        self.assertIn("nosuchpart", str(said.exception))
+        # the command says so and writes nothing
+        path = os.path.join(self.tmp, "fleet.yaml")
+        out = os.path.join(self.tmp, "none")
+        with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()):
+            self.assertNotEqual(cli.main(["compliance", path, "--out", out]), 0)
+        self.assertIn("could not be worked out", err.getvalue())
+        self.assertFalse(os.path.exists(out))
+
+    def test_addresses_in_a_group_become_words_and_no_document_shows_one(self):
+        data = self.fleet_with(hosts__sorbet__master__vpn_server_placeholder=None)
+        data["hosts"]["sorbet"]["master"].pop("vpn_server_placeholder")
+        data["hosts"]["sorbet"]["master"]["vpn-server"]["groups"] = {
+            "office": {"subnet": "10.8.6.0/24", "reach": ["192.168.1.20", "10.8.0.0/24", "fd00::1", "papaya"]}}
+        tom = self.make("en", data)[compliance.FILES["en"]["tom"]]
+        self.assertIn("| office | an address, an address range, papaya | no |", tom)
+        self.assertIn("| office | eine Adresse, einen Adressbereich, papaya | nein |",
+                      self.make("de", data)[compliance.FILES["de"]["tom"]])
+        for text in ("192.168.1.20", "10.8.0.0/24", "fd00::1", "2001:db8::/32 here", "at 10.0.0.1."):
+            self.assertTrue(compliance.addresses(text), text)
+        for text in ("03:30", "TLS 1.2 and 1.3", "kiwi-server 2.336.0", "Rz. 151 ff.", "Art. 32(1)(a)", "N = 2^16", "10:00-12:00"):
+            self.assertEqual(compliance.addresses(text), [], text)
+        fleet, roles, ms = self.load()
+        with mock.patch.object(compliance, "write", lambda facts, lang: {"a.md": "it answers at 198.51.100.4"}):
+            with self.assertRaisesRegex(KiwiError, r"would show an address \(a\.md\)"):
+                compliance.make(fleet, roles, ms, "en")
+
+    def test_with_a_store_the_copies_are_age_and_signed_or_said_not_to_be(self):
+        fleet, roles, ms = self.load()
+        f = compliance.gather(fleet, roles, ms, now=NOW)
+        for store, signed, says, not_says in ((True, True, ("HMAC-SHA-256, with a key derived from the recovery key",
+                                                            "encrypted with age\n  for the store's keys and signed"),
+                                               ("openssl", "passphrase")),
+                                              (True, False, ("none yet: the store has no signing key",
+                                                             "**gap:** it is not signed yet"), ("openssl",)),
+                                              (False, False, ("openssl", "The passphrase of the copies"), ("recovery key",))):
+            f["netcopy"].update(store=store, signed=signed, computers=2)
+            docs = compliance.write(f, "en")
+            joined = docs[compliance.FILES["en"]["crypto"]] + docs[compliance.FILES["en"]["backup"]]
+            for x in says:
+                self.assertIn(x, joined, (store, signed))
+            for x in not_says:
+                self.assertNotIn(x, joined, (store, signed))
+            compliance.write(f, "de")
+
+    def test_the_prune_timer_and_the_last_prune_are_said(self):
+        os.makedirs(os.path.join(self.tmp, "output"))
+        with open(os.path.join(self.tmp, "output", "prune.json"), "w") as fh:
+            fh.write('{"time": %d, "nodes": ["lychee"], "failed": []}' % int(datetime.datetime(2026, 12, 1, 12).timestamp()))
+        from kiwiserver import backup as backupmod
+        with mock.patch.object(backupmod, "timer_on", lambda path: True):
+            en, de = self.make("en"), self.make("de")
+        self.assertIn("a timer that prunes is set up. The last prune noted here: 2026-12-01.", en[compliance.FILES["en"]["backup"]])
+        self.assertIn("Timer zum Ausdünnen eingerichtet. Das letzte hier vermerkte Ausdünnen: 2026-12-01.",
+                      de[compliance.FILES["de"]["backup"]])
+
+    def test_a_token_in_a_host_name_stays_out(self):
+        data = self.fleet_with(defaults__notify__webhook={"url": "https://eo1a2b3c4d5e6f7a8.m.pipedream.net/hook"})
+        rec = self.make("en", data)[compliance.FILES["en"]["processing"]]
+        self.assertIn("| pipedream.net | Gets the network's messages through a webhook", rec)
+        self.assertNotIn("eo1a2b3c4d5e6f7a8", rec)
+        fleet, roles, ms = self.load(data)
+        from kiwiserver import recovery
+        self.assertIn("eo1a2b3c4d5e6f7a8", compliance.secret_values(fleet, recovery._resolved(fleet, roles, ms), ms))
+        self.assertEqual(compliance._domain("smtp.mail.example.co.uk"), "example.co.uk")
+        self.assertEqual(compliance._domain("ntfy.sh"), "ntfy.sh")
+
+    def test_what_the_store_keeps_is_checked_too(self):
+        os.makedirs(os.path.join(self.tmp, "secrets", "luks"))
+        with open(os.path.join(self.tmp, "secrets", "luks", "papaya.key"), "w") as fh:
+            fh.write("Zm9vYmFyMadeUpDiskKey0123456789abcdef\n")
+        with open(os.path.join(self.tmp, "secrets", "pins.json"), "w") as fh:
+            fh.write('{"notify/mail/password": "kept-in-the-store-pw-1"}')
+        fleet, roles, ms = self.load()
+        from kiwiserver import recovery
+        known = compliance.secret_values(fleet, recovery._resolved(fleet, roles, ms), ms)
+        for value in ("Zm9vYmFyMadeUpDiskKey0123456789abcdef", "kept-in-the-store-pw-1", ("S" * 32).encode().hex(), "S" * 32):
+            self.assertIn(value, known)
+        with mock.patch.object(compliance, "write", lambda facts, lang: {"a.md": "kept-in-the-store-pw-1"}):
+            with self.assertRaisesRegex(KiwiError, "secrets/pins.json"):
+                compliance.make(fleet, roles, ms, "en")
+
+    def test_an_openvpn_exit_is_called_so(self):
+        data = self.fleet_with(hosts__sorbet__master__vpn_client_placeholder=None)
+        data["hosts"]["sorbet"]["master"].pop("vpn_client_placeholder")
+        data["hosts"]["sorbet"]["master"]["vpn-client"].update(vpn_provider="protonvpn", vpn_type="openvpn")
+        docs = self.make("en", data)
+        self.assertIn("provider's VPN tunnel (OpenVPN)", docs[compliance.FILES["en"]["tom"]])
+        crypto = docs[compliance.FILES["en"]["crypto"]]
+        self.assertIn("| The exit (OpenVPN) | sorbet |", crypto)
+        self.assertIn("| The VPN: machines, devices |", crypto)
+        self.assertIn("| Proton VPN |", docs[compliance.FILES["en"]["processing"]])
+
+    def test_a_network_without_a_master_and_with_peoples_computers(self):
+        data = {"defaults": dict(FLEET["defaults"]), "hosts": {"papaya": copy.deepcopy(FLEET["hosts"]["papaya"])},
+                "clients": {"annas-laptop": {"kind": "managed"}, "ben": {}}}
+        data["hosts"]["papaya"]["node"]["modules"] = ["cloud", "backup"]
+        docs = self.make("en", data)
+        tom = docs[compliance.FILES["en"]["tom"]]
+        self.assertIn("The network has no master", tom)
+        self.assertNotIn("Only the master", tom)
+        self.assertNotIn("The way to the Internet", tom)
+        self.assertIn("**People's computers** the network looks after: annas-laptop and ben.", tom)
+        self.assertIn("| annas-laptop | managed: its logins come from the network's accounts |", docs[compliance.FILES["en"]["lists"]])
+        self.assertIn("| ben | gehört seiner Person |", self.make("de", data)[compliance.FILES["de"]["lists"]])
+
+    def test_the_vpn_names_each_recipient_once(self):
+        fleet, roles, ms = self.load()
+        f = compliance.gather(fleet, roles, ms, now=NOW)
+        f["processors"] += [{"kind": "exit", "name": "Mullvad", "machine": "compote", "proto": "wireguard"},
+                            {"kind": "resolver", "name": "Cloudflare", "machine": "compote"}]
+        rec = compliance.write(f, "en")[compliance.FILES["en"]["processing"]]
+        self.assertIn("; Mullvad and Cloudflare |", rec)
+        self.assertNotIn("Cloudflare and Cloudflare", rec)
+
+
+class TestOffline(Base):
+    """Writing the documents touches no network and changes nothing: no socket, no subprocess (no
+    SSH, no git), Riseup only ever settled offline (no certificate fetched or renewed), no seed made,
+    no file of the fleet's folder written."""
+
+    def snapshot(self):
+        found = {}
+        for root, _dirs, files in os.walk(self.tmp):
+            for name in files:
+                path = os.path.join(root, name)
+                with open(path, "rb") as fh:
+                    found[os.path.relpath(path, self.tmp)] = (os.stat(path).st_mtime_ns, fh.read())
+        return found
+
+    def run_offline(self, data):
+        from kiwiserver import riseup
+        import socket
+        import subprocess
+        import urllib.request
+        path = os.path.join(self.tmp, "fleet.yaml")
+        with open(path, "w") as f:
+            yaml.safe_dump(data, f, sort_keys=False)
+        before = self.snapshot()
+        outdir = tempfile.mkdtemp(prefix="kiwi-compliance-out-")
+        self.addCleanup(shutil.rmtree, outdir, True)
+        target = os.path.join(outdir, "docs.zip")
+
+        def refuse(*a, **kw):
+            raise AssertionError("the documents touched the network or ran a program: %r" % (a[:1],))
+        settle = riseup.settle
+
+        def settle_offline(host):           # settled only ever in its offline way
+            if not riseup._offline:
+                raise AssertionError("riseup.settle outside riseup.offline()")
+            return settle(host)
+        err = io.StringIO()
+        with mock.patch.object(socket, "socket", refuse), mock.patch.object(socket, "create_connection", refuse), \
+                mock.patch.object(urllib.request, "urlopen", refuse), mock.patch.object(subprocess, "run", refuse), \
+                mock.patch.object(subprocess, "Popen", refuse), mock.patch.object(riseup, "ensure", refuse), \
+                mock.patch.object(riseup, "settle", settle_offline), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = cli.main(["compliance", path, "--lang", "en", "--zip", target])
+        self.assertEqual(self.snapshot(), before, "the fleet's folder changed")
+        return rc, err.getvalue(), target
+
+    def test_a_riseup_exit_without_a_seed_is_described_without_the_network(self):
+        data = copy.deepcopy(FLEET)
+        data["hosts"]["sorbet"]["master"]["vpn-client"] = {"vpn_provider": "riseup", "server_countries": "Germany"}
+        os.remove(os.path.join(self.tmp, "secrets", "seed"))
+        rc, err, target = self.run_offline(data)
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "secrets", "seed")))       # no seed made
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "secrets", "riseup")))     # no certificate fetched
+        with zipfile.ZipFile(target) as z:
+            text = "\n".join(z.read(n).decode() for n in z.namelist())
+        self.assertIn("| Riseup |", text)
+        self.assertIn("| The exit (OpenVPN) | sorbet |", text)
+
+    def test_a_module_source_not_fetched_here_stops_them_instead_of_fetching(self):
+        data = copy.deepcopy(FLEET)
+        data["module_sources"] = [{"name": "community", "url": "https://example.org/modules.git", "commit": "0" * 40}]
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": os.path.join(self.tmp, "cache")}):
+            rc, err, target = self.run_offline(data)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("the module source community is not on this computer yet", err)
+        self.assertFalse(os.path.exists(target))
+
+
+class TestCommand(Base):
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(list(args))
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_the_command_writes_a_folder_or_a_zip(self):
+        self.load()
+        path = os.path.join(self.tmp, "fleet.yaml")
+        folder = os.path.join(self.tmp, "docs")
+        rc, out, err = self.run_cli("compliance", path, "--lang", "en", "--out", folder)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(sorted(os.listdir(folder)), sorted(compliance.FILES["en"].values()))
+        self.assertIn("7 documents for audits", out + err)
+        target = os.path.join(self.tmp, "docs.zip")
+        rc, out, err = self.run_cli("compliance", path, "--zip", target)
+        self.assertEqual(rc, 0, err)
+        with zipfile.ZipFile(target) as z:
+            names = z.namelist()
+            self.assertEqual(len(names), 7)
+            self.assertTrue(all(re.match(r"^pruefunterlagen-\d{4}-\d{2}-\d{2}-de/[0-9]{2}-[a-z-]+\.md$", n) for n in names), names)
+            self.assertIn("**Entwurf.**", z.read(names[0]).decode())
+        with self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()):
+                cli.main(["compliance", path, "--lang", "fr"])
+
+
+if __name__ == "__main__":
+    unittest.main()

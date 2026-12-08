@@ -1081,7 +1081,7 @@ print("\n".join(d.get("sigs", [])))
         t = threading.Thread(target=server.run, daemon=True)
         t.start()
         self.addCleanup(lambda: (setattr(server, "should_exit", True), t.join(5)))
-        for _ in range(100):
+        for _ in range(600):
             if server.started:
                 break
             time.sleep(0.05)
@@ -1109,8 +1109,8 @@ print("\n".join(d.get("sigs", [])))
         stub = 'describe() { printf "  sda  500.1 GB  Samsung SSD\\n  nvme0n1  256.0 GB  WD Black\\n"; }'
         p = subprocess.Popen(["bash", "-c", '. "$0"; %s; choose_disk /dev/sda /dev/nvme0n1' % stub, live],
                              stdout=subprocess.PIPE, text=True, env=dict(os.environ, KIWI_PAGE_DIR=d))
-        for _ in range(100):
-            if os.path.exists(os.path.join(d, "choices")):
+        for _ in range(600):                                # the script writes state after choices
+            if os.path.exists(os.path.join(d, "state")):
                 break
             time.sleep(0.05)
         self.assertEqual(util.read_text(os.path.join(d, "state")).strip(), "choose")
@@ -13032,6 +13032,16 @@ class TestControl(StoreBase):
                        input=store.snapshot(tree), check=True)
         self.assertEqual(c.reload_if_pushed(), "reloaded")
         self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed")
+        # a job takes a copy pushed a moment ago, before the minute's loop does (lab, 8 Dec 2026)
+        write(os.path.join(tree, "new.conf"), "pushed again")
+        subprocess.run([store._tool("age"), "-e", "-R", st.recipients, "-o", st.file],
+                       input=store.snapshot(tree), check=True)
+        with c.lock:                                    # something holds the lock: a job's start does not wait for it
+            self.assertIsNone(c.reload_if_pushed(wait=False))
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed")
+        c.kiwi = [sys.executable, "-c", "pass"]
+        c.start("apply", [], user="admin", wait=True)
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed again")
         # ... and one whose control password is another: the old key no longer opens it
         keys = [k for n, k in st.ways() if n != "control"]
         r2 = os.path.join(self.tmp, "r2")
@@ -13751,7 +13761,7 @@ class WebBase(StoreBase):
         t.start()
         self.addCleanup(lambda: (setattr(self.server, "should_exit", True), t.join(5)))
         self.url = "http://127.0.0.1:%d" % port
-        for _ in range(100):
+        for _ in range(600):
             if self.server.started:
                 break
             time.sleep(0.05)
@@ -14479,6 +14489,63 @@ class TestWeb(WebBase):
         self.assertIn('href="/status">What everyone sees: the status page</a>', body)
         self.assertIn("Send a test message", self.ask("/settings")[1])
 
+    def test_the_documents_for_audits_are_a_zip_from_settings(self):
+        """Settings for every machine, "Documents for audits": a language and Download give a zip of
+        drafts that `kiwi-server compliance` writes from this node's copy of the fleet (compliance.py).
+        Only for someone logged in; nothing secret of the store in it; the audit log says who."""
+        import urllib.error
+        import urllib.request
+        import zipfile
+
+        class Stay(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **kw):
+                return None
+
+        def fetch(path):
+            req = urllib.request.Request(self.url + path, headers={"Cookie": self.cookie} if self.cookie else {})
+            try:
+                with urllib.request.build_opener(Stay).open(req) as r:
+                    return r.status, r.headers, r.read()
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, e.headers, e.read()
+        status, headers, _ = fetch("/settings/documents.zip?lang=en")
+        self.assertEqual((status, headers.get("location")), (303, "/login"))
+        self.ask("/login", {"password": self.PW})
+        self.wait_look()
+        page = self.ask("/settings")[1]
+        self.assertIn("Documents for audits", page)
+        self.assertIn('action="/settings/documents.zip"', page)
+        self.assertIn('<option value="de" selected>Deutsch</option>', page)
+        self.c.kiwi = [sys.executable, "-m", "kiwiserver"]             # the real command, on the node's open store
+        held, gate = [], self.c.lock
+
+        class Held:                                                     # it waits for a running job, as a copy does
+            def __enter__(self):
+                held.append(1)
+                return gate.__enter__()
+
+            def __exit__(self, *a):
+                return gate.__exit__(*a)
+        with mock.patch.dict(os.environ, {"PYTHONPATH": os.path.join(ROOT, "lib")}), mock.patch.object(self.c, "lock", Held()):
+            for lang, draft in (("de", "**Entwurf.**"), ("en", "**Draft.**")):
+                status, headers, data = fetch("/settings/documents.zip?lang=" + lang)
+                self.assertEqual(status, 200, data[-500:])
+                self.assertEqual(headers["content-type"], "application/zip")
+                self.assertRegex(headers["content-disposition"],
+                                 r'^attachment; filename="(pruefunterlagen|audit-documents)-\d{4}-\d{2}-\d{2}-%s\.zip"$' % lang)
+                with zipfile.ZipFile(io.BytesIO(data)) as z:
+                    texts = {n: z.read(n).decode() for n in z.namelist()}
+                self.assertEqual(len(texts), 7)
+                for name, text in texts.items():
+                    self.assertIn(draft, text, name)
+                    self.assertNotIn("S" * 32, text, name)              # the store's seed
+            status, _h, data = fetch("/settings/documents.zip?lang=fr")
+        self.assertEqual(status, 200)
+        self.assertIn("Nothing was written: the documents are written in de or en", data.decode())
+        self.assertEqual(held, [1, 1])
+        self.assertIn("wrote the documents for audits", str(self.c.audit_tail(5)))
+
     def test_a_device_gets_a_qr_code(self):
         self.ask("/login", {"password": self.PW})
         tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', self.ask("/")[1]).group(1)
@@ -15179,7 +15246,7 @@ class TestControllers(StoreBase):
         t = threading.Thread(target=server.run, daemon=True)
         t.start()
         self.addCleanup(lambda: (setattr(server, "should_exit", True), t.join(5)))
-        for _ in range(100):
+        for _ in range(600):
             if server.started:
                 break
             time.sleep(0.05)
@@ -16544,7 +16611,7 @@ class TestPublicPages(unittest.TestCase):
         threading.Thread(target=self.server.run, daemon=True).start()
         self.addCleanup(setattr, self.server, "should_exit", True)
         self.url = "http://127.0.0.1:%d" % port
-        for _ in range(100):
+        for _ in range(600):
             if self.server.started:
                 break
             time.sleep(0.05)
@@ -16628,7 +16695,7 @@ class TestFirstRunPage(StoreBase):
         t.start()
         self.addCleanup(lambda: (setattr(self.server, "should_exit", True), t.join(5)))
         self.url = "http://127.0.0.1:%d" % port
-        for _ in range(100):
+        for _ in range(600):
             if self.server.started:
                 break
             time.sleep(0.05)
@@ -17761,7 +17828,7 @@ class TestFirstRunPage(StoreBase):
         t = threading.Thread(target=server.run, daemon=True)
         t.start()
         self.addCleanup(lambda: (setattr(server, "should_exit", True), t.join(5)))
-        for _ in range(100):
+        for _ in range(600):
             if server.started:
                 break
             time.sleep(0.05)

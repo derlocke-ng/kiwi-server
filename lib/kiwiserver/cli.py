@@ -21,7 +21,7 @@ import time
 
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy
-from . import machineagent as agentmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod
+from . import machineagent as agentmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod
 from .config import TARGETS
 from .targets import armbian as armbian_t, armbian_build, coreos as coreos_t, debian as debian_t, ram as ram_t
 from .util import KiwiError
@@ -7804,6 +7804,8 @@ USAGE = """kiwi-server — scripts, configs and unattended ISOs for Kiwi Network
   kiwi-server backups <fleet> <host> [module...]
                                                 a machine's snapshots; --now, --restore [--at TIME]
   kiwi-server recovery <fleet>                  if something breaks: could it come back, and what to do
+  kiwi-server compliance <fleet> [--lang de|en] [--out DIR | --zip FILE]
+                                                documents for audits, as drafts: measures, record of processing, crypto, backups
   kiwi-server federate <fleet> <other fleet>    link two networks (then share with: access)
   kiwi-server federate <fleet> --invite|--accept CARD
                                                 the same between two operators, by cards
@@ -8140,6 +8142,10 @@ def build_parser():
     s.add_argument("--ssh", metavar="USER@ADDR")
     s = sub("recovery", recoverymod.cmd); s.add_argument("fleet")
     s.add_argument("--status", metavar="FILE", help="what status --porcelain said last: then it also says how old each machine's backup is")
+    s = sub("compliance", compliancemod.cmd); s.add_argument("fleet")
+    s.add_argument("--lang", choices=compliancemod.LANGS, help="German (de, the default) or English (en)")
+    s.add_argument("--out", metavar="DIR", help="the folder the documents go into (default ./pruefunterlagen, or ./audit-documents in English)")
+    s.add_argument("--zip", metavar="FILE", help="one zip file instead of a folder; - for stdout")
     s = sub("sshca", cmd_sshca); s.add_argument("fleet")
     s.add_argument("action", nargs="?", choices=("init", "sign", "trust"))
     s.add_argument("key", nargs="?", help="sign: the public key to let in")

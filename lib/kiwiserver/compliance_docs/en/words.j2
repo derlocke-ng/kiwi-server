@@ -1,0 +1,102 @@
+{#- The words every English document shares. A blank is _[to be filled in]_, an open decision
+    _[to be decided]_: both are easy to search for. -#}
+{% set BLANK = "_[to be filled in]_" %}
+{% set OPEN = "_[to be decided]_" %}
+{% set KIND = {"master": "Master", "node": "Node", "bare": "Bare machine"} %}
+{% set SYSTEM = {"ucore": "uCore (Fedora CoreOS)", "coreos": "Fedora CoreOS", "debian": "Debian", "armbian": "Armbian",
+                 "coreos-ram": "Fedora CoreOS, in RAM"} %}
+{% set DISK = {"encrypted": "yes (LUKS2)", "ram": "nothing rests on a disk (runs in RAM)",
+               "accepted": "no, accepted by a person", "plain": "no"} %}
+{% set UPDATES = {"ucore": "rpm-ostree stages the new image; it starts with the next restart in the window",
+                  "coreos": "Zincati fetches and stages updates; it restarts only in the window",
+                  "debian": "unattended-upgrades", "armbian": "unattended-upgrades",
+                  "coreos-ram": "a new image with new install media; every start begins from the image"} %}
+{% set DATA = {
+  "accounts": {"name": "Accounts (Kanidm)", "purpose": "one login for the network's services",
+               "who": "People with an account on the network; people who ask for one",
+               "data": "Name, user name, e-mail address, password hash, passkeys and second-factor keys, group memberships, sign-up requests and invite codes"},
+  "cloud": {"name": "Files (Nextcloud)", "purpose": "keeping and sharing files, contacts and calendars",
+            "who": "Its users; people named in the files or sharing them",
+            "data": "Files and their versions, contacts, calendars, shares, the activity list; chats and calls when Talk is on; logins"},
+  "opencloud": {"name": "Files (OpenCloud)", "purpose": "keeping and sharing files",
+                "who": "Its users; people named in the files or sharing them", "data": "Files, shares, user accounts"},
+  "paperless": {"name": "Documents (Paperless)", "purpose": "filing letters, invoices and contracts",
+                "who": "Its users; senders and recipients of the documents (customers, suppliers, authorities)",
+                "data": "Scanned documents and their text (OCR), correspondents, tags, document types, user accounts"},
+  "immich": {"name": "Photos (Immich)", "purpose": "keeping and sharing photos and videos",
+             "who": "Its users; people in the photos", "data": "Photos and videos with their time and place (GPS), albums, shares"},
+  "xmpp": {"name": "Jabber (XMPP)", "purpose": "chat", "who": "Its users and the people they chat with",
+           "data": "Accounts, contacts, messages, group rooms, files sent, when people are online"},
+  "vault": {"name": "Passwords (Vaultwarden)", "purpose": "keeping passwords", "who": "Its users",
+            "data": "Accounts and e-mail addresses; the vaults (passwords, notes), encrypted on the person's device, so the server cannot read them"},
+  "git": {"name": "Git (Forgejo)", "purpose": "code and its history", "who": "Its users and contributors",
+          "data": "Accounts, e-mail addresses, repositories, issues, commits with names and e-mail addresses"},
+  "firefox-sync": {"name": "Firefox Sync", "purpose": "the same browser data on several devices", "who": "Its users",
+                   "data": "Bookmarks, open tabs, history and passwords of Firefox, encrypted in the browser"},
+  "authenticator": {"name": "Authenticator (2FAuth)", "purpose": "codes for two-factor logins", "who": "Its users",
+                    "data": "The secrets of their two-factor logins and the accounts they belong to"},
+  "paste": {"name": "Pastebin (PrivateBin)", "purpose": "passing texts and files on by a link", "who": "People who paste",
+            "data": "Texts and files, encrypted in the browser: the server keeps what it cannot read"},
+  "nostr-relay": {"name": "Relay (nostr)", "purpose": "the events of a hub", "who": "People who post",
+                  "data": "Signed events: public keys, posts, times"},
+  "btcpay": {"name": "Payments (BTCPay)", "purpose": "taking payments", "who": "Customers; the shop's staff",
+             "data": "Invoices, payments, what a shop asks of its buyers, Bitcoin addresses and transactions"},
+  "vpn": {"name": "VPN and name lookups", "signin": "a key per device (WireGuard)", "purpose": "the VPN, through which devices reach the services and the Internet",
+          "who": "People with a device on the VPN", "data": "Device names and keys, the address each device connects from, the names each device looks up (Pi-hole)"},
+  "control": {"name": "Control page", "signin": "the control page's password; each computer that manages the network has a key of its own", "purpose": "running the network", "who": "People who manage the network",
+              "data": "Logins, the audit log (what was done and when), the machines' reports, the list of devices"},
+} %}
+{% set PROCESSOR = {
+  "hoster": "Runs the server of the master %s. Everything that passes the master passes its hardware.",
+  "exit": "Carries the network's traffic to the Internet (the exit) for %s. It sees where traffic goes, not which device in the network sent it. Some exit providers call themselves controller, not processor: a question for your lawyer.",
+  "resolver": "Answers the network's name lookups (DNS over TLS) for %s, through the exit.",
+  "offsite": "Keeps a copy, at another place, of the backups %s holds. They are encrypted before they leave: it holds nothing it could read.",
+  "acme": "Signs the certificates of the public names on %s, and so learns those names.",
+  "notify": "Gets the network's messages%s when something is wrong: names of machines and services.",
+} %}
+
+{% macro draft(f) -%}
+> **Draft.** Written by kiwi-server {{ f.version }} on {{ f.date }} from the network's fleet file.
+> It is not legal advice and not complete. Your data protection officer, tax advisor or security
+> officer checks it and fills in the blanks, marked {{ BLANK }}. Open decisions are marked {{ OPEN }}.
+{%- endmacro %}
+
+{% macro kind(m) -%}
+{{ ("Standby of " ~ m.standby_of) if m.kind == "standby" else KIND.get(m.kind, m.kind) }}
+{%- endmacro %}
+
+{% macro site(s) -%}
+{{ "at a hoster" if s == "hoster" else s }}
+{%- endmacro %}
+
+{% macro where(m) -%}
+{{ "at a hoster" ~ (" (" ~ m.provider ~ ")" if m.provider else "") if m.site == "hoster" else "site " ~ m.site }}
+{%- endmacro %}
+
+{% macro opens(m) -%}
+{% if m.disk == "ram" %}nothing to open{% elif m.disk != "encrypted" %}no encryption{% elif m.opens == "by-a-person" %}a person, with its LUKS password (auto-unlock off){% elif m.rings %}{{ m.rings }} ring{{ "s" if m.rings > 1 }} (Tang) by itself, else its LUKS password{% if m.leash %}; it locks itself when carried off (leash){% endif %}{% else %}its LUKS password{% endif %}
+{%- endmacro %}
+
+{% macro disks(m) -%}
+{% for d in m.data_disks %}{{ d.at }}: {{ {"encrypted": "encrypted", "plain": "plain by choice", "as-found": "taken as it was found"}[d.state] }}{{ "; " if not loop.last }}{% else %}none{% endfor %}
+{%- endmacro %}
+
+{% macro reach(g) -%}
+{% for r in g.reach %}{{ {"all": "everything in the network", "nodes": "every node", "apps": "the web pages of every node", "@address": "an address", "@range": "an address range"}.get(r, r) }}{{ ", " if not loop.last }}{% else %}nothing{% endfor %}
+{%- endmacro %}
+
+{% macro window(m) -%}
+{% if not m.updates.enabled %}no automatic restarts{% else %}{{ m.updates.days|join(", ") }} at {{ m.updates.time }}, {{ m.updates.minutes }} minutes{% endif %}
+{%- endmacro %}
+
+{% macro kept(k, v) -%}
+{% if k == "history_days" %}Messages: {{ v }} days on the server{% elif k == "file_days" %}Files sent: {{ v }} days{{ " (0: until the account goes)" if v == 0 }}{% elif k == "paste_expire" %}Each paste as its writer chooses; the page suggests {{ v }}{% elif k == "keep_days" %}{{ "Events: no limit set" if not v else "Events dated more than " ~ v ~ " days back are refused" }}{% elif k == "nextcloud_activity" %}The activity list: {{ v }} days (Nextcloud's default); files, versions and the trash: {{ OPEN }} (Nextcloud's defaults, "auto"){% elif k == "pihole_days" %}Name lookups with the device's address: {{ v }} days (Pi-hole's default; kiwi-server sets none){% elif k == "audit" %}The audit log: until someone deletes it (it is not rotated){% endif %}
+{%- endmacro %}
+
+{% macro processor(p) -%}
+{% if p.kind == "hoster" %}{{ p.name or BLANK }}{% elif p.kind == "exit" %}{{ p.name or "A VPN server of your choice (custom): " ~ BLANK }}{% elif p.kind == "offsite" %}{{ p.name or p.host or BLANK }}{% else %}{{ p.name }}{% endif %}
+{%- endmacro %}
+
+{% macro does(p) -%}
+{{ PROCESSOR[p.kind]|format(p.machine) if p.kind != "notify" else PROCESSOR["notify"]|format({"mail": " by mail", "ntfy": " through ntfy", "webhook": " through a webhook", "heartbeat": " (a heartbeat)"}.get(p.how, "")) }}
+{%- endmacro %}

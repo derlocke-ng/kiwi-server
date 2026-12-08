@@ -3,8 +3,8 @@ schema_version: "1.0"
 module:
   name: backup
   title: Backups
-  version: 1.1.0
-  description: "This machine's data with restic, encrypted, to a node running backup-server: every night, and with kiwi-stack backup. What is kept is what each module declares in its backup: block."
+  version: 1.2.0
+  description: "This machine's data with restic, encrypted, to a node running backup-server: every night, and with kiwi-stack backup. What is kept is what each module declares in its backup: block. With restore_test: weekly, one part's newest copy is restored into a scratch folder each week and checked."
   category: storage
 
 dependencies:
@@ -24,12 +24,20 @@ templates:
   restic_env: restic.env.j2
   backup_service: kn-backup.service.j2
   backup_timer: kn-backup.timer.j2
+  test_service: kn-backup-test.service.j2
+  test_timer: kn-backup-test.timer.j2
 
 outputs:
   backup_script: { path: "kiwi/backup.sh", mode: 0700 }
   restic_env: { path: "kiwi/backup/restic.env", mode: 0600 }
   backup_service: { kind: host_unit, name: kn-backup.service }
   backup_timer: { kind: host_unit, name: kn-backup.timer }
+  # restore_test: weekly. The timer asks every day whether a test is due (backup.sh test-due)
+  test_service: { kind: host_unit, name: kn-backup-test.service, when: restore_test_on }
+  test_timer: { kind: host_unit, name: kn-backup-test.timer, when: restore_test_on }
+
+derived:
+  restore_test_on: "{{ 'yes' if restore_test == 'weekly' else '' }}"
 
 settings:
   - key: servers
@@ -51,6 +59,12 @@ settings:
     default: auto
     label: A rebuilt machine
     help: "auto: a machine that finds itself in the backups but has made none of them (a rebuild) restores every module by itself, then backs up as before. hold: it waits for kiwi-stack restore or kiwi-stack backup --new."
+  - key: restore_test
+    type: enum
+    options: ["off", weekly]
+    default: "off"
+    label: Restore test
+    help: "weekly: once a week this machine restores the newest backup of one of its parts into a scratch folder, checks it and deletes it again. Its own data is not touched and nothing stops. The parts take turns. The Recovery report says when the last test ran and what it found. off: no test."
   - key: at
     label: Time of day
     help: "When the nightly run starts, within a quarter of an hour."

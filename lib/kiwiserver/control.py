@@ -594,6 +594,28 @@ class Control:
         self.audit(user, "fetched a copy of the network")
         return name, data
 
+    def audit_documents(self, lang, user="admin"):
+        """(file name, bytes) of the documents for audits as a zip (`kiwi-server compliance`,
+        compliance.py), in that language, written from this node's copy of the fleet. Drafts with
+        no secret in them; made in memory, nothing is kept here."""
+        from . import compliance
+        if self.locked():
+            raise KiwiError("the fleet is locked: log in")
+        if lang not in compliance.LANGS:
+            raise KiwiError("the documents are written in %s, not %r" % (" or ".join(compliance.LANGS), lang))
+        argv = list(self.kiwi) + ["compliance", self.fleet_path, "--lang", lang, "--zip", "-"]
+        try:
+            with self.lock:                   # after the running job, as a copy: it may be changing the fleet
+                r = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir,
+                                   env=self._env(), timeout=120)
+        except subprocess.TimeoutExpired:
+            raise KiwiError("writing them took too long")
+        if r.returncode != 0 or not r.stdout.startswith(b"PK"):
+            lines = [x for x in r.stderr.decode(errors="replace").strip().splitlines() if x.strip()]
+            raise KiwiError((lines[-1] if lines else "no answer").replace("error: ", "")[:300])
+        self.audit(user, "wrote the documents for audits", lang=lang)
+        return compliance.archive_name(lang), r.stdout
+
     def _open(self, identity):
         """The store into RAM, then the fleet files beside it; fleet.yaml becomes a link there."""
         self.store.unlock(identity)
@@ -911,13 +933,18 @@ class Control:
             self._close()
         self.audit(user, "locked")
 
-    def reload_if_pushed(self):
+    def reload_if_pushed(self, wait=True):
         """`control push` replaced the encrypted files under the open store: open the new ones.
         (The push refuses when this node changed its own since the last sync.) When the
-        password changed with it, the old key opens nothing: locked until the new one logs in."""
+        password changed with it, the old key opens nothing: locked until the new one logs in.
+        `wait=False`: only when nothing else holds the lock now (a job about to start)."""
         if self.locked() or not self._identity:
             return None
-        with self.lock:
+        if not wait and not self._pushed():
+            return None
+        if not self.lock.acquire(blocking=wait):
+            return None
+        try:
             if not self._pushed():
                 return None
             try:
@@ -928,6 +955,8 @@ class Control:
                 self._close()
                 self.audit("control", "locked: the pushed store does not open with the old password")
                 return "locked"
+        finally:
+            self.lock.release()
 
     # ---- controllers: the computers that can open the store ------------------------------
     # (design/controllers.md, step 1: every controller is fully trusted.) A controller is one
@@ -1270,6 +1299,9 @@ class Control:
     def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None):
         """A job in a thread; its id. The jobs wait for each other. `secret`: given to the command on
         its stdin and kept nowhere (a machine's login password for adopt)."""
+        # a copy pushed over SSH a moment ago is the one this job works with, not the one still open
+        # here (lab, 8 Dec 2026: an apply right after a push rendered the machine without its new part)
+        self.reload_if_pushed(wait=False)
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
         for h in hosts:

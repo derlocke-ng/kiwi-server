@@ -721,6 +721,8 @@ class Fleet:
         hosts = data.get("hosts")
         if not isinstance(hosts, dict) or not hosts:
             raise KiwiError("%s: hosts: must be a mapping with at least one host" % path)
+        # False: a missing seed is an error instead of being made (what only reads the fleet, compliance.py)
+        self.make_seed = True
         self.hosts = {}
         for name, over in hosts.items():
             if not _LABEL.match(str(name)):
@@ -929,6 +931,8 @@ class Fleet:
         render of the fleet gives the same values. Backed up with the fleet;
         a new seed rotates every generated secret."""
         p = self.resolve_path("secrets/seed")
+        if not os.path.isfile(p) and not getattr(self, "make_seed", True):
+            raise KiwiError("this network has no seed yet (secrets/seed): nothing is made here")
         if not os.path.isfile(p):
             from . import store
             st = store.Store.for_fleet(self.path)

@@ -7,9 +7,10 @@ This page is the plan for that. Built: step 1 (the lines checked and shown), `pa
 
 ## What it is
 
-A runbook is a short table in the fleet file. Each line names a case, the machines or parts it is
+A runbook is a short table in the fleet file. Each line names a case, the machines or apps it is
 for, and what happens. The cases and the actions are fixed lists (authority.md §4: no rule
-language); the admins choose among them. What no line covers is told, and nothing is done.
+language); the admins choose among them. What no line covers sends a notification, and nothing is
+done.
 
 ```yaml
 defaults:
@@ -21,27 +22,28 @@ defaults:
     - { case: machine-gone, for: "part:git",  do: tell }
 ```
 
-`for`: `all`, a machine's name, `role:…`, `site:…`, `part:…`, as the page's filters.
-The first line that fits wins. `after` in minutes, `tries` before a person is told instead.
+`for`: `all`, a machine's name, `role:…`, `site:…`, `part:…`, as the control page's filters.
+The first line that fits wins. `after` in minutes, `tries` before a person gets a notification
+instead.
 
 ## Who acts
 
-- **The machine itself**, for what it sees on itself: a part down, its disk filling, an update
-  that failed, being cut off from the network. Its agent carries the lines that are for it (the
-  apply writes them to the machine) and acts without the control node. This is the owner's
+- **The machine itself**, for what it sees on itself: an app down, its disk filling, an update
+  that failed, being cut off from the network. Its machine agent carries the lines that are for it
+  (the apply writes them to the machine) and acts without the control node. This is the owner's
   "every node can handle autonomous".
-- **The control node**, for what a machine cannot see on itself: a machine gone (the diagnosis
-  first, as today), a site silent, a backup overdue elsewhere.
+- **The control node**, for what a machine cannot see on itself: a machine unreachable (the
+  diagnosis first, as today), a site silent, a backup overdue elsewhere.
 
-Every action is in the machine's journal and, at its next report, in Activity, as one record per
-case (what was seen, which line, what was done, how it ended).
+Every action is in the machine's journal and, at its next report, in the audit log, as one record
+per case (what was seen, which line, what was done, how it ended).
 
 ## Permissions
 
-An action that only one machine may take at a time, say a part started on a second machine,
+An action that only one machine may take at a time, say an app started on a second machine,
 asks for a permission first (lease.py, built in 2.287.0 and unused since 2.294.0): it acts only
 while the voters named in its line give it. Lines that need none (a restart on the machine
-itself, pruning its images) act at once. Nothing irreversible is in the lists unless an admin
+itself, pruning its container images) act at once. Nothing irreversible is in the lists unless an admin
 writes it per machine.
 
 ## The lists (first version)
@@ -50,9 +52,9 @@ writes it per machine.
 |---|---|---|
 | part-down | the machine | restart, tell |
 | disk-full | the machine | prune-images, tell |
-| update-failed | the machine | roll-back (the image before), tell |
-| cut-off | the machine | keep-running, stop (a part with a permission), tell |
-| machine-gone | the control node | restart (at its provider), tell |
+| update-failed | the machine | roll-back (the OS image before), tell |
+| cut-off | the machine | keep-running, stop (an app with a permission), tell |
+| machine-gone | the control node | restart (at its hosting provider), tell |
 | backup-overdue | the control node | backup-now, tell |
 | certificate-due | the control node | apply, tell |
 
@@ -61,9 +63,9 @@ Each case gets a drill that causes it on the test machines before its line is of
 
 ## Order
 
-1. The table in the fleet file, checked; the page and the app show it per machine ("When it
-   stops" grows into "What happens").
-2. The machine's agent: part-down, disk-full, update-failed, each with its drill.
+1. The table in the fleet file, checked; the control page and Kiwi Server show it per machine
+   (the *Runbook* section, once "When it stops", grows into "What happens").
+2. The machine agent: part-down, disk-full, update-failed, each with its drill.
 3. The control node's cases through the same table (machine-gone replaces `recovery:`, which
    stays as the default lines).
 4. Permissions for the lines that name voters.

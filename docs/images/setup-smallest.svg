@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 738" role="img" aria-labelledby="s1-t s1-d">
 <title id="s1-t">The smallest network</title>
-<desc id="s1-d">A rented master at a hoster connects a phone and a laptop that can be anywhere with one server at home, papaya. Each of them opens a WireGuard tunnel to the master. papaya keeps the data and serves cloud.papaya.home and vault.papaya.home.</desc>
+<desc id="s1-d">A rented master at a hosting provider connects a phone and a laptop that can be anywhere with one node at home, papaya. Each of them opens a WireGuard tunnel to the master. papaya keeps the data and serves cloud.papaya.home and vault.papaya.home.</desc>
 <style>
 text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Cantarell,"Helvetica Neue",Arial,sans-serif;fill:#1e281b}
 .panel{fill:#fafbf7;stroke:#d3d9cd;stroke-width:1.5}
@@ -33,7 +33,7 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Ca
 </defs>
 <rect class="panel" x="1" y="1" width="958" height="736" rx="16"/>
 <text class="ttl" x="32" y="48">The smallest network</text>
-<text class="sub" x="32" y="73">One rented master, one server at home, a phone and a laptop. The master connects them; your data stays at home.</text>
+<text class="sub" x="32" y="73">One rented master, one node at home, a phone and a laptop. The master connects them; your data stays at home.</text>
 
 <!-- the Internet -->
 <rect class="inet" x="696" y="104" width="236" height="104" rx="12"/>
@@ -44,7 +44,7 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Ca
 
 
 <rect class="hst" x="306" y="98" width="356" height="222" rx="12"/>
-<text class="rl" x="324" y="122">A RENTED SERVER AT A HOSTER</text>
+<text class="rl" x="324" y="122">A RENTED SERVER AT A HOSTING PROVIDER</text>
 <rect class="reg" x="24" y="356" width="290" height="208" rx="12"/>
 <text class="rl" x="42" y="380">ANYWHERE: MOBILE DATA, A HOTEL</text>
 <rect class="reg" x="436" y="372" width="500" height="192" rx="12"/>
@@ -55,20 +55,20 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Ca
 <path class="tun" d="M786,392 V268 H644"/><path class="tunc" d="M786,392 V268 H644"/>
 <path class="net" d="M644,166 L690,160" marker-end="url(#s1-ag)"/>
 
-<!-- hoster and master -->
+<!-- hosting provider and master -->
 <rect class="ms" x="324" y="134" width="320" height="168" rx="10"/>
 <text class="b w" x="342" y="160">sorbet · master</text>
-<text class="wd" x="342" y="184">WireGuard server (wg-easy) on UDP 51820:</text>
+<text class="wd" x="342" y="184">VPN server (wg-easy) on UDP 51820:</text>
 <text class="wd" x="342" y="201">its only open port for the VPN.</text>
 <text class="wd" x="342" y="222">Pi-hole answers every name under .home.</text>
 <text class="wd" x="342" y="243">The exit to the Internet, optionally through</text>
-<text class="wd" x="342" y="260">Mullvad (the double hop).</text>
-<text class="wd" x="342" y="285" font-weight="700">It keeps none of your files.</text>
+<text class="wd" x="342" y="260">Mullvad (multihop).</text>
+<text class="wd" x="342" y="285" font-weight="700">By default it keeps none of your files.</text>
 
 <!-- anywhere -->
 <rect class="dv" x="42" y="392" width="252" height="80" rx="18"/>
 <text class="b" x="62" y="418">phone</text>
-<text class="d" x="62" y="438">WireGuard app, group devices.</text>
+<text class="d" x="62" y="438">Kiwi, the Android app, group devices.</text>
 <text class="d" x="62" y="456">All its traffic goes through the VPN.</text>
 <rect class="dv" x="42" y="480" width="252" height="74" rx="18"/>
 <text class="b" x="62" y="504">laptop</text>
@@ -91,8 +91,8 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Ca
 <text class="d" x="454" y="466">and the replies come back on it.</text>
 
 <!-- line labels -->
-<text class="lb" x="190" y="344">WireGuard: everything</text>
-<text class="lb" x="440" y="348">WireGuard: only .home</text>
+<text class="lb" x="190" y="344">WireGuard: full tunnel</text>
+<text class="lb" x="440" y="348">WireGuard: split tunnel</text>
 <text class="lb" x="798" y="300">WireGuard,</text>
 <text class="lb" x="798" y="316">opened from home</text>
 
@@ -101,8 +101,7 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Ca
 <rect class="step" x="32" y="612" width="290" height="70" rx="10"/>
 <circle class="num" cx="52" cy="634" r="11"/><text class="b w" x="47.5" y="639">1</text>
 <text class="d" x="72" y="638">It asks the master's Pi-hole for the</text>
-<text class="d" x="72" y="656">name and gets papaya's address on</text>
-<text class="d" x="72" y="674">the VPN.</text>
+<text class="d" x="72" y="656">name and gets papaya's VPN address.</text>
 <rect class="step" x="335" y="612" width="290" height="70" rx="10"/>
 <circle class="num" cx="355" cy="634" r="11"/><text class="b w" x="350.5" y="639">2</text>
 <text class="d" x="375" y="638">The request goes through the phone's</text>

@@ -15,6 +15,37 @@
   being made; `POST` makes or removes them. A desktop's install settings: `GET` and `PUT
   /api/desktops/{name}/install`. `/api/steps` and `/api/machines` say each machine's install media; a `desk-build`
   sent to `POST /api/jobs` is made with its enrolment code, as the desktop's page makes it.
+- **"Changes not applied yet" names only what is.** A machine is listed when what the network says for it
+  (its settings and files, its data disks, its post script, what other machines give it) is another than at its
+  last apply. A newer kiwi-server alone (its library, kiwi-stack, the role's steps, the control page's image of this
+  release) is no longer a change: those machines are `newer_release` in `list --porcelain` and `/api/machines`, and
+  Home and Kiwi Server's overview say so in one quiet line with *Update network*, which brings it to them. Before,
+  every release with a new library listed every machine, and the control node's own machine was listed after every
+  network update. A machine last applied by an older release counts as before until its next apply.
+- **Certificates are renewed in the last third of their life when that is shorter than the usual window.** A Riseup
+  certificate (ten days before it runs out) or a host certificate (`tls.cert_days` of 30 or fewer) that lived fewer
+  days than that was fetched or issued anew by every render, and its machine had changes not applied yet, always.
+  A render that renews a certificate notes it (`renewed` in the network's state), and the control node applies a
+  machine whose certificate was renewed after its last apply: before, the machine kept the old one until it ran
+  out (the control node's six-hour check found the new one not due, and Riseup dates its certificates back).
+- **The Kiwi Server app asks for Apply only when something is not applied** (the owner, 8 Dec 2026: "why always
+  apply?"). A machine's view has one Apply, in its Actions: suggested, with the line *Changes not applied yet* under
+  its name, only when it is in the listing's changed machines, its own settings were saved after its last apply, or it runs
+  and was never set up; a machine that keeps itself current never gets them. Otherwise its Actions and its menu
+  offer a plain *Apply again…* ("only needed after a repair"); the Machines bar's Apply is suggested only for ticked
+  machines with changes, and the window's foot offers Apply for changed machines everywhere but on a machine's own
+  view. No Apply in the header any more. Toasts after a save say what is not applied yet instead of telling to apply.
+- **The Kiwi Server app says one name per thing** (the word list of 8 Dec 2026): what runs on a machine is an
+  *app*; *controller* for a computer that manages the network (*Add controller*, *Join as controller…*,
+  *Lost controller*), *desktop* for a person's computer (*Add desktop…*, *Enrolment code*, *Update OS*), plain
+  words for being on the VPN (*On the VPN*, *puts it on the VPN*, never "its place on the VPN"), *Full tunnel* /
+  *Split tunnel* for the traffic and the kill switch, *Tang server* and *automated unlocking* for rings and
+  auto-unlock, *LUKS password*, *secret store* (*Open*, *Close*, *Idle timeout*,
+  *Rekey to hybrid…*), *Back up now*, *Restore*, *Rotate*, *Mute*, *Acknowledge*, *Reboot*, *Power off*, *Adopt*,
+  *Audit log*, *Network map*, *Problems*, *Open fleet file…*, *Restore network…* and the states *OK*, *Warning*,
+  *Critical*, *Suspended*. Only words changed: every button, command and setting is where it was, and no text
+  shows a shell command any more. Its settings' base fields come from the control page's (form.py), one copy of
+  their words; the single sign-on rows are named by their module's title.
 - **The control page says one name per thing** (the word list of 8 Dec 2026): NBDE, Tang server, LUKS
   password, secret store, network backup, Back up / Restore / snapshot, Full tunnel / Split tunnel, Group,
   controller (*Join as controller*, controller invite), desktop (enrolment code), app for what runs on a

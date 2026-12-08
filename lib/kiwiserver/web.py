@@ -167,18 +167,18 @@ main{max-width:860px;margin:0 auto;padding:12px 16px 48px}
 .shell{display:grid;grid-template-columns:236px minmax(0,1fr);min-height:100vh}
 .shell main{max-width:1180px;width:100%;padding:10px 32px 64px}
 html{scroll-padding-top:60px}@media (min-width:861px){html{scrollbar-gutter:stable}}
-.hb{position:sticky;top:0;z-index:6;display:grid;grid-template-columns:1fr minmax(0,auto) 1fr;align-items:center;gap:8px;min-height:52px;
-padding:7px 12px;background:var(--bg);transition:box-shadow .15s}html.scrolled .hb{box-shadow:0 1px 0 var(--line),0 3px 10px rgba(0,0,0,.05)}
-.hb-s,.hb-e{display:flex;align-items:center;gap:4px;min-width:0}.hb-e{justify-content:flex-end}.hb form{display:inline-flex;margin:0}
+header.hb{position:sticky;top:0;z-index:6;display:grid;grid-template-columns:1fr minmax(0,auto) 1fr;align-items:center;gap:8px;min-height:52px;
+padding:7px 12px;background:var(--bg);transition:box-shadow .15s}html.scrolled header.hb{box-shadow:0 1px 0 var(--line),0 3px 10px rgba(0,0,0,.05)}
+.hb-s,.hb-e{display:flex;align-items:center;gap:4px;min-width:0}.hb-e{justify-content:flex-end}header.hb form{display:inline-flex;margin:0}
 .hb-t{display:flex;flex-direction:column;align-items:center;min-width:0;line-height:1.25;text-align:center}.hb-h{display:flex;align-items:center;max-width:100%;min-width:0}
-.hb h1{margin:0;font-size:.98rem;font-weight:700;letter-spacing:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+header.hb h1{margin:0;font-size:.98rem;font-weight:700;letter-spacing:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hb-t small{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:.78rem}
 .ib{display:inline-flex;align-items:center;justify-content:center;flex:none;width:36px;height:36px;padding:0;border:0;border-radius:8px;background:none;color:var(--fg);cursor:pointer}
-.ib:hover{background:var(--hover);border-color:transparent}.ib .ico{width:19px;height:19px}.hb details.pm>summary{width:36px;height:36px}.hb details.pm>summary .ico{width:19px;height:19px}
+.ib:hover{background:var(--hover);border-color:transparent}.ib .ico{width:19px;height:19px}header.hb details.pm>summary{width:36px;height:36px}header.hb details.pm>summary .ico{width:19px;height:19px}
 details.pm>summary:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .lead{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:8px 0 6px;color:var(--muted);font-size:.92rem}
 @view-transition{navigation:auto}
-.side{view-transition-name:side}.hb{view-transition-name:hb}.top{view-transition-name:top}nav.bar{view-transition-name:bar}
+.side{view-transition-name:side}header.hb{view-transition-name:hb}.top{view-transition-name:top}nav.bar{view-transition-name:bar}
 ::view-transition-group(root),::view-transition-old(root),::view-transition-new(root),::view-transition-group(hb),::view-transition-old(hb),::view-transition-new(hb){animation-duration:.12s}
 ::view-transition-group(side),::view-transition-group(top),::view-transition-group(bar),::view-transition-new(side),::view-transition-new(top),::view-transition-new(bar){animation:none}
 ::view-transition-old(side),::view-transition-old(top),::view-transition-old(bar){display:none}
@@ -200,7 +200,7 @@ button.icon{display:inline-flex;align-items:center;justify-content:center;gap:6p
 .top,.bar{display:none}
 @media (max-width:860px){.shell{display:block}.side{display:none}.shell main{padding:12px 12px 96px}
 .top{display:flex;align-items:center;gap:10px;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--card);position:sticky;top:0;z-index:3}
-.top .brand{padding:0;flex:1}.top button{padding:6px 9px}.top:has(+.hb){position:static}.hb{padding:6px 8px;gap:4px}
+.top .brand{padding:0;flex:1}.top button{padding:6px 9px}.top:has(+header.hb){position:static}header.hb{padding:6px 8px;gap:4px}
 .bar{display:grid;grid-template-columns:repeat(4,1fr);position:fixed;left:0;right:0;bottom:0;z-index:3;background:var(--card);
 border-top:1px solid var(--line);padding:4px 4px calc(4px + env(safe-area-inset-bottom))}
 .bar>a,.bar summary{display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 2px;border-radius:8px;color:var(--muted);

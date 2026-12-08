@@ -10311,6 +10311,70 @@ class TestModuleSources(Base):
             self.assertEqual(listed["pages"]["grow"]["label"], "Grow lights")
 
 
+class TestEraseCommand(Base):
+    """`kiwi-server accounts FLEET where|erase NAME`: each machine asked once for all its parts,
+    erased only with --yes, the account last. The machines are stand-ins; the person is made up."""
+
+    ANSWER = (b"KIWI-PART accounts\nKIWI-LIST [{\"name\": [\"dora\"]}]\nKIWI-SIGNUP 0\nKIWI-END\nKIWI-RC 0\n"
+              b"KIWI-PART cloud\nKIWI {\"user_id\": \"dora\", \"backend\": \"user_oidc\"}\nKIWI-RC 0\n"
+              b"KIWI-PART paperless\nKIWI {\"id\": 4, \"theirs\": true, \"documents\": 2}\nKIWI-RC 0\n"
+              b"KIWI-PART git\nKIWI-USER dora dora@id.lychee.kiwi\nKIWI-END\nKIWI-RC 0\n")
+
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(list(args))
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_where_lists_and_erase_needs_yes(self):
+        net = {"dhcp": False, "gateway": "192.168.1.1"}
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "lychee": {"role": "node", "network": dict(net, address="192.168.1.30/24"),
+                       "node": {"modules": ["reverse-proxy", "accounts", "cloud", "paperless", "git", "backup"], "vpn": False,
+                                "cloud": {"admin_password": "a"}, "backup": {"server": "https://backup.quince.kiwi"}}},
+            "quince": {"role": "node", "network": dict(net, address="192.168.1.31/24"),
+                       "node": {"modules": ["reverse-proxy", "backup-server"], "vpn": False,
+                                "backup-server": {"clients": ["lychee.kiwi"], "keep_monthly": 3}}}}})
+        sent = []
+
+        def run(tgt, script, *a, **kw):
+            sent.append((tgt, script))
+            return self.ANSWER if "KIWI-PART" in script else b""
+        with mock.patch.object(remote, "run", run), mock.patch.object(remote, "reach", lambda h, o=None: "core@" + h.name):
+            rc, out, err = self.run_cli("accounts", f.path, "where", "dora")
+            self.assertEqual(rc, 0, err)
+            got = json.loads(out)
+            rows = {r["key"]: r for r in got["parts"]}
+            self.assertEqual(sorted(rows), ["accounts@lychee", "cloud@lychee", "git@lychee", "paperless@lychee"])
+            self.assertEqual((rows["paperless@lychee"]["tick"], rows["paperless@lychee"]["why"]), (False, "retention"))
+            self.assertTrue(rows["git@lychee"]["tick"])                    # its address is the accounts' one
+            self.assertEqual(got["backups"]["text"], "up to 3 months")
+            self.assertEqual([t for t, _s in sent], ["core@lychee"])        # one look at the one machine with parts
+            sent.clear()
+            rc, out, err = self.run_cli("accounts", f.path, "erase", "dora")
+            self.assertNotEqual(rc, 0)
+            self.assertIn("needs --yes", err)
+            self.assertFalse([s for _t, s in sent if "KIWI-PART" not in s])     # nothing erased
+            sent.clear()
+            rc, out, err = self.run_cli("accounts", f.path, "erase", "dora", "--yes")
+            self.assertEqual(rc, 0, err)
+            done = json.loads(out.strip().splitlines()[-1])
+            self.assertEqual(done, {"erase": "dora", "erased": ["cloud@lychee", "git@lychee", "accounts@lychee"],
+                                    "kept": ["paperless@lychee"], "failed": [], "by_hand": []})
+            erased = [s for _t, s in sent if "KIWI-PART" not in s]
+            self.assertIn("occ user:delete dora", erased[0])
+            self.assertIn("forgejo admin user delete --username dora --purge", erased[1])
+            self.assertIn('sh "$S" delete "$name"', erased[2])              # the account last
+            sent.clear()
+            rc, out, err = self.run_cli("accounts", f.path, "erase", "dora", "--yes", "--only", "paperless@lychee")
+            self.assertEqual(rc, 0, err)
+            erased = [s for _t, s in sent if "KIWI-PART" not in s]
+            self.assertIn("empty_trash", erased[0])                         # ticked by hand: its documents too
+            self.assertEqual(len(erased), 2)
+            self.assertNotEqual(self.run_cli("accounts", f.path, "erase", "dora", "--yes", "--only", "cloud")[0], 0)
+            self.assertNotEqual(self.run_cli("accounts", f.path, "where", "Dora!")[0], 0)
+
+
 class TestMasterRoutes(Base):
     def test_a_master_that_keeps_data_is_told_where_it_could_run(self):
         """The master routes, the nodes keep the data: a data service on the master is allowed, and said."""
@@ -12666,6 +12730,29 @@ class TestControl(StoreBase):
         other = self.control()                                                # another process: its sessions are its own
         self.assertIsNone(other.session(token))
 
+    def test_an_erase_is_a_job_and_the_audit_log_names_the_account_only(self):
+        self.init()
+        c = self.control()
+        self.assertEqual(c.argv("erase", at="dora", module="cloud@lychee,paperless@lychee")[-7:],
+                         ["accounts", c.fleet_path, "erase", "dora", "--yes", "--only", "cloud@lychee,paperless@lychee"])
+        self.assertEqual(c.argv("erase", at="dora")[-2:], ["--only", ""])           # only the account
+        for at, module in (("Dora", ""), ("dora;id", ""), ("dora", "cloud"), ("dora", "cloud@lychee,x y@z")):
+            with self.assertRaises(KiwiError):
+                c.argv("erase", at=at, module=module)
+        said = {"erase": "dora", "erased": ["cloud@lychee", "accounts@lychee"], "kept": ["paperless@lychee"], "failed": [], "by_hand": []}
+        c.kiwi = [sys.executable, "-c", "print('Nextcloud on lychee: erased (their user, files)'); print(%r)" % json.dumps(said)]
+        c._accounts_kept = {("list",): (time.time() + 30, [{"name": ["dora"]}])}
+        jid = c.start("erase", at="dora", module="cloud@lychee", wait=True, user="admin")
+        self.assertEqual(c.job(jid)["state"], "ok")
+        lines = [e for e in c.audit_tail(5) if e.get("job") == jid]
+        start, end = lines[1], lines[0]
+        self.assertEqual((start["what"], start["name"], start["chosen"]), ("erase", "dora", ["cloud@lychee"]))
+        self.assertEqual((end["result"], end["name"], end["erased"], end["kept"]), ("ok", "dora", said["erased"], ["paperless@lychee"]))
+        self.assertNotIn("their user", json.dumps(lines))              # what the part kept is not in the log
+        self.assertEqual(c._accounts_kept, {})                          # the Accounts page asks anew
+        from kiwiserver import timeline
+        self.assertEqual(timeline._logged(start)["what"], "Erased a person everywhere · dora")
+
     def test_jobs(self):
         self.init()
         c = self.control()
@@ -14367,6 +14454,97 @@ class TestWeb(WebBase):
             self.assertIn((("deny", "r1"), "admin"), asked)
             self.assertIn("carl", body)
             self.assertIn("not a thing to do here", self.ask("/accounts/rm", {"csrf": tok})[1])
+
+    def test_erase_everywhere_lists_first_then_starts_a_job(self):
+        """The list with a tick each, what it means, then the job; the same for a controller."""
+        import urllib.request
+        import urllib.error
+        asked, started = [], []
+        where = {"name": "dora", "backups": {"days": 186, "text": "up to 6 months"}, "parts": [
+            {"part": "accounts", "label": "Accounts", "machine": "lychee", "key": "accounts@lychee", "found": True,
+             "what": "their account, its groups and sign-in keys", "tick": True, "why": "", "ref": {"account": True}},
+            {"part": "cloud", "label": "Nextcloud", "machine": "lychee", "key": "cloud@lychee", "found": True,
+             "what": "their user, files, calendars and contacts (3.0 GB)", "tick": True, "why": "", "ref": "dora"},
+            {"part": "paperless", "label": "Paperless", "machine": "lychee", "key": "paperless@lychee", "found": True,
+             "what": "their user and 3 documents", "tick": False, "why": "retention", "ref": "7"},
+            {"part": "immich", "label": "Immich", "machine": "quince", "key": "immich@quince", "found": None,
+             "error": "core@quince: ssh failed", "tick": False, "blocks": True},
+            {"part": "xmpp", "label": "Jabber", "machine": "quince", "key": "xmpp@quince", "found": None,
+             "error": "core@quince: ssh failed", "tick": False, "blocks": False},
+            {"part": "git", "label": "Forgejo", "machine": "lychee", "key": "git@lychee", "found": False, "tick": False, "why": ""}]}
+
+        def accounts(*argv, user="admin"):
+            asked.append(tuple(str(a) for a in argv))
+            if argv[0] == "where":
+                return where
+            return [{"name": ["dora"], "displayname": ["Dora"]}] if argv[0] == "list" else []
+
+        def start(action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None):
+            started.append((action, at, module, user))
+            if not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", at):
+                raise KiwiError("whose data, in which parts?")
+            return "20261208-101010-abcdef"
+        with mock.patch.object(self.c, "accounts", accounts), mock.patch.object(self.c, "has_accounts", lambda: True), \
+                mock.patch.object(self.c, "has_jabber_join", lambda: False), mock.patch.object(self.c, "start", start), \
+                mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None):
+            self.ask("/login", {"password": self.PW})
+            code, body = self.ask("/accounts")
+            self.assertIn('href="/accounts/erase?name=dora"', body)
+            self.assertIn("Erase someone deleted before", body)
+            code, body = self.ask("/accounts/erase?name=dora")
+            self.assertEqual(code, 200)
+            self.assertIn('value="cloud@lychee" checked', body)
+            self.assertRegex(body, r'value="paperless@lychee" aria-label')        # kept: not ticked
+            self.assertIn("kept: retention duty", body)
+            self.assertIn("up to 6 months", body)
+            self.assertIn("cannot be undone", body)
+            self.assertIn("Immich on quince did not answer", body)
+            self.assertNotIn("Jabber on quince did not answer", body)           # its own addresses: the account does not wait
+            self.assertNotIn("ssh failed", body)                               # the reason is in the task's log
+            self.assertNotIn('value="git@lychee"', body)                        # nothing there: nothing to tick
+            self.assertIn(("where", "dora"), asked)
+            n = len(asked)
+            code, body = self.ask("/accounts/erase?name=" + urllib.parse.quote("x');alert(1);('"))
+            self.assertIn("An account&#39;s name is", body)
+            self.assertEqual(len(asked), n)                                     # not even asked
+            tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', self.ask("/")[1]).group(1)
+            data = urllib.parse.urlencode([("csrf", tok), ("name", "dora"), ("part", "cloud@lychee"), ("part", "paperless@lychee")])
+            req = urllib.request.Request(self.url + "/accounts/erase", data=data.encode(),
+                                         headers={"Cookie": self.cookie, "Origin": "null"})
+
+            class Stay(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, *a, **kw):
+                    return None
+            try:
+                urllib.request.build_opener(Stay).open(req)
+                self.fail("no redirect")
+            except urllib.error.HTTPError as e:
+                with e:
+                    self.assertEqual((e.code, e.headers.get("location")), (303, "/jobs/20261208-101010-abcdef"))
+            self.assertEqual(started[-1], ("erase", "dora", "cloud@lychee,paperless@lychee", "admin"))
+            self.assertEqual(self.ask("/accounts/erase", {"name": "dora", "part": "cloud@lychee"})[0], 303)    # no token: no erase
+            self.assertEqual(len(started), 1)
+
+            def api(method, path, token=None, body=None):
+                headers = {"Authorization": "Bearer " + token} if token else {}
+                data = None
+                if body is not None:
+                    data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
+                r = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
+                try:
+                    with urllib.request.urlopen(r) as resp:
+                        return resp.status, json.loads(resp.read() or b"{}")
+                except urllib.error.HTTPError as e:
+                    with e:
+                        return e.code, json.loads(e.read() or b"{}")
+            self.assertEqual(api("GET", "/api/accounts/where?name=dora")[0], 401)
+            code, out = api("GET", "/api/accounts/where?name=dora", "tok")
+            self.assertEqual((code, out["backups"]["text"], out["failing"]), (200, "up to 6 months", ["Immich on quince"]))
+            self.assertNotIn("ref", out["rows"][1])                              # the parts' own ids stay inside
+            code, out = api("POST", "/api/accounts", "tok", {"op": "erase", "name": "dora", "parts": ["cloud@lychee"]})
+            self.assertEqual((code, out), (200, {"done": "erase", "job": "20261208-101010-abcdef"}))
+            self.assertEqual(started[-1], ("erase", "dora", "cloud@lychee", "phone"))
+            self.assertEqual(api("POST", "/api/accounts", "tok", {"op": "erase", "name": "Dora!"})[0], 400)
 
     def test_a_controller_reads_and_changes_the_settings(self):
         """The settings form as JSON for the Android app: the same fields, the same checks, secrets never."""

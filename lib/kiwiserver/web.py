@@ -1690,8 +1690,13 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 <input type="hidden" name="name" value="{{ p.name }}"><input type="hidden" name="note" value="{{ 'off' if p.admin else 'on' }}">
 <button title="An admin of Forgejo, Nextcloud and Immich, from the next sign-in there">{{ "Admin · take back" if p.admin else "Make admin" }}</button></form></td>
 <td style="white-space:nowrap"><form class="inline" method="post" action="/accounts/link">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>New password link</button></form>
-<form class="inline" method="post" action="/accounts/delete" onsubmit="return confirm('Delete the account {{ p.name }}? Its person can no longer sign in anywhere.')">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Delete</button></form></td></tr>{% endfor %}</tbody></table></div>
+<form class="inline" method="post" action="/accounts/delete" onsubmit="return confirm('Delete the account {{ p.name }}? Its person can no longer sign in anywhere.')">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Delete</button></form>
+<a class="btn" href="/accounts/erase?name={{ p.name|urlencode }}">Erase everywhere…</a></td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p class="muted">No accounts yet.</p>{% endif %}
+<form class="row" method="get" action="/accounts/erase" style="justify-content:flex-start;align-items:flex-end">
+<div><label for="erase-name">Erase someone deleted before{{ info("Delete takes the account only: their files, documents and photos stay in the parts. This finds them by the account's name.") }}</label>
+<input id="erase-name" name="name" pattern="[a-z][a-z0-9_-]{1,31}" placeholder="their account's name" required></div>
+<button>Find their data</button></form>
 <h2>Services that sign people in with these accounts</h2>
 {% if connectable %}<div class="scroll"><table class="tbl"><thead><tr><th>Service</th><th>Machine</th><th>Signs people in</th><th></th></tr></thead><tbody>
 {% for c in connectable %}<tr><td><b>{{ c.label }}</b></td><td>{{ c.host }}</td><td>{% if c.connected %}<span class="badge ok">yes</span>{% else %}<span class="badge plain">not yet</span>{% endif %}</td>
@@ -1714,6 +1719,27 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 {% if jabber.invites %}<div class="scroll"><table class="tbl"><thead><tr><th>Code</th><th>For whom</th><th>Used</th><th></th></tr></thead><tbody>
 {% for i in jabber.invites|reverse %}<tr><td>…{{ i.hint }}</td><td>{{ i.note or "–" }}</td><td>{{ i.used }} of {{ i.uses }}</td>
 <td>{% if i.live %}<form class="inline" method="post" action="/accounts/jabber-revoke">{{ tok }}<input type="hidden" name="hint" value="{{ i.hint }}"><button>Withdraw</button></form>{% else %}<span class="badge plain">over</span>{% endif %}</td></tr>{% endfor %}</tbody></table></div>{% endif %}{% endif %}
+{% endblock %}""",
+
+    "erase.html": """{% extends "base.html" %}{% block main %}
+<h1>Erase {{ name or "a person" }} everywhere</h1>
+<p class="sub">Each part was asked what it keeps of the account {{ name }}. The ticked parts delete it, then the account goes.</p>
+{% if error %}<div class="banner bad">{{ error }}</div>{% endif %}
+{% if not anything and not error %}<div class="card"><p>No part knows {{ name }}.</p></div>{% endif %}
+{% if rows %}<form method="post" action="/accounts/erase" onsubmit="return confirm('Erase {{ name }} in the ticked parts and delete the account? This cannot be undone.')">{{ tok }}
+<input type="hidden" name="name" value="{{ name }}">
+<div class="scroll"><table class="tbl"><thead><tr><th></th><th>Part</th><th>Machine</th><th>What it keeps of them</th></tr></thead><tbody>
+{% for r in rows %}<tr><td>{% if r.found and r.part != "accounts" %}<input type="checkbox" name="part" value="{{ r.key }}"{% if r.tick %} checked{% endif %} aria-label="Erase in {{ r.label }} on {{ r.machine }}">{% endif %}</td>
+<td><b>{{ r.label }}</b></td><td>{{ r.machine }}</td>
+<td>{% if r.error %}<span class="badge bad">did not answer</span>{% elif r.found is none %}<span class="muted">{{ r.what }}</span>{% elif not r.found %}<span class="muted">nothing</span>
+{% else %}{{ r.what }}{% if r.why == "retention" %} <span class="badge warn">kept: retention duty</span>{{ info("A legal duty to keep these documents comes first (GDPR Art. 17(3)(b)). Tick it to erase them anyway.") }}
+{% elif r.why == "own" %} <span class="badge plain">kept: its own user</span>{{ info("Not made by the accounts, only the same name: it may be someone else. Tick it if it is them.") }}{% endif %}{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+<div class="card"><p>It deletes what the ticked parts keep of {{ name }}, and the account. This cannot be undone.</p>
+<p>{% if backups.text %}The backups keep it until they age out: {{ backups.text }} (the backup settings).{% else %}No backup holds it.{% endif %}
+The audit log keeps the account's name and what was done.</p>
+{% if failing %}<p class="bad">{{ failing|join(", ") }} did not answer. The account stays until they do: erase again then.</p>{% endif %}
+{% if anything %}<button class="primary">Erase {{ name }}</button>{% endif %}</div></form>{% endif %}
+<p><a href="/accounts">Back to Accounts</a></p>
 {% endblock %}""",
 
     "play.html": """{% extends "base.html" %}{% block title %}Kiwi: game servers{% endblock %}{% block main %}
@@ -3852,11 +3878,15 @@ def make_app(control: Control):
             say["ok"] = "Done. Go back: the machine's page has the install media and says what to do with them."
         if j["action"] == "setup":
             say["ok"] = "Done. Go back for the next step."
+        if j["action"] == "erase":
+            say["ok"] = "Done. The lines below say what was erased and what was kept."
+            say["failed"] = "Not erased everywhere, so the account stays. The lines below say where; erase again when it answers."
         if j["action"] in ("rotate", "rotate-seed", "rotate-ring"):      # a machine that is off is no failure: it waits
             say["failed"] = ("Not every machine could be changed. The ones that wait are listed under Computers; "
                              "the lines below say why.")
         back = ("/" if j["action"] == "remove" else "/backups" if j["action"] in ("save", "backup", "restore", "start-new", "prune") else "/controllers" if j["action"] in ("rotate", "rotate-seed", "rotate-ring")
                 else "/help" if j["action"] == "doctor"
+                else "/accounts" if j["action"] == "erase"
                 else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
                 else "/hosts/" + j["hosts"][0] if j["hosts"] else "/")
         return page("job.html", request, "/activity", job=j, title=title.strip(), say=say, back=back)
@@ -4172,6 +4202,43 @@ def make_app(control: Control):
             return login_page()
         return accounts_page(request)
 
+    def erase_view(name):
+        """Where a person has data (`accounts where`): the rows, how long the backups keep it, the parts
+        that did not answer; `error` when it could not be asked."""
+        from . import erase as erasemod
+        name = (name or "").strip().lower()
+        if not erasemod.NAME.match(name):       # (it is shown, and in the button's question)
+            return {"name": "", "rows": [], "backups": {}, "failing": [], "anything": False,
+                    "error": "An account's name is 2-32 lowercase letters, digits, - and _."}
+        try:
+            got = control.accounts("where", name) or {}
+        except KiwiError as e:
+            return {"name": name, "rows": [], "backups": {}, "failing": [], "anything": False, "error": str(e)}
+        rows = [{k: v for k, v in r.items() if k != "ref"} for r in got.get("parts") or []]
+        return {"name": name, "rows": sorted(rows, key=lambda r: r.get("found") is False),     # what knows them first
+                "backups": got.get("backups") or {}, "error": None, "anything": any(r.get("found") or r.get("error") for r in rows),
+                "failing": ["%s on %s" % (r["label"], r["machine"]) for r in rows if r.get("error") and r.get("blocks")]}
+
+    @app.get("/accounts/erase")
+    def accounts_erase_get(request: Request, name: str = ""):
+        """Erase everywhere: the list first, with what each part keeps, then the button."""
+        if not user(request):
+            return login_page()
+        return page("erase.html", request, "/accounts", **erase_view(name))
+
+    @app.post("/accounts/erase")
+    async def accounts_erase_do(request: Request, name: str = Form(""), csrf: str = Form("")):
+        """The ticked parts and the account, as a job; its page says what was done."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        parts = [str(k) for k in (await request.form()).getlist("part")][:100]
+        try:
+            jid = control.start("erase", user=u, at=name.strip().lower(), module=",".join(parts))
+        except KiwiError as e:
+            return page("erase.html", request, "/accounts", **dict(erase_view(name), error=str(e)))
+        return RedirectResponse("/jobs/%s" % jid, status_code=303)
+
     def accounts_act(what, u, hint="", name="", note="", uses=1, days=14):
         """One of the Accounts page's buttons, for the page and for a controller: {} when done, or what
         to show once (a code, a link: title, value, text, note). KiwiError says why not."""
@@ -4244,6 +4311,13 @@ def make_app(control: Control):
             return JSONResponse({"error": "who?"}, status_code=401)
         return accounts_view()
 
+    @app.get("/api/accounts/where")
+    def api_accounts_where(request: Request, name: str = ""):
+        """Where a person has data, as Erase everywhere lists it: rows, backups, failing, error."""
+        if not bearer(request) and not user(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return JSONResponse(erase_view(name), headers={"Cache-Control": "no-store"})
+
     @app.post("/api/accounts")
     async def api_accounts_do(request: Request):
         """{op, name, hint, note, uses, days} -> {done, shown}: the Accounts page's buttons (invite, accept,
@@ -4262,6 +4336,14 @@ def make_app(control: Control):
             uses, days = int(body.get("uses") or 1), int(body.get("days") or 14)
         except (TypeError, ValueError):
             return JSONResponse({"error": "uses and days are numbers"}, status_code=400)
+        if body["op"] == "erase":           # {name, parts}: Erase everywhere's button, as a job
+            parts = body.get("parts") if isinstance(body.get("parts"), list) else []
+            try:
+                jid = control.start("erase", user=who, at=str(body.get("name") or "").strip().lower(),
+                                    module=",".join(str(k) for k in parts[:100]))
+            except KiwiError as e:
+                return JSONResponse({"error": str(e)}, status_code=400)
+            return JSONResponse({"done": "erase", "job": jid})
         try:
             shown = accounts_act(body["op"], who, str(body.get("hint") or ""), str(body.get("name") or ""),
                                  str(body.get("note") or ""), uses, days)

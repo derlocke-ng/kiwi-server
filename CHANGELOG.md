@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Erase a person everywhere** (GDPR Art. 17; proposal 8 of docs/design/compliance.md). *Erase
+  everywhere…* at an account, on the Accounts page and in the app: each part on each machine is asked
+  what it keeps of the account's name (Nextcloud, Paperless, Immich, Forgejo, Jabber, the sign-up
+  pages), the list shows it with a tick each, says that it cannot be undone and how long the backups
+  keep it, and a task erases the ticked parts and then the account. Paperless, and Nextcloud with a
+  company setting, are kept unless ticked (a duty to keep documents, Art. 17(3)(b)); so is a part's own
+  user of the same name. A part that fails or does not answer keeps the account. The audit log names
+  the account and the parts, nothing more. *Erase someone deleted before* finds what *Delete* left.
+  `kiwi-server accounts FLEET where NAME`, `accounts FLEET erase NAME --yes [--only PART@MACHINE,…]`,
+  `GET /api/accounts/where`, `POST /api/accounts {op: erase}`. Not tried on a real machine yet;
+  *Download their data* (Art. 15/20) is not built. *Delete* stays as it was.
+
 - **A desktop's Internet goes through the master that answers** (agent 16; docs/design/two-masters.md).
   A desktop that sends everything through the VPN, with two masters: its second connection can carry the
   Internet but does not; every minute the agent asks each master through its own connection, moves the

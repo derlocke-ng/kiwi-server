@@ -1490,7 +1490,7 @@ class TestAdopt(Base):
         with mock.patch.object(controlsync, "remote_of", lambda d: {"url": "https://control.x"}), \
                 mock.patch.object(controlsync, "push_api", refuses), \
                 mock.patch.object(controlsync, "control_host", lambda fleet, to=None: fleet.hosts["a"]), \
-                mock.patch.object(controlsync, "push", lambda fleet, h, tgt, force: sent.append((h.name, tgt, force)) or 3), \
+                mock.patch.object(controlsync, "push", lambda fleet, h, tgt, force, **k: sent.append((h.name, tgt, force)) or 3), \
                 mock.patch.object(controlsync, "remember", lambda *a: None), \
                 mock.patch.object(remote, "reach", lambda h, o=None: "admin@" + h.name):
             rc, out, err = run_cli("control", "push", f.path)

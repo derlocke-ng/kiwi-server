@@ -1,0 +1,106 @@
+# image scan — looks for known vulnerabilities in the control image with Trivy: once a week, after
+# a release's control image is pushed, and by hand (docs/security.md). It only reports: a finding
+# never fails the run and never holds back a release. The findings go to the run's summary and, as
+# SARIF, to the repository's Security tab (code scanning, category control-image).
+name: image scan
+
+on:
+  schedule:
+    - cron: '23 4 * * 1'      # Mondays, 04:23 UTC
+  workflow_run:
+    workflows: ["control image"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    # after the control image only when it was pushed from this repository's main
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read            # the control image
+      security-events: write    # the SARIF upload
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - id: v
+        name: which image, and whether this run scans it
+        run: |
+          v=$(sed -n 's/^VERSION=//p' kiwi.manifest | head -1)
+          if ! [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::VERSION is not a version: refusing"; exit 1; fi
+          echo "image=ghcr.io/${{ github.repository_owner }}/kiwi-server-control:$v" >> "$GITHUB_OUTPUT"
+          # after a push of the image: only when that push is a release (it changed VERSION)
+          scan=1
+          if [[ ${{ github.event_name }} == workflow_run ]]; then
+              before=$(git show HEAD^1:kiwi.manifest 2>/dev/null | sed -n 's/^VERSION=//p' | head -1 || true)
+              [[ $before != "$v" ]] || scan=0
+          fi
+          echo "scan=$scan" >> "$GITHUB_OUTPUT"
+          echo "image $v, scan=$scan"
+      - name: log in to ghcr.io (for the image; Trivy's database comes from its own registries)
+        if: steps.v.outputs.scan == '1'
+        env:
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ github.token }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+      - name: scan (SARIF for the Security tab)
+        if: steps.v.outputs.scan == '1'
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0 (Trivy v0.70.0)
+        with:
+          image-ref: ${{ steps.v.outputs.image }}
+          format: sarif
+          output: trivy.sarif
+          severity: MEDIUM,HIGH,CRITICAL
+          limit-severities-for-sarif: true
+          exit-code: '0'
+      - name: scan (a table for the summary)
+        if: steps.v.outputs.scan == '1'
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.v.outputs.image }}
+          format: table
+          output: trivy.txt
+          severity: HIGH,CRITICAL
+          exit-code: '0'
+          skip-setup-trivy: true
+      - name: summary
+        if: steps.v.outputs.scan == '1'
+        run: |
+          {
+            echo "## Trivy: ${{ steps.v.outputs.image }}"
+            echo
+            if [[ -s trivy.txt ]]; then
+                echo "High and critical findings (all severities from medium up are in the Security tab):"
+                echo
+                echo '```'
+                head -c 60000 trivy.txt
+                echo '```'
+            else
+                echo "No report: the scan did not run to its end. See the scan steps' log."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: findings to the Security tab
+        if: steps.v.outputs.scan == '1' && hashFiles('trivy.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy.sarif
+          category: control-image

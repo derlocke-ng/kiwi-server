@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Firmware updates from the Android app**: `GET /api/hosts/{name}/firmware` gives the page's offer (the updates,
+  what restarts the machine, the two questions), and `POST /api/jobs` passes `at` for `firmware` and `firmware-now`,
+  so the app installs exactly the updates it showed.
+- **The computers that manage the network, for the Android app** (the app's "A computer was lost or stolen"):
+  `GET /api/controllers` lists them as the Computers page does (names, no keys, which one is asking), and
+  `DELETE /api/controllers/{name}` removes one as the page's *Remove*, audited under the asking computer. It never
+  removes the computer asking, this node's own key or the recovery key.
 - **The Unlock page's *Auto-unlock on/off* and *For N min* work.** Since 2.308.0 the page sent the ring's name, but
   the step that starts the job dropped it, so each press failed with "which ring?". The app's `POST /api/jobs` passes
   it now too (`module` for `ring-on`, `ring-off`, `ring-window`). A test presses the buttons.

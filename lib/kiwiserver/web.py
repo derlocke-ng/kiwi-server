@@ -4040,7 +4040,7 @@ def make_app(control: Control):
             return JSONResponse({"error": "unknown action"}, status_code=400)
         at, module = str(body.get("at") or ""), str(body.get("module") or "")
         try:
-            jid = control.start(action, hosts, user=who, at=at if action in ("setup", "restore", "service") else "",
+            jid = control.start(action, hosts, user=who, at=at if action in ("setup", "restore", "service", "firmware", "firmware-now") else "",
                                 module=module if action in ("restore", "service", "rotate-ring", "move", "move-gone", "switch", "ring-on", "ring-off", "ring-window") else "",
                                 only=bool(body.get("only")) and action == "setup")      # {"only": true}: set up, never install
         except KiwiError as e:
@@ -4270,6 +4270,20 @@ def make_app(control: Control):
         if "module_sources" in out:
             out["module_sources"] = [{k: v for k, v in x.items() if k != "path"} for x in out["module_sources"] or []]
         return out
+
+    @app.get("/api/hosts/{name}/firmware")
+    @app.get("/api/v1/hosts/{name}/firmware")
+    def api_host_firmware(request: Request, name: str):
+        """{host, firmware}: the firmware updates fwupd offers on the machine, as its page shows them (firmware.offer):
+        {list, count, only, restart, needs_restart, window, now, ask, ask_now}, or null when none is offered. To
+        install: POST /api/jobs {action: firmware or firmware-now, hosts: [name], at: only}."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        name = name.strip().lower()
+        m = next((x for x in machines()[0] if x["name"] == name), None)
+        if m is None:
+            return JSONResponse({"error": "there is no machine called %s" % name}, status_code=404)
+        return {"host": name, "firmware": m.get("firmware")}
 
     @app.get("/api/machine-table")
     def api_machines_table(request: Request, q: str = ""):
@@ -4616,6 +4630,43 @@ def make_app(control: Control):
             return JSONResponse({"error": "the master made no config for %s" % name}, status_code=502)
         return JSONResponse({"name": name, "config": config, "qr": "" if key else control.qr_svg(config),
                              "dns_search": split_domains() if split else ""}, headers={"Cache-Control": "no-store"})
+
+    # the computers that manage the network, as the Computers page lists them: names and the page's words, no keys
+    CONTROLLER_WORDS = {"control": "this machine (your password)", "recovery": "your recovery key, on paper",
+                        "desktop": "the computer the network was set up with"}
+
+    def controller_rows(me=None):
+        return [{"name": n, "words": CONTROLLER_WORDS.get(n, ""), "me": n == me,
+                 "removable": n not in ("control", "recovery") and n != me} for n, _key in control.controllers()]
+
+    @app.get("/api/controllers")
+    def api_controllers(request: Request):
+        """{controllers: [{name, words, me, removable}]}: as the Computers page lists them, for the app's "A computer
+        was lost or stolen". `me`: the computer asking."""
+        who = bearer(request)
+        if not who and not user(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return {"controllers": controller_rows(who)}
+
+    @app.delete("/api/controllers/{name}")
+    def api_controller_remove(request: Request, name: str):
+        """Remove a computer, as the page's Remove: its key leaves the store, audited under the computer asking.
+        Not the computer asking (409: a phone would lock itself out), not this node's own key nor the recovery key."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        name = name.strip().lower()
+        if name not in dict(control.controllers()):
+            return JSONResponse({"error": "there is no computer called %s" % name}, status_code=404)
+        if name == who:
+            return JSONResponse({"error": "that is the computer asking: remove it from another one"}, status_code=409)
+        if name in ("control", "recovery"):
+            return JSONResponse({"error": "%s is %s: it is not removed here" % (name, CONTROLLER_WORDS[name])}, status_code=400)
+        try:
+            control.remove(name, who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {"removed": name, "controllers": controller_rows(who)}
 
     @app.get("/api/devices/{name}")
     def api_device(request: Request, name: str):

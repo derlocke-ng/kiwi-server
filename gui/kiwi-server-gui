@@ -5107,7 +5107,7 @@ def with_passphrase(cli, args, passphrase, timeout=600):
         rc, out, err = run_cli(cli, list(args) + ["--passphrase-file", tmp], timeout=timeout)
     finally:
         os.remove(tmp)
-    return rc, split_names(out + err, err.names)
+    return rc, split_names(out + err, getattr(err, "names", ()))
 
 
 class RecoveryKeyDialog(Adw.Dialog):
@@ -5222,7 +5222,7 @@ class CopyDialog(Adw.Dialog):
         def work():
             if self.keyed:
                 rc, o, e = run_cli(win.cli, args, timeout=600)
-                out = split_names(o + e, e.names)
+                out = split_names(o + e, getattr(e, "names", ()))
             else:
                 rc, out = with_passphrase(win.cli, args, pw)
             GLib.idle_add(self.done, rc, out, into)
@@ -6220,7 +6220,7 @@ class JoinDialog(Adw.Dialog):
                     r = subprocess.run([self.win.cli, "control", "join", path, "--dir", shared],
                                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180, env=cli_env())
                 err = split_names(r.stderr)
-                rc, out = r.returncode, split_names(err or r.stdout, err.names)
+                rc, out = r.returncode, split_names(err or r.stdout, getattr(err, "names", ()))
             except (OSError, subprocess.TimeoutExpired) as e:
                 rc, out = 1, str(e)
             GLib.idle_add(self.done, rc, out, path)
@@ -6889,7 +6889,7 @@ class Window(Adw.ApplicationWindow):
             rc, text, was = 0, "", stamp()
             for step in steps:
                 rc, out, err = run_cli(self.cli, ["control", step, path], timeout=180)
-                text = split_names((err or out).strip().replace("error: ", "").replace(":: ", ""), err.names)
+                text = split_names((err or out).strip().replace("error: ", "").replace(":: ", ""), getattr(err, "names", ()))
                 if rc != 0:
                     break
             if rc == 0 and stamp() != was:      # the file is another now: a pull, or a push that merged

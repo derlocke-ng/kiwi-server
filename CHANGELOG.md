@@ -59,6 +59,20 @@
   master's VPN address in the listing is its own now (it was the first master's). The app no longer lists a
   device's second-master config (`NAME@MASTER.conf`) as a device of its own. The made-up network of the
   previews has a second master with `KIWI_PREVIEW_TWO=1` (or `failover`: the first does not answer).
+- **How long logs that name people are kept: `privacy:`** (proposal 1 of `docs/design/compliance.md`;
+  docs/security.md, How long logs are kept). Three keys in the defaults, the first two also per machine:
+  `logs_days` (each machine's journal, through a journald drop-in written by the role, which also starts
+  a new journal file every day; nginx's log files; what fail2ban remembers of banned addresses),
+  `dns_days` (Pi-hole's query log and its list of devices) and `audit_days` (the control node's audit
+  log: older lines dropped when a line is written; the fleet is read for it at most once an hour, set or
+  not; a full disk leaves the line written and no temporary file). Not set, every log is kept as before;
+  days taken away again leave no copies behind (kiwi-modules deletes them). The docs say what fail2ban's
+  purge keeps: the days plus three times an address's last ban. A new network from `init` or the first
+  run gets 7, 7 and 365; the commented example too. The
+  page and the app show them under Settings → Privacy. The parts' days need kiwi-modules with
+  `dns.query_days`, `reverse-proxy.logs_days` and `fail2ban.logs_days` (kiwi-modules#236);
+  kiwi-server fills them in where the module has them and the machine does not set them itself.
+  Days are 1 to 3650; `audit_days` on one machine is refused.
 - **Recovery says when each machine last tested a restore** (proposal 4 of docs/design/compliance.md;
   GDPR Art. 32(1)(d), BSI CON.3). With the backup part's new `restore_test: weekly` (kiwi-modules, next
   release; the default `off` changes nothing) a machine restores one part's newest backup a week into a

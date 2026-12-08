@@ -222,6 +222,49 @@ A disk can open itself at boot. The `tang` module on one node serves a
   machine can open.
 - Back up the rings' keys: the `backup` module keeps them.
 
+## How long logs are kept
+
+Some logs name people: the addresses of devices and visitors, the names a device asked
+for, who logged in to the control page. The data protection rules of the EU (the GDPR)
+ask that such data is kept only as long as it is needed. The `privacy:` setting says how
+many days the network keeps these logs. You find it on the page and in the app under
+**Settings → Privacy**. In the fleet file it looks like this:
+
+```yaml
+defaults:
+  privacy:
+    logs_days: 7        # each machine: its journal, nginx's log files, fail2ban's banned addresses
+    dns_days: 7         # Pi-hole's query log: which device asked for which name
+    audit_days: 365     # the control page's audit log: who did what, and from which address
+```
+
+| Key | What is kept that many days | Not set |
+|---|---|---|
+| `logs_days` | The system journal of each machine. With podman the parts' output is in it too, nginx's requests among them; a machine with docker keeps that output in files limited by size, not by days. nginx's log files on a machine with public sites. What fail2ban remembers of the addresses it banned, and its own log. | The journal has no limit of its own; nginx keeps today's file and yesterday's; fail2ban remembers a day and keeps its log up to eight weeks. |
+| `dns_days` | Pi-hole's query log, and its list of devices: address, MAC address and host name. Under 6 days, Pi-hole also stops writing its text log, neither the queries nor, when it is the DHCP server, the leases, because it keeps that file about six days by itself. | 91 days, Pi-hole's own default. |
+| `audit_days` | The control node's audit log, which the page shows under *Activity*. Older lines are dropped when a new one is written, at most once an hour. | Kept for good. |
+
+fail2ban keeps an address it banned longer than `logs_days` when its ban was long: its database
+keeps an address for these days plus three times the address's last ban. An address that comes
+back again and again therefore stays up to three times the longest ban (*Longest ban*, one week
+unless set) plus these days. An address banned for good (a ban of `-1`) stays for good.
+
+`logs_days` and `dns_days` can be set for one machine as well, in its own settings; a
+machine's value replaces the network's. `audit_days` is for the whole network only. When you
+take the days away again, the copies of the log files they kept are deleted, so nothing stays
+longer than before: fail2ban's when it starts after the next apply, nginx's at its next daily
+turn.
+
+A network that `kiwi-server init` or the first run on the page makes gets 7, 7 and 365. A
+network made before keeps every log as it was until you set these. The days reach a machine
+with its next apply: the journal's limit with the role, the parts' limits with its parts.
+The parts' limits need kiwi-modules with these settings (`dns.query_days`,
+`reverse-proxy.logs_days`, `fail2ban.logs_days`); with an older one only the journal and the
+audit log follow the setting.
+
+This is one part of what the GDPR asks. Which retention fits your organisation, and what else
+it needs, is for your data protection officer to decide.
+
 ## The agents' reports
 
 Each machine's agent signs its report to the control node with a key of its own,

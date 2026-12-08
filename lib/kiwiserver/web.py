@@ -4729,12 +4729,19 @@ def make_app(control: Control):
 
     @app.get("/api/controllers")
     def api_controllers(request: Request):
-        """{controllers: [{name, words, me, removable}]}: as the Computers page lists them, for the app's "A computer
-        was lost or stolen". `me`: the computer asking."""
+        """{controllers: [{name, words, me, removable}], rotation}: as the Computers page lists them, for the app's "A
+        computer was lost or stolen". `me`: the computer asking. `rotation`: the page's replacement of the keys and the
+        secrets (machines still waiting, when each was last done, the unlock rings): names and dates only."""
         who = bearer(request)
         if not who and not user(request):
             return JSONResponse({"error": "who?"}, status_code=401)
-        return {"controllers": controller_rows(who)}
+        rot = control.rotation()        # the page's `rot`: names, dates and what waits, no keys
+        return {"controllers": controller_rows(who),
+                "rotation": {"pending": list(rot.get("pending") or []), "last": rot.get("last"),
+                             "seed_pending": list(rot.get("seed_pending") or []), "seed_last": rot.get("seed_last"),
+                             "rings": [{"name": r.get("name"), "pending": list(r.get("pending") or []),
+                                        "under_way": bool(r.get("under_way")), "last": r.get("last")}
+                                       for r in rot.get("rings") or []]}}
 
     @app.delete("/api/controllers/{name}")
     def api_controller_remove(request: Request, name: str):

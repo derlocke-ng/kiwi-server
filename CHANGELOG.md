@@ -7,6 +7,9 @@
   as the Move page shows it (`steps`, `notes`, `stops`), nothing done. `POST /api/hosts/{name}/keep-ready` `{part, to}`
   does what the page's *Keep it ready* does, audited under the computer asking. The page and the API use the same
   functions; an answer holds no secret and nothing of the plan the page does not show.
+- **`GET /api/controllers` also gives `rotation`**, as the Computers page shows it (machines still on the old keys or
+  secrets, when each was last replaced, the unlock rings): the app's "A computer was lost or stolen" says what is
+  under way and offers *Leave out*.
 - **Firmware updates from the Android app**: `GET /api/hosts/{name}/firmware` gives the page's offer (the updates,
   what restarts the machine, the two questions), and `POST /api/jobs` passes `at` for `firmware` and `firmware-now`,
   so the app installs exactly the updates it showed.

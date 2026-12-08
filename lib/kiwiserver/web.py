@@ -601,7 +601,7 @@ placeholder="Filter: a name, state:down, site:{{ t.sites[0]|slug }}, part:dns, r
 onclick="for(const b of this.closest('table').querySelectorAll('tbody input[type=checkbox]'))b.checked=this.checked;mtn()"></th>
 <th class="cm">Machine</th><th class="cs">State</th><th class="w2 cr">Role</th><th class="w3 cp">Parts</th><th class="w2 cd" title="CPU, memory and the fullest disk">Use</th><th class="w3 cb">Backup</th><th class="w4 cb" title="When it last got its role">Applied</th><th class="w4 cb">Seen</th></tr></thead><tbody>
 {% for m in g.machines %}<tr><td class="tick">{% if m.phase not in fresh %}<input type="checkbox" name="host" value="{{ m.name }}" aria-label="Tick {{ m.name }}" onclick="mtn()">{% endif %}</td>
-<td><a href="/hosts/{{ m.name }}"><b>{{ m.name }}</b></a>{% if g.masters and m.site and m.site != "home" %} <span class="sm">{{ m.site }}</span>{% endif %}{% if m.mesh %} <span class="sm" title="Its range: every machine and device has an address in it">{{ m.mesh }}</span>{% endif %}{% for x in m.tags %} <span class="sm">{{ x }}</span>{% endfor %}{% if not g.masters and m.written_site and m.written_site != m.site %} <span class="sm" title="{{ m.name }} reports from {{ m.site }}; its settings say {{ m.written_site }}">moved here</span>{% endif %}{% if m.waiting %} <span class="sm warn" title="An apply did not reach it. It gets it by itself when it answers again.">apply waits</span>{% endif %}</td>
+<td><a href="/hosts/{{ m.name }}"><b>{{ m.name }}</b></a>{% if g.masters and m.site and m.site != "home" %} <span class="sm">{{ m.site }}</span>{% endif %}{% if m.mesh %} <span class="sm" title="Its range: every machine and device has an address in it">{{ m.mesh }}</span>{% endif %}{% for x in m.tags %} <span class="sm">{{ x }}</span>{% endfor %}{% if m.moved %} <span class="sm" title="{{ m.name }} reports from {{ m.site }}; its settings say {{ m.written_site }}">moved here</span>{% endif %}{% if m.waiting %} <span class="sm warn" title="An apply did not reach it. It gets it by itself when it answers again.">apply waits</span>{% endif %}</td>
 <td><span class="badge {{ level(m.st) }}{{ " busy" if looking }}"{% if m.story %} title="{{ m.story }}"{% endif %}>{{ stword(m.st) }}</span></td>
 <td class="w2">{{ kind(m.role, m.standby_of) }}</td>
 <td class="w3 parts"{% if m.part_titles %} title="{{ m.part_titles|join(", ") }}"{% endif %}>{% if m.part_all %}<div class="pcw"><div class="pc">{% for p in m.part_all %}<span class="part">{{ p }}</span>{% endfor %}</div><span class="part more pm"></span></div>{% else %}-{% endif %}</td>
@@ -1973,6 +1973,8 @@ reaches it): <em>New keys</em> for its rings does. A machine's rings are in its 
 
 # what the pages call things
 KIND = machtable.KIND
+# a device's row for a controller (GET /api/devices): what control.device_rows() reads, never its key or config
+DEVICE_FIELDS = ("name", "address", "group", "master", "site", "split", "places", "internet", "own_key")
 WORDS = {"ok": "fine", "warn": "wants a look", "bad": "has a problem", "down": "not reachable", "unknown": "not checked yet"}
 JOBWORD = {"waiting": "waiting", "running": "running", "ok": "done", "failed": "did not work"}
 FRESH = ("enroll", "build", "install", "invalid", "bare")      # a machine's phases before it is set up
@@ -3091,29 +3093,42 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"ok": True}
 
-    @app.get("/machines")
-    def machines_page(request: Request):
-        if not user(request):
-            return login_page()
-        ms, st, _info = machines()
-        from . import setup as setupmod
+    def placed(rows=None):
+        """The machines (machines()) and people's computers (`rows`: control.clients(), read here when
+        None), each where it stands, worked out from where it reports from (machtable.where):
+        (machines, status, fleet, desktops). The Machines page and the app's routes read the same."""
+        ms, st, info = machines()
+        if rows is None:
+            try:
+                rows = control.clients()
+            except (KiwiError, OSError, ValueError):
+                rows = []
+        desks = machtable.desktops({r["name"]: {"kind": r.get("kind")} for r in rows}, {r["name"]: r for r in rows})
+        machtable.where(ms, desks)
+        return ms, st, info, desks
+
+    def machines_table(q=""):
+        """The Machines table as the page shows it, filtered by `q` (machtable.table): each site's machines,
+        and its desktops under them. (machines, status, table)."""
+        ms, st, info, desks = placed()
         try:
             titles = {m["name"]: m.get("title") for m in (control.schema() or {}).get("modules") or []}
         except (KiwiError, OSError, ValueError, KeyError):
             titles = {}
-        ranges = machtable.mesh_of(machtable.masters_in_use(_info))      # two masters in use: each with its range
+        ranges = machtable.mesh_of(machtable.masters_in_use(info))      # two masters in use: each with its range
         for m in ms:
             m["kind"] = KIND.get(m["role"], m["role"])
             m["mesh"] = ranges.get(m["name"], "")
             m["part_titles"] = [titles.get(n) or n for n in machtable.parts_first(m["modules"])]
             m["part_all"] = machtable.parts_first(m["modules"])    # its modules' names, each a chip, as in the app: as many as the width takes
-        try:            # people's computers, at their site under its machines
-            crows = control.clients()
-        except (KiwiError, OSError, ValueError):
-            crows = []
-        desks = machtable.desktops({r["name"]: {"kind": r.get("kind")} for r in crows}, {r["name"]: r for r in crows})
-        machtable.where(ms, desks)      # where each one stands, from where it reports from
-        t = machtable.table(ms, request.query_params.get("q") or "", titles, desks)
+        return ms, st, machtable.table(ms, q, titles, desks)
+
+    @app.get("/machines")
+    def machines_page(request: Request):
+        if not user(request):
+            return login_page()
+        from . import setup as setupmod
+        ms, st, t = machines_table(request.query_params.get("q") or "")
         try:            # is the router's address known? Else the two forms below ask for it
             import yaml
             router = setupmod.router_on_record(yaml.safe_load(util.read_text(os.path.realpath(control.fleet_path))) or {})
@@ -4129,9 +4144,12 @@ def make_app(control: Control):
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
         try:
-            return {"clients": control.clients()}
+            rows = control.clients()
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
+        # where each one stands, as the Machines page lists it: a site, or "elsewhere"
+        at = {d["name"]: d.get("site") or "" for d in placed(rows)[3]}
+        return {"clients": [dict(r, where=at.get(r["name"], "")) for r in rows]}
 
     @app.post("/api/orders")
     async def api_order(request: Request):
@@ -4197,10 +4215,24 @@ def make_app(control: Control):
         if info is None:
             return {}
         out = {k: v for k, v in info.items() if k not in ("fleet", "output_dir")}
-        out["hosts"] = [{k: v for k, v in h.items() if k not in ("dir", "iso")} for h in info.get("hosts") or []]
+        # beside its written `site`: the site it is shown at (`where`) and whether it was carried there
+        # (`moved`), as the Machines page works them out (machtable.where)
+        at = {m["name"]: m for m in placed([])[0]}
+        out["hosts"] = [dict({k: v for k, v in h.items() if k not in ("dir", "iso")},
+                             where=str((at.get(h.get("name")) or {}).get("site") or h.get("site") or "home"),
+                             moved=bool((at.get(h.get("name")) or {}).get("moved")))
+                        for h in info.get("hosts") or []]
         if "module_sources" in out:
             out["module_sources"] = [{k: v for k, v in x.items() if k != "path"} for x in out["module_sources"] or []]
         return out
+
+    @app.get("/api/machines/table")
+    def api_machines_table(request: Request, q: str = ""):
+        """The Machines table as the page shows it (/api/v1/machines/table?q=…): its counts, and the machines
+        and desktops by site, filtered by `q` as the page's filter (machtable.table_json). Only reads."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        return machtable.table_json(machines_table(q)[2])
 
     # ---- devices ------------------------------------------------------------------------
     def devices_page(request, **kw):
@@ -4504,7 +4536,9 @@ def make_app(control: Control):
             return JSONResponse({"error": "who?"}, status_code=401)
         info = control.fleet_info() or {}
         return {"devices": control.devices(), "groups": sorted(info.get("groups") or {}),
-                "default_group": info.get("default_group") or ""}
+                "default_group": info.get("default_group") or "",
+                # what the Devices page shows of each: its address, group, master and that master's site
+                "rows": [{k: r.get(k) for k in DEVICE_FIELDS} for r in control.device_rows()]}
 
     @app.post("/api/devices")
     async def api_device_add(request: Request):

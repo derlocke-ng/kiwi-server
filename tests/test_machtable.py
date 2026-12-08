@@ -72,6 +72,7 @@ class TestMachineTable(unittest.TestCase):
         self.assertEqual(site, {"sorbet": "home", "papaya": "home", "lime": "home", "quince": "home", "kumquat": "friend",
                                 "lychee": "friend", "medlar": "home", "fig": "office-2", "plum": "office-2", "kiwi": "office-2"})
         self.assertEqual([m["name"] for m in ms if m["written_site"] != m["site"]], ["lychee", "fig"])
+        self.assertEqual([m["name"] for m in ms if m["moved"]], ["lychee", "fig"])              # "moved here", in app and page
         self.assertEqual({d["name"]: d["site"] for d in desks},
                          {"annas-laptop": "home", "pentest-stick": "friend", "office-pc": "elsewhere", "on-the-road": "elsewhere"})
         # in the table: each desktop under its site's machines, a place nobody stands at last
@@ -101,6 +102,51 @@ class TestMachineTable(unittest.TestCase):
                          [("–", "no control node to ask (Controllers)")])
         self.assertEqual((mt.kind("node"), mt.kind("master"), mt.kind("node-gw"), mt.kind("node", "sorbet")),
                          ("Node", "Master", "Node (gateway)", "Standby of sorbet"))
+
+    def test_the_table_for_a_controller_is_the_pages_rows_and_nothing_more(self):
+        """GET /api/machines/table (kiwi-app): table()'s answer with each row as the page shows it: a
+        machine's name, state, role in words, standby, site and whether it was carried there; a desktop's
+        name, state and site. No facts, no output, no address."""
+        def mach(name, site, place, here, role="node", state="ok", standby_of=""):
+            return m(name, state, site, role=role, standby_of=standby_of, facts={"place": place, "here": here},
+                     output="its role log", address="192.0.2.9")
+        ms = [mach("sorbet", "hoster", "dc", "s", role="master"), mach("sorbet-b", "hoster", "dc", "b", role="master", standby_of="sorbet"),
+              mach("papaya", "home", "A", "p"), mach("lime", "home", "A", "L", role="node-gw"),
+              mach("kumquat", "friend", "F", "k", state="down"), mach("lychee", "home", "F", "y")]    # carried to the friend's
+        desks = mt.desktops({"annas-laptop": {}, "spare": {}}, {"annas-laptop": {"state": "on", "facts": {"place": "L"}},
+                                                               "spare": {"state": "never", "facts": {}}})
+        mt.where(ms, desks)
+        for x in ms:                        # as the page has them (web.machines_table)
+            x["kind"] = mt.KIND.get(x["role"], x["role"])
+        t = mt.table_json(mt.table(ms, "", {}, desks))
+        ok = lambda n: {"key": "ok", "words": "fine", "level": "ok", "n": n}                       # noqa: E731
+        row = lambda name, role, kind, site, st="ok", standby_of="", moved=False: {                 # noqa: E731
+            "name": name, "st": st, "role": role, "kind": kind, "standby_of": standby_of, "site": site, "moved": moved}
+        self.assertEqual(t, {
+            "all": 6, "shown": 6, "filtered": False, "q": "",
+            "counts": [{"key": "down", "words": "not reachable", "level": "bad", "n": 1}, ok(5)],
+            "sites": ["elsewhere", "friend", "home", "hoster"],
+            "groups": [
+                {"site": "Masters", "masters": True, "level": "ok", "fine": True, "counts": [ok(2)], "desktops": [],
+                 "machines": [row("sorbet", "master", "Master", "hoster"),
+                              row("sorbet-b", "master", "Standby of sorbet", "hoster", standby_of="sorbet")]},
+                {"site": "friend", "masters": False, "level": "bad", "fine": False, "desktops": [],
+                 "counts": [{"key": "down", "words": "not reachable", "level": "bad", "n": 1}, ok(1)],
+                 "machines": [row("kumquat", "node", "Node", "friend", st="down"), row("lychee", "node", "Node", "friend", moved=True)]},
+                {"site": "home", "masters": False, "level": "ok", "fine": True, "counts": [ok(2)],
+                 "machines": [row("lime", "node-gw", "Node (gateway)", "home"), row("papaya", "node", "Node", "home")],
+                 "desktops": [{"name": "annas-laptop", "state": "on", "site": "home"}]},
+                {"site": "elsewhere", "masters": False, "level": "plain", "fine": False, "counts": [], "machines": [],
+                 "desktops": [{"name": "spare", "state": "not joined", "site": "elsewhere"}]}]})
+        import json
+        for gone in ("facts", "output", "192.0.2.9", "place"):
+            self.assertNotIn(gone, json.dumps(t))
+        # the page's filter, parsed by the same code
+        t = mt.table_json(mt.table(ms, "site:friend  lych", {}, desks))
+        self.assertEqual((t["all"], t["shown"], t["filtered"], t["q"]), (6, 1, True, "site:friend lych"))
+        self.assertEqual([(g["site"], [x["name"] for x in g["machines"]]) for g in t["groups"]], [("friend", ["lychee"])])
+        self.assertEqual([d["name"] for g in mt.table_json(mt.table(ms, "role:desktop", {}, desks))["groups"] for d in g["desktops"]],
+                         ["annas-laptop", "spare"])
 
     def test_a_machine_without_the_agent_says_where_it_stands_through_a_direct_look(self):
         """A network without a control node has no agent and no salt on its machines: they say their

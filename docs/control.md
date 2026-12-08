@@ -400,14 +400,16 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 |---|---|
 | `GET /api/fleet`, `PUT /api/fleet`, `GET /api/fleet/revision` | the encrypted fleet, to fetch, to replace, its revision (in the activity log) |
 | `GET /api/status` | the last look at the machines: `time`, `error`, and per machine `host`, `state` (ok, warn, bad, down), `problems` (each with `text`, `hint`), `notes` |
-| `GET /api/machines` | what the fleet file says of the machines (`kiwi-server list --porcelain`), without the paths on the control node; `{}` while it is locked |
+| `GET /api/machines` | what the fleet file says of the machines (`kiwi-server list --porcelain`), without the paths on the control node; `{}` while it is locked. Beside its written `site`, each machine has `where`, the site the Machines page shows it at, and `moved`, which is `true` when it reports from another site than its settings say. A master's `where` is its written site; the page lists the masters in a group of their own |
+| `GET /api/machines/table?q=TEXT` | the Machines table as the page shows it, filtered by `q` as the page's filter is (`state:down`, `site:NAME`, `part:NAME`, `role:node`, a part of a name): `all`, `shown`, `filtered`, `q`, `counts` (each with `key`, `words`, `level`, `n`), `sites`, and `groups`. A group has `site`, `masters`, `level`, `fine`, `counts`, `machines` (each with `name`, `st`, `role`, `kind`, `standby_of`, `site`, `moved`) and `desktops` (each with `name`, `state`, `site`) |
+| `GET /api/clients` | people's computers (desktops) with their last report: `name`, `kind`, `state` (on, away, never), `seen`, `facts`, `box_of`, and `where`, the site the Machines page lists it under, or `elsewhere` when it reports from a place where no machine of the network stands |
 | `GET /api/activity` | the newest tasks and who did what |
 | `GET /api/v1/events` | changes as they happen (server-sent events): `change` with `{"mark": …}` at once and whenever the last look, a job, the activity log, the fleet or a waiting apply changed; then ask for what you show. A comment every 20 seconds keeps the stream open through proxies; `gone` when the login ended |
 | `POST /api/jobs` | starts an action as a job, as the page's buttons do: `{action, hosts}` (apply, update, status, plan, check, backup …) gives `{job}`; the History names the computer |
 | `GET /api/jobs/{job}/log?offset=N` | the job's log from `offset` on: `text`, `offset`, `state` (waiting, running, ok, failed) |
 | `POST /api/orders` | an order for a machine's agent: `{host, what, target}` with `what` one of restart, start, stop (`target`: one of the machine's services, like `kn-vault`) or update; gives the order with its `id` |
 | `GET /api/orders?host=NAME` | the orders of the last hours: `state` (waiting, sent, ok, failed, gone), `rc` and `said` when the agent answered |
-| `GET /api/devices` | the phones and laptops on the VPN by name, the groups, the group a new one goes into |
+| `GET /api/devices` | the phones and laptops on the VPN by name (`devices`), the groups, the group a new one goes into, and `rows`: what the Devices page shows of each device (`name`, `address`, `group`, `master`, the master's `site`, `split`, `places`, `internet`, `own_key`). `rows` never holds a key or a config |
 | `POST /api/devices` | a new device, as the Devices page adds one: `{name, group, split}` gives `{name, config, qr, dns_search}`. `config` holds the device's private key and is shown this once; `dns_search` is the NetworkManager line's domains for a split config |
 | `POST /api/devices` with `public_key` | a new device with the key the phone made (`{name, public_key, group, split}`, the public key only, 44 letters and digits ending in `=`): every master in use takes that key and keeps no private key of it. `config` has an empty `PrivateKey =` line for the phone to fill in, `qr` is empty. The masters take the key on their running VPN servers, with no restart (docs/design/phone-vpn.md) |
 | `GET /api/devices/{name}` | a device's config: `{name, config, split, sum}`. `config` holds its private key; `sum` changes with the config, so the Kiwi app sees when to take it again |
@@ -428,9 +430,9 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/hosts/{name}/logins` | a machine's logins with their passwords (`label`, `module`, `address`, `user`, `password`, `note`), never cached; the activity log says which computer was shown them |
 | `GET /api/hosts/{name}/snapshots` | what a machine's backups hold, as *Bring something back* shows it: `{host, parts, missed}`, with `parts` as `{part: [[time, [backup machines]]]}`, newest first, and `missed` the backup machines that did not answer. It asks the backup machines, so it takes a moment. A part is brought back to one of these times by `POST /api/jobs` `{action: restore, hosts: [name], module, at}` |
 
-`/api/status`, `/api/machines` and `/api/v1/events` also answer the page's login,
-only read: they leave no line in the activity log, and they do not keep a login
-alive. The Android app (kiwi-app) reads its Home, Machines and Services from them.
+`/api/status`, `/api/machines`, `/api/machines/table` and `/api/v1/events` also
+answer the page's login, only read: they leave no line in the activity log, and
+they do not keep a login alive. The Android app (kiwi-app) reads its Home, Machines and Services from them.
 `/api/v1/status`, `/api/v1/machines` and `/api/v1/activity` are the same answers
 under the API's first version number; the routes without it stay.
 

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Sites for the Android app**: the app shows a network of many machines at several sites as the
+  Machines and Devices pages do, from the same functions. `GET /api/machines` gives each machine
+  `where`, the site the page shows it at, and `moved`, whether it reports from another site than its
+  settings say. `GET /api/clients` gives each desktop `where` (a site, or `elsewhere`). `GET /api/devices`
+  gives `rows`, the Devices page's row of each device, without a key or a config. The new
+  `GET /api/machines/table?q=TEXT` is the Machines table itself, filtered as on the page. Every field
+  that was there stays as it was. A test checks that none of these answers holds a key or a config.
+  The page and the desktop app take "moved here" from the same place as the API now.
 - **What a machine's backups hold, for the Android app**: `GET /api/hosts/{name}/snapshots` gives
   `{host, parts, missed}`, the snapshots by part as *Bring something back* shows them. It answers a
   controller's token or the page's login, refuses a name that is not a machine's, and says so when the

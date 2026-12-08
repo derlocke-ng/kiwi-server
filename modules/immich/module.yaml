@@ -61,7 +61,7 @@ nginx:
   server_name: "{{ immich_host }}"
   # its name on the VPN stays, and sends the browser on to the name it was given
   alias: "{{ 'immich.' ~ hostname if immich_domain else '' }}"
-  # usable as a hidden service: its page, its files, what its app is told and its login's answer were tried through Tor
+  # usable as an onion service: its page, its files, what its app is told and its login's answer were tried through Tor
   onion: true
   proxy_pass: "http://immich"
   websocket: true
@@ -88,17 +88,17 @@ fail2ban:
 
 settings:
   - key: immich_domain
-    label: Name
+    label: Host name
     help: "Empty: immich.<hostname>."
     default: ""
     pattern: '[a-z0-9.-]*'
   - key: library_dir
-    label: Library directory
-    help: "Where photos and videos live, e.g. a big disk mounted at /mnt/data/immich. Empty: under the stack directory."
+    label: Data directory
+    help: "Where photos and videos live, e.g. a big disk mounted at /mnt/data/immich. Empty: under the Compose project's directory."
     default: ""
   - key: external_dirs
     type: list
-    label: Folders with photos already on this host
+    label: Folders with photos already on this machine
     help: "Immich reads them and never changes them, e.g. a folder Nextcloud holds. Each one appears inside Immich at the same path: an admin adds that path as an import path of an External Library. Moving a photo there counts as a delete and a new file, and loses what Immich knows about it."
     default: []
     pattern: '/[A-Za-z0-9._/-]+'
@@ -114,19 +114,19 @@ settings:
       in: immich-db
       run: psql -v ON_ERROR_STOP=1 -U immich -d immich -c "ALTER USER immich WITH PASSWORD '$NEW'"
     group: Generated
-    help: "The password of Immich's database, used only between its containers. Empty: generated from the fleet's seed."
+    help: "The password of Immich's database, used only between its containers. Empty: generated from the network's seed."
   - key: accounts_client
     group: Generated
-    help: "Set by kiwi-server when the network's accounts sign people in here (kiwi-server accounts <fleet> connect <host> immich): the client's name in Kanidm."
+    help: "Set by kiwi-server when the network's accounts log people in here (kiwi-server accounts <network> connect <machine> immich): the client's name in Kanidm."
     default: ""
   - key: accounts_issuer
     group: Generated
-    help: "Set by kiwi-server with accounts_client: where Immich asks Kanidm about the person signing in."
+    help: "Set by kiwi-server with accounts_client: where Immich asks Kanidm about the person logging in."
     default: ""
   - key: accounts_secret
     type: secret
     group: Generated
-    help: "Set by kiwi-server with accounts_client: the client's secret, from the fleet's store."
+    help: "Set by kiwi-server with accounts_client: the client's secret, from the network's secret store."
     default: ""
   - key: extra_env
     type: map

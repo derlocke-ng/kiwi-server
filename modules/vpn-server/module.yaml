@@ -2,9 +2,9 @@ schema_version: "1.0"
 
 module:
   name: vpn-server
-  title: VPN server (WireGuard)
-  version: 1.2.1
-  description: "wg-easy — the entry point for every client and node; its default route points at the VPN client for the double hop"
+  title: VPN server (wg-easy)
+  version: 1.3.0
+  description: "wg-easy — the entry point for every device, desktop and node; its default route points at the VPN client for the multihop"
   category: core
   node_types: [master]
 
@@ -47,10 +47,10 @@ host_integration:
   kernel_modules: [wireguard]
 
 urls:
-  - "wg-easy admin: {% if has_reverse_proxy %}https://{{ wg_hostname or 'wg.' ~ hostname }} from the mesh (admin groups), or {% endif %}http://127.0.0.1:51821 on the master (ssh -L 51821:127.0.0.1:51821 {{ hostname }})"
+  - "wg-easy admin: {% if has_reverse_proxy %}https://{{ wg_hostname or 'wg.' ~ hostname }} from the VPN (admin groups), or {% endif %}http://127.0.0.1:51821 on the master (ssh -L 51821:127.0.0.1:51821 {{ hostname }})"
 
 logins:
-  - label: VPN devices (wg-easy)
+  - label: VPN server (wg-easy)
     password: wg_password
     note: "wg-easy asks for the password only."
 
@@ -82,78 +82,78 @@ settings:
   - key: wg_host
     required: true
     label: Public endpoint
-    help: The hostname or IP clients connect to (WG_HOST).
+    help: The host name or IP address VPN peers connect to (WG_HOST).
     placeholder: vpn.example.org
   - key: wg_password
     type: secret
     generate: true
     rotate: restart
     label: wg-easy admin password
-    help: "The web UI listens on 127.0.0.1:51821 of the master only. Empty: generated from the fleet's seed."
+    help: "The admin page listens on 127.0.0.1:51821 of the master only. Empty: generated from the network's seed."
   - key: wg_port
     type: int
     label: WireGuard port (UDP)
-    help: "The UDP port clients reach the WireGuard server at on wg_host; it goes into every client config. A firewall in front of the master must let it through."
+    help: "The UDP port VPN peers reach the WireGuard server at on wg_host; it goes into every WireGuard config. A firewall in front of the master must let it through."
     default: 51820
   - key: public_ip
-    label: Bind to this address only
-    help: "Publish the WireGuard port on one host address (the live master binds its public IP). Empty: all addresses."
+    label: WireGuard listen address
+    help: "Publish the WireGuard port on one address of the machine (the live master binds its public IP). Empty: all addresses."
     default: ""
   - key: server_ip
-    label: Server mesh address
-    help: "The server's own address in the mesh: what clients use for DNS and Tor, and the master's mesh address for the fleet's DNS records."
+    label: Server VPN address
+    help: "The server's own VPN address: what VPN peers use for DNS and Tor, and the master's VPN address in the network's DNS records."
     default: 10.8.0.1
   - key: wg_subnet
-    label: Mesh subnet
-    help: "The plain mesh's network, the one wg_default_address lies in, e.g. 10.8.0.0/24. Its clients reach the internet through the exit."
+    label: VPN subnet
+    help: "The VPN subnet wg_default_address lies in, e.g. 10.8.0.0/24. Its VPN peers reach the Internet through the exit."
     default: 10.8.0.0/24
   - key: wg_default_address
-    label: Client address pattern
-    help: "How wg-easy numbers clients, x standing for the number: 10.8.0.x gives the server 10.8.0.1 (server_ip) and the clients 10.8.0.2 and on. Must lie in wg_subnet."
+    label: Peer address pattern
+    help: "How wg-easy numbers VPN peers, x standing for the number: 10.8.0.x gives the server 10.8.0.1 (server_ip) and the VPN peers 10.8.0.2 and on. Must lie in wg_subnet."
     default: 10.8.0.x
   - key: unlock_relay
     type: map
-    label: Tang rings relayed into the mesh
-    help: "Public port=mesh address:port of a ring, for machines that cannot reach it at boot any other way: an unlock.via of http://<this master>:<port>. Only addresses that enrolled machines last connected from get through."
+    label: Tang port forwards
+    help: "Public port=VPN address:port of a Tang server, for machines that cannot reach it at boot any other way: an unlock.via of http://<this master>:<port>. Only the addresses the network's machines last connected from get through."
     default: {}
     key_pattern: '[0-9]+'
     pattern: '[0-9]+(\.[0-9]+){3}:[0-9]+'
   - key: local_rings
     type: map
     group: Advanced
-    label: Tang rings on this master
-    help: "Name=port of the tang module's rings here (kiwi-server fills it in): published at the public address, and only the addresses enrolled machines last connected from get through, as with unlock_relay."
+    label: Tang servers on this master
+    help: "Name=port of the tang app's Tang servers here (kiwi-server fills it in): published at the public IP address, and only the addresses the network's machines last connected from get through, as with unlock_relay."
     default: {}
     key_pattern: '[a-z0-9-]+'
     pattern: '[0-9]+'
   - key: wg_hostname
-    label: wg-easy page hostname
+    label: Admin page host name
     help: "Empty: wg.<hostname>. Served by the reverse proxy when there is one, for admin groups only."
     default: ""
   - key: federation
     type: object
-    label: Federation partners
-    help: "Other networks this one is linked to, from federation.yaml next to the fleet file (kiwi-server federate): per partner endpoint, public_key, mesh, domain, dns, and what it may reach here (share: nodes, node:port or service.node; from: its groups' subnets or addresses, empty: its whole mesh; as: the address of this mesh its connections come from; exit: true makes that partner this network's way to the internet, over the link, and a list of groups (exit: [family, phones]) makes it the way out of those groups only, the others leaving by this master's own way; internet: true lets that partner leave to the internet through this master)."
+    label: Linked networks
+    help: "Other networks this one is linked to, from federation.yaml next to the fleet file (kiwi-server federate): per linked network endpoint, public_key, mesh, domain, dns, and what it may reach here (share: nodes, node:port or service.node; from: its groups' subnets or addresses, empty: its whole VPN; as: the VPN address here its connections come from; exit: true makes that linked network this network's exit to the Internet, over the link, and a list of groups (exit: [family, phones]) makes it the exit of those groups only, the others leaving by this master's own exit; internet: true lets that linked network use this master as its exit)."
     default: {}
   - key: federation_port
     type: int
-    label: Federation port (UDP)
-    help: "Where the link to partner networks listens on this master. A firewall in front must let it through."
+    label: Link port (UDP)
+    help: "Where the link to linked networks listens on this master. A firewall in front must let it through."
     default: 51822
   - key: federation_secret
     type: secret
     group: Generated
-    label: Federation key
-    help: "The link's private key derives from it. Empty: generated from the fleet's seed."
+    label: Link secret
+    help: "The link's private key derives from it. Empty: generated from the network's seed."
     generate: true
   - key: groups
     type: object
-    label: Client groups
+    label: Groups
     help: |
-      Who may reach what, by the client address range wg-easy gives them. YAML: name -> {subnet, reach, peers, internet, admin}.
-      reach: what in the mesh the group may reach — all (default), nodes (every node), apps (the web pages of every node and nothing else of them), a node by its name, one service of a node (cloud.papaya: its web address only), one port of a node (papaya:22), addresses or subnets. The server itself is always reachable (DNS).
-      peers: may members reach other VPN clients (default true). internet: may they leave through the exit (default true). admin: may they open the admin pages (default false): the master's wg.<hostname> and pihole.<hostname>, and on every node the control page, Portainer, Pi-hole, the backup server and the cache. Without it a node refuses the group those pages, whatever else it reaches there, unless one is named in reach.
-      Clients outside every group are the plain mesh: everything, admin pages as admin_from_mesh says.
+      Access rules: what each group may reach, by the VPN subnet wg-easy gives its devices. YAML: name -> {subnet, reach, peers, internet, admin}.
+      reach: what on the VPN the group may reach — all (default), nodes (every node), apps (the services of every app on every node and nothing else of them), a node by its name, one service of a node (cloud.papaya: its web address only), one port of a node (papaya:22), addresses or subnets. Of this master itself every group reaches the names (DNS) and ping, the Tor SOCKS port when it may use the internet, XMPP here with apps or nodes, and the admin services with admin; the rest of it only with all, its name, or one of its ports (NAME:5222).
+      peers: may members reach other devices (default true). internet: may they leave through the exit (default true). admin: may they open the admin services (default false): the master's wg.<hostname> and pihole.<hostname>, and on every node the control page, Portainer, Pi-hole, the backup server and the cache. Without it a node refuses the group those services, whatever else it reaches there, unless one is named in reach.
+      Devices outside every group reach everything, admin services as admin_from_mesh says.
     default:
       guests:  { subnet: 10.8.1.0/24, reach: [nodes], peers: false }
       pentest: { subnet: 10.8.2.0/24, reach: [], peers: false }
@@ -162,23 +162,24 @@ settings:
       family:  { subnet: 10.8.5.0/24, reach: [apps] }
   - key: admin_from_mesh
     type: bool
-    label: Admin pages for clients outside every group
-    help: "wg-easy and Pi-hole at the server's mesh address for plain mesh clients (10.8.0.x). Off: only groups with admin: true, and ssh -L on the master."
+    label: Admin services for devices outside every group
+    help: "wg-easy and Pi-hole at the server's VPN address for devices outside every group (10.8.0.x). Off: only groups with admin: true, and ssh -L on the master."
     default: true
   - key: isolated_subnet
     group: Advanced
-    label: Isolated client subnet (legacy)
+    label: Isolated subnet (legacy)
     help: "The pre-groups setting: a group named isolated with reach: [nodes] + isolated_allow and peers: false. Empty: off."
     default: ""
   - key: isolated_allow
     type: list
     group: Advanced
-    label: Extra addresses isolated clients may reach (legacy)
-    help: "With isolated_subnet: host names, addresses or subnets those clients may reach besides the nodes. A new setup uses groups instead."
+    label: Extra addresses the isolated subnet may reach (legacy)
+    help: "With isolated_subnet: host names, addresses or subnets those devices may reach besides the nodes. A new setup uses groups instead."
     default: []
   - key: ui_traffic_stats
+    label: Traffic statistics
     type: bool
-    help: "On: the wg-easy page shows detailed traffic statistics for each client, received and sent."
+    help: "On: wg-easy's admin page shows detailed traffic statistics for each VPN peer, received and sent."
     default: true
   - key: extra_env
     type: map
@@ -188,8 +189,8 @@ settings:
     default: {}
   - key: fed_dns_image
     group: Advanced
-    label: The link's DNS (image)
-    help: "Python for the small DNS of a partner seen under another domain or mesh (fed-dns.py): only with such a partner."
+    label: Link DNS image
+    help: "Python for the small DNS of a linked network seen under another domain or VPN subnet (fed-dns.py): only with such a linked network."
     default: docker.io/library/python:3.13-alpine
   - key: image
     group: Advanced

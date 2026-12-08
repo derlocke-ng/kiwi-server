@@ -2,9 +2,9 @@ schema_version: "1.0"
 
 module:
   name: ai
-  title: Local AI
+  title: Local AI (llama.cpp)
   version: 1.1.1
-  description: "A language model at home, at ai.<hostname>, on the LAN and/or the VPN only, with a key. As Unsloth Studio, its web page and its OpenAI-compatible API (/v1/...), for a machine with a big graphics card (AMD or NVIDIA); or as llama.cpp's server alone, the same API and a small chat page, for a machine with a small graphics chip or none. Front-ends such as opencode talk to its API"
+  description: "A language model at home, at ai.<hostname>, on the LAN and/or the VPN only, with an API key. As Unsloth Studio, its web page and its OpenAI-compatible API (/v1/...), for a machine with a big graphics card (AMD or NVIDIA); or as llama.cpp's server alone, the same API and a small chat page, for a machine with a small graphics chip or none. Front-ends such as opencode talk to its API"
   category: productivity
   node_types: [node]
 
@@ -97,7 +97,7 @@ logins:
 settings:
   - key: engine
     type: enum
-    label: Program
+    label: Engine
     help: "studio: Unsloth Studio, its page and its API, for a machine with a big graphics card (its image is about 40 GB). llama: llama.cpp's server alone, the same API and a small chat page (its image is under 1 GB), for a machine with a small graphics chip or none: its models are named below."
     options: [studio, llama]
     default: studio
@@ -109,7 +109,7 @@ settings:
     default: amd
   - key: listen
     type: list
-    label: Reachable from
+    label: Listen on
     help: "lan: the machine's home network; vpn: the VPN's devices. Either or both; never public, never through Tor."
     default: [lan, vpn]
   - key: tools
@@ -144,7 +144,7 @@ settings:
     type: int
     group: llama.cpp
     label: Processor threads
-    help: "For llama: how many threads a model may use. 0: llama.cpp decides (all cores). Fewer leaves the machine's other services their share, above all with gpu: none."
+    help: "For llama: how many threads a model may use. 0: llama.cpp decides (all cores). Fewer leaves the machine's other apps their share, above all with gpu: none."
     default: 0
   - key: card_free_mb
     type: int
@@ -155,28 +155,28 @@ settings:
   - key: allow
     type: list
     group: Advanced
-    label: Addresses that reach it
-    help: "Filled in by kiwi-server from Reachable from: the home network's and the VPN's ranges."
+    label: Allowed addresses
+    help: "Filled in by kiwi-server from Listen on: the LAN's subnet and the VPN subnet."
     default: []
   - key: models_dir
     group: Advanced
-    label: Folder for the models
-    help: "Where the downloaded models are kept (big; not backed up, they download again). Empty: in the stack's folder."
+    label: Data directory
+    help: "Where the downloaded models are kept (big; not backed up, they download again). Empty: in the Compose project's directory."
     default: ""
   - key: image
     group: Advanced
-    help: "Another image than the one for the card, pinned by tag."
+    help: "Another container image than the one for the graphics card, pinned by tag."
     default: ""
   - key: studio_password
     type: secret
     group: Generated
     label: Studio's password
-    help: "For the user unsloth on its page, set when its data is new. Empty: generated from the fleet's seed."
+    help: "For the user unsloth on its page, set when its data is new. Empty: generated from the network's seed."
     generate: true
   - key: api_key
     type: secret
     group: Generated
     label: llama.cpp's API key
-    help: "For llama: the key its API and its chat page ask for. Empty: generated from the fleet's seed."
+    help: "For llama: the key its API and its chat page ask for. Empty: generated from the network's seed."
     generate: true
     rotate: restart

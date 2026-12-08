@@ -2,9 +2,9 @@ schema_version: "1.0"
 
 module:
   name: control
-  title: Control page
+  title: Control node (kiwi-server)
   version: 1.2.2
-  description: "The control node (design/control-plane.md in kiwi-server): kiwi-server with web pages at control.<hostname>, for the mesh only. It keeps the fleet file and the secrets as the encrypted store, which its password opens into RAM; then it looks at every machine by itself, sends the role to RAM masters, and applies from a phone."
+  description: "The control node (design/control-plane.md in kiwi-server): kiwi-server with the control page at control.<hostname>, for the VPN only. It keeps the fleet file and the secrets in the secret store, which its password opens into RAM; then it runs a status check on every machine by itself, applies the role of RAM masters, and runs the applies started from a phone."
   category: system
   node_types: [node]
 
@@ -31,7 +31,7 @@ storage:
     - { host: "${DOCKERDIR}/{{ container_prefix }}-control-public", type: dir, required: false }
 
 urls:
-  - "Control: https://{{ control_hostname or 'control.' ~ hostname }} (from the mesh)"
+  - "Control: https://{{ control_hostname or 'control.' ~ hostname }} (from the VPN)"
   - "{% if status_page %}Status: https://{{ status_hostname or 'status.' ~ hostname }} (no login){% endif %}"
   - "{% if play_page %}Game page: https://{{ play_hostname or 'play.' ~ hostname }} (the network's accounts, group {{ play_group }}){% endif %}"
 
@@ -91,7 +91,7 @@ nginx:
     # for at this name, the control part is asked for /status and nothing else. It is no admin
     # page: who may reach this machine's web pages may open it.
     - server_name: "{{ status_hostname or 'status.' ~ hostname }}"
-      # usable as a hidden service: the start and status pages read only; tried through Tor
+      # usable as an onion service: the start and status pages read only; tried through Tor
       onion: true
       site: status
       # the status page: every service, what it is for, whether it works, the game servers
@@ -124,7 +124,7 @@ nginx:
     # the same for strangers, under a public name: only what is open to the Internet, and whether it
     # works. Served by the public pages' own container (no fleet, no key in it), not the control part.
     - server_name: "{{ public_status_hostname }}"
-      # usable as a hidden service: the status page reads only; tried through Tor
+      # usable as an onion service: the status page reads only; tried through Tor
       onion: true
       site: status-public
       # the status page for strangers: what is open to the Internet, whether it works, how to get an account
@@ -197,16 +197,16 @@ settings:
     help: "kiwi-server with its web pages; the major tag follows kiwi-server's releases."
     default: ghcr.io/derlocke-ng/kiwi-server-control:2
   - key: control_hostname
-    label: Hostname
+    label: Host name
     help: "Empty: control.<hostname>."
     default: ""
   - key: status_page
     type: bool
     label: Status page
-    help: "A page without a login at status.<hostname>: which services work, for everyone who may reach this machine's web pages. It shows no addresses and no settings."
+    help: "A page without a login at status.<hostname>: which services work, for everyone who may reach this machine's services. It shows no addresses and no settings."
     default: true
   - key: status_hostname
-    label: Status page's hostname
+    label: Status page host name
     help: "Empty: status.<hostname>."
     default: ""
   - key: brand_name
@@ -214,74 +214,74 @@ settings:
     help: "On the pages for the Internet (public_status_hostname), e.g. dlhost. The pages on the VPN say Kiwi, as the control page does."
     default: ""
   - key: brand_accent
-    label: Its colour
+    label: Accent colour
     help: "A colour for buttons and links, like #2f7d4a. Empty: Kiwi's green."
     default: ""
     pattern: '(#[0-9a-fA-F]{6})?'
   - key: about
     type: text
-    label: A few words about it
+    label: About
     help: "On the front page for strangers: who runs these services and for whom, in a sentence or two."
     default: ""
   - key: contact
-    label: How to reach you
-    help: "On the front page for strangers, e.g. a Jabber address or an email address. Empty: none."
+    label: Contact
+    help: "On the front page for strangers, e.g. an XMPP address or an email address. Empty: none."
     default: ""
   - key: public_status_hostname
-    label: Public status page's name
+    label: Public status page host name
     help: "A name that points at the master in DNS, like status.example.org, with reverse-proxy: public: true on this machine. Strangers then see whether the services that are open to the Internet work, and what was wrong with them in the last week: nothing about the machines, and nothing about what is on the VPN only. Empty: no such page."
     default: ""
     pattern: '[a-z0-9.-]*'
   - key: website_hostname
-    label: Website's name
+    label: Website host name
     help: "The network's website for strangers, like example.org (www.example.org leads there too): it and www. point at the master in DNS, with reverse-proxy: public: true on this machine. Its pages come from website_repo at website_commit; the services, the sign-up and the status come from the network itself. Empty: no website."
     default: ""
     pattern: '[a-z0-9.-]*'
   - key: website_repo
-    label: Website's repository
+    label: Website repository
     help: "An https address of a git repository with site.yaml and pages/*.md, like the template dlhost-eu."
     default: ""
     pattern: '(https://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]+)?'
   - key: website_cdn_hostname
-    label: Website's files from
-    help: "A name a content delivery network serves the website's files from, like cdn.example.org (a Cloudflare-proxied name pointing at the master). The pages then load their images and fonts from there; only /assets/ answers at that name. The network keeps the pages, the sign-up and Tor to itself, and the site says that the CDN sees the address of whoever loads those files. Empty: the files come from the website's own name."
+    label: Website CDN host name
+    help: "A name a content delivery network serves the website's files from, like cdn.example.org (a Cloudflare-proxied name pointing at the master). The pages then load their images and fonts from there; only /assets/ answers at that name. The network keeps the pages, the sign-up and Tor to itself, and the website says that the CDN sees the address of whoever loads those files. Empty: the files come from the website's own name."
     default: ""
     pattern: '[a-z0-9.-]*'
   - key: website_commit
-    label: Website's commit
-    help: "The commit of website_repo the site shows (40 hexadecimal digits): a new one is a new pin and an apply."
+    label: Website commit
+    help: "The commit of website_repo the website shows (40 hexadecimal digits): a new one is a new pin and an apply."
     default: ""
     pattern: '([0-9a-f]{40})?'
   - key: status_minutes
     type: int
-    label: Look every (minutes)
-    help: "How often it asks every machine how it is doing."
+    label: Check interval (minutes)
+    help: "How often it runs a status check on every machine."
     default: 10
   - key: ram_mb
     type: int
-    label: RAM for the open store (MiB)
-    help: "The most the folder in memory may grow to: the opened secrets, job logs, rendered stacks, and the install media made on the page (about 1 GB each, until they are fetched). Memory is only used by what is in it."
+    label: RAM for the open secret store (MiB)
+    help: "The most the folder in memory may grow to: the opened secrets, job logs, rendered Compose files, and the install media made on the page (about 1 GB each, until they are fetched). Memory is only used by what is in it."
     default: 2048
   - key: play_page
     type: bool
     label: Game page
-    help: "A page at play.<hostname> where people with an account of the network (the accounts module) start, stop and wake the game servers and read their logs, without being admins. Only members of the group below get in. Then: kiwi-server accounts <fleet> connect <this machine> control, and add people with kiwi-server accounts <fleet> member games <name>."
+    help: "A page at play.<hostname> where people with an account of the network (the accounts app) start, stop and wake the game servers and read their logs, without being admins. Only members of the account group below get in. Then: kiwi-server accounts <network> connect <this machine> control, and add people with kiwi-server accounts <network> member games <name>."
     default: false
   - key: play_hostname
-    label: Game page's hostname
+    label: Game page host name
     help: "Empty: play.<hostname>. On the VPN only, unless it is a public name with reverse-proxy: public: true."
     default: ""
   - key: play_group
-    label: Who may use the game page
-    help: "The group of the network's accounts whose members get in. Made when missing."
+    label: Account group
+    help: "The account group whose members get in. Made when missing."
     default: games
     pattern: '[a-z][a-z0-9_-]{1,31}'
   - key: play_extra
     type: list
     label: More containers on the game page
-    help: "Containers besides the game servers that the game page lists, as machine/container, e.g. papaya/kn-jellyfin. Only containers of a machine's stack (kn-…, km-…)."
+    help: "Containers besides the game servers that the game page lists, as machine/container, e.g. papaya/kn-jellyfin. Only containers of a machine's Compose project (kn-…, km-…)."
     default: []
   - key: allow_from
-    label: Also allow
-    help: "One more address or network that may open the page besides the mesh, e.g. the operator's LAN 192.168.0.0/16. Empty: the mesh only."
+    label: Allowed network
+    help: "One more address or subnet that may open the page besides the VPN, e.g. the admin's LAN 192.168.0.0/16. Empty: the VPN only."
     default: ""

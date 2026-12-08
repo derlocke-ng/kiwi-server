@@ -2,9 +2,9 @@ schema_version: "1.0"
 
 module:
   name: reverse-proxy
-  title: Web addresses (nginx)
+  title: Reverse proxy (nginx)
   version: 1.4.1
-  description: "nginx with TLS — one server block per service the other modules announce; certificates from the fleet CA unless you bring your own. On a master it lives inside the WireGuard server's network namespace: the admin pages get names, reachable from the mesh only"
+  description: "nginx with TLS — one server block per service the other apps announce; certificates from the network's CA unless you bring your own. On a master it lives inside the WireGuard server's network namespace: the admin services get names, reachable from the VPN only"
   category: core
   node_types: [master, node]
 
@@ -36,8 +36,8 @@ derived:
 validate:
   - { when: "logs_days | int < 0", error: "logs_days is a number of days, 1 or more (0: today's and yesterday's)" }
   - { when: "public and not network_mode and not via", error: "reverse-proxy.public on a node needs a master that hands its public names on: kiwi-server sets that up in a fleet with a master (via)" }
-  - { when: "module_config.get('onion', {}).get('tls') and not onion_fullchain_present", error: "onion.tls needs a certificate for the .onion addresses: kiwi-server issues one from the fleet's CA (reverse-proxy.onion_fullchain, onion_privkey)" }
-  - { when: "public and not public_names", error: "reverse-proxy.public: no site has a name outside the fleet's domain (hub_domain, relay_domain)" }
+  - { when: "module_config.get('onion', {}).get('tls') and not onion_fullchain_present", error: "onion.tls needs a certificate for the .onion addresses: kiwi-server issues one from the network's CA (reverse-proxy.onion_fullchain, onion_privkey)" }
+  - { when: "public and not public_names", error: "reverse-proxy.public: no site has a name outside the network's domain (hub_domain, relay_domain)" }
 
 # asked on the machine before an apply writes anything: would nginx start with what comes? One
 # that refuses its config does not start again, and every site of the machine is gone with it
@@ -92,20 +92,20 @@ settings:
   - key: federation
     type: object
     group: Generated
-    label: Federation access
-    help: "Filled in by kiwi-server from federation.yaml: which partner addresses may open which of this machine's names (names: name -> allow, deny), and the partner networks shut out of the rest (deny)."
+    label: Linked network access
+    help: "Filled in by kiwi-server from federation.yaml: which addresses of linked networks may open which of this machine's names (names: name -> allow, deny), and the linked networks shut out of the rest (deny)."
     default: {}
   - key: access
     type: object
     group: Generated
-    label: VPN group access
-    help: "Filled in by kiwi-server from the VPN server's groups: the client ranges that reach this machine for some of its services only, and the ones without the admin pages. names: name -> the ranges refused there; others: the ranges refused at every other name; admin: the ranges refused the admin areas inside a site (a location with admin: true)."
+    label: Group access
+    help: "Filled in by kiwi-server from the VPN server's groups: the groups' VPN subnets that reach this machine for some of its services only, and the ones without the admin services. names: name -> the subnets refused there; others: the subnets refused at every other name; admin: the subnets refused the admin pages inside a service (a location with admin: true)."
     default: {}
   - key: exposed
     type: object
     group: Generated
-    label: Handed on to nodes
-    help: "Filled in by kiwi-server on a master, from the nodes whose proxy is open to the internet. names: public name -> the node's mesh address (the connection goes there still encrypted; the node holds the certificate). ports: port, to (address:port on the node), proxy_protocol."
+    label: TLS passthrough to nodes
+    help: "Filled in by kiwi-server on a master, from the nodes whose reverse proxy is public. names: public name -> the node's VPN address (the connection goes there still encrypted; the node holds the certificate). ports: port, to (address:port on the node), proxy_protocol."
     default: {}
   - key: machine_page
     group: Generated
@@ -115,66 +115,66 @@ settings:
     pattern: '(https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._/?=&-]*)?'
   - key: machine_registry
     group: Generated
-    label: The machine's own registry
-    help: "Filled in by kiwi-server with machine_page: what an app finds at https://<hostname>/.well-known/kiwi, and at this machine's address on the LAN: the network's registry for this machine (its services, how to get an account)."
+    label: The machine's service directory
+    help: "Filled in by kiwi-server with machine_page: what the Kiwi app finds at https://<hostname>/.well-known/kiwi, and at this machine's address on the LAN: the network's service directory for this machine (its services, how to get an account)."
     default: ""
     pattern: '(https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._/?=&-]*)?'
   - key: via
     group: Generated
     label: The master that hands on
-    help: "Filled in by kiwi-server on a node whose proxy is open to the internet: the master's mesh address. The node's public sites answer it on port 8443 and learn each visitor's address from it."
+    help: "Filled in by kiwi-server on a node whose reverse proxy is public: the master's VPN address. The node's public services answer it on port 8443 and learn each visitor's address from it."
     default: ""
   - key: logs_days
     type: int
     group: Generated
     label: Log files kept, in days
-    help: "With public sites, nginx writes its log files to disk for fail2ban: how many days of them are kept. kiwi-server fills it in from the fleet's privacy.logs_days. 0: today's and yesterday's. (What nginx also says on its output goes to the machine's journal, which privacy.logs_days limits as well.)"
+    help: "With public services, nginx writes its log files to disk for fail2ban: how many days of them are kept. kiwi-server fills it in from the fleet file's privacy.logs_days. 0: today's and yesterday's. (What nginx also says on its output goes to the machine's journal, which privacy.logs_days limits as well.)"
     default: 0
   - key: onion
     type: object
     group: Generated
-    label: Hidden service addresses
-    help: "Filled in by kiwi-server for a machine with the onion module: site name -> its .onion address. Each gets one more server on port 8043, which only the stack reaches."
+    label: Onion addresses
+    help: "Filled in by kiwi-server for a machine with the onion app: service name -> its .onion address. Each gets one more server on port 8043, which only the machine's containers reach."
     default: {}
   - key: network_mode
     group: Advanced
-    label: Share a container's network
-    help: "Empty: own address, ports 80 and 443 published on the host (a node). vpn-server: inside the WireGuard server's network stack, reachable at the server's mesh address only (a master): wg.<hostname>, pihole.<hostname>."
+    label: Network mode
+    help: "Empty: own address, ports 80 and 443 published on the machine (a node). vpn-server: inside the WireGuard server's network stack, reachable at the server's VPN address only (a master): wg.<hostname>, pihole.<hostname>."
     default: ""
   - key: tls_fullchain
     group: Advanced
     type: file
     label: TLS certificate chain (fullchain.pem)
-    help: "For <hostname> and *.<hostname>. Empty: issued by the fleet CA at render time (kiwi-server ca)."
+    help: "For <hostname> and *.<hostname>. Empty: issued by the network's CA at render time (kiwi-server ca)."
   - key: tls_privkey
     group: Advanced
     type: file
     label: TLS private key (privkey.pem)
-    help: "The key of that certificate chain: give both or neither. Empty: issued with the chain by the fleet CA at render time."
+    help: "The private key of that certificate chain: give both or neither. Empty: issued with the chain by the network's CA at render time."
   - key: onion_fullchain
     type: file
     group: Generated
-    label: Certificate chain for the hidden services
-    help: "Filled in by kiwi-server when the onion module's tls is on: one certificate of the fleet's CA for this machine's .onion addresses. Each hidden service then answers https too."
+    label: Certificate chain for the onion services
+    help: "Filled in by kiwi-server when the onion app's tls is on: one certificate of the network's CA for this machine's .onion addresses. Each onion service then answers https too."
   - key: alias_fullchain
     type: file
     group: Generated
-    label: Certificate for a partner's name of this machine
-    help: "Filled in by kiwi-server federate when a linked network has this network's domain and sees it under another name (federation.alias): a certificate the partner's CA signed for this machine's names under that name, with this machine's own key (tls_privkey). Its devices trust it without importing anything of this network."
+    label: Certificate for a linked network's name of this machine
+    help: "Filled in by kiwi-server federate when a linked network has this network's domain and sees it under another name (federation.alias): a certificate the linked network's CA signed for this machine's names under that name, with this machine's own key (tls_privkey). Its devices trust it without importing anything of this network."
   - key: onion_privkey
     type: file
     group: Generated
     label: Its private key
-    help: "The key of that certificate chain: both or neither."
+    help: "The private key of that certificate chain: both or neither."
   - key: hsts
     type: bool
     label: Send HSTS headers
-    help: "On: browsers are told to reach these sites over HTTPS only, for half a year, subdomains included. A site that decides this itself, as Nextcloud's does, keeps its own choice."
+    help: "On: browsers are told to reach these services over HTTPS only, for half a year, subdomains included. A service that decides this itself, as Nextcloud's does, keeps its own choice."
     default: true
   - key: rate_limit
     type: int
     label: Requests per second from one address
-    help: "For sites that strangers reach (a public name, a hidden service): how many requests a second one address may send, with four times that at once for a page that loads many files. Who asks faster gets an error, and on a master with fail2ban is banned when it goes on. A hidden service's visitors all look like one address, so there the limit is three times this for the whole site. Sites of the VPN are not limited. 0: no limit."
+    help: "For services that strangers reach (a public name, an onion service): how many requests a second one address may send, with four times that at once for a page that loads many files. Who asks faster gets an error, and on a master with fail2ban is banned when it goes on. An onion service's visitors all look like one address, so there the limit is three times this for the whole service. Services on the VPN are not limited. 0: no limit."
     default: 20
   - key: tls_profile
     type: enum
@@ -184,8 +184,8 @@ settings:
     default: standard
   - key: public
     type: bool
-    label: Open to the internet
-    help: "A site whose name is outside the fleet's domain (a module's public name) is public, with a certificate from Let's Encrypt; every other site, the admin pages among them, answers the mesh only. On a master: publishes 80 and 443. On a node: nothing is opened at home; the master hands the public names on to the node through the VPN, and the node holds the certificates. The names need DNS records pointing at the master."
+    label: Public
+    help: "A service whose name is outside the network's domain (an app's public name) is public, with a certificate from Let's Encrypt; every other service, the admin services among them, answers the VPN only. On a master: publishes 80 and 443. On a node: nothing is opened at home; the master passes the public names on to the node through the VPN (TLS passthrough), and the node holds the certificates. The names need DNS records pointing at the master."
     default: false
   - key: acme_email
     label: Email for Let's Encrypt
@@ -203,5 +203,5 @@ settings:
     default: docker.io/certbot/certbot:latest
   - key: image
     group: Advanced
-    help: "The container image this module runs, pinned by tag. Change it to try another version or to pin a newer one. The default is the official nginx on Alpine: the same nginx in about a third of the room (a master in RAM keeps its images in memory); docker.io/library/nginx:1 is the Debian one."
+    help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one. The default is the official nginx on Alpine: the same nginx in about a third of the room (a master in RAM keeps its images in memory); docker.io/library/nginx:1 is the Debian one."
     default: docker.io/library/nginx:1-alpine

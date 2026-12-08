@@ -2,9 +2,9 @@ schema_version: "1.0"
 
 module:
   name: dns
-  title: Ad blocker (Pi-hole)
+  title: DNS server (Pi-hole)
   version: 1.2.1
-  description: "Pi-hole v6 — ad-blocking resolver for the mesh or the LAN, forwarding to the VPN client's DNS-over-TLS; serves the fleet's own names and, optionally, the Mullvad SOCKS5 proxies'"
+  description: "Pi-hole v6 — the DNS server for the VPN or the LAN, which blocks ads, forwarding to the VPN client's DNS-over-TLS; serves the network's own names and, optionally, the Mullvad SOCKS5 proxies'"
   category: core
 
 dependencies:
@@ -103,10 +103,10 @@ host_integration:
   disable_resolved_stub: true
 
 urls:
-  - "Pi-hole admin: https://{{ pihole_hostname or 'pihole.' ~ hostname }}/admin (through the reverse proxy){% if expose_web_ui %}, http://{{ web_ui_bind or '<this host>' }}:{{ web_ui_port }}/admin{% endif %}"
+  - "Pi-hole admin: https://{{ pihole_hostname or 'pihole.' ~ hostname }}/admin (through the reverse proxy){% if expose_web_ui %}, http://{{ web_ui_bind or '<this machine>' }}:{{ web_ui_port }}/admin{% endif %}"
 
 logins:
-  - label: Ad blocker (Pi-hole)
+  - label: DNS server (Pi-hole)
     path: /admin
     password: pihole_password
     note: "Pi-hole asks for the password only."
@@ -126,23 +126,23 @@ settings:
     type: list
     group: Generated
     label: Linked networks' domains
-    help: "The domains of the networks linked to this one (federation.yaml; kiwi-server fills it in): a node's Pi-hole asks the master for them, which asks the partner."
+    help: "The domains of the networks linked to this one (federation.yaml; kiwi-server fills it in): a node's Pi-hole asks the master for them, which asks the linked network."
     default: []
   - key: query_days
     type: int
     group: Generated
     label: Query log kept, in days
-    help: "How long Pi-hole keeps the names each device asked for (its query log) and its table of devices (address, MAC, host name). kiwi-server fills it in from the fleet's privacy.dns_days. Under 6, Pi-hole's text log (pihole.log) is not written either, neither the queries nor, with DHCP on, the leases: Pi-hole keeps that file about six days by itself. 0: Pi-hole's own, 91 days."
+    help: "How long Pi-hole keeps the names each device asked for (its query log) and its table of devices (address, MAC, host name). kiwi-server fills it in from the fleet file's privacy.dns_days. Under 6, Pi-hole's text log (pihole.log) is not written either, neither the queries nor, with DHCP on, the leases: Pi-hole keeps that file about six days by itself. 0: Pi-hole's own, 91 days."
     default: 0
   - key: pihole_password
     type: secret
     generate: true
     rotate: restart
     label: Admin password
-    help: "Empty: generated from the fleet's seed."
+    help: "Empty: generated from the network's seed."
   - key: upstream_dns
     label: Upstream resolvers
-    help: "Semicolon separated, overrides the chain. Empty: on a node the master's Pi-hole (stack setting master_ip), so the whole network shares one blocklist and leaves through the master's exit; on a master the VPN client's DNS-over-TLS resolver; in a network without a master (vpn: false) the fallback resolvers below, asked unencrypted from your home line: set your own here (your router's, say) if you would rather. Names under the fleet's domain always go to the master and never leave it."
+    help: "Semicolon separated, overrides the chain. Empty: on a node the master's Pi-hole (stack setting master_ip), so the whole network shares one blocklist and leaves through the master's exit; on a master the VPN client's DNS-over-TLS resolver; in a network without a master (vpn: false) the fallback resolvers below, asked unencrypted from your home line: set your own here (your router's, say) if you would rather. Names under the network's domain always go to the master and never leave it."
     default: ""
   - key: fallback_dns
     label: Fallback resolvers
@@ -159,22 +159,22 @@ settings:
     default: docker.io/coredns/coredns:1.12.4
   - key: network_mode
     group: Advanced
-    label: Share a container's network
-    help: "Empty: own address with ports 53 published on the host (a node). vpn-server: run inside the WireGuard server's network stack, reachable for clients at the server's mesh address (the master)."
+    label: Network mode
+    help: "Empty: own address with ports 53 published on the machine (a node). vpn-server: run inside the WireGuard server's network stack, reachable for VPN peers at the server's VPN address (the master)."
     default: ""
   - key: expose_web_ui
     type: bool
-    label: Publish the web UI on the host
+    label: Publish the admin page on a port
     help: "Plain HTTP on web_ui_bind:web_ui_port. The reverse proxy serves the admin page over TLS at pihole.<hostname> anyway."
     default: false
   - key: web_ui_bind
-    label: Web UI bind address
+    label: Admin page listen address
     help: "127.0.0.1 (reach it with ssh -L), or 0.0.0.0 for the whole LAN."
     default: 127.0.0.1
   - key: web_ui_port
     group: Advanced
     type: int
-    help: "The host port of the web UI while expose_web_ui is on: http://<web_ui_bind>:<this port>/admin."
+    help: "The machine's port of the admin page while expose_web_ui is on: http://<web_ui_bind>:<this port>/admin."
     default: 8080
   - key: web_port
     type: int
@@ -190,13 +190,13 @@ settings:
   - key: dhcp_enabled
     type: bool
     group: DHCP
-    label: Be the LAN's DHCP server
-    help: "Pi-hole hands out the leases (with the dhcp-relay module, since Pi-hole sits in a bridge network). Turn the router's DHCP server off."
+    label: DHCP server
+    help: "Pi-hole hands out the leases (with the dhcp-relay app, since Pi-hole sits in a bridge network). Turn the router's DHCP server off."
     default: false
   - key: dhcp_start
     group: DHCP
     label: First address
-    help: "The lowest address Pi-hole hands out, in the LAN's subnet. Keep addresses set by hand, e.g. of servers and printers, outside the range."
+    help: "The lowest address Pi-hole hands out, in the LAN's subnet. Keep static IP addresses, e.g. of servers and printers, outside the range."
     placeholder: 192.168.1.100
     default: ""
   - key: dhcp_end
@@ -207,8 +207,8 @@ settings:
     default: ""
   - key: dhcp_router
     group: DHCP
-    label: Gateway handed to clients
-    help: "The LAN router, or this machine's LAN address when the gateway module routes the LAN through the VPN."
+    label: Default gateway
+    help: "The LAN's router, or this machine's LAN address when the gateway app routes the LAN through the VPN."
     placeholder: 192.168.1.1
     default: ""
   - key: dhcp_lease_time
@@ -217,25 +217,25 @@ settings:
     help: "How long a device keeps its address before it asks again, e.g. 1h, 24h or 7d."
     default: 24h
   - key: pihole_hostname
-    label: Admin hostname
+    label: Admin page host name
     help: "Empty: pihole.<hostname>. Served by the reverse proxy when there is one."
     default: ""
   - key: fleet_records
     type: bool
-    label: Serve the fleet's names
-    help: "Local DNS records for every host and service in the fleet (split-horizon DNS): their mesh addresses, except that a node on this node's own LAN answers with its LAN address."
+    label: Local DNS records
+    help: "Local DNS records for every machine and service in the network (split-horizon DNS): their VPN addresses, except that a node on this node's own LAN answers with its LAN address."
     default: true
   - key: extra_records
     group: Advanced
     type: map
-    label: Extra local records
-    help: name=address, added to the fleet's records.
+    label: Extra local DNS records
+    help: name=address, added to the network's records.
     default: {}
   - key: mullvad_socks
     type: bool
     group: Mullvad SOCKS5
-    label: Serve the Mullvad SOCKS5 proxies' names
-    help: "Local records for every Mullvad SOCKS5 proxy — de-fra-wg-socks5-001.relays.mullvad.net and the short de-fra-001.mullvad.<domain> — refreshed every 6 hours by a host timer. The VPN client refuses these private-range answers (DNS rebinding protection), so without the records the names only resolve through the fallback resolvers. The proxies answer through a Mullvad connection: on by default on a master, whose exit is Mullvad; nodes ask the master."
+    label: Mullvad SOCKS5 DNS records
+    help: "Local records for every Mullvad SOCKS5 proxy — de-fra-wg-socks5-001.relays.mullvad.net and the short de-fra-001.mullvad.<domain> — refreshed every 6 hours by a systemd timer on the machine. The VPN client refuses these private-range answers (DNS rebinding protection), so without the records the names only resolve through the fallback resolvers. The proxies answer through a Mullvad connection: on by default on a master, whose exit is Mullvad; nodes ask the master."
     default: false
   - key: mullvad_socks_url
     group: Mullvad SOCKS5
@@ -247,7 +247,7 @@ settings:
   - key: mullvad_socks_domain
     group: Mullvad SOCKS5
     label: Short names under
-    help: "The short names are <cc>-<city>-<n>.<this>. Empty: mullvad.<the fleet's domain>, or no short names without a fleet domain."
+    help: "The short names are <cc>-<city>-<n>.<this>. Empty: mullvad.<the network's domain>, or no short names without a network domain."
     pattern: '[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*\.?'
     placeholder: socks.home
     default: ""
@@ -261,9 +261,9 @@ settings:
     type: map
     group: Advanced
     label: Extra environment variables
-    help: "KEY=value, e.g. FTLCONF_dns_domainNeeded=true — any Pi-hole 6 setting as FTLCONF_<section>_<key>. FTLCONF_misc_dnsmasq_lines (';' between lines) is added to the module's own dnsmasq lines instead of replacing them."
+    help: "KEY=value, e.g. FTLCONF_dns_domainNeeded=true — any Pi-hole 6 setting as FTLCONF_<section>_<key>. FTLCONF_misc_dnsmasq_lines (';' between lines) is added to the app's own dnsmasq lines instead of replacing them."
     default: {}
   - key: image
     group: Advanced
-    help: "The container image this module runs, pinned by tag. Change it to try another version or to pin a newer one. The default, latest, follows each new release."
+    help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one. The default, latest, follows each new release."
     default: docker.io/pihole/pihole:latest

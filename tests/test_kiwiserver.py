@@ -10274,7 +10274,7 @@ class TestManage(Base):
             self.assertEqual(rc, 0, err)
             self.assertIn("== sh3 (core@sh3.kiwi)", out)
             self.assertIn("   uptime: up 3 days", out)
-            self.assertIn("   ! Web addresses (nginx): kn-nginx is not running (inactive)", out)     # named under its part
+            self.assertIn("   ! Reverse proxy (nginx): kn-nginx is not running (inactive)", out)     # named under its part
         # a role script that fails is reported, not swallowed
         with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "run_stream", lambda *a, **k: 7):
             rc, out, err = self.run_cli("apply", f.path, "sh3")
@@ -13265,30 +13265,30 @@ class TestLogins(Base):
         self.assertEqual([x["module"] for x in hosts["lab"]["logins"]], ["console"])   # a bare machine: its screen only
         rows = {n: [(x["module"], x["label"], x["address"], x["user"]) for x in h["logins"] if x["module"] != "console"]
                 for n, h in hosts.items()}
-        self.assertEqual(rows["gate"], [("vpn-server", "VPN devices (wg-easy)", "https://wg.gate.kiwi", ""),
-                                        ("dns", "Ad blocker (Pi-hole)", "https://pihole.gate.kiwi/admin", "")])
-        self.assertEqual(rows["m1"], [("dns", "Ad blocker (Pi-hole)", "https://pihole.m1.kiwi/admin", ""),
+        self.assertEqual(rows["gate"], [("vpn-server", "VPN server (wg-easy)", "https://wg.gate.kiwi", ""),
+                                        ("dns", "DNS server (Pi-hole)", "https://pihole.gate.kiwi/admin", "")])
+        self.assertEqual(rows["m1"], [("dns", "DNS server (Pi-hole)", "https://pihole.m1.kiwi/admin", ""),
                                       ("downloader", "Downloads (Transmission)", "https://dl.m1.kiwi", "user"),
                                       ("downloader", "Downloads (JDownloader)", "https://jd.m1.kiwi", "user"),
-                                      ("portainer", "Containers (Portainer)", "https://portainer.m1.kiwi", "admin"),
+                                      ("portainer", "Portainer", "https://portainer.m1.kiwi", "admin"),
                                       ("sftp", "File transfer (SFTP)", "sftp://m1.kiwi:2224", "user")])
         self.assertEqual(rows["sh3"], [("cloud", "Files (Nextcloud)", "https://cloud.sh3.kiwi", "admin"),
                                        ("vault", "Passwords (Vaultwarden)", "https://vault.sh3.kiwi", ""),
-                                       ("portainer", "Containers (Portainer)", "https://portainer.sh3.kiwi", "admin")])
+                                       ("portainer", "Portainer", "https://portainer.sh3.kiwi", "admin")])
         # the passwords are the ones the machines' settings resolve to, written down or from the seed
         want = {n: self.settings(f.path, n) for n in ("gate", "m1", "sh3")}
         got = {n: {x["label"]: x["password"] for x in h["logins"] if x["module"] != "console"} for n, h in hosts.items()}
-        self.assertEqual(got["gate"], {"VPN devices (wg-easy)": want["gate"]["vpn-server"]["wg_password"],
-                                       "Ad blocker (Pi-hole)": want["gate"]["dns"]["pihole_password"]})
-        self.assertEqual(got["m1"], {"Ad blocker (Pi-hole)": want["m1"]["dns"]["pihole_password"],
+        self.assertEqual(got["gate"], {"VPN server (wg-easy)": want["gate"]["vpn-server"]["wg_password"],
+                                       "DNS server (Pi-hole)": want["gate"]["dns"]["pihole_password"]})
+        self.assertEqual(got["m1"], {"DNS server (Pi-hole)": want["m1"]["dns"]["pihole_password"],
                                      "Downloads (Transmission)": want["m1"]["downloader"]["transmission_password"],
                                      "Downloads (JDownloader)": want["m1"]["downloader"]["transmission_password"],
-                                     "Containers (Portainer)": want["m1"]["portainer"]["admin_password"],
+                                     "Portainer": want["m1"]["portainer"]["admin_password"],
                                      "File transfer (SFTP)": want["m1"]["sftp"]["sftp_password"]})
         self.assertEqual(got["sh3"], {"Files (Nextcloud)": want["sh3"]["cloud"]["admin_password"], "Passwords (Vaultwarden)": "",
-                                      "Containers (Portainer)": want["sh3"]["portainer"]["admin_password"]})
+                                      "Portainer": want["sh3"]["portainer"]["admin_password"]})
         self.assertEqual(len(got["sh3"]["Files (Nextcloud)"]), 32)       # generated
-        self.assertNotEqual(got["sh3"]["Containers (Portainer)"], got["m1"]["Containers (Portainer)"])
+        self.assertNotEqual(got["sh3"]["Portainer"], got["m1"]["Portainer"])
         for h in hosts.values():
             for x in h["logins"]:
                 self.assertEqual(sorted(x), ["address", "has_password", "label", "module", "note", "password", "user"])
@@ -13331,7 +13331,7 @@ class TestLogins(Base):
         self.assertEqual(row.split(), ["Downloads", "(Transmission)", "https://dl.m1.kiwi", "user", "t"])
         self.assertEqual((row.index("https://"), row.index(" user ") + 1, row.rindex("t")),
                          (head.index("ADDRESS"), head.index("USER NAME"), head.index("PASSWORD")))          # in columns
-        pihole = next(i for i, x in enumerate(lines[at:]) if "Ad blocker (Pi-hole)" in x) + at
+        pihole = next(i for i, x in enumerate(lines[at:]) if "DNS server (Pi-hole)" in x) + at
         self.assertEqual(lines[pihole].split()[-2:], ["-", "p"])                                          # no user name
         self.assertEqual(lines[pihole + 1].strip(), "Pi-hole asks for the password only.")
         vault = next(x for x in lines if "Passwords (Vaultwarden)" in x)
@@ -13361,7 +13361,7 @@ class TestLogins(Base):
                           if x["module"] != "console"], [
             ("Files (Nextcloud)", "https://cloud.sh3.kiwi", "admin", True),
             ("Passwords (Vaultwarden)", "https://vault.sh3.kiwi", "", False),
-            ("Containers (Portainer)", "https://portainer.sh3.kiwi", "admin", True)])
+            ("Portainer", "https://portainer.sh3.kiwi", "admin", True)])
         self.assertEqual([x["module"] for x in hosts["lab"]["logins"]], ["console"])
         for h in hosts.values():
             for x in h["logins"]:
@@ -19373,8 +19373,8 @@ class TestFirstRunPage(StoreBase):
         status, body, _ = self.ask("/hosts/%s?tab=services" % master, cookie=cookie)
         self.assertEqual(status, 200)
         self.assertIn('<h2 id="logins" style="scroll-margin-top:64px">Logins</h2>', body)
-        self.assertIn('<a href="https://wg.%s" target="_blank" rel="noopener">VPN devices (wg-easy)</a>' % host.hostname, body)
-        self.assertIn('<a href="https://pihole.%s/admin" target="_blank" rel="noopener">Ad blocker (Pi-hole)</a>' % host.hostname, body)
+        self.assertIn('<a href="https://wg.%s" target="_blank" rel="noopener">VPN server (wg-easy)</a>' % host.hostname, body)
+        self.assertIn('<a href="https://pihole.%s/admin" target="_blank" rel="noopener">DNS server (Pi-hole)</a>' % host.hostname, body)
         self.assertEqual(body.count(">Show password</button>"), 2)
         self.assertIn("/logins", body)                                          # where the button asks
         for secret in (wg, pihole):
@@ -19393,8 +19393,8 @@ class TestFirstRunPage(StoreBase):
         answer = json.loads(said)
         self.assertEqual(answer["host"], master)
         self.assertEqual([(x["label"], x["address"], x["user"], x["password"]) for x in answer["logins"]], [
-            ("VPN devices (wg-easy)", "https://wg." + host.hostname, "", wg),
-            ("Ad blocker (Pi-hole)", "https://pihole.%s/admin" % host.hostname, "", pihole)])
+            ("VPN server (wg-easy)", "https://wg." + host.hostname, "", wg),
+            ("DNS server (Pi-hole)", "https://pihole.%s/admin" % host.hostname, "", pihole)])
         # the audit says that they were shown, and of which machine: nothing else
         last = self.c.audit_tail(1)[0]
         self.assertEqual(sorted(last), ["hosts", "time", "user", "what"])
@@ -21117,8 +21117,8 @@ class TestFirstRunPage(StoreBase):
         util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time(), "hosts": [
             {"host": node, "ok": True, "state": "ok", "notes": ["certificates good for 60 days"], "facts": {}, "problems": []}]}))
         body = self.ask("/hosts/%s" % node, cookie=cookie)[1]
-        self.assertRegex(body, r'<dt>Parts</dt><dd><span class="pcs"><span class="part" title="VPN connection">vpn-client</span>')
-        self.assertNotIn("VPN connection vpn-client", re.sub(r"<[^>]+>", "", body))
+        self.assertRegex(body, r'<dt>Parts</dt><dd><span class="pcs"><span class="part" title="VPN client \(gluetun\)">vpn-client</span>')
+        self.assertNotIn("VPN client (gluetun) vpn-client", re.sub(r"<[^>]+>", "", body))
 
     def test_a_problem_shows_what_to_do_as_buttons_and_links(self):
         cookie, _csrf = self.made()

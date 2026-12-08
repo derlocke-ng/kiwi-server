@@ -2,9 +2,9 @@ schema_version: "1.0"
 
 module:
   name: paste
-  title: Pastebin
+  title: Pastebin (PrivateBin)
   version: 1.0.1
-  description: "A pastebin: a page to put a text (or a file) on and pass its link along. PrivateBin encrypts in the browser, the server keeps what it cannot read. At paste.<hostname> for the mesh; public with a public name on a master, or as a hidden service with the onion module"
+  description: "A pastebin: a page to put a text (or a file) on and pass its link along. PrivateBin encrypts in the browser, the server keeps what it cannot read. At paste.<hostname> for the VPN; public with a public name on a master, or as an onion service with the onion app"
   category: productivity
   node_types: [master, node]
 
@@ -51,7 +51,7 @@ nginx:
   server_name: "{{ paste_host }}"
   # its name on the VPN stays, and sends the browser on to the name it was given
   alias: "{{ 'paste.' ~ hostname if paste_domain else '' }}"
-  # usable as a hidden service: its page was tried through Tor
+  # usable as an onion service: its page was tried through Tor
   onion: true
   site: paste
   proxy_pass: "http://privatebin"
@@ -63,8 +63,8 @@ backup:
 
 settings:
   - key: paste_domain
-    label: Name
-    help: "Empty: paste.<hostname>, a mesh name, for people on the VPN. A public name here (paste.example.org, pointing at the master in DNS) opens it to the Internet, with reverse-proxy.public on this machine; on a node the master hands the name on. For strangers without a public name: the onion module, onion.services: paste."
+    label: Host name
+    help: "Empty: paste.<hostname>, a name on the VPN, for people on the VPN. A public name here (paste.example.org, pointing at the master in DNS) opens it to the Internet, with reverse-proxy.public on this machine; on a node the master passes the name on (TLS passthrough). For strangers without a public name: the onion app, onion.services: paste."
     default: ""
     pattern: '[a-z0-9.-]*'
   - key: title
@@ -74,7 +74,7 @@ settings:
   - key: default_expire
     type: enum
     options: [5min, 10min, 1hour, 1day, 1week, 1month, 1year, never]
-    label: A paste is kept for
+    label: Default expiry
     help: "What the page suggests; whoever pastes can choose another."
     default: 1week
   - key: size_mb
@@ -84,11 +84,11 @@ settings:
     default: 10
   - key: file_upload
     type: bool
-    label: Files
+    label: File upload
     help: "A file can be attached to a paste."
     default: true
   - key: image
     group: Advanced
     label: Image
-    help: "PrivateBin's own image, pinned by version."
+    help: "PrivateBin's own container image, pinned by version."
     default: docker.io/privatebin/nginx-fpm-alpine:2.1.1

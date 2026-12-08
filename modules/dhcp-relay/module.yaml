@@ -33,11 +33,11 @@ storage:
 settings:
   - key: image
     group: Advanced
-    help: "The container image this module runs, pinned by tag. Change it to try another version or to pin a newer one. The default, latest, follows each new release."
+    help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one. The default, latest, follows each new release."
     default: docker.io/homeall/dhcphelper:latest
   - key: follow
     group: Advanced
-    label: Relay only while this machine holds
-    help: "The site's moving address (the vip module). Filled in by kiwi-server when the machine has vip: only the machine that holds the address relays, so one Pi-hole hands out leases at a time. Empty: always relay."
+    label: Follow the virtual IP
+    help: "The site's virtual IP (the vip app). Filled in by kiwi-server when the machine has vip: only the machine that holds the virtual IP relays, so one Pi-hole hands out leases at a time. Empty: always relay."
     default: ""
 

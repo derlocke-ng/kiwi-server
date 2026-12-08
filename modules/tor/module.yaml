@@ -2,9 +2,9 @@ schema_version: "1.0"
 
 module:
   name: tor
-  title: Tor for the VPN
+  title: Tor SOCKS proxy
   version: 1.1.0
-  description: "A Tor SOCKS5 proxy for mesh clients, pinned to a set of countries; shares the WireGuard server's network on a master"
+  description: "A Tor SOCKS5 proxy for the VPN, pinned to a set of countries; shares the WireGuard server's network on a master"
   category: security
   node_types: [master, node]
 
@@ -33,7 +33,7 @@ storage:
     - { host: "${DOCKERDIR}/{{ container_prefix }}-tor/var", type: dir, required: true }
 
 urls:
-  - "Tor SOCKS5 for mesh clients: {{ vpn_ip or 'this host' }}:9050"
+  - "Tor SOCKS5 for the VPN: {{ vpn_ip or 'this machine' }}:9050"
 
 backup:
   paths: ["${DOCKERDIR}/{{ container_prefix }}-tor/var"]
@@ -41,21 +41,21 @@ backup:
 settings:
   - key: network_mode
     group: Advanced
-    label: Share a container's network
-    help: "vpn-server: listen on the WireGuard server's mesh address (the master). Empty: own address."
+    label: Network mode
+    help: "vpn-server: listen on the WireGuard server's VPN address (the master). Empty: own address."
     default: ""
   - key: without_vpn
     type: bool
     label: Tor without a VPN
-    help: "Off (the default): Tor only through a VPN (a node's VPN client, a master's VPN exit, or a master at a hoster), so your internet provider at home never sees Tor. On: also from a machine's own connection at home; your provider can see that you use Tor."
+    help: "Off (the default): Tor only through a VPN (a node's VPN client, a master's VPN exit, or a master at a hosting provider), so your internet provider at home never sees Tor. On: also from a machine's own connection at home; your Internet provider can see that you use Tor."
     default: false
   - key: socks_bind
     label: SOCKS listen address
-    help: "Empty: the mesh address (with network_mode vpn-server) or 0.0.0.0."
+    help: "Empty: the VPN address (with network_mode vpn-server) or 0.0.0.0."
     default: ""
   - key: socks_policy_accept
-    label: Who may use it
-    help: "The addresses that may use the proxy, as one network, e.g. 10.8.0.0/16 for the whole mesh. Everyone else is refused."
+    label: Allowed clients
+    help: "The addresses that may use the proxy, as one network, e.g. 10.8.0.0/16 for the whole VPN. Everyone else is refused."
     default: 10.8.0.0/16
   - key: countries
     label: Entry and exit countries
@@ -63,5 +63,5 @@ settings:
     default: de,ch,at,nl,fr
   - key: image
     group: Advanced
-    help: "The container image this module runs, pinned by tag. Change it to try another version or to pin a newer one. The default has no tag, so it follows each new release."
+    help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one. The default has no tag, so it follows each new release."
     default: docker.io/dockurr/tor

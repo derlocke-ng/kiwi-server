@@ -1,0 +1,64 @@
+{% import "words.j2" as w %}
+{% set outside = f.processors|selectattr("kind", "in", ["exit", "resolver"])|list %}
+# Record of processing activities (GDPR Art. 30)
+
+{{ w.draft(f) }}
+
+## The controller
+
+| | |
+|---|---|
+| Name and contact details of the controller | {{ w.BLANK }} |
+| Joint controllers, representative in the EU | {{ w.BLANK }} |
+| Data protection officer | {{ w.BLANK }} |
+
+## Processors and other recipients outside the network
+
+These receive data from the network, or run what it runs on. Whether each one is a processor
+(a contract under Art. 28) or a recipient of another kind is for your data protection officer
+to decide.
+
+| Who | What they do | Contract |
+|---|---|---|
+{% for p in f.processors %}
+| {{ w.processor(p)|cell }} | {{ w.does(p)|cell }} | {{ w.BLANK }} |
+{% else %}
+| None found in the fleet file | | |
+{% endfor %}
+{% for p in f.partners %}
+| Linked network {{ p }} | Another network linked to this one. It reaches what is shared with it (Access rules). | {{ w.BLANK }} |
+{% endfor %}
+
+Transfers to countries outside the EU (Art. 44 ff.), by any of them: {{ w.BLANK }}
+
+## The activities
+
+One activity per part that holds personal data. Each runs on one machine; its site says where
+that machine stands. The measures for all of them are in {{ files.tom }}.
+
+{% for a in f.activities %}
+{% set d = w.DATA[a.part] %}
+### {{ loop.index }}. {{ d.name }}
+
+| | |
+|---|---|
+| Part and machine | `{{ a.part if a.part not in ("vpn", "control") else ("vpn-server" if a.part == "vpn" else "control") }}` on {{ a.machine }} ({{ w.site(a.site) }}) |
+| Purpose | {{ w.BLANK }} (for example: {{ d.purpose }}) |
+| Legal basis (Art. 6, and Art. 9 where it applies) | {{ w.BLANK }} |
+| People concerned | {{ d.who }} |
+| Personal data | {{ d.data }}{% if a.part == "control" and f.clients %}, the reports of people's computers{% endif %}{% if a.faces %}. Faces recognised by machine learning: biometric data where they are used to identify people (Art. 9){% endif %} |
+| Sign-in | {{ d.signin if d.signin is defined else ("with the network's accounts" if a.accounts else "its own accounts") }} |
+| Recipients | The people the controller lets in{% if a.backup and a.backup.servers %}; its backups on {{ a.backup.servers|names("and") }}{% endif %}{% if a.backup and a.backup.offsite %}; encrypted, the copy at {{ a.backup.offsite|names("and") }}{% endif %}{% if a.site == "hoster" %}; the hoster of {{ a.machine }}{% endif %}{% if a.part == "vpn" and outside %}; {{ outside|map(attribute="name")|reject("equalto", "")|unique|list|names("and") or "the exit provider" }}{% endif %} |
+| Kept for | {% for k, v in a.kept %}{{ w.kept(k, v) }}. {% else %}{{ w.OPEN }}: kiwi-server sets no limit; the data stays until someone deletes it. {% endfor %}{% if a.backup and a.backup.months %}Deleted data stays in the backups until they are pruned; pruned, for up to {{ a.backup.months }} months.{% endif %} |
+| Erasure on request (Art. 17) | {{ w.BLANK }} |
+
+{% else %}
+No part of this network holds personal data that kiwi-server knows of. Activities of other
+software: {{ w.BLANK }}
+{% endfor %}
+
+## Known gaps
+
+- kiwi-server does not erase a person in every part at once yet. A person removed from the
+  accounts keeps their data in Nextcloud, Paperless and Immich until someone deletes it there.
+- The retention of logs is not set by kiwi-server yet (see {{ files.tom }}, *Logging*).

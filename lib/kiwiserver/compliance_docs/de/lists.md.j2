@@ -1,0 +1,41 @@
+{% import "words.j2" as w %}
+# Maschinen und Teile
+
+{{ w.draft(f) }}
+
+## Maschinen
+
+| Maschine | Name im Netzwerk | Art | System | Standort | Festplatte verschlüsselt |
+|---|---|---|---|---|---|
+{% for m in f.machines %}
+| {{ m.name }} | {{ m.hostname }} | {{ w.kind(m) }} | {{ w.SYSTEM.get(m.system, m.system) }} | {{ w.where(m) }} | {{ w.DISK[m.disk] }} |
+{% endfor %}
+
+## Teile je Maschine
+
+Ein Teil ist ein Dienst auf einer Maschine, benannt nach seinem Modul. In Klammern sein Titel,
+wie kiwi-server ihn zeigt.
+
+| Maschine | Teile |
+|---|---|
+{% for m in f.machines %}
+| {{ m.name }} | {% for p in m.parts %}`{{ p }}` ({{ f.titles.get(p, p)|cell }}){{ ", " if not loop.last }}{% else %}keine{% endfor %} |
+{% endfor %}
+
+{% if f.clients %}
+## Computer von Personen
+
+| Computer | Art |
+|---|---|
+{% for c in f.clients %}
+| {{ c.name }} | {{ "verwaltet: seine Anmeldungen kommen aus den Konten des Netzwerks" if c.managed else "gehört seiner Person" }} |
+{% endfor %}
+
+{% endif %}
+## Standorte
+
+| Standort | Maschinen | Anschrift des Standorts |
+|---|---|---|
+{% for s, names in f.sites|dictsort %}
+| {{ w.site(s) }} | {{ names|names("und") }} | {{ w.BLANK }} |
+{% endfor %}

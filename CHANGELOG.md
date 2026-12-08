@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A desktop's agent no longer logs "agent.want: No such file or directory" every minute** (the shell's
+  message for a file that is only there while a newer agent waits). It reaches desktops with the next agent.
 - **Two masters: the exit per group** (docs/design/two-masters.md). A VPN group names the master its
   Internet goes through (`vpn-server.groups.NAME.exit`, `kiwi-server access FLEET GROUP --exit MASTER`);
   without it, the network's first master. A phone's one config lists that master first (its address

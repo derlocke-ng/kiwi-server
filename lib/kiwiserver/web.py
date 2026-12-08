@@ -22,7 +22,7 @@ from fastapi import FastAPI, Form, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 
-from . import addflow
+from . import addflow, addone
 from .areas import ICONS, NAV
 from . import VERSION, access as accessmod, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
 from . import store as storemod
@@ -575,7 +575,7 @@ machines at home, then your phone{% endif %}.</p>{% endblock %}""",
 <h2>Go on</h2><div class="tiles">
 <a class="tile" href="/machines"><b>Machines</b><span>How each one is, add one, update them all</span></a>
 <a class="tile" href="/services"><b>Services</b><span>Open what runs on them, with its login</span></a>
-<a class="tile" href="/devices"><b>Add a phone or laptop</b><span>{% if alone %}Without a master: your services at home{% else %}Put a device on your VPN with a QR code{% endif %}</span></a>
+<a class="tile" href="/add"><b>Add a phone or computer</b><span>{% if alone %}Without a master: your services at home{% else %}A smartphone or a PC: its VPN, and whether it may manage the network{% endif %}</span></a>
 {% if not alone %}<a class="tile" href="/access"><b>Say who may reach what</b><span>Which devices and linked networks open which machine or service</span></a>{% endif %}</div>
 {% endblock %}""",
     "machines.html": """{% extends "base.html" %}{% block main %}
@@ -735,15 +735,12 @@ document.querySelectorAll(".lookup-m").forEach(function (box) {
   });
 });
 </script>
-{% elif w.form == "desktop" %}<form method="post" action="/devices/computer-add" class="card">{{ tok }}<input type="hidden" name="back" value="desktop">
+{% elif w.form == "desktop" %}{% from "addbits.html" import group_field, traffic_field with context %}<form method="post" action="/devices/computer-add" class="card">{{ tok }}<input type="hidden" name="back" value="desktop">
+<p class="muted small" style="margin-top:0">The same as <a href="/add?kind=pc">Add a phone or computer, PC or laptop</a>, which also has a managed desktop and a computer with only its VPN.</p>
 <label for="cn">Name</label><input id="cn" name="name" placeholder="annas-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
-<label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>A place on the VPN
-<span class="muted small">(its connection is set up on it, and kept)</span></span></label>
-{% if groups %}<label for="cg">Who is it for?</label><select id="cg" name="group">
-{% for g in groups %}<option value="{{ g }}" {% if g == default_group %}selected{% endif %}>{{ g }}</option>{% endfor %}</select>
-<p class="muted small">A pentest system: a group of its own, out to the Internet and nothing at home.</p>{% endif %}
-<label class="check"><input type="checkbox" name="split" value="full"><span>Everything through the VPN
-<span class="muted small">(without it, only the network goes through it and its Internet stays as it is)</span></span></label>
+<label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>A place on the VPN{{ info("Its connection is set up on it by the network's agent, and kept.") }}</span></label>
+{{ group_field(group_rows, default_group, "cg") }}{% if group_rows %}<p class="muted small" style="margin:2px 0 0">A pentest system: a group of its own, out to the Internet and nothing at home.</p>{% endif %}
+{{ traffic_field() }}
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button class="primary">Add it</button></div></form>
 {% elif w.form == "board" %}<form method="post" action="/machines/board" class="card">{{ tok }}
@@ -822,7 +819,7 @@ without your VPN. <a href="/access#tor">Make a service a hidden service, or say 
 <h1>{{ d.name }} <span class="badge {{ d.level if d.level != 'dim' }}" style="font-size:1rem">{{ d.state }}</span></h1>
 <p class="muted">{{ d.kind }}{% if f.os %} · {{ f.os }}{% endif %} · at {{ d.site }}{% if d.line %} · {{ d.line }}{% endif %}</p>
 {% if said %}<p class="banner ok">{{ said }}</p>{% endif %}{% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
-{% if join %}{{ join_card(d.name, join) }}{% endif %}
+{% if join %}{{ join_card(d.name, join) }}{% endif %}{% if invite %}{{ invite_card(d.name, invite) }}{% endif %}
 {% if media %}<div class="card"><p><b>Its install media</b> ({{ (media / 1048576)|round|int }} MB): write them to a USB stick (balenaEtcher,
 Rufus, GNOME Disks) and start {{ d.name }} from it. It installs its system on an encrypted disk (its passphrase is asked at the install)
 and joins the network at its first start, once, within 14 days.</p>
@@ -1179,33 +1176,22 @@ onsubmit="return confirm('Move {{ plan.part }} from {{ src }} to {{ dst }} now? 
 {% endif %}{% endblock %}""",
 
     "devices.html": """{% extends "base.html" %}{% block main %}
-<h1>Devices</h1><p class="muted">Phones, tablets and laptops that use your VPN. On the VPN a device reaches your
+<div class="row"><h1>Devices</h1><a class="btn primary" href="/add">Add a phone or computer</a></div>
+<p class="muted">Phones, tablets and laptops that use your VPN. On the VPN a device reaches your
 services from anywhere and browses through your network.</p>
 {% if alone %}<div class="banner warn">Your network has no master yet, so there is no VPN to put a device on.</div>
 <div class="card"><p>At home, your services open by their names when a device asks {{ alone }} for names: set {{ alone }}'s
 address as the DNS server in your router (or in the device's Wi-Fi settings). Without that, open them by address.
 Away from home they do not open: a master gives your devices the VPN.</p></div>{% endif %}
-{% if config %}<div class="card"><h2 style="margin-top:0">{{ shown }} is ready</h2>
+{% if config %}{% from "addbits.html" import qr_steps with context %}<div class="card"><h2 style="margin-top:0">{{ shown }} is ready</h2>
 {% if through %}<p class="banner ok">{{ through }}. Scan this on the device again, or import the file: the one it has still sends as before.</p>{% endif %}
-<ol><li>Install the <strong>WireGuard</strong> app on the device (App Store, Play Store, wireguard.com).</li>
-<li>In the app: <strong>+</strong>, then <strong>Scan from QR code</strong>. Scan this:</li></ol>
-{% if qr %}<div class="qr">{{ qr }}</div>{% else %}<p class="warn">No QR code could be made here; use the file.</p>{% endif %}
-<p class="muted">On a laptop, import the file instead:</p>
+{{ qr_steps(shown, qr) }}
 {% if "0.0.0.0/0" not in config %}<p class="muted small">Only the network goes through this one. For a computer,
-<a href="#add-computer">Add a computer</a> does it all: the connection, and only the network's names asked through it.</p>{% endif %}
+<a href="/add?kind=pc&amp;way=desktop">Add a phone or computer, Desktop</a> does it all: the connection, and only the network's names asked through it.</p>{% endif %}
 <form method="post" action="/devices/download">{{ tok }}<input type="hidden" name="name" value="{{ shown }}"><button>Download {{ shown }}.conf</button></form>
 <p class="warn small">Whoever has this code or file is on your VPN as this device. Do not send it around.</p></div>{% endif %}
 {% if own %}<div class="card">{% if through %}<p class="banner ok">{{ through }}.</p>{% endif %}<p>{{ own }}</p></div>{% endif %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
-<h2>Add a phone or laptop</h2><form method="post" action="/devices/add" class="card">{{ tok }}
-<label for="n">Name</label><input id="n" name="name" placeholder="annas-phone" pattern="[a-z0-9][a-z0-9-]*" required>
-<p class="muted small">Lowercase letters, digits and dashes.</p>
-{% if groups %}<label for="g">Who is it for?</label><select id="g" name="group">
-{% for g in groups %}<option value="{{ g }}" {% if g == default_group %}selected{% endif %}>{{ g }}</option>{% endfor %}</select>
-<p class="muted small">The group decides what the device may reach. The admin pages only for a group that has them.</p>{% endif %}
-<label class="check"><input type="checkbox" name="split" value="yes"><span>Only the network through the VPN
-<span class="muted small">(a laptop at home, say): its own Internet stays as it is. Without it, everything goes through the VPN.</span></span></label>
-<div class="actions"><button class="primary">Add it</button></div></form>
 <h2>Devices on your VPN</h2>
 {% if not t.all %}<p class="muted">None yet.</p>{% else %}
 {% if t.groups|length > 1 %}<div class="counts"><a class="count{{ " on" if not t.q }}" href="/devices"><b>{{ t.all }}</b> {{ "device" if t.all == 1 else "devices" }}</a>
@@ -1221,29 +1207,16 @@ aria-label="Filter the devices" placeholder="Filter: a part of a name, an addres
 href="/devices?q={{ toggled(t.q, "site", x)|urlencode }}" title="Show only this site">{{ x }}</a>{% endfor %}</div>{% endif %}
 <form method="post" action="/devices/show">{{ tok }}{% for g in (t.sites if by_site else [{"site": "", "devices": t.devices}]) %}
 {% if by_site %}<h3 id="site-{{ g.slug }}">{{ g.site or "Master not known" }} <span class="muted small">({{ g.devices|length }})</span></h3>{% endif %}
-<div class="scroll"><table class="tbl dt"><thead><tr><th>Device</th><th class="w2">Group</th><th class="w2">Address</th><th class="w3">Through the VPN</th><th></th></tr></thead><tbody>
+<div class="scroll"><table class="tbl dt"><thead><tr><th>Device</th><th class="w2">Group</th><th class="w2">Address</th><th class="w3">Traffic through the VPN</th><th></th></tr></thead><tbody>
 {% for d in g.devices %}<tr><td><b>{{ d.name }}</b></td><td class="w2">{{ d.group or "-" }}</td><td class="w2">{% if d.places %}{% for p in d.places %}<code class="sm">{{ p.address or "-" }}</code> <span class="sm">{{ p.master }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}<code class="sm">{{ d.address or "-" }}</code>{% endif %}</td>
 <td class="w3">{{ "Only the network" if d.split else "Everything" }}{% if d.internet %} <span class="sm" title="Its Internet goes through {{ d.internet }}: the first master in its config">through {{ d.internet }}</span>{% endif %}
-<button class="sm" name="name" value="{{ d.name }}" formaction="/devices/through" title="{{ "Everything through the VPN" if d.split else "Only the network through the VPN" }}"
-onclick="return confirm('{{ ("Everything of " ~ d.name ~ " through the VPN?") if d.split else ("Only the network through the VPN of " ~ d.name ~ ", its own Internet otherwise?") }}{{ "" if d.own_key else " It needs its new QR code or file afterwards." }}')">Change</button></td>
+<button class="sm" name="name" value="{{ d.name }}" formaction="/devices/through" title="Traffic through the VPN: {{ "Everything" if d.split else "Only the network" }}"
+onclick="return confirm('{{ ("Traffic through the VPN of " ~ d.name ~ ": Everything?") if d.split else ("Traffic through the VPN of " ~ d.name ~ ": Only the network? Its own Internet stays as it is.") }}{{ "" if d.own_key else " It needs its new QR code or file afterwards." }}')">Change</button></td>
 <td class="acts"><button name="name" value="{{ d.name }}" formaction="/devices/show">QR code</button>
 <button name="name" value="{{ d.name }}" formaction="/devices/remove" onclick="return confirm('Take '+this.value+' off the VPN? Its connection stops working at once.')">Remove</button></td></tr>
 {% endfor %}</tbody></table></div>{% endfor %}</form>{% endif %}{% endif %}
 {% if removed %}<p class="banner ok">{{ removed }} is off the VPN. Its connection no longer works.</p>{% endif %}
-<h2 id="add-computer">Add a computer</h2>
-{% if join %}{{ join_card(joining, join) }}{% endif %}
-<form method="post" action="/devices/computer-add" class="card">{{ tok }}
-<p class="muted small">A desktop, a laptop, a system on a portable disk: the network sees it run, puts its CA and its VPN
-on it, and updates it when you ask.</p>
-<label for="cn">Name</label><input id="cn" name="name" placeholder="annas-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
-<label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>A place on the VPN
-<span class="muted small">(its connection is set up on it, and kept)</span></span></label>
-{% if groups %}<label for="cg">Who is it for?</label><select id="cg" name="group">
-{% for g in groups %}<option value="{{ g }}" {% if g == default_group %}selected{% endif %}>{{ g }}</option>{% endfor %}</select>
-<p class="muted small">A pentest system: a group of its own, out to the Internet and nothing at home.</p>{% endif %}
-<label class="check"><input type="checkbox" name="split" value="full"><span>Everything through the VPN
-<span class="muted small">(without it, only the network goes through it and its Internet stays as it is)</span></span></label>
-<div class="actions"><button class="primary">Add it</button></div></form>
+<span id="add-computer"></span>{% if join %}{{ join_card(joining, join) }}{% endif %}
 {% if clients %}<h2 id="computers">Computers that report</h2>
 <p class="muted small">People's computers with the network's agent on them: it tells this page every minute how the
 computer is. A computer is its installed system: a system on a portable disk shows the machine it runs on now.</p>
@@ -1265,7 +1238,7 @@ computer is. A computer is its installed system: a system on a portable disk sho
 <button title="A new one-time code for Kiwi Agent on it: for one that has not joined, or whose agent is too old to renew itself">Join code</button></form></td></tr>
 {% endfor %}</tbody></table></div>{% endif %}
 <details><summary>Lost device</summary><p class="muted">Remove it here. From that moment it cannot reach
-your network, even with the WireGuard app still on it.</p></details>
+your network, even with its config still in Kiwi or the WireGuard app on it.</p></details>
 {% endblock %}""",
 
     "backups.html": """{% extends "base.html" %}{% block main %}
@@ -1410,7 +1383,7 @@ ticked above.</p></div>{% else %}<p class="muted" style="margin:6px 0 0">Who of 
 <a href="/federation">Linked networks</a>.</p>{% endif %}
 </div>{% endfor %}
 <div class="card"><label for="new">A new group</label><p class="muted" style="margin:0 0 4px">A name like kids or
-work. A device joins it under <a href="/devices">Add a phone or laptop</a>.</p>
+work. A device joins it under <a href="/add">Add a phone or computer</a>.</p>
 <input id="new" name="new" placeholder="kids" pattern="[a-z0-9][a-z0-9-]*">
 <label for="newlan">At home: its subnet</label><p class="muted" style="margin:0 0 4px">Empty: a group of the VPN. A subnet
 (192.168.20.0/24: a guest Wi-Fi, a VLAN) makes a group of the home network: each machine keeps it itself.</p>
@@ -1500,8 +1473,10 @@ onsubmit="return confirm('Remove {{ name }}? It can no longer open the network.'
 onsubmit="return confirm('Delete the store as it was before the move? The old keys open it.')">{{ tok }}
 The store as it was before the move to combined keys is kept beside it. <button class="small">Delete it</button></form>{% endif %}
 <h2>Add a computer</h2>
-{% if invite %}<div class="card"><ol><li>On the new computer, open <strong>Kiwi Server</strong>.</li>
-<li>Choose <strong>Join a fleet</strong> and paste this link.</li></ol>
+<p class="muted small">A new phone or computer: <a href="/add">Add a phone or computer</a> gives it its VPN and, with <em>May manage the
+network</em>, this in one go.</p>
+{% if invite %}<div class="card"><ol><li>On the new computer, open <strong>Kiwi Server</strong> (on a phone: <strong>Kiwi</strong>, Run a network).</li>
+<li>Choose <strong>Join a network</strong> and paste this link.</li></ol>
 <pre id="inv">{{ invite }}</pre>
 {% if invite_qr %}<div class="qr">{{ invite_qr }}</div><p class="muted small">The same link as a picture, for a camera.</p>{% endif %}
 <button class="primary" onclick="navigator.clipboard.writeText(document.getElementById('inv').textContent);this.textContent='Copied'">Copy the link</button>
@@ -1837,7 +1812,7 @@ stopped until someone starts it. Your clicks are written down with your name.</p
 here you can see how they are, bring one up to date, add a phone to your VPN and let another computer help manage
 it. Version {{ version }}.</p>
 <h2>How do I…</h2><div class="card"><dl>
-<dt>…use my services on the go?</dt><dd><a href="/devices">Add your phone</a>, scan the code with the WireGuard app, switch the VPN on.</dd>
+<dt>…use my services on the go?</dt><dd><a href="/add?kind=phone">Add your phone</a>, scan its QR code in Kiwi on the phone (or, without Kiwi, in the WireGuard app), switch the VPN on.</dd>
 <dt>…fix a machine with a problem?</dt><dd>Open it from <a href="/">Home</a>, read what it says, then <em>Apply</em>. If it does not answer at all, check that it is on.</dd>
 <dt>…find the password of a service?</dt><dd>Open its machine from <a href="/">Home</a>. Its <em>Logins</em> list the
 user name of each service and show the password when you ask.</dd>
@@ -1876,6 +1851,81 @@ a restart closes them again. A thief with this machine's disk gets nothing reada
 {% endblock %}""",
 }
 
+
+# the fields every way of adding a device shares (addone.py): its group, with what that group may reach in
+# the Access rules page's words; what goes through its VPN; whether it may manage the network
+TEMPLATES["addbits.html"] = """{% macro group_field(groups, pick, id="a_group") %}{% if groups %}<label for="{{ id }}">Group{{ info(aw.GROUP_INFO) }}</label>
+<select id="{{ id }}" name="group" class="grp-pick">{% for g in groups %}<option value="{{ g.name }}" data-admin="{{ 1 if g.admin else 0 }}"
+{%- if g.name == pick %} selected{% endif %}>{{ g.name }}{% if g.says %}: {{ g.says }}{% endif %}</option>{% endfor %}</select>{% endif %}{% endmacro %}
+{% macro traffic_field(pick="everything", name="traffic") %}<label>Traffic through the VPN{{ info(aw.TRAFFIC_INFO) }}</label>
+<div class="pair">{% for k, label in aw.TRAFFIC_CHOICES %}<label class="check"><input type="radio" name="{{ name }}" value="{{ k }}"{% if k == pick %} checked{% endif %}><span>{{ label }}</span></label>{% endfor %}</div>{% endmacro %}
+{% macro manage_field(on, words) %}<label class="check"><input type="checkbox" name="manage" value="yes" class="manage"{% if on %} checked{% endif %}>
+<span>May manage the network{{ info(words) }}</span></label>{% endmacro %}
+{% macro qr_steps(name, qr, for_kiwi=True) %}<ol>{% if for_kiwi %}<li>{{ aw.KIWI_VPN }}</li>{% else %}<li>On the computer: import the file into the WireGuard app or NetworkManager (below).</li>
+<li>Or on a phone: {{ aw.KIWI_VPN[0]|lower }}{{ aw.KIWI_VPN[1:] }}</li>{% endif %}</ol>
+{% if qr %}<div class="qr">{{ qr }}</div>{% else %}<p class="warn">No QR code could be made here; use the file.</p>{% endif %}
+<p class="muted small">{{ aw.WITHOUT_KIWI }}</p>{% if for_kiwi %}<p class="muted small">{{ aw.ANDROID_VPN }}</p>{% endif %}{% endmacro %}
+{% macro pick_script() %}<script>document.querySelectorAll("form").forEach(function(f){var g=f.querySelector("select.grp-pick"),m=f.querySelector("input.manage");
+if(!g||!m)return;var touched=false;m.addEventListener("change",function(){touched=true});
+g.addEventListener("change",function(){if(!touched)m.checked=g.selectedOptions[0].dataset.admin==="1"})})</script>{% endmacro %}"""
+
+# Add a phone or computer: what it is, then only what that kind needs (addone.py, the owner 8 Dec 2026)
+TEMPLATES["addone.html"] = """{% extends "base.html" %}{% block main %}{% from "addbits.html" import group_field, traffic_field, manage_field, qr_steps, pick_script with context %}
+<style>.addone .pair{display:flex;gap:18px;flex-wrap:wrap}.addone .pair .check{margin:2px 0}
+.addone:has(input.manage:checked) .traffic{display:none}.qr.big svg{width:320px;height:320px}</style>
+<p><a href="/devices">← Devices</a></p>
+<h1>Add a phone or computer</h1>
+<ol class="steps"><li class="{{ "on" if not kind }}">{{ aw.ASK.kind }}</li>{% if kind == "pc" %}<li class="{{ "on" if not way }}">{{ aw.ASK.way }}</li>{% endif %}
+<li class="{{ "on" if (kind == "phone" or way) and not made }}">{{ aw.ASK.what }}</li><li class="{{ "on" if made }}">Its code</li></ol>
+{% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
+{% if made %}
+{% if made.link %}<div class="card"><h2 style="margin-top:0">{{ made.name }}: its QR code</h2>
+<p>{{ aw.KIWI_JOIN }}</p><div class="qr big">{{ qr }}</div>
+<p>It puts {{ made.name }} on the VPN and makes it a computer that manages the network, in one go.{% if not made.vpn %}
+The network has no VPN yet: the phone joins on your home Wi-Fi.{% endif %}</p>
+<p class="muted small">It works once, for fifteen minutes. Whoever scans it gets in as {{ made.name }}: do not send it around.</p>
+<p class="muted small">{{ aw.ANDROID_VPN }}</p>
+<details><summary>The same as a link</summary><pre id="pl">{{ made.link }}</pre>
+<button type="button" onclick="navigator.clipboard.writeText(document.getElementById('pl').textContent);this.textContent='Copied'">Copy the link</button></details>
+<div class="actions"><a class="btn" href="/devices">Devices</a><a class="btn" href="/add">Add another</a></div></div>
+{% else %}<div class="card"><h2 style="margin-top:0">{{ made.name }} is ready</h2>
+{{ qr_steps(made.name, qr, made.kind == "phone") }}
+<form method="post" action="/devices/download">{{ tok }}<input type="hidden" name="name" value="{{ made.name }}"><button>Download {{ made.name }}.conf</button></form>
+<p class="warn small">Whoever has this code or file is on your VPN as {{ made.name }}. Do not send it around.</p></div>
+{% if made.invite %}{{ invite_card(made.name, made.invite) }}{% endif %}{% endif %}
+{% elif not kind %}<div class="tiles">{% for k, title, text in aw.KINDS %}<a class="tile" href="/add?kind={{ k }}"><b>{{ title }}</b><span>{{ text }}</span></a>{% endfor %}</div>
+<p class="muted small" style="margin-top:14px">A server, a board or a router for the network: <a href="/machines/add">Add a machine</a>.
+A computer that is on your VPN already and should manage the network too: <a href="/controllers">Controllers, Add a computer</a>.</p>
+{% elif kind == "pc" and not way %}<p class="muted"><a href="/add">PC or laptop</a></p>
+<div class="tiles">{% for k, title, text in aw.PC_WAYS %}<a class="tile" href="/add?kind=pc&amp;way={{ k }}"><b>{{ title }}</b><span>{{ text }}</span></a>{% endfor %}</div>
+{% elif kind == "phone" %}<p class="muted"><a href="/add">Smartphone</a></p>
+<form method="post" action="/add/phone" class="card addone">{{ tok }}
+<label for="a_name">Name</label><input id="a_name" name="name" value="{{ name }}" placeholder="annas-phone" pattern="[a-z0-9][a-z0-9-]*" maxlength="28" required>
+{{ group_field(groups, pick) }}
+{{ manage_field(manage_on, aw.MANAGE_INFO_PHONE) }}
+<div class="traffic">{{ traffic_field() }}<p class="muted small" style="margin:0">A phone that may manage the network is not asked: the Kiwi app changes it itself.</p></div>
+{% if alone %}<p class="muted small">The network has no master yet, so no VPN: the phone joins on your home Wi-Fi, and its VPN comes with a master.</p>{% endif %}
+<div class="actions"><button class="primary">Make its QR code</button></div></form>{{ pick_script() }}
+{% elif way in ("desktop", "managed") %}<p class="muted"><a href="/add">PC or laptop</a> · <a href="/add?kind=pc">{{ way_title }}</a></p>
+<form method="post" action="/devices/computer-add" class="card addone">{{ tok }}<input type="hidden" name="back" value="add">
+<input type="hidden" name="managed" value="{{ "yes" if way == "managed" else "" }}"><input type="hidden" name="way" value="{{ way }}">
+<p class="muted small" style="margin-top:0">{{ way_text }}</p>
+<label for="cn">Name</label><input id="cn" name="name" value="{{ name }}" placeholder="annas-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
+<label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>A place on the VPN{{ info("Its connection is set up on it by the network's agent, and kept.") }}</span></label>
+{{ group_field(groups, pick, "cg") }}{% if groups %}<p class="muted small" style="margin:2px 0 0">A pentest system: a group of its own, out to the Internet and nothing at home.</p>{% endif %}
+{{ traffic_field() }}
+{% if way == "desktop" %}{{ manage_field(false, aw.MANAGE_INFO_PC) }}{% endif %}
+<p class="muted small">Then its join code for Kiwi Agent on it, and its install media if it gets its system from the network.</p>
+<div class="actions"><button class="primary">Add it</button></div></form>
+{% elif way == "vpn" %}<p class="muted"><a href="/add">PC or laptop</a> · <a href="/add?kind=pc">Only its VPN</a></p>
+<form method="post" action="/add/vpn" class="card addone">{{ tok }}
+<label for="vn">Name</label><input id="vn" name="name" value="{{ name }}" placeholder="work-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
+{{ group_field(groups, pick, "vg") }}
+{{ traffic_field() }}
+{{ manage_field(false, aw.MANAGE_INFO_PC) }}
+<div class="actions"><button class="primary">Add it</button></div></form>{{ pick_script() }}
+{% endif %}
+{% endblock %}"""
 
 # a machine's page: what a person types to get into each of its services. The rows come from
 # `list --porcelain`, which has no passwords; one is fetched from /api/hosts/<name>/logins
@@ -2339,6 +2389,21 @@ def make_app(control: Control):
             '<p class="muted small">It works once, within a day. Whoever uses it makes their computer this one: '
             'do not send it around.</p></div>' % (esc(name), esc(page), esc(key), esc(code)))
     env.globals.update(join_card=join_card)
+
+    def invite_card(name, link):
+        """The invite a computer that may manage the network joins with, as the page shows it: the link to paste
+        into Kiwi Server there, and the same as a picture."""
+        esc = markupsafe.escape
+        svg = control.qr_svg(link)
+        return markupsafe.Markup(
+            '<div class="card"><h2 style="margin-top:0">%s: its invite</h2>'
+            '<p>In <strong>Kiwi Server</strong> on %s: <em>Join a network</em>, and paste this link, once its VPN is on.</p>'
+            '<pre id="inv">%s</pre>%s<p><button type="button" class="primary" onclick="navigator.clipboard.writeText('
+            'document.getElementById(\'inv\').textContent);this.textContent=\'Copied\'">Copy the link</button></p>'
+            '<p class="muted small">It works once, for fifteen minutes, and lets %s manage the network. A new one: '
+            '<a href="/controllers">Controllers, Add a computer</a>.</p></div>'
+            % (esc(name), esc(name), esc(link), ('<div class="qr">%s</div>' % svg) if svg else "", esc(name)))
+    env.globals.update(invite_card=invite_card, aw=addone)
 
     def info(text):
         """An info mark beside a term: what it means, on hover or a tap, so the term itself stays the real one
@@ -3240,7 +3305,48 @@ def make_app(control: Control):
                     w=w, error=q.get("error"), router=router,
                     part_groups=addflow.parts(schema.get("modules")), starts=addflow.starts(schema.get("roles")),
                     presets=setupmod.PRESETS, hosters={p.id: p.name for p in providersmod.PROVIDERS.values()},
-                    groups=sorted(info.get("groups") or {}), default_group=info.get("default_group"))
+                    groups=sorted(info.get("groups") or {}), default_group=info.get("default_group"),
+                    group_rows=control.group_choices() if kind == "desktop" else [])
+
+    def add_one_page(request, **kw):
+        """Add a phone or computer (addone.py): what it is, then only what that kind needs, then its code."""
+        q = request.query_params
+        kind = kw.pop("kind", None) or (q.get("kind") if q.get("kind") in [k for k, _t, _x in addone.KINDS] else "")
+        way = kw.pop("way", None) or (q.get("way") if kind == "pc" and q.get("way") in [k for k, _t, _x in addone.PC_WAYS] else "")
+        groups = control.group_choices() if kind and not kw.get("made") else []
+        pick = kw.pop("group", "") or (control.fleet_info() or {}).get("default_group") or ""      # never one with the admin pages
+        title, text = next(((t, x) for k, t, x in addone.PC_WAYS if k == way), ("", ""))
+        return page("addone.html", request, "/devices", kind=kind, way=way, groups=groups, pick=pick,
+                    manage_on=kind == "phone" and addone.opens_admin(groups, pick), way_title=title, way_text=text,
+                    error=kw.pop("error", None) or q.get("error"), name=kw.pop("name", ""), **kw)
+
+    @app.get("/add")
+    def add_one_get(request: Request):
+        if not user(request):
+            return login_page()
+        return add_one_page(request)
+
+    @app.post("/add/{what}")
+    async def add_one_post(request: Request, what: str):
+        """A smartphone (`phone`) or a PC with only its VPN (`vpn`), from Add a phone or computer. The desktops
+        go to /devices/computer-add, as before."""
+        form = await request.form()
+        u = posted(request, str(form.get("csrf", "")))
+        if not u:
+            return login_page()
+        if what not in ("phone", "vpn"):
+            return RedirectResponse("/add", status_code=303)
+        kind, way = ("phone", "") if what == "phone" else ("pc", "vpn")
+        name, group = str(form.get("name") or "").strip().lower(), str(form.get("group") or "")
+        try:
+            made = await run_in_threadpool(control.add_one, what, name, group, form.get("manage") == "yes",
+                                           str(form.get("traffic") or "everything"), u, base_url(request))
+        except KiwiError as e:
+            return add_one_page(request, kind=kind, way=way, error=str(e), name=name, group=group)
+        if made.get("config") and wgeasy.own_key(made["config"]):
+            return devices_page(request, own=wgeasy.OWN_KEY % made["name"])
+        return add_one_page(request, kind=kind, way=way, made=made,
+                            qr=markupsafe.Markup(control.qr_svg(made.get("link") or made.get("config") or "")))
 
     def ticked(form):
         """The parts ticked in Add a machine's picker, those a node may run; None: the start's own
@@ -4615,15 +4721,25 @@ def make_app(control: Control):
 
     @app.post("/devices/{what}")
     def devices_do(request: Request, what: str, name: str = Form(""), group: str = Form(""), csrf: str = Form(""),
-                   split: str = Form(""), vpn: str = Form(""), back: str = Form("")):
+                   split: str = Form(""), vpn: str = Form(""), back: str = Form(""), traffic: str = Form(""),
+                   managed: str = Form(""), manage: str = Form(""), way: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
         name = name.strip().lower()
         try:
-            if what == "computer-add":          # a person's computer: the command that puts its agent on it
+            if what == "computer-add" and back == "add":    # Add a phone or computer: a desktop, a managed desktop
+                kind = "managed" if managed == "yes" else "desktop"
                 try:
-                    _command, _link, code = control.add_computer(name, vpn=vpn == "yes", group=group, full=split == "full", user=u)
+                    made = control.add_one(kind, name, group, manage == "yes", traffic or "everything", u, base_url(request),
+                                           vpn=vpn == "yes")
+                except KiwiError as e:
+                    return add_one_page(request, kind="pc", way=kind, error=str(e), name=name, group=group)
+                return desktop_page(request, name, join=made["join_code"], invite=made.get("invite"))
+            if what == "computer-add":          # a person's computer: the command that puts its agent on it
+                full = traffic != "network" if traffic else split == "full"
+                try:
+                    _command, _link, code = control.add_computer(name, vpn=vpn == "yes", group=group, full=full, user=u)
                 except KiwiError as e:
                     if back == "desktop":       # from Add a machine: back to its step
                         return back_to_add("desktop", "desktop", error=str(e))
@@ -4646,8 +4762,7 @@ def make_app(control: Control):
                 if row is None:
                     raise KiwiError("There is no device called %s." % name)
                 config = control.set_device_split(name, not row["split"], u)
-                through = ("Everything of %s goes through the VPN now" % name if row["split"]
-                           else "Only the network goes through %s's VPN now" % name)
+                through = "Traffic through the VPN of %s is now: %s" % (name, "Everything" if row["split"] else "Only the network")
                 if wgeasy.own_key(config or ""):    # its key is on the phone: no code to scan, no file without it
                     return devices_page(request, own=wgeasy.OWN_KEY % name, through=through)
                 return devices_page(request, config=config, shown=name, qr=markupsafe.Markup(control.qr_svg(config or "")),
@@ -4718,6 +4833,49 @@ def make_app(control: Control):
             return JSONResponse({"error": "the master made no config for %s" % name}, status_code=502)
         return JSONResponse({"name": name, "config": config, "qr": "" if key else control.qr_svg(config),
                              "dns_search": split_domains() if split else ""}, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/add")
+    def api_add_kinds(request: Request):
+        """What Add a phone or computer offers (addone.py): {kinds, pc_ways, groups: [{name, says, admin, default}],
+        default_group, vpn}. `says`: what the group may reach, in the Access rules page's words; `admin`: it opens the
+        admin pages (only such a group may manage the network); `vpn`: the network has a VPN (a master)."""
+        if not bearer(request) and not user(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        info = control.fleet_info() or {}
+        return {"kinds": [{"kind": k, "title": t, "text": x} for k, t, x in addone.KINDS],
+                "pc_ways": [{"kind": k, "title": t, "text": x} for k, t, x in addone.PC_WAYS],
+                "groups": control.group_choices(), "default_group": info.get("default_group") or "", "vpn": control.has_vpn()}
+
+    @app.post("/api/add")
+    async def api_add(request: Request):
+        """{kind, name, group, manage, traffic, vpn} -> what Add a phone or computer gives (control.add_one):
+        kind phone + manage: {link, qr, until, vpn}: the one QR code for the Kiwi app (addone.phone_link);
+        kind phone or vpn: {config, qr, dns_search} (its private key inside: shown once); kind desktop or managed:
+        {join_code}; with manage on vpn or desktop also {invite, invite_qr}. `traffic`: everything (the default) or
+        network. 409: the name is taken; 400: anything else, said."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {kind, name, group, manage, traffic}"}, status_code=400)
+        try:
+            made = await run_in_threadpool(control.add_one, str(body.get("kind") or ""), str(body.get("name") or ""),
+                                           str(body.get("group") or ""), body.get("manage") is True,
+                                           str(body.get("traffic") or "everything"), who, base_url(request),
+                                           vpn=body.get("vpn") is not False)
+        except KiwiError as e:
+            taken = util.named(e, "device-exists", "exists already") or util.named(e, "computer-exists", "manages the network already")
+            return JSONResponse({"error": str(e)}, status_code=409 if taken else 400)
+        out = dict(made)
+        if made.get("link"):
+            out["qr"] = control.qr_svg(made["link"])
+        elif made.get("config"):
+            out["qr"] = "" if wgeasy.own_key(made["config"]) else control.qr_svg(made["config"])
+            out["dns_search"] = split_domains() if made.get("split") else ""
+        if made.get("invite"):
+            out["invite_qr"] = control.qr_svg(made["invite"])
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
     # the computers that manage the network, as the Computers page lists them: names and the page's words, no keys
     CONTROLLER_WORDS = {"control": "this machine (your password)", "recovery": "your recovery key, on paper",

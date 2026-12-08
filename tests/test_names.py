@@ -407,6 +407,11 @@ class TestNames(unittest.TestCase):
         node = types.SimpleNamespace(locked=lambda: False, devices=lambda: ["annas-phone"])
         self.assertEqual(self.raised(controlmod.Control.add_device, node, "annas-phone"), "device-exists")
 
+    def test_computer_exists(self):
+        node = types.SimpleNamespace(locked=lambda: False, devices=lambda: [], controllers=lambda: [("annas-phone", "age1x")])
+        self.assertEqual(self.raised(controlmod.Control.phone_code, node, "https://control.papaya.home", "annas-phone"),
+                         "computer-exists")
+
     def test_no_such_device(self):
         node = types.SimpleNamespace(locked=lambda: False, devices=lambda: [])
         self.assertEqual(self.raised(controlmod.Control.set_device_split, node, "annas-phone", True), "no-such-device")

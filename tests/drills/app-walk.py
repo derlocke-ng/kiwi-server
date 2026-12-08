@@ -243,6 +243,38 @@ def script(win):
                                            % (go.get_label(), go.get_sensitive(), notes))
                     area.nav.pop()
                     yield 300
+                    # Add a phone or computer: what it is first, then only what that kind needs (the owner, 8 Dec 2026)
+                    at("Devices: Add a phone or computer")
+                    area.add_one()
+                    yield from settled(400)
+                    kinds = [x.get_title() for x in walk(area.nav.get_visible_page()) if isinstance(x, Adw.ActionRow)]
+                    if kinds != ["Smartphone", "PC or laptop"]:
+                        raise RuntimeError("Add a phone or computer offers %s" % kinds)
+                    area.show_form("phone")
+                    yield from settled(900)         # (the groups' words come from `access --porcelain`)
+                    names = [area.group.get_model().get_string(i) for i in range(area.group.get_model().get_n_items())]
+                    if area.group.get_title() != "Group" or not any(n.startswith("admins: ") and "admin pages" in n for n in names):
+                        raise RuntimeError("a smartphone's Group offers %s" % names)
+                    if area.manage.get_active() or not area.traffic.get_visible():
+                        raise RuntimeError("a smartphone in the default group may manage the network: %s" % area.manage.get_active())
+                    area.group.set_selected(area.groups.index("admins"))
+                    yield 200
+                    if not area.manage.get_active() or area.traffic.get_visible():
+                        raise RuntimeError("a smartphone in admins: may manage %s, traffic asked %s"
+                                           % (area.manage.get_active(), area.traffic.get_visible()))
+                    area.add_one("pc")
+                    yield from settled(400)
+                    ways = [x.get_title() for x in walk(area.nav.get_visible_page()) if isinstance(x, Adw.ActionRow)]
+                    if ways != ["Desktop", "Managed desktop", "Only its VPN"]:
+                        raise RuntimeError("PC or laptop offers %s" % ways)
+                    area.add_computer_page(managed=True)
+                    yield from settled(400)
+                    form = area.nav.get_visible_page()
+                    if not any(isinstance(x, Adw.SwitchRow) and x.get_title() == "A managed desktop" and x.get_active() for x in walk(form)) \
+                            or not any(isinstance(x, Adw.ComboRow) and x.get_title() == "Traffic through the VPN" for x in walk(form)):
+                        raise RuntimeError("a managed desktop's form: %s" % [x.get_title() for x in walk(form) if isinstance(x, Adw.PreferencesRow)])
+                    area.nav.pop_to_tag("devices")
+                    yield 300
 
     for typed, lands in (("time zone", "defaults"), (node, node), ("recov", ":recovery"), ("%s hist" % node[:3], node)):
         at("Find: %r" % typed)                  # Ctrl+K: one field for a machine, an area, a part, a setting, something to do

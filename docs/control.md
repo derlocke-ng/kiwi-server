@@ -13,7 +13,7 @@ that booted. The page:
 | **Machines** | every machine in a table by site, with a filter; add a machine; update everything |
 | **Services** | every service in one table: whether it works and its last 90 days, how fast it answers, where it is open (VPN, Internet, Tor: the badge copies the address), and under its name **Settings** (what kiwi-server sets for it) and **Admin page** (the app's own, for what is inside it) |
 | **A machine** | what it is, how busy and how full it is, what runs on it; Check now, Preview, Apply, each with what it does |
-| **Devices** | add a phone or laptop to the VPN: a QR code for the WireGuard app and the config to download; *Only the network through the VPN* makes a split config (see [Joining the mesh](network.md#joining-the-mesh)) |
+| **Devices** | the phones, tablets and laptops on the VPN, with *Change* (*Traffic through the VPN*: *Everything* or *Only the network*, a split config, see [Joining the mesh](network.md#joining-the-mesh)) and *Remove*; the people's computers that report; *Add a phone or computer* (below) |
 | **Accounts** | with the accounts module: requests to accept or deny, invite codes, the accounts and their password links, which services sign people in with them; Jabber's sign-up page too; [erase a person everywhere](#erase-a-person-everywhere) |
 | **Linked networks** | from Home: what other networks may reach here, and whether this network leaves to the Internet through one of them |
 | **Backups** | when each machine was last saved and where; bring a part of a machine back from a snapshot; fetch a copy of the network itself, or save one on the machines |
@@ -386,13 +386,46 @@ A stolen disk alone opens nothing; a thief would also need to reach the ring
 on your network, the same trade your encrypted disks make. The app's control
 dialog offers this as "After a power cut".
 
+## Add a phone or computer
+
+One button on Home and on Devices, **Add a phone or computer**, asks first what the
+new thing is, and then only what that kind needs. The desktop app has the same steps
+(Devices, *Add a phone or computer…*), and so has the API (`/api/add`, below).
+
+- **Smartphone.** Its name, its *Group* and *May manage the network*. Each group says
+  what it may reach, in the words of *Access rules*. *May manage the network* is ticked
+  by itself for a group that opens the admin pages (the control page is one of them),
+  and it can only be ticked for such a group: a phone in another group could not reach
+  the control page over the VPN.
+  - Ticked: the page shows one QR code. In Kiwi on the phone, *Run a network*, scan it.
+    It puts the phone on the VPN and joins it as a computer that manages the network,
+    in one go and from anywhere. *Traffic through the VPN* is not asked: the Kiwi app
+    changes it itself. How the one code works: [phone-vpn.md](design/phone-vpn.md#one-qr-code).
+  - Not ticked: *Traffic through the VPN* (*Everything*, or *Only the network*: for a
+    laptop at home that keeps its own Internet), then the device's QR code. In Kiwi on the
+    phone: *More*, *VPN* (or *VPN* on its start screen), *Scan a device's QR code*. A phone
+    or computer without Kiwi (an iPhone, a laptop) uses the WireGuard app or the file.
+- **PC or laptop**, then how it is looked after:
+  - *Desktop*: the network's agent on it keeps its VPN, the network's CA, its disk and its
+    updates; its person is its admin. Then its join code for *Kiwi Agent*, as under
+    [People's computers](machines.md#peoples-computers).
+  - *Managed desktop*: the same, as a company's computer whose people log in with the
+    network's accounts.
+  - *Only its VPN*: its config to import, and nothing else.
+  - A desktop and a computer with only its VPN can also get *May manage the network*:
+    its page then shows an invite link for Kiwi Server on it, as below.
+
+The earlier ways stay: the device and computer forms are the steps of this flow, and
+**Controllers**, **Add a computer** still makes an invite for a computer that is on the
+VPN already.
+
 ## More computers
 
 1. On the page: **computers**, **Add a computer**. Copy the link (it works once, for
    fifteen minutes). Or in Kiwi Server on a computer that has the network: menu,
    **Use another computer…**, **Add a computer** (`kiwi-server control invite <fleet>`).
    Both show the link as a QR code too.
-2. On the new computer, in Kiwi Server: **Join a fleet**, paste the link. A link
+2. On the new computer, in Kiwi Server: **Join a network**, paste the link. A link
    copied a moment ago is filled in already.
 
 That is all: the computer makes its own key (in its keyring), checks that the
@@ -432,6 +465,8 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/devices/{name}` | a device's config: `{name, config, split, sum}`. `config` holds its private key; `sum` changes with the config, so the Kiwi app sees when to take it again |
 | `PUT /api/devices/{name}` | `{split}`: only the network through the device's VPN, or everything, as *Change* on the Devices page; gives the same as `GET` |
 | `DELETE /api/devices/{name}` | takes a device off the VPN (a lost phone); the master forgets its key at once |
+| `GET /api/add` | what *Add a phone or computer* offers: `kinds` (phone, pc), `pc_ways` (desktop, managed, vpn), `groups` (`name`, `says`: what the group may reach in the words of *Access rules*, `admin`: it opens the admin pages, `default`), `default_group`, and `vpn` (the network has a master) |
+| `POST /api/add` | adds a phone or computer, as the page's flow: `{kind, name, group, manage, traffic, vpn}` with `kind` one of `phone`, `vpn` (a PC with only its VPN), `desktop`, `managed`, and `traffic` `everything` (the default) or `network`. A phone with `manage: true` gives `{link, qr, until, vpn}`: its one QR code ([phone-vpn.md](design/phone-vpn.md#one-qr-code)). `phone` and `vpn` give `{config, qr, dns_search}` (the private key inside, shown this once); `desktop` and `managed` give `{join_code}`; `manage: true` on `vpn` or `desktop` adds `{invite, invite_qr}`. `manage` needs a group that opens the admin pages (400 with the reason); a name that is taken gives 409 |
 | `GET /api/settings?host=NAME` | the settings form of a machine, or without `host` of the defaults: its groups and fields as the page shows them (`name`, `type`, `label`, `value`, `inherited`, `set`, `options`, `help`); a secret field says only whether it is set |
 | `POST /api/settings` | `{host, values: {field: value}, clear: [secret fields], apply}` gives `{saved, job}`: the same checks as the page, only what changed is written, `""` puts a field back to the defaults, a module list is a list of names; with `apply: true` the machines the change reaches are applied as a job. A wrong value gives 400 with `wrong: {field: why}` |
 | `GET /api/access` | who may reach what, as the page shows it: `master`, `who` (each group and linked network with `kind`, `reach`, `peers`, `internet`, `admin`), `machines` |

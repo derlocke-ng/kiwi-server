@@ -144,6 +144,22 @@ def words(reach):
     return ", ".join({"nodes": "every node", "apps": "every app"}.get(e, e) for e in reach)
 
 
+def group_words(row):
+    """What a VPN group may reach, in a line beside its name where a device is added: the Access rules
+    page's words (`words`), with "admin pages" when its admin switch is on and "not the other devices"
+    when its peers switch is off; a group that reaches nothing of the network says where its Internet
+    goes. `row`: a "group" row of `view` (reach, admin, peers, internet)."""
+    reach = list(row.get("reach") or [])
+    if not reach:
+        return "nothing of the network" + (", only the Internet through the VPN" if row.get("internet", True) else "")
+    out = [words(reach)]
+    if row.get("admin"):
+        out.append("admin pages")
+    if not row.get("peers", True):
+        out.append("not the other devices")
+    return ", ".join(out)
+
+
 def _loose(reach, found, domain, group, partners=()):
     """What the file says, in short form where it can be read; the rest as written."""
     out = []

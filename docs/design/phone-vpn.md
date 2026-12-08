@@ -65,6 +65,51 @@ tunnel WAN or not is a kiwi one usually."
 - The page and the app show no QR code and no file for such a device: "NAME made its own key; its
   config is on the phone." The API's answer stays as above: the Kiwi app needs it.
 
+## One QR code
+
+The owner, 8 December 2026: adding a phone took two places (*Add a phone or laptop* for its
+VPN, then *Add a computer* for the invite). Now *Add a phone or computer*, *Smartphone*,
+*May manage the network* makes one QR code that does both.
+
+The problem it solves: before the phone has the VPN, it cannot reach the control node.
+The control page answers on the VPN, and at home on the LAN only. So the code carries
+a one-time VPN config besides the invite:
+
+```text
+https://control.HOST/#join=CODE&as=NAME&group=GROUP&vpn=CONFIG
+```
+
+- `join`: the invite, as *Add a computer* makes it. It works once, for fifteen
+  minutes; its last part names the network's CA.
+- `as`: the name the phone joins as, and the name of its own place on the VPN.
+- `group`: the group its own place on the VPN goes into.
+- `vpn`: a WireGuard config for a one-time place on the VPN, `NAME-join`, made by
+  the masters: only the network goes through it, in the same group. It is compressed
+  with zlib and written in base64url without padding. A network without a master has
+  no VPN: then `vpn` is left out, and the phone joins on the home Wi-Fi.
+
+Everything after the `#` stays on the phone: a browser never sends it. The whole code
+fits one QR code (about 650 characters with two masters).
+
+What the Kiwi app does with it (to be built in kiwi-app; until then the code is
+refused there and the earlier ways stay):
+
+1. Start its VPN with the one-time config.
+2. Join over it: `GET /api/ca`, check the CA against the invite, `POST /api/join`
+   with `{code, name, key}`. An empty name takes `as`.
+3. Log in (`POST /api/controller/hello`), make its own WireGuard key and its own place:
+   `POST /api/devices` with `{name, group, public_key}`, everything through the VPN.
+4. Switch its VPN to its own config, then take the one-time place off:
+   `DELETE /api/devices/NAME-join`.
+
+The control node takes the one-time place off by itself as well: when the invite runs
+out unused, and an hour after the join (`sweep_phone_codes` in its timer). Several
+invites can be out at once: a phone's code does not void a laptop's invite. Three
+wrong codes void every invite that is out.
+
+A phone that may not manage the network gets the device's QR code as before: in Kiwi,
+*More*, *VPN*, *Scan a device's QR code*, or in the WireGuard app.
+
 ## Open
 
 - Between a key given and wg-easy's next start, a change on wg-easy's own page writes the old key

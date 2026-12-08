@@ -4704,6 +4704,27 @@ def cmd_control(args):
             n = controlsync.pull_dir(fleet_dir, fleet_name, folder, args.force, key, keep=getattr(args, "keep", None))
             util.say("nothing new there: this copy is newer, kiwi-server control push %s sends it" % fleet_name if n is None else "%d files from %s: this copy is the folder's" % (n, folder) if n else "in step with %s" % folder)
         return
+    if args.action == "add":            # Add a phone or computer, made by the control node (addone.py)
+        kind, name = args.link, (args.more or [""])[0]
+        if kind not in ("phone", "vpn", "desktop", "managed") or not name:
+            raise KiwiError("control add FLEET phone|vpn|desktop|managed NAME [--group G] [--manage] [--traffic network]")
+        out = controlsync.add_api(fleet_dir, kind, name, args.group or "", args.manage, args.traffic, key)
+        if args.porcelain:
+            print(json.dumps(out))
+            return
+        if out.get("link"):
+            util.say("%s: in Kiwi on the phone, Run a network, and scan this. It works once, for fifteen minutes" % out["name"])
+            print(out["link"])
+        elif out.get("config"):
+            util.say("%s: its VPN config (its private key inside: keep it to yourself)" % out["name"])
+            print(out["config"])
+        if out.get("join_code"):
+            util.say("%s: its join code, for Kiwi Agent on it" % out["name"])
+            print(out["join_code"])
+        if out.get("invite"):
+            util.say("%s: its invite, for Kiwi Server on it (Join a network). It works once, for fifteen minutes" % out["name"])
+            print(out["invite"])
+        return
     if args.action == "invite":
         from . import qr
         link = controlsync.invite_api(fleet_dir, key)
@@ -8282,10 +8303,13 @@ USAGE = """kiwi-server — scripts, configs and unattended ISOs for Kiwi Network
   kiwi-server accounts <fleet> invite|requests|accept|deny|create|link|list|delete …
                                                 the network's accounts: invite codes, requests, accounts, password links
   kiwi-server signup serve|invite|requests|…    the accounts' sign-up page, in the accounts module's container
-  kiwi-server qr <file> [--png|--svg]           a device's config as a QR code for the WireGuard app
+  kiwi-server qr <file> [--png|--svg]           a device's config as a QR code for Kiwi's VPN or the WireGuard app
   kiwi-server control push|pull <fleet>         the fleet to the control node, or back (encrypted)
   kiwi-server control join <fleet> <link>       this computer joins a fleet with an invite link from the control page
   kiwi-server control invite <fleet>            makes that link here, for one more computer
+  kiwi-server control add <fleet> phone|vpn|desktop|managed <name> [--group G] [--manage] [--traffic network]
+                                                add a phone or computer through the control node (a phone that may
+                                                manage the network: one QR code for the Kiwi app)
   kiwi-server control push|pull|join <fleet> --dir FOLDER
                                                 the same through a synced folder (Nextcloud, …);
                                                 then control requests|accept|deny <fleet> [name]
@@ -8559,12 +8583,17 @@ def build_parser():
     s.add_argument("--svg", action="store_true", help="an SVG image on standard output")
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
-                                      "watch", "ack", "order", "orders"])
+                                      "watch", "ack", "order", "orders", "add"])
     s.add_argument("fleet")
     s.add_argument("link", nargs="?", help="join: the invite link from the control page; accept, deny: the computer's name; "
                                            "run: the action (apply, update, status, plan, check, backup …); ack: the emergency; "
                                            "order, orders: the machine")
-    s.add_argument("more", nargs="*", help="run: the machines; order: restart|start|stop SERVICE, or update")
+    s.add_argument("more", nargs="*", help="run: the machines; order: restart|start|stop SERVICE, or update; add: the name")
+    s.add_argument("--group", help="add: the VPN group of the phone or computer")
+    s.add_argument("--manage", action="store_true", help="add: it may manage the network too (a phone: one QR code for "
+                                                         "the Kiwi app; a computer: an invite for Kiwi Server)")
+    s.add_argument("--traffic", choices=["everything", "network"], default="everything",
+                   help="add: what goes through its VPN (a phone that may manage the network: the Kiwi app sets it)")
     s.add_argument("--part", metavar="NAME", help="run: the part (move, switch), the container (service) or the ring the action is for")
     s.add_argument("--at", metavar="WHAT", help="run: what to do with it (service: restart, stop, start) or a snapshot's time (restore)")
     s.add_argument("--dir", metavar="FOLDER", help="a synced folder (Nextcloud, …) instead of a control node: push, pull, join")
@@ -8667,7 +8696,7 @@ def build_parser():
     s.add_argument("--master", help="which master, when the fleet has more than one")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the master")
     s.add_argument("--api", metavar="URL", help=argparse.SUPPRESS)   # wg-easy reachable directly (tests)
-    s.add_argument("--qr", action="store_true", help="print the config as a QR code for the WireGuard app")
+    s.add_argument("--qr", action="store_true", help="print the config as a QR code for Kiwi's VPN or the WireGuard app")
     s = sub("backup", cmd_backup); s.add_argument("fleet"); s.add_argument("hosts", nargs="*")
     s.add_argument("--local", metavar="DIR", help="also (or only) write the archive here")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the one host given, instead of admin@hostname")

@@ -689,8 +689,8 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
     # a device
     out.append({"id": "device", "title": "A phone or laptop was lost or stolen",
                 "by_itself": "Nothing. It stays on your VPN until you remove it.",
-                "you": "Remove it under Devices. From that moment its key no longer works, even with the WireGuard app "
-                       "still on it. If it also managed the network, do what the next case says too.",
+                "you": "Remove it under Devices. From that moment its key no longer works, even with its config still "
+                       "in Kiwi or the WireGuard app on it. If it also managed the network, do what the next case says too.",
                 "how": [_how("Devices", "kiwi-server enroll %s <device> --remove" % f, "/devices", "device")]})
 
     # a computer that manages the network

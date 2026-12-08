@@ -28,6 +28,8 @@ step, a pull) far too much:
    public half, and fetches the fleet.
 
 The invite is the owner's yes: it was made by someone logged in. There is no waiting list.
+A phone gets its invite and its VPN in one QR code (8 December 2026,
+[phone-vpn.md](phone-vpn.md#one-qr-code)); several invites can be out at once.
 **Remove** takes the key out again, re-encrypts store and fleet file, and (later) opens a
 rotation (below) for what that controller could read.
 

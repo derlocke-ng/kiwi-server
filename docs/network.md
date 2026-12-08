@@ -332,7 +332,7 @@ from here.
 ## Who may reach what
 
 A device on the VPN belongs to a group: you choose it when you add the device
-(`enroll --group`, or "Who is it for?" on the page). A group is a range of
+(`enroll --group`, or *Group* on the page). A group is a range of
 addresses on the master. Each group reaches what it is given, and nothing else.
 A new network has five:
 

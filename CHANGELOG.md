@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+- **One *Add a phone or computer*, on the control page, in the app and in the API** (docs/control.md, Add a
+  phone or computer). It asks first what the new thing is: a *Smartphone*, or a *PC or laptop* (*Desktop*,
+  *Managed desktop*, *Only its VPN*), then only what that kind needs. Home's tile, the Devices page's button,
+  the app's Devices area and its search lead there; the earlier forms are its steps, and Controllers'
+  *Add a computer* stays.
+- **A phone that may manage the network gets one QR code** (docs/design/phone-vpn.md, One QR code): the
+  invite, its name and group, and a one-time VPN config (`NAME-join`, only the network) so the Kiwi app
+  reaches the control node from anywhere before it has its own place. The control node takes that place off
+  when the invite runs out unused, and an hour after the join. *May manage the network* is on by itself for
+  a group that opens the admin pages, and only such a group may have it. The Kiwi app's side is not built
+  yet. Several invites can be out at once now; three wrong codes void them all.
+- **`GET /api/add` and `POST /api/add`** for the Android app and the desktop app; **`kiwi-server control add
+  <fleet> phone|vpn|desktop|managed <name> [--group G] [--manage] [--traffic network]`** asks the control
+  node for the same.
+- **The words of a device's group and traffic.** The field is *Group*, and each group says what it may reach
+  in the words of Access rules ("admins: everything, admin pages", "exits: nothing of the network, only the
+  Internet through the VPN"), with an info mark. What goes through a device's VPN is *Traffic through the
+  VPN*: *Everything* or *Only the network*, on the forms, in the Devices table, on *Change* and in the app.
+- **Kiwi first where a phone scans a QR code**: "Open Kiwi on the phone: More → VPN (or VPN on its start
+  screen), Scan a device's QR code", the WireGuard app only for a phone or computer without Kiwi, and one
+  line on Android's own *Always-on VPN* and *Block connections without VPN* (Kiwi keeps its VPN on itself;
+  blocking means no network at all while the VPN is down).
+
 ## 2.338.1 — the Unlock page's auto-unlock buttons work; the Android app manages computers, firmware and parts
 
 - **Move a part and keep it ready from the Android app.** `GET /api/hosts/{name}/move` gives the machine's parts,

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Two masters: a warning for a control node on one of them only** (docs/design/two-masters.md). In the lab the
+  control node ran vpn-client, so it had a place on the first master only; a desktop whose tunnel to that master
+  did not start could not reach it for a corrected profile. With two masters in use, a machine with the control
+  part and vpn-client but no mesh part now gets a warning that names it and the master, says that desktops,
+  phones and people's browsers lose the control page when that master is gone, and says to give it the mesh
+  part instead of vpn-client. It is read from the parts as resolved (a part that needs vpn-client brings it).
+  Shown by `validate`, in the listing (the app shows it on the machine's Settings) and as a gap on Recovery
+  (page, app, `kiwi-server recovery`); with the mesh part, Recovery says it has a place on both. Nothing is
+  refused.
 - **Two masters: the exit per group** (docs/design/two-masters.md). A VPN group names the master its
   Internet goes through (`vpn-server.groups.NAME.exit`, `kiwi-server access FLEET GROUP --exit MASTER`);
   without it, the network's first master. A phone's one config lists that master first (its address

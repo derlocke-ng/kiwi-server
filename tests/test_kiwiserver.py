@@ -9270,6 +9270,50 @@ class TestManage(Base):
         self.assertEqual(len(got["masters"]), 1)
         self.assertEqual([h["places"] for h in got["hosts"]], [[], []])
 
+    def test_two_masters_a_control_node_on_one_master_is_warned(self):
+        """docs/design/two-masters.md (lab, 8 Dec 2026): the control node ran vpn-client, a place on the first master
+        only, and a desktop whose tunnel to that master did not start could not reach it for a corrected profile. With
+        two masters in use, `validate` and the listing (the app shows a machine's warnings) say so, from its parts as
+        resolved; nothing is refused. With the mesh part, with one master, or off the VPN: nothing."""
+        sec = os.path.join(self.tmp, "secrets")
+        for stem, addr in (("ctl.kiwi", "10.8.0.9"), ("ctl.kiwi@gate-b", "10.9.0.9")):
+            write(os.path.join(sec, stem + ".conf"), "[Interface]\nPrivateKey = x\nAddress = %s/24\n" % addr)
+
+        def net(node, two=True):
+            hosts = {"gate": {"role": "master", "master": self.master()}}
+            if two:
+                hosts["gate-b"] = {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}
+            hosts["ctl"] = {"role": "node", "node": dict({"vpn_ip": "10.8.0.9"}, **node)}
+            return self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}), "hosts": hosts})
+
+        def warned(f):
+            rc, out, err = self.run_cli("validate", f.path, "--porcelain")
+            self.assertEqual(rc, 0, out + err)                                      # a warning, never an error
+            return [w for w in json.loads(out)["warnings"] if "the control node" in w]
+
+        said = ("the control node has a place on gate only: when gate is gone, desktops, phones and people's browsers "
+                "lose the control page. Give it the mesh part instead of vpn-client, so it has a place on gate-b too")
+        vpn = {"vpn-client": {"wireguard_config": "secrets/wg.conf"}}
+        f = net(dict(vpn, modules=["vpn-client", "reverse-proxy", "control"]))
+        self.assertEqual(warned(f), ["ctl: " + said])
+        rc, out, err = self.run_cli("list", f.path, "--porcelain")
+        self.assertEqual(rc, 0, err)
+        self.assertIn(said, {h["name"]: h for h in json.loads(out)["hosts"]}["ctl"]["warnings"])
+        # its vpn-client not written but brought by a part that needs it (vault): the parts as resolved count
+        self.assertEqual(warned(net(dict(vpn, modules=["reverse-proxy", "control", "vault"]))), ["ctl: " + said])
+        # a place on each master: the mesh part, alone or beside a vpn-client
+        self.assertEqual(warned(net({"modules": ["mesh", "reverse-proxy", "control"]})), [])
+        self.assertEqual(warned(net(dict(vpn, modules=["vpn-client", "mesh", "reverse-proxy", "control"]))), [])
+        # one master; a node that is no control node
+        self.assertEqual(warned(net(dict(vpn, modules=["vpn-client", "reverse-proxy", "control"]), two=False)), [])
+        self.assertEqual(warned(net(dict(vpn, modules=["vpn-client", "reverse-proxy"]))), [])
+        # off the VPN (vpn: false): its vpn-client is an exit only, and it has no place on a master at all
+        g = net({"modules": ["reverse-proxy", "control"]})
+        g.hosts["ctl"].modules, g.hosts["ctl"].role_settings_raw["vpn"] = ["vpn-client", "reverse-proxy", "control"], False
+        self.assertIsNone(g.control_on_one(g.hosts["ctl"]))
+        g.hosts["ctl"].role_settings_raw["vpn"] = True
+        self.assertEqual([m.name for m in g.control_on_one(g.hosts["ctl"])[1]], ["gate-b"])
+
     def test_enroll_a_node_then_devices(self):
         api = FakeWgEasy("w")
         self.addCleanup(api.stop)
@@ -19266,6 +19310,25 @@ class TestRecovery(Base):
     def report(self, f, status=None, now=None):
         rep = recovery.report(f, self.roles, self.ms, status, "fleet.yaml", now=now)
         return rep, {c["id"]: c for c in rep["checks"]}
+
+    def test_with_two_masters_the_control_node_has_a_place_on_each(self):
+        """docs/design/two-masters.md: a control node on one master only loses the control page with that master; a
+        gap that names both and says what to do. The mesh part: ready. One master: no line."""
+        quince = self.network().raw["hosts"]["quince"]
+        second = {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}
+        ctl = dict(quince, node=dict(quince["node"], modules=["vpn-client", "reverse-proxy", "control"]))
+        _rep, checks = self.report(self.network(quince=ctl, **{"sorbet-b": second}))
+        self.assertEqual(checks["control-places:quince"],
+                         {"id": "control-places:quince", "ok": False,
+                          "text": "quince, the control node, has a place on sorbet only: when sorbet is gone, desktops, "
+                                  "phones and people's browsers lose the control page.",
+                          "fix": "Give quince the mesh part instead of vpn-client, so it has a place on sorbet-b too."})
+        mesh = dict(quince, node={"vpn_ip": "10.8.0.9", "modules": ["mesh", "reverse-proxy", "control"]})
+        _rep, checks = self.report(self.network(quince=mesh, **{"sorbet-b": second}))
+        self.assertIs(checks["control-places:quince"]["ok"], True)
+        self.assertIn("a place on sorbet and sorbet-b", checks["control-places:quince"]["text"])
+        _rep, checks = self.report(self.network(quince=ctl))
+        self.assertNotIn("control-places:quince", checks)
 
     def test_a_standby_has_its_part_made_and_not_started(self):
         """keep_ready: the standby renders the part as the machine that runs it has it (its settings, its

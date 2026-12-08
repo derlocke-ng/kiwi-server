@@ -707,6 +707,15 @@ class Host:
         return ["%s: %s" % (self.name, e) for e in errs]
 
 
+def control_on_one_words(on, others, name=""):
+    """(what, what to do) for a control node with a place on one master only (Fleet.control_on_one): the machine's
+    warning says it without its name, the recovery report with it."""
+    who = "%s, the control node," % name if name else "the control node"
+    return ("%s has a place on %s only: when %s is gone, desktops, phones and people's browsers lose the control page"
+            % (who, on, on),
+            "give %s the mesh part instead of vpn-client, so it has a place on %s too" % (name or "it", " and ".join(others)))
+
+
 class Fleet:
     def __init__(self, path, data):
         if not isinstance(data, dict):
@@ -889,6 +898,20 @@ class Fleet:
         return ["%s has VPN groups of its own, %s has not: put them in the defaults (defaults.master.vpn-server.groups), "
                 "so both masters keep them; kiwi-server access moves them there with its next change"
                 % (", ".join(m.name for m in own), ", ".join(m.name for m in every if m not in own))]
+
+    def control_on_one(self, host):
+        """Two masters in use and a control node with a place on one of them only (docs/design/two-masters.md): its
+        vpn-client has a place on the network's first master, the mesh part one on each. From its parts as resolved (a
+        preset adds some), so after roles.resolve_settings: (the master it is on, [the others]), or None. (Lab, 8 Dec
+        2026: a desktop whose tunnel to that master did not start could not reach the control node for a new profile.)"""
+        every = self.masters()
+        mods = getattr(host, "modules", None) or []
+        if len(every) < 2 or "control" not in mods or "mesh" in mods or "vpn-client" not in mods:
+            return None
+        vpn = ((host.role_settings_raw or {}).get("vpn"), (getattr(host, "role_settings", None) or {}).get("vpn"))
+        if host.role == "master" or host.standby_of or any(v is False for v in vpn):
+            return None         # (vpn: false: its vpn-client is an exit only, it has no place on a master)
+        return every[0], every[1:]
 
     def _exits_problems(self):
         """A VPN group's exit names a master in use."""

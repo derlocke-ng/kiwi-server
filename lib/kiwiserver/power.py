@@ -4,6 +4,7 @@ words what that means for this machine: the master takes the VPN with it, a disk
 waits for its key, a machine without Wake-on-LAN comes back only by hand.
 """
 import os
+import shlex
 
 from . import remote, unlock, util
 from .util import KiwiError
@@ -45,16 +46,19 @@ def what(host, roles, action):
 # the reason first, for the machine's last report (machineagent.py): the control node then knows the
 # silence that follows was asked for
 GOING_DOWN = "mkdir -p /run/kiwi-server && echo %s > /run/kiwi-server/going-down; "
-SCRIPT = {"off": GOING_DOWN % "'switched off by kiwi-server power'" + "systemctl poweroff --no-block",
-          "restart": GOING_DOWN % "'restarted by kiwi-server power'" + "systemctl reboot --no-block"}
+DO = {"off": "systemctl poweroff --no-block", "restart": "systemctl reboot --no-block"}
+SCRIPT = {"off": GOING_DOWN % "'switched off by kiwi-server power'" + DO["off"],
+          "restart": GOING_DOWN % "'restarted by kiwi-server power'" + DO["restart"]}
 
 
-def run(host, action, ssh=None, runner=None):
-    """Tell the machine; the connection may end with it."""
+def run(host, action, ssh=None, runner=None, why=None):
+    """Tell the machine; the connection may end with it. `why`: the reason its last report gives, when it
+    is not this command's own (firmware updates installed, say)."""
     go = runner or remote.run
     tgt = remote.reach(host, ssh)
+    script = GOING_DOWN % shlex.quote(why) + DO[action] if why else SCRIPT[action]
     try:
-        go(tgt, SCRIPT[action] + "; echo ok")
+        go(tgt, script + "; echo ok")
     except KiwiError as e:
         if "255" not in str(e) and "closed" not in str(e).lower():
             raise

@@ -7820,6 +7820,84 @@ def cmd_power(args):
     powermod.run(host, args.action, args.ssh)
 
 
+def cmd_firmware(args):
+    """The firmware updates fwupd offers on a machine (firmware.py): listed (asked at once), or with --yes
+    installed, device by device, then finished by a restart in its update window, or now (--now). --only:
+    the ones the page or the app showed (their tokens); when one of them changed since, nothing is installed."""
+    from . import firmware as firmwaremod, power as powermod
+    fleet, roles, ms = load(args)
+    host = fleet.select([args.host])[0]
+    if host.role in roles:
+        rolesmod.resolve_settings(roles[host.role], host, ms)       # its modules: the control page, say
+    only = (args.only or "").strip()
+    if only and not firmwaremod.TOKENS.match(only):
+        raise KiwiError("--only takes the tokens the page shows (DEVICE:SUM, comma-separated)")
+    tgt = remote.reach(host, args.ssh)
+    # before anything is written: its window's restart waits while fwupd writes (a machine set up before this)
+    script = (firmwaremod.prepare_script(host) if args.yes else "") + firmwaremod.LIST
+    found, how, none = firmwaremod.found_in(remote.run(tgt, script, timeout=180).decode(errors="replace"))
+    if none:
+        raise KiwiError("fwupd, the firmware updater, is not on %s" % host.name)
+    if not args.yes:
+        if args.porcelain:
+            print(firmwaremod.porcelain(host.name, found, host.target, host.updates(), how))
+            return
+        firmwaremod.say_found(host.name, found, host.target, host.updates(), how)
+        if found:
+            util.say("nothing installed: add --yes to install them (--now: and restart it at once)")
+        return
+
+    def keep(updates):                  # what fwupd said just now, for the page's next look (as the look keeps it)
+        try:
+            remote.run(tgt, firmwaremod.KEEP, firmwaremod.kept(updates).encode())
+        except KiwiError as e:
+            util.warn("%s: the list of firmware updates was not kept for the page: %s" % (host.name, e))
+    if only:
+        offered_now = found
+        found, gone = firmwaremod.chosen(found, only)
+        if found is None:
+            keep(offered_now)               # the page shows what fwupd offers now, with the next look
+            raise KiwiError("the firmware updates fwupd offers on %s changed since they were shown%s: nothing was "
+                            "installed. Look at its page again, then install what it shows now"
+                            % (host.name, " (%s)" % ", ".join(gone) if gone else ""))
+    if not found:
+        util.say("%s: fwupd offers no firmware update now" % host.name)
+        return
+    util.say("%s: installing %s" % (host.name, firmwaremod.listed(found)))
+    said = remote.run(tgt, firmwaremod.install_script([u["id"] for u in found])).decode(errors="replace")
+    for line in said.splitlines():          # fwupd's own words, in the job's log
+        if line.strip() and not line.startswith("kiwi-firmware"):
+            print("  " + line.rstrip())
+    sys.stdout.flush()
+    done, there = firmwaremod.results(said)
+    if not there:
+        raise KiwiError("fwupd, the firmware updater, is not on %s" % host.name)
+    # asked again: what fwupd no longer offers is installed, whatever its own exit code (a composite device's
+    # parts are updated together, the second then has nothing to do)
+    try:
+        after = firmwaremod.found_in(remote.run(tgt, firmwaremod.LIST, timeout=180).decode(errors="replace"))[0]
+        keep(after)
+        offered = {u["id"] for u in after}
+    except KiwiError as e:
+        util.warn("%s: fwupd was not asked again after the install: %s" % (host.name, e))
+        offered = None
+    got = firmwaremod.outcome(host.name, found, done, offered)
+    for w in got["words"]:                  # what was installed, and what had nothing to install; the rest below
+        if w.startswith(host.name + ": "):
+            util.say(w)
+    if got["restart"]:
+        if args.now:
+            powermod.run(host, "restart", args.ssh, why="firmware updates installed (kiwi-server firmware)")
+        else:
+            remote.run(tgt, firmwaremod.MARK)      # its update window restarts it, as for a system update
+            util.say("%s: %s" % (host.name, firmwaremod.restart(host.target, host.updates(), how)[0]))
+    elif got["installed"]:
+        util.say("%s: none of them needs a restart" % host.name)
+    trouble = got["refused"] or got["failed"]
+    if trouble:
+        raise KiwiError(" ".join(w for w in got["words"] if not w.startswith(host.name + ": ")))
+
+
 def cmd_unlock(args):
     """A machine waiting at boot for a ring it cannot reach by itself: forward the ring in."""
     fleet, roles, ms = load(args)
@@ -8228,6 +8306,8 @@ USAGE = """kiwi-server — scripts, configs and unattended ISOs for Kiwi Network
                                                 new keys: what is due, or one kind
   kiwi-server wake <fleet> <host>               Wake-on-LAN: another machine of its LAN starts it
   kiwi-server power <fleet> <host> off|restart  switch it off or restart it (says first what that means)
+  kiwi-server firmware <fleet> <host>           the firmware updates fwupd offers (--yes: install them, a restart
+                                                in its update window finishes them; --now: restart at once)
   kiwi-server move <fleet> <part> <from> <to>   a part to another machine, with its data, secrets and name (--yes: do it)
   kiwi-server standby <fleet>                   the parts another machine keeps ready (keep_ready), and how old each copy is
   kiwi-server parts <fleet> [host...]           for every part, what happens to it when its machine stops (defaults.parts)
@@ -8652,6 +8732,12 @@ def build_parser():
     s.add_argument("action", choices=["off", "restart"])
     s.add_argument("--yes", action="store_true", help="do it (without: only say what it means)")
     s.add_argument("--dry-run", action="store_true", help="only say what it means")
+    s.add_argument("--ssh", metavar="USER@ADDR")
+    s = sub("firmware", cmd_firmware); s.add_argument("fleet"); s.add_argument("host")
+    s.add_argument("--yes", action="store_true", help="install them (without: only say which fwupd offers)")
+    s.add_argument("--now", action="store_true", help="with --yes: restart it at once (without: in its update window)")
+    s.add_argument("--only", metavar="TOKENS", help="with --yes: only these updates, as the page showed them (--porcelain names "
+                                                    "their tokens); nothing when one changed since")
     s.add_argument("--ssh", metavar="USER@ADDR")
     s = sub("ring", cmd_ring); s.add_argument("fleet"); s.add_argument("ring")
     s.add_argument("state", choices=["off", "on", "window"], help="off: stopped; on: running; window: running for a while")

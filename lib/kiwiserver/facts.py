@@ -8,7 +8,7 @@ what is wrong; the app shows that and decides nothing of its own.
 """
 import re
 import time
-from . import util
+from . import firmware, util
 
 MARK = "--- kiwi-facts ---"
 
@@ -73,10 +73,12 @@ if [ -n "$bt" ] && mkdir -p /run/kiwi-server 2>/dev/null && [ -w /run/kiwi-serve
     if read -r at by < /run/kiwi-server/clock-back 2>/dev/null; then kv clock_back "$(( $(cut -d. -f1 /proc/uptime) - at )) $by"; fi
 fi
 if [ -e /run/reboot-required ] || [ -e /run/ostree/staged-deployment ]; then kv reboot yes; fi
+# its update window's restart was held back to the window's end by fwupd's lock: when, and whose (targets.HELD_FILE)
+if [ -f /run/kiwi-server/restart-held ]; then kv restart_held "$(head -c 200 /run/kiwi-server/restart-held | tr '\n' ' ')"; fi
 kv failed "$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | tr '\n' ' ')"
 # bootupd holds the bootloader back when Secure Boot's db lacks Microsoft's 2023 UEFI CA (23 Nov 2026)
 kv secureboot_ca "$(systemctl is-failed -q bootloader-update.service 2>/dev/null && journalctl -b -u bootloader-update.service -o cat 2>/dev/null | grep -q 'UEFI CA 2023' && echo missing)"
-kv kiwi_units "$(systemctl list-units --all --no-legend --plain --type=service 'kiwi-*' 2>/dev/null | awk '{print $1":"$3":"$4}' | tr '\n' ' ')"
+""" + firmware.PROBE + r"""kv kiwi_units "$(systemctl list-units --all --no-legend --plain --type=service 'kiwi-*' 2>/dev/null | awk '{print $1":"$3":"$4}' | tr '\n' ' ')"
 luks=$(blkid -c /dev/null -t TYPE=crypto_LUKS -o device 2>/dev/null | head -n 1)
 if [ -n "$luks" ]; then kv luks "$(clevis luks list -d "$luks" 2>/dev/null | wc -l)"
 elif grep -q 'coreos.liveiso=' /proc/cmdline 2>/dev/null || [ "$(findmnt -n -o FSTYPE / 2>/dev/null)" = tmpfs ]; then
@@ -304,7 +306,7 @@ def place_from_raw(measured, salt):
 def parse(data, local_now=None):
     """The probe's lines as a dict."""
     raw, disks, containers, units, certificates, repos, copies, onion, opened, partner_masters = {}, {}, {}, [], [], [], [], [], {}, {}
-    kept, acted, restarts, out_extra, tests = [], [], {}, {}, []
+    kept, acted, restarts, out_extra, tests, firmware_found = [], [], {}, {}, [], []
     for line in data.splitlines():
         key, sep, value = line.partition("=")
         if not sep:
@@ -365,6 +367,10 @@ def parse(data, local_now=None):
             t, _sp, what = value.partition(" ")
             if t.isdigit() and what.strip():
                 acted.append({"at": int(t), "what": what.strip()})
+        elif key == "firmware":       # an update fwupd offers: ID|PLUGIN|RESTART|ITS VERSION|THE NEWEST|NAME (firmware.py)
+            u = firmware.parse_line(value)
+            if u and len(firmware_found) < 20:
+                firmware_found.append(u)
         elif key == "standby":
             p = value.split(" ", 2)
             if len(p) >= 2 and p[1].lstrip("-").isdigit():
@@ -416,7 +422,8 @@ def parse(data, local_now=None):
         "secureboot_ca_missing": raw.get("secureboot_ca") == "missing",
         # kiwi's own units on the machine (the update, the runbook, the role): name, active, sub
         "kiwi_units": [{"name": u.split(":")[0][:-len(".service")], "active": u.split(":")[1], "sub": u.split(":")[2]}
-                       for u in raw.get("kiwi_units", "").split() if u.count(":") == 2 and u.split(":")[0].endswith(".service")],
+                       for u in raw.get("kiwi_units", "").split() if u.count(":") == 2 and u.split(":")[0].endswith(".service")
+                       and u.split(":")[0] != "kiwi-firmware-look.service"],     # (the look at fwupd, for a moment)
         "runtime": raw.get("runtime", ""),
         # a master: what each linked network opens to this one ({name: [names]}; None: it does not say)
         "opened": opened,
@@ -454,6 +461,15 @@ def parse(data, local_now=None):
     out.update(out_extra)
     if raw.get("banned", "").isdigit():
         out["banned"] = int(raw["banned"])
+    held = raw.get("restart_held", "").split(" ", 1)
+    if held[0].isdigit():               # its window's restart was held back (targets.window_restart_sh): when, by whom
+        out["restart_held"] = {"age": remote_now - int(held[0]) if remote_now else None,
+                               "who": (held[1] if len(held) > 1 else "").strip()[:120]}
+    if raw.get("fwupd") == "yes":       # fwupd is there: the firmware updates it offers (firmware.py), maybe none
+        out["fwupd"] = True
+        out["firmware"] = firmware_found
+        # what restarts it after an install: its window (and only while its rings answer), its key, or nothing
+        out["firmware_restart"] = raw.get("firmware_restart", "")[:20]
     if _int(raw.get("plaindata")):
         out["plain_data_disks"] = _int(raw["plaindata"])
     if raw.get("luks"):
@@ -484,6 +500,8 @@ HINTS = {
                      "the firmware takes changes signed by its maker only (its KEK has no Microsoft key, an ASUS "
                      "board, 23 Nov 2026): in its setup, Secure Boot, Key Management, Restore Factory Keys after a "
                      "BIOS update, or append the certificate to db from a USB stick.",
+    "restart-held": "It restarts in its next update window. Sooner: Restart on its page once the firmware update "
+                    "is written.",
     "failed-units": "Their log and a restart are with the machine's services: Services, on its page or in the app.",
     "crash-loop": "Its log says why it stops (the machine's Services, Logs): a setting, a full disk or its data.",
     "disk-full": "Remove what is not needed there, or give the machine a bigger disk.",
@@ -512,6 +530,12 @@ _BREAKS = {"label": "Recovery", "page": "/recovery", "app": "recovery"}
 _UNLOCK = {"label": "Unlock it", "run": "unlock"}
 _RINGS = {"label": "Disk unlock", "page": "/unlock", "app": "unlock-picture"}
 _BACKUPS = {"label": "Backups", "page": "/backups", "app": "backups"}
+# fwupd's firmware updates on the machine (firmware.py): with the Secure Boot problem only while fwupd offers
+# the update of its signature database; the page and the app ask first, with the updates and what restarts
+FIRMWARE = {"label": "Install firmware updates", "run": "firmware"}
+SECUREBOOT_OFFERED = ("fwupd, the firmware updater, offers the certificate: its update of the Secure Boot Signature "
+                      "Database. Install firmware updates on its page, then a restart. " + HINTS["secureboot-ca"].split(
+                          "then a restart. ", 1)[1])
 ACTIONS = {
     "unreachable": [_BREAKS],
     "locked": [_UNLOCK, _RINGS, _BREAKS],
@@ -575,6 +599,9 @@ def assess(f, quiet=(), now=None):
     if f.get("secureboot_ca_missing"):
         problems.append(warn("Secure Boot: the firmware lacks Microsoft's 2023 UEFI certificate, so the bootloader is "
                              "not updated (it still starts)", "secureboot-ca"))
+        if any(firmware.is_db(u) for u in f.get("firmware") or []):     # fwupd offers it now: its button
+            problems[-1]["actions"] = [dict(FIRMWARE)] + problems[-1]["actions"]
+            problems[-1]["hint"] = SECUREBOOT_OFFERED
     loops = sorted(((n, s) for s, n in (f.get("restarts") or {}).items() if n >= CRASH_LOOP), reverse=True)
     if loops:
         # restarted again and again by systemd or docker: it does not stay up (a setting, a disk, its data)
@@ -616,8 +643,14 @@ def assess(f, quiet=(), now=None):
     if frag and now - frag["at"] < FRAGMENT_SHOWN:
         notes.append("packets were cut into pieces here (%d, last at %s): a tunnel's MTU is larger than its path carries; "
                      "kiwi-server mtu measures it" % (frag["count"], time.strftime("%H:%M", time.localtime(frag["at"]))))
+    held = f.get("restart_held")
+    if held and f.get("reboot"):        # never silent: who held its window's restart back, while the update still waits
+        problems.append(warn("its restart in the update window was held back until the window's end by %s: the update "
+                             "waits for the next window" % (held.get("who") or "a lock"), "restart-held"))
     if f.get("reboot"):
         notes.append("an update is waiting for a reboot")
+    if f.get("firmware"):
+        notes.append("fwupd offers %s: %s" % (util.count(len(f["firmware"]), "firmware update"), firmware.listed(f["firmware"])))
     if f.get("banned"):
         notes.append("fail2ban keeps %d %s out right now" % (f["banned"], "address" if f["banned"] == 1 else "addresses"))
     if f.get("vip"):

@@ -20327,6 +20327,70 @@ class TestFirstRunPage(StoreBase):
         with self.assertRaises(KiwiError):
             self.c.argv("reboot", [])
 
+    def test_firmware_updates_are_offered_only_while_fwupd_has_one(self):
+        """The owner, 8 Dec 2026: a button that installs firmware updates, with a question, only when fwupd
+        offers an update (firmware.py). Its question lists them and says what restarts the machine; the job
+        gets the updates it showed, and installs only those."""
+        from kiwiserver import firmware
+        cookie, _csrf = self.made()
+        node = self.node()
+        bios = "a45df35ac0e948ee180fe216a5f703f32dda163f"
+
+        def page(said, ok=True, problems=()):
+            util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time(), "hosts": [
+                {"host": node, "ok": ok, "state": "ok" if ok else "down", "notes": [], "facts": said, "problems": list(problems)}]}))
+            return self.ask("/hosts/%s" % node, cookie=cookie)[1]
+        for said in ({}, {"fwupd": True, "firmware": [], "firmware_restart": "window"}):     # no fwupd, nothing on offer
+            body = page(said)
+            self.assertNotIn("Install firmware updates", body)
+            self.assertNotIn('value="firmware', body)
+        update = {"id": bios, "plugin": "uefi_capsule", "restart": True, "name": "System Firmware", "version": "0.1.2", "to": "0.1.4"}
+        offered = {"fwupd": True, "firmware_restart": "window", "firmware": [update]}
+        only = firmware.token(update)
+        body = page(offered)
+        self.assertIn('name="action" value="firmware"><input type="hidden" name="host" value="%s"><input type="hidden" name="at" '
+                      'value="%s"><button>Install firmware updates' % (node, only), body)
+        self.assertIn('name="action" value="firmware-now"><input type="hidden" name="host" value="%s"><input type="hidden" '
+                      'name="at" value="%s"><button>Install and restart now' % (node, only), body)
+        self.assertIn("fwupd, the firmware updater, offers System Firmware from 0.1.2 to 0.1.4.", body)
+        self.assertIn("It restarts in its update window (Sunday from 03:30) to finish them.", body)
+        self.assertIn("return confirm(&#34;Install the firmware updates on %s? System Firmware from 0.1.2 to 0.1.4. It restarts in "
+                      "its update window (Sunday from 03:30) to finish them.&#34;)" % node, body)
+        self.assertIn("return confirm(&#34;Install the firmware updates on %s and restart it now?" % node, body)
+        self.assertNotIn("fwupdmgr", body)                                  # a button, never a command to type
+        self.assertNotIn("Install firmware updates", page(offered, ok=False))     # not answering: its last word is old
+        # its disk opens with its key only: the page says no window restart comes
+        self.assertIn("It does not restart by itself, because its disk then waits for its key",
+                      page(dict(offered, firmware_restart="key")))
+        # an update that needs no restart: Install alone, and no restart is said
+        body = page(dict(offered, firmware=[dict(update, restart=False)]))
+        self.assertIn("None of them needs a restart.", body)
+        self.assertNotIn('value="firmware-now"', body)
+        # the Secure Boot certificate's problem carries the same button and question while the db update is offered
+        f = facts.parse("now=1\napplied=x\nos=Fedora CoreOS\nclock=yes\nuptime=9999\nfailed=bootloader-update.service\n"
+                        "secureboot_ca=missing\nfwupd=yes\nfirmware_restart=window\n"
+                        "firmware=5bc922b7c0e948ee180fe216a5f703f32dda1640|uefi_db|-|2011|2023|Secure Boot Signature Database\n",
+                        local_now=1)
+        p = next(x for x in facts.assess(f, now=1)[1] if x["key"] == "secureboot-ca")
+        body = page(f, problems=[p])
+        self.assertRegex(body, r'onsubmit="return confirm\(&#34;Install the firmware updates on %s\? Secure Boot Signature Database '
+                               r'from 2011 to 2023\.[^"]*&#34;\)">\s*<input type="hidden" name="csrf" value="[^"]+">\s*'
+                               r'<input type="hidden" name="action" value="firmware"><input type="hidden" name="host" value="%s">\s*'
+                               r'<input type="hidden" name="at" value="%s">' % (node, node, firmware.tokens(f["firmware"])))
+        # the window's restart held back by fwupd's lock: a problem with who held it (never silent)
+        held = facts.parse("now=1000\napplied=x\nos=Debian\nclock=yes\nuptime=9999\nreboot=yes\n"
+                           "restart_held=900 fwupd (Updating System Firmware)\n", local_now=1000)
+        body = page(held, problems=facts.assess(held, now=1000)[1])
+        self.assertIn("its restart in the update window was held back until the window&#39;s end by fwupd (Updating System "
+                      "Firmware)", body)
+        # a problem that names the button while nothing is on offer (an old look): never a button without its question
+        body = page({"fwupd": True, "firmware": []}, problems=[dict(p, actions=[{"label": "Install firmware updates", "run": "firmware"}])])
+        self.assertNotIn('value="firmware"', body)
+        self.assertEqual(self.c.argv("firmware", [node], only)[-6:], ["firmware", self.c.fleet_path, node, "--yes", "--only", only])
+        self.assertEqual(self.c.argv("firmware-now", [node], only)[-1:], ["--now"])
+        with self.assertRaises(KiwiError):
+            self.c.argv("firmware", [node])                                     # never without what it showed
+
     def test_a_jobs_log_opens_as_text_and_downloads(self):
         cookie, _csrf = self.made()
         jid = self.c.start("doctor", [], wait=True)

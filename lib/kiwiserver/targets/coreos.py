@@ -12,7 +12,7 @@ import yaml
 from .. import unlock, util
 from ..util import KiwiError
 from ..config import DAYS
-from . import ROLE_DIR, ROLE_SCRIPT, on_calendar, role_unit
+from . import ROLE_DIR, ROLE_SCRIPT, on_calendar, role_unit, window_restart_sh
 
 BUTANE_VARIANT = "fcos"
 BUTANE_VERSION = "1.6.0"
@@ -139,19 +139,10 @@ def wait_for_ucore(name, tgt, say=util.say, run=None, sleep=None, tries=120, pau
 
 
 STAGED_REBOOT_SCRIPT = ROLE_DIR + "/staged-reboot.sh"
-STAGED_REBOOT_SH = """#!/usr/bin/env bash
-# kiwi-server: reboot into a staged rpm-ostree deployment, if there is one.
-# Run by kiwi-staged-reboot.timer inside the fleet's update window.
-set -euo pipefail
-if rpm-ostree status --json | grep -Eq '"staged" *: *true'; then
-    echo "staged update found, rebooting"
-    mkdir -p /run/kiwi-server && echo "an update (its update window)" > /run/kiwi-server/going-down
-    systemctl reboot
-else
-    echo "no staged update"
-fi
-"""
-
+def staged_reboot_sh(host):
+    """uCore's restart in its update window (targets.window_restart_sh): into a staged deployment, or for an
+    update that waits for a restart (firmware fwupd installed); not while fwupd writes; never after the window."""
+    return window_restart_sh(host)
 
 def staged_reboot_units(host):
     """uCore disables Zincati and stages updates with rpm-ostreed-automatic
@@ -279,7 +270,7 @@ def build_butane(host, role_script):
     if ucore:
         if not u["enabled"]:
             units.append({"name": "rpm-ostreed-automatic.timer", "enabled": False})
-        files.append(_file(STAGED_REBOOT_SCRIPT, STAGED_REBOOT_SH, mode=0o755))
+        files.append(_file(STAGED_REBOOT_SCRIPT, staged_reboot_sh(host), mode=0o755))
         units += staged_reboot_units(host)
     else:
         files.append(_file("/etc/zincati/config.d/55-updates-strategy.toml", zincati_config(host)))

@@ -3224,9 +3224,17 @@ class AccountsDialog(Area):
                 gone = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Delete the account", valign=Gtk.Align.CENTER,
                                   css_classes=["flat"])
                 gone.connect("clicked", lambda _b, n=name: self.confirm_delete(n))
-                wipe = Gtk.Button(label="Erase everywhere…", valign=Gtk.Align.CENTER,
-                                  tooltip_text="Their data in every part that knows them, then the account")
-                wipe.connect("clicked", lambda _b, n=name: EraseDialog(self, n).present(self))
+                # behind a menu at the row, as a service's actions are: the row fits a narrow window (480 px)
+                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=4, margin_bottom=4,
+                              margin_start=4, margin_end=4)
+                pop = Gtk.Popover(child=box)
+                erase = Gtk.Button(label="Erase everywhere…", halign=Gtk.Align.FILL, css_classes=["flat"],
+                                   tooltip_text="Their data in every part that knows them, then the account")
+                erase.connect("clicked", lambda _b, n=name, p=pop: (p.popdown(), EraseDialog(self, n).present(self)))
+                box.append(erase)
+                wipe = Gtk.MenuButton(icon_name="view-more-symbolic", popover=pop, valign=Gtk.Align.CENTER,
+                                      css_classes=["flat"], tooltip_text="Erase everywhere…")
+                wipe.update_property([Gtk.AccessibleProperty.LABEL], ["More for %s: erase everywhere" % name])
                 play = got.get("play") or {}
                 if play.get("group"):           # who may use the game page: its group, by a switch
                     inside = any(str(x).startswith(play["group"] + "@") for x in p_.get("memberof") or [])

@@ -2403,9 +2403,59 @@ class TestNetboot(Base):
         self.assertEqual([(m, w) for m, _r, w in events], [(macs["a"], "failed")])
         self.assertEqual(netboot.wait_fetched_by_node(q, macs["a"], "id-a", seconds=600, sleep=lambda _s: None),
                          (False, "the netboot app: no TLS certificate here"))
-        # a new installer for the same MAC: the marks of the old one go
+        # ... and over for this request (a re-review: the node fetched, decrypted and failed every minute for a day): no
+        # longer named, its secrets gone from here, said once, not lost; its record says why until its time is over
+        self.assertTrue(netboot.answer_line("k", "c", book, clock=lambda: 2400).endswith(" -"))
+        self.assertFalse(os.path.exists(os.path.join(q, macs["a"] + ".tar")))
+        self.assertIsNone(netboot.fetch(q, book, "c", macs["a"], clock=lambda: 2400))
+        self.assertEqual(netboot.booked(book, clock=lambda: 2400)[macs["a"]]["failed"], "the netboot app: no TLS certificate here")
+        self.assertEqual(netboot.told(q, book, "c", "kiwi-netboot failed %s %s the netboot app: no TLS certificate here\n"
+                                      % (macs["a"], hashlib.sha256(da).hexdigest()), clock=lambda: 2460), ([], []))
+        self.assertEqual(netboot.sweep(q, book, clock=lambda: 2500, since=3000), [])
+        self.assertEqual(netboot.sweep(q, book, clock=lambda: 1000 + 86401, since=3000), [])        # its time: gone, without a word
+        self.assertEqual(netboot.booked(book, clock=lambda: 2500), {})
+        netboot.enqueue(q, macs["a"], da, book)
+        netboot.told(q, book, "c", "kiwi-netboot failed %s %s the netboot app: no TLS certificate here\n"
+                     % (macs["a"], hashlib.sha256(da).hexdigest()), clock=lambda: 2400)
+        # a new installer for the same MAC: the marks of the old one go, and it is named again
         netboot.enqueue(q, macs["a"], da, book)
         self.assertFalse(os.path.exists(os.path.join(q, macs["a"] + ".failed")))
+        self.assertTrue(netboot.answer_line("k", "c", book, clock=lambda: 2400).endswith(" %s=%s" % (macs["a"], hashlib.sha256(da).hexdigest())))
+
+    def test_an_installer_being_queued_is_neither_swept_nor_said_lost(self):
+        """Seen in a re-review: the job (another process) writes the installer, then its record; a sweep of the control
+        node in between took the installer as one without a record, and the next sweep said the record "lost: this
+        control node restarted". An installer without a record goes only after a minute, and lost is only what was
+        queued before this control node started."""
+        from kiwiserver import netboot
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}, "c": {}}})
+        q, book = os.path.join(self.tmp, "run", "netboot"), os.path.join(self.tmp, "disk", "netboot")
+        mac, started = "52:54:00:81:00:21", 5000
+        piece = {"boot.ipxe": "#!ipxe\n", "grub.cfg": "boot\n", "id": "id-a", "public": {}, "secret": {"live.ign": b"s"}, "fetch": []}
+        data = netboot.tar(f.hosts["a"], piece, hours=24, clock=lambda: 4900, mac=mac, via="c")
+        tar = os.path.join(q, mac + ".tar")
+        real = netboot._book_put
+
+        def gap(*a):                    # the control node's timer sweeps between the installer and its record
+            os.utime(tar, (5005, 5005))
+            self.assertEqual(netboot.sweep(q, book, clock=lambda: 5010, since=started), [])
+            real(*a)
+        with mock.patch.object(netboot, "_book_put", gap):
+            netboot.enqueue(q, mac, data, book, clock=lambda: 5010)
+        self.assertTrue(os.path.isfile(tar))
+        self.assertEqual(netboot.sweep(q, book, clock=lambda: 5020, since=started), [])
+        self.assertEqual(netboot.fetch(q, book, "c", mac, clock=lambda: 5020), data)
+        # its installer gone from RAM: lost only for a control node that started after it was queued (a restart)
+        os.unlink(tar)
+        self.assertEqual(netboot.sweep(q, book, clock=lambda: 5030, since=started), [])
+        self.assertEqual([(m, w) for m, _r, w in netboot.sweep(q, book, clock=lambda: 5030, since=5015)], [(mac, "lost")])
+        # an installer without a record: its secrets go after a minute
+        util.write_bytes(tar, data, 0o600)
+        os.utime(tar, (5000, 5000))
+        netboot.sweep(q, book, clock=lambda: 5059, since=started)
+        self.assertTrue(os.path.isfile(tar))
+        netboot.sweep(q, book, clock=lambda: 5061, since=started)
+        self.assertFalse(os.path.isfile(tar))
 
     def test_how_long_a_machine_waits_is_at_most_a_day(self):
         from kiwiserver import netboot
@@ -2460,25 +2510,94 @@ class TestNetboot(Base):
         self.assertEqual(netboot.errors(h["keyonly"]), [])
         if have("sh") and have("awk"):
             # the probe, on a machine whose /var/lib is in LUKS with one Clevis binding, and on a plain one
-            d = os.path.join(self.tmp, "probe")
-            write(os.path.join(d, "findmnt"), '#!/bin/sh\ncase "$*" in *FSTYPE*) echo xfs ;; *) echo /dev/mapper/root ;; esac\n')
-            write(os.path.join(d, "lsblk"), '#!/bin/sh\ncat "$PROBE_LSBLK"\n')
-            write(os.path.join(d, "clevis"), '#!/bin/sh\n[ "$4" = /dev/vda4 ] && echo "1: tang \'{\\"url\\":\\"http://t\\"}\'"\n')
-            for x in ("findmnt", "lsblk", "clevis"):
-                os.chmod(os.path.join(d, x), 0o755)
             for lsblk, said in (("/dev/mapper/root crypt\n/dev/vda4 part\n/dev/vda disk\n", "bound"),
                                 ("/dev/mapper/root crypt\n/dev/vda3 part\n/dev/vda disk\n", "key"),
                                 ("/dev/vda4 part\n/dev/vda disk\n", "none")):
-                write(os.path.join(d, "out"), lsblk)
-                r = subprocess.run(["sh", "-c", netboot.HOLDER_PROBE], capture_output=True, text=True,
-                                   env=dict(os.environ, PATH=d + ":" + os.environ["PATH"], PROBE_LSBLK=os.path.join(d, "out")))
-                self.assertEqual(netboot.holder_said(r.stdout), said, r.stdout + r.stderr)
+                out = self.disk_probe(netboot.HOLDER_PROBE, lsblk)
+                self.assertEqual(netboot.holder_said(out), said, out)
+                self.assertEqual(netboot.swap_said(out), "ok", out)
+
+    def disk_probe(self, script, root_lsblk, swaps="Filename\tType\tSize\tUsed\tPriority\n", files=None, blkid=""):
+        """`script` (atrest.HOLDS and what reads it) on a machine whose /var/lib is on /dev/mapper/root, its devices as
+        `root_lsblk` lists them (NAME TYPE, from it down), its /proc/swaps `swaps`; `files`: swap file -> the device it
+        is on. findmnt, lsblk, clevis and blkid stood in for. Its output."""
+        d = os.path.join(self.tmp, "probe")
+        os.makedirs(d, exist_ok=True)
+        write(os.path.join(d, "swaps"), swaps)
+        write(os.path.join(d, "root"), root_lsblk)
+        cases = "".join('    *"--target %s") echo %s ;;\n' % (f, dev) for f, dev in (files or {}).items())
+        write(os.path.join(d, "findmnt"), '#!/bin/sh\ncase "$*" in\n    *FSTYPE*) echo xfs ;;\n%s    *) echo "/dev/mapper/root[/ostree]" ;;\nesac\n' % cases)
+        # lsblk -s: the device, then what it is on; for the swap devices by their name: dm-* is dm-crypt, the rest plain
+        write(os.path.join(d, "lsblk"), '#!/bin/sh\nfor dev; do :; done\ncase $dev in\n    /dev/mapper/root) cat "%s/root" ;;\n'
+              '    /dev/mapper/crypt*|/dev/dm-*) printf "%%s crypt\\n/dev/vdb1 part\\n" "$dev" ;;\n    *) printf "%%s part\\n" "$dev" ;;\nesac | '
+              'if [ "$5" = TYPE ] || [ "$4" = TYPE ]; then cut -d" " -f2; else cat; fi\n' % d)
+        write(os.path.join(d, "clevis"), '#!/bin/sh\n[ "$4" = /dev/vda4 ] && echo "1: tang \'{\\"url\\":\\"http://t\\"}\'"\n')
+        write(os.path.join(d, "blkid"), "#!/bin/sh\n%s\n" % ("echo %s" % blkid if blkid else "exit 2"))
+        for x in ("findmnt", "lsblk", "clevis", "blkid"):
+            os.chmod(os.path.join(d, x), 0o755)
+        r = subprocess.run(["sh", "-c", script.replace("/proc/swaps", os.path.join(d, "swaps"))], capture_output=True, text=True,
+                           env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]))
+        return r.stdout + r.stderr
+
+    def test_a_netboot_node_swaps_only_to_zram_or_an_encrypted_disk(self):
+        """Its installers wait in RAM, which a swap on a plain disk would write out in the clear: no swap, zram, swap on
+        dm-crypt or a swap file on an encrypted file system only. Its RAM is noswap where its system takes it."""
+        if not (have("sh") and have("awk")):
+            self.skipTest("sh or awk not installed")
+        from kiwiserver import netboot
+        bound = "/dev/mapper/root crypt\n/dev/vda4 part\n/dev/vda disk\n"
+        head = "Filename\tType\tSize\tUsed\tPriority\n"
+        for swaps, files, said in (
+                (head, None, "ok"),
+                (head + "/dev/zram0 partition 8388604 0 100\n", None, "ok"),
+                (head + "/dev/dm-2 partition 4194300 0 -2\n", None, "ok"),                       # dm-crypt (LUKS or plain dm-crypt)
+                (head + "/var/swapfile file 2097148 0 -2\n", {"/var/swapfile": "/dev/mapper/root"}, "ok"),     # on an encrypted disk
+                (head + "/dev/zram0 partition 8388604 0 100\n/dev/vda2 partition 4194300 0 -2\n", None, "plain /dev/vda2"),
+                (head + "/swap.img file 2097148 0 -2\n", {"/swap.img": "/dev/vda1"}, "plain /swap.img")):
+            out = self.disk_probe(netboot.HOLDER_PROBE, bound, swaps, files)
+            self.assertEqual((netboot.holder_said(out), netboot.swap_said(out)), ("bound", said), out)
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "core": {"unlock": {"rings": ["home"], "threshold": 1}},
+            "deb": {"target": "debian", "debian": {"encrypt": True}}, "old": {"target": "debian", "debian": {"release": "bookworm"}},
+            "board": {"target": "armbian"}}})
+        h = f.hosts
+        self.assertIsNone(netboot.holder_refusal(h["core"], "bound", "ok"))
+        self.assertIn("core swaps to a disk in the clear (/dev/vda2)", netboot.holder_refusal(h["core"], "bound", "plain /dev/vda2"))
+        self.assertIn("whether its swap is encrypted is not known yet", netboot.holder_refusal(h["core"], "bound", ""))
+        self.assertIn("is not known yet", netboot.holder_refusal(h["core"], "", "ok"))        # the disk first
+        self.assertEqual([netboot.takes_noswap(h[n]) for n in ("core", "deb", "old", "board")], [True, True, False, False])
+        # over SSH (no control node): what the machine says of both
+
+        def nope(*_a, **_k):
+            raise KiwiError("no answer")
+        self.assertEqual(netboot.measured("t", run=lambda *_a, **_k: b"kiwi-disk bound\nkiwi-swap plain /dev/vda2\n"),
+                         ("bound", "plain /dev/vda2"))
+        self.assertEqual(netboot.measured("t", run=nope), ("", ""))
+
+    def test_the_facts_read_the_disk_that_holds_var_lib(self):
+        """A re-review: the facts took the first LUKS device of the machine, so a plain system disk beside an encrypted
+        data disk said `bound`, and the secrets bundle (pieces) and the netboot node's installers went to it. Now the
+        facts read the disk that holds /var/lib, as the netboot node's check does, and its swap."""
+        if not (have("sh") and have("awk")):
+            self.skipTest("sh or awk not installed")
+        script = "kv() { printf '%s=%s\\n' \"$1\" \"$2\"; }\n" + facts.DISK
+        self.assertIn(facts.DISK, facts.PROBE)
+        plain = self.disk_probe(script, "/dev/vda4 part\n/dev/vda disk\n", blkid="/dev/vdb1")      # its data disk in LUKS
+        self.assertIn("luks=none\n", plain)
+        self.assertEqual(facts.parse(plain).get("encryption"), "none")
+        self.assertEqual(facts.parse(plain).get("swap"), "ok")
+        bound = self.disk_probe(script, "/dev/mapper/root crypt\n/dev/vda4 part\n/dev/vda disk\n",
+                                "Filename Type Size Used Priority\n/dev/sda2 partition 1 0 -2\n")
+        self.assertEqual((facts.parse(bound).get("encryption"), facts.parse(bound).get("swap")), ("bound", "plain /dev/sda2"))
+        key = self.disk_probe(script, "/dev/mapper/root crypt\n/dev/vda3 part\n/dev/vda disk\n")
+        self.assertEqual(facts.parse(key).get("encryption"), "key")
 
     def test_the_agent_drops_what_is_no_longer_named_until_the_app_said_so(self):
         """The netboot node's machine agent, its shell code with podman, curl and logger stood in for: a line not
         signed by the control node is left; an installer whose checksum is not the one named is not handed on and
         said in its next report; a drop that fails keeps its note and is tried again; a new installer that does not
-        come takes the old one with it; MAC=- drops one it holds that the control node does not name."""
+        come takes the old one with it; MAC=- drops one it holds that the control node does not name; one it could not
+        take is not fetched again until a new one is named, unless the control node or the app did not answer."""
         if not (have("bash") and have("openssl") and have("sha256sum")):
             self.skipTest("bash, openssl or sha256sum not installed")
         from kiwiserver import machineagent as agent, pieces
@@ -2491,10 +2610,11 @@ class TestNetboot(Base):
         write(os.path.join(d, "ca.pem"), "")
         write(os.path.join(fake, "curl"), '#!/bin/sh\nout=; head=\nwhile [ $# -gt 0 ]; do case $1 in -o) out=$2; shift ;; -D) head=$2; shift ;; '
               'esac; shift; done\ncp "%s/blob" "$out"; printf "HTTP/1.1 200 OK\\r\\nX-Kiwi-Sign: %%s\\r\\n\\r\\n" "$(cat %s/blobsig)" > "$head"\n'
-              'printf 200\n' % (root, root))
+              'echo curl >> %s/calls; printf %%s "$(cat %s/code 2>/dev/null || echo 200)"\n' % (root, root, root, root))
         write(os.path.join(fake, "podman"), '#!/bin/sh\necho "$*" >> %s/calls\ncase "$*" in "container exists"*) exit 0 ;; '
               '*" put "*) cat > %s/put; exit "$(cat %s/put-rc 2>/dev/null || echo 0)" ;; '
-              '*" drop "*) exit "$(cat %s/drop-rc 2>/dev/null || echo 0)" ;; esac\n' % (root, root, root, root))
+              '*" lines") exit "$(cat %s/lines-rc 2>/dev/null || echo 0)" ;; '
+              '*" drop "*) exit "$(cat %s/drop-rc 2>/dev/null || echo 0)" ;; esac\n' % (root, root, root, root, root))
         write(os.path.join(fake, "logger"), '#!/bin/sh\necho "$*" >> %s/log\n' % root)
         for x in ("curl", "podman", "logger"):
             os.chmod(os.path.join(fake, x), 0o755)
@@ -2551,6 +2671,32 @@ class TestNetboot(Base):
         notes, calls = tick("%s=%s" % (mac, first))
         self.assertEqual(notes, [])
         self.assertTrue(util.read_text(os.path.join(st, "netboot.failed")).startswith("%s %s the netboot app" % (mac, first)))
+        # ... and while the same one is named it is not fetched and decrypted again every minute: it stays said
+        # (a re-review: no TLS certificate on the node made it fetch, decrypt and fail for a day)
+        notes, calls = tick("%s=%s" % (mac, first))
+        self.assertNotIn("curl", calls)
+        self.assertNotIn(" put ", calls)
+        self.assertTrue(util.read_text(os.path.join(st, "netboot.failed")).startswith("%s %s the netboot app" % (mac, first)))
+        os.unlink(os.path.join(root, "put-rc"))
+        second = installer(b"a new request")                     # a new request: another checksum, fetched
+        notes, calls = tick("%s=%s" % (mac, second))
+        self.assertEqual((notes, "curl" in calls), (["%s %s" % (mac, second)], True))
+        self.assertEqual(util.read_text(os.path.join(st, "netboot.failed")), "")        # the old note went with it
+        # a control node that did not answer (503, none) and an app that does not run yet: again with the next report
+        third = installer(b"a third one")
+        for code in ("503", "000"):
+            write(os.path.join(root, "code"), code)
+            notes, calls = tick("%s=%s" % (mac, third))
+            self.assertIn("curl", calls)
+            self.assertEqual(util.read_text(os.path.join(st, "netboot.failed")), "")
+        os.unlink(os.path.join(root, "code"))
+        write(os.path.join(root, "lines-rc"), "125")
+        notes, calls = tick("%s=%s" % (mac, third))
+        self.assertNotIn("curl", calls)
+        self.assertEqual(util.read_text(os.path.join(st, "netboot.failed")), "")
+        self.assertIn(b"the netboot app does not answer", util.read_bytes(os.path.join(root, "log")))
+        os.unlink(os.path.join(root, "lines-rc"))
+        self.assertEqual(tick("%s=%s" % (mac, third))[0], ["%s %s" % (mac, third)])
         # what the report says: the app's list, then what it could not take
         self.assertIn('echo "kiwi-netboot listed"', S)
         self.assertIn("sed 's/^/kiwi-netboot failed /'", S)
@@ -21119,8 +21265,8 @@ class TestFirstRunPage(StoreBase):
         data = netboot.tar(fleet.hosts[master], piece, hours=2, mac=mac, via=node)
         netboot.enqueue(self.c.netboot_dir, mac, data, self.c.netboot_book)
 
-        def report(name, luks):
-            when, body = int(time.time()), ("now=%d\nluks=%s\n" % (time.time(), luks)).encode()
+        def report(name, luks, swap="ok"):
+            when, body = int(time.time()), ("now=%d\nluks=%s\nswap=%s\n" % (time.time(), luks, swap)).encode()
             head = {"X-Kiwi-Host": name, "X-Kiwi-Time": str(when), "X-Kiwi-Boot": "b1", "Content-Type": "text/plain",
                     "X-Kiwi-Sign": agentmod.signature(keys[name], name, when, "b1", body)}
             with urllib.request.urlopen(urllib.request.Request(self.url + "/api/report", data=body, method="POST", headers=head)) as r:
@@ -21175,6 +21321,13 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual((code, "its disk is not encrypted, so it holds no other machine's installer" in why), (403, True), why)
         setting(["encryption"], True)
         setting(["quiet"], [])
+        # a swap on a plain disk would write its RAM out in the clear; a report that does not say: not known yet
+        report(node, "1", "plain /dev/vda2")
+        code, why, _s = get(node)
+        self.assertEqual((code, "swaps to a disk in the clear (/dev/vda2)" in why), (403, True), why)
+        report(node, "1", "")
+        code, why, _s = get(node)
+        self.assertEqual((code, "whether its swap is encrypted is not known yet" in why), (403, True), why)
         report(node, "1")
         self.assertEqual(get(node)[0], 200)
         # the store closed: nothing
@@ -21196,9 +21349,20 @@ class TestFirstRunPage(StoreBase):
         # a restart of the control node that lost an installer its node had not fetched yet: said, not silent
         netboot.enqueue(self.c.netboot_dir, mac, data, self.c.netboot_book)
         os.unlink(os.path.join(self.c.netboot_dir, mac + ".tar"))
+        self.c.netboot_sweep()                      # (this control node queued it: not lost by a restart)
+        self.assertNotIn("is lost", json.dumps(self.c.audit_tail()))
+        self.c._netboot_since = time.time() + 1     # a control node that started after it was queued
         self.c.netboot_sweep()
         self.assertIn("this control node restarted before %s fetched %s's installer (%s): it is lost" % (node, master, mac),
                       json.dumps(self.c.audit_tail()))
+        # what its netboot node could not take: on the machine's page (its history) and the node's, with the reason
+        netboot.enqueue(self.c.netboot_dir, mac, data, self.c.netboot_book)
+        line = self.c.netboot_answer(node, ("kiwi-netboot listed\nkiwi-netboot failed %s %s the netboot app: no TLS certificate"
+                                            % (mac, hashlib.sha256(data).hexdigest())).encode())[0]
+        self.assertTrue(line.endswith(" -"), line)                              # not named again: not fetched every minute
+        said = next(e for e in self.c.audit_tail() if "could not take" in e["what"])
+        self.assertEqual(said["hosts"], sorted([master, node]))
+        self.assertIn("the netboot app: no TLS certificate. %s waits for no reinstall" % master, said["what"])
         # the job: at most a day
         for bad in ("48", "nan", "inf", "0"):
             with self.assertRaisesRegex(KiwiError, "at most 24 hours"):

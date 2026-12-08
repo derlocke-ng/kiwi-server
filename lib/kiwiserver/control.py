@@ -325,6 +325,7 @@ class Control:
         self._phone_lock = threading.Lock()   # phone-codes.json (a phone's one-time place on the VPN)
         self._sweeping = threading.Lock()     # one sweep of the one-time places at a time (sweep_soon)
         self._netboot_lock = threading.Lock()     # the installers that wait: a report's word or the sweep, one at a time
+        self._netboot_since = clock()             # an installer queued before this lost its RAM with a restart
         self._join_tries = {}                 # address -> {n: wrong codes, until: refused until}: the invites' back-off
         self._setup_code = None               # the first run's code, while there is no network here yet
         self._joined = ""                     # a starter: the network whose control node took it in
@@ -3683,12 +3684,14 @@ class Control:
             "fetched": "%s fetched its installer from %s (%s): it installs itself" % (host, node, mac),
             "gone": "%s no longer holds %s's installer (%s): its netboot app restarted, or its time ran out. %s waits for "
                     "no reinstall: start it again" % (node, host, mac, host),
-            "failed": "%s could not take %s's installer (%s): %s" % (node, host, mac, rec.get("why") or "?"),
+            "failed": "%s could not take %s's installer (%s): %s. %s waits for no reinstall: start it again once that is "
+                      "fixed" % (node, host, mac, rec.get("why") or "?", host),
             "expired": "%s's installer (%s) is gone: its time ran out before it started from the network" % (host, mac),
             "lost": "this control node restarted before %s fetched %s's installer (%s): it is lost and %s waits for no "
                     "reinstall: start it again" % (rec.get("via") or "its netboot node", host, mac, host),
         }[what]
-        self.audit("control", text, host=host)
+        # on the machine's page (its history) and on its netboot node's
+        self.audit("control", text, host=host, hosts=sorted({h for h in (rec.get("name"), node) if h and h != "?"}))
         if what in ("lost", "gone", "failed"):
             util.warn("control: " + text)
 
@@ -3696,7 +3699,7 @@ class Control:
         """Past their time, or lost by a restart of this control node: said in the audit log, gone from here."""
         from . import netboot as netbootmod
         with self._netboot_lock:
-            over = netbootmod.sweep(self.netboot_dir, self.netboot_book, self.clock)
+            over = netbootmod.sweep(self.netboot_dir, self.netboot_book, self.clock, since=self._netboot_since)
         for _mac, rec, what in over:
             self._netboot_said(rec.get("via") or "?", rec, what)
 
@@ -3733,12 +3736,12 @@ class Control:
             return None, "%s does not run the netboot app" % name
         try:
             host = config.Fleet.load(self.fleet_path).hosts.get(name)
-            said = facts.parse(util.read_text(os.path.join(self.reports_dir, name + ".txt"))).get("encryption")
+            seen = facts.parse(util.read_text(os.path.join(self.reports_dir, name + ".txt")))
         except (KiwiError, OSError, ValueError):
-            host, said = None, None
+            host, seen = None, {}
         if host is None:
             return None, "no such machine"
-        why = netbootmod.holder_refusal(host, said or "")
+        why = netbootmod.holder_refusal(host, seen.get("encryption") or "", seen.get("swap") or "")
         if why:
             return None, why
         data = netbootmod.fetch(self.netboot_dir, self.netboot_book, name, mac, self.clock)

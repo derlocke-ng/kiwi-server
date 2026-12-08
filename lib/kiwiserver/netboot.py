@@ -36,7 +36,7 @@ import tarfile
 import time
 from urllib.parse import urlparse
 
-from . import iso as isomod, remote, util
+from . import atrest, iso as isomod, remote, util
 from .targets import coreos as coreos_t, debian as debian_t
 from .util import KiwiError
 
@@ -104,13 +104,15 @@ def mac_of(fleet, host, given=None):
     return mac
 
 
-def holder_refusal(node, said=None):
+def holder_refusal(node, said=None, swap=None):
     """Why `node` may not hold other machines' installers, or None. Their own files (password hashes, SSH keys,
     LUKS passwords) wait on it for up to a day, so its disk must be encrypted and bound to Tang servers (the
     owner's rules: secrets enforced, encryption for all). A plain disk accepted for the machine itself
-    (quiet: [disk-plain]) is not enough for other machines' secrets. `said`: what the machine says of its disk
-    (bound, key, none, ram; "" unknown); None: only as the network writes it."""
-    from . import atrest, unlock
+    (quiet: [disk-plain]) is not enough for other machines' secrets. They wait in RAM there, which a swap on a
+    plain disk would write out: only no swap, zram or encrypted swap. `said`: what the machine says of its disk
+    (bound, key, none, ram; "" unknown), `swap` of its swap (ok, "plain WHERE"; "" unknown); None: only as the
+    network writes it."""
+    from . import unlock
     other = "run the netboot app on a machine whose disk is encrypted and bound to Tang servers"
     if node.target == "coreos-ram":
         written = True          # in RAM only: nothing rests on a disk
@@ -122,30 +124,49 @@ def holder_refusal(node, said=None):
     if not written:
         return ("%s: its disk is bound to no Tang server (unlock.rings, opening by itself), so it holds no other machine's "
                 "installer: bind it to Tang servers, or %s" % (node.name, other))
-    if said is None or said in ("bound", "ram"):
-        return None
     if said == "none":
         return ("%s says its disk is not encrypted, so it holds no other machine's installer: install it again with an "
                 "encrypted disk, or %s" % (node.name, other))
     if said == "key":
         return ("%s says its disk opens only with a typed LUKS password, bound to no Tang server, so it holds no other "
                 "machine's installer: bind it to its Tang servers (an apply does), or %s" % (node.name, other))
-    return "%s: whether its disk is encrypted is not known yet (no word from it): it holds no installer until it says" % node.name
+    if said is not None and said not in ("bound", "ram"):
+        return "%s: whether its disk is encrypted is not known yet (no word from it): it holds no installer until it says" % node.name
+    if swap is None or swap == "ok":
+        return None
+    if str(swap).startswith("plain"):
+        return ("%s swaps to a disk in the clear (%s): memory, other machines' passwords and keys among it, can land there, "
+                "so it holds no other machine's installer: encrypt its swap, use zram, or turn swap off, or run the netboot "
+                "app on another machine" % (node.name, str(swap)[5:].strip() or "a swap partition or file"))
+    return "%s: whether its swap is encrypted is not known yet (no word from it): it holds no installer until it says" % node.name
+
+
+def takes_noswap(host):
+    """Whether the netboot app's RAM (its installers) is mounted noswap on this machine: its kernel (6.4 and newer)
+    and podman (4.9 and newer) take it on Fedora CoreOS and uCore, and on Debian from 13 (trixie). Elsewhere the
+    swap check (holder_refusal) keeps them off a plain disk."""
+    if host.target in ("coreos", "ucore", "coreos-ram"):
+        return True
+    if host.target == "debian":
+        release = str((host.cfg.get("debian") or {}).get("release") or "trixie").lower()
+        return release not in ("bookworm", "bullseye", "buster", "stretch", "oldstable", "oldoldstable", "12", "11", "10", "9")
+    return False
 
 
 # The disk that holds /var/lib on a machine (where the netboot app and the machine agent keep their files): in
-# LUKS, and how many Clevis bindings that LUKS device has (Tang servers, or a TPM). POSIX sh, as root.
-HOLDER_PROBE = r'''src=$(findmnt -n -o SOURCE --target /var/lib 2>/dev/null | sed 's/\[.*//')
-if grep -q 'coreos.liveiso=' /proc/cmdline 2>/dev/null || [ "$(findmnt -n -o FSTYPE / 2>/dev/null)" = tmpfs ]; then echo "kiwi-disk ram"; exit 0; fi
-dev=$(lsblk -n -s -p -r -o NAME,TYPE "$src" 2>/dev/null | awk 'f { print $1; exit } $2 == "crypt" { f = 1 }')
-if [ -z "$dev" ]; then echo "kiwi-disk none"; exit 0; fi
-n=$(clevis luks list -d "$dev" 2>/dev/null | grep -c .)
-if [ "${n:-0}" -gt 0 ]; then echo "kiwi-disk bound"; else echo "kiwi-disk key"; fi
+# LUKS, and how many Clevis bindings that LUKS device has (Tang servers, or a TPM); and its swap. The same reading
+# as the machine's facts (atrest.HOLDS). POSIX sh, as root.
+HOLDER_PROBE = atrest.HOLDS + r'''case $kiwi_disk in
+    ram|none) echo "kiwi-disk $kiwi_disk" ;;
+    *) n=$(clevis luks list -d "$kiwi_disk" 2>/dev/null | grep -c .)
+       if [ "${n:-0}" -gt 0 ]; then echo "kiwi-disk bound"; else echo "kiwi-disk key"; fi ;;
+esac
+echo "kiwi-swap $kiwi_swap"
 '''
 
 
 def holder_said(text):
-    """What HOLDER_PROBE's output says: bound, key, none, ram, or ""."""
+    """What HOLDER_PROBE's output says of the disk: bound, key, none, ram, or ""."""
     for line in (text.decode(errors="replace") if isinstance(text, bytes) else str(text or "")).splitlines():
         f = line.split()
         if f[:1] == ["kiwi-disk"] and len(f) > 1 and f[1] in ("bound", "key", "none", "ram"):
@@ -153,11 +174,19 @@ def holder_said(text):
     return ""
 
 
+def swap_said(text):
+    """What HOLDER_PROBE's output says of the swap: ok, "plain WHERE", or ""."""
+    for line in (text.decode(errors="replace") if isinstance(text, bytes) else str(text or "")).splitlines():
+        f = line.split(None, 1)
+        if f[:1] == ["kiwi-swap"] and len(f) > 1 and (f[1].strip() == "ok" or f[1].startswith("plain")):
+            return f[1].strip()[:200]
+    return ""
+
+
 def errors(host):
     """validate: the netboot app on a machine whose disk the network writes plain."""
     if "netboot" not in (host.modules or []):
         return []
-    from . import atrest
     if host.target != "coreos-ram" and not atrest.written(host):
         return ["%s: the netboot app holds other machines' installers (their passwords and keys, for up to a day), so its "
                 "machine needs an encrypted disk bound to Tang servers; this one is written without encryption%s. Run the "
@@ -469,11 +498,13 @@ def listing(node_tgt, run=None):
 
 
 def measured(node_tgt, run=None):
-    """What the netboot node says of its disk (HOLDER_PROBE): bound, key, none, ram, or "" (no answer)."""
+    """What the netboot node says of its disk and its swap (HOLDER_PROBE): (bound, key, none, ram or ""; ok,
+    "plain WHERE" or ""), "" for no answer."""
     try:
-        return holder_said((run or remote.run)(node_tgt, HOLDER_PROBE, timeout=60))
+        out = (run or remote.run)(node_tgt, HOLDER_PROBE, timeout=60)
     except KiwiError:
-        return ""
+        return "", ""
+    return holder_said(out), swap_said(out)
 
 
 # ---- with a control node: it keeps the installer, the netboot node's machine agent fetches it ----------
@@ -514,9 +545,11 @@ def _book_put(book, mac, rec):
     util.write_text(_book_path(book, mac), json.dumps(rec, sort_keys=True) + "\n", 0o600)
 
 
-def enqueue(queue, mac, data, book):
-    """The control node keeps a machine's installer for its netboot node: <mac>.tar in RAM, its record on
-    the disk. One before it for the same MAC is replaced (the netboot node drops the old one). Its id."""
+def enqueue(queue, mac, data, book, clock=time.time):
+    """The control node keeps a machine's installer for its netboot node: <mac>.tar in RAM, then its record on
+    the disk (the job runs this, not the control node's own process: its sweep takes an installer without a record
+    only after a minute, SWEEP_GRACE). One before it for the same MAC is replaced (the netboot node drops the old
+    one). Its id."""
     os.makedirs(queue, mode=0o700, exist_ok=True)
     for x in (".waits", ".failed"):
         if os.path.exists(os.path.join(queue, mac + x)):
@@ -524,7 +557,7 @@ def enqueue(queue, mac, data, book):
     util.write_bytes(os.path.join(queue, mac + ".tar"), data, 0o600)
     meta = meta_of(data)
     _book_put(book, mac, {"mac": mac, "name": meta.get("name", ""), "id": meta.get("id", ""), "via": meta.get("via", ""),
-                          "sha": hashlib.sha256(data).hexdigest(), "made": meta.get("made", 0),
+                          "sha": hashlib.sha256(data).hexdigest(), "made": meta.get("made", 0), "queued": int(clock()),
                           "expires": meta.get("expires", 0), "held": False})
     return meta.get("id", "")
 
@@ -539,10 +572,14 @@ def unqueue(queue, mac, book=None):
             os.unlink(os.path.join(queue, mac + x))
 
 
-def sweep(queue, book, clock=time.time):
+SWEEP_GRACE = 60    # seconds an installer without a record stays: enqueue writes the installer, then its record
+
+
+def sweep(queue, book, clock=time.time, since=None):
     """What is over on the control node, also without a report of the netboot node: past its time (gone), and an
     installer that is not here any more though its netboot node never held it (this control node restarted and
-    RAM lost it). [(mac, record, "expired" | "lost")]."""
+    RAM lost it: only one queued before `since`, when this control node started). One its netboot node could not
+    take (failed) goes at its time without a word: that was said. [(mac, record, "expired" | "lost")]."""
     out = []
     now = clock()
     try:
@@ -561,8 +598,11 @@ def sweep(queue, book, clock=time.time):
             rec = {}
         if float(rec.get("expires") or 0) < now:
             unqueue(queue, mac, book)
-            out.append((mac, rec, "expired"))
-        elif not rec.get("held") and not os.path.isfile(os.path.join(queue, mac + ".tar")):
+            if not rec.get("failed"):
+                out.append((mac, rec, "expired"))
+        elif rec.get("held") or rec.get("failed") or os.path.isfile(os.path.join(queue, mac + ".tar")):
+            continue
+        elif since is None or float(rec.get("queued") or rec.get("made") or 0) < since:
             unqueue(queue, mac, book)
             out.append((mac, rec, "lost"))
     try:
@@ -571,6 +611,11 @@ def sweep(queue, book, clock=time.time):
         tars = []
     for n in tars:          # an installer here without a record (or past its time): its secrets go
         if n.endswith(".tar") and MAC.match(n[:-4]) and not os.path.isfile(_book_path(book, n[:-4])):
+            try:
+                if now - os.stat(os.path.join(queue, n)).st_mtime < SWEEP_GRACE:
+                    continue        # (its record is being written)
+            except OSError:
+                continue
             unqueue(queue, n[:-4])
     return out
 
@@ -600,7 +645,8 @@ def answer_line(key, node, book, drops=(), clock=time.time):
     with its key. Its agent fetches what it does not hold yet and drops what is no longer named."""
     from . import machineagent as agent
     mine = {m: rec for m, rec in booked(book, clock).items() if rec.get("via") == node}
-    listed = sorted("%s=%s" % (m, rec.get("sha", "")) for m, rec in mine.items())
+    # (one it could not take is named no more: it does not fetch it again every minute, until a new request)
+    listed = sorted("%s=%s" % (m, rec.get("sha", "")) for m, rec in mine.items() if not rec.get("failed"))
     listed += sorted("%s=-" % m for m in set(drops) if m not in mine and MAC.match(m))
     at = int(clock())
     listed = ",".join(listed) or "-"
@@ -637,12 +683,16 @@ def told(queue, book, node, body, clock=time.time):
             fetched.add(mac)
             unqueue(queue, mac, book)
             out.append((mac, rec, "fetched"))
-        elif what == "failed" and rec is not None and ident == rec.get("sha") and not rec.get("held"):
+        elif what == "failed" and rec is not None and ident == rec.get("sha") and not rec.get("held") \
+                and not rec.get("failed"):
+            # over for this request: no longer named, its secrets go from here; a new request starts again
             why = " ".join(f[4:])[:200] or "it could not take it"
-            p = os.path.join(queue, mac + ".failed")
-            if not os.path.isfile(p):
-                util.write_text(p, why + "\n", 0o600)
-                out.append((mac, dict(rec, why=why), "failed"))
+            rec["failed"] = why
+            _book_put(book, mac, rec)
+            util.write_text(os.path.join(queue, mac + ".failed"), why + "\n", 0o600)
+            if os.path.exists(os.path.join(queue, mac + ".tar")):
+                os.unlink(os.path.join(queue, mac + ".tar"))
+            out.append((mac, dict(rec, why=why), "failed"))
     listed = any(line.split()[:2] == ["kiwi-netboot", "listed"] for line in text.splitlines())
     for mac, rec in mine.items():       # (only when its app answered: a container that is starting is no word)
         if listed and rec.get("held") and mac not in holds and mac not in fetched:
@@ -654,7 +704,7 @@ def told(queue, book, node, body, clock=time.time):
 def fetch(queue, book, node, mac, clock=time.time):
     """The tar of the installer that waits for `node`'s machine `mac`; None when there is none for it here."""
     rec = booked(book, clock).get(mac)
-    if not rec or rec.get("via") != node or rec.get("held"):
+    if not rec or rec.get("via") != node or rec.get("held") or rec.get("failed"):
         return None
     try:
         data = util.read_bytes(os.path.join(queue, mac + ".tar"))

@@ -456,7 +456,8 @@ kiwi-server netboot fleet.yaml papaya --yes --restart
   kiwi-server hands it to the netboot node over SSH.
 - **The netboot node needs an encrypted disk bound to Tang servers.** It holds other machines' passwords and keys
   for up to a day. A machine with a plain disk, also one accepted as it is for itself, gets no installer, and
-  `validate` says so when it runs the `netboot` app.
+  `validate` says so when it runs the `netboot` app. They wait in its RAM, so its swap must be encrypted too (or
+  zram, or none): a swap partition or file on a plain disk gets it no installer either.
 - Fedora CoreOS's files are checked against Fedora's signatures (as for the install media), Debian's against its
   checksums. The installer uses the network card the machine started from.
 - **Secure Boot can stay on.** A UEFI machine starts through its operating system's signed loaders, shim and

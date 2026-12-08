@@ -65,7 +65,8 @@ at most a day. Decided the same evening (the owner's rules: secrets at rest, mac
 - A running UEFI machine gets a one-time BootNext to its network boot, so its disk stays first.
 - A netboot node holds other machines' installers (their passwords and keys) for up to a day: its disk must be
   encrypted and bound to Tang servers. A plain disk accepted for the machine itself is not enough (8 December
-  2026, after a review: secrets enforced, encryption for all).
+  2026, after a review: secrets enforced, encryption for all). Its swap too: zram, encrypted or none; its RAM for
+  the installers is `noswap` where the system takes it (after a re-review, same day).
 
 Not built: a button on the page and in the app, the files through the LAN's cache, ARM machines.
 

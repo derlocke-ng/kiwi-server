@@ -45,6 +45,19 @@
     for the ISO), then against the stream's checksums the netboot node checks its copies against.
   - The installer brings up the card the machine started from (`BOOTIF=`). `--mac` refuses another machine's MAC
     address. Over SSH the netboot app is reached with podman or docker.
+  After a re-review (8 Dec):
+  - **A machine's facts read the disk that holds /var/lib** (as the netboot node's check does), not the first LUKS
+    device found: a plain system disk beside an encrypted data disk said "bound", and the secrets bundle went to it.
+    The facts script changes on every machine with its next apply.
+  - **Swap**: a netboot node whose swap is on a plain disk (a partition or a file) gets no installer, with the
+    reason; zram, encrypted swap or none is fine (its facts and the SSH check say which). Where the system takes it
+    (Fedora CoreOS, uCore, Debian 13), the app's RAM is `noswap` (kiwi-modules).
+  - A node that could not take an installer (no TLS certificate, say) no longer fetches and decrypts it every
+    minute for a day: the control node names it no more, drops its copy and says why on the machine's page (its
+    history) and the node's; a new request starts again. A control node that did not answer, or an app that is
+    starting, is tried again with the next report.
+  - The control node's sweep no longer takes an installer the job is still queueing (its record comes a moment
+    later) and says "lost" only for one queued before the control node started.
 - **Kiwi (the Android app) can remove a desktop and link a network by its link file**, on the page's own functions:
   `DELETE /api/desktops/{name}` is a desktop's *Remove…*; `POST /api/federation/invite` gives this network's link
   file as *Download link file* does, and `POST /api/federation/accept` takes the other network's as *Link network*

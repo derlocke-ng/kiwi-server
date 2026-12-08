@@ -464,6 +464,7 @@ class Renderer:
             raise KiwiError("%s: the netboot app needs this machine's static LAN address (network.address): the installers "
                             "fetch from it, and its certificate names it" % host.name)
         ns["address"] = lan
+        ns["noswap"] = netbootmod.takes_noswap(host)        # its installers in RAM never go to a swap device
         tls = host.cfg.get("tls") or {}
         if "netboot/tls_fullchain" in host.module_files or not tls.get("auto", True):
             return
@@ -8123,7 +8124,7 @@ def cmd_netboot(args):
     if args.yes:
         # its installer holds its secrets for up to a day there: only a disk encrypted and bound to Tang servers, as
         # the network writes it; over SSH also as the machine says (with a control node: when its agent fetches)
-        why = netbootmod.holder_refusal(via, None if queue else netbootmod.measured(remote.reach(via)))
+        why = netbootmod.holder_refusal(via, *((None, None) if queue else netbootmod.measured(remote.reach(via))))
         if why:
             raise KiwiError(why)
     https = netbootmod.https_of(via)

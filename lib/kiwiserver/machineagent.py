@@ -193,12 +193,14 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
 # names the installers that wait for its LAN's machines (MAC=checksum; MAC=- one to drop). Each one it does
 # not hold yet it fetches, signed for this machine and sealed with its key, and hands to the app in memory;
 # one no longer named it drops, and keeps its own note of it until the app said it is gone (again with the
-# next report otherwise). What it could not take it says in its next report. Nothing of it on this disk but
-# MACs and checksums: /run is RAM
+# next report otherwise). What it could not take it says in its next report, and does not fetch again while the
+# same one is named (a new request names another checksum); only a control node that did not answer, or an app
+# that does not run yet, is tried again with the next report. Nothing of it on this disk but MACs and
+# checksums: /run is RAM
 nb_exec() { if command -v podman >/dev/null 2>&1 && podman container exists kn-netboot 2>/dev/null; then podman exec "$@"; else docker exec "$@"; fi; }
 nb_forget() { grep -v "^$1 " "$st/netboot" > "$st/netboot.new"; mv -f "$st/netboot.new" "$st/netboot"; }
 netboot() {     # the control node's answer: the line "netboot AT SIGNATURE MAC=SUM,..." ("-": none)
-    local kind at sign list want now mac sum x tmp when s code told why
+    local kind at sign list want now mac sum x tmp when s code told why up
     while read -r kind at sign list; do
         [ "$kind" = netboot ] || continue
         case $at in ""|*[!0-9]*) continue ;; esac
@@ -206,7 +208,7 @@ netboot() {     # the control node's answer: the line "netboot AT SIGNATURE MAC=
         if [ -z "$want" ] || [ "$want" != "$sign" ]; then logger -t kiwi-agent "the netboot line is not signed by the control node: left"; return 0; fi
         now=$(date +%s)
         if [ $((now - at)) -gt 900 ] || [ $((at - now)) -gt 300 ]; then return 0; fi
-        touch "$st/netboot"; : > "$st/netboot.failed"
+        touch "$st/netboot" "$st/netboot.failed"; : > "$st/netboot.failed.new"; up=""
         [ "$list" = - ] && list=""
         for x in $(printf '%s' "$list" | tr ',' ' '); do
             mac=${x%%=*}; sum=${x#*=}
@@ -219,6 +221,13 @@ netboot() {     # the control node's answer: the line "netboot AT SIGNATURE MAC=
             fi
             case $sum in ""|*[!0-9a-f]*) continue ;; esac
             grep -qx "$mac $sum" "$st/netboot" && continue          # it holds this one, or its machine took it
+            if grep -q "^$mac $sum " "$st/netboot.failed"; then     # it could not take this one: not again
+                grep "^$mac $sum " "$st/netboot.failed" | head -n 1 >> "$st/netboot.failed.new"; continue
+            fi
+            if [ -z "$up" ]; then           # an app that is (re)starting takes nothing now: again with the next report
+                if nb_exec kn-netboot python3 /usr/local/bin/netboot.py lines >/dev/null 2>&1; then up=yes; else up=no; fi
+            fi
+            if [ "$up" = no ]; then logger -t kiwi-agent "netboot: the netboot app does not answer: $mac with the next report"; continue; fi
             tmp=$(mktemp -p "${KIWI_AGENT_RUN:-/run}" kiwi-netboot.XXXXXX) || continue
             when=$(date +%s); s=$(printf 'netboot-fetch\n%s\n%s\n%s' "$NAME" "$when" "$mac" | sig)
             code=$(curl -sS --max-time 120 --cacert "$d/ca.pem" -o "$tmp.got" -D "$tmp.head" -w '%{http_code}' \
@@ -236,11 +245,15 @@ netboot() {     # the control node's answer: the line "netboot AT SIGNATURE MAC=
                 { grep -v "^$mac " "$st/netboot"; echo "$mac $sum"; } > "$st/netboot.new"; mv -f "$st/netboot.new" "$st/netboot"
                 logger -t kiwi-agent "netboot: $mac waits for its reinstall here"
             else
-                echo "$mac $sum $why" | tr -s '\t' ' ' | cut -c1-300 >> "$st/netboot.failed"
-                logger -t kiwi-agent "netboot: the installer for $mac did not come: $why"
+                case $code in
+                    ""|000|5??) logger -t kiwi-agent "netboot: the installer for $mac did not come: $why: again with the next report" ;;
+                    *) echo "$mac $sum $why" | tr -s '\t' ' ' | cut -c1-300 >> "$st/netboot.failed.new"
+                       logger -t kiwi-agent "netboot: the installer for $mac did not come: $why" ;;
+                esac
             fi
             rm -f "$tmp" "$tmp.got" "$tmp.head" "$tmp.log"
         done
+        mv -f "$st/netboot.failed.new" "$st/netboot.failed"
         # no longer named as this one (cancelled, its time over, or a new one that did not come): it waits no more.
         # The note of it stays until the app said so: a drop that failed is tried again with the next report
         while read -r mac sum; do

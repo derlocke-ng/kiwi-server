@@ -846,7 +846,7 @@ encrypted disk and joins it at its first start: a file of about 1.3 GB.</p><butt
 <dt>Where it is</dt><dd>{{ d.site }}</dd><dt>System</dt><dd>{{ f.os or "-" }}</dd>
 <dt>Runs on the hardware of</dt><dd>{{ box_of or ("its own" if f.box else "-") }}</dd>
 <dt>VPN</dt><dd>{% if f.vpn %}{{ f.vpn | map(attribute="link") | join(", ") }}{% else %}none{% endif %}</dd>
-{% if exit_master %}<dt>Internet{{ info("Everything of it goes through the VPN: through the first master, and through the second while the first does not answer. Its agent moves it.") }}</dt><dd>through {{ exit_master }}</dd>{% endif %}
+{% if exit_master %}<dt>Internet{{ info("Everything of it goes through the VPN: through the master its group leaves by (the first master, unless the group names another), and through the other while that one does not answer. Its agent moves it.") }}</dt><dd>through {{ exit_master }}</dd>{% endif %}
 <dt>Disk</dt><dd>{% if f.crypt %}encrypted{% if f.clevis %}, opens by the network's rings{% else %}, opens with its passphrase{% endif %}{% elif f.crypt == 0 %}not encrypted{% else %}-{% endif %}</dd>
 {% set u = f.updates %}<dt>Updates</dt><dd>{{ "-" if not u else "one waits for a restart" if u == "staged" else "none waiting" if u in ("none-staged", "0") else u ~ " waiting" }}</dd>
 <dt>Its agent</dt><dd>{% if f.agent %}version {{ f.agent }}{% if not takes %} (takes no orders: a new join code renews it){% endif %}{% else %}-{% endif %}</dd>

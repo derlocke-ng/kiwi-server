@@ -427,7 +427,9 @@ name that is not a master in use is refused.
 - Nodes keep their own way to the Internet.
 
 With two masters, the groups belong in the fleet file's defaults, so both masters
-have them, each in its own range. `kiwi-server access` writes them there. On the
+have them, each in its own range. `kiwi-server access` writes them there, and
+moves them there from the first master's own block. `kiwi-server validate` warns
+when only one master has groups of its own. On the
 control page and in the app the choice is *Internet through* under each group in
 Access rules; it is shown only when two masters are in use. This is to try out:
 it has not run on real machines yet.

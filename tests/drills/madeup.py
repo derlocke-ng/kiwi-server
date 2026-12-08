@@ -133,7 +133,8 @@ def page_clients(machine):
     box = "5f0c1e9a7b2d4c68"
     said = {
         "desk": "box 0d9e8f7a6b5c4d3e\nos Bluefin (Version: 43.20261126)\nhostname desk\nvpn wg0 10.9.0.40/32\ncrypt 1\nclevis 1\nupdates staged\nagent 3\nplace %s\n" % HOME
-                + ("vpn wg0-b 10.11.0.40/32\nexit %s\nagent 17\n" % ("b" if TWO == "failover" else "a") if TWO else ""),
+                + ("vpn wg0-b 10.11.0.40/32\nexit %s\nexit_via %s\nagent 18\n" % (("b", SECOND[2]) if TWO == "failover" else ("a", "10.9.0.1"))
+                   if TWO else ""),
         "pentest-1": "box %s\nos Kali GNU/Linux Rolling\nhostname kali\nvpn kiwi-pentest 10.9.8.2/32\ncrypt 1\nclevis 0\nupdates 37\nagent 1\nplace %s\n" % (box, FRIEND),
         "laptop": "box 1a2b3c4d5e6f7a8b\nos Debian GNU/Linux 13 (trixie)\nhostname laptop\ncrypt 1\nclevis 1\nupdates 0\nagent 1\n",
     }
@@ -215,7 +216,7 @@ def answers():
             first = next(w for w in said if w["host"] == "sorbet")
             first.update(ok=False, state="down", problems=[{"level": "bad", "text": "It does not answer.", "key": "unreachable"}],
                          facts={})
-    return ({"domain": "example", "mesh": "10.9.0.0/24", "master_ip": "10.9.0.1", "groups": dict(GROUPS), "default_group": "family",
+    return ({"domain": "example", "mesh": "10.9.0.0/24", "master_ip": "10.9.0.1", "groups": dict(GROUPS), "exits": {}, "default_group": "family",
              "hosts": hosts, "module_sources": sources,
              "linked": linked, "masters": masters},
             {"hosts": said})
@@ -335,7 +336,8 @@ def clients():
         {"name": "annas-laptop", "state": "on", "seen": now - 40,
          "facts": dict({"hostname": "annas-laptop", "os": "Bluefin 43", "vpn": [{"link": "kiwi-home"}], "crypt": 1, "clevis": True, "place": HOME,
                         "updates": "none-staged", "agent": "3", "box": "made-up", "profile": "1f3a9c2"},
-                       **({"vpn": [{"link": "kiwi-home"}, {"link": "kiwi-home-b"}], "exit": "b" if TWO == "failover" else "a", "agent": "17"}
+                       **({"vpn": [{"link": "kiwi-home"}, {"link": "kiwi-home-b"}], "exit": "b" if TWO == "failover" else "a",
+                           "exit_via": SECOND[2] if TWO == "failover" else "10.9.0.1", "agent": "18"}
                           if TWO else {}))},
         {"name": "pentest-stick", "state": "away", "seen": now - 3 * 86400, "box_of": "annas-laptop",
          "facts": {"hostname": "pentest", "os": "Fedora Silverblue 45", "vpn": [], "crypt": 1, "updates": "4", "agent": "3", "place": FRIEND}},

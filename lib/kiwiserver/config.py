@@ -740,6 +740,7 @@ class Fleet:
             if adv:
                 (self.errors if adv[0] == "error" else self.warnings).append(adv[1])
         self.errors += self._masters_problems() + self._exits_problems()
+        self.warnings += self._groups_on_one()
         b = self.defaults.get("backup") or {}
         if not isinstance(b.get("hosts") or [], list):
             self.errors.append("backup.hosts must be a list of host names")
@@ -873,6 +874,19 @@ class Fleet:
         every = self.masters()
         first = self.exit_of(address)
         return [m for m in every if m is first] + [m for m in every if m is not first]
+
+    def _groups_on_one(self):
+        """Two masters in use and VPN groups in one master's own block: the other one has the module's groups,
+        so what a group may reach is not kept there. They belong in the defaults."""
+        every = self.masters()
+        if len(every) < 2:
+            return []
+        own = [m for m in every if "groups" in (((m.overrides.get(m.role) or {}).get("vpn-server") or {}))]
+        if not own or len(own) == len(every):
+            return []
+        return ["%s has VPN groups of its own, %s has not: put them in the defaults (defaults.master.vpn-server.groups), "
+                "so both masters keep them; kiwi-server access moves them there with its next change"
+                % (", ".join(m.name for m in own), ", ".join(m.name for m in every if m not in own))]
 
     def _exits_problems(self):
         """A VPN group's exit names a master in use."""

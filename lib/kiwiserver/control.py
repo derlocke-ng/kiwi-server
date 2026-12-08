@@ -3549,13 +3549,14 @@ class Control:
                 row = {"name": n, "address": addr, "group": group, "master": at[0], "site": at[1],
                        "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1), "places": [], "internet": ""}
                 if two:         # a phone's one config has both; a computer's agent has a config per master
-                    more = []
+                    configs = {two[0]["name"]: text}
                     for x in two[1:]:
                         try:
-                            more.append(util.read_text(os.path.join(d, "%s@%s.conf" % (n, x["name"]))))
+                            configs[x["name"]] = util.read_text(os.path.join(d, "%s@%s.conf" % (n, x["name"])))
                         except OSError:
                             pass
-                    row.update(places=machtable.device_places([text] + more, two), internet=machtable.internet_master(text, two))
+                    row.update(places=machtable.device_places(list(configs.values()), two),
+                               internet=machtable.internet_of(configs, two, groups, info.get("exits")))
                 out.append(row)
             return out
         try:
@@ -3563,7 +3564,8 @@ class Control:
         except OSError:
             changed = 0
         return self._read_once("devices", read, also=(tuple(names), changed, tuple(sorted(groups.items())),
-                                                      tuple(sorted(masters.items())), json.dumps(two, sort_keys=True)))
+                                                      tuple(sorted(masters.items())), json.dumps(two, sort_keys=True),
+                                                      json.dumps(info.get("exits") or {}, sort_keys=True)))
 
     def device_config(self, name):
         """A device's WireGuard config (from the open store), or None."""

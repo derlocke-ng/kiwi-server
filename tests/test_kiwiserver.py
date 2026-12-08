@@ -9011,6 +9011,8 @@ class TestManage(Base):
         rules = json.loads(out)
         family = next(w for w in rules["who"] if w["name"] == "family")
         self.assertEqual((rules["masters"], family["exit"], family["devices"]), (["gate", "gate-b"], "gate-b", ["annas-phone", "desk"]))
+        rc, out, err = self.run_cli("list", f.path, "--porcelain")                        # what the Devices table reads
+        self.assertEqual((rc, json.loads(out)["exits"]), (0, {"family": "gate-b"}))
         rc, out, err = self.run_cli("access", f.path)
         self.assertRegex(out, r"family .*internet: through gate-b")
         self.assertRegex(out, r"devices .*internet: through gate,")
@@ -9037,6 +9039,57 @@ class TestManage(Base):
         rc, out, err = self.run_cli("access", f.path, "family", "--exit", "lychee")
         self.assertNotEqual(rc, 0)
         self.assertIn("lychee is not a master in use (there is: gate, gate-b)", err)
+
+    def test_two_masters_the_groups_live_in_the_defaults(self):
+        """With two masters in use the groups belong to both: `access` takes the network's first master's range
+        for a new group (whatever the file's order), and moves groups from that master's own block into the
+        defaults, where the other master finds them (its render puts them in its own range)."""
+        groups = {"family": {"subnet": "10.8.5.0/24", "reach": ["apps"], "internet": False},
+                  "devices": {"subnet": "10.8.3.0/24", "reach": ["all"], "admin": True}}
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")},
+                                  "gate": {"role": "master", "master": self.master(**{"vpn-server": {
+                                      "wg_host": "vpn.example.org", "wg_password": "w", "groups": groups}})}}})
+        self.assertIn("gate has VPN groups of its own, gate-b has not", " ".join(config.Fleet.load(f.path).warnings))
+        rc, out, err = self.run_cli("access", f.path, "kids", "--new", "apps")
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(out + err, r"apply \S*fleet\.yaml gate gate-b")                # both masters keep the rules
+        data = yaml.safe_load(util.read_text(f.path))
+        self.assertNotIn("groups", data["hosts"]["gate"]["master"]["vpn-server"])
+        moved = data["defaults"]["master"]["vpn-server"]["groups"]
+        self.assertEqual(moved["family"], groups["family"])
+        self.assertRegex(moved["kids"]["subnet"], r"^10\.8\.\d+\.0/24$")                 # the network's own range
+        fleet = config.Fleet.load(f.path)
+        self.assertEqual([w for w in fleet.warnings if "VPN groups" in w], [])
+        cli.master_range_settings(fleet, fleet.hosts["gate-b"])
+        on_b = fleet.hosts["gate-b"].role_settings_raw["vpn-server"]["groups"]
+        self.assertEqual(on_b["family"], dict(groups["family"], subnet="10.9.5.0/24"))   # what it may reach, on B too
+        self.assertRegex(on_b["kids"]["subnet"], r"^10\.9\.\d+\.0/24$")
+
+    def test_two_masters_a_new_place_on_the_other_master_is_in_the_devices_group(self):
+        """`enroll --existing` for a device that has no place on the second master yet (a master added later): the
+        place made there is in its group on the first master, not in the plain range."""
+        a, b = FakeWgEasy("w"), FakeWgEasy("w")
+        self.addCleanup(a.stop)
+        self.addCleanup(b.stop)
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
+        a.clients.append({"id": "id-7", "name": "annas-phone", "address": "10.8.5.7", "enabled": True, "publicKey": "PUB-7"})
+
+        def fake_run(tgt, script, data=None, runner=None, options=(), timeout=None):
+            if script.startswith("cat ") and "cat > " not in script and tgt == "root@gate-b":
+                return json.dumps({"server": {"privateKey": "S"}, "clients": {
+                    c["id"]: {"id": c["id"], "name": c["name"], "address": c["address"], "privateKey": "PRIV-" + c["id"],
+                              "publicKey": "B-PUB-" + c["id"]} for c in b.clients}}).encode()
+            return b"given\n" if "cat > " in script else b""
+        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name), \
+                mock.patch.object(wgeasy, "public_key", lambda k: "PUB-" + k):
+            rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--existing", "--api", "gate=%s,gate-b=%s" % (a.url, b.url))
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(a.clients[0]["address"], "10.8.5.7")                            # its place on gate stays
+        self.assertRegex(b.clients[0]["address"], r"^10\.9\.5\.\d+$")                     # family on gate-b too
+        self.assertIn("(group family)", out + err)
 
     def test_join_configs_and_the_public_key(self):
         one = ("[Interface]\nPrivateKey = K\nAddress = 10.8.3.2/24\nDNS = 10.8.0.1\nMTU = 1380\n\n[Peer]\nPublicKey = A\n"
@@ -9079,6 +9132,8 @@ class TestManage(Base):
         self.assertIn("PublicKey = A\nPresharedKey = P1\nAllowedIPs = 10.8.0.0/16\n", moved)
         with self.assertRaises(util.KiwiError):
             wgeasy.exit_first(ab, ["10.8.0.0/16", "10.11.0.0/16"], "10.11.0.0/16")          # not these masters' peers
+        # a range written with an address in it (master.mesh_subnet: 10.8.0.1/16): the same range
+        self.assertEqual(wgeasy.exit_first(ab, ["10.8.0.1/16", "10.9.0.1/16"], "10.9.0.1/16"), ba)
 
     def test_give_key_changes_only_the_named_client(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master()}}})

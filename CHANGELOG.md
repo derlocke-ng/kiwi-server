@@ -8,9 +8,14 @@
   there first too); a desktop's first connection is to it, and its agent moves the Internet to the other
   master as before. Changing the exit rewrites the configs of the group's phones here, without asking a
   master; nothing is applied. On the page and in the app: *Internet through* per group in Access rules,
-  shown only with two masters in use. `access` works with two masters (the first master's groups;
-  written into the defaults, so both have them). `kiwi-server validate` refuses an exit that is no
-  master in use. Not tried on machines yet.
+  shown only with two masters in use. `access` works with two masters: the first master's groups, a new
+  one in the network's own range, all written into the defaults (moved there from the first master's own
+  block), so both have them; `validate` warns about groups on one master alone and refuses an exit that is
+  no master in use. Agent 18 says the address of the master that carries its Internet (`exit_via`), since
+  `a` is its group's exit now; the page and the app name that master, the Devices table a computer's by its
+  group's exit (`list --porcelain`: `exits`). A new first connection takes the Internet at once. `enroll
+  --existing` puts a new place on the other master into the device's group; `--address` lands at the same
+  place in each master's range. Not tried on machines yet.
 - **A security policy, an SBOM with every release, and a weekly image scan** (proposal 10 of
   docs/design/compliance.md, the basics of the EU Cyber Resilience Act). `SECURITY.md` says how to report a
   vulnerability privately, how fast the answer and the fix come, that only the newest release gets fixes, and

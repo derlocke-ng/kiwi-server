@@ -1598,11 +1598,13 @@ def cmd_list(args):
             row["runbook"] = []
     if args.porcelain:
         groups, default_group = {}, None     # the master's client groups: where a new device may go
-        for h in fleet.hosts.values():
+        exits = {}                          # two masters: the one a group's Internet goes through, where it names one
+        for h in fleet.masters() + list(fleet.hosts.values()):      # the network's first master's, with two
             if h.role in roles and roles[h.role].node_type == "master" and not groups:
                 full = ((h.module_settings or {}).get("vpn-server") or {}).get("groups") or {}
                 groups = {g: (v or {}).get("subnet") for g, v in full.items()}
                 default_group = accessmod.default_group(full)
+                exits = {g: str(v["exit"]) for g, v in full.items() if isinstance(v, dict) and v.get("exit")}
         play = None             # the game page, where a control node has it: its name and who may use it
         for h in fleet.hosts.values():
             c = (h.module_settings or {}).get("control") or {}
@@ -1623,7 +1625,7 @@ def cmd_list(args):
                           # the networks linked to this one (federation.yaml): what the picture shows of them
                           "linked": linked_networks(fleet),
                           # a part kept ready goes to its standby by itself after this many minutes (0: by hand)
-                          "master_ip": master_ip, "groups": groups,
+                          "master_ip": master_ip, "groups": groups, "exits": exits,
                           # the masters in use, each with its range and its own address (the page and the app
                           # show them with two)
                           "masters": masters, "hosts": rows}, indent=2))
@@ -5114,6 +5116,26 @@ def master_range_settings(fleet, host):
         host.role_settings_raw = raw
 
 
+def _group_on(fleet, roles, ms, master, name):
+    """The VPN group a machine or device is in on a master, by the address of its config from there; None outside
+    every group."""
+    host = fleet.hosts.get(name)
+    stem = conf_stem(fleet, master, host.hostname if host else name)
+    try:
+        text = util.read_text(fleet.resolve_path(("secrets/%s.conf" if host else "secrets/devices/%s.conf") % stem))
+    except OSError:
+        return None
+    a = accessmod.device_address(text, fleet.mesh_of(master))
+    groups = (_master_of(fleet, roles, ms, master.name).module_settings.get("vpn-server") or {}).get("groups") or {}
+    for gname, g in groups.items():
+        try:
+            if a and ipaddress.ip_address(a) in ipaddress.ip_network(str((g or {}).get("subnet")), strict=False):
+                return gname
+        except ValueError:
+            continue
+    return None
+
+
 def conf_stem(fleet, master, name):
     """The name of a WireGuard config without its .conf: NAME for the network's first master, NAME@MASTER for
     every other master in use (docs/design/two-masters.md)."""
@@ -5161,7 +5183,7 @@ def cmd_enroll(args):
         # computer of the network (clients:) is not: its agent makes a connection per master from the configs
         from . import clientagent
         device = args.name not in fleet.hosts and args.name not in clientagent.names(fleet) and not args.remove
-        key = None
+        key, placed = None, None
         for m in every:
             util.say("%s: on %s (mesh %s)" % (args.name, m.name, fleet.mesh_of(m)))
             one = copy.copy(args)
@@ -5170,7 +5192,14 @@ def cmd_enroll(args):
             one.qr = args.qr and not device
             if apis:
                 one.api = apis.get(m.name)
+            if args.address and m is not every[0]:     # the same place in this master's range
+                one.address = _in_range(args.address, ipaddress.ip_network(fleet.mesh_of(every[0]), strict=False),
+                                        ipaddress.ip_network(fleet.mesh_of(m), strict=False))
+            # a place made anew on this master (--existing, the master added later): in the group it has on the first
+            one.group_if_new = placed
             cmd_enroll(one)
+            if m is every[0] and not args.remove and not args.group and not args.address:
+                placed = _group_on(fleet, roles, ms, m, args.name)
             if device and key is None:
                 key = wgeasy.private_key(util.read_text(fleet.resolve_path("secrets/devices/%s.conf" % args.name)))
         if device:
@@ -5209,16 +5238,20 @@ def cmd_enroll(args):
     def enroll(url):
         api = wgeasy.WgEasy(url, vs["wg_password"]).login()
         c = api.client(client_name)
-        if c is None:
+        made = c is None
+        if made:
             util.say("creating client %s on %s" % (client_name, master.name))
             c = api.create(client_name)
         elif not args.existing:
             raise KiwiError("%s already has a client named %s — --existing fetches its config" % (master.name, client_name))
-        if args.address or args.group:
-            addr = args.address or wgeasy.next_address(groups[args.group]["subnet"], [x.get("address") for x in api.clients()],
+        group = args.group
+        if made and not group and not args.address and getattr(args, "group_if_new", None) in groups:
+            group = args.group_if_new           # its group on the network's first master (two masters in use)
+        if args.address or group:
+            addr = args.address or wgeasy.next_address(groups[group]["subnet"], [x.get("address") for x in api.clients()],
                                                       exclude=[c.get("address")])
             if addr != c.get("address"):
-                util.say("address %s (group %s)" % (addr, args.group or "given"))
+                util.say("address %s (group %s)" % (addr, group or "given"))
                 api.set_address(c["id"], addr)
         return api.configuration(c["id"])
 
@@ -6057,6 +6090,7 @@ def _access_facts(args):
     # several masters in use (docs/design/two-masters.md): the groups are the network's first master's; the others
     # have them at the same places in their own range
     master = next((m for m in fleet.masters() if m in masters), masters[0])
+    mesh = fleet.mesh_of(master)            # the network's own range, where a new group gets its place
     groups = (master.module_settings.get("vpn-server") or {}).get("groups") or {}
     found = accessmod.machines(fleet, roles, r.dns_records(), r._admin)
     for m in found:                 # which of its sites can be hidden services: the ones their modules mark

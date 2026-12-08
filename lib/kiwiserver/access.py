@@ -477,13 +477,17 @@ def device_address(text, mesh=""):
 def put(data, master, role, groups, everywhere=False):
     """The groups into the fleet file's data, where it has them: the master's own settings,
     or the defaults when they are set there and not on the master. `everywhere` (several
-    masters in use): the defaults unless the master has them, so every master has them."""
+    masters in use): always the defaults, so every master has them (each in its own range);
+    the master's own block loses them."""
     host = (data.get("hosts") or {}).get(master)
     own = isinstance(host, dict) and isinstance(host.get(role), dict) and isinstance(host[role].get("vpn-server"), dict) \
         and "groups" in host[role]["vpn-server"]
     d = data.get("defaults") if isinstance(data.get("defaults"), dict) else {}
     shared = isinstance(d.get(role), dict) and isinstance(d[role].get("vpn-server"), dict) and "groups" in d[role]["vpn-server"]
-    if everywhere and not own and not shared:
+    if everywhere:
+        if own:             # on the first master alone, the other one had the module's groups instead
+            del host[role]["vpn-server"]["groups"]
+            own = False
         if not isinstance(data.get("defaults"), dict):
             d = data["defaults"] = {}
         if not isinstance(d.get(role), dict):

@@ -238,7 +238,7 @@ def exit_first(config_text, meshes, first):
     was = left[0]
     if was == want:
         return config_text
-    carried = [str(want) if x == str(was) else x for x in allowed(peers[0])]
+    carried = [str(want) if _same(x, was) else x for x in allowed(peers[0])]
     order = [p for p in peers if of[id(p)] == want] + [p for p in peers if of[id(p)] != want]
     out = []
     for p in order:
@@ -255,6 +255,14 @@ def exit_first(config_text, meshes, first):
     for p in out:
         lines += [""] + ["[Peer]"] + ["%s = %s" % kv for kv in p]
     return "\n".join(lines) + "\n"
+
+
+def _same(value, net):
+    """Is an AllowedIPs entry this range (10.59.0.1/16 is 10.59.0.0/16)?"""
+    try:
+        return ipaddress.ip_network(value, strict=False) == net
+    except ValueError:
+        return False
 
 
 def _inside(value, net):

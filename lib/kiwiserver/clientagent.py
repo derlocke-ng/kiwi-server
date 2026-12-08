@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 17
+VERSION = 18
 ORDERS = ("update", "profile")     # what a client's agent takes; nothing else, never a command
 
 FACTS = r'''
@@ -58,9 +58,14 @@ fi
 [ -s /var/lib/kiwi-client/profile.sum ] && echo "profile $(cut -c1-12 /var/lib/kiwi-client/profile.sum)"
 [ -s /var/lib/kiwi-client/kind ] && echo "kind $(cat /var/lib/kiwi-client/kind)"
 if [ -s /var/lib/kiwi-client/unlock.json ]; then [ -s /var/lib/kiwi-client/unlock.slot ] && echo "unlock bound" || echo "unlock waits"; fi
-# two masters, everything through the VPN: which one carries its Internet now (a: the first, b: the second)
+# two masters, everything through the VPN: which one carries its Internet now (a: its first connection, b: its
+# second), and that master's address (the first of the range routed into the connection): which master is first
+# goes by its group's exit, so only the address names it (agent 18)
 if [ -s /var/lib/kiwi-client/vpn-b.sum ] && [ "$(cat /var/lib/kiwi-client/vpn.mode 2>/dev/null)" = full ]; then
     x=$(cat /var/lib/kiwi-client/exit 2>/dev/null); echo "exit ${x:-a}"
+    c=$(cat /var/lib/kiwi-client/vpn.name 2>/dev/null); [ "$x" = b ] && c=$c-b
+    r=$([ -n "$c" ] && ip -4 route show dev "$c" 2>/dev/null | awk '$1 ~ /\// && $1 != "0.0.0.0/0" {print $1; exit}')
+    n=${r%%%%/*}; [ -n "$n" ] && echo "exit_via ${n%%.*}.$(( ${n##*.} + 1 ))"
 fi
 echo "agent %(version)s"
 '''
@@ -407,6 +412,9 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
             say "its VPN connection could not be made: $(tr '\n' ' ' < "$err" | cut -c1-160)"; rm -rf "$tmp"; return 1
         fi
         rm -rf "$tmp"
+        # another first connection (its group's exit changed, the order of its masters with it): the Internet goes
+        # through it, not through the one that was the second while the first did not answer (agent 18)
+        [ "$(printf '%%s%%s' "$vpn" "$ks" | sha256sum | cut -d' ' -f1)" != "$(cat "$st/vpn.sum" 2>/dev/null)" ] && rm -f "$st/exit"
         printf '%%s%%s' "$vpn" "$ks" | sha256sum | cut -d' ' -f1 > "$st/vpn.sum"; echo "$con" > "$st/vpn.name"
         say "its VPN connection $con is made"
     fi
@@ -701,7 +709,7 @@ def install_script(fleet, name, url, ca):
 
 def parse(text):
     """A report's facts: {box, os, os_id, kernel, uptime, hostname, vpn: [(link, address)], route,
-    crypt, clevis, updates, agent, exit}."""
+    crypt, clevis, updates, agent, exit, exit_via}."""
     out = {"vpn": []}
     for line in (text or "").splitlines():
         k, _sp, v = line.partition(" ")
@@ -714,6 +722,8 @@ def parse(text):
         elif k in ("box", "os", "os_id", "kernel", "hostname", "route", "updates", "agent", "profile", "unlock", "kind", "place"):
             out[k] = v[:200]
         elif k == "exit" and v in ("a", "b"):      # two masters: the one that carries its Internet now
+            out[k] = v
+        elif k == "exit_via" and re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}", v):     # and its address (agent 18)
             out[k] = v
     return out
 

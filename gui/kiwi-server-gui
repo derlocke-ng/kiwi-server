@@ -5303,16 +5303,17 @@ class DeviceDialog(Area):
             row = Adw.ActionRow(use_markup=False, title=name,
                                 subtitle="Everything through the VPN" if whole else "Only the network through the VPN")
             if two:             # two masters in use: its address on each, and the one that carries its Internet
-                texts = []
-                for stem in [name] + ["%s@%s" % (name, x["name"]) for x in two[1:]]:
+                configs = {}
+                for x, stem in zip(two, [name] + ["%s@%s" % (name, x["name"]) for x in two[1:]]):
                     try:
                         with open(os.path.join(folder, stem + ".conf"), encoding="utf-8") as fh:
-                            texts.append(fh.read())
+                            configs[x["name"]] = fh.read()
                     except OSError:
                         pass
-                through = machtable.internet_master(texts[0] if texts else "", two)
+                # a computer's first connection goes to its group's exit, as the control page says it
+                through = machtable.internet_of(configs, two, self.win.fleet_info.get("groups"), self.win.fleet_info.get("exits"))
                 row.set_subtitle(" · ".join([row.get_subtitle()] + ["%s on %s" % (p["address"] or "none", p["master"])
-                                                                    for p in machtable.device_places(texts, two)]
+                                                                    for p in machtable.device_places(list(configs.values()), two)]
                                             + (["Internet through %s" % through] if through else [])))
             show = Gtk.Button(label="Show its code", valign=Gtk.Align.CENTER, css_classes=["flat"])
             show.connect("clicked", lambda _b, n=name: self.done(0, "", n))
@@ -7844,8 +7845,9 @@ class Window(Adw.ApplicationWindow):
         if through:         # two masters: the one that carries its Internet now, as its agent says
             r = Adw.ActionRow(title="Internet", subtitle="through %s" % through, use_markup=False, subtitle_selectable=True)
             r.add_css_class("property")
-            r.add_suffix(info_button("Everything of it goes through the VPN: through the first master, and through the second "
-                                     "while the first does not answer. Its agent moves it."))
+            r.add_suffix(info_button("Everything of it goes through the VPN: through the master its group leaves by (the first "
+                                     "master, unless the group names another), and through the other while that one does not "
+                                     "answer. Its agent moves it."))
             g.add(r)
         info(g, "Disk", ("encrypted" + (", opens by the network's rings" if f.get("clevis") else ", opens with its passphrase"))
              if f.get("crypt") else "not encrypted" if f.get("crypt") == 0 else "")

@@ -9,7 +9,7 @@ readable — and the same directory is what `render` leaves next to it.
 import ipaddress
 
 from .. import luks, unlock
-from . import ROLE_DIR, ROLE_SCRIPT, on_calendar, role_unit
+from . import ROLE_DIR, ROLE_SCRIPT, WINDOW_SCRIPT, on_calendar, role_unit, window_restart_sh
 
 CDROM_DIR = "/cdrom/kiwi-server"
 KERNEL_ARGS = "auto=true priority=critical"
@@ -174,6 +174,8 @@ def late_script(host):
         "cp $S/kiwi-role.service $T/etc/systemd/system/kiwi-role.service",
         "cp $S/kiwi-reboot-if-required.service $T/etc/systemd/system/",
         "cp $S/kiwi-reboot-if-required.timer $T/etc/systemd/system/",
+        "cp $S/window-restart.sh $T%s" % WINDOW_SCRIPT,
+        "chmod 0755 $T%s" % WINDOW_SCRIPT,
         "cp $S/sshd-kiwi.conf $T/etc/ssh/sshd_config.d/50-kiwi.conf",
         "cp $S/sudoers-kiwi $T/etc/sudoers.d/kiwi-admin",
         "chmod 0440 $T/etc/sudoers.d/kiwi-admin",
@@ -267,14 +269,14 @@ def guard_script(host):
     ])
 
 
+# the restart in its update window: a script of its own (targets.window_restart_sh), with its timer's name
+REBOOT_SERVICE = ("[Unit]\nDescription=Kiwi Server: reboot if an update requires it\n\n"
+                  "[Service]\nType=oneshot\nExecStart=/bin/sh %s kiwi-reboot-if-required\n" % WINDOW_SCRIPT)
+
+
 def reboot_units(host):
     u = host.updates()
-    svc = ("[Unit]\nDescription=Kiwi Server: reboot if an update requires it\n\n"
-           "[Service]\nType=oneshot\n"
-           "ExecStart=/bin/sh -c 'if [ -e /var/run/reboot-required ]; then "
-           "echo \"reboot required by an update, rebooting\"; mkdir -p /run/kiwi-server; "
-           "echo \"an update (its update window)\" > /run/kiwi-server/going-down; systemctl reboot; "
-           "else echo \"no reboot required\"; fi'\n")
+    svc = REBOOT_SERVICE
     timer = ("[Unit]\nDescription=Kiwi Server: update reboot window\n\n"
              "[Timer]\nOnCalendar=%s\nPersistent=false\nRandomizedDelaySec=5min\n\n"
              "[Install]\nWantedBy=timers.target\n" % on_calendar(u["days"], u["time"]))
@@ -303,6 +305,7 @@ def iso_files(host, role_script):
         "kiwi-role.service": (role_unit(host), 0o644),
         "kiwi-reboot-if-required.service": (svc, 0o644),
         "kiwi-reboot-if-required.timer": (timer, 0o644),
+        "window-restart.sh": (window_restart_sh(host), 0o755),
         "sshd-kiwi.conf": ("\n".join(sshd), 0o644),
         "sudoers-kiwi": ("%s ALL=(ALL) NOPASSWD: ALL\n" % a["user"], 0o644),
         "authorized_keys": ("".join(k + "\n" for k in host.ssh_keys()), 0o600),

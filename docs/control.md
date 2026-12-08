@@ -114,7 +114,9 @@ step as a button:
 | Set it up | when the machine is installed and on: gives it its role |
 
 A machine's page has tabs: Overview, Services (with the logins), History (what was done to it
-and how it ended), Backups and Settings.
+and how it ended), Backups and Settings. Overview's *What you can do* has *Install firmware
+updates* while fwupd, the firmware updater, offers one on the machine
+([Firmware updates](machines.md#firmware-updates)).
 
 A job that restarts the control page itself (an apply to the machine the page runs on) does
 not get lost: the page's view of the job and `kiwi-server control run` wait for the page to

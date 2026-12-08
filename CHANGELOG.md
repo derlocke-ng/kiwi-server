@@ -31,6 +31,25 @@
   when it starts; until then a change through its API writes the old keys back from memory, so
   `enroll` reads the file before each such change and gives those keys back right after.
 - The parity notes list what kiwi-app 0.1.75 uses (`notes/REVIEW-page-parity.md`).
+- **Install firmware updates from a machine's page and the app** (the owner, 8 Dec 2026). A machine with
+  fwupd, the firmware updater, says which updates fwupd offers, asked at most every six hours in a unit of its
+  own. Where the system does not fetch fwupd's list itself (`fwupd-refresh.timer` off, as on uCore), the
+  machine fetches the list once a day first; firmware itself is downloaded only when it is installed. While an
+  update is offered, *What you can do* has **Install firmware updates**, and **Install and restart now** when
+  one needs a restart; each asks first with the updates and what will restart the machine (its update window,
+  only when its rings answer, or not by itself when its disk waits for its key). The job (`kiwi-server firmware
+  FLEET MACHINE --yes --only …`) asks fwupd again and installs exactly what was shown, device by device, or
+  nothing when the list changed since. The machine restarts only when an installed update needs it. The
+  Secure Boot warning about Microsoft's 2023 certificate carries the button while fwupd offers the signature
+  database's update. A firmware that refuses the write (Permission denied) is said in words, with what to do
+  in its setup ([Firmware updates](docs/machines.md#firmware-updates)).
+- **The restart in the update window** is one script on Debian, Armbian and uCore. It waits while fwupd writes
+  a firmware update (fwupd's lock that blocks a shutdown, and no other), until the window's end by the clock;
+  then it leaves the restart to the next window, and the machine's page says who held it back. It never
+  restarts after the window's end, and asks the rings that open its disk again right before it restarts.
+  uCore's also restarts for `/run/reboot-required`, as Debian's does. A machine set up before gets it with its
+  first firmware install.
+
 ## 2.337.2 — combined keys for a secret store are an option, not the default
 
 - **Combined keys for a secret store are an option, not the default.** 2.337.0 made every new store's keys

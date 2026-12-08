@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Home's next steps for the Kiwi app**: `GET /api/steps` gives *Still to set up* as JSON, one step per card, with
+  the card's sentences as plain text and each button as the job `POST /api/jobs` takes (`only`, and `at` where the
+  card asks for the machine's address), or as a page to open. The page's questions before installing at a hoster and
+  before the page moves come along as `confirm`. `?machine=NAME` gives one machine's card, and on a machine that is
+  set up the steps of its first install again. A controller's key or the page's login; it only reads
+  (docs/control.md).
 - **Start a network from the Kiwi app** (docs/control.md, From the Kiwi app; docs/design/starter.md). A machine
   that waits for its first run answers `GET /api/setup` with the page's questions (`steps`, `found`, `free`,
   `this_machine`, `code_state`) and `POST /api/setup` `{code, answers, password, controller: {name, key}, hoster}`

@@ -11693,7 +11693,7 @@ peers=4 3
         _state, problems, _notes = facts.assess(f)
         p = next(x for x in problems if x["key"] == "secureboot-ca")
         self.assertIn("lacks Microsoft's 2023 UEFI certificate", p["text"])
-        self.assertIn("fwupdmgr update", p["hint"])
+        self.assertIn("firmware updater fwupd", p["hint"])         # its way out, without a command to type
         # failed for another reason: still a failed unit
         f = facts.parse(sample.replace("secureboot_ca=missing", "secureboot_ca="), local_now=1000)
         self.assertEqual(f["failed_units"], ["bootloader-update.service"])

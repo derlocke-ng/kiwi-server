@@ -725,6 +725,28 @@ class TestClientAgent(unittest.TestCase):
         self.assertIn("crypt", facts)
         self.assertNotIn(KEY, body.decode())
 
+    def test_with_two_masters_it_says_which_one_carries_its_internet(self):
+        """docs/design/two-masters.md: everything through the VPN, two masters: its report says which master carries
+        its Internet now (a: the first, b: the second), for the page and the app; without a second master, nothing."""
+        st = os.path.join(self.t, "state")
+        os.makedirs(st)
+        path = os.path.join(self.t, "agent", "facts.sh")
+        with open(path, "w") as f:
+            f.write((clientagent.FACTS % {"version": clientagent.VERSION}).replace("/var/lib/kiwi-client", st))
+
+        def said(**files):
+            for name, text in files.items():
+                with open(os.path.join(st, name.replace("_", ".")), "w") as f:
+                    f.write(text)
+            r = subprocess.run(["bash", path], env=dict(os.environ, d=os.path.join(self.t, "agent")), capture_output=True,
+                               text=True, timeout=60)
+            return clientagent.parse(r.stdout).get("exit")
+        self.assertIsNone(said())                                       # one master
+        self.assertEqual(said(vpn_mode="full\n", **{"vpn-b_sum": "x\n"}), "a")
+        self.assertEqual(said(exit="b\n"), "b")
+        self.assertIsNone(said(vpn_mode="split\n"))                     # only the network through the VPN
+        self.assertEqual(clientagent.parse("exit c\nexit a\n").get("exit"), "a")      # nothing else is taken
+
     def test_a_clients_report_never_passes_for_a_machines(self):
         """The same key, the same body: a client's signature is not a machine's, nor the other way round."""
         when, body = str(int(time.time())), b"facts\n"

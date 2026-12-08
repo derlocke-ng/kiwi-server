@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Two masters on the control page and in the app** (docs/design/two-masters.md). With two masters in use:
+  Home has a card *Masters*, each with its range and whether it answers now (from the last look), and who
+  carries the network while one does not answer; the Machines table shows each master's range beside its
+  name; a machine's Details its address on each master (`list --porcelain`: `masters`, and `places` per
+  machine, read from `NAME.conf` and `NAME@MASTER.conf`); Devices each device's address on each master and
+  the master that carries its Internet (its config's first peer); a desktop the master its agent says
+  carries its Internet now. The agent (17) reports it (`exit a|b`). With one master nothing changes. A second
+  master's VPN address in the listing is its own now (it was the first master's). The app no longer lists a
+  device's second-master config (`NAME@MASTER.conf`) as a device of its own. The made-up network of the
+  previews has a second master with `KIWI_PREVIEW_TWO=1` (or `failover`: the first does not answer).
 - **Recovery says when each machine last tested a restore** (proposal 4 of docs/design/compliance.md;
   GDPR Art. 32(1)(d), BSI CON.3). With the backup part's new `restore_test: weekly` (kiwi-modules, next
   release; the default `off` changes nothing) a machine restores one part's newest backup a week into a

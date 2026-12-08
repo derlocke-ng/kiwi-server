@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A master keeps its route of the mesh when its VPN server restarts** (kiwi-stack 0.9.50, kiwi-modules 0.159.0).
+  On a master the proxy and DNS live in the VPN server's network namespace; a restart of the VPN server alone (by
+  an apply, by hand, after a crash, by an update of its image) took the host's route of the mesh with it, and the
+  master reached no machine of the mesh and could not report to the control node until the next start of the whole
+  stack (lab, 8 Dec 2026: three hours on gate). The route is set again after an apply's restarts, after held
+  restarts, and by the VPN server's own unit after each of its starts (`kiwi-stack mesh-route`; on a node the VPN
+  client's unit). Also: a restart noted for a part taken off the machine since is dropped; before, the control
+  node's proxy restarted at every apply. Tried in the lab on gate: the VPN server restarted by hand and killed, the
+  route stayed and its reports to the control node went on.
+
 - **Add machine and install media from Kiwi** (the Android app): the control page's *Add machine* as JSON, on the
   page's own functions. `GET /api/machines/add` gives every kind and install method with the fields of its form;
   `POST /api/machines/add` does what that form does (a node with install media, the starter stick with its setup

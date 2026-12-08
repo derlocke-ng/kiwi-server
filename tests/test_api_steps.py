@@ -158,7 +158,8 @@ class TestSteps(WebBase):
         self.assertEqual(order, ["sorbet", "kiwi"])
         self.assertEqual(steps["kiwi"], {"machine": "kiwi", "role": "node", "standby_of": "", "phase": "enroll",
                                          "title": "Its turn comes when the master is set up.", "text": "", "actions": [],
-                                         "here": False})
+                                         "here": False, "media": {"state": "none", "size": 0, "kind": None, "file": None,
+                                                                  "sha256": None, "url": "/api/machines/kiwi/media"}})
         # the master's media: an ISO for its hoster; started from them, it switches itself off; no address asked
         self.assertEqual(steps["sorbet"], {
             "machine": "sorbet", "role": "master", "standby_of": "", "phase": "install",
@@ -170,7 +171,10 @@ class TestSteps(WebBase):
             "actions": [{"label": "Fetch the install media", "href": "/hosts/sorbet/media"},
                         {"label": "Remove them from here", "href": "/hosts/sorbet"},
                         {"label": "Set it up", "job": {"action": "setup", "hosts": ["sorbet"], "only": True}}],
-            "media_mb": 812, "here": False})
+            "media_mb": 812, "here": False,
+            # the same file for Kiwi, fetched with its token (GET /api/machines/sorbet/media; the SHA-256 once a build took it)
+            "media": {"state": "ready", "size": 812 * MB, "kind": "iso", "file": "sorbet.iso", "sha256": None,
+                      "url": "/api/machines/sorbet/media"}})
         self.same_as_the_page(steps, home)
 
     def test_every_other_branch_as_the_page_has_it(self):

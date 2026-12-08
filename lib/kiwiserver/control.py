@@ -327,6 +327,7 @@ class Control:
         self._joined = ""                     # a starter: the network whose control node took it in
         self._joining = ""                    # ... and the one taking it in right now (its slow SSH step)
         self._hoster = {}                     # the first run: a sign-in at a hoster, by its handle (hoster_start)
+        self._sums = {}                       # install media's SHA-256 by path, with the size and time they were taken at
         self._tokens = {}                     # token -> (controller, expires): who may sync
         self._accounts_kept = {}              # the Accounts page's reads: argv -> (until, answer); "down" -> (until, error)
         self._play_last = {}                  # the game page: (machine, container) -> when it was last clicked
@@ -1899,6 +1900,13 @@ class Control:
             row = next((h for h in (self.fleet_info() or {}).get("hosts") or [] if h["name"] in meta["hosts"]), None)
             if row and row.get("phase") == "applied" and self.media(row["name"]):
                 os.remove(self.media(row["name"])[0])
+        if meta["action"] in ("build", "desk-build") and rc == 0:       # made: its SHA-256 now, so no download waits for it
+            made = self.media(meta["hosts"][0]) if meta["hosts"] else None
+            if made:
+                try:
+                    self.media_sum(made[0])
+                except OSError as e:
+                    util.warn("control: the install media of %s could not be read: %s" % (meta["hosts"][0], e))
         if meta["action"] in ("status", "apply", "save", "update", "setup", "restore", "unlock", "firmware"):
             self.look()                         # what the pages show is what is true now
 
@@ -2527,6 +2535,59 @@ class Control:
             if os.path.isfile(path):
                 return path, os.path.getsize(path)
         return None
+
+    # what each kind of install media is, by the file's ending: an ISO, or a board's disk image
+    MEDIA_KINDS = ((".iso", "iso"), (".img.xz", "img.xz"), (".img", "img"))
+
+    def building(self):
+        """The machines and desktops whose install media a job makes right now: a build or desk-build that waits or runs."""
+        out = set()
+        try:
+            jobs = self.jobs(40)
+        except (OSError, ValueError):
+            return out
+        for j in jobs:
+            if j.get("action") in ("build", "desk-build") and j.get("state") in ("waiting", "running"):
+                out.update(j.get("hosts") or [])
+        return out
+
+    def media_sum(self, path):
+        """The file's SHA-256 (hex): taken once and kept in memory for as long as its size and time stay the same
+        (install media are made anew, never changed in place)."""
+        st = os.stat(path)
+        have = self._sums.get(path)
+        if have and have[:2] == (st.st_size, st.st_mtime_ns):
+            return have[2]
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        self._sums = {k: v for k, v in self._sums.items() if os.path.exists(k)}     # media dropped meanwhile: forgotten
+        self._sums[path] = (st.st_size, st.st_mtime_ns, h.hexdigest())
+        return h.hexdigest()
+
+    def media_state(self, name, sha=False, building=None):
+        """A machine's or desktop's install media as the API gives them: {state, size, kind, file, sha256}. `state`:
+        none, building (a job makes them; a file there may be half written) or ready. `sha256`: with `sha`, else
+        only when it was taken already (None then). `building`: building(), when asked for many at once."""
+        busy = name in (self.building() if building is None else building)
+        m = self.media(name)
+        if m is None or busy:
+            return {"state": "building" if busy else "none", "size": 0, "kind": None, "file": None, "sha256": None}
+        path, size = m
+        kind = next(k for end, k in self.MEDIA_KINDS if path.endswith(end))
+        have = self._sums.get(path)
+        try:
+            if sha:
+                digest = self.media_sum(path)
+            elif have:
+                st = os.stat(path)
+                digest = have[2] if have[:2] == (st.st_size, st.st_mtime_ns) else None
+            else:
+                digest = None
+        except OSError:                 # dropped this moment
+            return {"state": "none", "size": 0, "kind": None, "file": None, "sha256": None}
+        return {"state": "ready", "size": size, "kind": kind, "file": os.path.basename(path), "sha256": digest}
 
     def desk_media(self, name, user="admin"):
         """Install media for a person's computer, made here: a job; its id. Fedora's installer (fetched once,

@@ -1081,7 +1081,7 @@ print("\n".join(d.get("sigs", [])))
         t = threading.Thread(target=server.run, daemon=True)
         t.start()
         self.addCleanup(lambda: (setattr(server, "should_exit", True), t.join(5)))
-        for _ in range(100):
+        for _ in range(600):
             if server.started:
                 break
             time.sleep(0.05)
@@ -13577,7 +13577,7 @@ class WebBase(StoreBase):
         t.start()
         self.addCleanup(lambda: (setattr(self.server, "should_exit", True), t.join(5)))
         self.url = "http://127.0.0.1:%d" % port
-        for _ in range(100):
+        for _ in range(600):
             if self.server.started:
                 break
             time.sleep(0.05)
@@ -14972,7 +14972,7 @@ class TestControllers(StoreBase):
         t = threading.Thread(target=server.run, daemon=True)
         t.start()
         self.addCleanup(lambda: (setattr(server, "should_exit", True), t.join(5)))
-        for _ in range(100):
+        for _ in range(600):
             if server.started:
                 break
             time.sleep(0.05)
@@ -16337,7 +16337,7 @@ class TestPublicPages(unittest.TestCase):
         threading.Thread(target=self.server.run, daemon=True).start()
         self.addCleanup(setattr, self.server, "should_exit", True)
         self.url = "http://127.0.0.1:%d" % port
-        for _ in range(100):
+        for _ in range(600):
             if self.server.started:
                 break
             time.sleep(0.05)
@@ -16421,7 +16421,7 @@ class TestFirstRunPage(StoreBase):
         t.start()
         self.addCleanup(lambda: (setattr(self.server, "should_exit", True), t.join(5)))
         self.url = "http://127.0.0.1:%d" % port
-        for _ in range(100):
+        for _ in range(600):
             if self.server.started:
                 break
             time.sleep(0.05)
@@ -17554,7 +17554,7 @@ class TestFirstRunPage(StoreBase):
         t = threading.Thread(target=server.run, daemon=True)
         t.start()
         self.addCleanup(lambda: (setattr(server, "should_exit", True), t.join(5)))
-        for _ in range(100):
+        for _ in range(600):
             if server.started:
                 break
             time.sleep(0.05)

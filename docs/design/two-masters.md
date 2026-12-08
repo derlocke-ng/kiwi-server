@@ -147,8 +147,15 @@ Found in the lab on the way:
 - A master whose VPN server was stopped kept tracking a peer's tries without the forward to the
   container: the peer was never heard again. kiwi-modules 0.152.1 forgets unanswered UDP after 3 s.
 
-Not built yet: the Kiwi app's tunnel (another session), the exit per group, the control page's view of
-two masters.
+### The control page's view (8 December 2026)
+
+The page and the app show both masters where it matters ([control.md](../control.md#two-masters)): Home
+with each master's range and whether it answers, the Machines table with the ranges, a machine's address
+on each master, a device's addresses and the master of its first peer, and a desktop's Internet as its
+agent (17) reports it (`exit a|b`). Nothing is asked for it: the page reads the listing (`masters`, a
+machine's `places`), the device configs and the agents' reports. With one master nothing of it shows.
+
+Not built yet: the Kiwi app's tunnel (another session), the exit per group.
 
 ## Decided
 

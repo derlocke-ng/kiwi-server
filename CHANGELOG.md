@@ -10,6 +10,21 @@
   the control image. `.github/workflows/image-scan.yml` scans the control image with Trivy every Monday and
   after a release; it only reports, to the run's summary and the Security tab. docs/security.md has a
   section on all three. New actions are pinned to commits.
+- **fail2ban sees wrong Nextcloud logins** (kiwi-modules 0.152.2): the cloud part's jail read a log that
+  Nextcloud AIO does not write; it follows `/var/www/html/data/nextcloud.log` now.
+- **Two masters on the control page and in the app** (docs/design/two-masters.md). With two masters in use:
+  Home has a card *Masters*, each with its range and whether it answers now (from the last look), and who
+  carries the network while one does not answer; the Machines table shows each master's range beside its
+  name; a machine's Details its address on each master (`list --porcelain`: `masters`, and `places` per
+  machine, read from `NAME.conf` and `NAME@MASTER.conf`); Devices each device's address on each master and
+  the master that carries its Internet (its config's first peer); a desktop the master its agent says
+  carries its Internet now. The agent (17) reports it (`exit a|b`). With one master nothing changes. A second
+  master's VPN address in the listing is its own now (it was the first master's). The app no longer lists a
+  device's second-master config (`NAME@MASTER.conf`) as a device of its own. The made-up network of the
+  previews has a second master with `KIWI_PREVIEW_TWO=1` (or `failover`: the first does not answer).
+
+## 2.336.0 — two masters in use; desktops installed from the page; buttons instead of commands
+
 - **A board's encrypted image is built by the network itself** (the owner, 7 Dec 2026: every image built
   in). `armbian.builder: control` builds on the control node's machine, a machine's name on that
   machine, as root and with Docker or Podman; an SSH name as before. The framework's checkout is made

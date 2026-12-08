@@ -13085,7 +13085,12 @@ class TestControlSync(StoreBase):
         write(os.path.join(self.secrets, "new.conf"), "this computer's word")
         with self.assertRaisesRegex(KiwiError, "changed on both sides since the last sync: secrets/new.conf"):
             controlsync.push(self.f, self.h, "t")
-        controlsync.push(self.f, self.h, "t", force=True)
+        # over SSH too, the person's word decides it (lab, 8 Dec 2026: pull said "push --keep", push said "pull
+        # first", and neither took --keep on this path)
+        with self.assertRaisesRegex(KiwiError, "changed on both sides"):
+            controlsync.pull(self.f, self.h, "t")
+        controlsync.pull(self.f, self.h, "t", keep="there")
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "the node's word")
 
     def test_the_differences_are_shown_with_every_secret_hidden(self):
         from kiwiserver import merge

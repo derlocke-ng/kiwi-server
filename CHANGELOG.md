@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A copy kept over SSH can settle a file changed on both sides.** `control pull` said "push --keep …" and
+  `push` said "pull first", and on this path neither took `--keep` (nor `push` the `--identity` key): the two
+  messages sent a person in a circle. Both take them now.
 - **fail2ban sees wrong Nextcloud logins** (kiwi-modules 0.152.2): the cloud part's jail read a log that
   Nextcloud AIO does not write; it follows `/var/www/html/data/nextcloud.log` now.
 - **Two masters on the control page and in the app** (docs/design/two-masters.md). With two masters in use:

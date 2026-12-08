@@ -11,6 +11,39 @@
   new names too (`/api/machines/NAME/…`, `/api/machines/report`, `/api/desktops`, `/api/desktops/report`,
   `/api/desktops/enrol/CODE`, `/api/controller/join`, `/api/adopt`, `/api/store/rekey`, `/api/bundle/KIND`);
   the old routes keep working. The Machines filter takes `app:` beside `part:`, and the old state words.
+- **Home's next steps for the Kiwi app**: `GET /api/steps` gives *Still to set up* as JSON, one step per card, with
+  the card's sentences as plain text and each button as the job `POST /api/jobs` takes (`only`, and `at` where the
+  card asks for the machine's address), or as a page to open. The page's questions before installing at a hoster and
+  before the page moves come along as `confirm`. `?machine=NAME` gives one machine's card, and on a machine that is
+  set up the steps of its first install again. A controller's key or the page's login; it only reads
+  (docs/control.md).
+- **Start a network from the Kiwi app** (docs/control.md, From the Kiwi app; docs/design/starter.md). A machine
+  that waits for its first run answers `GET /api/setup` with the page's questions (`steps`, `found`, `free`,
+  `this_machine`, `code_state`) and `POST /api/setup` `{code, answers, password, controller: {name, key}, hoster}`
+  with `{recovery_key, token, network: {domain, control_url, ca}, error}`. The page and the API share one code path; the
+  phone's controller key becomes the secret store's first controller, so the phone manages the network at once.
+  The store's keys are classic unless the answers choose hybrid keys (`store_keys: combined`), and a controller key
+  of the other kind is refused before anything is made. Wrong answers give 400 with `wrong: {field: why}`; wrong
+  setup codes count with the page's, and the fifth gives 429 with `locked_until`. The recovery key is sent with
+  `Cache-Control: no-store` and never logged.
+- **The hosting provider's sign-in for the app**: `POST /api/setup/hoster` `{code, hoster}` gives `{handle, url,
+  user_code}`, and `GET /api/setup/hoster/{handle}` gives `{state, servers: [{id, name, address}]}`, the same
+  sign-in as the page's *Sign in and pick it*. The page's own sign-in now also knows the code netcup shows.
+- **The starter's QR code carries the page certificate's whole fingerprint**: `https://ADDR/#fp=<43 characters>`, the
+  SHA-256's 32 bytes in base64url without padding, so the Kiwi app trusts exactly that certificate. The fingerprint
+  is now worked out from the certificate file the page serves (a test compares it with the certificate a connection
+  gets). The QR code stays at version 4, and the address, the fingerprint and the setup code come after it, right
+  above the login prompt: all of it fits on a console of 80 x 24, and no line wraps.
+- **The first run keeps its recovery key and is alone** (review of the above): once the network is made,
+  `POST /api/setup` always answers 200 with `recovery_key`; a token or network details that fail are `null`, and
+  `error` says to log in on the control page with the password. `GET /api/setup/hoster/{handle}` gives 409 after
+  the first run and while the machine is adopted, as the other setup routes and the docs say. When another
+  network's control node adopts the machine (`/api/join-me`), that is marked under the lock before its SSH step: a
+  first run or a restore from a copy that starts meanwhile is refused, one under way finishes first, and an
+  adoption that fails clears the mark.
+- **A new network has its CA certificate at once**: the first-run setup makes the network's CA as the first apply
+  would (same folder, days and name constraints), so `GET /api/ca` answers right away. Without openssl the first
+  apply makes it, as before.
 - **One *Add a phone or computer*, on the control page, in the app and in the API** (docs/control.md, Add a
   phone or computer). It asks first what the new thing is: a *Smartphone*, or a *PC or laptop* (*Desktop*,
   *Managed desktop*, *Only its VPN*), then only what that kind needs. Home's tile, the Devices page's button,

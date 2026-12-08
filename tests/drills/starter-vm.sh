@@ -223,8 +223,8 @@ sends_on() {    # PORT: plain HTTP there only sends the browser to HTTPS
 up_checks() {   # LOG: the installed system came up with its page and screen
     local log=$1 r
     wait_log "$log" 'Setup code: [0-9a-f]{4}-[0-9a-f]{4}' 1200; check $? "the console shows a setup code ($(grep -aoE 'Setup code: [0-9a-f-]+' "$log" | tail -1))"
-    grep -aqE 'Open https://kiwi.local or https://[0-9.]+' "$log"; check $? "the console shows the address ($(grep -aoE 'or https://[0-9.]+' "$log" | tail -1))"
-    grep -aqE 'It is the right one when it begins [0-9A-F]{2}(:[0-9A-F]{2}){7}' "$log"; check $? "the console shows the certificate's fingerprint"
+    grep -aqiE 'open https://kiwi.local or https://[0-9.]+' "$log"; check $? "the console shows the address ($(grep -aoE 'or https://[0-9.]+' "$log" | tail -1))"
+    grep -aqE 'the SHA-256 fingerprint begins [0-9A-F]{2}(:[0-9A-F]{2}){7}' "$log"; check $? "the console shows the certificate's fingerprint"
     grep -aq $'▀' "$log"; check $? "the console shows the QR code"
     r=$(page "$P8743"); say "8743: $r"
     [[ $r == "200 "*/setup ]] && grep -q 'action="/setup"' "page-$P8743.html"; check $? "HTTPS (8743) ends at the first-run page with the questions"

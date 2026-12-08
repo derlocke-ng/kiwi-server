@@ -100,6 +100,31 @@ password for the page. The page then shows the recovery key once: write it down.
 - A control node that waits for `kiwi-server control push` shows the same page; a push
   from the computer the network was made on takes its place.
 
+### From the Kiwi app
+
+The Kiwi app runs the same first-run setup without a browser: it asks the page's questions
+itself and sends the answers as JSON. The page and the app share one code path, so the
+checks, the setup code and its count of wrong tries are the same. The phone's own
+controller key becomes the secret store's first controller (a controller is a computer or
+phone with its own key that may manage the network), so the phone manages the network at
+once, with no invite. These routes answer only while the machine waits for its first run:
+after it, and while another network's control node adopts the machine, they give 409 with
+`error`. None of them needs a login.
+
+| Route | What it does |
+|---|---|
+| `GET /api/setup` | the questions as the page asks them: `steps` (each question with `id`, `label`, `help`, `type`, `options`, `default`, `when`, `advanced`, and `fields` for the machines), `found` (what this machine found: home network, router, time zone …), `free` (`addresses` that look free, `names` for machines), `starter`, `this_machine` (`{address, name}` on a starter, else `null`) and `code_state`: `"waiting"`, or `{"locked_until": T}` (seconds since 1970) after five wrong setup codes. Nothing secret is in it |
+| `POST /api/setup` | `{code, answers, password, controller: {name, key}, hoster}` gives `{recovery_key, token, network: {domain, control_url, ca}, error}`. `answers` holds `{question id: answer}` and `nodes: [{preset, address, name, target, disk}]`; without `nodes`, the machines the page starts with. `controller.key` is the phone's age public key. The secret store gets classic keys unless `answers.store_keys` is `combined` (hybrid keys: classical and post-quantum combined), and a controller key of the other kind is refused before anything is made. `recovery_key` is shown this once (`Cache-Control: no-store`, never logged); `token` is a bearer token for that controller, like the one `POST /api/controller/hello` gives, good for ten minutes; `ca` is the network's CA certificate. Once the network is made, the answer is always 200 with `recovery_key`: if the token or the network's details could not be made, that one is `null` and `error` says what to do (log in on the control page with the password); else `error` is empty |
+| `POST /api/setup/hoster` | `{code, hoster}` (`netcup`) gives `{handle, url, user_code, state, error}`: the page's *Sign in and pick it*. The app opens `url` in a browser |
+| `GET /api/setup/hoster/{handle}` | how the sign-in goes: `state` (starting, signing-in, listed, failed), `url`, `user_code`, `error` and `servers: [{id, name, address}]` once listed; 404 for a handle it does not know. To use one, send `answers.provider_server` (its `id`), `answers.master_address` (its address) and `hoster` (the handle) with `POST /api/setup` |
+
+A wrong answer gives 400 with `{error, wrong: {field: why}}`, as `POST /api/settings` does:
+a question's `id`, `nodes.0.address`, `password`, `controller.name`, `controller.key` or `code`.
+A wrong setup code counts with the page's: the fifth from one address gives 429 with
+`locked_until` and `Retry-After`, and so does every try until the first of those five is ten
+minutes old. The app trusts the page's own certificate by its fingerprint: see
+[design/starter.md](design/starter.md#from-the-kiwi-app).
+
 ### Then the machines
 
 Home lists the machines that are still to set up, the master first, each with its next
@@ -458,6 +483,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/status` | the last look at the machines: `time`, `error`, and per machine `host`, `state` (ok, warn, bad, down), `problems` (each with `text`, `hint`), `notes` |
 | `GET /api/machines` | what the fleet file says of the machines (`kiwi-server list --porcelain`), without the paths on the control node; `{}` while it is locked. Beside its written `site`, each machine has `where`, the site the Machines page shows it at, and `moved`, which is `true` when it reports from another site than its settings say. A master's `where` is its written site; the page lists the masters in a group of their own |
 | `GET /api/machine-table?q=TEXT` | the Machines table as the page shows it, filtered by `q` as the page's filter is (`state:down`, `site:NAME`, `part:NAME`, `role:node`, a part of a name): `all`, `shown`, `filtered`, `q`, `counts` (each with `key`, `words`, `level`, `n`), `sites`, and `groups`. A group has `site`, `masters`, `level`, `fine`, `counts`, `machines` (each with `name`, `st`, `role`, `kind`, `standby_of`, `site`, `moved`) and `desktops` (each with `name`, `state`, `site`) |
+| `GET /api/steps` | Home's *Still to set up*: `steps`, one per card, in Home's order. Each has `machine`, `role`, `standby_of`, `phase` (invalid, bare, enroll, build, install), `here`, `title` and `text` (the card's sentences, one line per paragraph) and `actions`. An action has a `label` and either a `job`, which `POST /api/jobs` takes as it is, or an `href`, a page of the control page to open (*Remove them from here* opens the machine's page, where its button is). `confirm` is the page's question before the job; `needs: ["at"]` with `ask` asks for the machine's address right now, which goes into the job as `at`. `provider` names a rented server's hoster, `media_mb` is the size of the install media, `moves_to` is where the page goes when the machine it runs on is set up. `?machine=NAME`: that machine's card; on a machine that is set up, the steps of its first install again (`rebuild: true`), as *This machine is lost or was replaced* on its page has them |
 | `GET /api/clients` | people's computers (desktops) with their last report: `name`, `kind`, `state` (on, away, never), `seen`, `facts`, `box_of`, and `where`, the site the Machines page lists it under, or `elsewhere` when it reports from a place where no machine of the network stands |
 | `GET /api/controllers` | the computers that manage the network, as the Computers page lists them: `name`, `words` (the page's note: this machine, your recovery key, the computer the network was set up with), `me` (the computer asking), `removable`; and `rotation`, the replacement of the keys and the secrets as the page shows it: `pending`, `last`, `seed_pending`, `seed_last`, `rings` (each with `name`, `pending`, `under_way`, `last`). No keys |
 | `DELETE /api/controllers/{name}` | removes a computer as the page's *Remove* does, written in the audit log under the computer asking. Refused: the computer asking (409), this machine's own key and the recovery key (400), a name that is none (404) |
@@ -496,8 +522,8 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/hosts/{name}/move?part=P&to=M` | the plan of a move, as the Move page shows it, with nothing done: `{part, name, steps, notes, stops, targets, standby}`; `name` is the name the part keeps. `stops` not empty: it cannot be done as things are, and says why. `&gone=1`: the machine is dead, the part comes from its newest backup. The move itself: `POST /api/jobs` `{action: move or move-gone, hosts: [name, to], module: part}`; the switch to the machine that keeps it ready: `{action: switch, hosts: [name], module: part}` |
 | `POST /api/hosts/{name}/keep-ready` | `{part, to}` gives `{job}`, as the Move page's *Keep it ready*: `to` keeps the part ready (`keep_ready` in the fleet file), then both machines are applied; the activity log names the computer. 400: not one of the machine's parts, or `to` not a machine of its kind |
 
-`/api/status`, `/api/machines`, `/api/machine-table`, `GET /api/hosts/{name}/move` and `/api/v1/events` also
-answer the page's login, only read: they leave no line in the activity log, and
+`/api/status`, `/api/machines`, `/api/machine-table`, `/api/steps`, `GET /api/hosts/{name}/move` and
+`/api/v1/events` also answer the page's login, only read: they leave no line in the activity log, and
 they do not keep a login alive. The Android app (kiwi-app) reads its Home,
 Machines and Services from them.
 `/api/v1/status`, `/api/v1/machines` and `/api/v1/activity` are the same answers

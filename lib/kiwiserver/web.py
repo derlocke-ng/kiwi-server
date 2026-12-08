@@ -273,7 +273,7 @@ STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ 
 {% elif m.phase == "enroll" %}<p>First it goes onto the network's VPN.</p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Give it its VPN</button></form>
-{% elif m.phase == "build" and m.provider %}<p>It is a rented server at {{ m.provider }}: kiwi-server makes its install media
+{% elif m.phase == "build" and m.provider %}<p>It is a rented server at {{ m.provider }}: the control node makes its install media
 and installs it there by itself. <strong>Everything on that server is erased.</strong>
 <span class="muted">The first time, the job shows a page of {{ m.provider }} to log in at.</span></p>
 <form method="post" action="/run" onsubmit="return confirm('Install {{ m.name }} at {{ m.provider }} now? EVERYTHING ON THAT SERVER IS ERASED.')">{{ tok }}
@@ -302,7 +302,8 @@ from your computer afterwards.</span></p>
 only). When the machine is installed and on:</p>{% endif %}
 <div class="actions"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup">
 <input type="hidden" name="only" value="1"><input type="hidden" name="host" value="{{ m.name }}">{% if m.address == "dhcp" and m.role != "master" %}
-<label for="at-{{ m.name }}">IP address{{ info("Its DHCP lease: your router gave it one; the router's page lists it under the name " ~ m.name ~ ".") }}</label><input id="at-{{ m.name }}" name="at" required>{% endif %}
+<label for="at-{{ m.name }}">IP address{{ info("Its DHCP lease: the address your router gave it.") }}</label><p class="muted" style="margin:0 0 4px">The
+router's page lists it under the name {{ m.name }}.</p><input id="at-{{ m.name }}" name="at" required>{% endif %}
 <button class="primary" style="margin-top:8px">Set it up</button></form>
 {% if not m.media %}<form class="inline" method="post" action="/hosts/{{ m.name }}/media/make">{{ tok }}<button>Make the install media again</button></form>{% endif %}</div>
 {% endif %}</div>{% endmacro %}"""
@@ -2904,9 +2905,9 @@ def make_app(control: Control):
     def healthz():
         return {"ok": True, "version": VERSION, "locked": control.locked(), "damaged": bool(control.damaged())}
 
-    def setup_page(values=None, errors=None, error=None, host="", back_error=None, back_code=""):
-        """The questionnaire of `kiwi-server init`, as the terminal and the app ask it; above it,
-        the way back for a network that exists (back_error: what went wrong with that)."""
+    def first_run_questions(host=""):
+        """The first-run setup's questions as this machine asks them, the same for the page and the Kiwi app:
+        (found, steps, the machines at home it starts with). `host`: the address the page was opened at."""
         from . import setup as setupmod
         found = setupmod.detect()
         at = host.rsplit(":", 1)[0].strip("[]")
@@ -2920,9 +2921,21 @@ def make_app(control: Control):
                 if q["id"] in ("lan_subnet", "lan_gateway"):
                     q["advanced"] = False
                     q["help"] = "Check that it is your home's. " + q.get("help", "")
+        return found, steps, first_machines(found)
+
+    def first_machines(found):
+        """The machines at home the questions start with: on a starter, the machine itself, the first one."""
+        from . import setup as setupmod
+        return [{"address": found["this"], "name": setupmod.free_name("node")}] if found.get("this") else []
+
+    def setup_page(values=None, errors=None, error=None, host="", back_error=None, back_code=""):
+        """The questionnaire of `kiwi-server init`, as the terminal and the app ask it; above it,
+        the way back for a network that exists (back_error: what went wrong with that)."""
+        from . import setup as setupmod
+        found, steps, first = first_run_questions(host)
         values = dict(values or {})
-        if found.get("this") and "nodes" not in values:         # the starter's machine: the first one at home
-            values["nodes"] = [{"address": found["this"], "name": setupmod.free_name("node")}]
+        if first and "nodes" not in values:
+            values["nodes"] = first
         fields = next(q["fields"] for st in steps for q in st["questions"] if q.get("type") == "machines")
         blank = {f["id"]: f.get("default", "") for f in fields}
         machines = [dict(blank, **m) for m in values.get("nodes") or []]
@@ -2937,22 +2950,30 @@ def make_app(control: Control):
 
     def setup_answers(form):
         """The posted form as the answers `setup.make` takes; a question that does not apply is left out."""
-        from . import setup as setupmod
-        steps = setupmod.questions(setupmod.detect(probe=False))
-        a, nodes = {}, {}
+        nodes = {}
         for key, value in form.items():
             if key.startswith("nodes."):
                 _n, i, field = key.split(".", 2)
                 if i.isdigit():
                     nodes.setdefault(int(i), {})[field] = str(value).strip()
+        given = {k: v for k, v in form.items() if not k.startswith("nodes.")}
+        return first_run_answers(given, [nodes[i] for i in sorted(nodes)], bool(form.get("hoster")))
+
+    def first_run_answers(given, nodes, picked):
+        """The answers `setup.make` takes, from what the page's form or the Kiwi app sent: a question's
+        answer or its default, a question that does not apply left out. `nodes`: the machines at home, a
+        dict of fields each; `picked`: provider_server was picked from the hosting provider's list."""
+        from . import setup as setupmod
+        steps = setupmod.questions(setupmod.detect(probe=False))
+        a = {}
         for st in steps:
             for q in st["questions"]:
                 if q.get("type") in ("machines", "lookup"):
                     continue
-                a[q["id"]] = str(form.get(q["id"], q.get("default") or "")).strip()
-        picked = str(form.get("provider_server") or "").strip()
-        if picked and form.get("hoster"):       # picked from the hoster's list after signing in there
-            a["provider_server"] = picked
+                a[q["id"]] = str(given.get(q["id"], q.get("default") or "")).strip()
+        server = str(given.get("provider_server") or "").strip()
+        if server and picked:       # picked from the hoster's list after signing in there
+            a["provider_server"] = server
         for st in steps:
             for q in st["questions"]:
                 if q.get("when") and q["id"] in a and not setupmod._when(q, a):
@@ -2962,8 +2983,8 @@ def make_app(control: Control):
             a["this_address"] = this        # from the machine, never from the form
         taken = set()
         a["nodes"] = []
-        for i in sorted(nodes)[:8]:
-            m = nodes[i]
+        for m in nodes[:8]:
+            m = dict(m)
             if not m.get("name"):
                 m["name"] = setupmod.free_name("node", taken | {a.get("master_name")})
             taken.add(m["name"])
@@ -2996,6 +3017,208 @@ def make_app(control: Control):
         if s is None:
             return JSONResponse({"error": "no such sign-in"}, status_code=404)
         return JSONResponse(s, headers={"Cache-Control": "no-store"})
+
+    # ---- the first-run setup for the Kiwi app (docs/design/starter.md, From the Kiwi app) ------------
+    # The page's questions and the page's code path, as JSON: the app asks them natively and starts the
+    # network from the phone; its controller key becomes the secret store's first controller.
+    def first_run_closed():
+        """None while this machine waits for its first run; else the answer that says why not (409)."""
+        if not control.fresh():
+            return JSONResponse({"error": "this machine has a network already: log in"}, status_code=409)
+        if control.joined():
+            return JSONResponse({"error": "this machine is being taken into %s" % control.joined()}, status_code=409)
+        return None
+
+    def code_waits(until, wrong=None):
+        """429: five wrong setup codes from this address (the page's count): when the next try is taken."""
+        at = int(math.ceil(until))
+        why = "Five wrong setup codes: the next try is taken at %s." % time.strftime("%H:%M", time.localtime(at))
+        body = {"error": why, "locked_until": at}
+        if wrong:
+            body["wrong"] = {"code": why}
+        return JSONResponse(body, status_code=429,
+                            headers={"Retry-After": str(max(1, at - int(control.clock()))), "Cache-Control": "no-store"})
+
+    def json_answers(raw, first):
+        """(given, nodes, wrong) of the app's answers, {question id: answer, nodes: [{field: answer}]}, for
+        first_run_answers. Without `nodes`, the machines the page starts with (`first`: this machine)."""
+        from . import setup as setupmod
+        if not isinstance(raw, dict):
+            return {}, [], {"answers": "An object: {question id: answer}."}
+        qs = {q["id"]: q for st in setupmod.questions(setupmod.detect(probe=False)) for q in st["questions"]}
+        fields = {f["id"] for q in qs.values() if q.get("type") == "machines" for f in q["fields"]}
+
+        def text(v):
+            return None if isinstance(v, bool) or not isinstance(v, (str, int, float)) else str(v)
+        given, nodes, wrong = {}, [dict(m) for m in first] if "nodes" not in raw else [], {}
+        for k, v in raw.items():
+            if k not in qs:
+                wrong[k] = "There is no such question."
+            elif qs[k].get("type") == "machines":
+                if not isinstance(v, list) or not all(isinstance(m, dict) for m in v):
+                    wrong[k] = "A list of machines, each {field: answer}."
+                    continue
+                for i, m in enumerate(v):
+                    node = {}
+                    for f, x in m.items():
+                        if f not in fields:
+                            wrong["nodes.%d.%s" % (i, f)] = "There is no such field."
+                        elif x is not None and text(x) is None:
+                            wrong["nodes.%d.%s" % (i, f)] = "A text."
+                        elif x is not None:
+                            node[f] = text(x).strip()
+                    nodes.append(node)
+            elif v is not None and text(v) is None:
+                wrong[k] = "A text."
+            elif v is not None:
+                given[k] = text(v)
+        return given, nodes, wrong
+
+    @app.get("/api/setup")
+    def api_setup(request: Request):
+        """While this machine waits for its first run: its questions as the page asks them, for the Kiwi app
+        to ask natively. No login: nothing secret is in it (the setup code is on the machine's screen only)."""
+        closed = first_run_closed()
+        if closed:
+            return closed
+        from . import setup as setupmod
+        found, steps, first = first_run_questions(request.headers.get("host", ""))
+        until = control.setup_code_locked(address(request))
+        return JSONResponse({"found": found, "steps": steps,
+                             "code_state": {"locked_until": int(math.ceil(until))} if until else "waiting",
+                             "starter": os.environ.get("KIWI_STARTER") == "1",
+                             "this_machine": first[0] if first else None,
+                             "free": {"addresses": found.get("addresses") or [], "names": list(setupmod.NODES)}},
+                            headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/setup")
+    async def api_setup_do(request: Request):
+        """{code, answers, password, controller: {name, key}, hoster} -> {recovery_key, token, network}: the
+        network made as the page's first-run setup makes it (Control.first_run); the controller key becomes
+        the secret store's first controller. 400 {error, wrong: {field: why}}; 429 after five wrong codes."""
+        from . import setup as setupmod
+        from .control import MIN_PASSWORD, first_controller_problems
+        closed = first_run_closed()
+        if closed:
+            return closed
+        if not request.headers.get("content-type", "").startswith("application/json"):
+            return JSONResponse({"error": "JSON only"}, status_code=415)     # a form from another site cannot send it
+        body = await api_body(request)
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {code, answers, password, controller}", "wrong": {}}, status_code=400)
+        who = address(request)
+        until = control.setup_code_locked(who)
+        if until:
+            return code_waits(until)
+        first = first_machines(await run_in_threadpool(setupmod.detect, False))
+        given, nodes, wrong = await run_in_threadpool(json_answers, body.get("answers"), first)
+        hoster = str(body.get("hoster") or "")
+        answers = {}
+        if not wrong:
+            answers = await run_in_threadpool(first_run_answers, given, nodes, bool(hoster))
+            wrong.update(setupmod.check(answers))
+        pw = body.get("password") if isinstance(body.get("password"), str) else ""
+        if len(pw.strip()) < MIN_PASSWORD:
+            wrong["password"] = "The password needs %d characters at least." % MIN_PASSWORD
+        c = body.get("controller")
+        if not isinstance(c, dict):
+            wrong["controller"] = "An object: {name, key}, the controller's name and its controller key."
+            c = {}
+        combined = str(given.get("store_keys") or "").strip() == "combined"
+        for k, why in first_controller_problems((c.get("name"), c.get("key")), combined).items():
+            wrong["controller.%s" % ("key" if k == "kind" else k)] = why
+        if wrong:
+            return JSONResponse({"error": next(iter(wrong.values())), "wrong": wrong}, status_code=400)
+        code = str(body.get("code") or "")
+        if not control.setup_code_ok(code, who):
+            await asyncio.sleep(1)
+            until = control.setup_code_locked(who)
+            if until:
+                return code_waits(until, wrong=True)
+            why = "That is not the setup code. After five wrong tries, wait ten minutes."
+            return JSONResponse({"error": why, "wrong": {"code": why}}, status_code=400)
+        name, key = str(c["name"]).strip(), str(c["key"]).strip()
+        try:
+            recovery, _session = await run_in_threadpool(control.first_run, code, pw, answers, who, hoster, (name, key))
+        except storemod.KindError as e:
+            return JSONResponse({"error": str(e), "wrong": {"controller.key": str(e)}}, status_code=400)
+        except KiwiError as e:
+            closed = first_run_closed()
+            if closed:
+                return closed
+            return JSONResponse({"error": str(e), "wrong": {}}, status_code=400)
+        # the network is made: from here on the answer always carries the recovery key, which is shown this
+        # once (a retry gets 409). What fails of the rest is null, and `error` says what to do instead.
+        network = token = None
+        try:
+            network = await run_in_threadpool(control.first_network)
+        except Exception as e:      # noqa: BLE001 - whatever it was, the recovery key must still reach the app
+            util.warn("first-run setup: the network's details could not be read: %s" % e)
+        try:
+            token = control.controller_token(name)
+        except Exception as e:      # noqa: BLE001
+            util.warn("first-run setup: no token for the controller %s: %s" % (name, e))
+        error = "" if network is not None and token is not None else (
+            "The network is made. Write down the recovery key now: it is shown only this once. "
+            "Then log in on the control page with the password.")
+        return JSONResponse({"recovery_key": recovery, "token": token, "network": network, "error": error},
+                            headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/setup/hoster")
+    async def api_setup_hoster(request: Request):
+        """{code, hoster} -> {handle, url, user_code, state, error}: the page's "Sign in and pick it", for the
+        Kiwi app, which opens `url` in a browser. Then GET /api/setup/hoster/{handle} lists the servers."""
+        closed = first_run_closed()
+        if closed:
+            return closed
+        if not request.headers.get("content-type", "").startswith("application/json"):
+            return JSONResponse({"error": "JSON only"}, status_code=415)
+        body = await api_body(request) or {}
+        who = address(request)
+        until = control.setup_code_locked(who)
+        if until:
+            return code_waits(until)
+        hoster = str(body.get("hoster") or "")
+        if hoster not in providersmod.PROVIDERS:
+            why = "Kiwi Server signs in at %s." % " or ".join(providersmod.PROVIDERS)
+            return JSONResponse({"error": why, "wrong": {"hoster": why}}, status_code=400)
+        code = str(body.get("code") or "")
+        if not control.setup_code_ok(code, who):
+            await asyncio.sleep(1)
+            until = control.setup_code_locked(who)
+            if until:
+                return code_waits(until, wrong=True)
+            why = "That is not the setup code. After five wrong tries, wait ten minutes."
+            return JSONResponse({"error": why, "wrong": {"code": why}}, status_code=400)
+        try:
+            handle = await run_in_threadpool(control.hoster_start, hoster, code, who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e), "wrong": {}}, status_code=400)
+        s = control.hoster_state(handle)
+        for _ in range(150):            # the page to open comes from the hosting provider: a moment
+            if s is None or s["state"] != "starting":
+                break
+            await asyncio.sleep(0.1)
+            s = control.hoster_state(handle)
+        s = s or {}
+        return JSONResponse({"handle": handle, "url": s.get("url") or "", "user_code": s.get("user_code") or "",
+                             "state": s.get("state") or "failed", "error": s.get("error") or ""},
+                            headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/setup/hoster/{handle}")
+    def api_setup_hoster_state(handle: str):
+        """{state (starting, signing-in, listed, failed), url, user_code, error, servers: [{id, name, address}]}:
+        how the sign-in goes; `servers` once listed. The handle is what the setup code gave. 409 as the other
+        setup routes after the first run or while this machine is taken into a network; 404: no such handle."""
+        closed = first_run_closed()
+        if closed:
+            return closed
+        s = control.hoster_state(handle)
+        if s is None:
+            return JSONResponse({"error": "no such sign-in"}, status_code=404)
+        return JSONResponse({"state": s["state"], "url": s["url"], "user_code": s["user_code"], "error": s["error"],
+                             "servers": [{"id": r["id"], "name": r.get("name") or r.get("label") or "", "address": r["address"]}
+                                         for r in s["rows"]]}, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/join-me")
     @app.post("/api/adopt")          # the word list of 8 Dec 2026; the old name stays
@@ -4525,6 +4748,91 @@ def make_app(control: Control):
             out["module_sources"] = [{k: v for k, v in x.items() if k != "path"} for x in out["module_sources"] or []]
         return out
 
+    def step_json(m):
+        """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
+        has them: its sentences as plain text (one line per paragraph), each button as the job POST /api/jobs
+        takes for what the card's form posts to /run, or as a page to open. None: a machine with no card."""
+        name, ph, p = m["name"], m["phase"], m["provider"]
+
+        def job(action, **more):
+            return dict({"action": action, "hosts": [name]}, **more)
+        settings = {"label": "Open its settings", "href": "/hosts/%s/settings" % name}
+        setup = {"label": "Set it up", "job": job("setup", only=True)}
+        if m["address"] == "dhcp" and m["role"] != "master":       # the card's field "IP address" (its DHCP lease)
+            setup.update(needs=["at"], ask={"at": {"label": "IP address", "help": "The router's page lists it under the "
+                                                   "name %s." % name}})
+        more = {}
+        if ph == "invalid":
+            title, text, acts = "Its settings are not complete", m["next"], [settings]
+        elif ph == "bare":
+            title, text, acts = "No role yet.", "Set it in its settings, under Role.", [settings]
+        elif ph == "enroll" and not m["master_ready"]:
+            title, text, acts = "Its turn comes when the master is set up.", "", []
+        elif ph == "enroll":
+            title, text = "First it goes onto the network's VPN.", ""
+            acts = [{"label": "Give it its VPN", "job": job("setup")}]
+        elif ph == "build" and p:
+            title = "It is a rented server at %s: the control node makes its install media and installs it there by itself." % p
+            text = "Everything on that server is erased. The first time, the job shows a page of %s to log in at." % p
+            acts = [{"label": "Install it at %s" % p, "job": job("setup"),
+                     "confirm": "Install %s at %s now? EVERYTHING ON THAT SERVER IS ERASED." % (name, p)}]
+        elif ph == "build":
+            title, text = "Next: its install media, a file of about 1 GB.", "Making it takes a few minutes."
+            acts = [{"label": "Make its install media", "job": job("build")}]
+        elif ph == "install" and m["here"]:
+            more["moves_to"] = to = "https://control.%s" % m["hostname"]
+            title = "It is the machine this page runs on: nothing is installed again."
+            text = ("Setting it up takes a few minutes; it downloads what it runs.\nThe control page moves then. Like every service of "
+                    "your network it opens on your VPN only, at %s: put the phone or PC you hold on the VPN first "
+                    "(Devices), and log in there again when the machine is set up." % to)
+            acts = [{"label": "Set it up", "job": job("setup", only=True),
+                     "confirm": "Set up %s now? The control page moves to %s, on your VPN." % (name, to)},
+                    {"label": "Devices", "href": "/devices"}]
+        elif ph == "install" and m["media"]:
+            more["media_mb"] = mb = int(round(m["media"] / 1048576))
+            master = m["role"] == "master"
+            title = "1. Fetch its install media (%d MB) %s" % (mb, "and upload them as an ISO at your hosting provider (a master at "
+                                                              "home: write them to a USB stick)." if master
+                                                              else "and write them to a USB stick.")
+            text = "\n".join([
+                "Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's secrets: delete it from your "
+                "computer afterwards.",
+                "2. Start the machine from %s. It erases its disk, installs itself and %s." % (
+                    "them" if master else "the USB stick",
+                    "powers itself off: take the USB stick out and power it on again" if m["on_done"] != "reboot" else "reboots"),
+                "3. When it is on again:"])
+            # Remove them from here: no route of the API drops them, so the machine's page, where the card has the button
+            acts = [{"label": "Fetch the install media", "href": "/hosts/%s/media" % name},
+                    {"label": "Remove them from here", "href": "/hosts/%s" % name}, setup]
+        elif ph == "install":
+            title = "Its install media are not here any more (they are kept in memory only)."
+            text = "When the machine is installed and on:"
+            acts = [setup, {"label": "Make the install media again", "job": job("build")}]     # /hosts/NAME/media/make: a build
+        else:
+            return None                             # set up, or a machine the fleet file no longer names
+        return dict({"machine": name, "role": m["role"], "standby_of": m["standby_of"], "phase": ph, "title": title,
+                     "text": text, "actions": acts, "here": m["here"]}, **({"provider": p} if p else {}), **more)
+
+    @app.get("/api/steps")
+    def api_steps(request: Request, machine: str = ""):
+        """Home's "Setup steps" (step_json, one per card), for the Kiwi app after its own first run. With
+        ?machine=NAME that machine's card as its page shows it; on one that is set up, the first install's steps
+        again ("This machine is lost or was replaced", rebuild.html), marked `rebuild`. Only reads, as /api/machines."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        ms = machines()[0]
+        if not machine:
+            return {"steps": [s for s in map(step_json, ms) if s]}
+        name = machine.strip().lower()
+        m = next((x for x in ms if x["name"] == name), None)
+        if m is None:
+            return JSONResponse({"error": "there is no machine called %s" % name}, status_code=404)
+        if m["phase"] == "applied":
+            again = dict(m, phase="build" if m["provider"] or not m["media"] else "install")
+            return {"steps": [dict(step_json(again), rebuild=True)]}
+        s = step_json(m)
+        return {"steps": [s] if s else []}
+
     @app.get("/api/hosts/{name}/firmware")
     @app.get("/api/machines/{name}/firmware")          # the word list of 8 Dec 2026; the old name stays
     @app.get("/api/v1/hosts/{name}/firmware")
@@ -5832,8 +6140,15 @@ def self_signed(folder):
     if r.returncode != 0:
         raise KiwiError("no certificate for the page: %s" % (r.stderr.strip().splitlines() or ["openssl failed"])[-1])
     os.chmod(key, 0o600)
-    fp = subprocess.run(["openssl", "x509", "-in", cert, "-noout", "-fingerprint", "-sha256"], capture_output=True, text=True)
-    return key, cert, fp.stdout.strip().split("=", 1)[-1]
+    return key, cert, fingerprint(cert)
+
+
+def fingerprint(cert):
+    """The SHA-256 of a certificate file as a browser shows it (AB:CD:…, 32 pairs): of the DER bytes the
+    page sends in its handshake. The starter's screen shows the first 8 pairs; its QR code carries all."""
+    import ssl
+    der = ssl.PEM_cert_to_DER_cert(util.read_text(cert))
+    return ":".join("%02X" % b for b in hashlib.sha256(der).digest())
 
 
 def redirect_app(https_port):

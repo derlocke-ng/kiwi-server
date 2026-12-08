@@ -1097,7 +1097,7 @@ print("\n".join(d.get("sigs", [])))
         self.assertIn("--listen 0.0.0.0:8740 --https 0.0.0.0:8743", screen)
         self.assertIn("tcp dport 443 redirect to :8743", starter.PORT80_NFT)
         self.assertIn("Open https://kiwi.local or https://$addr", screen)
-        self.assertIn("It is the right one when it begins $fp", screen)
+        self.assertIn("the SHA-256 fingerprint begins $fp", screen)
 
     def test_several_disks_the_page_chooses_one(self):
         d = os.path.join(self.tmp, "page")
@@ -4589,7 +4589,8 @@ class TestSetup(Base):
         self.assertEqual((rc, out.strip()), (0, "https://login.example/x"), err)     # the page to open, and nothing else
         self.assertTrue(os.path.isfile(token))
         rc, out, err = self.run_cli("init", "--provider-servers", token, "--api", api.url)
-        self.assertEqual(json.loads(out), [{"id": 7, "address": "203.0.113.9", "label": "crumble · v2202 · 203.0.113.9"}], err)
+        self.assertEqual(json.loads(out), [{"id": 7, "name": "crumble", "address": "203.0.113.9",
+                                            "label": "crumble · v2202 · 203.0.113.9"}], err)
         # the answers carry where the token is: it becomes the network's own
         answers = os.path.join(self.tmp, "answers.json")
         write(answers, json.dumps(dict(self.ANSWERS, provider_server=7, provider_token=token)))
@@ -11224,7 +11225,7 @@ class FakeNetcup:
                 if path == AUTH + "/auth/device":
                     self._read()
                     return self._send(200, {"device_code": "dc", "verification_uri_complete": "https://login.example/x",
-                                            "expires_in": 60, "interval": 1})
+                                            "user_code": "WDJB-MJHT", "expires_in": 60, "interval": 1})
                 if path == AUTH + "/token":
                     form = dict(urllib.parse.parse_qsl(self._read().decode()))
                     if form["grant_type"].endswith("device_code") and fake.polls_pending > 0:
@@ -18792,7 +18793,7 @@ class TestFirstRunPage(StoreBase):
                     break
                 time.sleep(0.1)
         self.assertEqual((s["state"], s["url"], s["error"]), ("listed", "https://login.example/x", ""), s)
-        self.assertEqual(s["rows"], [{"id": 7, "address": "203.0.113.9", "label": "crumble · v2202 · 203.0.113.9"}])
+        self.assertEqual(s["rows"], [{"id": 7, "name": "crumble", "address": "203.0.113.9", "label": "crumble · v2202 · 203.0.113.9"}])
         self.assertNotIn("token", s)                                            # the login stays on the machine
         self.assertEqual(self.ask("/setup/hoster/not-a-handle")[0], 404)
         form = dict(self.FORM, master_where="netcup", master_address="203.0.113.9", password=self.PW, again=self.PW)

@@ -3403,44 +3403,58 @@ def keeper(out):
     return keep
 
 
-def this_way(st, fleet_dir):
+def this_way(st, fleet_dir, key=None):
     """The way into the store this computer's key is (its name in secrets.recipients), or None: the
-    name the control node knows it by, else the way whose public key its keyring's key has."""
+    name the control node knows it by, else the way whose public key its key has (`key`, or its
+    keyring's). Never the recovery key's or the control password's."""
     from . import controlsync
     names = [n for n, _k in st.ways()]
     r = controlsync.remote_of(fleet_dir)
     if r and r.get("name") in names:
         return r["name"]
-    key = store.keyring_get(st.store_id())
-    if store.is_wrapped(key):               # its password once per unlock: the open store keeps it unwrapped
-        try:
-            key = util.read_text(store._cached_key(st.store_id())).strip()
-        except OSError:
-            return None
+    if not key:
+        key = store.keyring_get(st.store_id())
+        if store.is_wrapped(key):           # its password once per unlock: the open store keeps it unwrapped
+            try:
+                key = util.read_text(store._cached_key(st.store_id())).strip()
+            except OSError:
+                return None
     if not key:
         return None
     try:
         mine = store.public_of(key)
     except KiwiError:
         return None
-    return next((n for n, k in st.ways() if k == mine), None)
+    return next((n for n, k in st.ways() if k == mine and n not in ("control", "recovery")), None)
 
 
-def keys_plan(path, st):
-    """What a move to combined keys would do (`secrets move-pq … --porcelain`, the app reads it)."""
+def keys_plan(path, st, key=None, ask_node=False):
+    """What a move to combined keys would do (`secrets move-pq … --porcelain`, the app reads it).
+    `ask_node`: a computer joined to a control node asks it which files from before a move it keeps."""
     from . import controlsync
     fleet_dir = os.path.dirname(os.path.abspath(path))
     names = [n for n, _k in st.ways()]
-    this = this_way(st, fleet_dir)
+    joined = bool(controlsync.remote_of(fleet_dir))
+    this = this_way(st, fleet_dir, key)
     plan = {"keys": "combined" if st.pq() else "classic", "can": True, "why": "",
-            "through": "control node" if controlsync.remote_of(fleet_dir) else "here", "this": this,
+            "through": "control node" if joined else "here", "this": this,
             "join_again": [n for n in names if n not in ("control", "recovery", this)],
-            "control_password": "control" in names or bool(controlsync.remote_of(fleet_dir)), "key_password": store.is_wrapped(store.keyring_get(st.store_id())),
-            "old": st.old_files()}
-    if st.pq():
+            "control_password": "control" in names or joined,
+            "key_password": store.is_wrapped(store.keyring_get(st.store_id())),
+            "sync": None if joined else "folder" if controlsync.folder_of(fleet_dir) else
+            "control node" if "control" in names and os.path.isfile(os.path.join(fleet_dir, controlsync.STAMP)) else None,
+            "pending": bool(joined and controlsync.move_pending(fleet_dir)), "old": st.old_files(), "old_there": None}
+    if plan["pending"]:
+        plan.update(can=False, why="a move asked of the control node waits for its answer")
+    elif st.pq():
         plan.update(can=False, why="this store's keys are combined already")
     elif not store.pq_possible():
         plan.update(can=False, why=store.too_old_to_move())
+    if ask_node and joined and not plan["pending"]:
+        try:
+            plan["old_there"] = controlsync.store_api(fleet_dir).get("old") or []
+        except KiwiError:
+            pass                                    # not known now: the app offers nothing for it
     return plan
 
 
@@ -3454,22 +3468,53 @@ def control_password_right(st, fleet_dir, password):
     return store.public_of(store.password_identity((password or "").strip(), salt)) == dict(st.ways()).get("control")
 
 
-def move_here(path, st, control_pw, key_pw, recovery, old_key):
+def ssh_node(args):
+    """(fleet, the control node, how to reach it over SSH): for a fleet that syncs with it that way."""
+    from . import controlsync
+    fleet, roles, ms = load(args)
+    for x in fleet.hosts.values():
+        if x.role in roles:
+            rolesmod.resolve_settings(roles[x.role], x, ms)
+    h = controlsync.control_host(fleet, None)
+    return fleet, h, remote.reach(h, None)
+
+
+def sync_before_move(args, path, st, plan, key):
+    """A move here starts from the newest copy: what the synced folder or the control node (over
+    SSH) holds and this copy does not is taken first, else nothing changes."""
+    from . import controlsync
+    fleet_dir, fleet_name = os.path.dirname(os.path.abspath(path)), os.path.basename(path)
+    try:
+        if plan["sync"] == "folder":
+            controlsync.pull_dir(fleet_dir, fleet_name, controlsync.folder_of(fleet_dir), key=key)
+        elif plan["sync"] == "control node":
+            fleet, host, tgt = ssh_node(args)
+            controlsync.pull(fleet, host, tgt, identity=key)
+    except KiwiError as e:
+        raise KiwiError("what is newer %s could not be taken first, so nothing changed (%s). Sync, then move"
+                        % ("in the synced folder" if plan["sync"] == "folder" else "on the control node", e))
+
+
+def move_here(path, st, control_pw, key_pw, recovery, old_key, key_file=None):
     """The move on this computer: its own key, the control password's and the recovery key's anew.
-    `old_key`: the key this computer opened the store with."""
+    `old_key`: the key this computer opened the store with; `key_file`: where it came from when this
+    computer keeps its key in a file, not a keyring (the new key goes there)."""
     import secrets as pysecrets
     from . import merge
     fleet_dir = os.path.dirname(os.path.abspath(path))
     sid = st.store_id()
     held = store.keyring_get(sid)
-    mine = store.public_of(old_key) if old_key else None
-    this = next((n for n, k in st.ways() if k == mine and n not in ("control", "recovery")), None)
-    stay, writes, keyring, secret = {}, {}, None, None
+    this = this_way(st, fleet_dir, old_key) if old_key else None
+    stay, writes, keyring, keyfile, secret = {}, {}, None, None, None
     if this:
         secret = store.keygen(True)[0]
         stay[this] = secret
         if held:                                      # its keyring keeps it, with its password when it had one
             keyring = store.wrap(secret, key_pw) if store.is_wrapped(held) else secret
+        elif key_file:                                # its file keeps it, in the file's own mode
+            keyfile = (key_file, secret)
+        else:
+            stay.pop(this)                            # kept nowhere: it joins again, as the others do
     if "control" in dict(st.ways()):
         if not control_password_right(st, fleet_dir, control_pw):
             raise KiwiError("that is not the control node's password: nothing changed")
@@ -3483,7 +3528,7 @@ def move_here(path, st, control_pw, key_pw, recovery, old_key):
             also[base] = store.decrypt_file(old_key, base)
         except KiwiError:
             pass                                       # one this key does not open: no use to anyone here
-    got = st.move_pq(stay, recovery=recovery, also=also, writes=writes, keyring=keyring)
+    got = st.move_pq(stay, recovery=recovery, also=also, writes=writes, keyring=keyring, keyfile=keyfile)
     if secret and store.is_wrapped(held):
         store.remember_key(sid, secret)               # the open store's copy of this computer's key: the new one
     return got
@@ -3492,13 +3537,22 @@ def move_here(path, st, control_pw, key_pw, recovery, old_key):
 def secrets_move_pq(args, st):
     """The store from classic keys to combined ones (classic and post-quantum together): a choice.
     For the app: --key-stdin --password-stdin, and on stdin the recovery key it showed, then the control
-    node's password (when the store has one), then this computer's key's password (when it has one)."""
+    node's password (when the store has one), then this computer's key's password (when it has one).
+    A move asked of the control node whose answer did not come: run again, it asks for the answer."""
     from . import controlsync
     path = args.fleet
     fleet_dir = os.path.dirname(os.path.abspath(path))
+    joined = bool(controlsync.remote_of(fleet_dir))
+    sid = st.store_id()
+    held = store.keyring_get(sid)
     if args.delete_old:
         gone = st.delete_old()
+        if joined:          # the store as it was is on the control node: deleted there
+            if store.is_wrapped(held) and args.password_stdin:
+                store.Store.password_given = sys.stdin.readline().rstrip("\n")
+            gone += ["%s on the control node" % n for n in controlsync.delete_old_api(fleet_dir)]
         util.say("the store as it was before the move is deleted (%s)" % ", ".join(gone) if gone else
+                 "there is no store from before a move here or on the control node" if joined else
                  "there is no store from before a move beside this one")
         return
     if args.make:                       # a new combined key on stdout for the app to show; nothing changes yet
@@ -3506,16 +3560,28 @@ def secrets_move_pq(args, st):
             raise store.AgeTooOld(store.too_old_to_move())
         print(store.keygen(True)[0])
         return
-    plan = keys_plan(path, st)
+    plan = keys_plan(path, st, ask_node=bool(args.porcelain))
     here = plan["through"] == "here"
     if args.porcelain:
         if plan["can"] and here and not st.is_open():
             plan.update(can=False, why="the secrets are locked: unlock them first")
         print(json.dumps(plan))
         return
+    lines = sys.stdin.read().splitlines() if (args.key_stdin or args.password_stdin) else []
+    if plan["pending"]:                 # asked before, its answer not come: asked for now, nothing else
+        pw = (lines.pop(0) if lines else "") if args.password_stdin else None
+        if store.is_wrapped(held) and pw is None:
+            if not sys.stdin.isatty():
+                raise KiwiError("give this computer's password on stdin (--password-stdin), or run this in a terminal")
+            pw = getpass.getpass("This computer's password for its key: ")
+        got = controlsync.settle_move(fleet_dir, os.path.basename(path), key=store.unwrap(held, pw) if store.is_wrapped(held) else held)
+        if got["dropped"]:
+            util.say("these can no longer open the network and join again with an invite: %s" % ", ".join(got["dropped"]))
+        util.say("the control node moved the keys: they are combined now (classic and post-quantum together), and "
+                 "this computer keeps its way in with its new key")
+        return
     if not plan["can"]:
         raise KiwiError(plan["why"])
-    lines = sys.stdin.read().splitlines() if (args.key_stdin or args.password_stdin) else []
     recovery = (lines.pop(0) if lines else "").strip() if args.key_stdin else None
     given = {}
     if args.password_stdin:
@@ -3529,22 +3595,22 @@ def secrets_move_pq(args, st):
         if not sys.stdin.isatty():
             raise KiwiError("give the passwords on stdin (--password-stdin), or run this in a terminal")
         return getpass.getpass(prompt)
-    sid = st.store_id()
-    held = store.keyring_get(sid)
     key_pw = None
     if plan["key_password"]:
         key_pw = ask("key_password", "This computer's password for its key: ")
         store.unwrap(held, key_pw)                      # right, before anything else
         store.Store.password_given = key_pw
     old_key = (store.unwrap(held, key_pw) if store.is_wrapped(held) else held) if held else None
+    key_file = None
     if here:
         if not old_key and (args.identity or not st.is_open()):
             old_key = st.identity(args.identity)        # a file named, or the recovery key typed
+            key_file = args.identity
         if not st.is_open():
             st.unlock(old_key)
             if store.is_wrapped(held):
                 store.remember_key(sid, old_key)
-        plan = keys_plan(path, st)
+        plan = keys_plan(path, st, old_key)
     if recovery is None:
         print("The store's keys are classic. Moved, every way in gets a combined key (classic and post-quantum "
               "together):\n  - a new recovery key to keep offline; the old one opens only copies made before\n"
@@ -3564,11 +3630,15 @@ def secrets_move_pq(args, st):
     if not here:
         got = controlsync.move_api(fleet_dir, os.path.basename(path), control_pw, recovery, key_pw)
     else:
-        got = move_here(path, st, control_pw, key_pw, recovery, old_key)
+        sync_before_move(args, path, st, plan, old_key)
+        got = move_here(path, st, control_pw, key_pw, recovery, old_key, key_file)
         if got["old"]:
             util.say("the store as it was stays beside it until you delete it: %s" % ", ".join(got["old"]))
-        if plan["control_password"]:
-            util.say("the control node takes the new keys with the next sync; its password stays the same")
+        if plan["sync"] == "folder":
+            util.say("the synced folder gets the new keys with the next sync; the other computers join again through it")
+        elif plan["control_password"]:
+            util.say("the control node gets the new keys with the next sync. It locks then, and opens again when you "
+                     "log in on its page, with the same password")
     if got["dropped"]:
         util.say("these can no longer open the network and join again with an invite: %s" % ", ".join(got["dropped"]))
     util.say("the store's keys are combined now (classic and post-quantum together): the new recovery key opens it, "
@@ -3576,6 +3646,7 @@ def secrets_move_pq(args, st):
 
 
 def secrets_store(args):
+    from . import controlsync
     if args.action == "autolock":     # this computer's, for every network on it
         screen = {"on": True, "off": False}.get(args.screen) if args.screen else None
         if args.screen and screen is None:
@@ -3710,7 +3781,8 @@ def secrets_store(args):
             print(json.dumps({"store": True, "open": st.is_open(), "locks_at": st.locks_at(), "opens_with": names,
                               "keys": store.kind(st.pq()),
                               "password": store.is_wrapped(store.keyring_get(st.store_id())), "autolock": store.autolock(),
-                              "old": st.old_files()}))
+                              "old": st.old_files(), "joined": bool(controlsync.remote_of(st.dir)),
+                              "move_pending": bool(controlsync.move_pending(st.dir))}))
             return
         print("%s; opens with: %s; %s keys" % ("open" if st.is_open() else "locked", ", ".join(names), store.kind(st.pq())))
 

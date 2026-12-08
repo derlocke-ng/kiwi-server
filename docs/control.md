@@ -341,7 +341,10 @@ post-quantum together) on **Controllers**, **Move to combined keys…**. The pag
 shows a new recovery key first and moves the store only after you have typed its
 last 8 characters back together with the page's password. The password stays the
 same. The other computers join again with an invite. The store as it was stays
-beside the new one until you press **Delete it** on Controllers.
+beside the new one until you press **Delete it** on Controllers (or, in the app,
+**Locking**, **Delete the store from before the move…**). While a task runs on
+the node, a move waits 15 seconds at most, then it is refused and nothing
+changes.
 [Move a store to combined keys](security.md#move-a-store-to-combined-keys) says
 what changes.
 

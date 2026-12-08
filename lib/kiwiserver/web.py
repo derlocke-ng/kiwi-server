@@ -4945,7 +4945,9 @@ def make_app(control: Control):
 
     def keys_move_page(request, **kw):
         kw.setdefault("plan", control.keys_move_plan())
-        return page("keysmove.html", request, "/controllers", **kw)
+        resp = page("keysmove.html", request, "/controllers", **kw)
+        resp.headers["Cache-Control"] = "no-store"          # it may show a recovery key: kept by no cache
+        return resp
 
     def sources_found(check=False):
         """The fleet's module sources (without paths on this machine); with `check`, each repository
@@ -5092,22 +5094,68 @@ def make_app(control: Control):
 
     @app.post("/api/store/move")
     async def api_store_move(request: Request):
-        """{password, key, recovery, copy_key} -> {dropped}: the store to combined keys, asked by a computer
+        """{id, password, key, recovery, copy_key} -> {dropped}: the store to combined keys, asked by a computer
         that keeps its way with its new key (`key`, public). Of the new recovery key the node gets the public
-        half and the copy key only."""
+        half and the copy key only. `id` (32 hex digits, the computer's) is noted first: however the answer
+        gets lost, GET /api/store/move/<id> says how it ended. 409: busy, or asked before; nothing changed."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         body = await api_body(request)
         if body is None:
-            return JSONResponse({"error": "a JSON object: {password, key, recovery, copy_key}"}, status_code=400)
+            return JSONResponse({"error": "a JSON object: {id, password, key, recovery, copy_key}"}, status_code=400)
+        move_id = str(body.get("id") or "")
+        if move_id:
+            try:
+                control.keys_move_begin(move_id)
+            except KiwiError as e:
+                return JSONResponse({"error": str(e)}, status_code=409 if util.error_name(e) else 400)
         try:
             got = await run_in_threadpool(control.keys_move, str(body.get("password") or ""), who, address(request),
                                           recovery=str(body.get("recovery") or ""), copy_key=str(body.get("copy_key") or ""),
-                                          stay={who: str(body.get("key") or "")})
+                                          stay={who: str(body.get("key") or "")}, move_id=move_id or None)
         except KiwiError as e:
-            return JSONResponse({"error": str(e)}, status_code=400)
+            return JSONResponse({"error": str(e)}, status_code=409 if util.error_name(e) else 400)     # busy, or locked
         return {"dropped": got["dropped"]}
+
+    @app.get("/api/store/move/{move_id}")
+    def api_store_move_state(move_id: str):
+        """How a computer's move ended, by its id: {state: running, done, failed, cancelled}. The id is the
+        computer's secret for it; nothing else is told."""
+        got = control.keys_move_state(move_id)
+        if got is None:
+            return JSONResponse({"error": "unknown"}, status_code=404)
+        return got
+
+    @app.post("/api/store/move/{move_id}/cancel")
+    async def api_store_move_cancel(request: Request, move_id: str):
+        """{key} -> the move's state: an id this node does not know is answered from the store (is `key`
+        one of its keys?), else cancelled for good, so that a request that comes late changes nothing."""
+        body = await api_body(request) or {}
+        got = await run_in_threadpool(control.keys_move_state, move_id, str(body.get("key") or ""))
+        if got is None:
+            return JSONResponse({"error": "unknown"}, status_code=404)
+        return got
+
+    @app.get("/api/store")
+    def api_store(request: Request):
+        """{keys: classic or combined, old: [files]}: the store's kind, and the files from before a move to
+        combined keys that this node still keeps."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        plan = control.keys_move_plan()
+        return {"keys": plan["keys"], "old": plan["old"]}
+
+    @app.post("/api/store/delete-old")
+    def api_store_delete_old(request: Request):
+        """-> {deleted: [files]}: the store as it was before the move to combined keys, deleted on this node."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        try:
+            return {"deleted": control.keys_delete_old(who)}
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
 
     @app.post("/api/join")
     async def api_join(request: Request):

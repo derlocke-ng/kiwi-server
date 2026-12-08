@@ -158,7 +158,10 @@ old keys and their old signature: they open and are checked only with the old re
 after a new recovery key today. A computer joined to a control node asks the node to move
 (`POST /api/store/move`) with its new public key and the recovery key's public half and copy
 key; the node never sees the recovery key. The files as they were stay beside the new ones
-(`<name>.classic`) until the person deletes them.
+(`<name>.classic`) until the person deletes them. A journal (`secrets.move.json`) makes a move
+cut off by a crash finish or undo at the next open; a computer whose request went unanswered
+keeps both keys and asks by the request's id until the node says (an unknown id is cancelled,
+so a late request changes nothing).
 
 Not combined, and said here so nobody assumes otherwise: certificates and their signatures (no
 browser accepts a combined certificate yet; the CA's key type becomes a setting that can be

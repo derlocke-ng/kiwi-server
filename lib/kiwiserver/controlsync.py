@@ -18,6 +18,7 @@ import json
 import os
 import time
 import re
+import secrets
 import shlex
 import socket
 import ssl
@@ -209,8 +210,8 @@ def node_digest(fleet_dir):
 class _At(http.client.HTTPSConnection):
     """Connect to an address, check the certificate for the name."""
 
-    def __init__(self, name, address, port, ctx):
-        super().__init__(name, port, timeout=60, context=ctx)
+    def __init__(self, name, address, port, ctx, timeout=60):
+        super().__init__(name, port, timeout=timeout, context=ctx)
         self._at, self._ctx = address, ctx
 
     def connect(self):
@@ -228,18 +229,20 @@ class Api:
             raise KiwiError("the control node's address is a URL: https://control.<host>.<domain>")
         self.ca_file, self.address, self.verify = ca_file, address, verify
         self.token = None
+        self.timeout = 60
 
-    def _connection(self):
+    def _connection(self, timeout=None):
         host, port = self.u.hostname, self.u.port
+        timeout = timeout or self.timeout
         if self.u.scheme == "http":
-            return http.client.HTTPConnection(self.address or host, port or 80, timeout=60)
+            return http.client.HTTPConnection(self.address or host, port or 80, timeout=timeout)
         ctx = ssl.create_default_context(cafile=self.ca_file) if self.verify else ssl._create_unverified_context()
         if self.address:
-            return _At(host, self.address, port or 443, ctx)
-        return http.client.HTTPSConnection(host, port or 443, timeout=60, context=ctx)
+            return _At(host, self.address, port or 443, ctx, timeout)
+        return http.client.HTTPSConnection(host, port or 443, timeout=timeout, context=ctx)
 
-    def call(self, method, path, body=None):
-        """(status, parsed JSON or {})."""
+    def call(self, method, path, body=None, timeout=None):
+        """(status, parsed JSON or {}). `timeout`: seconds for this call (default 60)."""
         headers = {"Host": self.u.netloc, "Accept": "application/json"}
         data = None
         if body is not None:
@@ -247,7 +250,7 @@ class Api:
             headers["Content-Type"] = "application/json"
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
-        conn = self._connection()
+        conn = self._connection(timeout) if timeout else self._connection()
         try:
             conn.request(method, (self.u.path or "") + path, body=data, headers=headers)
             r = conn.getresponse()
@@ -665,13 +668,33 @@ def orders_api(fleet_dir, host=None, key=None):
     return out.get("orders") or []
 
 
+MOVE_PENDING = "control/move-pending.json"  # a move asked of the control node whose end is not known yet (no secret)
+MOVE_CALL = 120         # seconds the request to move may take: the node waits 15 for a running task, then moves
+MOVE_WAIT = 120         # seconds this computer asks how a move ended when its answer did not come
+MOVE_EVERY = 3
+
+
+def move_pending(fleet_dir):
+    """The move this computer asked of the control node and whose end it does not know yet, or None."""
+    try:
+        p = json.loads(util.read_text(os.path.join(fleet_dir, MOVE_PENDING)))
+    except (OSError, ValueError):
+        return None
+    return p if isinstance(p, dict) and p.get("id") and p.get("key") else None
+
+
 def move_api(fleet_dir, fleet_name, password, recovery, key_password=None):
     """The store moved to combined keys on the control node, with this computer's way: it makes its
     new key here, and the node is given its public half, the control password, and the new recovery
     key's public half and copy key (never the recovery key itself). Both copies are made the same
-    first; afterwards this one takes the node's. {"dropped": [computers that join again]}."""
+    first; afterwards this one takes the node's. Until the node's answer is known both keys stay in
+    this computer's keyring (the new one in place, the old one beside it) and the request is noted
+    (MOVE_PENDING): an answer that does not come (a timeout, a node that failed on the way) is asked
+    for by its id (settle_move) and decided only on the node's word. {"dropped": [computers that join again]}."""
     r = remote_of(fleet_dir)
     sid = r["store"]
+    if move_pending(fleet_dir):
+        raise util.NamedError("move-not-known", "a move asked before waits for the control node's answer: ask for it first")
     held = storemod.keyring_get(sid)
     if not held:
         raise KiwiError("this computer's key for the fleet is not in the keyring: nothing changed")
@@ -680,42 +703,118 @@ def move_api(fleet_dir, fleet_name, password, recovery, key_password=None):
     secret, public = storemod.keygen(True)
     kept = storemod.wrap(secret, key_password) if storemod.is_wrapped(held) else secret
     api, _key = api_for(fleet_dir, old)
+    move_id = secrets.token_hex(16)
+    if not storemod.keyring_put(sid + storemod.BEFORE, held):
+        raise KiwiError("the keyring did not keep this computer's key (secret-tool): nothing changed")
+    util.write_text(os.path.join(fleet_dir, MOVE_PENDING), json.dumps(
+        {"what": "a move to combined keys asked of the control node; its end is not known here yet", "id": move_id,
+         "key": public, "time": int(time.time())}) + "\n", 0o600)
     if not storemod.keyring_put(sid, kept):
+        _not_moved(fleet_dir, sid)
         raise KiwiError("no keyring took this computer's new key (secret-tool): nothing changed")
-    body = {"password": password or "", "key": public, "recovery": storemod.public_of(recovery),
+    body = {"id": move_id, "password": password or "", "key": public, "recovery": storemod.public_of(recovery),
             "copy_key": storemod.copy_key_from(recovery)}
     try:
-        status, out = api.call("POST", "/api/store/move", body)
-    except KiwiError as e:
-        status, out = 0, {"error": str(e)}
-    if status != 200:
-        # no answer may still have been a move: the node's keys say which (its public /api/ca)
-        moved = False
-        if status == 0:
-            try:
-                st, ca = api.call("GET", "/api/ca")
-                moved = st == 200 and bool((ca or {}).get("pq"))
-            except KiwiError:
-                moved = False
-        if not moved:
-            storemod.keyring_put(sid, held)
-            if status in (404, 405):
-                raise KiwiError("the control node is older than this: bring it up to date first. Nothing changed")
-            said = out.get("error") if isinstance(out, dict) else None
-            raise KiwiError(said or "the control node refused (%d): nothing changed" % status)
-        out = {"dropped": []}
+        status, out = api.call("POST", "/api/store/move", body, timeout=MOVE_CALL)
+    except KiwiError:
+        status, out = 0, {}             # sent, maybe: not known
+    if status == 200:
+        return _moved(fleet_dir, fleet_name, sid, secret, out.get("dropped"), recovery)
+    if status in (400, 401, 403, 404, 405, 409):    # the node's no: nothing changed there
+        _not_moved(fleet_dir, sid)
+        said = out.get("error") if isinstance(out, dict) else None
+        if status in (404, 405) and not said:
+            said = "the control node is older than this: bring it up to date first. Nothing changed"
+        raise KiwiError(said or "the control node refused (%d): nothing changed" % status)
+    return settle_move(fleet_dir, fleet_name, key=secret, recovery=recovery, api=api)
+
+
+def settle_move(fleet_dir, fleet_name, key=None, recovery=None, api=None, wait=None):
+    """The end of a move asked before, from the control node: by its id, until it says done (this
+    computer keeps its new key and fetches the store), or failed or cancelled (it takes its old key
+    back). `key`: the new key, unwrapped (else the keyring's). NamedError move-not-known when the
+    node does not say within `wait` seconds: both keys stay, and asking again later settles it."""
+    p = move_pending(fleet_dir)
+    if not p:
+        return None
+    r = remote_of(fleet_dir)
+    sid = r["store"]
+    if api is None:
+        ca = os.path.join(fleet_dir, CA)
+        api = Api(r["url"], ca if os.path.isfile(ca) else None, r.get("address"))
+    end = time.monotonic() + (MOVE_WAIT if wait is None else wait)
+    while True:
+        try:
+            status, out = api.call("GET", "/api/store/move/" + p["id"])
+            if status == 404:           # it does not know the id: it says from its store, or cancels it for good
+                status, out = api.call("POST", "/api/store/move/%s/cancel" % p["id"], {"key": p["key"]})
+        except KiwiError:
+            status, out = 0, {}
+        state = out.get("state") if status == 200 and isinstance(out, dict) else None
+        if state == "done":
+            if key is None:
+                held = storemod.keyring_get(sid)
+                key = storemod.keyring_key(sid) if storemod.is_wrapped(held) else held
+            return _moved(fleet_dir, fleet_name, sid, key, out.get("dropped"), recovery)
+        if state in ("failed", "cancelled"):
+            _not_moved(fleet_dir, sid)
+            raise KiwiError(out.get("error") or "the control node did not move the keys: nothing changed")
+        if time.monotonic() >= end:
+            raise util.NamedError("move-not-known", "whether the control node moved the keys is not known yet: it has not "
+                                  "said. Keep the new recovery key. This computer keeps its old key and its new one "
+                                  "until the control node says; asking again settles it")
+        time.sleep(MOVE_EVERY)
+
+
+def _moved(fleet_dir, fleet_name, sid, key, dropped, recovery=None):
+    held = storemod.keyring_get(sid)
+    storemod.keyring_clear(sid + storemod.BEFORE)
+    pending = os.path.join(fleet_dir, MOVE_PENDING)
+    if os.path.exists(pending):
+        os.remove(pending)
     try:
-        pull_api(fleet_dir, fleet_name, force=True, key=secret)
+        pull_api(fleet_dir, fleet_name, force=True, key=key)
     except KiwiError as e:
         util.warn("the control node's keys are combined now; this computer's copy follows with the next sync (%s)" % e)
     st = storemod.Store(fleet_dir)
     if storemod.is_wrapped(held) and st.is_open():
-        storemod.remember_key(sid, secret)          # the open store's copy of this computer's key: the new one
-    try:
-        storemod.decrypt_file(recovery, st.file)
-    except KiwiError:
-        util.warn("the store here does not open with the new recovery key yet: sync, then look again")
-    return {"dropped": [n for n in (out or {}).get("dropped") or [] if isinstance(n, str)]}
+        storemod.remember_key(sid, key)             # the open store's copy of this computer's key: the new one
+    if recovery:
+        try:
+            storemod.decrypt_file(recovery, st.file)
+        except KiwiError:
+            util.warn("the store here does not open with the new recovery key yet: sync, then look again")
+    return {"dropped": [n for n in dropped or [] if isinstance(n, str)]}
+
+
+def _not_moved(fleet_dir, sid):
+    before = storemod.keyring_get(sid + storemod.BEFORE)
+    if before:
+        storemod.keyring_put(sid, before)
+    storemod.keyring_clear(sid + storemod.BEFORE)
+    pending = os.path.join(fleet_dir, MOVE_PENDING)
+    if os.path.exists(pending):
+        os.remove(pending)
+
+
+def store_api(fleet_dir, key=None):
+    """{keys, old}: the control node's store, its kind and the files from before a move it still keeps."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("GET", "/api/store")
+    if status != 200:
+        raise KiwiError("the control node refused (%s)" % _said(status, out))
+    return out
+
+
+def delete_old_api(fleet_dir, key=None):
+    """The store as it was before the move, deleted on the control node: the names it deleted."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("POST", "/api/store/delete-old", {})
+    if status in (404, 405):
+        return []
+    if status != 200:
+        raise KiwiError("the control node refused (%s)" % _said(status, out))
+    return [n for n in out.get("deleted") or [] if isinstance(n, str)]
 
 
 def client_invite_api(fleet_dir, name, key=None, hours=None, link=False, code=False):

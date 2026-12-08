@@ -14,6 +14,22 @@
   the store as it was stays beside it (`*.classic`) until **Delete it**. A computer joined to a control node
   has the node do it (`POST /api/store/move`), sending only the recovery key's public half and copy key.
   `kiwi-server secrets move-pq FLEET [--delete-old]`; refused, with what to do, where no age 1.3 is at hand.
+  - **Never half done.** The new files are written and checked beside the old ones first, the list of the old
+    ones before anything is replaced, and a journal (`secrets.move.json`, no secret in it) says how far it got: a
+    move cut off by a crash or a power cut is finished at the next open once its files were being replaced, and
+    undone before. Locking the store (by hand, unused, the screen) waits for a move under way.
+  - **An answer that does not come decides nothing.** A computer that asks its control node keeps its old key
+    beside the new one and notes the request's id until the node says how it ended; a timeout or an error on the
+    node's side is asked about by that id (an id the node does not know is cancelled for good, so a late request
+    changes nothing). Without an answer the app says so, keeps both keys and offers *Ask the control node again*.
+    The node starts no move while a task runs there longer than 15 seconds: busy, nothing changed.
+  - **From the newest copy.** A move on a computer that syncs through a folder or with the control node over SSH
+    takes what is newer there first, and refuses when it cannot. Afterwards it says that the control node locks
+    with the next sync and opens with its password at the next login.
+  - A computer whose key is in a file (`--identity FILE`, no keyring) gets the new key in that file, in its mode.
+  - The store as it was stays where the move ran: on the control node for a joined computer, which the app says
+    and deletes there (*Locking*, *Delete the store from before the move…*). The page that shows the new recovery
+    key is not cached, and the key is dropped from memory when its quarter of an hour is up.
 
 ## 2.337.2 — combined keys for a secret store are an option, not the default
 

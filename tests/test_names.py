@@ -318,6 +318,17 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(controlsync.Api, "_connection", lambda self: conn):
             self.assertEqual(self.raised(api.call, "GET", "/api/v1/x"), "control-node-silent")
 
+    def test_move_not_known(self):
+        """A move to combined keys asked of the control node, and the node does not say how it ended."""
+        util.write_text(os.path.join(self.tmp, controlsync.REMOTE), '{"url": "https://control.kiwi", "name": "desk", '
+                        '"store": "0123456789abcdef"}', 0o600)
+        util.write_text(os.path.join(self.tmp, controlsync.MOVE_PENDING), '{"id": "%s", "key": "age1pq1x"}' % ("ab" * 16), 0o600)
+
+        def silent(self, method, path, body=None, timeout=None):
+            raise util.NamedError("control-node-silent", "the control node does not answer")
+        with mock.patch.object(controlsync.Api, "call", silent):
+            self.assertEqual(self.raised(controlsync.settle_move, self.tmp, "fleet.yaml", key="k", wait=0), "move-not-known")
+
     def test_host_key_changed(self):
         r = types.SimpleNamespace(returncode=255, stderr=b"@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\n")
         self.assertEqual(self.raised(remote._fail, "core@192.168.1.5", r), "host-key-changed")

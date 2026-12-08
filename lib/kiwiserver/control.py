@@ -735,6 +735,7 @@ class Control:
         """Locked, and a ring may open it: ask the ring. True when it opened."""
         if not self.locked() or not self.ready() or not os.path.isfile(self.auto_file):
             return False
+        self.store.recover_move()
         try:
             c = subprocess.run(["clevis", "decrypt"], input=util.read_bytes(self.auto_file), capture_output=True, timeout=45)
         except (OSError, subprocess.TimeoutExpired):
@@ -841,7 +842,11 @@ class Control:
     # A choice per network, never asked for. The page shows a new recovery key first and takes it
     # only once its last 8 characters are typed back with the password; a computer asks through the
     # API with its own new key and the recovery key's public half (the node never sees that secret).
+    # A computer's request carries an id: whatever happens to the answer (a timeout, an error), the
+    # computer asks by the id how it ended (keys_move_state) before it decides which key it keeps.
     MOVE_KEY_MINUTES = 15
+    MOVE_WAIT = 15              # seconds a move waits for a running task; then it is refused, nothing changed
+    MOVE_ID = re.compile(r"^[0-9a-f]{32}$")
 
     def keys_move_plan(self):
         """What a move to combined keys would do here: {keys, can, why, join_again, old}."""
@@ -858,25 +863,84 @@ class Control:
 
     def keys_move_key(self):
         """A new combined recovery key for the move: shown on the page, kept here in RAM for a quarter
-        of an hour, used only once it is typed back."""
+        of an hour, used only once it is typed back; dropped when the time is up."""
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
         plan = self.keys_move_plan()
         if not plan["can"]:
             raise KiwiError(plan["why"])
         secret = storemod.keygen(True)[0]
-        self._move_key = {"secret": secret, "expires": self.clock() + self.MOVE_KEY_MINUTES * 60}
+        pending = {"secret": secret, "expires": self.clock() + self.MOVE_KEY_MINUTES * 60}
+        self._move_key = pending
+        t = threading.Timer(self.MOVE_KEY_MINUTES * 60 + 1, self._drop_move_key, args=(pending,))
+        t.daemon = True
+        t.start()
         return secret
+
+    def _drop_move_key(self, pending=None):
+        if pending is None or getattr(self, "_move_key", None) is pending:
+            self._move_key = None
 
     def keys_pending_key(self):
         p = getattr(self, "_move_key", None)
-        return p["secret"] if p and p["expires"] >= self.clock() else None
+        if p and p["expires"] < self.clock():
+            self._drop_move_key(p)
+            return None
+        return p["secret"] if p else None
 
-    def keys_move(self, password, user="admin", address="?", typed=None, recovery=None, copy_key=None, stay=None):
+    def _move_state(self, move_id, **state):
+        moves = self.__dict__.setdefault("_moves", {})
+        if move_id:
+            moves[move_id] = dict(moves.get(move_id) or {}, at=self.clock(), **state)
+            for old in sorted(moves, key=lambda m: moves[m]["at"])[:-50]:
+                del moves[old]
+
+    def keys_move_begin(self, move_id):
+        """A computer's request, noted at once by its id: asked about later, it says how it went."""
+        if not self.MOVE_ID.match(move_id or ""):
+            raise KiwiError("a move is asked with an id of 32 hex digits")
+        if move_id in self.__dict__.setdefault("_moves", {}):
+            raise util.NamedError("move-asked", "this move was asked before (%s): nothing changed"
+                                  % self._moves[move_id]["state"])
+        self._move_state(move_id, state="running")
+
+    def keys_move_state(self, move_id, key=None):
+        """How a computer's move went: {state: running, done, failed or cancelled, error?, dropped?}.
+        An id this node does not know (it restarted, or the request never came) is answered from
+        the store itself when `key` (the computer's new public key) is given: it is one of the
+        store's keys after that move, and never otherwise; else the id is cancelled for good, so
+        that a request that comes late does nothing. None: unknown, and nothing asked."""
+        moves = self.__dict__.setdefault("_moves", {})
+        if move_id in moves:
+            return {k: v for k, v in moves[move_id].items() if k != "at"}
+        if not key or not self.MOVE_ID.match(move_id or ""):
+            return None
+        self.store.recover_move()
+        if self.store.exists() and key in dict(self.store.ways()).values():
+            self._move_state(move_id, state="done", dropped=[])
+        else:
+            self._move_state(move_id, state="cancelled", error="the control node did not move the keys: nothing changed")
+        return {k: v for k, v in moves[move_id].items() if k != "at"}
+
+    def keys_move(self, password, user="admin", address="?", typed=None, recovery=None, copy_key=None, stay=None,
+                  move_id=None):
         """The store and the fleet files encrypted anew for combined keys: the control password's
         (the same password, a new salt), the new recovery key's, and `stay` ({controller: its new
         combined public key}: the computer that asked). Every other computer joins again.
-        `typed`: the page's last 8 characters of the key keys_move_key showed. {"dropped", "old"}."""
+        `typed`: the page's last 8 characters of the key keys_move_key showed. `move_id`: the
+        computer's id for it (keys_move_begin), which then says how it ended. {"dropped", "old"}."""
+        try:
+            got = self._keys_move(password, user, address, typed, recovery, copy_key, stay)
+        except KiwiError as e:
+            self._move_state(move_id, state="failed", error=str(e))
+            raise
+        except BaseException:
+            self._move_state(move_id, state="failed", error="the control node failed on the way: nothing changed")
+            raise
+        self._move_state(move_id, state="done", dropped=got["dropped"])
+        return got
+
+    def _keys_move(self, password, user, address, typed, recovery, copy_key, stay):
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
         if typed is not None:
@@ -902,7 +966,11 @@ class Control:
             raise KiwiError("the password is not right: nothing changed")
         salt = pysecrets.token_hex(16)
         key = storemod.password_identity(password.strip(), salt, pq=True)
-        with self.lock:                     # after the running job: it may be changing the store
+        # after the running task, but not for long: an answer that does not come leaves the computer
+        # that asked not knowing which key it holds
+        if not self.lock.acquire(timeout=self.MOVE_WAIT):
+            raise util.NamedError("move-busy", "a task is running on the control node: try again when it has ended. Nothing changed")
+        try:
             if self._pushed():
                 raise KiwiError("a computer sent its copy just now: try again in a moment")
             self.save_fleet()
@@ -914,7 +982,9 @@ class Control:
             for n in self._saved:
                 if os.path.isfile(self._fleet_file(n) + ".age"):
                     self._age[n] = util.sha256_file(self._fleet_file(n) + ".age")
-            self._move_key = None
+            self._drop_move_key()
+        finally:
+            self.lock.release()
         kept = {n for n, _k in self.store.ways()}
         self._tokens = {t: v for t, v in self._tokens.items() if v[0] in kept}
         self.audit(user, "moved the store to combined keys (classic and post-quantum together)%s" % (
@@ -923,7 +993,8 @@ class Control:
         return {"dropped": got["dropped"], "old": got["old"]}
 
     def keys_delete_old(self, user="admin"):
-        """The files as they were before the move to combined keys, deleted."""
+        """The files as they were before the move to combined keys, deleted (the page's button, or a
+        computer's through the API)."""
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
         with self.lock:
@@ -971,6 +1042,7 @@ class Control:
         self.failures[address] = recent
         if len(recent) >= 5 or not self.ready():
             return None
+        self.store.recover_move()           # a move cut off: finished or undone before the salt is read
         identity = self._password_key(password)
         try:
             if self.locked():

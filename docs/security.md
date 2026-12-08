@@ -68,24 +68,47 @@ What happens:
 - The key that signs the network's copies comes from the new recovery key, so
   it changes too.
 - The computer you move it from keeps its way in, with a new combined key in
-  its keyring (and the same extra password, if its key has one). The control
-  node keeps its password; the password makes a new combined key with a new
-  salt.
+  its keyring (and the same extra password, if its key has one). A computer
+  that keeps its key in a file (`--identity FILE`) gets the new key in that
+  file. The control node keeps its password; the password makes a new combined
+  key with a new salt.
 - Every other computer can no longer open the store. Each one joins again
   with an invite and gets a combined key then. The Kiwi app on a phone makes
   classic keys only and cannot join a store with combined keys yet.
 - Everything is made and checked before a file is replaced. If something fails
-  on the way, the old files are put back and nothing has changed.
+  on the way, the old files are put back and nothing has changed. A move cut
+  off by a crash or a power cut is finished the next time the store opens if
+  its files were already being replaced, and undone otherwise. The file
+  `secrets.move.json` says how far it got; it holds no secret.
+- Locking the store (by hand, after a while unused, or with the screen) waits
+  until the move has ended.
 - The store as it was stays beside the new one (`secrets.age.classic` and the
-  other files that end in `.classic`) until you delete it: **Delete it** on
-  Controllers, **Delete the store from before the move…** in the app, or
-  `kiwi-server secrets move-pq fleet.yaml --delete-old`. It opens with the old
-  keys.
+  other files that end in `.classic`) until you delete it. It opens with the
+  old keys.
 
-When the network has a control node and your computer is joined to it, the
-move happens on the control node. Your computer sends its new public key, the
-control password and the public half of the new recovery key; the recovery
-key itself never leaves your computer.
+Where the move runs depends on how the computer keeps in step with the others:
+
+- **Joined to a control node** (with an invite): the control node does the
+  move. Your computer sends its new public key, the control password and the
+  public half of the new recovery key. The recovery key itself never leaves
+  your computer. The store as it was stays on the control node. You delete it
+  there with **Delete it** on Controllers, or from the app: **Locking**,
+  **Delete the store from before the move…**.
+- **A synced folder, or the control node over SSH**: the move runs on your
+  computer. It first takes what is newer in the folder or on the control node.
+  If that fails, nothing changes. Afterwards the folder or the control node
+  gets the new keys with the next sync. The control node then locks, and opens
+  again when you log in on its page with the same password. The store as it
+  was stays on your computer: **Locking**, **Delete the store from before the
+  move…**, or `kiwi-server secrets move-pq fleet.yaml --delete-old`.
+
+If the control node does not answer whether it moved the keys (a timeout, or
+an error on its side), your computer keeps its old key and its new one, and
+asks the control node again until it says. Keep the new recovery key until
+then. In the app, **Locking** shows **Ask the control node again**; in a
+terminal, run `kiwi-server secrets move-pq fleet.yaml` again. The control node
+does not start a move while a task runs there: after 15 seconds it says it is
+busy, and nothing changes.
 
 The move needs age 1.3 or later, on this computer or in one of the container
 images described above. Without one it refuses and changes nothing.

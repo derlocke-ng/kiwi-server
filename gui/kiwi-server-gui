@@ -3512,15 +3512,83 @@ class LockDialog(Adw.Dialog):
         combined = st.get("keys") == "post-quantum"
         k = Adw.PreferencesGroup(title="The keys")
         k.add(info_row("Keys", "combined (classic + post-quantum)" if combined else "classic"))
-        if st.get("store") and not combined:
+        if st.get("move_pending"):
+            k.add(plain_row("A move to combined keys waits for the control node's answer",
+                            "This computer keeps its old key and its new one until the control node says"))
+            again = Adw.ButtonRow(title="Ask the control node again")
+            again.connect("activated", lambda *_: self.settle_move())
+            k.add(again)
+        elif st.get("store") and not combined:
             move = Adw.ButtonRow(title="Move to combined keys…")
             move.connect("activated", lambda *_: self.move_keys())
             k.add(move)
+        self.keys_group, self.old_row = k, None
         if st.get("old"):
-            gone = Adw.ButtonRow(title="Delete the store from before the move…")
-            gone.connect("activated", lambda *_: self.delete_old())
-            k.add(gone)
+            self.add_old_row(["this computer"])
         page.add(k)
+        if combined and st.get("joined") and not st.get("move_pending"):
+            # the store as it was before a move made by the control node is on the control node
+            path = win.doc.path
+
+            def asked():
+                rc, out, _err = run_cli(win.cli, ["secrets", "move-pq", path, "--porcelain"])
+                try:
+                    there = (json.loads(out).get("old_there") or []) if rc == 0 else []
+                except ValueError:
+                    there = []
+                GLib.idle_add(lambda: (there and self.add_old_row(["the control node"]), False)[-1])
+            threading.Thread(target=asked, daemon=True).start()
+
+    def add_old_row(self, where):
+        if self.old_row is None:
+            self.old_where = []
+            self.old_row = Adw.ButtonRow(title="Delete the store from before the move…")
+            self.old_row.connect("activated", lambda *_: self.delete_old())
+            self.keys_group.add(self.old_row)
+        self.old_where += [w for w in where if w not in self.old_where]
+
+    def settle_move(self):
+        """The answer to a move asked of the control node that did not come: asked for again."""
+        path = self.win.doc.path
+
+        def go(password=None):
+            self.win.toast("Asking the control node…")
+
+            def work():
+                rc, out, err = run_cli(self.win.cli, ["secrets", "move-pq", path] + (["--password-stdin"] if password is not None else []),
+                                       input=(password + "\n") if password is not None else None, timeout=600)
+                self.moved(rc, out, err)
+            threading.Thread(target=work, daemon=True).start()
+        if not (self.win.store or {}).get("password"):
+            return go()
+        dlg = Adw.AlertDialog(heading="This computer's password", body="This computer's key opens only together with its password.")
+        entry = Gtk.PasswordEntry(show_peek_icon=True, activates_default=True)
+        dlg.set_extra_child(entry)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Ask")
+        dlg.set_default_response("go")
+        dlg.connect("response", lambda _d, r: (r == "go" and go(entry.get_text()), entry.set_text("")))
+        dlg.present(self)
+
+    def moved(self, rc, out, err):
+        """What a move said, shown: its end, or that it is not known yet (the recovery key is kept then)."""
+        said = [x.replace(":: ", "") for x in (out if rc == 0 else (err or out)).strip().replace("error: ", "").splitlines()
+                if x.strip() and "AGE-SECRET-KEY" not in x]
+
+        def done():
+            if rc == 0:
+                self.win.alert("The keys are combined now", "\n\n".join(said[-4:]))
+                self.close()
+            elif told(err, err, "move-not-known", "is not known yet"):
+                self.win.alert("Not known yet", "The control node has not said yet whether it moved the keys. Keep the new "
+                                                "recovery key you wrote down. This computer keeps its old key and its new "
+                                                "one until the control node says: Locking, Ask the control node again.")
+                self.close()
+            else:
+                self.win.alert("The keys stay as they are", (said or ["?"])[-1])
+            self.win.poll()
+            return False
+        GLib.idle_add(done)
 
     def move_keys(self):
         """Classic keys to combined ones: what happens, the new recovery key shown and typed back with the
@@ -3551,10 +3619,16 @@ class LockDialog(Adw.Dialog):
             lines.append("No other computer has to join again.")
         if plan.get("through") == "control node":
             lines.append("The control node does the move, and this computer keeps its way in with a new key. The control "
-                         "page's password stays the same.")
+                         "page's password stays the same. The store as it is stays on the control node until you delete "
+                         "it (here in Locking, or on its page).")
         else:
-            if plan.get("control_password"):
-                lines.append("The control node takes the new keys with the next sync; its password stays the same.")
+            if plan.get("sync") == "folder":
+                lines.append("First this computer takes what is newer in the synced folder. The folder gets the new keys "
+                             "with the next sync, and the other computers join again through it.")
+            elif plan.get("control_password"):
+                lines.append("%sThe control node gets the new keys with the next sync. It locks then, and opens again when "
+                             "you log in on its page, with the same password." % (
+                                 "First this computer takes what is newer on the control node. " if plan.get("sync") else ""))
             lines.append("The store as it is stays beside the new one until you delete it.")
         dlg = Adw.AlertDialog(heading="Move to combined keys", body="\n\n".join(lines))
         dlg.add_response("cancel", "Cancel")
@@ -3609,26 +3683,15 @@ class LockDialog(Adw.Dialog):
             def work():
                 rc, out, err = run_cli(self.win.cli, ["secrets", "move-pq", path, "--key-stdin", "--password-stdin"],
                                        input=given, timeout=900)
-                said = [x.replace(":: ", "") for x in (out if rc == 0 else (err or out)).strip().replace("error: ", "").splitlines()
-                        if x.strip() and "AGE-SECRET-KEY" not in x]
-
-                def done():
-                    if rc == 0:
-                        self.win.alert("The keys are combined now", "\n\n".join(said[-4:]))
-                        self.close()
-                    else:
-                        self.win.alert("The keys stay as they are", (said or ["?"])[-1])
-                    self.win.poll()
-                    return False
-                GLib.idle_add(done)
+                self.moved(rc, out, err)
             threading.Thread(target=work, daemon=True).start()
         dlg.connect("response", answer)
         dlg.present(self)
 
     def delete_old(self):
         dlg = Adw.AlertDialog(heading="Delete the store from before the move?",
-                              body="It is the store as it was, with its classic keys: the old recovery key and the computers "
-                                   "of then open it.")
+                              body="It is the store as it was, with its classic keys, kept on %s: the old recovery key and "
+                                   "the computers of then open it." % " and on ".join(self.old_where or ["this computer"]))
         dlg.add_response("cancel", "Keep it")
         dlg.add_response("delete", "Delete")
         dlg.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)

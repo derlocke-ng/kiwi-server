@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Every node stays every node when Access rules are saved.** A new network's guests reach `nodes`
+  (every node, also ones added later). Saving Access rules on the page or in the app wrote today's node
+  names in its place, so a node added later was out of the guests' reach (lab, 8 Dec 2026). The word now
+  stays in the field for what the ticks do not show, and stays in the fleet while every node is ticked;
+  with one unticked, the ticked ones are saved by name.
 - **A job waits to take a copy pushed over SSH, and never runs on the old one.** The first fix (#524) took the pushed
   copy at a job's start only when nothing held the control node; right after a login its look did, and the
   lab's apply rendered the machine from the old copy again. The job now waits for the lock (5 minutes at

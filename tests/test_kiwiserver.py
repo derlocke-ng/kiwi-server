@@ -18147,6 +18147,33 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("not limited to its own names", self.ask("/federation", cookie=cookie)[1])
         self.assertEqual(self.ask("/federation/kiwi2/ca.pem", cookie=cookie)[0], 404)
 
+    def test_every_node_stays_every_node_when_the_page_saves(self):
+        """A new network's guests reach every node (`nodes`, also nodes added later). Saving Access rules as
+        the page shows them wrote today's node names instead (lab, 8 Dec 2026): the word stays now."""
+        cookie, csrf = self.made()
+        node = self.node()
+        path = os.path.join(self.dir, "fleet.yaml")         # on the VPN: the page lists it
+        write(config.Fleet.load(path).resolve_path("secrets/%s.home.conf" % node), "[Interface]\nPrivateKey = x\nAddress = 10.8.0.9/32\n")
+        groups = lambda: self.data()["defaults"]["master"]["vpn-server"]["groups"]     # noqa: E731
+        self.assertEqual(groups()["guests"]["reach"], ["nodes"])
+        body = self.ask("/access", cookie=cookie)[1]
+        self.assertRegex(body, r'name="p\.guests"[^>]*value="nodes"')
+        self.assertRegex(body, r'name="m\.guests\.%s"[^>]*checked' % node)
+        shown = {"csrf": csrf, "m.guests.%s" % node: "on", "p.guests": "nodes", "internet.guests": "on",
+                 "internet.pentest": "on",
+                 "all.devices": "on", "peers.devices": "on", "internet.devices": "on", "admin.devices": "on",
+                 "all.routers": "on", "peers.routers": "on", "internet.routers": "on",
+                 "apps.family": "on", "peers.family": "on", "internet.family": "on"}
+        self.ask("/access", shown, cookie=cookie)
+        self.assertEqual(groups()["guests"]["reach"], ["nodes"])
+        # one node unticked: the ticked ones by name (here none is left)
+        del shown["m.guests.%s" % node]
+        self.ask("/access", shown, cookie=cookie)
+        self.assertEqual(groups()["guests"]["reach"], [])
+        self.assertEqual(accessmod.from_ticks(["nodes", "a", "b"], ["a", "b"]), ["nodes"])
+        self.assertEqual(accessmod.from_ticks(["nodes", "a", "cloud.c"], ["a", "b"]), ["a", "cloud.c"])
+        self.assertEqual(accessmod.from_ticks(["apps", "a"], ["a", "b"]), ["apps", "a"])
+
     def test_who_may_reach_what_is_ticked_on_the_page(self):
         cookie, csrf = self.made()
         path = os.path.join(self.dir, "fleet.yaml")

@@ -11,6 +11,90 @@ import warnings
 from kiwimodules.util import KiwiError, b64, deep_merge, read_bytes, read_text  # noqa: E402,F401
 
 
+# ---- names beside the sentences ---------------------------------------------------------------
+# An error that a caller tells apart (the app, the control page, the control node) has a name beside
+# its sentence: a short kebab-case word that stays when the sentence is reworded. Before, the callers
+# searched the sentence, and a reworded message broke a feature without a word (the review of 1 Dec
+# 2026). In a terminal nothing changes. With KIWI_NAMES=1 in its environment (the app sets it)
+# kiwi-server also says the name on a line of its own on stderr: "kiwi-error: NAME" after the error,
+# "kiwi-note: NAME" before a line a caller acts on (an outcome or a warning). KiwiError itself comes
+# from kiwi-modules (vendored), so the name is on a subclass here. tests/test_names.py makes every
+# name a caller decides by happen.
+NAMES_ASKED = "KIWI_NAMES"
+NAME_LINES = ("kiwi-error: ", "kiwi-note: ")
+
+
+class NamedError(KiwiError):
+    """A KiwiError with a name: `raise NamedError("store-locked", "the secret store is locked: …")`.
+    It is a KiwiError like any other (printed as `error: …`, caught by `except KiwiError`)."""
+
+    def __init__(self, name, message):
+        super().__init__(message)
+        self.name = name
+
+
+def error_name(e):
+    """The name of an error, or None (most have none)."""
+    return getattr(e, "name", None) or None
+
+
+def names_asked():
+    return os.environ.get(NAMES_ASKED) == "1"
+
+
+def tell(name, kind="note"):
+    """The line with a name, for a caller that asked for names (KIWI_NAMES=1); nothing otherwise.
+    On stderr, after what stdout has so far: a caller that reads both as one stream sees it in place."""
+    if name and names_asked():
+        sys.stdout.flush()
+        print("kiwi-%s: %s" % (kind, name), file=sys.stderr, flush=True)
+
+
+def error(e, prefix=""):
+    """An error said on stderr as `error: …` (what a person reads), then its name when asked."""
+    print("error: %s%s" % (prefix, e), file=sys.stderr)
+    tell(error_name(e), "error")
+
+
+class Said(str):
+    """What a command printed, without the lines with names; the names are in `.names`."""
+    names = ()
+
+
+def said(text, names=()):
+    """`text` without its name lines (`kiwi-error: NAME`, `kiwi-note: NAME`), as a Said whose
+    `.names` are those names (after `names`, ones known already)."""
+    keep, found = [], list(names)
+    for line in (text or "").splitlines(keepends=True):
+        if line.startswith(NAME_LINES):
+            found.append(line.split(": ", 1)[1].strip())
+        else:
+            keep.append(line)
+    out = Said("".join(keep))
+    out.names = tuple(found)
+    return out
+
+
+def told(what, text, name, *phrases):
+    """Did kiwi-server say `name` (one, or a tuple of them)? Yes when it gave that name, or when its
+    sentence has one of the phrases the caller searched for before names: an older kiwi-server gives
+    no names, and every decision taken by the sentence stays as it was. `what`: a Said, a text that
+    may hold name lines, or a list of names; `text`: where the phrases are looked for."""
+    if isinstance(what, Said):
+        names = what.names
+    elif isinstance(what, str):
+        names = said(what).names
+    else:
+        names = tuple(what or ())
+    wanted = (name,) if isinstance(name, str) else tuple(name)
+    return any(n in names for n in wanted) or any(p in str(text or "") for p in phrases)
+
+
+def named(e, name, *phrases):
+    """Is the error `e` the one called `name` (or one of a tuple), or does its sentence have a phrase?"""
+    return told((error_name(e),) if error_name(e) else (), str(e), name, *phrases)
+
+
 def proxies():
     """The addresses whose X-Real-IP is believed (KIWI_PROXY, comma separated): the reverse proxy in
     front of a page. Anyone else could write any address there and slip past a limit per address."""
@@ -100,8 +184,8 @@ def guard_store_dir(d):
     d = os.path.abspath(d)
     while d and not os.path.lexists(d):
         if os.path.exists(d + ".age"):
-            raise KiwiError("the secret store is locked: kiwi-server secrets unlock <fleet> (nothing was written to %s)"
-                            % d)
+            raise NamedError("store-locked", "the secret store is locked: kiwi-server secrets unlock <fleet> "
+                             "(nothing was written to %s)" % d)
         parent = os.path.dirname(d)
         if parent == d:
             break
@@ -136,7 +220,9 @@ def write_bytes(path, data, mode=0o644):
 QUIET = False
 
 
-def say(msg):
+def say(msg, name=None):
+    """`:: msg` on stdout; `name`: what it says has a name a caller acts on (tell)."""
+    tell(name)
     if not QUIET:
         print(":: %s" % msg)
 
@@ -154,7 +240,8 @@ def note(msg):
         print(":: %s" % msg, file=sys.stderr)
 
 
-def warn(msg):
+def warn(msg, name=None):
+    tell(name)
     print("warning: %s" % msg, file=sys.stderr)
 
 

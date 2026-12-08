@@ -1,0 +1,446 @@
+"""Errors with names (util.NamedError): the app and the control page decide by a name, not by
+searching the sentence, so a sentence may be reworded (the review of 1 Dec 2026: 46 places in the
+app searched a sentence, and a reworded message broke a feature without a failing test).
+
+kiwi-server says the names only when asked (KIWI_NAMES=1, which the app sets): a line
+"kiwi-error: NAME" after the error, "kiwi-note: NAME" before a line the app acts on. In a terminal
+nothing changes.
+
+Every name the app (gui/kiwi-server-gui: told(…)) and the page (util.named / util.told in
+lib/kiwiserver) decide by has a test here that makes it happen, test_<name>; a name they use without
+one fails test_every_name_used_is_made_to_happen.
+"""
+import ast
+import contextlib
+import glob
+import io
+import os
+import sys
+import tempfile
+import shutil
+import types
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(ROOT, "lib"))
+os.environ["KIWI_SERVER_HOME"] = ROOT
+from kiwiserver import backup, cli, control as controlmod, controlsync, form as formmod, remote, store, util  # noqa: E402
+from kiwiserver.toolchain import Toolchain  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
+
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+test+kiwi+server+key+0000000000000000000 test@kiwi"
+FLEET = """defaults:
+  target: ucore
+  role: bare
+  domain: kiwi
+  timezone: Europe/Berlin
+  disk: /dev/sda
+  admin: {user: core, password: pw, ssh_keys: ["%s"]}
+hosts:
+  gate:
+    role: master
+    network: {dhcp: false, address: 192.168.1.2/24, gateway: 192.168.1.1}
+    master:
+      vpn-client: {wireguard_private_key: k, wireguard_addresses: 10.66.1.2/32, server_countries: Germany}
+      vpn-server: {wg_host: vpn.example.org, wg_password: w}
+      dns: {pihole_password: p}
+  sh3:
+    role: node
+    node:
+      preset: minimal
+""" % KEY
+
+
+def sources():
+    """(path, tree) of the app and every module of the library, targets/ included."""
+    files = [os.path.join(ROOT, "gui", "kiwi-server-gui")] + sorted(
+        glob.glob(os.path.join(ROOT, "lib", "kiwiserver", "**", "*.py"), recursive=True))
+    for path in files:
+        with open(path, encoding="utf-8") as f:
+            yield os.path.relpath(path, ROOT), ast.parse(f.read(), path)
+
+
+def producers(tree):
+    """The calls that give a name: util.NamedError(NAME, …), util.tell(NAME, …), util.say(MSG, NAME),
+    util.warn(MSG, NAME), as (call, the argument that is the name)."""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        if isinstance(fn, ast.Name) and fn.id == "NamedError":
+            at = 0
+        elif isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) and fn.value.id == "util":
+            at = {"NamedError": 0, "tell": 0, "say": 1, "warn": 1}.get(fn.attr)    # (not a module's own say or warn)
+        else:
+            continue
+        if at is None:
+            continue
+        arg = node.args[at] if len(node.args) > at else next((k.value for k in node.keywords if k.arg == "name"), None)
+        if arg is not None:
+            yield node, arg
+
+
+def names_in(node):
+    """The names a constant, a tuple of them or an `a if c else b` holds."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return {node.value}
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return set().union(*(names_in(x) for x in node.elts)) if node.elts else set()
+    if isinstance(node, ast.IfExp):
+        return names_in(node.body) | names_in(node.orelse)
+    return set()
+
+
+def given_names():
+    """{name: where}: every name kiwi-server gives (lib/kiwiserver, targets/ included)."""
+    found = {}
+    for path, tree in sources():
+        if not path.startswith("lib/"):
+            continue
+        for node, arg in producers(tree):
+            for n in names_in(arg):
+                found.setdefault(n, "%s:%d" % (path, node.lineno))
+    return found
+
+
+def used_names():
+    """{name: where} of every name the app and the page decide by: any string in their code, wherever it
+    stands (told(…), named(…), `name == "…"`, a variable), that is a name kiwi-server gives, outside the
+    calls that give it. And {name: where} of the names in told()/named() that kiwi-server never gives."""
+    given = given_names()
+    used, unknown = {}, {}
+    for path, tree in sources():
+        if path.endswith("kiwiserver/util.py"):
+            continue                # (the protocol's own definitions and examples)
+        skip = {id(x) for node, _arg in producers(tree) for x in ast.walk(node)}
+        for node in ast.walk(tree):
+            if id(node) in skip:
+                continue
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in given:
+                used.setdefault(node.value, "%s:%d" % (path, node.lineno))
+            if isinstance(node, ast.Call):
+                fn = node.func
+                name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else ""
+                at = {"told": 2, "named": 1}.get(name)
+                if at is not None and len(node.args) > at:
+                    for n in names_in(node.args[at]) - set(given):
+                        unknown.setdefault(n, "%s:%d" % (path, node.lineno))
+    return used, unknown
+
+
+class TestNames(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kiwi-names-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.path = os.path.join(self.tmp, "fleet.yaml")
+        with open(self.path, "w") as f:
+            f.write(FLEET)
+        os.makedirs(os.path.join(self.tmp, "secrets"))
+
+    def run_cli(self, *args, names=True, main=None):
+        """(rc, stdout, stderr as a Said) of `kiwi-server ARGS`, with KIWI_NAMES=1 unless names=False."""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ):
+            os.environ.pop(util.NAMES_ASKED, None)
+            if names:
+                os.environ[util.NAMES_ASKED] = "1"
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    rc = (main or cli.main)(list(args))
+                except SystemExit as e:
+                    rc = e.code
+        return rc or 0, out.getvalue(), util.said(err.getvalue())
+
+    def raised(self, fn, *args, **kw):
+        """The name of the KiwiError fn(…) raises."""
+        with self.assertRaises(KiwiError) as c:
+            fn(*args, **kw)
+        return util.error_name(c.exception)
+
+    # ---- the protocol --------------------------------------------------------------------------
+
+    def test_every_name_used_is_made_to_happen(self):
+        used, unknown = used_names()
+        for name in ("host-key-changed", "sign-in-page", "no-such-device", "tools-missing"):
+            self.assertIn(name, used)       # (the search finds the app's, its comparisons, and the page's)
+        self.assertEqual(unknown, {}, "a name decided by that kiwi-server never gives")
+        missing = {n: w for n, w in used.items() if not hasattr(self, "test_" + n.replace("-", "_"))}
+        self.assertEqual(missing, {}, "a name the app or the page decides by, with no test here that makes it happen")
+
+    def test_a_terminal_sees_exactly_what_it_saw(self):
+        """Without KIWI_NAMES nothing is added; with it, one line after the error, and the sentence as it was."""
+        rc, out, err = self.run_cli("client", "list", self.path, names=False)
+        self.assertEqual(rc, 1)
+        self.assertEqual(err.names, ())
+        self.assertNotIn("kiwi-error:", err)
+        self.assertTrue(err.startswith("error: the clients report to the control node: join it first"), err)
+        rc2, out2, err2 = self.run_cli("client", "list", self.path)
+        self.assertEqual((rc2, out2, str(err2)), (rc, out, str(err)))     # the same, once the name line is taken out
+        self.assertEqual(err2.names, ("not-joined",))
+        raw = io.StringIO()
+        with mock.patch.dict(os.environ, {util.NAMES_ASKED: "1"}), contextlib.redirect_stderr(raw):
+            util.error(util.NamedError("x-y", "it broke"))
+        self.assertEqual(raw.getvalue(), "error: it broke\nkiwi-error: x-y\n")
+
+    def test_told_by_the_name_or_by_the_sentence(self):
+        """Decided = the name is there, or the sentence searched before is: every old decision stays."""
+        named = util.said("error: whatever it says now\nkiwi-error: store-locked\n")
+        self.assertEqual((str(named), named.names), ("error: whatever it says now\n", ("store-locked",)))
+        self.assertTrue(util.told(named, named, "store-locked", "is locked"))          # reworded: the name
+        self.assertTrue(util.told(named, named, ("key-has-password", "store-locked")))
+        # another name beside an error without one (a job's last lines): its sentence still counts
+        other = util.said("error: plum does not answer\nkiwi-error: other\n")
+        self.assertTrue(util.told(other, other, "not-answering-yet", "does not answer"))
+        self.assertFalse(util.told(other, other, "not-answering-yet", "is locked"))
+        # an older kiwi-server: the sentence, as before
+        old = util.said("error: the secret store is locked: kiwi-server secrets unlock\n")
+        self.assertEqual(old.names, ())
+        self.assertTrue(util.told(old, old, "store-locked", "is locked"))
+        self.assertFalse(util.told(old, old, "store-locked", "has a password"))
+        # a plain string (a Said is one no more after strip, + or replace): its name lines, and the sentence
+        self.assertTrue(util.told("error: x already", "error: x already", "source-unchanged", " already"))
+        self.assertTrue(util.told("error: reworded\nkiwi-note: source-unchanged\n", "reworded", "source-unchanged", " already"))
+        self.assertFalse(util.told("error: reworded", "error: reworded", "source-unchanged", " already"))
+        self.assertTrue(util.told(["store-locked"], "", "store-locked"))
+        self.assertTrue(util.named(KiwiError("the store is locked"), "store-locked", "is locked"))
+        self.assertTrue(util.named(util.NamedError("store-locked", "reworded"), "store-locked", "is locked"))
+        self.assertFalse(util.named(util.NamedError("other", "reworded"), "store-locked", "is locked"))
+        e = util.NamedError("store-locked", "x")
+        self.assertIsInstance(e, KiwiError)
+        self.assertEqual((str(e), util.error_name(e), util.error_name(KiwiError("x"))), ("x", "store-locked", None))
+
+    def test_a_job_that_ends_says_its_names_and_its_sentence(self):
+        """The app's end of a job (after_spawn) decides by told(): `next --set-up` failing with an error
+        without a name ("does not answer") is tried again even when another name is in its last lines."""
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui"), encoding="utf-8") as f:
+            app = f.read()
+        end = app.split("    def after_spawn(", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn('told(said, said, "not-answering-yet", "does not answer")', end)
+        self.assertIn('told(said, said, "tools-missing", "kiwi-server toolchain build")', end)
+        said = util.said("error: plum does not answer at 192.168.1.5 yet\nerror: failed: plum\nkiwi-error: store-locked\n")
+        self.assertTrue(util.told(said, said, "not-answering-yet", "does not answer"))
+
+    def test_the_agent_gives_names_only_to_who_asks(self):
+        """The resident kiwi-server answers every app of the session on one socket: one that did not ask
+        for names (an older one) gets no name lines, which it would show as what went wrong."""
+        from kiwiserver import agent as agentmod
+
+        def main(argv):
+            util.error(util.NamedError("store-locked", "the secret store is locked"))
+            return 1
+        a = agentmod.Agent()
+        a.cli = types.SimpleNamespace(main=main)
+        with mock.patch.dict(os.environ):
+            os.environ.pop(util.NAMES_ASKED, None)
+            plain = a.answer({"argv": ["version"]})
+            asked = a.answer({"argv": ["version"], "names": True})
+            self.assertNotIn(util.NAMES_ASKED, os.environ)          # (as it was, after)
+        self.assertEqual((plain["rc"], plain["err"]), (1, "error: the secret store is locked\n"))
+        self.assertEqual(asked["err"], "error: the secret store is locked\nkiwi-error: store-locked\n")
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui"), encoding="utf-8") as f:
+            self.assertIn('"names": True', f.read().split("def run_cli(", 1)[1].split("\ndef ", 1)[0])
+
+    def test_the_app_asks_for_names_and_shows_none(self):
+        """The app's runners start kiwi-server with KIWI_NAMES=1 and take the name lines out of what they show."""
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui"), encoding="utf-8") as f:
+            app = f.read()
+        self.assertIn("env=cli_env()", app.split("def run_cli(", 1)[1].split("\ndef ", 1)[0])
+        self.assertIn("env=cli_env()", app.split("    def spawn(", 1)[1].split("\n    def ", 1)[0])
+        self.assertIn("if line.startswith(NAME_LINES):", app.split("    def spawn(", 1)[1].split("\n    def ", 1)[0])
+
+    # ---- each name, made to happen -------------------------------------------------------------
+
+    def test_store_locked(self):
+        """A write into the secret store's folder while it is locked (the sync waits for the unlock)."""
+        with open(os.path.join(self.tmp, "keys.age"), "w") as f:
+            f.write("x")
+        self.assertEqual(self.raised(util.write_text, os.path.join(self.tmp, "keys", "a.conf"), "x"), "store-locked")
+        st = store.Store(self.tmp)
+        with mock.patch.object(store.Store, "is_open", lambda self: False):
+            self.assertEqual(self.raised(st._reencrypt), "store-locked")
+
+    def test_key_has_password(self):
+        with mock.patch.object(store.Store, "password_given", None), mock.patch.object(sys, "stdin", io.StringIO("")):
+            self.assertEqual(self.raised(store.Store.password, store.Store(self.tmp)), "key-has-password")
+
+    def test_key_password_wrong(self):
+        wrapped = store.wrap("AGE-SECRET-KEY-1XYZ", "right one")
+        self.assertEqual(store.unwrap(wrapped, "right one"), "AGE-SECRET-KEY-1XYZ")
+        self.assertEqual(self.raised(store.unwrap, wrapped, "wrong one"), "key-password-wrong")
+
+    def test_changed_both_sides(self):
+        with mock.patch("kiwiserver.merge.load_base", lambda d, k: {}), \
+                mock.patch.object(controlsync, "_there_tree", lambda d, got, k: {"fleet.yaml": b"b"}), \
+                mock.patch.object(controlsync, "_tree", lambda d, n, k: {"fleet.yaml": b"a"}), \
+                mock.patch("kiwiserver.merge.merge", lambda base, here, there, keep=None: ({}, [], ["fleet.yaml"])):
+            self.assertEqual(self.raised(controlsync._reconcile, self.tmp, "fleet.yaml", None, {}, "k", "the control node"),
+                             "changed-both-sides")
+
+    def test_unknown_controller(self):
+        api = controlsync.Api("https://control.kiwi")
+        with mock.patch.object(controlsync.Api, "call", lambda self, method, path, body=None: (403, {})):
+            self.assertEqual(self.raised(api.login, "desk", "AGE-SECRET-KEY-1X", self.tmp), "unknown-controller")
+        # a push the node refuses: said again with what to do, and still the same name (the app offers the copy over SSH)
+        with mock.patch.object(controlsync, "remote_of", lambda d: {"url": "https://control.kiwi"}), \
+                mock.patch.object(controlsync, "push_api", lambda *a, **k: api.login("desk", "k", self.tmp)), \
+                mock.patch.object(controlsync.Api, "call", lambda self, method, path, body=None: (403, {})), \
+                mock.patch.object(store, "keyring_key", lambda *a: "AGE-SECRET-KEY-1X"):
+            rc, out, err = self.run_cli("control", "push", self.path)
+        self.assertEqual((rc, err.names), (1, ("unknown-controller",)), err)
+        self.assertIn("--by-ssh --force", err)
+
+    def test_not_joined(self):
+        """client list, client invite --code and control order, on a copy that belongs to no control node."""
+        self.assertEqual(self.raised(controlsync.api_for, self.tmp), "not-joined")
+        self.assertEqual(self.run_cli("client", "list", self.path)[2].names, ("not-joined",))
+        rc, out, err = self.run_cli("client", "add", self.path, "desk")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.run_cli("client", "invite", self.path, "desk", "--code")[2].names, ("not-joined",))
+        rc, out, err = self.run_cli("control", "order", self.path, "desk", "update")
+        self.assertEqual((rc, err.names), (1, ("not-joined",)), err)
+
+    def test_join_not_accepted(self):
+        folder = os.path.join(self.tmp, "shared")
+        os.makedirs(folder)
+        with mock.patch.object(controlsync, "folder_state", lambda f: {"fleet.yaml": "x"}), \
+                mock.patch.object(controlsync, "_folder_files", lambda f: {"secrets.recipients": b""}), \
+                mock.patch.object(store, "keyring_key", lambda *a: "AGE-SECRET-KEY-1X"), \
+                mock.patch.object(store.Store, "store_id", lambda self: "id"), \
+                mock.patch.object(controlsync, "_take", mock.Mock(side_effect=KiwiError("age: no identity matched"))):
+            self.assertEqual(self.raised(controlsync._pull_dir, self.tmp, "fleet.yaml", folder), "join-not-accepted")
+
+    def test_control_node_silent(self):
+        api = controlsync.Api("https://127.0.0.1:9")
+        conn = mock.Mock()
+        conn.request.side_effect = OSError("connection refused")
+        with mock.patch.object(controlsync.Api, "_connection", lambda self: conn):
+            self.assertEqual(self.raised(api.call, "GET", "/api/v1/x"), "control-node-silent")
+
+    def test_host_key_changed(self):
+        r = types.SimpleNamespace(returncode=255, stderr=b"@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\n")
+        self.assertEqual(self.raised(remote._fail, "core@192.168.1.5", r), "host-key-changed")
+        # an apply says each machine's error itself: the name with it
+        with mock.patch.object(cli, "check", lambda *a, **k: None), \
+                mock.patch.object(remote, "reach", lambda h, o=None: "core@" + h.name), \
+                mock.patch.object(remote, "run", mock.Mock(side_effect=util.NamedError("host-key-changed", "gate: another key"))), \
+                mock.patch.object(remote, "run_script", mock.Mock(side_effect=util.NamedError("host-key-changed", "gate: another key")),
+                                  create=True):
+            rc, out, err = self.run_cli("apply", self.path, "gate")
+        self.assertEqual(rc, 1)
+        self.assertIn("host-key-changed", err.names, err)
+
+    def test_not_answering_yet(self):
+        with mock.patch.object(remote, "_answers", lambda *a, **k: False), \
+                mock.patch.object(remote, "speaks_ssh", lambda *a, **k: False):
+            rc, out, err = self.run_cli("next", self.path, "gate", "--set-up", "--yes")
+        self.assertEqual((rc, err.names), (1, ("not-answering-yet",)), out + err)
+
+    def test_set_up_in_a_minute(self):
+        """next: a machine whose disk waits for its media's key gets it, and is set up a minute later."""
+        real = cli.main
+        with open(self.path) as f:
+            text = f.read()
+        with open(self.path, "w") as f:
+            f.write(text.replace("    role: master\n", "    role: master\n    unlock: {ssh: true}\n", 1))
+        with mock.patch.object(cli, "main", lambda argv: 0), \
+                mock.patch("kiwiserver.luks.at_first_boot", lambda h: True), \
+                mock.patch("kiwiserver.unlock.ssh_port", lambda h: 2222), \
+                mock.patch.object(remote, "ssh_port", lambda h: 22), \
+                mock.patch.object(remote, "speaks_ssh", lambda addr, port: port == 2222):    # its initramfs answers, its system not yet
+            rc, out, err = self.run_cli("next", self.path, "gate", "--set-up", "--yes", main=real)
+        self.assertEqual((rc, err.names), (0, ("set-up-in-a-minute",)), out + err)
+        self.assertIn("Run this again in a minute", out)
+
+    def test_tools_missing(self):
+        tc = Toolchain()
+        with mock.patch.object(util, "which", lambda t: None), mock.patch.object(Toolchain, "runtime", lambda self: "podman"), \
+                mock.patch.object(Toolchain, "image_present", lambda self: False):
+            tc.mode = "auto"
+            self.assertEqual(self.raised(tc.argv_for, ["butane", "x.bu"]), "tools-missing")
+        with mock.patch.object(util, "which", lambda t: None), mock.patch.object(Toolchain, "runtime", lambda self: None):
+            self.assertIsNone(self.raised(tc.argv_for, ["butane", "x.bu"]))      # no podman: building them would not help
+
+    def test_tools_missing_through_build(self):
+        """build of a Debian machine without curl and xorriso here, and no toolchain image: the error each
+        machine says carries the name (the app offers to build the tools)."""
+        with open(self.path) as f:
+            text = f.read()
+        with open(self.path, "w") as f:
+            f.write(text.replace("  sh3:\n    role: node\n", "  sh3:\n    role: node\n    target: debian\n", 1))
+        with mock.patch.object(util, "which", lambda t: None), mock.patch.object(Toolchain, "runtime", lambda self: "podman"), \
+                mock.patch.object(Toolchain, "image_present", lambda self: False), \
+                mock.patch.dict(os.environ, {"KIWI_SERVER_CACHE": os.path.join(self.tmp, "cache"),
+                                             "KIWI_MEDIA_DIR": os.path.join(self.tmp, "media")}):
+            rc, out, err = self.run_cli("build", self.path, "sh3")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("tools-missing", err.names, out + err)
+        self.assertIn("kiwi-server toolchain build", err)
+
+    def test_unsigned_copy(self):
+        self.assertEqual(self.raised(backup.check_signature, {}, "AGE-SECRET-KEY-1X"), "unsigned-copy")
+
+    def test_copy_key_wrong(self):
+        with mock.patch.object(backup, "read_copy", lambda data: ({"fleet": "fleet.yaml"}, {store.FILE: b"x", store.RECIPIENTS: b"y"})), \
+                mock.patch.object(store, "decrypt_file", mock.Mock(side_effect=KiwiError("age: no identity matched"))):
+            self.assertEqual(self.raised(backup.open_copy, b"copy", "AGE-SECRET-KEY-1X"), "copy-key-wrong")
+
+    def test_no_such_machine(self):
+        doc = formmod.Doc.parse(FLEET)
+        self.assertEqual(self.raised(doc.block, "nope"), "no-such-machine")
+        node = types.SimpleNamespace(locked=lambda: False)
+        self.assertEqual(self.raised(controlmod.Control.settings, node, "Not A Name"), "no-such-machine")
+
+    def test_device_exists(self):
+        node = types.SimpleNamespace(locked=lambda: False, devices=lambda: ["annas-phone"])
+        self.assertEqual(self.raised(controlmod.Control.add_device, node, "annas-phone"), "device-exists")
+
+    def test_no_such_device(self):
+        node = types.SimpleNamespace(locked=lambda: False, devices=lambda: [])
+        self.assertEqual(self.raised(controlmod.Control.set_device_split, node, "annas-phone", True), "no-such-device")
+        self.assertEqual(self.raised(controlmod.Control.remove_device, node, "annas-phone"), "no-such-device")
+
+    # ---- notes: an outcome the app acts on ----------------------------------------------------
+
+    def test_source_unchanged(self):
+        commit = "0123456789abcdef0123456789abcdef01234567"
+        with open(self.path, "a") as f:
+            f.write("module_sources:\n  - {name: extra, url: 'https://example.org/extra.git', commit: %s}\n" % commit)
+        with mock.patch("kiwiserver.sources.pin", lambda url, ref=None: (commit, "v1.0")), \
+                mock.patch("kiwiserver.sources.write", lambda *a: None):
+            rc, out, err = self.run_cli("sources", self.path, "update", "extra")
+        self.assertEqual((rc, err.names), (0, ("source-unchanged",)), out + err)
+        self.assertIn("extra is at v1.0 already", out)
+
+    def test_vpn_place_kept(self):
+        real = cli.main
+        self.assertEqual(self.run_cli("client", "add", self.path, "desk")[0], 0)
+        os.makedirs(os.path.join(self.tmp, "secrets", "devices"))
+        with open(os.path.join(self.tmp, "secrets", "devices", "desk.conf"), "w") as f:
+            f.write("[Interface]\n")
+        with mock.patch.object(cli, "main", lambda argv: 1):            # the master does not take it off
+            rc, out, err = self.run_cli("client", "remove", self.path, "desk", main=real)
+        self.assertEqual((rc, err.names), (0, ("vpn-place-kept",)), out + err)
+        self.assertIn("desk's place on the VPN is still there", err)
+
+    def test_kept_in_store(self):
+        with open(self.path, "a") as f:
+            f.write("  box:\n    role: node\n    node:\n      preset: cloud\n      cloud: {admin_password: written-here}\n")
+        st = types.SimpleNamespace(is_open=lambda: True, sync=lambda: None)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {util.NAMES_ASKED: "1"}), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            cli.secrets_keep(self.path, st)
+        self.assertIn("kept-in-store", util.said(err.getvalue()).names, out.getvalue() + err.getvalue())
+        self.assertIn("is in the secret store now", out.getvalue())
+
+    def test_sign_in_page(self):
+        """vps login: the line before the page to open (the app opens it: nobody reads a closed output)."""
+        with mock.patch("kiwiserver.netcup.Netcup.login", lambda self, show: show("https://www.servercontrolpanel.de/x")):
+            rc, out, err = self.run_cli("vps", "login", self.path)
+        self.assertEqual((rc, err.names), (0, ("sign-in-page",)), out + err)
+        self.assertIn("https://www.servercontrolpanel.de/x", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -260,7 +260,7 @@ def check_signature(manifest, identity, unsigned_ok=False):
     if "signature" not in manifest:
         if unsigned_ok:
             return UNSIGNED
-        raise KiwiError(UNSIGNED + ": open it only when you know it is yours (--unsigned)")
+        raise util.NamedError("unsigned-copy", UNSIGNED + ": open it only when you know it is yours (--unsigned)")
     if not hmac.compare_digest(str(manifest["signature"]), _signature(storemod.copy_key_from(identity), manifest)):
         raise KiwiError("this copy is not your network's: its signature does not match your recovery key. Someone "
                         "may have put another network in its place; nothing was opened")
@@ -354,8 +354,9 @@ def open_copy(data, identity, unsigned_ok=False):
             except storemod.AgeTooOld:
                 raise           # the key may be right: this computer's age is too old for it, and it says what helps
             except KiwiError:
-                raise KiwiError("that key does not open this copy" if name == storemod.FILE else
-                                "the copy is damaged: the key opens its store but not %s" % name)
+                if name == storemod.FILE:
+                    raise util.NamedError("copy-key-wrong", "that key does not open this copy")
+                raise KiwiError("the copy is damaged: the key opens its store but not %s" % name)
             if name != storemod.FILE:
                 plain[name[:-4]] = opened
     finally:

@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 
-from .util import KiwiError
+from .util import KiwiError, NamedError
 
 # ControlMaster=no: an operator's ~/.ssh/config often multiplexes sessions, and a
 # channel-less `ssh -N -L` through an existing mux master ended with "Broken pipe"
@@ -327,8 +327,8 @@ def _fail(where, r):
         # CoreOS: the initramfs answers on the system's port, with a key of its own
         if KNOWN_HOSTS and shows_key_from(host, 22, KNOWN_HOSTS + ".initramfs"):
             raise KiwiError("%s: the machine is waiting for its disk key, not reinstalled: kiwi-server unlock" % where)
-        raise KiwiError("%s: the machine's SSH host key is not the one on record (reinstalled?) — when that is expected: "
-                        "ssh-keygen -R %s -f %s" % (where, host, KNOWN_HOSTS or "~/.ssh/known_hosts"))
+        raise NamedError("host-key-changed", "%s: the machine's SSH host key is not the one on record (reinstalled?) — "
+                         "when that is expected: ssh-keygen -R %s -f %s" % (where, host, KNOWN_HOSTS or "~/.ssh/known_hosts"))
     raise KiwiError("%s: %s" % (where, lines[-1]))
 
 

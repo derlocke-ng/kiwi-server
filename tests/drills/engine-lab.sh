@@ -11,6 +11,8 @@
 #   engine-lab.sh login               the control node opens the network (its password, a test value, on stdin there)
 #   engine-lab.sh state               what each machine runs: its pieces, what failed, its agent's last words
 #   engine-lab.sh desk-media NAME DEST  a desktop's install media made on its page (Make them, Fetch), to DEST on the VM host
+#   engine-lab.sh check2 [ADDRESS]    step 2's second check: the control node stopped, a machine (deb2) restarted: its
+#                                     parts and its mesh come back by themselves (passed 8 Dec 2026 in 144 s)
 #
 # The network (made by hand on 7 Dec 2026, see notes at the end): gate 192.168.122.250 (master), ctl
 # 10.79.0.20 (control node), deb2 10.79.0.21 (a node with a web part); all Debian 13 cloud images taken
@@ -136,6 +138,18 @@ PY
     on "$CTL" 'cat > /tmp/walk.py && sudo podman cp /tmp/walk.py kn-control:/tmp/walk.py; rm -f /tmp/walk.py' < "$L/walk.py"
     rm -f "$L/walk.py"
     printf '%s\n' "${LAB_CONTROL_PASSWORD:-kiwilab-control1}" | on "$CTL" "sudo podman exec -i kn-control python3 /tmp/walk.py $*" ;;
+check2)
+    m=${2:-10.79.0.21}
+    say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
+    parts() { on "$m" 'sudo podman ps --format "{{.Names}}" | grep "^kn-" | sort | tr "\n" " "' 2>/dev/null; }
+    say "control node: $(on "$CTL" 'sudo systemctl stop kn-control; systemctl is-active kn-control')"
+    before=$(parts); say "$m before: $before"
+    on "$m" 'sudo systemctl reboot' >/dev/null 2>&1 || true
+    sleep 20; t0=$SECONDS; now=""
+    while [ $((SECONDS - t0)) -lt 300 ]; do now=$(parts); [ -n "$before" ] && [ "$now" = "$before" ] && break; sleep 10; done
+    say "$m after its restart ($((SECONDS - t0 + 20)) s): $now"
+    [ "$now" = "$before" ] && say "pass: every part is back" || say "FAIL: not every part is back"
+    say "control node: $(on "$CTL" 'sudo systemctl start kn-control; sleep 15; systemctl is-active kn-control')" ;;
 state)
     for a in $MACHINES; do
         echo "== $a"

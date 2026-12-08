@@ -63,6 +63,11 @@ class Toolchain:
                           "run: kiwi-server toolchain build" % (tool, self.image))
         return "container", ""
 
+    def image_missing(self, tool):
+        """Is `tool` missing only because the toolchain image is not built (kiwi-server toolchain build
+        makes it)? The case the app offers to build them for: the error has the name tools-missing."""
+        return self.how(tool)[0] is None and self.mode != "native" and bool(self.runtime()) and not self.image_present()
+
     def status(self):
         return {t: self.how(t) for t in TOOLS}
 
@@ -70,6 +75,8 @@ class Toolchain:
     def argv_for(self, argv, mounts=(), cwd=None, relabel=True):
         how, why = self.how(argv[0])
         if how is None:
+            if self.image_missing(argv[0]):
+                raise util.NamedError("tools-missing", why)
             raise KiwiError(why)
         if how == "native":
             return list(argv)

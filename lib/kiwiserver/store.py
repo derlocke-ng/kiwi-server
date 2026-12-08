@@ -451,7 +451,7 @@ class Store:
     def _reencrypt(self):
         """For the keys now listed: from the open tree, after making sure nobody saved over it."""
         if not self.is_open():
-            raise KiwiError("the store is locked: kiwi-server secrets unlock first")
+            raise util.NamedError("store-locked", "the store is locked: kiwi-server secrets unlock first")
         self._unchanged_on_disk()
         data = snapshot(self._tree())
         self._encrypt(data)
@@ -491,7 +491,7 @@ class Store:
         asked first and must say it was kept (shown and typed back, or written to a file): nothing
         changes before. Returns its secret. Copies made before open with the old key, and only with it."""
         if not self.is_open():
-            raise KiwiError("the store is locked: kiwi-server secrets unlock first (this computer's key opens it)")
+            raise util.NamedError("store-locked", "the store is locked: kiwi-server secrets unlock first (this computer's key opens it)")
         if secret:                  # made before and kept already (the app shows it, then hands it back)
             if not is_identity(secret):
                 raise KiwiError("that is not an age secret key")
@@ -756,7 +756,7 @@ class Store:
         if Store.password_given is not None:
             return Store.password_given
         if not sys.stdin.isatty():
-            raise KiwiError("this computer's key has a password: give it (the app asks; in a terminal it is asked)")
+            raise util.NamedError("key-has-password", "this computer's key has a password: give it (the app asks; in a terminal it is asked)")
         return getpass.getpass("Password for this computer's key: ")
 
     def identity(self, path=None):
@@ -940,7 +940,7 @@ def unwrap(value, password):
     salt, enc, mac = raw[:16], raw[16:-32], raw[-32:]
     k = hashlib.scrypt(str(password).encode(), salt=salt, n=2 ** 15, r=8, p=1, dklen=len(enc) + 32, maxmem=2 ** 26)
     if not hmac.compare_digest(mac, hmac.new(k[len(enc):], salt + enc, hashlib.sha256).digest()):
-        raise KiwiError("that password does not open this computer's key")
+        raise util.NamedError("key-password-wrong", "that password does not open this computer's key")
     return bytes(a ^ b for a, b in zip(enc, k)).decode()
 
 

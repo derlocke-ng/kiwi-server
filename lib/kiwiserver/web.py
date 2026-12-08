@@ -3751,7 +3751,7 @@ def make_app(control: Control):
         try:
             got = control.settings(host or None)
         except KiwiError as e:
-            return JSONResponse({"error": str(e)}, status_code=404 if "no such" in str(e) or "not a host" in str(e) else 409)
+            return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-machine", "no such", "not a host") else 409)
         return JSONResponse({"host": got["host"], "groups": api_fields(got["groups"])}, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/settings")
@@ -3772,7 +3772,7 @@ def make_app(control: Control):
         try:
             groups = control.settings(host)["groups"]
         except KiwiError as e:
-            return JSONResponse({"error": str(e)}, status_code=404 if "no such" in str(e) or "not a host" in str(e) else 409)
+            return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-machine", "no such", "not a host") else 409)
         fields = {f["name"]: f for g in groups for f in g["fields"]}
         values = body.get("values") or {}
         unknown = [k for k in list(values) + list(body.get("clear") or []) if k not in fields]
@@ -4498,7 +4498,7 @@ def make_app(control: Control):
         try:
             config = control.add_device(name, str(body.get("group") or ""), who, split=split)
         except KiwiError as e:
-            return JSONResponse({"error": str(e)}, status_code=409 if "exists already" in str(e) else 400)
+            return JSONResponse({"error": str(e)}, status_code=409 if util.named(e, "device-exists", "exists already") else 400)
         if not config:
             return JSONResponse({"error": "the master made no config for %s" % name}, status_code=502)
         return JSONResponse({"name": name, "config": config, "qr": control.qr_svg(config),
@@ -4532,7 +4532,7 @@ def make_app(control: Control):
         try:
             control.set_device_split(name, body["split"], who)
         except KiwiError as e:
-            return JSONResponse({"error": str(e)}, status_code=404 if "no device called" in str(e) else 400)
+            return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-device", "no device called") else 400)
         return JSONResponse(control.device_info(name) or {"name": name}, headers={"Cache-Control": "no-store"})
 
     @app.delete("/api/devices/{name}")
@@ -4544,7 +4544,7 @@ def make_app(control: Control):
         try:
             control.remove_device(name.strip().lower(), who)
         except KiwiError as e:
-            return JSONResponse({"error": str(e)}, status_code=404 if "no device called" in str(e) else 400)
+            return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-device", "no device called") else 400)
         return {"removed": name.strip().lower()}
 
     @app.get("/backups/network.tar")
@@ -4944,7 +4944,7 @@ def make_app(control: Control):
         ok, said = control.sources_run(args, u)
         if not ok:
             raise KiwiError(said)
-        if what in ("add", "update") and " already" not in said:
+        if what in ("add", "update") and not util.told(said, said, "source-unchanged", " already"):
             said += "\nThe machines that use its modules take the change with their next apply (Home: Changes not applied yet)."
         return said
 

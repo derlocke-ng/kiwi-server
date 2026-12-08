@@ -11693,7 +11693,7 @@ peers=4 3
         _state, problems, _notes = facts.assess(f)
         p = next(x for x in problems if x["key"] == "secureboot-ca")
         self.assertIn("lacks Microsoft's 2023 UEFI certificate", p["text"])
-        self.assertIn("fwupdmgr update", p["hint"])
+        self.assertIn("firmware updater fwupd", p["hint"])         # its way out, without a command to type
         # failed for another reason: still a failed unit
         f = facts.parse(sample.replace("secureboot_ca=missing", "secureboot_ca="), local_now=1000)
         self.assertEqual(f["failed_units"], ["bootloader-update.service"])
@@ -11877,6 +11877,14 @@ peers=4 3
         f, (_s, problems, notes) = self.assessed("")
         self.assertNotIn("backup", f)
         self.assertFalse([x for x in problems + notes if "backup" in str(x)])
+
+    def test_no_hint_shows_a_command(self):
+        """The page and the app show these hints: buttons and places, never a command to paste (the owner,
+        7 Dec 2026: codes, not commands). Found on core1's page in the lab, 8 Dec: sudo fwupdmgr."""
+        from kiwiserver import web
+        command = re.compile(r"\bsudo\b|kiwi-server \w|\bFLEET\b|\bsystemctl\b|\bpodman \w|\bssh \w|fwupdmgr")
+        for key, text in list(facts.HINTS.items()) + list(web.HINTS):
+            self.assertIsNone(command.search(text), "%s: %s" % (key, text))
 
     def test_a_message_says_what_to_do_and_quiet_is_checked(self):
         from kiwiserver import health

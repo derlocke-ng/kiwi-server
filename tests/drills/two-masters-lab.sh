@@ -16,6 +16,8 @@
 #   two-masters-lab.sh phone-off       the namespace gone
 #   two-masters-lab.sh desk-exit [reset]  desk1 sending everything through the VPN: its exit's VPN server stopped, its
 #                                      Internet moves to the other master by itself; started again, it comes back (EXIT=, EXIT_VPN=: the exit)
+#   two-masters-lab.sh control-both    desk1 reaches the control node's API through each master (its address in each
+#                                      range; 8 Dec 2026: after ctl moved to the mesh part, gate's path was dead)
 #   (master-b, node and desktop are the hand-made proof; since step 2 of the design, gateb is a master of the lab
 #   network, deb2 runs the mesh part and desk1's agent makes the second connection: only `check` is needed)
 #
@@ -174,6 +176,10 @@ desk-exit)
     sleep 30
     bash "$here/engine-lab.sh" on "$ex" 'sudo systemctl start km-vpn-server.service' >/dev/null 2>&1 || true
     say "the exit's VPN server started: $(wait_for 'kiwi-lab ok up' 300)" ;;
+control-both)
+    # the control node on both masters (ctl with the mesh part): its API answers through gate's range and gateb's,
+    # each asked by its address there (CTL_A, CTL_B); 405 is the API refusing a GET, so the path is there
+    desk "for a in ${CTL_A:-10.59.0.2} ${CTL_B:-10.60.0.3}; do printf '%s: ' \$a; curl -sk -o /dev/null -w '%{http_code} in %{time_total} s\\n' --max-time 10 --resolve control.ctl.lab:443:\$a https://control.ctl.lab/api/client-report; done" ;;
 phone-off)
     bash "$here/engine-lab.sh" on "$CTL" 'sudo ip netns del ph 2>/dev/null; echo gone' ;;
 *) sed -n '2,19p' "$0"; exit 2 ;;

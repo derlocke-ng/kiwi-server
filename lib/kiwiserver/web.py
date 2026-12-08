@@ -3832,6 +3832,8 @@ def make_app(control: Control):
     def machines_page(request: Request):
         if not user(request):
             return login_page()
+        if not classic(request):
+            return shared_machines(request)
         from . import setup as setupmod
         ms, st, t = machines_table(request.query_params.get("q") or "")
         try:            # is the router's address known? Else the two forms below ask for it
@@ -6533,7 +6535,7 @@ def make_app(control: Control):
                 continue                    # a look at a machine the fleet file no longer names
             listed = {k: m.get(k) for k in ("role", "standby_of", "hostname", "modules", "phase", "site", "vpn_ip", "applied", "wol", "engine")}
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
-            x["firmware"], x["page"] = m.get("firmware"), m
+            x["firmware"], x["page"], x["waiting"] = m.get("firmware"), m, bool(m.get("waiting"))
             x["sites"] = {site: SERVICES.get(site.split(".", 1)[0], site.split(".", 1)[0].capitalize()) for site in m.get("sites") or []}
             out.append(x)
         net = {"machines": out, "info": info or {}, "locked": locked, "checked": st.get("time") or 0, "polling": control.looking,
@@ -6603,7 +6605,8 @@ def make_app(control: Control):
                 "logins": {"href": "/hosts/%s?tab=services#logins" % host}, "move": {"href": "/hosts/%s?tab=services#move" % host},
                 "snapshots": {"href": "/backups/%s" % host}, "logout": {"post": "/logout"},
                 "revoke-invite": {"post": "/controllers/withdraw", "fields": {"name": rest}}, "rekey": {"href": "/controllers/move"},
-                "delete-old-store": {"post": "/controllers/delete-old"}, "lost": {"href": "/controllers/lost"}}
+                "delete-old-store": {"post": "/controllers/delete-old"}, "lost": {"href": "/controllers/lost"},
+                "ticked": {"post": "/run-many", "fields": {"action": rest}}}
             return table.get(verb)
         return act
 
@@ -6645,6 +6648,25 @@ def make_app(control: Control):
         body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/"))
         return page("ui.html", request, "/", live=True, adw=True, place=place, body=body,
                     said=markupsafe.Markup('<p class="bad">%s</p>' % markupsafe.escape(st["error"])) if st.get("error") else "")
+
+    def shared_machines(request):
+        """Machines from kiwiserver.ui (Kiwi Server's table): the same counts, filter, buttons, bar and rows."""
+        net, _ms, st, _info = page_net()
+        try:
+            rows = control.clients()
+        except (KiwiError, OSError, ValueError):
+            rows = []
+        net["desktops"] = machtable.desktops({r["name"]: {"kind": r.get("kind")} for r in rows}, {r["name"]: r for r in rows})
+        try:
+            net["titles"] = {m["name"]: m.get("title") or m["name"] for m in (control.schema() or {}).get("modules") or []}
+        except (KiwiError, OSError, ValueError, KeyError):
+            net["titles"] = {}
+        place = uimod.machines(net, request.query_params.get("q") or "")
+        body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/machines"))
+        ordered = request.query_params.get("ordered")
+        return page("ui.html", request, "/machines", live=True, adw=True, place=place, body=body, said=markupsafe.Markup(
+            '<p class="banner ok">Kiwi Agent on each takes the job with its next report, within a minute: %s.</p>'
+            % markupsafe.escape(ordered)) if ordered else "")
 
     def shared_controllers(request, **kw):
         net, _ms, _st, _info = page_net(full=True)

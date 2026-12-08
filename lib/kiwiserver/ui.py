@@ -18,6 +18,8 @@ A place is plain data (dicts and lists, JSON as it is: the Kiwi app could draw i
            `buttons` stand in its heading, small and flat, after its ⓘ)
     menu   [{label, line, do, ask}]
     tile   {value, label, level, go, tip}
+           {kind: "table", counts, filter, buttons, menu, bar, cols, groups, empty}  the Machines table (machines())
+           {kind: "note", text}  a dimmed line under the rest
 
 `do` and `go` say what happens, never how: a place ("/machines", "/hosts/quince?tab=settings") or something to do
 ("run:apply:quince", "sync"); each side looks it up in its own table. `where` keeps a row to one side: "app" for what
@@ -28,6 +30,7 @@ The data is one dict, `net`, made by each side from what it has (Kiwi Server fro
 page from the control node's state): see `machine()` for a machine's fields.
 """
 import time
+import urllib.parse
 
 from . import areas, machtable
 
@@ -125,10 +128,14 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "firmware": None, "last_seen": last_seen or 0, "wol": bool(listed.get("wol"))}
 
 
-def tags(modules):
-    """What a machine is for the others, from its apps."""
-    return [w for part, w in (("control", "control node"), ("gateway", "gateway node"), ("backup-server", "backup server"))
-            if part in (modules or [])]
+def tags(modules, facts=None):
+    """What a machine is for the others, from its apps; and its site's virtual IP while it holds it."""
+    out = [w for part, w in (("control", "control node"), ("gateway", "gateway node"), ("backup-server", "backup server"))
+           if part in (modules or [])]
+    vip = (facts or {}).get("vip") or {}
+    if vip.get("holds"):
+        out.append("virtual IP %s" % vip.get("address"))
+    return out
 
 
 def in_plain_words(text):
@@ -400,6 +407,135 @@ def machine_overview(m):
     parts.append({"kind": "fold", "title": "Details: operating system, addresses, what is installed, runbook",
                   "parts": [{"kind": "slot", "name": "details"}]})
     return parts
+
+
+# ---- Machines ----
+# the table's columns: (key, its heading, what the heading means); a narrower window leaves out the last ones (HIDE)
+MACHINE_COLS = (("tick", "", ""), ("name", "MACHINE", ""), ("state", "STATE", ""), ("parts", "APPS", ""),
+                ("use", "LOAD", "CPU, memory and the fullest disk"), ("backup", "BACKUP", ""), ("applied", "APPLIED", "Last apply"))
+HIDE = {"medium": ("parts", "applied"), "narrow": ("parts", "applied", "use")}     # (Kiwi Server's breakpoints: 1150, 760 px)
+
+
+def machine_tip(m, net, now):
+    """What a machine's state says when one points at it: its problems, else how it is (Kiwi Server's machine_line),
+    and when it last reported."""
+    if net.get("locked"):
+        return "secret store closed"
+    said = "\n".join(in_plain_words(p.get("text") or "") for p in m["problems"])
+    if said:
+        return said
+    if m["new"]:
+        return "not installed yet"
+    f = m["facts"]
+    if not m["answered"]:
+        return "checking…" if net.get("polling") else "pending"
+    if not m["ok"] and m["state"] == "asleep":
+        return (m["notes"] or ["asleep"])[0]
+    if not m["ok"]:
+        return "unreachable" + (", last report %s ago" % duration(now - m["last_seen"]) if m["last_seen"] else "")
+    bits = ["up %s" % duration(f["uptime"])] if f.get("uptime") else []
+    if f.get("expected"):
+        bits.append("%d/%d running" % (f.get("running") or 0, f["expected"]))
+    if m["last_seen"]:
+        bits.append("last report %s ago" % short(now - m["last_seen"]))
+    return " · ".join(bits)
+
+
+def machine_cells(m, net, now, masters):
+    """One machine's row of the table, as words and numbers: Kiwi Server's machine_row."""
+    locked, f = net.get("locked"), {} if net.get("locked") else m["facts"]
+    more = ([m["site"]] if masters and m["site"] != "home" else []) + ([m["mesh"]] if m.get("mesh") else []) \
+        + tags(m["modules"], f) + (["moved here"] if m.get("moved") else []) + (["apply waits"] if m.get("waiting") else [])
+    chips, extra = machtable.part_chips(m["modules"])
+    titles = net.get("titles") or {}
+    use = []
+    if f.get("load") and f.get("cpus"):
+        use.append(("CPU", min(1, f["load"][0] / f["cpus"])))
+    if (f.get("memory") or {}).get("total"):
+        use.append(("Memory", 1 - f["memory"]["available"] / f["memory"]["total"]))
+    disks = [d["used"] / d["size"] for d in f.get("disks") or [] if d.get("size")]
+    if disks:
+        use.append(("The fullest disk", max(disks)))
+    b = f.get("backup")
+    backup = ("%s ago" % short(b["age"]), "warn" if b["age"] > 172800 else "") if b and b.get("age") is not None else \
+        ("never", "bad") if b else ("–", "")
+    return {"name": m["name"], "go": "/hosts/%s" % m["name"], "tick": m["phase"] not in machtable.FRESH, "tags": more,
+            "sub": m["kind"], "tip": "%s reports from %s; its settings say %s" % (m["name"], m["site"], m.get("written_site"))
+            if m.get("moved") else "",
+            "state": ("secret store closed", "dim", "") if locked else
+                     (machtable.WORDS[m["st"]], {"bad": "bad", "warn": "warn", "ok": "ok"}.get(machtable.LEVEL[m["st"]], "dim"),
+                      machine_tip(m["x"], net, now)),
+            "parts": (chips, extra, ", ".join(titles.get(x) or x for x in machtable.parts_first(m["modules"]))),
+            "use": use, "backup": backup, "applied": "%s ago" % short(now - m["applied"]) if m["applied"] else "–"}
+
+
+def machines(net, q="", now=None):
+    """Machines: the counts (each a filter), the filter, what to do for every machine, the bar for the ticked ones, and
+    the table: the masters, then each site with its machines and the people's desktops that stand there (machtable)."""
+    now = now or time.time()
+    locked = net.get("locked")
+    ranges = machtable.mesh_of(machtable.masters_in_use(net.get("info") or {}))
+    ms = []
+    for m in net["machines"]:
+        ms.append({"name": m["name"], "role": m["role"], "standby_of": m["standby_of"], "mesh": ranges.get(m["name"], ""),
+                   "kind": machtable.kind(m["role"], m["standby_of"]), "site": m["site"], "modules": m["modules"],
+                   "phase": m["phase"], "stage": m["stage"], "state": "unknown" if locked else m["table_state"],
+                   "locked": m["locked"], "facts": {} if locked else m["facts"], "applied": m["applied"],
+                   "waiting": m.get("waiting"), "x": m})
+    desks = [dict(d) for d in net.get("desktops") or []]
+    machtable.where(ms, desks)
+    t = machtable.table(ms, q, net.get("titles") or {}, desks)
+    words = t["q"].lower().split()
+
+    def filtered(text):
+        return "/machines" + ("?q=" + urllib.parse.quote_plus(text) if text else "")
+    counts = [{"label": "%d machine%s" % (t["all"], "" if t["all"] == 1 else "s"), "level": "plain", "on": not t["q"],
+               "go": "/machines", "tip": "Show all"}]
+    counts += [{"label": "%d %s" % (c["n"], c["words"]), "level": c["level"], "on": "state:" + c["key"] in words,
+                "go": filtered(machtable.toggled(t["q"], "state", c["key"])), "tip": "Show only these"} for c in t["counts"]]
+    groups = []
+    for g in t["groups"]:
+        rows = [machine_cells(m, net, now, g["masters"]) for m in g["machines"]]
+        rows += [{"name": d["name"], "desk": True, "go": "/desktops/%s" % d["name"], "tick": True, "sub": d["kind"], "tags": [],
+                  "tip": "Open %s" % d["name"],
+                  "state": ("secret store closed", "dim", "") if locked else
+                           (machtable.DESKTOP_WORDS.get(d["state"], d["state"]), d["level"], d["line"]),
+                  "system": (d["system"] or "–", " · ".join(x for x in (d["system"], d["line"]) if x))}
+                 for d in g.get("desktops") or []]
+        groups.append({"title": g["site"], "slug": g["slug"], "n": len(rows), "fine": g["fine"],
+                       "counts": [("%d %s" % (c["n"], c["words"]), c["level"]) for c in g["counts"]], "rows": rows,
+                       "machines": [r["name"] for r in rows if not r.get("desk") and r["tick"]],
+                       "desktops": [r["name"] for r in rows if r.get("desk")]})
+    if not ms:
+        empty = "No machines yet. Add machine starts with a new one."
+    elif not t["shown"] and not t["desks"]:
+        empty = ("No machine matches. A filter is words like state:unreachable, site:NAME, app:NAME, role:node, or a "
+                 "piece of a machine's name; several narrow it down.")
+    else:
+        empty = ""
+    table = {"kind": "table", "counts": counts, "groups": groups, "empty": empty, "cols": MACHINE_COLS, "hide": HIDE,
+             "filter": {"q": t["q"], "placeholder": "Filter: a name, state:unreachable, site:%s, app:dns, role:node"
+                                                    % machtable.slug("home" if "home" in t["sites"] or not t["sites"] else t["sites"][0])},
+             "buttons": [dict(button("Update network…", "update-all"),
+                              tip="Every machine to the network's settings and the newest versions of what it runs"),
+                         button("Add machine", "add:machine", "suggested")],
+             "menu": [{"label": "Render every machine", "line": "Their files, to look at; nothing is applied", "do": "render-all"},
+                      {"label": "Make install media for every machine…", "line": "An install medium each", "do": "build-all"},
+                      {"label": "Settings for every machine", "line": "Time zone, OS updates and what else they share",
+                       "do": "/settings"}],
+             "bar": {"hint": "Tick machines to check, preview or apply several at once, desktops to update them:",
+                     "machines": [dict(button("Check now", "ticked:status"), tip="A status check of the ticked machines"),
+                                  dict(button("Preview", "ticked:plan"),
+                                       tip="Shows what Apply would change on the ticked machines. Changes nothing."),
+                                  dict(button("Apply", "ticked:apply"), tip="Sets the ticked machines up the way the settings say now")],
+                     "desktops": [dict(button("Update OS", "ticked:desk-update"), tip="The ticked desktops' OS update, now"),
+                                  dict(button("Apply profile", "ticked:desk-profile"),
+                                       tip="The network's CA and VPN set up again on the ticked desktops")]}}
+    parts = [table]
+    if t["filtered"] and (t["shown"] or t["desks"]):
+        parts.append({"kind": "note", "text": "%d of %d shown. This view has its own address: bookmark it." % (t["shown"], t["all"]),
+                      "where": "page"})
+    return {"key": "machines", "title": "Machines", "sub": checked_line(net), "parts": parts}
 
 
 # ---- Controllers ----

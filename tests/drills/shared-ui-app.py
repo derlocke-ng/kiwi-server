@@ -76,6 +76,10 @@ def script(win):
     win.select_scope(":help")
     yield from settled(700)
     yield from shot("08-help", win)
+    win.select_scope(":machines")
+    yield from settled(900)
+    yield from shot("09-machines", win)
+    whole("09-machines", win.pages.get_visible_child())
 
 
 shots["script"] = script

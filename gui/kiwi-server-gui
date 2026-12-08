@@ -8300,6 +8300,149 @@ class Window(Adw.ApplicationWindow):
         return out
 
     def render_machines(self):
+        if CLASSIC_UI:
+            return self.render_machines_classic()
+        net = self.ui_net()
+        raw = self.doc.data.get("clients")
+        net["desktops"] = machtable.desktops({str(n): b for n, b in raw.items()} if isinstance(raw, dict) else {},
+                                             None if self.locked() else self.computer_reports, "" if self.locked() else self.computer_why)
+        place = uimod.machines(net, self.m_filter.get_text())
+        t = place["parts"][0]
+        self.m_filter.set_placeholder_text(t["filter"]["placeholder"])
+        # what is ticked is what one sees: a machine the filter hides is not acted on behind one's back
+        self.ticked &= {n for g in t["groups"] for n in g["machines"]}
+        self.ticked_desks &= {n for g in t["groups"] for n in g["desktops"]}
+        child = self.m_counts.get_first_child()
+        while child is not None:
+            self.m_counts.remove(child)
+            child = self.m_counts.get_first_child()
+        for c in t["counts"]:               # a count is a filter: a click shows only those, a second one all again
+            b = Gtk.ToggleButton(label=c["label"], active=c["on"], css_classes=["ks-count", c["level"]], tooltip_text=c["tip"])
+            b.connect("clicked", lambda _b, then=self.ui_action(c["go"]): then and then())
+            self.m_counts.append(b)
+        for child in self.m_counts:
+            child.set_focusable(False)          # (the button in it takes the keyboard, not its cell)
+            child.set_halign(Gtk.Align.START)
+        cols = {k: Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for k, _h, _t in t["cols"] if k != "name"}
+        parts = [self.ui_site(g, t, cols) for g in t["groups"]]
+        if t["empty"]:
+            none = caption(t["empty"])
+            none.set_wrap(True)
+            none.set_ellipsize(0)
+            parts.append(none)
+        parts += self.ui_draw(place["parts"][1:])
+        self.m_body.show(parts)
+        self.update_m_bar()
+
+    def ui_site(self, g, t, cols):
+        """One site of the Machines table (kiwiserver.ui.machines): its line (how its machines are), its head, its rows."""
+        head = Gtk.Box(spacing=8)
+        head.append(Gtk.Label(label=g["title"], css_classes=["heading"]))
+        head.append(caption("(%d)" % g["n"]))
+        level = {"ok": "success", "warn": "warning", "bad": "error"}
+        if g["fine"]:
+            head.append(Gtk.Label(label="all OK", css_classes=["caption", "success"]))
+        else:
+            for i, (words, lv) in enumerate(g["counts"]):
+                head.append(Gtk.Label(label=("· " if i else "") + words, css_classes=["caption", level.get(lv, "dim-label")]))
+        lb = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"], margin_top=8)
+        names, desks = g["machines"], g["desktops"]
+        every = Gtk.CheckButton(active=bool(names or desks) and set(names) <= self.ticked and set(desks) <= self.ticked_desks,
+                                sensitive=bool(names or desks), valign=Gtk.Align.CENTER, tooltip_text="Tick all of %s" % g["title"])
+
+        def all_of_them(b):
+            (self.ticked.update if b.get_active() else self.ticked.difference_update)(names)
+            (self.ticked_desks.update if b.get_active() else self.ticked_desks.difference_update)(desks)
+            GLib.idle_add(self.render_machines)
+        every.connect("toggled", all_of_them)
+        row = Gtk.ListBoxRow(activatable=False, selectable=False, css_classes=["ks-thead"])
+        row.set_child(self.ui_cells(t, [(k, every if k == "tick" else Gtk.Label(label=h, xalign=0, tooltip_text=tip or None,
+                                                                               hexpand=k == "name"))
+                                        for k, h, tip in t["cols"]], cols))
+        lb.append(row)
+        for r in g["rows"]:
+            lb.append(self.ui_table_row(r, t, cols))
+        lb.connect("row-activated", lambda _l, row: getattr(row, "ks_go", None) and getattr(row, "ks_go")())
+        fold = Gtk.Expander(expanded=g["slug"] not in self.sites_closed)
+        fold.set_label_widget(head)
+        fold.set_child(lb)
+        fold.connect("notify::expanded", lambda e, _p, site=g["slug"]: (
+            self.sites_closed.discard(site) if e.get_expanded() else self.sites_closed.add(site)))
+        return fold
+
+    def ui_cells(self, t, cells, cols):
+        hide = t["hide"]["narrow" if self.compact else "medium"] if self.compact or self.medium else ()
+        box = Gtk.Box(spacing=14, margin_top=7, margin_bottom=7, margin_start=12, margin_end=12)
+        for key, w in cells:
+            if key in cols:
+                cols[key].add_widget(w)
+            w.set_visible(key not in hide)         # a smaller window shows fewer columns: who, how it is and its backup stay
+            box.append(w)
+        return box
+
+    def ui_table_row(self, r, t, cols):
+        """A machine or a desktop in the table, from its row of kiwiserver.ui.machines."""
+        name, desk = r["name"], r.get("desk")
+        mine = self.ticked_desks if desk else self.ticked
+        tick = Gtk.CheckButton(active=name in mine, sensitive=r["tick"], valign=Gtk.Align.CENTER, tooltip_text="Tick %s" % name)
+
+        def ticked(b):
+            (mine.add if b.get_active() else mine.discard)(name)
+            self.update_m_bar()
+        tick.connect("toggled", ticked)
+        who = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, hexpand=True, valign=Gtk.Align.CENTER)
+        first = Gtk.Box(spacing=8)
+        first.append(Gtk.Label(label=name, xalign=0, css_classes=["heading"]))
+        if r["tags"]:                       # what it is for the others: gateway, control node, keeps backups
+            first.append(caption(" · ".join(r["tags"])))
+        who.append(first)
+        who.append(caption(r["sub"]))
+        state = Gtk.Box(valign=Gtk.Align.CENTER)
+        state.set_size_request(112, -1)
+        state.append(pill(r["state"][0], r["state"][1], r["state"][2] or None))
+        if desk:
+            system = caption(r["system"][0])
+            system.set_max_width_chars(40)
+            system.set_width_chars(22)
+            system.set_tooltip_text(r["system"][1] or None)
+            cells = [("parts", system), ("use", caption("")), ("backup", caption("")), ("applied", caption(""))]
+        else:
+            chips, more, titles = r["parts"]
+            parts = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER, overflow=Gtk.Overflow.HIDDEN)
+            for x in chips:
+                parts.append(Gtk.Label(label=x, css_classes=["ks-part"]))
+            if more:
+                parts.append(Gtk.Label(label="+%d" % more, css_classes=["ks-part", "more"]))
+            if not chips:
+                parts.append(caption("–"))
+            parts.set_size_request(250, -1)
+            parts.set_tooltip_text(titles or None)   # what each is, in full
+            use = Gtk.Box(spacing=3, valign=Gtk.Align.CENTER)
+            use.set_size_request(96, -1)
+            for label, used in r["use"]:
+                bar = meter(used, tooltip_text="%s %d %%" % (label, used * 100))
+                bar.set_size_request(30, -1)
+                use.append(bar)
+            if not r["use"]:
+                use.append(caption("–"))
+            backup = caption(r["backup"][0])
+            if r["backup"][1]:
+                backup.set_css_classes(["caption", {"warn": "warning", "bad": "error"}[r["backup"][1]]])
+            applied = caption(r["applied"])
+            for cell in (backup, applied):
+                cell.set_width_chars(9)
+                cell.set_max_width_chars(9)
+            cells = [("parts", parts), ("use", use), ("backup", backup), ("applied", applied)]
+        row = Gtk.ListBoxRow(activatable=True, selectable=False, tooltip_text=r.get("tip") or None)
+        if desk:
+            row.ks_computer = name
+        else:
+            row.ks_host = name
+        row.ks_go = self.ui_action(r["go"])
+        row.set_child(self.ui_cells(t, [("tick", tick), ("name", who), ("state", state)] + cells, cols))
+        return row
+
+    def render_machines_classic(self):
         ms = self.table_machines()
         raw = self.doc.data.get("clients")
         desks = machtable.desktops({str(n): b for n, b in raw.items()} if isinstance(raw, dict) else {},
@@ -9604,9 +9747,11 @@ class Window(Adw.ApplicationWindow):
                 return (lambda: self.open_tab(bits[1], q["tab"])) if q.get("tab") else (lambda: self.select_scope(bits[1]))
             if bits[0] == "machines" and len(bits) == 1:
                 def machines():
-                    self.m_filter.set_text(q.get("q", "").replace("+", " "))
+                    self.m_filter.set_text(urllib.parse.unquote_plus(q.get("q", "")))
                     self.select_scope(":machines")
                 return machines
+            if bits[0] == "desktops" and len(bits) == 2:
+                return lambda: self.show_computer(bits[1])
             if bits[0] == "settings" and len(bits) == 1:
                 return (lambda: self.open_settings("defaults", q["section"])) if q.get("section") else (lambda: self.select_scope("defaults"))
             if len(bits) == 1 and any(k == bits[0] for k, _t, _p, _g in areasmod.keys()):
@@ -9651,7 +9796,11 @@ class Window(Adw.ApplicationWindow):
             "revoke-invite": lambda: self.ask_revoke_invite(self.invite_by_id(rest)), "rekey": self.rekey,
             "delete-old-store": lambda: LockDialog(self).present(self), "kept-on": self.kept_on_dialog, "lost": self.rotate_dialog,
             "logins": lambda: LoginsDialog(self, host).present(self), "move": lambda: MoveDialog(self, host).present(self),
-            "snapshots": lambda: SnapshotsDialog(self, host).present(self)}
+            "snapshots": lambda: SnapshotsDialog(self, host).present(self),
+            "render-all": lambda: self.render(None), "build-all": lambda: self.confirm_build(None),
+            "ticked": lambda: {"status": self.poll, "plan": self.preview_ticked, "apply": self.apply_ticked,
+                               "desk-update": lambda: self.desk_order(sorted(self.ticked_desks), "update"),
+                               "desk-profile": lambda: self.desk_order(sorted(self.ticked_desks), "profile")}[rest]()}
         return table.get(verb)
 
     # (what asks by itself before it does anything: the model's question is that one)

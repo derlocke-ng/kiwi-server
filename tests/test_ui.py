@@ -38,6 +38,9 @@ def dos(place):
     for p in every(place["parts"]):
         for t in p.get("tiles") or []:
             out.append(t.get("go"))
+        out += [b["do"] for b in p.get("buttons") or []] + [e["do"] for e in p.get("menu") or []]
+        out += [c["go"] for c in p.get("counts") or []] + [r["go"] for g in p.get("groups") or [] for r in g["rows"]]
+        out += [b["do"] for b in ((p.get("bar") or {}).get("machines") or []) + ((p.get("bar") or {}).get("desktops") or [])]
         for r in p.get("rows") or []:
             out += [r.get("go")] + [b["do"] for b in r.get("buttons") or []] + [e["do"] for e in r.get("menu") or []]
     out += [e["do"] for e in place.get("menu") or []]
@@ -53,6 +56,8 @@ def places():
         yield ui.controllers(made_up_net(locked=True, side=side)), (side,)
     for m in net["machines"]:
         yield ui.machine_place(net, m["name"]), ("app", "page")
+    yield ui.machines(dict(net, desktops=[{"name": "anna-pc", "kind": "Desktop", "state": "on", "level": "ok", "system": "Fedora",
+                                           "line": "", "place": ""}])), ("app", "page")
 
 
 class PlacesTest(unittest.TestCase):
@@ -99,6 +104,28 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(place["hero"]["pill"], ("Warning", "warn"))
         self.assertEqual([t["key"] for t in place["tabs"]], ["overview", "services", "settings", "backups", "history"])
 
+    def test_machines_is_kiwi_servers_table(self):
+        net = made_up_net(desktops=[{"name": "anna-pc", "kind": "Desktop", "state": "on", "level": "ok", "system": "Fedora 43",
+                                     "line": "", "place": ""}])
+        place = ui.machines(net)
+        t = place["parts"][0]
+        self.assertEqual([c[1] for c in t["cols"]], ["", "MACHINE", "STATE", "APPS", "LOAD", "BACKUP", "APPLIED"])
+        self.assertEqual(t["counts"][0]["label"], "%d machines" % len(net["machines"]))
+        self.assertEqual(t["groups"][0]["title"], "Masters")          # the masters a group of their own, on top
+        rows = {r["name"]: r for g in t["groups"] for r in g["rows"]}
+        self.assertEqual(rows["quince"]["state"][:2], ("warning", "warn"))
+        self.assertTrue(rows["anna-pc"]["desk"])
+        self.assertEqual([b["label"] for b in t["buttons"]], ["Update network…", "Add machine"])
+        self.assertIn("Settings for every machine", [e["label"] for e in t["menu"]])
+        # a count is a filter, and a second click takes it out again
+        down = next(c for c in t["counts"] if "unreachable" in c["label"])
+        self.assertEqual(down["go"], "/machines?q=state%3Adown")
+        again = next(c for c in ui.machines(net, "state:down")["parts"][0]["counts"] if "unreachable" in c["label"])
+        self.assertTrue(again["on"])
+        self.assertEqual(again["go"], "/machines")
+        self.assertEqual(ui.machines(net, "state:down")["parts"][-1]["where"], "page")    # "N of M shown": its address
+        self.assertIn("No machine matches", ui.machines(net, "nothing-like-it")["parts"][0]["empty"])
+
     def test_every_do_has_a_way_on_each_side_or_is_the_others(self):
         """What a button, a row, a tile or a menu entry does is looked up by each side in its own table: a `do` neither
         knows would be a dead button. Kiwi Server's table is in gui/kiwi-server-gui (ui_action), the page's in web.py
@@ -110,7 +137,7 @@ class PlacesTest(unittest.TestCase):
             page = fh.read()
         page = page[page.index("    def page_act(net"):page.index("    class PageCtx")]
         app_only = {"protect", "connect", "folder", "control-setup", "sync", "diff", "store-dialog", "sshca-trust", "apply-at",
-                    "kept-on"}
+                    "kept-on", "render-all", "build-all"}
         seen = set()
         for place, sides in places():
             for do in dos(dict(place, parts=[dict(p, rows=[r for r in p.get("rows") or [] if r.get("where") in (None,) + sides])
@@ -212,11 +239,17 @@ class SharedPageTest(unittest.TestCase):
             self.assertEqual(status, 200, name)
             self.assertIn('class="adw-hero"', body)
             self.assertIn('class="adw-vs"', body)
+        status, body = case.ask("/machines")             # Kiwi Server's table: counts, filter, bar, a fold per site
+        self.assertEqual(status, 200)
+        for words in ('class="adw-counts"', 'id="mt"', 'class="boxed-list adw-table"', ">Update network…<", ">Add machine<",
+                      'name="host" value="quince"', '<span class="c-name">'):
+            self.assertIn(words, body)
+        self.assertIn('class="tbl mt"', case.ask("/machines?look=classic")[1])
         status, body = case.ask("/controllers")
         self.assertEqual(status, 200)
         for title in ("Controllers", "Network data", "This controller", "Lost controller", "SSH CA"):
             self.assertIn('<h2 class="heading">%s</h2>' % title, body)
-        self.assertNotIn("Sync now", body)                      # Kiwi Server's own
+        self.assertNotIn(">Sync now<", body)                    # Kiwi Server's own
         self.assertIn('href="/controllers/lost"', body)         # Rotate its keys: Lost controller as a page
         self.assertIn("Add controller…</button>", body.split('<div class="boxed-list">')[0])     # in the heading
         status, body = case.ask("/controllers/lost")

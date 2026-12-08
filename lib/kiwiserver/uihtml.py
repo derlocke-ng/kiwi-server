@@ -174,17 +174,105 @@ def tiles(p, ctx):
     return '<div class="adw-tiles" style="--most:%d">%s</div>' % (p.get("most") or 4, "".join(out))
 
 
+def _menu_entries(entries, ctx):
+    return [e for e in entries if ctx.act(e["do"], e["label"]) is not None]
+
+
+def table(p, ctx):
+    """The Machines table (kiwiserver.ui.machines) as Kiwi Server's: the counts as toggle buttons, the filter with
+    the buttons for every machine and their ⋮, the bar for the ticked ones, then a fold per site with its boxed list,
+    every row a grid of the same columns (Kiwi Server's size groups)."""
+    counts = "".join('<a class="adw-btn ks-count %s%s" href="%s" title="%s"%s>%s</a>' % (
+        esc(c["level"]), " on" if c["on"] else "", esc((ctx.act(c["go"]) or {}).get("href") or c["go"]), esc(c["tip"]),
+        ' aria-pressed="true"' if c["on"] else "", esc(c["label"])) for c in p["counts"])
+    f = p["filter"]
+    buttons = "".join(control(dict(b), ctx).replace("<a ", '<a title="%s" ' % esc(b["tip"]), 1) if b.get("tip") else control(b, ctx)
+                      for b in p["buttons"])
+    more = menu(_menu_entries(p["menu"], ctx), ctx, "For every machine")
+    line = ('<div class="adw-mline"><form class="adw-filter" method="get" action="/machines" role="search">%s<input type="search" '
+            'name="q" value="%s" placeholder="%s" aria-label="Filter the machines"%s></form>%s%s</div>' % (
+                theme_icon("system-search-symbolic"), esc(f["q"]), esc(f["placeholder"]), " autofocus" if f["q"] else "", buttons, more))
+    bar = p["bar"]
+    bar_html = ('<div class="adw-mbar"><span id="mn" class="dim" data-hint="%s">%s</span><span id="mbm">%s</span><span id="mbd" hidden>%s</span></div>' % (
+        esc(bar["hint"]), esc(bar["hint"]),
+        "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s" disabled%s>%s</button>' % (
+            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""),
+            (' onclick="return confirm(%s)"' % esc(_js("Apply to the ticked machines now? Apps that changed restart for a moment.")))
+            if b["do"] == "ticked:apply" else "", esc(b["label"])) for b in bar["machines"]),
+        "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s">%s</button>' % (
+            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), esc(b["label"])) for b in bar["desktops"])))
+    hide = " ".join("hide-%s-%s" % (w, k) for w, keys in p["hide"].items() for k in keys)
+    sites = []
+    for g in p["groups"]:
+        state = '<span class="caption ok-t">all OK</span>' if g["fine"] else "".join(
+            '<span class="caption %s">%s%s</span>' % ({"ok": "ok-t", "warn": "warn-t", "bad": "bad-t"}.get(lv, "dim"), "· " if i else "", esc(w))
+            for i, (w, lv) in enumerate(g["counts"]))
+        ticks = bool(g["machines"] or g["desktops"])
+        head = '<div class="adw-tr adw-thead">%s</div>' % "".join(
+            ('<span class="c-tick"><input type="checkbox" aria-label="Tick all of %s"%s onclick="mtall(this)"></span>' % (
+                esc(g["title"]), "" if ticks else " disabled")) if k == "tick" else
+            '<span class="c-%s"%s>%s</span>' % (k, (' title="%s"' % esc(tip)) if tip else "", esc(h)) for k, h, tip in p["cols"])
+        rows = []
+        for r in g["rows"]:
+            a = ctx.act(r["go"], r["name"]) or {}
+            tick = ('<input type="checkbox" name="%s" value="%s" aria-label="Tick %s" onclick="mtn()"%s>' % (
+                "desk" if r.get("desk") else "host", esc(r["name"]), esc(r["name"]), "" if r["tick"] else " disabled"))
+            who = '<span class="c-name"><span class="n1"><a class="heading" href="%s">%s</a>%s</span><span class="caption dim">%s</span></span>' % (
+                esc(a.get("href") or "#"), esc(r["name"]), ('<span class="caption dim">%s</span>' % esc(" · ".join(r["tags"]))) if r["tags"] else "",
+                esc(r["sub"]))
+            words, level, tip = r["state"]
+            cells = ['<span class="c-tick">%s</span>' % tick, who,
+                     '<span class="c-state"><span class="ks-pill %s"%s>%s</span></span>' % (esc(level), (' title="%s"' % esc(tip)) if tip else "", esc(words))]
+            if r.get("desk"):
+                cells += ['<span class="c-parts caption"%s>%s</span>' % ((' title="%s"' % esc(r["system"][1])) if r["system"][1] else "", esc(r["system"][0])),
+                          '<span class="c-use"></span>', '<span class="c-backup"></span>', '<span class="c-applied"></span>']
+            else:
+                chips, extra, titles = r["parts"]
+                cells.append('<span class="c-parts"%s>%s%s</span>' % ((' title="%s"' % esc(titles)) if titles else "",
+                                                                       "".join('<span class="ks-part">%s</span>' % esc(x) for x in chips)
+                                                                       or '<span class="caption dim">–</span>',
+                                                                       ('<span class="ks-part more">+%d</span>' % extra) if extra else ""))
+                cells.append('<span class="c-use">%s</span>' % ("".join(
+                    '<span class="ks-meter" title="%s %d %%"><span class="%s" style="width:%d%%"></span></span>' % (
+                        esc(label), used * 100, "bad" if used > .95 else "warn" if used > .85 else "ok", round(used * 100))
+                    for label, used in r["use"]) or '<span class="caption dim">–</span>'))
+                cells.append('<span class="c-backup caption%s">%s</span>' % ({"warn": " warning", "bad": " error"}.get(r["backup"][1], " dim"),
+                                                                            esc(r["backup"][0])))
+                cells.append('<span class="c-applied caption dim">%s</span>' % esc(r["applied"]))
+            rows.append('<div class="adw-tr"%s%s>%s</div>' % ((' data-go="%s"' % esc(a["href"])) if a.get("href") else "",
+                                                              (' title="%s"' % esc(r["tip"])) if r.get("tip") else "", "".join(cells)))
+        sites.append('<details class="adw-fold adw-site" open><summary>%s<span class="heading">%s</span><span class="caption dim">(%d)</span>%s</summary>'
+                     '<div class="boxed-list adw-table">%s%s</div></details>' % (theme_icon("pan-end-symbolic", "ico sym arrow"), esc(g["title"]), g["n"],
+                                                                                 state, head, "".join(rows)))
+    empty = ('<p class="caption dim adw-empty">%s</p>' % esc(p["empty"])) if p["empty"] else ""
+    return ('<div class="adw-mtop"><div class="adw-counts">%s</div>%s%s</div>'
+            '<form id="mt" class="adw-col adw-mt %s" method="post" action="/run-many">%s%s</form>%s%s' % (
+                counts, line, bar_html, hide, ctx.tok, "".join(sites), empty, TABLE_JS))
+
+
+TABLE_JS = """<script>function mtn(){var t=document.getElementById('mt');if(!t)return;var m=t.querySelectorAll('input[name=host]:checked').length,
+d=t.querySelectorAll('input[name=desk]:checked').length,n=document.getElementById('mn'),said=[m?m+(m==1?' machine':' machines'):'',d?d+(d==1?' desktop':' desktops'):''].filter(Boolean);
+n.textContent=said.length?said.join(' and ')+' ticked:':n.dataset.hint;n.className=said.length?'heading':'dim';
+document.querySelectorAll('#mbm button').forEach(function(b){b.disabled=!m});document.getElementById('mbd').hidden=!d}
+function mtall(b){b.closest('.adw-table').querySelectorAll('input[name=host]:not([disabled]),input[name=desk]').forEach(function(x){x.checked=b.checked});mtn()}
+mtn()</script>"""
+
+
 def draw(parts, ctx):
     out = []
     for p in ui.for_side(parts, "page"):
         if p["kind"] == "tiles":
             out.append(tiles(p, ctx))
+        elif p["kind"] == "table":
+            out.append(table(p, ctx))
+        elif p["kind"] == "note":
+            out.append('<p class="caption dim adw-note">%s</p>' % esc(p["text"]))
         elif p["kind"] == "group":
             out.append(group(p, ctx))
         elif p["kind"] == "fold":
             inner = draw(p["parts"], ctx)
-            out.append('<details class="adw-fold" id="details"%s><summary class="heading">%s</summary><div class="adw-col">%s</div></details>' % (
-                " open" if ctx.open_details else "", esc(p["title"]), inner))
+            out.append('<details class="adw-fold" id="details"%s><summary class="heading">%s%s</summary><div class="adw-col">%s</div></details>' % (
+                " open" if ctx.open_details else "", theme_icon("pan-end-symbolic", "ico sym arrow"), esc(p["title"]), inner))
         elif p["kind"] == "slot":
             out.append(str(ctx.slot(p["name"], p) or ""))
     return markupsafe.Markup("".join(out))
@@ -239,7 +327,7 @@ textarea{padding:6px 9px}
 .adw-col{display:flex;flex-direction:column;gap:24px}
 .shell main.adw-main{max-width:none;padding:18px 14px 30px}.adw-main>.adw-clamp{width:var(--clamp,100%);max-width:1012px;margin:0 auto}
 /* a group: AdwPreferencesGroup: its title bold, its description dimmed, 12 px above its boxed list */
-.adw-group{display:flex;flex-direction:column;gap:12px}.adw-gh{display:flex;align-items:flex-end;gap:6px}
+.adw-group{display:flex;flex-direction:column;gap:12px}.adw-gh{display:flex;align-items:flex-end;gap:6px}.adw-gh:has(.adw-hbtn){align-items:center}
 .adw-gl{flex:1;display:flex;flex-direction:column;gap:6px;min-width:0}.adw-desc{margin:0}
 .boxed-list{background:var(--adw-card);border-radius:12px;box-shadow:0 0 0 1px rgb(0 0 6/3%),0 1px 3px 1px rgb(0 0 6/7%),0 2px 6px 2px rgb(0 0 6/3%)}
 .boxed-list>.adw-row+.adw-row{border-top:1px solid var(--adw-shade)}
@@ -278,11 +366,37 @@ svg.ico.sym{width:16px;height:16px;flex:none;fill:currentColor;stroke:none}
 a.adw-tile:hover{background-image:linear-gradient(color-mix(in srgb,currentColor 3%,transparent),color-mix(in srgb,currentColor 3%,transparent))}
 .adw-tv{font-size:1.7em;font-weight:700;font-variant-numeric:tabular-nums;line-height:normal}
 .adw-tv.ok{color:var(--adw-success)}.adw-tv.warn{color:var(--adw-warning)}.adw-tv.bad{color:var(--adw-error)}
+/* the Machines table: Kiwi Server's (counts as toggle buttons, the filter's line, the bar, a fold per site, rows of
+   the same columns: its size groups); a narrower window leaves out columns as Kiwi Server's breakpoints do */
+.adw-mtop{display:flex;flex-direction:column;gap:10px}.adw-counts{display:flex;flex-wrap:wrap;gap:6px 38px;padding:0 4px}
+.ks-count{border-radius:999px;padding:1px 12px;min-height:30px;font-size:.86em;font-weight:600}
+.ks-count.warn{color:var(--adw-warning)}.ks-count.bad{color:var(--adw-error)}.ks-count.ok{color:var(--adw-success)}
+.ks-count.on{background:color-mix(in srgb,currentColor 25%,transparent)}
+.adw-mline{display:flex;align-items:center;gap:8px}.adw-filter{flex:1;position:relative;margin:0}
+.adw-filter input{width:100%;box-sizing:border-box;padding-left:32px}.adw-filter .ico{position:absolute;left:9px;top:9px;opacity:.8}
+.adw-mbar{display:flex;align-items:center;gap:8px;min-height:34px}.adw-mbar #mn{flex:1}.adw-mbar>span{display:inline-flex;gap:8px}.adw-mbar>span[hidden]{display:none}
+.adw-mbar button:disabled{opacity:.5;cursor:default}
+.adw-mt{gap:24px;margin:-14px 0 0}.adw-site>summary{gap:8px}.adw-site>.boxed-list{margin-top:8px}
+.adw-tr{display:grid;grid-template-columns:28px minmax(0,1fr) 112px 274px 96px 72px 72px;column-gap:14px;align-items:center;padding:7px 12px;min-height:41px}
+.adw-tr.adw-thead{min-height:30px}
+.adw-tr[data-go]{cursor:pointer}.adw-tr[data-go]:hover{background-color:color-mix(in srgb,currentColor 3%,transparent)}
+.boxed-list>.adw-tr+.adw-tr{border-top:1px solid var(--adw-shade)}
+.adw-thead>span{font-size:.7em;font-weight:700;opacity:.55;letter-spacing:.04em}.adw-thead>.c-tick{opacity:1}
+.c-name{display:flex;flex-direction:column;gap:1px;min-width:0}.c-name .n1{display:flex;align-items:baseline;gap:8px;min-width:0}
+.c-name a.heading{color:inherit;text-decoration:none}.c-name .caption{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.c-parts{display:flex;gap:4px;overflow:hidden;white-space:nowrap}.c-parts>.ks-part:not(.more){flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:clip}.c-use{display:flex;gap:3px}
+.ks-part{font-family:monospace;font-size:.82em;padding:1px 6px;border-radius:6px;background:color-mix(in srgb,var(--adw-fg) 7%,transparent);opacity:.9}
+.ks-part.more{background:transparent}
+.ks-meter{display:inline-block;width:30px;height:8px;border-radius:99px;background:color-mix(in srgb,currentColor 15%,transparent);overflow:hidden}
+.ks-meter>span{display:block;height:100%;border-radius:99px;background:var(--adw-accent-bg)}.ks-meter>.warn{background:var(--adw-warning-bg)}.ks-meter>.bad{background:var(--adw-error-bg)}
+.c-tick input{margin:0 0 0 6px;width:18px;height:18px}details.adw-fold{margin:0}.ok-t{color:var(--adw-success)}.warn-t,.caption.warning{color:var(--adw-warning)}.bad-t,.caption.error{color:var(--adw-error)}
+@media (max-width:1150px){.adw-tr{grid-template-columns:28px minmax(0,1fr) 112px 96px 72px}.hide-medium-parts .c-parts,.hide-medium-applied .c-applied{display:none}}
+@media (max-width:760px){.adw-tr{grid-template-columns:28px minmax(0,1fr) 112px 72px}.hide-narrow-use .c-use{display:none}}
+.adw-note,.adw-empty{margin:0}
 /* a fold: GtkExpander with its heading */
 details.adw-fold>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:6px;color:inherit}
 details.adw-fold>summary::-webkit-details-marker{display:none}
-details.adw-fold>summary::before{content:"";width:6px;height:6px;margin:0 4px 0 3px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(-45deg)}
-details.adw-fold[open]>summary::before{transform:rotate(45deg)}details.adw-fold>.adw-col{margin-top:14px}
+details.adw-fold>summary>.arrow{margin:0 -2px 0 -4px}details.adw-fold[open]>summary>.arrow{transform:rotate(90deg)}details.adw-fold>.adw-col{margin-top:14px}
 /* a machine: the hero above its view switcher (Kiwi Server's render_hero) */
 .adw-hero{display:flex;gap:14px;padding:16px 0 2px;margin-top:-18px}.adw-ov{margin-top:18px}.adw-hero>.ks-dot{margin-top:13px}
 .adw-hc{flex:1;display:flex;flex-direction:column;gap:3px}.adw-h1{display:flex;align-items:center;gap:10px}
@@ -354,7 +468,7 @@ document.addEventListener('keydown',function(e){if((e.ctrlKey||e.metaKey)&&!e.al
 
 # a row with somewhere to go opens it at a click anywhere on it (not on its own buttons): an AdwActionRow's activation;
 # a column as wide as Kiwi Server's AdwClamp gives it (1040 px at most, tightening from 760 px)
-ROW_JS = """<script>(function(){document.addEventListener('click',function(e){var r=e.target.closest&&e.target.closest('.adw-row[data-go]');
+ROW_JS = """<script>(function(){document.addEventListener('click',function(e){var r=e.target.closest&&e.target.closest('.adw-row[data-go],.adw-tr[data-go]');
 if(!r||e.target.closest('a,button,summary,form,details,input,select,textarea'))return;var g=r.dataset.go;
 if(g=='button'){var b=r.querySelector('.adw-rs button,.adw-rs a');if(b)b.click()}else location.href=g});
 function clamp(){var m=document.querySelector('main.adw-main');if(!m)return;var w=m.clientWidth,lo=760,hi=1040,up=lo+3*(hi-lo),c;

@@ -8,6 +8,7 @@
 # OUT/app-classic Kiwi Server drawn by its old code (KIWI_UI=classic): the same pictures, or the model changed the app
 # OUT/page/       the control page (tests/drills/shared-ui-files.py in the control image, no network; Chromium, no network)
 # OUT/page-classic the page before (its own templates)
+# OUT/page-whole/ the long places of the page whole (Controllers, Machines), beside Kiwi Server's *-whole pictures
 # OUT/side/       NN-PLACE.png: Kiwi Server left, the page right, both 1280 px wide and as high as the window
 # OUT/crops/      the same rectangles of both at 1:1: the sidebar's head and foot, a row with its button, tiles, the hero
 #
@@ -45,16 +46,16 @@ for tag in ("page", "page-classic"):
     found = json.load(open(os.path.join(d, "04-%s-find.json" % tag))).get("found") or []
     def write(n, name, text):
         open(os.path.join(d, "%02d-%s-%s.html" % (n, tag, name)), "w").write(text)
-    write(7, "machine-menu", mach.replace('<details class="pm flat" data-menu="machine">', '<details open class="pm flat" data-menu="machine">', 1))
-    write(8, "add-menu", home.replace('<details class="pm start add" data-menu="add">', '<details open class="pm start add" data-menu="add">', 1))
-    write(9, "main-menu", home.replace('<details class="pm start" data-menu="main">', '<details open class="pm start" data-menu="main">', 1))
+    write(8, "machine-menu", mach.replace('<details class="pm flat" data-menu="machine">', '<details open class="pm flat" data-menu="machine">', 1))
+    write(9, "add-menu", home.replace('<details class="pm start add" data-menu="add">', '<details open class="pm start add" data-menu="add">', 1))
+    write(10, "main-menu", home.replace('<details class="pm start" data-menu="main">', '<details open class="pm start" data-menu="main">', 1))
     rows = "".join('<a href="#"%s><span>%s</span><small>%s</small></a>' % (' class="first"' if not i else "", html.escape(h["title"]),
                                                                            html.escape(" · ".join(x for x in (h["kind"], h["where"]) if x)))
                    for i, h in enumerate(found))
     f = home.replace('<aside class="side adw-side">', '<aside class="side adw-side finding">', 1).replace(
         '<div class="adw-found" role="listbox" aria-label="Found"></div>', '<div class="adw-found" role="listbox" aria-label="Found">%s</div>' % rows, 1).replace(
         'placeholder="Find…  (Ctrl+K)"', 'placeholder="Find…  (Ctrl+K)" value="back"', 1)
-    write(10, "find", f)
+    write(11, "find", f)
 PY
 mkdir -p "$work/page" "$work/page-classic"
 mv "$work/html/"*-page-classic-*.html "$work/page-classic/"
@@ -62,6 +63,10 @@ mv "$work/html/"*-page-*.html "$work/page/"
 # (as high as Kiwi Server's window: the sidebar's foot stands at the window's foot)
 KIWI_SHOTS_MIN=860 "$here/add-shots.sh" "$work/page" "$out/page" $size >/dev/null
 KIWI_SHOTS_MIN=860 "$here/add-shots.sh" "$work/page-classic" "$out/page-classic" $size >/dev/null
+# the long places whole, to lie beside Kiwi Server's whole pictures (*-whole.png)
+mkdir -p "$work/whole"
+cp "$work/page/02-page-controllers.html" "$work/page/07-page-machines.html" "$work/whole/"
+"$here/add-shots.sh" "$work/whole" "$out/page-whole" 1280x2600 >/dev/null
 python3 - "$out" <<'PY'
 import glob, os, sys
 from PIL import Image, ImageDraw, ImageFont
@@ -72,15 +77,18 @@ except OSError:
     font = ImageFont.load_default()
 # Kiwi Server's picture -> the page's: (app name, page name)
 PAIRS = (("01-home", "01-page-home"), ("02-controllers", "02-page-controllers"), ("03-machine", "03-page-machine"),
-         ("04-machine-menu", "07-page-machine-menu"), ("05-add-menu", "08-page-add-menu"), ("06-main-menu", "09-page-main-menu"),
-         ("07-find", "10-page-find"), ("08-help", "06-page-help"))
+         ("04-machine-menu", "08-page-machine-menu"), ("05-add-menu", "09-page-add-menu"), ("06-main-menu", "10-page-main-menu"),
+         ("07-find", "11-page-find"), ("08-help", "06-page-help"), ("09-machines", "07-page-machines"),
+         ("02-controllers-whole", "02-page-controllers"), ("09-machines-whole", "07-page-machines"))
 for n, (a, b) in enumerate(PAIRS, 1):
-    pa, pb = os.path.join(out, "app", a + ".png"), os.path.join(out, "page", b + ".png")
+    pa, pb = os.path.join(out, "app", a + ".png"), os.path.join(out, "page-whole" if a.endswith("-whole") else "page", b + ".png")
     if not (os.path.exists(pa) and os.path.exists(pb)):
         print("shared-ui-shots: no pair for", a)
         continue
     left, right = Image.open(pa).convert("RGB"), Image.open(pb).convert("RGB")
-    h = left.size[1]
+    if a.endswith("-whole"):        # (a place as a whole: the page's content beside it, without its sidebar)
+        right = right.crop((340, 0, right.size[0], right.size[1]))
+    h = max(left.size[1], right.size[1]) if a.endswith("-whole") else left.size[1]
     right = right.crop((0, 0, right.size[0], h))
     sheet = Image.new("RGB", (left.size[0] + right.size[0] + 24, h + 30), "white")
     sheet.paste(left, (0, 30))
@@ -99,6 +107,8 @@ CROPS = (("sidebar-head", "01-home", "01-page-home", (0, 0, 340, 230)),
          ("controllers-list", "02-controllers", "02-page-controllers", (340, 40, 1280, 420)),
          ("controllers-buttons", "02-controllers", "02-page-controllers", (840, 470, 1280, 700)),
          ("machine-hero", "03-machine", "03-page-machine", (340, 0, 1280, 220)),
+         ("machines-top", "09-machines", "07-page-machines", (340, 40, 1280, 200)),
+         ("machines-rows", "09-machines", "07-page-machines", (340, 190, 1280, 560)),
          ("machine-actions", "03-machine", "03-page-machine", (340, 440, 1280, 700)))
 for name, a, b, box in CROPS:
     pa, pb = os.path.join(out, "app", a + ".png"), os.path.join(out, "page", b + ".png")

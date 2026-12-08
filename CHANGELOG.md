@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **The Kiwi Server app says one name per thing** (the word list of 8 Dec 2026): what runs on a machine is an
+  *app*; *controller* for a computer that manages the network (*Add controller*, *Join as controller…*,
+  *Lost controller*), *desktop* for a person's computer (*Add desktop…*, *Enrolment code*, *Update OS*), plain
+  words for being on the VPN (*On the VPN*, *puts it on the VPN*, never "its place on the VPN"), *Full tunnel* /
+  *Split tunnel* for the traffic and the kill switch, *Tang server* and *automated unlocking* for rings and
+  auto-unlock, *LUKS password*, *secret store* (*Open*, *Close*, *Idle timeout*,
+  *Rekey to hybrid…*), *Back up now*, *Restore*, *Rotate*, *Mute*, *Acknowledge*, *Reboot*, *Power off*, *Adopt*,
+  *Audit log*, *Network map*, *Problems*, *Open fleet file…*, *Restore network…* and the states *OK*, *Warning*,
+  *Critical*, *Suspended*. Only words changed: every button, command and setting is where it was, and no text
+  shows a shell command any more. Its settings' base fields come from the control page's (form.py), one copy of
+  their words; the single sign-on rows are named by their module's title.
 - **One *Add a phone or computer*, on the control page, in the app and in the API** (docs/control.md, Add a
   phone or computer). It asks first what the new thing is: a *Smartphone*, or a *PC or laptop* (*Desktop*,
   *Managed desktop*, *Only its VPN*), then only what that kind needs. Home's tile, the Devices page's button,

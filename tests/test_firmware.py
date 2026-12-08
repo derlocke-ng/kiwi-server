@@ -660,7 +660,7 @@ class TestTheApp(unittest.TestCase):
             src = fh.read()
         self.assertIn("fw = self.firmware_of(name)\n        if live and live.get(\"ok\") and fw:", src)
         self.assertIn('["firmware", self.doc.path, name, "--yes", "--only", fw["only"]] + (["--now"] if r == "now" else [])', src)
-        self.assertIn('if fw["needs_restart"]:\n            dlg.add_response("now", "Install and restart now")', src)
+        self.assertIn('if fw["needs_restart"]:\n            dlg.add_response("now", "Install and reboot now")', src)
         self.assertIn('if a.get("run") == "firmware" and self.doc.path:', src)       # a problem's button asks too
 
     def test_the_made_up_network_has_a_machine_with_an_update(self):

@@ -7401,18 +7401,11 @@ class TestBackups(unittest.TestCase):
 class TestGuiHelp(unittest.TestCase):
     def test_every_base_field_of_the_app_has_help(self):
         """The app shows a (?) with the help beside every field; it reads the module and role
-        settings' help from their yaml, the base fields' from its own BASE_GROUPS."""
-        import ast
-        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
-            tree = ast.parse(fh.read())
-        groups = next(n.value for n in tree.body if isinstance(n, ast.Assign)
-                      and any(getattr(t, "id", "") == "BASE_GROUPS" for t in n.targets))
-        fields = [c for c in ast.walk(groups) if isinstance(c, ast.Call) and getattr(c.func, "id", "") == "dict"
-                  and any(k.arg == "path" for k in c.keywords)]
+        settings' help from their yaml, the base fields' from the page's BASE_GROUPS (form.py)."""
+        from kiwiserver import form as formmod
+        fields = [f for _title, fs in formmod.BASE_GROUPS for f in fs]
         self.assertGreater(len(fields), 30)
-        missing = [ast.unparse(next(k.value for k in c.keywords if k.arg == "path")) for c in fields
-                   if not any(k.arg == "help" for k in c.keywords)]
-        self.assertEqual(missing, [])
+        self.assertEqual([f["path"] for f in fields if not f.get("help")], [])
 
 
 class TestForm(Base):
@@ -7482,20 +7475,27 @@ class TestForm(Base):
                       formmod.plain("papaya: privacy.logs_days is a number of days, 1 to 3650 (got 0)", mine, "papaya"))
 
     def test_the_app_and_the_page_have_the_same_base_fields(self):
-        """The app (gui/kiwi-server-gui) still has its own copy of the base fields. Until it
-        reads them from `roles --porcelain` ("base"), this holds the two copies equal: a field
-        added to one and not the other fails here."""
+        """The app (gui/kiwi-server-gui) takes the base fields from the page (form.py) since the word
+        list of 8 Dec 2026: one copy, so a label is the same in both. It had its own copy, held equal
+        here; it keeps none, and knows a group by its key (the first part of its first field's path),
+        never by its title, which is the page's words."""
         import ast
         with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
-            tree = ast.parse(fh.read())
-
-        def of_the_app(name):
-            node = next(n.value for n in tree.body if isinstance(n, ast.Assign)
-                        and any(getattr(t, "id", "") == name for t in n.targets))
-            # literals and dict(...) calls only: evaluated with nothing else in reach
-            return eval(compile(ast.Expression(node), "kiwi-server-gui", "eval"), {"__builtins__": {}, "dict": dict})
-        self.assertEqual(of_the_app("BASE_GROUPS"), formmod.BASE_GROUPS)
-        self.assertEqual(of_the_app("SECTION_TARGETS"), formmod.SECTION_TARGETS)
+            src = fh.read()
+        tree = ast.parse(src)
+        own = [t.id for n in tree.body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)]
+        self.assertNotIn("BASE_GROUPS", own)
+        self.assertNotIn("SECTION_TARGETS", own)
+        self.assertIn("from kiwiserver.form import BASE_GROUPS, SECTION_TARGETS", src)
+        ns = {}
+        for name in ("base_key", "SECTION_LABELS", "ADVANCED_SECTIONS"):
+            node = next(n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name == name) or (
+                isinstance(n, ast.Assign) and any(getattr(t, "id", "") == name for t in n.targets)))
+            exec(compile(ast.Module([node], []), "kiwi-server-gui", "exec"), ns)
+        keys = [ns["base_key"](fields) for _title, fields in formmod.BASE_GROUPS]
+        self.assertEqual(len(keys), len(set(keys)))
+        for key in ("hostname", "notify") + tuple(ns["ADVANCED_SECTIONS"]) + tuple(ns["SECTION_LABELS"]):
+            self.assertIn(key, keys)
 
     def test_the_apps_chips_follow_the_pages_rules(self):
         """A machine's chips (set up, last apply, backup, fullest disk) are worked out twice: on the
@@ -11126,8 +11126,8 @@ class TestAppDoc(unittest.TestCase):
         exec(compile(ast.Module(body=[node], type_ignores=[]), "kiwi-server-gui", "exec"), ns)
         report = {"state": "on", "facts": {"os": "Bluefin", "vpn": [{"link": "kiwi-home"}], "exit": "b"}}
         two = [{"name": "gate", "mesh": "10.8.0.0/16"}, {"name": "gate-b", "mesh": "10.9.0.0/16"}]
-        self.assertEqual(ns["computer_line"]({}, report, "", two), "on · Bluefin · VPN kiwi-home · Internet through gate-b")
-        self.assertEqual(ns["computer_line"]({}, report), "on · Bluefin · VPN kiwi-home")
+        self.assertEqual(ns["computer_line"]({}, report, "", two), "reporting · Bluefin · VPN kiwi-home · exit through gate-b")
+        self.assertEqual(ns["computer_line"]({}, report), "reporting · Bluefin · VPN kiwi-home")
 
     def test_a_change_in_the_app_keeps_the_empty_blocks_that_mean_something(self):
         """The app's own copy of the page's bug: saving medlar's smartfritz settings dropped its
@@ -13555,7 +13555,7 @@ class TestStoreKinds(StoreBase):
         exec(compile(ast.Module([node], []), "kiwi-server-gui", "exec"), ns)
         said = ns["app_words"](store.too_old())
         self.assertNotIn("kiwi-server toolchain build", said)
-        self.assertIn("press Build toolchain image once", said)
+        self.assertIn("open Build tools and press Build once", said)
         self.assertNotIn('"AGE-SECRET-KEY-1', src)
         self.assertEqual(src.count('r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+"'), 3)
 

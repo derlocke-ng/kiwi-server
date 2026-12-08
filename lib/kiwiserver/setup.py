@@ -19,7 +19,7 @@ import subprocess
 
 import yaml
 
-from . import config, providers, util
+from . import config, privacy, providers, util
 from .util import KiwiError
 
 # design/control-plane.md, Names: fruit dishes for masters, fruits for nodes (DNS-safe, no "kiwi")
@@ -847,6 +847,8 @@ def make(answers, fleet_dir):
         "updates": {"enabled": True, "days": ["Sun"], "time": "03:30", "length_minutes": 90},
         "install": {"on_done": "poweroff"},
         "tls": {"auto": True, "ca_dir": "secrets/ca", "name_constraints": [domain]},
+        # a new network keeps the logs that name people briefly (privacy.py); one made before has none set
+        "privacy": dict(privacy.NEW),
     }
     # the VPN's /16, at random unless chosen: two networks that link need their own
     defaults.update(mesh_settings(str(a.get("mesh") or "").strip() or free_mesh(str(a.get("lan_subnet") or ""))))

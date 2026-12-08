@@ -34,8 +34,8 @@ class TestMachineTable(unittest.TestCase):
     def test_a_part_in_the_parts_column_is_its_modules_name(self):
         """The owner, 2 Dec 2026: the page said git where the app said Forgejo. The Parts column says
         each module's name, what runs, the same in app and page; the settings keep the titles."""
-        for name, title in (("git", "Git (Forgejo)"), ("cloud", "Files (Nextcloud)"), ("reverse-proxy", "Web addresses (nginx)"),
-                            ("gateway", "Home gateway"), ("dns", "Ad blocker (Pi-hole)"), ("someones-own", "A part (of someone)")):
+        for name, title in (("git", "Git (Forgejo)"), ("cloud", "Files (Nextcloud)"), ("reverse-proxy", "Reverse proxy (nginx)"),
+                            ("gateway", "Gateway (policy routing)"), ("dns", "DNS server (Pi-hole)"), ("someones-own", "A part (of someone)")):
             self.assertEqual(mt.short(name, title), name)
             self.assertEqual(mt.short(name), name)
         # as many chips as fit, the telling ones first, then how many more
@@ -45,9 +45,22 @@ class TestMachineTable(unittest.TestCase):
                          (["a-very-long-module-name-that-alone-is-wider-than-the-room"], 0))
         self.assertEqual(mt.part_chips([]), ([], 0))
         for name, title, said in (("git", "Git (Forgejo)", "Forgejo"), ("cloud", "Files (Nextcloud)", "Nextcloud"),
-                                  ("vpn-client", "VPN connection", "VPN"), ("paste", "Pastebin", "Pastebin"),
+                                  ("vpn-client", "VPN client (gluetun)", "VPN client"), ("paste", "Pastebin", "Pastebin"),
+                                  ("tang", "Tang server (NBDE)", "Tang server"), ("games", "Game servers", "Game servers"),
                                   ("x", "A part (of someone (else))", "A part (of someone (else))"), ("y", None, "y")):
             self.assertEqual(mt.product_name(name, title), said, name)
+
+    def test_every_part_has_a_name_of_its_own_in_the_list_of_its_settings(self):
+        """Kiwi Server's narrow list of a machine's settings names each part from its title (module.yaml);
+        the titles of 8 Dec 2026 gave backup and backup-server one name (restic), tang a standard (NBDE).
+        Every built-in module gets a name no other has, and the few said otherwise are real modules."""
+        from kiwiserver import titles
+        ms = titles.built_in()
+        said = {n: mt.product_name(n, m.title) for n, m in ms.modules.items()}
+        self.assertEqual(sorted(x for x in set(said.values()) if list(said.values()).count(x) > 1), [])
+        self.assertEqual([n for n in mt.SETTINGS_SHORT if n not in ms.modules], [])
+        self.assertEqual((said["backup"], said["backup-server"], said["tang"], said["vip"]),
+                         ("Backup", "Backup server", "Tang server", "Virtual IP"))
 
     def test_where_a_machine_and_a_desktop_stand_is_worked_out_from_where_they_report_from(self):
         """The owner, 2 Dec 2026: sites as dynamic as possible, because nodes move too. A place is the
@@ -206,7 +219,7 @@ class TestMachineTable(unittest.TestCase):
     def test_what_a_filter_lets_through(self):
         ms = [m("lychee", "down", "Main building", modules=["dns", "cloud"]), m("lime", "down", "Main building", locked=True),
               m("fig", "ok", "CEO", role="master", kind="Master")]
-        t = lambda q: [x["name"] for g in mt.table(ms, q, {"dns": "Ad blocker (Pi-hole)", "cloud": "Files (Nextcloud)"})["groups"]
+        t = lambda q: [x["name"] for g in mt.table(ms, q, {"dns": "DNS server (Pi-hole)", "cloud": "Files (Nextcloud)"})["groups"]
                        for x in g["machines"]]
         self.assertEqual(t(""), ["fig", "lychee", "lime"])                          # the master, then by site, the worst first
         self.assertEqual(t("state:down"), ["lychee"])                               # lime waits for its key

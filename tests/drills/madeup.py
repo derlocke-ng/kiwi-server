@@ -219,7 +219,7 @@ def answers():
     for name, role, modules, sites, state, problems, f in MACHINES:
         hosts.append({"name": name, "hostname": name + ".example", "role": role, "modules": modules, "phase": "applied",
                       "sites": ["%s.%s.example" % (s, name) for s in sites],
-                      "site_labels": {"%s.%s.example" % (s, name): LABELS.get(s, s.capitalize()) for s in sites}, "vpn_ip": "10.9.0.%d" % (len(hosts) + 1),
+                      "site_labels": {"%s.%s.example" % (s, name): label(s) for s in sites}, "vpn_ip": "10.9.0.%d" % (len(hosts) + 1),
                       "next": "", "errors": [], "target": "ucore", "provider": "", "address": "192.168.1.%d" % (30 + len(hosts)), "logins": [],
                       "updates": dict(UPDATES)})
         if f:           # what a machine that answers always says, from its parts
@@ -271,7 +271,7 @@ def answers():
                 h["places"] = [{"master": "sorbet", "address": h["vpn_ip"]}, {"master": name, "address": in_second(h["vpn_ip"])}]
         hosts.insert(1, dict(sorbet, name=name, hostname=name + ".example", vpn_ip=addr, address="192.168.1.71", wg_host=name + ".example",
                              sites=["%s.%s.example" % (s, name) for s in ("wg", "pihole")],
-                             site_labels={"%s.%s.example" % (s, name): LABELS.get(s, s) for s in ("wg", "pihole")}))
+                             site_labels={"%s.%s.example" % (s, name): label(s) for s in ("wg", "pihole")}))
         said.insert(1, dict(next(w for w in said if w["host"] == "sorbet"), host=name, target="core@%s.example" % name))
         masters.append({"name": name, "mesh": mesh, "address": addr, "wg_host": name + ".example"})
         if TWO == "failover":           # the first master does not answer: gelato carries the network
@@ -286,9 +286,18 @@ def answers():
             {"hosts": said})
 
 
-LABELS = {"ai": "Local AI", "id": "Accounts", "wg": "VPN devices (wg-easy)", "pihole": "Ad blocker (Pi-hole)", "portainer": "Containers (Portainer)",
-          "git": "Git (Forgejo)", "control": "This page", "cloud": "Files (Nextcloud)", "vault": "Passwords (Vaultwarden)", "photos": "Photos", "paperless": "Documents (Paperless)",
-          "git": "Git (Forgejo)"}
+_SITES = []
+
+
+def label(site):
+    """What the page and Kiwi Server call a site: as kiwi-server names it (health.py, from the module's
+    title in module.yaml), with this checkout's modules."""
+    if not _SITES:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
+        from kiwiserver import health, modules as modmod
+        _SITES.append(health.sites_of(modmod.discover(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "modules"))))
+    first = site.split(".", 1)[0]
+    return (_SITES[0].get(first) or {}).get("label") or first.capitalize()
 
 
 def health(now):
@@ -301,7 +310,7 @@ def health(now):
         for site in h["sites"]:
             first = site.split(".", 1)[0]
             ok = h["name"] not in down and site != "paperless.papaya.example"
-            rows.append({"site": site, "label": LABELS.get(first, first.capitalize()), "host": h["name"], "ok": ok,
+            rows.append({"site": site, "label": label(site), "host": h["name"], "ok": ok,
                          "public": first in ("cloud", "id"),
                          "admin": first in ("control", "portainer", "pihole", "wg"), "since": now - (2400 if not ok else 400000)})
     # 90 days of looks, every ten minutes: most days fine, a few with a gap, one long outage

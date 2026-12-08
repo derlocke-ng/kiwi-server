@@ -113,7 +113,7 @@ it runs on:
 - The mark on the boot partition stays: the starter stick never installs over this machine.
 - Its disk is encrypted as above. Until a second machine at home runs a Tang server for it,
   it unlocks with its LUKS password after a power cut (`secrets/luks/<name>.key`).
-- A node needs the master before it can be set up (its VPN peer is made there).
+- A node needs the master before it can be set up (the master puts it on the VPN).
   The page says so, as it does for every node: the master's step comes first.
 
 ## The master from the page

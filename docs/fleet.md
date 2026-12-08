@@ -203,7 +203,7 @@ To migrate a machine that ran a v1 stack in place:
 - Set `docker_subnet` to what it used.
 - Rename its data directories to the module names (`kmvpn-server` →
   `km-vpn-server`, `knvault` → `kn-vault`, …) before the first start, so
-  wg-easy keeps its VPN peers and the apps their data.
+  wg-easy keeps its WireGuard keys and the apps their data.
 - The default runtime is podman now. A machine that still runs the v1 docker
   compose stack either keeps it with `runtime: docker` in the role block, or
   has the old stack stopped before the role runs. The role script does not

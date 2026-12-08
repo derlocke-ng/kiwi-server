@@ -13,13 +13,13 @@ sufficient, autonomous where it can, uptime as high as possible, dynamic and mod
 - **Two masters, one network.** A and B are two masters of the same network, each with its own
   VPN server, its own VPN subnet, its own Pi-hole, its own Tor and its own Mullvad exit.
   Neither is a standby master of the other.
-- **Every VPN peer is on both.** A node, a desktop or a phone has one WireGuard key and two VPN
-  addresses, one in each VPN subnet (10.8.0.5 and 10.9.0.5). Each master knows the VPN peer under
-  its own address. A device added on the control page is added on both masters.
+- **Everything on the VPN is on both.** A node, a desktop or a phone has one WireGuard key and two
+  VPN addresses, one in each VPN subnet (10.8.0.5 and 10.9.0.5). Each master knows it under its own
+  address. A device added on the control page is added on both masters.
 - **Names answer by the master asked.** A's Pi-hole answers a name with the address in A's VPN
-  subnet, and B's Pi-hole with B's. A VPN peer has both as DNS servers. When A fails, its resolver
+  subnet, and B's Pi-hole with B's. A machine or device on the VPN has both as DNS servers. When A fails, its resolver
   asks B, and the answers lead through B. No record is rewritten.
-- **Exits.** A VPN peer's exit (the master its Internet traffic leaves through) is one master: per
+- **Exits.** The exit of a machine or device (the master its Internet traffic leaves through) is one master: per
   group (`exit: A` for one group, `B` for another), or the nearest. When its master is gone, a node
   or a desktop moves its exit to the other one by itself. A phone follows when Kiwi, the Android
   app, does it; the plain WireGuard app cannot.
@@ -30,7 +30,7 @@ sufficient, autonomous where it can, uptime as high as possible, dynamic and mod
 |---|---|---|
 | Node's VPN tunnel | gluetun, which takes one WireGuard peer | the machine's own WireGuard (kernel): one interface, two peers, two addresses; gluetun stays for an app that exits through Mullvad itself |
 | Apps behind the tunnel | the reverse proxy, Tor, the download client sit in gluetun's network | the reverse proxy listens on both VPN addresses; apps that need the exit keep their gluetun |
-| Adding a VPN peer | one wg-easy | both; the same WireGuard key, an address in each VPN subnet |
+| Putting a machine or device on the VPN | one wg-easy | both; the same WireGuard key, an address in each VPN subnet |
 | DNS | one Pi-hole on the master knows every name | each master's Pi-hole answers in its VPN subnet; the site's Pi-holes forward to both |
 | A desktop's machine agent (the background service that reports and runs jobs) | one NetworkManager VPN connection | one VPN connection with two peers; the machine agent moves the exit (as it follows a named master) |
 | Phone | one WireGuard config | two peers in one WireGuard config; the exit on one; Kiwi moves it |
@@ -42,7 +42,7 @@ sufficient, autonomous where it can, uptime as high as possible, dynamic and mod
 1. **Lab proof (sh3):** one node with kernel WireGuard and two peers. Masters gate and gate-b,
    each with its own Mullvad server. A service on the node reached from a desktop through A, then
    through B while A is off, by name.
-2. **The fleet file's model:** `masters: [A, B]` with their VPN subnets; a VPN peer on both; the
+2. **The fleet file's model:** `masters: [A, B]` with their VPN subnets; each machine and device on both; the
    node's VPN tunnel; DNS per master.
 3. **Desktops and the exit move;** the access rules (groups) per VPN subnet.
 4. **Phones:** the WireGuard config with two peers; Kiwi's exit move.
@@ -84,9 +84,9 @@ hosts:
 ```
 
 - The network knows its masters in use; their VPN subnets may not overlap. A second master's VPN
-  server settings (its address, the VPN peers' and the groups' VPN subnets) are put at the same
+  server settings (its address, the VPN subnets of its devices and of the groups) are put at the same
   places in its own VPN subnet.
-- `enroll` gives a machine or a device a VPN peer on each master: `NAME.conf` and `NAME@MASTER.conf`.
+- `enroll` puts a machine or a device on the VPN of each master: `NAME.conf` and `NAME@MASTER.conf`.
 - The `mesh` app (kiwi-modules 0.150.0): the node's kernel WireGuard interface per master;
   kiwi-stack 0.9.49 drops the route into a VPN client that is gone.
 - Each master's Pi-hole answers in its own VPN subnet.
@@ -166,7 +166,7 @@ defaults:
 ```
 
 - `kiwi-server access FLEET family --exit gateb` writes it; naming the first master takes it away. The
-  groups are the first master's, by a VPN peer's address there; with two masters `access` writes them
+  groups are the first master's, by the VPN address of a machine or device there; with two masters `access` writes them
   into the defaults (from the first master's own block too), so both have them, and `validate` warns
   about groups on one master alone. An exit that is no master in use is refused.
 - A phone: its one WireGuard config lists the exit's peer first, with the Internet, and its address
@@ -189,13 +189,13 @@ Not tried on machines yet.
 The control page and Kiwi Server show both masters where it matters
 ([control.md](../control.md#two-masters)): Home with each master's VPN subnet and whether it
 answers, the Machines table with the VPN subnets, a machine's VPN address on each master, a
-device's VPN addresses and the master of its first peer, and a desktop's Internet as its machine
+device's VPN addresses and the master its WireGuard config names first, and a desktop's Internet as its machine
 agent reports it (machine agent 18: `exit_via`, the master's address; machine agent 17: `exit a|b`).
 Nothing is asked for it: the control page reads the listing (`masters`, a machine's `places`, the
 groups' `exits`), the devices' WireGuard configs and the machine agents' reports. With one master
 nothing of it shows.
 
-A control node with a VPN peer on one master only (vpn-client without the mesh app) gets a warning
+A control node that is on the VPN of one master only (vpn-client without the mesh app) gets a warning
 in `validate`, on its Settings in Kiwi Server and on Recovery: when that master is gone, desktops,
 phones and people's browsers lose the control page (lab, 8 December 2026: a desktop could not
 fetch a corrected profile).
@@ -210,5 +210,5 @@ Not built yet: Kiwi's tunnel (another session).
 
 ## To decide
 
-- A VPN peer behind a master's group rules: groups apply on both masters, so their VPN subnets are
+- A machine or device behind a master's group rules: groups apply on both masters, so their VPN subnets are
   kept parallel (10.8.5.0/24 and 10.9.5.0/24 for `family`).

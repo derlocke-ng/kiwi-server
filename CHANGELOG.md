@@ -2,19 +2,19 @@
 
 ## Unreleased
 
-- **One definition of a place, drawn by Kiwi Server and by the control page** (a prototype; the owner, 8 Dec 2026:
-  "it still differs a lot", then "like i prefer the gtk gui"). `lib/kiwiserver/ui.py` says Home, Controllers and a
-  machine's Overview once: their groups, rows, buttons, tiles and the machine's header, in Kiwi Server's words and
-  order, with Find (Ctrl+K), the main menu and the sidebar's foot. Kiwi Server draws them with libadwaita's widgets as
-  before (its pictures are the same pixel for pixel; `KIWI_UI=classic` draws them with the old code); the control
-  page draws them with `KIWI_UI=shared` as HTML in libadwaita's own measures (its 1.10 stylesheet: buttons, rows,
-  groups, the sidebar, the header bar), with Kiwi Server's sidebar, Find in the same place under the same shortcut
-  with the same results, and Help in the main menu. Without `KIWI_UI=shared` the page is as it was. Found on the way:
-  the app's pictures were taken at GTK's own 10 pt instead of GNOME's 11 pt (the preview now sets Adwaita Sans 11).
-  Controllers has the same seven groups in the same order on both sides (Controllers, Controller invites, Controller
-  keys, Lost controller, SSH CA, Network data, This controller); where a row makes sense on one side only, the other
-  says how it is there. The page draws Kiwi Server's icons by the names Kiwi Server asks its icon theme for, from
-  Papirus (bundled in lib/kiwiserver/icons, GPL-3.0, its notice there), as on a desktop with Papirus.
+- **One definition of a place, drawn by Kiwi Server and by the control page** (the owner, 8 Dec 2026: "it still
+  differs a lot", then "like i prefer the gtk gui"). `lib/kiwiserver/ui.py` says a place once: its groups, rows,
+  buttons, tiles, tables and header, in Kiwi Server's words and order, with Find (Ctrl+K), the main menu and the
+  sidebar's foot. Kiwi Server draws them with libadwaita's widgets (`KIWI_UI=classic` draws the old code); the
+  control page draws them with `KIWI_UI=shared` (or `?look=shared`) as HTML in libadwaita's own measures (its 1.10
+  stylesheet), with Kiwi Server's sidebar, Find in the same place with the same results, and Help in the main menu.
+  On the model so far: Home, a machine's Overview, **Controllers** as approved in #576 (Add controller… in the
+  heading, descriptions behind the ⓘ, *this controller* as a tag, invites with ⋮ Revoke…; the same groups in the
+  same order on both sides; Lost controller is its own page on the control page) and **Machines** (Kiwi Server's
+  table: the counts as filters, the filter, the bar for the ticked ones, a fold per site; the standby master's row
+  now in Kiwi Server too, *Settings for every machine* in the ⋮ on both). Without `KIWI_UI=shared` the page is as it
+  was. The page draws Kiwi Server's icons by the names Kiwi Server asks its icon theme for, from Papirus (bundled in
+  lib/kiwiserver/icons, GPL-3.0, its notice there).
 
 - **The inside of the control page looks like Kiwi Server's** (the owner, 8 Dec 2026: the page as an app, not a
   website). Lists are libadwaita's boxed lists: rows of the same height with a line between them, what a row is or
@@ -41,6 +41,25 @@
   desktop's ⋮ sit at the bar's right end. Pages change without a flash where the browser can (view transitions),
   the menu keeps where it was scrolled to, and a long page no longer shifts the content sideways. Without JavaScript
   every part works as a plain page.
+- **A service is called by its module's title, read from the module** (the word list of 8 Dec 2026). The status
+  page, the start pages, the Machines table, Kiwi Server's lists, the messages, `kiwi-server status`, the list
+  of where a person's data is (Erase) and the English compliance documents no longer keep their own copy of the
+  titles: they read module.yaml, so they cannot drift again. Kept here, by module name, is only what module.yaml
+  does not hold: what a service is for in a few words, the two sites of the downloads app, the control page, and
+  a short name for Kiwi Server's narrow list of settings. Words that change: *Accounts* → *Accounts (Kanidm)*,
+  *Hub* → *Hub (kiwi-framework)*, *Nostr relay* → *Nostr relay (strfry)*, *Backup server* → *Backup server
+  (restic)*, *Photos* → *Photos (Immich)*, *XMPP (public)* → *XMPP*, *Ai* → *Local AI (llama.cpp)*; in Erase
+  *Nextcloud* → *Files (Nextcloud)* and the like; in the compliance documents *Control page* → *Control node
+  (kiwi-server)*. Kiwi Server's list of settings: *VPN client*, *Control node*, *Onion services*, *Local AI*,
+  *Game servers*, *Package and image cache*, *Tor SOCKS proxy*, and *Backup* / *Backup server* / *Tang server* /
+  *Virtual IP* where the new titles gave *restic* twice, *NBDE* and *VRRP*.
+- **The background service on a desktop is the machine agent** (word list, row 13): the desktop's page and Kiwi
+  Server say *Machine agent: version N* and "the machine agent takes the job with its next report"; *Kiwi Agent*
+  is only the app on the desktop. The page's checkbox for a desktop's VPN says *On the VPN*, as Kiwi Server does.
+- **The docs say plainly what happens on the VPN** (the owner, 8 Dec 2026: "VPN peer" in a sentence is
+  "complete non sense"): "puts it on the VPN", "is on the VPN already", "a one-time VPN key", "its WireGuard
+  key". "Peer" stays only where a page explains WireGuard's own config and in the word list.
+
 - **Popup menus on the control page and in the Kiwi Server app** (the owner, 8 Dec 2026: "maybe use a nice popup
   menu and then ppl can choose what to add"). The + beside the network's name opens one menu of what to add, each
   entry a drawing, a name and one line, the same list in the same order on both: *Smartphone or PC*, *Machine*,

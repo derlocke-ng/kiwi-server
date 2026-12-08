@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.339.0 — one Add for phones and computers; one word per thing; Apply only when something waits; reinstall over the network
 
 - **Reinstall over the network** (`kiwi-server netboot`, docs/design/local-first.md, 2): the `netboot` app of a
   node (kiwi-modules) installs a machine of its site at its next network boot (PXE), with the installer its

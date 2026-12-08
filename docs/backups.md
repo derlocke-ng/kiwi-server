@@ -284,6 +284,78 @@ the machine runs. It leaves out the snapshots of a part that moved to another
 machine, and those of `vpn-server`, which is not restored from a backup, and
 it names them.
 
+### Restore tests
+
+A backup helps only if it can be restored. A machine can test this by itself
+once a week. Turn it on in the machine's backup settings. On the control page
+and in the app the setting is **Restore test**; the default is `off`:
+
+```yaml
+    papaya: { node: { modules: [vpn-client, cloud, backup],
+                      backup: { servers: [https://backup.lychee.home], restore_test: weekly } } }
+```
+
+Each test takes one part of the machine and restores the part's newest backup
+into a scratch folder under `/var/tmp`. Then it checks what came back and
+deletes the folder. The part's own data is not touched, and no service stops.
+The test checks that:
+
+- restic read every file of the backup back. restic checks each piece of data
+  against its hash while it reads it.
+- as many bytes came back as the backup holds.
+- the backup holds at least one file.
+- a part with a database has its dump (`pg_dumpall.sql`), and the dump is
+  complete: its last lines say so.
+
+The test does not start the database from the restored files.
+
+The parts take turns: each week, the part tested longest ago goes first. A part
+whose test fails is tested again the next day. If it fails a second time, the
+test goes on with the other parts, and the failure stays in the report until
+that part's next turn.
+
+The machine's own work needs room on its disk. A part fits into `/var/tmp` when
+a twentieth of the disk stays free after the restore, at least 1 GiB and at
+most 10 GiB. A part that does not fit is read through and not written
+(`restic dump`), with the same checks; only its database part is written. When
+even that does not fit, the part is not tested, and the report says so with a
+question mark: that is no fault of the backup. A test that takes longer than 20
+hours fails.
+
+`kn-backup-test.timer` asks every day, two hours after the nightly backup,
+whether a test is due. The first test runs only after the machine's first
+backup of its own, so a rebuilt machine restores its data first. A test and a
+backup or a restore never run at the same time:
+
+- A test waits for a backup or a restore that is running, for six hours at
+  most. Then it tries again the next day.
+- A backup or a restore that starts while the timer's test runs stops the test.
+  A test you started by hand is not stopped; the backup waits for its next try.
+- A prune from your computer waits for a test, as it waits for a backup.
+
+The scratch folder of a test that was stopped is deleted at once. One left
+behind by a power cut is deleted at the start of the next test. When tests keep
+giving way to backups, the report says so.
+
+Each part's last result is a line in `kiwi/backup/restore-test` in the stack
+folder: the time, the part, its snapshots and backup server, counts, and why it
+failed. It never holds a file's name. The machine reports it when it is asked:
+
+- The report **Recovery** ([When something breaks](recovery.md)) has a line for
+  each machine with backups: when it last tested a restore, and what the test
+  found.
+- A part whose last test failed is a warning in the machine's status.
+
+To test a part at once, run this in the stack folder on the machine. Without a
+part it takes the one whose turn it is:
+
+```bash
+sudo kiwi/backup.sh restore-test cloud
+```
+
+This is the regular test of backups that GDPR Art. 32(1)(d) and the BSI's
+IT-Grundschutz module CON.3 ask for.
+
 ### A newer PostgreSQL
 
 A restore puts a database's own files back. Only the PostgreSQL major version

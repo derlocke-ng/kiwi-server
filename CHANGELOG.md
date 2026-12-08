@@ -23,6 +23,25 @@
   sends that file into the secrets piece (it was counted as plain). docs/design/engine.md lists every
   tunnel and its key. CI runs the ML-KEM tests in the control image (OpenSSL 3.5), where they may not skip.
 
+- **Two masters: the exit per group** (docs/design/two-masters.md). A VPN group names the master its
+  Internet goes through (`vpn-server.groups.NAME.exit`, `kiwi-server access FLEET GROUP --exit MASTER`);
+  without it, the network's first master. A phone's one config lists that master first (its address
+  there first too); a desktop's first connection is to it, and its agent moves the Internet to the other
+  master as before. Changing the exit rewrites the configs of the group's phones here, without asking a
+  master; nothing is applied. On the page and in the app: *Internet through* per group in Access rules,
+  shown only with two masters in use. `access` works with two masters: the first master's groups, a new
+  one in the network's own range, all written into the defaults (moved there from the first master's own
+  block), so both have them; `validate` warns about groups on one master alone and refuses an exit that is
+  no master in use. Agent 18 says the address of the master that carries its Internet (`exit_via`), since
+  `a` is its group's exit now; the page and the app name that master, the Devices table a computer's by its
+  group's exit (`list --porcelain`: `exits`). A new first connection takes the Internet at once. `enroll
+  --existing` puts a new place on the other master into the device's group; `--address` lands at the same
+  place in each master's range. Not tried on machines yet.
+- **kiwi-modules 0.153.0 vendored**: the reverse proxy's TLS profile after BSI TR-02102-2 (`tls_profile: bsi`),
+  Nextcloud for a company (`cloud.company`), restore tests that run by themselves (`backup.restore_test`), how
+  long logs with addresses are kept (`privacy:` days for dns, reverse-proxy and fail2ban), and a security
+  policy, SBOM and image scan in kiwi-modules. fail2ban's start file also removes copies of its log beyond
+  the image's seven, so fail2ban restarts once on the next apply.
 - **Documents for audits** (proposal 3 of docs/design/compliance.md; waits for the owner's word).
   `kiwi-server compliance FLEET [--lang de|en] [--out DIR | --zip FILE]` writes drafts from the fleet
   file, in German (the default) or English: the technical and organisational measures (GDPR Art. 32),
@@ -61,6 +80,18 @@
   master's VPN address in the listing is its own now (it was the first master's). The app no longer lists a
   device's second-master config (`NAME@MASTER.conf`) as a device of its own. The made-up network of the
   previews has a second master with `KIWI_PREVIEW_TWO=1` (or `failover`: the first does not answer).
+- **Recovery says when each machine last tested a restore** (proposal 4 of docs/design/compliance.md;
+  GDPR Art. 32(1)(d), BSI CON.3). With the backup part's new `restore_test: weekly` (kiwi-modules, next
+  release; the default `off` changes nothing) a machine restores one part's newest backup a week into a
+  scratch folder, checks it and deletes it ([Restore tests](docs/backups.md#restore-tests)). The machine
+  reports each part's last result while its test's timer is set up, for the parts it still has
+  (`backup_test` in its facts, counts and fixed words, no file names), whether the timer is set up, and
+  a turn the test missed for a backup that ran. The report has a line per machine with backups:
+  "restore last tested 3 days ago, ok (vault from lychee: …)"; a gap when a part's last test failed or
+  the newest is older than two weeks (saying so when tests kept giving way to backups); a question mark
+  when the test is off, not applied yet, or a part had no room to be tested. A failed test is a warning
+  in the machine's status, with Recovery and Backups as its buttons. The control page and the app show
+  the report's lines as they are.
 
 ## 2.336.0 — two masters in use; desktops installed from the page; buttons instead of commands
 

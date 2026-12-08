@@ -1,0 +1,24 @@
+#!/bin/sh
+# nginx's log files on {{ hostname }}, kept {{ logs_days | int }} days (privacy.logs_days): once a day, by
+# {{ container_prefix }}-nginx-logs.timer. Today's lines are copied aside (access.log.1, error.log.1, …) and the
+# file is emptied in place: nginx appends on, no reopen needed, and fail2ban reads on. A copy older
+# than that is deleted, also one left from a longer setting before. The lines name the visitors'
+# addresses: they are personal data.
+cd {{ docker_dir }}/{{ container_prefix }}-nginx/log || exit 0
+keep={{ logs_days | int - 1 }}      # copies beside today's file
+for f in access.log error.log; do
+    [ -f "$f" ] || continue
+    for c in "$f".*; do
+        n=${c##*.}
+        case $n in '' | *[!0-9]*) continue ;; esac
+        [ "$n" -ge "$keep" ] && rm -f "$c"
+    done
+    i=$((keep - 1))
+    while [ "$i" -ge 1 ]; do
+        [ -f "$f.$i" ] && mv -f "$f.$i" "$f.$((i + 1))"
+        i=$((i - 1))
+    done
+    [ "$keep" -ge 1 ] && cp -p "$f" "$f.1"
+    : > "$f"
+done
+true

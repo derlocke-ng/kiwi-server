@@ -1603,12 +1603,15 @@ class Control:
         return self._read_once("access", read)
 
     def save_access(self, changes, new="", new_as="nothing", user="admin", new_lan=""):
-        """{who: {reach: [...], peers, internet, admin}} into the fleet file (a group) or
+        """{who: {reach: [...], peers, internet, admin, exit}} into the fleet file (a group) or
         federation.yaml (a linked network), through `kiwi-server access`, which says no to
         a name that is none. Only what differs from now is written. `new`: a group to make.
+        `exit` (two masters in use): the master a group's Internet goes through.
         Returns the names that changed."""
         from . import access as accessmod
-        now = {x["name"]: x for x in self.access()["who"]}
+        rules = self.access()
+        now = {x["name"]: x for x in rules["who"]}
+        in_use = list(rules.get("masters") or [rules.get("master")])
         todo = []
         if new:
             if not accessmod.NAME.match(new) or new in now:
@@ -1635,6 +1638,11 @@ class Control:
                 flags = [("--%s" % k, "yes" if c.get(k) else "no") for k in keys if bool(c.get(k)) != bool(x[k])]
                 if flags:
                     argv = (argv or [name, "--add"]) + [w for f in flags for w in f]
+            way = str(c.get("exit") or "")
+            if x["kind"] == "group" and way and len(in_use) > 1 and way != (x.get("exit") or in_use[0]):
+                if way not in in_use:
+                    raise KiwiError("%s: %s is not a master in use (there is: %s)" % (name, way, ", ".join(in_use)))
+                argv = (argv or [name, "--add"]) + ["--exit", way]
             if argv:
                 todo.append((name, argv))
         with self.lock:
@@ -3559,21 +3567,28 @@ class Control:
                 end = re.search(r"^\s*Endpoint\s*=\s*(\S+)", text, re.M)
                 at = masters.get(end.group(1).rsplit(":", 1)[0].strip("[]") if end else "", ("", ""))
                 addr, group = (m.group(1) if m else ""), ""
-                try:
-                    ip = ipaddress.ip_address(addr) if addr else None
-                    group = next((g for g, net in nets if ip is not None and ip in net), "")
-                except ValueError:
-                    pass
+                # with two masters its config has an address on each, its exit's first: the group is by the one
+                # in the groups' range
+                every = re.search(r"^\s*Address\s*=\s*(.*)$", text, re.M)
+                for a in [addr] + [x.strip().split("/")[0] for x in (every.group(1).split(",") if every else [])]:
+                    try:
+                        ip = ipaddress.ip_address(a) if a else None
+                        group = next((g for g, net in nets if ip is not None and ip in net), "")
+                    except ValueError:
+                        continue
+                    if group:
+                        break
                 row = {"name": n, "address": addr, "group": group, "master": at[0], "site": at[1],
                        "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1), "places": [], "internet": ""}
                 if two:         # a phone's one config has both; a computer's agent has a config per master
-                    more = []
+                    configs = {two[0]["name"]: text}
                     for x in two[1:]:
                         try:
-                            more.append(util.read_text(os.path.join(d, "%s@%s.conf" % (n, x["name"]))))
+                            configs[x["name"]] = util.read_text(os.path.join(d, "%s@%s.conf" % (n, x["name"])))
                         except OSError:
                             pass
-                    row.update(places=machtable.device_places([text] + more, two), internet=machtable.internet_master(text, two))
+                    row.update(places=machtable.device_places(list(configs.values()), two),
+                               internet=machtable.internet_of(configs, two, groups, info.get("exits")))
                 out.append(row)
             return out
         try:
@@ -3581,7 +3596,8 @@ class Control:
         except OSError:
             changed = 0
         return self._read_once("devices", read, also=(tuple(names), changed, tuple(sorted(groups.items())),
-                                                      tuple(sorted(masters.items())), json.dumps(two, sort_keys=True)))
+                                                      tuple(sorted(masters.items())), json.dumps(two, sort_keys=True),
+                                                      json.dumps(info.get("exits") or {}, sort_keys=True)))
 
     def device_config(self, name):
         """A device's WireGuard config (from the open store), or None."""

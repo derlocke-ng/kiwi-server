@@ -137,6 +137,9 @@ def coerce(setting, value, where):
             raise KiwiError("%s.%s must be a mapping or a list" % (where, setting.key))
         return value
     if t == "enum":
+        # YAML reads an unquoted off, on, no or yes as false or true: the option it was written as
+        if isinstance(value, bool):
+            value = next((o for o in (("on", "yes", "true") if value else ("off", "no", "false")) if o in setting.options), value)
         v = str(value)
         if v not in setting.options:
             raise KiwiError("%s.%s must be one of %s" % (where, setting.key, ", ".join(setting.options)))

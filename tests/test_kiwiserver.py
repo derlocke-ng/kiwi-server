@@ -17282,6 +17282,25 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(self.c.audit_tail(1)[0]["keys"], ["node.cloud.admin_password"])
         self.at_rest()
 
+    def test_the_days_logs_are_kept_on_the_page(self):
+        """Settings, Privacy: a network made on the page keeps its logs a week, the audit log a year;
+        the days are changed there, and a wrong number is refused with the field's name."""
+        cookie, _csrf = self.made()
+        self.assertEqual(self.data()["defaults"]["privacy"], {"logs_days": 7, "dns_days": 7, "audit_days": 365})
+        body = self.ask("/settings", cookie=cookie)[1]
+        self.assertIn('name="f:privacy.audit_days"', body)
+        self.assertIn("Logs kept, in days", body)
+        machine = self.ask("/hosts/%s/settings" % self.node(), cookie=cookie)[1]
+        self.assertIn('name="f:privacy.logs_days"', machine)
+        self.assertNotIn('name="f:privacy.audit_days"', machine)                          # the network's only
+        self.assertEqual(self.change("/settings", cookie, {"f:privacy.logs_days": "14"})[:2], (303, "/settings?saved=1"))
+        self.assertEqual(self.data()["defaults"]["privacy"]["logs_days"], 14)
+        text = util.read_text(os.path.join(self.dir, "fleet.yaml"))
+        status, body, _ = self.change("/settings", cookie, {"f:privacy.logs_days": "0"})
+        self.assertEqual(status, 200)
+        self.assertIn("Not saved: “Logs kept, in days” is a number of days, 1 to 3650", body)
+        self.assertEqual(util.read_text(os.path.join(self.dir, "fleet.yaml")), text)
+
     def test_the_settings_for_every_machine(self):
         cookie, _csrf = self.made()
         page = "/hosts/%s/settings" % self.node()

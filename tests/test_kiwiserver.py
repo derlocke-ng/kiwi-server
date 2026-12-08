@@ -6631,7 +6631,7 @@ class TestFederation(Base):
         self.assertEqual(fedmod.psks(config.Fleet.load(b).resolve_path), {mine: key})
         h, ms, files = self.master_files(a)
         data, mode = files["km-vpn-server/fed.psk"]
-        self.assertRegex(data.decode().splitlines()[-1], r"^other %s [0-9]+$" % re.escape(key))
+        self.assertRegex(data.decode().splitlines()[-1], r"^other %s [0-9]+ [0-9a-f]{16}$" % re.escape(key))
         self.assertEqual(mode, 0o600)
         start = files["km-vpn-server/start.sh"][0]
         start = start.decode() if isinstance(start, bytes) else start
@@ -6643,11 +6643,28 @@ class TestFederation(Base):
         self.assertTrue(pieces.is_secret("km-vpn-server/start.sh", start.encode(), 0o755, secrets))
         self.assertTrue(pieces.is_secret("km-vpn-server/fed.psk", data, 0o600, secrets))
         # a key that changes in one store only (lost, made anew): linking again gives both a new one
-        fedmod.set_psk(config.Fleet.load(b).resolve_path, mine, fedmod.new_psk(), 1)
+        future = int(time.time()) + 1000
+        fedmod._put(config.Fleet.load(b).resolve_path, fedmod.PSK_FILE, mine, (base64.b64encode(os.urandom(32)).decode(), future, "0123456789abcdef"))
         self.assertEqual(TestManage.run_cli(self, "federate", a, b)[0], 0)
         again = fedmod.psks(config.Fleet.load(a).resolve_path)["other"]
         self.assertNotEqual(again, key)
         self.assertEqual(fedmod.psks(config.Fleet.load(b).resolve_path), {mine: again})
+        # newer than every key either store had (a clock that went back, a key from a card made later)
+        row = fedmod._lines(config.Fleet.load(a).resolve_path, fedmod.PSK_FILE)["other"]
+        self.assertGreater(int(row[1]), future)
+
+    def test_the_key_and_its_check_come_from_hkdf(self):
+        """HKDF-SHA256 (RFC 5869, test case 3), and two outputs of it from the shared secret: one for the key,
+        one for the check value, over both link keys and the ciphertext."""
+        self.assertEqual(fedmod._hkdf(b"\x0b" * 22, b"", 42).hex(), "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f"
+                                                                     "3c738d2d9d201395faa4b61a96c8")
+        secret, ct = b"s" * 32, b"c" * 1088
+        key, chk = fedmod.derive(secret, "B" * 43 + "=", "A" * 43 + "=", ct)
+        context = b"\0" + b"A" * 43 + b"=\0" + b"B" * 43 + b"=\0" + ct
+        self.assertEqual(base64.b64decode(key), fedmod._hkdf(secret, b"kiwi federation psk" + context))
+        self.assertEqual(chk, fedmod._hkdf(secret, b"kiwi federation check" + context, 8).hex())
+        self.assertNotEqual(base64.b64decode(key), secret)
+        self.assertEqual(fedmod.derive(secret, "A" * 43 + "=", "B" * 43 + "=", ct), (key, chk))     # the same from both sides
 
     def test_the_master_gives_the_link_its_key_and_keeps_no_copy_of_it(self):
         """start.sh's link part, run with stand-ins for wg, ip and iptables: the peer is set with the
@@ -6707,103 +6724,176 @@ class TestFederation(Base):
     def psk_of(self, path, partner):
         return fedmod.psks(config.Fleet.load(path).resolve_path).get(partner)
 
-    def test_two_operators_agree_on_a_pre_shared_key_without_sending_it(self):
-        """Between two operators the key never travels: a card carries the network's ML-KEM-768 public
-        key, the side that takes it encapsulates a key, and the ciphertext rides its card back with a
-        check of the key. The cards stay without a secret."""
+    def offer_of(self, path, partner):
+        return fedmod.offers(config.Fleet.load(path).resolve_path).get(partner)
+
+    def accept(self, side, card):
+        """`federate SIDE --accept CARD`, and what it said; "the same key" is said only when it is."""
+        rc, out, err = TestManage.run_cli(self, "federate", side, "--accept", card)
+        self.assertEqual(rc, 0, err)
+        if "holds the same pre-shared key" in out:
+            mine = os.path.basename(self.tmp)
+            self.assertEqual(self.psk_of(self.a_path, "other"),
+                             self.psk_of(self.b_path, mine), out)
+        return out
+
+    def exchange(self):
         a, b, other = self.two_fleets()
         self.other_seed(other)
         self.kem_or_skip(a)
-        mine = os.path.basename(self.tmp)
+        self.a_path, self.b_path = a, b
+        return a, b, other, os.path.basename(self.tmp)
+
+    def test_two_operators_agree_on_a_pre_shared_key_without_sending_it(self):
+        """Between two operators the key never travels: a card carries the network's ML-KEM-768 public
+        key, the side that takes it encapsulates a secret, and the ciphertext rides its card back. A key
+        made here goes to the master only once the partner's card shows it holds it too."""
+        a, b, other, mine = self.exchange()
         card = os.path.join(self.tmp, "mine.card.yaml")
         self.assertEqual(TestManage.run_cli(self, "federate", a, "--invite", card)[0], 0)
         invite = yaml.safe_load(util.read_text(card))
         self.assertEqual(len(base64.b64decode(invite["kem"])), 1206)
         self.assertNotIn("psk", invite)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "secrets", "federation")))     # the ML-KEM key is the seed's: nothing kept
-        rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", card)
-        self.assertEqual(rc, 0, err)
+        out = self.accept(b, card)
         self.assertIn("card now carries a new pre-shared key for %s" % mine, out)
-        key = self.psk_of(b, mine)
+        self.assertIn("Until %s has taken it, the link works without one" % mine, out)
+        key = self.offer_of(b, mine)
+        self.assertIsNone(self.psk_of(b, mine))                          # waiting: not on b's master yet
         answer = os.path.join(self.tmp, "other.card.yaml")
         theirs = yaml.safe_load(util.read_text(answer))
         self.assertEqual(list(theirs["psk"]), [invite["public_key"]])
-        self.assertEqual(sorted(theirs["psk"][invite["public_key"]]), ["check", "ct", "kem", "made"])
+        self.assertEqual(sorted(theirs["psk"][invite["public_key"]]["offer"]), ["check", "ct", "kem", "made"])
         self.assertNotIn(key, util.read_text(answer))
         self.assertNotIn("kem", util.read_text(os.path.join(other, fedmod.FILE)))      # federation.yaml keeps no card keys
-        rc, out, err = TestManage.run_cli(self, "federate", a, "--accept", answer)
-        self.assertEqual(rc, 0, err)
+        out = self.accept(a, answer)
         self.assertIn("card brought a new pre-shared key for the link", out)
-        self.assertEqual(self.psk_of(a, "other"), key)
-        for path in (card, answer):
+        self.assertEqual(self.psk_of(a, "other"), key)                    # a holds it, and b made it: a's master has it
+        mine_card = os.path.join(self.tmp, "%s.card.yaml" % mine)       # a's answer, beside b's card
+        self.assertIn("holds", yaml.safe_load(util.read_text(mine_card))["psk"][theirs["public_key"]])
+        out = self.accept(b, mine_card)
+        self.assertIn("%s took this network's new pre-shared key" % mine, out)
+        self.assertEqual((self.psk_of(b, mine), self.offer_of(b, mine)), (key, None))
+        for path in (card, answer, mine_card):
             self.assertNotIn(key, util.read_text(path))
-        # both say which key they hold: taken again, each confirms the other, nothing changes, no "again"
-        self.assertEqual(TestManage.run_cli(self, "federate", a, "--invite", card)[0], 0)
-        rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", card)
-        self.assertIn("%s holds the same pre-shared key for the link" % mine, out)
-        self.assertNotIn("again", out)
-        rc, out, err = TestManage.run_cli(self, "federate", a, "--accept", answer)
+        # both say which key they render: taken again, each confirms the other, nothing changes
+        out = self.accept(a, os.path.join(self.tmp, "other.card.yaml"))
         self.assertIn("other holds the same pre-shared key for the link", out)
-        self.assertNotIn("again", out)
+        self.assertNotIn("give", out.replace("give it to", ""))
         self.assertEqual((self.psk_of(a, "other"), self.psk_of(b, mine)), (key, key))
+        # a plain invitation shows nobody a network is linked with; one for a partner carries its part only
+        self.assertEqual(TestManage.run_cli(self, "federate", a, "--invite", card)[0], 0)
+        self.assertNotIn("psk", yaml.safe_load(util.read_text(card)))
+        self.assertEqual(TestManage.run_cli(self, "federate", a, "--invite", card, "--for", "other")[0], 0)
+        self.assertEqual(list(yaml.safe_load(util.read_text(card))["psk"]), [theirs["public_key"]])
+        rc, out, err = TestManage.run_cli(self, "federate", a, "--invite", card, "--for", "nobody")
+        self.assertIn("no linked network called nobody", err)
+
+    def test_a_key_the_partner_cannot_take_never_reaches_the_master(self):
+        """Second review: a key made for a partner whose OpenSSL has no ML-KEM waits, and the master renders
+        none: every apply keeps the link up, and one sentence says the link works without a key."""
+        a, b, other, mine = self.exchange()
+        card_b = os.path.join(self.tmp, "b.card.yaml")
+        self.assertEqual(TestManage.run_cli(self, "federate", b, "--invite", card_b)[0], 0)
+        out = self.accept(a, card_b)
+        self.assertIn("card now carries a new pre-shared key for other", out)
+        self.assertIsNone(self.psk_of(a, "other"))
+        h, ms, files = self.master_files(a)
+        self.assertNotIn("other", (files.get("km-vpn-server/fed.psk") or (b"", 0))[0].decode())
+
+        def old_openssl(args, cwd):
+            raise KiwiError("openssl %s: unsupported algorithm" % args[0])
+        with mock.patch.object(fedmod, "_openssl", old_openssl), mock.patch.dict(fedmod._PUBLIC, clear=True):
+            out = self.accept(b, os.path.join(self.tmp, "%s.card.yaml" % mine))
+            self.assertIn("the link with %s has no pre-shared key: this computer's OpenSSL has no ML-KEM" % mine, out)
+            self.assertEqual(TestManage.run_cli(self, "federate", b, "--invite", card_b)[0], 0)
+        out = self.accept(a, card_b)
+        self.assertIn("other cannot take a pre-shared key (its card carries no ML-KEM key", out)
+        self.assertIn("the link works without one", out)
+        self.assertIsNone(self.psk_of(a, "other"))
 
     def test_an_older_card_taken_again_keeps_the_links_key(self):
         """A card from before the key, or from an older kiwi-server, says nothing of it: the link keeps
         the key it has, and nothing asks for another round."""
-        a, b, other = self.two_fleets()
-        self.other_seed(other)
-        self.kem_or_skip(a)
-        mine = os.path.basename(self.tmp)
+        a, b, other, mine = self.exchange()
         card_a, card_b0 = os.path.join(self.tmp, "a.card.yaml"), os.path.join(self.tmp, "b0.card.yaml")
         self.assertEqual(TestManage.run_cli(self, "federate", a, "--invite", card_a)[0], 0)
         self.assertEqual(TestManage.run_cli(self, "federate", b, "--invite", card_b0)[0], 0)     # before any key
-        self.assertEqual(TestManage.run_cli(self, "federate", b, "--accept", card_a)[0], 0)
-        self.assertEqual(TestManage.run_cli(self, "federate", a, "--accept", os.path.join(self.tmp, "other.card.yaml"))[0], 0)
+        self.accept(b, card_a)
+        self.accept(a, os.path.join(self.tmp, "other.card.yaml"))
+        self.accept(b, os.path.join(self.tmp, "%s.card.yaml" % mine))
         key = self.psk_of(b, mine)
         self.assertEqual(self.psk_of(a, "other"), key)
         older = os.path.join(self.tmp, "older.card.yaml")
         write(older, yaml.safe_dump({k: v for k, v in yaml.safe_load(util.read_text(card_b0)).items() if k not in ("kem", "psk")}))
-        for side, path, partner, old in ((a, self.tmp, "other", card_b0), (a, self.tmp, "other", older), (b, other, mine, card_a)):
-            rc, out, err = TestManage.run_cli(self, "federate", side, "--accept", old)
-            self.assertEqual(rc, 0, err)
-            self.assertNotIn("again", out, old)
-            self.assertNotIn("no pre-shared key", out, old)
+        for side, partner, old in ((a, "other", card_b0), (a, "other", older), (b, mine, card_a)):
+            out = self.accept(side, old)
+            self.assertNotIn("card now carries", out, old)
+            self.assertIn("keeps its key", out, old)
             self.assertEqual(self.psk_of(side, partner), key, old)
 
     def test_a_key_made_for_another_key_of_this_network_is_never_taken(self):
         """ML-KEM never says no: opened with a key it was not made for, it gives 32 other bytes. A key on a
         card counts only when it was made for this network's ML-KEM key as it is (its fingerprint) and its
         check agrees; else this network makes a new one, and both end with one key."""
-        a, b, other = self.two_fleets()
-        self.other_seed(other)
-        self.kem_or_skip(a)
-        mine = os.path.basename(self.tmp)
+        a, b, other, mine = self.exchange()
         card_a = os.path.join(self.tmp, "a.card.yaml")
         self.assertEqual(TestManage.run_cli(self, "federate", a, "--invite", card_a)[0], 0)
-        self.assertEqual(TestManage.run_cli(self, "federate", b, "--accept", card_a)[0], 0)
+        self.accept(b, card_a)
         answer = os.path.join(self.tmp, "other.card.yaml")
         good = yaml.safe_load(util.read_text(answer))
         own = yaml.safe_load(util.read_text(card_a))["public_key"]
         fb = config.Fleet.load(b)
         stranger = fedmod.kem_public(b"a seed of a network nobody knows", fb.resolve_path)
-        _k, wrong_ct = fedmod.encapsulate(fb.resolve_path, stranger)
+        _s, wrong_ct = fedmod.encapsulate(fb.resolve_path, stranger)
         bad = os.path.join(self.tmp, "bad.card.yaml")
         for change, said in (({"kem": "0123456789abcdef"}, "made for another key of this network"),
                              ({"ct": wrong_ct}, "does not check out")):
             shutil.rmtree(os.path.join(self.tmp, "secrets", "federation"), ignore_errors=True)
             card = json.loads(json.dumps(good))
-            card["psk"][own].update(change)
+            card["psk"][own]["offer"].update(change)
             write(bad, yaml.safe_dump(card))
-            rc, out, err = TestManage.run_cli(self, "federate", a, "--accept", bad)
-            self.assertEqual(rc, 0, err)
+            out = self.accept(a, bad)
             self.assertIn(said, out)
             self.assertIn("card now carries a new pre-shared key for other", out)
-            self.assertNotEqual(self.psk_of(a, "other"), self.psk_of(b, mine))     # not the 32 other bytes: a key of its own
-        # its new key is newer: the other side takes it, and both hold one
-        rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", os.path.join(self.tmp, "%s.card.yaml" % mine))
-        self.assertEqual(rc, 0, err)
+            self.assertIsNone(self.psk_of(a, "other"))                           # not the 32 other bytes
+            self.assertNotEqual(self.offer_of(a, "other"), self.offer_of(b, mine))
+        # its new key is newer: the other side takes it, and the next card confirms it
+        out = self.accept(b, os.path.join(self.tmp, "%s.card.yaml" % mine))
         self.assertIn("brought a new pre-shared key", out)
+        out = self.accept(a, answer)
+        self.assertIn("took this network's new pre-shared key", out)
         self.assertEqual(self.psk_of(a, "other"), self.psk_of(b, mine))
+
+    def test_a_store_from_before_its_key_ends_with_one_key_on_both_sides(self):
+        """Second review: both made a key, a's newer; a's store goes back to before its key, and old and new
+        cards are taken in any order. A side's answer is written anew every time, "the same key" is said
+        only when both masters render the same one, and the exchange ends with one key."""
+        a, b, other, mine = self.exchange()
+        card_a, card_b = os.path.join(self.tmp, "a.card.yaml"), os.path.join(self.tmp, "b.card.yaml")
+        self.assertEqual(TestManage.run_cli(self, "federate", a, "--invite", card_a)[0], 0)
+        self.assertEqual(TestManage.run_cli(self, "federate", b, "--invite", card_b)[0], 0)
+        now = time.time()
+        with mock.patch.object(fedmod.time, "time", lambda: now + 100):
+            self.accept(a, card_b)                                   # a's key, the newer
+        with mock.patch.object(fedmod.time, "time", lambda: now):
+            self.accept(b, card_a)
+        answer_a, answer_b = os.path.join(self.tmp, "%s.card.yaml" % mine), os.path.join(self.tmp, "other.card.yaml")
+        old_a = os.path.join(self.tmp, "old-a.card.yaml")
+        shutil.copy(answer_a, old_a)                                 # carries a's key, made for b
+        shutil.rmtree(os.path.join(self.tmp, "secrets", "federation"))     # a's store from before its key
+        out = self.accept(a, answer_b)
+        self.assertIn("brought a new pre-shared key", out)
+        self.assertNotIn("offer", yaml.safe_load(util.read_text(answer_a))["psk"][yaml.safe_load(util.read_text(card_b))["public_key"]])
+        self.accept(b, old_a)                                        # the old one, with a key a no longer has
+        for _ in range(4):
+            if self.psk_of(a, "other") and self.psk_of(a, "other") == self.psk_of(b, mine):
+                break
+            self.accept(a, answer_b)
+            self.accept(b, answer_a)
+        self.assertIsNotNone(self.psk_of(a, "other"))
+        self.assertEqual(self.psk_of(a, "other"), self.psk_of(b, mine))
+        self.assertIn("holds the same pre-shared key", self.accept(a, answer_b))
 
     def test_cards_work_without_ml_kem_and_the_link_has_no_key(self):
         """OpenSSL older than 3.5 (Debian 12, Ubuntu 24.04) has no ML-KEM: the cards work as before, without
@@ -6841,27 +6931,24 @@ class TestFederation(Base):
 
     def test_two_operators_who_both_made_a_key_end_with_one(self):
         """Both invited and both took the other's invite: each made a key. The newer holds on both sides
-        once each has the other's card, and taking an older card again changes nothing."""
-        a, b, other = self.two_fleets()
-        self.other_seed(other)
-        self.kem_or_skip(a)
-        mine = os.path.basename(self.tmp)
+        once the answers went both ways, and taking an older card again changes nothing."""
+        a, b, other, mine = self.exchange()
         card_a, card_b = os.path.join(self.tmp, "a.card.yaml"), os.path.join(self.tmp, "b.card.yaml")
         self.assertEqual(TestManage.run_cli(self, "federate", a, "--invite", card_a)[0], 0)
         self.assertEqual(TestManage.run_cli(self, "federate", b, "--invite", card_b)[0], 0)
-        self.assertEqual(TestManage.run_cli(self, "federate", a, "--accept", card_b)[0], 0)
-        self.assertEqual(TestManage.run_cli(self, "federate", b, "--accept", card_a)[0], 0)
-        ka, kb = self.psk_of(a, "other"), self.psk_of(b, mine)
+        self.accept(a, card_b)
+        self.accept(b, card_a)
+        ka, kb = self.offer_of(a, "other"), self.offer_of(b, mine)
         self.assertNotEqual(ka, kb)
-        self.assertEqual(TestManage.run_cli(self, "federate", a, "--invite", card_a)[0], 0)
-        self.assertEqual(TestManage.run_cli(self, "federate", b, "--invite", card_b)[0], 0)
-        self.assertEqual(TestManage.run_cli(self, "federate", a, "--accept", card_b)[0], 0)
-        self.assertEqual(TestManage.run_cli(self, "federate", b, "--accept", card_a)[0], 0)
+        answer_a, answer_b = os.path.join(self.tmp, "%s.card.yaml" % mine), os.path.join(self.tmp, "other.card.yaml")
+        for _ in range(3):
+            self.accept(a, answer_b)
+            self.accept(b, answer_a)
         end = self.psk_of(a, "other")
         self.assertIn(end, (ka, kb))
         self.assertEqual(self.psk_of(b, mine), end)
         for side, card in ((a, card_b), (b, card_a)):
-            self.assertEqual(TestManage.run_cli(self, "federate", side, "--accept", card)[0], 0)
+            self.accept(side, card)
         self.assertEqual((self.psk_of(a, "other"), self.psk_of(b, mine)), (end, end))
 
     def test_a_card_is_taken_only_when_each_field_is_what_its_name_says(self):
@@ -18605,6 +18692,25 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("this is not a card", body)                                    # said on the page, nothing taken
         self.assertEqual(self.ask("/federation/card", {"card": "federation-card: 1"}, cookie=cookie)[0], 303)   # no token: nothing
         self.assertFalse([f for f in os.listdir(self.c.run) if f.startswith("tmp")])  # the pasted card is not kept
+        # an answer with a part of the link's pre-shared key for the partner: the page offers the card for it
+        key = "K" * 43 + "="
+        write(os.path.join(self.c.fleet_dir, "federation.yaml"), yaml.safe_dump(
+            {"other": {"endpoint": "198.51.100.9", "public_key": key, "mesh": "10.10.0.0/16"}}))
+        script = ("import os, sys\n"
+                  "a = sys.argv\n"
+                  "if a[1] == 'federate' and '--invite' in a:\n"
+                  "    open(a[a.index('--invite') + 1], 'w').write('federation-card: 1\\nfor: %s\\n' % (a[a.index('--for') + 1] if '--for' in a else '-'))\n"
+                  "if a[1] == 'federate' and '--accept' in a:\n"
+                  "    d = os.path.dirname(a[a.index('--accept') + 1])\n"
+                  "    open(os.path.join(d, 'mine.card.yaml'), 'w').write('psk:\\n  LINKKEY: {holds: {check: 0123456789abcdef, made: 1}}\\n')\n"
+                  "    print(':: other took the card')\n").replace("LINKKEY", key)
+        self.c.kiwi = [sys.executable, "-c", script]
+        status, body, _ = self.ask("/federation/card", {"card": "federation-card: 1\nname: other\n", "csrf": csrf}, cookie=cookie)
+        self.assertIn('href="/federation/card.yaml?for=other"', body)
+        self.assertIn("Download this network's card for other", body)
+        self.assertEqual(self.ask("/federation/card.yaml?for=other", cookie=cookie)[1], "federation-card: 1\nfor: other\n")
+        self.assertEqual(self.ask("/federation/card.yaml", cookie=cookie)[1], "federation-card: 1\nfor: -\n")
+        self.assertIn("no linked network called nobody", self.ask("/federation/card.yaml?for=nobody", cookie=cookie)[1])
 
     def test_a_part_moves_and_switches_from_the_page(self):
         """Move, keep ready and switch on a machine's page (the Services tab): the plan first, then a

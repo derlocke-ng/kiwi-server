@@ -1514,17 +1514,21 @@ class Control:
                          "mark": hashlib.sha256(pem.encode()).hexdigest()[:8] if pem else ""}
         return out
 
-    def federation_card(self):
+    def federation_card(self, partner=None):
         """This network's card for a network someone else runs (`federate --invite`): its master's
-        address, its link key (the public one), its mesh and its names. Nothing changes."""
+        address, its link key (the public one), its mesh and its names; for one linked network
+        (`partner`), its part of the link's pre-shared key as well. Nothing changes."""
         import shutil
         import tempfile
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
+        if partner is not None and partner not in self.federation():
+            raise KiwiError("no linked network called %s" % partner)
         tmp = tempfile.mkdtemp(dir=self.run)
         try:
             path = os.path.join(tmp, "card.yaml")
-            r = subprocess.run(list(self.kiwi) + ["federate", self.fleet_path, "--invite", path], capture_output=True, text=True,
+            r = subprocess.run(list(self.kiwi) + ["federate", self.fleet_path, "--invite", path]
+                               + (["--for", partner] if partner else []), capture_output=True, text=True,
                                stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
             if r.returncode or not os.path.isfile(path):
                 raise KiwiError((r.stderr.strip().splitlines() or ["the card could not be made"])[-1].replace("error: ", ""))
@@ -1553,6 +1557,7 @@ class Control:
                 if r.returncode:
                     raise KiwiError((r.stderr.strip().splitlines() or ["the card was not taken"])[-1].replace("error: ", ""))
                 said = [x.lstrip(": ").strip() for x in r.stdout.splitlines() if x.strip()]
+                self.answer_for = self._answer_for(tmp)
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
             self._keep_in_ram(fedmod.FILE)      # a first link made the file: it belongs with the fleet's files, encrypted on disk
@@ -1561,6 +1566,26 @@ class Control:
         self._gen += 1
         self.fleet_info(fresh=True)
         return said
+
+    answer_for = None       # the linked network whose card was taken last, when this network's answer carries a key part
+
+    def _answer_for(self, folder):
+        """The partner this network's answer (written beside the card it took) carries a part of the
+        link's pre-shared key for, or None: the page then offers that card for it."""
+        import glob
+        import yaml
+        from . import federation as fedmod
+        for path in glob.glob(os.path.join(folder, "*.card.yaml")):
+            if os.path.basename(path) == "partner.card.yaml":
+                continue
+            try:
+                keys = list((yaml.safe_load(util.read_text(path)) or {}).get("psk") or {})
+            except (OSError, yaml.YAMLError, AttributeError):
+                continue
+            for name, p in fedmod.partners(self.fleet_dir).items():
+                if p.get("public_key") in keys:
+                    return name
+        return None
 
     def _keep_in_ram(self, name):
         """A fleet file a command just made beside the others (the first federation.yaml): on a

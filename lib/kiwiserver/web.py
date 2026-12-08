@@ -1322,14 +1322,15 @@ time: <strong>what it has now is replaced.</strong> The part stops for a moment.
     "federation.html": """{% extends "base.html" %}{% block main %}
 <p><a href="/">← Home</a></p><h1>Linked networks</h1>
 <p class="muted">Other networks this one is linked to. Each reaches here only what is shared with it.</p>
-{% if said %}<div class="banner ok">{% for x in said %}{{ x }}{% if not loop.last %}<br>{% endif %}{% endfor %}</div>{% endif %}
+{% if said %}<div class="banner ok">{% for x in said %}{{ x }}{% if not loop.last %}<br>{% endif %}{% endfor %}
+{% if answer %}<p><a class="btn" href="/federation/card.yaml?for={{ answer | urlencode }}" download>Download this network's card for {{ answer }}</a></p>{% endif %}</div>{% endif %}
 <details{% if card_error %} open{% endif %}><summary>Link a new network</summary><div class="card">
 <p>Two networks link by giving each other their card. A card holds nothing secret: the master's address, its public
 link key, the network's addresses and the ending of its names.</p>
 <ol><li>Give the other network this network's card: <a class="btn" href="/federation/card.yaml" download>Download this network's card</a></li>
 <li>Take theirs: paste the text of their card here.</li>
 <li>They take yours the same way, on their control page.</li>
-<li>When the page says so after you took their card, give them this network's card once more: it then carries the
+<li>After you took their card, give them this network's card for them, which the page then offers: it carries the
 link's pre-shared key for them, encrypted so that only their network can open it.</li></ol>
 <form method="post" action="/federation/card">{{ tok }}
 <label for="card">The other network's card</label>
@@ -4702,7 +4703,7 @@ def make_app(control: Control):
         if not user(request):
             return login_page()
         try:
-            text = control.federation_card()
+            text = control.federation_card(request.query_params.get("for") or None)
         except KiwiError as e:
             return federation_page(request, card_error=str(e))
         return PlainTextResponse(text, headers={"Content-Disposition": 'attachment; filename="network.card.yaml"'})
@@ -4716,7 +4717,7 @@ def make_app(control: Control):
             said = control.take_card(card, user=u)
         except KiwiError as e:
             return federation_page(request, card_error=str(e))
-        return federation_page(request, said=said)
+        return federation_page(request, said=said, answer=getattr(control, "answer_for", None))
 
     @app.post("/federation")
     async def federation_do(request: Request):

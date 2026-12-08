@@ -6916,45 +6916,57 @@ def _alias_certs(signer, owner, seen, signer_name):
 
 
 def _take_psk(fleet, entry, them, theirs, kem, cts):
-    """The link's pre-shared key after a partner's card (federation.take), said in words. True when
-    this network's card is written again: it carries a key the partner does not hold yet."""
+    """The link's pre-shared key after a partner's card (federation.take), said in words: what changed,
+    and what the other side has to do, once."""
     try:
         how, why = fedmod.take(fleet.resolve_path, fleet.seed(), entry["public_key"], them, theirs["public_key"], kem,
                                (cts or {}).get(entry["public_key"]))
     except (KiwiError, OSError) as e:          # (take itself never fails; the seed could)
         how, why = "none", str(e)
-    if how == "taken":
-        util.say("%s's card brought a new pre-shared key for the link: it holds once both masters are applied" % them)
+    works = "with the key it has" if fedmod.psks(fleet.resolve_path).get(them) else "without one"
+    if why and how in ("made", "kept", "same"):
+        util.say("%s's card: %s" % (them, why))
+    if how == "confirmed":
+        util.say("%s took this network's new pre-shared key for the link: it holds once both masters are applied" % them)
+    elif how == "taken":
+        util.say("%s's card brought a new pre-shared key for the link: give %s this network's card (it says this network "
+                 "holds it), and apply both masters once %s has taken it" % (them, them, them))
     elif how == "made":
-        if why:
-            util.say("%s's card: %s" % (them, why))
         util.say("this network's card now carries a new pre-shared key for %s, encrypted so that only %s can open it "
-                 "(ML-KEM-768): give %s this network's card again, and apply both masters once %s has taken it"
-                 % (them, them, them, them))
+                 "(ML-KEM-768): give %s this network's card. Until %s has taken it, the link works %s"
+                 % (them, them, them, them, works))
     elif how == "same":
         util.say("%s holds the same pre-shared key for the link as this network" % them)
-    elif how == "differs":
-        util.say("%s holds an older pre-shared key for the link: it takes this network's card to have the newer one" % them)
-    elif how == "none":
+    elif how == "unconfirmed":
+        util.say("%s has not taken this network's card yet: the link's key holds once it has, and both masters are applied" % them)
+    elif how == "waiting" and why:
+        util.say("%s cannot take a pre-shared key (%s): the link works %s" % (them, why, works))
+    elif how == "waiting":
+        util.say("%s has not taken this network's new pre-shared key yet: until it has, the link works %s" % (them, works))
+    elif how == "kept":
+        util.say("%s's card shows no pre-shared key for the link, or an older one (a card from before it?): the link "
+                 "keeps its key" % them)
+    else:
         util.say("the link with %s has no pre-shared key: %s" % (them, why))
-    elif why:
-        util.say("%s's card: %s; the link keeps its pre-shared key" % (them, why))
-    return how in ("made", "differs")
+    return how
 
 
 def cmd_federate(args):
     """Link two networks this computer holds both fleets of: each master's link key, address,
     mesh and DNS into the other's federation.yaml. What each shares stays empty until written.
-    Between two operators: --invite writes this network's card for the other one, --accept
-    takes theirs (and writes this network's card for them, when there is none yet)."""
+    Between two operators: --invite writes this network's card for the other one (--for: for one
+    partner, with its part of the link's pre-shared key), --accept takes theirs and writes this
+    network's card for them."""
     if args.ca:
         return _partner_ca(args)
+    if getattr(args, "for_partner", None) and not args.invite:
+        raise KiwiError("--for goes with --invite: the card for one linked network")
     if args.invite or args.accept:
         if args.other:
             raise KiwiError("--invite and --accept take one fleet file: the other network is the card")
         import yaml
         fleet, name, entry = _federation_side(args, args.fleet)
-        made = False
+        partner = None
         if args.accept:
             try:
                 raw = yaml.safe_load(util.read_text(args.accept)) or {}
@@ -6975,15 +6987,22 @@ def cmd_federate(args):
                      % (them, name, os.path.join(fleet.dir, fedmod.FILE)))
             if requests and (seen or {}).get("domain"):
                 _sign_requests(fleet, name, them, seen["domain"], requests, os.path.dirname(os.path.abspath(args.accept)))
-            made = _take_psk(fleet, entry, them, theirs, kem, cts)
+            _take_psk(fleet, entry, them, theirs, kem, cts)
+            partner = them
+        elif getattr(args, "for_partner", None):
+            partner = args.for_partner
+            if partner not in fedmod.partners(fleet.dir):
+                raise KiwiError("no linked network called %s (%s)" % (partner, ", ".join(sorted(fedmod.partners(fleet.dir))) or "none"))
         out = args.invite or os.path.join(os.path.dirname(os.path.abspath(args.accept)), "%s.card.yaml" % name)
-        if args.invite or made or not os.path.isfile(out):
-            keys = fedmod.card_keys(fleet.resolve_path, fleet.seed(), entry["public_key"], fedmod.partners(fleet.dir))
-            if not keys.get("kem"):
-                util.warn("%s: the card carries no ML-KEM key, so a link made with it has no pre-shared key" % fedmod.NO_MLKEM)
-            util.write_text(out, fedmod.card_text(name, entry, _alias_requests(fleet), keys), 0o644)
-            util.say("%s's card: %s. The other network's operator takes it with: kiwi-server federate THEIR-FLEET --accept %s"
-                     % (name, out, os.path.basename(out)))
+        # written every time, an answer too: one from before could carry a key that is gone
+        found = fedmod.partners(fleet.dir)
+        keys = fedmod.card_keys(fleet.resolve_path, fleet.seed(), partner,
+                                (found.get(partner) or {}).get("public_key") if partner else None)
+        if not keys.get("kem"):
+            util.warn("%s: the card carries no ML-KEM key, so a link made with it has no pre-shared key" % fedmod.NO_MLKEM)
+        util.write_text(out, fedmod.card_text(name, entry, _alias_requests(fleet), keys), 0o644)
+        util.say("%s's card: %s. The other network's operator takes it with: kiwi-server federate THEIR-FLEET --accept %s"
+                 % (name, out, os.path.basename(out)))
         return
     if not args.other:
         raise KiwiError("federate FLEET OTHER-FLEET, or FLEET --invite CARD / FLEET --accept CARD")
@@ -7000,7 +7019,7 @@ def cmd_federate(args):
     _say_seen(na, seen_a)
     _alias_certs(fa, fb, seen_b, na)        # a translated partner's names, signed by the CA of the side that uses them
     _alias_certs(fb, fa, seen_a, nb)
-    if fedmod.pair(fa.resolve_path, na, fb.resolve_path, nb):
+    if fedmod.pair(fa.resolve_path, na, ea["public_key"], fb.resolve_path, nb, eb["public_key"]):
         util.say("%s and %s have a pre-shared key on their link now, in both secret stores: it holds once both masters are "
                  "applied (the link is down between the two applies)" % (na, nb))
     try:
@@ -7847,7 +7866,7 @@ USAGE = """kiwi-server — scripts, configs and unattended ISOs for Kiwi Network
   kiwi-server compliance <fleet> [--lang de|en] [--out DIR | --zip FILE]
                                                 documents for audits, as drafts: measures, record of processing, crypto, backups
   kiwi-server federate <fleet> <other fleet>    link two networks (then share with: access)
-  kiwi-server federate <fleet> --invite|--accept CARD
+  kiwi-server federate <fleet> --invite|--accept CARD [--for PARTNER]
                                                 the same between two operators, by cards
   kiwi-server federate <fleet> --ca PARTNER     a linked network's CA, for your devices to import
   kiwi-server access <fleet> [who] [what…]      who on the VPN may reach what: groups and linked networks
@@ -8202,6 +8221,8 @@ def build_parser():
     s = sub("federate", cmd_federate); s.add_argument("fleet"); s.add_argument("other", nargs="?", help="the partner network's fleet file")
     s.add_argument("--invite", metavar="CARD", help="write this network's card for a partner run by someone else")
     s.add_argument("--accept", metavar="CARD", help="take a partner's card (and write this network's for them)")
+    s.add_argument("--for", dest="for_partner", metavar="PARTNER",
+                   help="with --invite: the card for this linked network, with what it needs of the link's pre-shared key")
     s.add_argument("--exit", nargs="?", const=True, metavar="GROUPS",
                    help="the first network leaves to the internet through the second, over the link; with GROUPS "
                         "(family,phones): only those VPN groups do, the others by their own master")

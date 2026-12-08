@@ -281,20 +281,27 @@ def field_problems(name, spec, card=True):
     psk = spec.get("psk")
     if not unset(psk, {}) and (not isinstance(psk, dict) or any(
             not _KEY.fullmatch(k if isinstance(k, str) else "") or not _psk_entry(v) for k, v in psk.items())):
-        bad.append("psk is not {a link key: {check, made, kem and ct}}")
+        bad.append("psk is not {a link key: {holds: {check, made}, offer: {kem, ct, check, made}}}")
     return bad
 
 
 def _psk_entry(e):
-    """Is this a card's word on one link's pre-shared key: its check, when it was made, and the
-    fingerprint and ML-KEM-768 ciphertext of a key made for the partner?"""
+    """Is this a card's word on one link's pre-shared key: {holds: {check, made}} of the key its master
+    renders, {offer: {kem, ct, check, made}} of a key made for the partner, or both?"""
     hex16 = re.compile(r"[0-9a-f]{16}")
-    if not isinstance(e, dict) or set(e) - {"check", "made", "kem", "ct"} or not isinstance(e.get("check"), str):
+
+    def part(x, keys):
+        return (isinstance(x, dict) and set(x) == set(keys) and isinstance(x.get("check"), str) and bool(hex16.fullmatch(x["check"]))
+                and type(x.get("made")) is int and x["made"] >= 0)
+    if not isinstance(e, dict) or not e or set(e) - {"holds", "offer"}:
         return False
-    if not hex16.fullmatch(e["check"]) or type(e.get("made")) is not int or e["made"] < 0:
+    if "holds" in e and not part(e["holds"], ("check", "made")):
         return False
-    if "ct" in e or "kem" in e:
-        return isinstance(e.get("kem"), str) and bool(hex16.fullmatch(e["kem"])) and _decoded(e.get("ct")) == 1088
+    if "offer" in e:
+        o = e["offer"]
+        if not part(o, ("check", "made", "kem", "ct")) or not isinstance(o.get("kem"), str) or not hex16.fullmatch(o["kem"]):
+            return False
+        return _decoded(o.get("ct")) == 1088
     return True
 
 
@@ -534,18 +541,21 @@ def set_flag(fleet_dir, partner, key, on):
 # ---- the link's pre-shared key ------------------------------------------------------------
 # WireGuard mixes a pre-shared key into every handshake besides Curve25519: a recorded link stays
 # safe against a future quantum computer as long as that key never travelled a classic-only way.
-# One per partner, in the secret store; the master's vpn-server reads the file (federation_psk).
-# One operator (`federate A B`) writes it into both stores. Between two operators it never travels:
-# each card carries this network's ML-KEM-768 public key (`kem`, derived from the fleet's seed), and
-# the side that takes a card encapsulates a key to it; the ciphertext rides its own card back
-# (`psk`, by the partner's link key), with the time the key was made and a check value of it. Both
-# are public: the cards stay without a secret. A newer key replaces an older one, never the reverse.
-PSK_FILE = "secrets/federation/psk"         # "<partner> <key> <made>" per line: what the master reads
-SENT_FILE = "secrets/federation/sent"       # "<partner> <its kem's fingerprint> <ciphertext>": made here
-_HEADS = {PSK_FILE: "the pre-shared key of each linked network's link: <partner> <key> <made> (kiwi-server federate)",
-          SENT_FILE: "the pre-shared keys made here, encrypted for each partner: <partner> <its kem's fingerprint> <ciphertext>"}
+# One per partner, in the secret store. Only a key both sides hold goes to the master
+# (secrets/federation/psk, the vpn-server's federation_psk); a key made here waits in
+# secrets/federation/offer until the partner's card shows it holds it too.
+# One operator (`federate A B`) writes one key into both stores. Between two operators it never
+# travels: each card carries the network's ML-KEM-768 public key (`kem`, derived from the fleet's
+# seed), the side that takes a card encapsulates a secret to it, and the ciphertext rides its card
+# back (`offer`), only on the card for that partner. Both sides derive the key and a check value from
+# the secret with HKDF; a card says the check of the key its network holds (`holds`). A newer key
+# replaces an older one, never the reverse.
+PSK_FILE = "secrets/federation/psk"         # "<partner> <key> <made> <check>": what the master reads
+OFFER_FILE = "secrets/federation/offer"     # "<partner> <key> <made> <check> <its kem's fingerprint> <ciphertext>"
+_HEADS = {PSK_FILE: "the pre-shared key both sides of each link hold: <partner> <key> <made> <check> (kiwi-server federate)",
+          OFFER_FILE: "pre-shared keys made here that a partner has not taken yet: <partner> <key> <made> <check> "
+                      "<its kem's fingerprint> <ciphertext>"}
 _KEM_LABEL = b"kiwi-server federation ML-KEM-768 1"
-_CHECK_LABEL = b"kiwi-server federation pre-shared key check 1"
 # PKCS#8 of an ML-KEM-768 private key in its seed form (64 bytes follow): what OpenSSL 3.5 reads
 _KEM_DER = bytes.fromhex("3054020100300b0609608648016503040402" "0442" "8040")
 NO_MLKEM = "this computer's OpenSSL has no ML-KEM (3.5 or newer has it)"
@@ -557,7 +567,7 @@ def _lines(resolve, rel):
     if os.path.isfile(p):
         for line in util.read_text(p).splitlines():
             f = line.split()
-            if len(f) >= 2 and not f[0].startswith("#"):
+            if len(f) >= 4 and not f[0].startswith("#"):
                 out[f[0]] = f[1:]
     return out
 
@@ -567,58 +577,75 @@ def _write_lines(resolve, rel, rows):
     util.write_text(resolve(rel), text, 0o600)
 
 
+def _put(resolve, rel, partner, row):
+    rows = _lines(resolve, rel)
+    if row is None:
+        if partner not in rows:
+            return
+        del rows[partner]
+    else:
+        rows[partner] = [str(x) for x in row]
+    _write_lines(resolve, rel, rows)
+
+
+def _key(row):
+    """(key, made, check) of a row, or None."""
+    if not row:
+        return None
+    try:
+        return row[0], int(row[1]), row[2]
+    except (IndexError, ValueError):
+        return None
+
+
 def psks(resolve):
-    """{partner: pre-shared key} of this network's links. `resolve`: the fleet's resolve_path."""
+    """{partner: pre-shared key} the master renders: the keys both sides of a link hold."""
     return {k: v[0] for k, v in _lines(resolve, PSK_FILE).items()}
 
 
-def _made(row):
-    try:
-        return int(row[1])
-    except (IndexError, ValueError, TypeError):
-        return 0
+def offers(resolve):
+    """{partner: pre-shared key} made here that the partner has not taken yet (never rendered)."""
+    return {k: v[0] for k, v in _lines(resolve, OFFER_FILE).items()}
 
 
-def set_psk(resolve, partner, key, made, sent=None):
-    """One partner's pre-shared key and when it was made (seconds); `sent`: (fingerprint, ciphertext)
-    when this network made it for a card, None when it was given (by the partner's card, or by
-    `federate A B`)."""
-    rows = _lines(resolve, PSK_FILE)
-    rows[partner] = [key, str(int(made))]
-    _write_lines(resolve, PSK_FILE, rows)
-    out = _lines(resolve, SENT_FILE)
-    if sent:
-        out[partner] = list(sent)
-    elif partner not in out:
-        return
-    else:
-        del out[partner]
-    _write_lines(resolve, SENT_FILE, out)
+def _hkdf(secret, info, length=32):
+    """HKDF-SHA256 (RFC 5869), no salt."""
+    prk = hmac.new(b"\0" * 32, secret, hashlib.sha256).digest()
+    out, block, i = b"", b"", 1
+    while len(out) < length:
+        block = hmac.new(prk, block + info + bytes([i]), hashlib.sha256).digest()
+        out += block
+        i += 1
+    return out[:length]
 
 
-def new_psk():
-    return base64.b64encode(os.urandom(32)).decode()
+def derive(secret, link_a, link_b, ciphertext=b""):
+    """(pre-shared key, check) from a shared secret: HKDF over both link keys and the ciphertext, one
+    output for the key ("kiwi federation psk") and one for the check value ("kiwi federation check").
+    The check says which key a network holds and gives nothing of it away."""
+    a, b = sorted((str(link_a), str(link_b)))
+    context = b"\0" + a.encode() + b"\0" + b.encode() + b"\0" + ciphertext
+    key = base64.b64encode(_hkdf(secret, b"kiwi federation psk" + context)).decode()
+    return key, _hkdf(secret, b"kiwi federation check" + context, 8).hex()
 
 
-def pair(resolve_a, name_a, resolve_b, name_b):
-    """`federate A B`: one pre-shared key in both stores, the one they share when they share one.
+def _newest(resolve_list, partner_list):
+    return max([0] + [(_key(_lines(r, rel).get(p)) or (0, 0))[1]
+                      for r, p in zip(resolve_list, partner_list) for rel in (PSK_FILE, OFFER_FILE)])
+
+
+def pair(resolve_a, name_a, link_a, resolve_b, name_b, link_b):
+    """`federate A B`: one pre-shared key in both stores, the one they hold when they hold the same.
     True when it is new."""
     a, b = psks(resolve_a).get(name_b), psks(resolve_b).get(name_a)
     if a and a == b:
         return False
-    key, made = new_psk(), int(time.time())
-    set_psk(resolve_a, name_b, key, made)
-    set_psk(resolve_b, name_a, key, made)
+    made = max(int(time.time()), _newest((resolve_a, resolve_b), (name_b, name_a)) + 1)
+    key, chk = derive(os.urandom(32), link_a, link_b)
+    for resolve, partner in ((resolve_a, name_b), (resolve_b, name_a)):
+        _put(resolve, PSK_FILE, partner, (key, made, chk))
+        _put(resolve, OFFER_FILE, partner, None)
     return True
-
-
-def check(key, link_a, link_b):
-    """What both sides compute from the link's pre-shared key and the two link keys: on a card it says
-    which key that network holds, and that a key it made arrived whole. It gives nothing of the key
-    away."""
-    a, b = sorted((str(link_a), str(link_b)))
-    msg = _CHECK_LABEL + b"\0" + a.encode() + b"\0" + b.encode()
-    return hmac.new(base64.b64decode(key), msg, hashlib.sha256).hexdigest()[:16]
 
 
 def _openssl(args, cwd):
@@ -680,20 +707,20 @@ def fingerprint(kem):
 
 
 def encapsulate(resolve, kem):
-    """(pre-shared key, ciphertext) for the holder of the ML-KEM public key `kem`, both base64."""
+    """(shared secret, ciphertext) for the holder of the ML-KEM public key `kem`: bytes, base64."""
     tmp = _scratch(resolve)
     try:
         with open(os.path.join(tmp, "pub.der"), "wb") as fh:
             fh.write(base64.b64decode(kem))
         _openssl(["pkeyutl", "-encap", "-pubin", "-inkey", "pub.der", "-keyform", "DER", "-out", "ct", "-secret", "ss"], tmp)
         with open(os.path.join(tmp, "ss"), "rb") as fh, open(os.path.join(tmp, "ct"), "rb") as ct:
-            return base64.b64encode(fh.read()).decode(), base64.b64encode(ct.read()).decode()
+            return fh.read(), base64.b64encode(ct.read()).decode()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 def decapsulate(seed, resolve, ciphertext):
-    """The key a partner encapsulated to this network's ML-KEM key. ML-KEM never says no: with a key
+    """The secret a partner encapsulated to this network's ML-KEM key. ML-KEM never says no: with a key
     it was not made for it gives other bytes, so what it gives counts only when its check agrees."""
     tmp = _scratch(resolve)
     try:
@@ -703,83 +730,99 @@ def decapsulate(seed, resolve, ciphertext):
         with open(os.path.join(tmp, "ss"), "rb") as fh:
             ss = fh.read()
         if len(ss) != 32:
-            raise KiwiError("not a key of 32 bytes")
-        return base64.b64encode(ss).decode()
+            raise KiwiError("not a secret of 32 bytes")
+        return ss
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def card_keys(resolve, seed, own_key, found):
-    """What this network's card carries for the pre-shared keys: {kem, psk: {partner's link key: {check,
-    made, and kem and ct when this network made it}}}. Never fails: without ML-KEM there is no kem."""
+def card_keys(resolve, seed, partner=None, their_key=None):
+    """What this network's card carries for the pre-shared keys: its ML-KEM key, and for the one partner
+    the card is for (none on a plain invitation: a card does not show who a network is linked with)
+    {their link key: {holds: {check, made} of the key the master renders, offer: {kem, ct, check, made}
+    of a key made here that they have not taken}}. Never fails."""
     out = {}
     kem = kem_public(seed, resolve)
     if kem:
         out["kem"] = kem
-    rows, sent, psk = _lines(resolve, PSK_FILE), _lines(resolve, SENT_FILE), {}
-    for name, p in found.items():
-        their = p.get("public_key")
-        if not their or name not in rows:
-            continue
-        e = {"check": check(rows[name][0], own_key, their), "made": _made(rows[name])}
-        if len(sent.get(name) or []) == 2:
-            e["kem"], e["ct"] = sent[name]
-        psk[their] = e
-    if psk:
-        out["psk"] = dict(sorted(psk.items()))
+    if partner and their_key:
+        e = {}
+        held, offer = _key(_lines(resolve, PSK_FILE).get(partner)), _lines(resolve, OFFER_FILE).get(partner)
+        if held:
+            e["holds"] = {"check": held[2], "made": held[1]}
+        if offer and len(offer) == 5 and _key(offer):
+            e["offer"] = {"kem": offer[3], "ct": offer[4], "check": offer[2], "made": int(offer[1])}
+        if e:
+            out["psk"] = {their_key: e}
     return out
 
 
 def take(resolve, seed, own_key, partner, their_key, kem, entry):
     """The link's pre-shared key after a partner's card. `entry`: what the card says for this network
     (card_keys' psk[own link key]), `kem`: the partner's ML-KEM key. Returns (what, why):
-      "taken"   the card brought a newer key that checks out: this network holds it now
-      "made"    this network made a new one, which its card carries
-      "same"    both hold the same key, as the card's check says
-      "kept"    the link keeps its key: the card is older than it, or says nothing of it
-      "differs" the partner holds an older key; this network's card carries the newer one
-      "none"    no key, and `why` says why
+      "confirmed" the card shows the partner holds the key made here: the master renders it from now on
+      "taken"     the card brought a newer key that checks out: both hold it, the master renders it
+      "made"      a new key waits for the partner (this network's card carries it); the master keeps
+                  what it has
+      "same"      both masters render the same key, as the card's check says
+      "unconfirmed" this network took the partner's key before; the partner has not seen its card yet
+      "waiting"   a key made here waits for the partner; `why` says why, when it cannot take it
+      "kept"      the card shows no key or an older one (a card from before it?): the master keeps its key
+      "none"      no key on this link, and `why` says why
     `why`, besides: why a key on the card was not taken. Never fails."""
     entry = entry if isinstance(entry, dict) else {}
-    row = _lines(resolve, PSK_FILE).get(partner)
-    have, have_made = (row[0], _made(row)) if row else (None, 0)
-    sent = _lines(resolve, SENT_FILE).get(partner)
-    maker = own_key if sent else their_key
-    theirs, e_made = entry.get("check"), int(entry.get("made") or 0)
-    mine = check(have, own_key, their_key) if have else None
+    held = _key(_lines(resolve, PSK_FILE).get(partner))      # what the master renders
+    offer = _key(_lines(resolve, OFFER_FILE).get(partner))   # made here, not taken yet
+    holds = entry.get("holds") if isinstance(entry.get("holds"), dict) else {}
+    theirs = entry.get("offer") if isinstance(entry.get("offer"), dict) else {}
+    their_made = int(holds.get("made") or 0)
+    no_kem = "its card carries no ML-KEM key (an older kiwi-server, or an OpenSSL older than 3.5)"
     why = ""
-    if entry.get("ct"):
+    if offer and holds.get("check") == offer[2]:              # they took the key made here
+        _put(resolve, PSK_FILE, partner, offer)
+        _put(resolve, OFFER_FILE, partner, None)
+        return "confirmed", ""
+    newest = max([k[1] for k in (held, offer) if k] or [0])
+    if theirs:
         ours = kem_public(seed, resolve)
         got = None
         if not ours:
             why = "%s to open the key on its card" % NO_MLKEM
-        elif entry.get("kem") != fingerprint(ours):
+        elif theirs.get("kem") != fingerprint(ours):
             why = "the key on its card was made for another key of this network (its seed changed since)"
         else:
             try:
-                got = decapsulate(seed, resolve, entry["ct"])
-            except (KiwiError, OSError) as e:
+                ct = theirs["ct"]
+                got = derive(decapsulate(seed, resolve, ct), own_key, their_key, base64.b64decode(ct))
+            except (KiwiError, OSError, ValueError) as e:
                 why = "the key on its card could not be opened: %s" % e
-            if got and check(got, own_key, their_key) != theirs:
+            if got and got[1] != theirs.get("check"):
                 got, why = None, "the key on its card does not check out (made for another key of this network)"
-        if got:
-            if got == have:
-                return "same", ""
-            if not have or (e_made, their_key) > (have_made, maker):
-                set_psk(resolve, partner, got, e_made)
-                return "taken", ""
-            return ("same" if theirs == mine else "kept"), ""          # an older card: the newer key holds
-    if have and theirs and theirs == mine:
+        made = int(theirs.get("made") or 0)
+        if got and held and held[0] == got[0] and holds.get("check") != held[2]:
+            return "unconfirmed", ""                          # taken before: it has not seen this network's card yet
+        if got and not (held and held[0] == got[0]) and (made, their_key) > (newest, own_key):
+            _put(resolve, PSK_FILE, partner, (got[0], made, got[1]))
+            _put(resolve, OFFER_FILE, partner, None)
+            return "taken", ""
+    if held and holds.get("check") == held[2]:
         return "same", why
-    if have and (not theirs or (e_made, their_key) < (have_made, maker)):
-        return ("differs" if theirs else "kept"), why       # an older card, or one that says nothing of the key
+    if offer and not kem:
+        return "waiting", no_kem                              # it cannot take the key made here
+    if offer and their_made <= offer[1]:
+        return "waiting", why                                 # it holds none, or an older one: it takes this one
+    if held and not offer and their_made <= held[1]:
+        return "kept", why                                    # a card from before the key, or one that lost it
+    # none here, or it holds a newer key that this network could not take: a new one, newer than all
     if not kem:
-        return ("kept" if have else "none"), why or "its card carries no ML-KEM key (an older kiwi-server, or an OpenSSL older than 3.5)"
+        return ("kept" if held else "none"), why or no_kem
     if not kem_public(seed, resolve):
-        return ("kept" if have else "none"), NO_MLKEM
+        return ("kept" if held else "none"), NO_MLKEM
     try:
-        key, ciphertext = encapsulate(resolve, kem)
-        set_psk(resolve, partner, key, max(int(time.time()), e_made + 1, have_made + 1), (fingerprint(kem), ciphertext))
+        secret, ciphertext = encapsulate(resolve, kem)
     except (KiwiError, OSError) as e:
-        return ("kept" if have else "none"), "no key could be made: %s" % e
+        return ("kept" if held else "none"), "no key could be made: %s" % e
+    key, chk = derive(secret, own_key, their_key, base64.b64decode(ciphertext))
+    made = max(int(time.time()), their_made + 1, int(theirs.get("made") or 0) + 1, newest + 1)
+    _put(resolve, OFFER_FILE, partner, (key, made, chk, fingerprint(kem), ciphertext))
     return "made", why

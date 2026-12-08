@@ -2491,6 +2491,7 @@ class AccessDialog(Area):
                 else:
                     reach += ["%s.%s" % (s, m["name"]) for s, row in svc.items() if row.get_active()]
             reach += [e for e in r["extra"].get_text().split() if e not in reach]
+            reach = accessmod.from_ticks(reach, [m["name"] for m in self.machines])
         return reach, {k: row.get_active() for k, row in r["flags"].items()}
 
     def show_key(self, what, person):
@@ -3713,7 +3714,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
         break
 # the network's areas (the sidebar) and the Machines table: the same list and the same table as the
 # control page's, from kiwiserver's plain modules
-from kiwiserver import addflow, areas as areasmod, machtable  # noqa: E402
+from kiwiserver import access as accessmod, addflow, areas as areasmod, machtable  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 # The job strip with the filling kiwi, and the output pane: kiwi-template's kit (gui/kit/, a copy
 # pinned in VENDORED, never edited here). Without it the app keeps its plain progress bar.

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Every node stays every node when Access rules are saved.** A new network's guests reach `nodes`
+  (every node, also ones added later). Saving Access rules on the page or in the app wrote today's node
+  names in its place, so a node added later was out of the guests' reach (lab, 8 Dec 2026). The word now
+  stays in the field for what the ticks do not show, and stays in the fleet while every node is ticked;
+  with one unticked, the ticked ones are saved by name.
 - **Two masters: the exit per group** (docs/design/two-masters.md). A VPN group names the master its
   Internet goes through (`vpn-server.groups.NAME.exit`, `kiwi-server access FLEET GROUP --exit MASTER`);
   without it, the network's first master. A phone's one config lists that master first (its address

@@ -24,7 +24,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 
 from . import addflow
 from .areas import ICONS, NAV
-from . import VERSION, access as accessmod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util
+from . import VERSION, access as accessmod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
 from . import store as storemod
 from .control import ACTIONS, HOST, Control
 
@@ -1189,6 +1189,7 @@ Away from home they do not open: a master gives your devices the VPN.</p></div>{
 <a href="#add-computer">Add a computer</a> does it all: the connection, and only the network's names asked through it.</p>{% endif %}
 <form method="post" action="/devices/download">{{ tok }}<input type="hidden" name="name" value="{{ shown }}"><button>Download {{ shown }}.conf</button></form>
 <p class="warn small">Whoever has this code or file is on your VPN as this device. Do not send it around.</p></div>{% endif %}
+{% if own %}<div class="card">{% if through %}<p class="banner ok">{{ through }}.</p>{% endif %}<p>{{ own }}</p></div>{% endif %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 <h2>Add a phone or laptop</h2><form method="post" action="/devices/add" class="card">{{ tok }}
 <label for="n">Name</label><input id="n" name="name" placeholder="annas-phone" pattern="[a-z0-9][a-z0-9-]*" required>
@@ -1218,7 +1219,7 @@ href="/devices?q={{ toggled(t.q, "site", x)|urlencode }}" title="Show only this 
 {% for d in g.devices %}<tr><td><b>{{ d.name }}</b></td><td class="w2">{{ d.group or "-" }}</td><td class="w2">{% if d.places %}{% for p in d.places %}<code class="sm">{{ p.address or "-" }}</code> <span class="sm">{{ p.master }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}<code class="sm">{{ d.address or "-" }}</code>{% endif %}</td>
 <td class="w3">{{ "Only the network" if d.split else "Everything" }}{% if d.internet %} <span class="sm" title="Its Internet goes through {{ d.internet }}: the first master in its config">through {{ d.internet }}</span>{% endif %}
 <button class="sm" name="name" value="{{ d.name }}" formaction="/devices/through" title="{{ "Everything through the VPN" if d.split else "Only the network through the VPN" }}"
-onclick="return confirm('{{ ("Everything of " ~ d.name ~ " through the VPN?") if d.split else ("Only the network through the VPN of " ~ d.name ~ ", its own Internet otherwise?") }} It needs its new QR code or file afterwards.')">Change</button></td>
+onclick="return confirm('{{ ("Everything of " ~ d.name ~ " through the VPN?") if d.split else ("Only the network through the VPN of " ~ d.name ~ ", its own Internet otherwise?") }}{{ "" if d.own_key else " It needs its new QR code or file afterwards." }}')">Change</button></td>
 <td class="acts"><button name="name" value="{{ d.name }}" formaction="/devices/show">QR code</button>
 <button name="name" value="{{ d.name }}" formaction="/devices/remove" onclick="return confirm('Take '+this.value+' off the VPN? Its connection stops working at once.')">Remove</button></td></tr>
 {% endfor %}</tbody></table></div>{% endfor %}</form>{% endif %}{% endif %}
@@ -3603,6 +3604,27 @@ def make_app(control: Control):
         control.audit(u, "logins shown", hosts=[name])
         return JSONResponse({"host": name, "logins": found}, headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/hosts/{name}/snapshots")
+    def api_snapshots(request: Request, name: str):
+        """What a machine's backups hold, for "Bring something back" in the Android app: {host, parts: {part:
+        [[time, [backup machines]]]}, missed}, newest first, as the page's Backups shows them; `missed`: the
+        backup machines that did not answer. Asks the backup machines, so it takes a moment. A part is brought
+        back to one of these times by a job: POST /api/jobs {action: restore, hosts: [name], module, at}."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        if not HOST.fullmatch(name or ""):
+            return JSONResponse({"error": "not a machine's name: %s" % name[:64]}, status_code=400)
+        info = control.fleet_info()
+        if info is not None and name not in {h.get("name") for h in info.get("hosts") or []}:
+            return JSONResponse({"error": "no such machine"}, status_code=404)
+        try:
+            got = control.snapshots(name)
+        except subprocess.TimeoutExpired:
+            return JSONResponse({"error": "its backup machines took too long to answer"}, status_code=504)
+        except (KiwiError, OSError) as e:
+            return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-machine") else 400)
+        return JSONResponse({"host": name, "parts": got["parts"], "missed": got["missed"]}, headers={"Cache-Control": "no-store"})
+
     @app.post("/hosts/{name}/script")
     async def host_script(request: Request, name: str):
         """The role script, as plain text: like "Show password", in the audit by name only. A POST:
@@ -4478,14 +4500,19 @@ def make_app(control: Control):
                 if row is None:
                     raise KiwiError("There is no device called %s." % name)
                 config = control.set_device_split(name, not row["split"], u)
+                through = ("Everything of %s goes through the VPN now" % name if row["split"]
+                           else "Only the network goes through %s's VPN now" % name)
+                if wgeasy.own_key(config or ""):    # its key is on the phone: no code to scan, no file without it
+                    return devices_page(request, own=wgeasy.OWN_KEY % name, through=through)
                 return devices_page(request, config=config, shown=name, qr=markupsafe.Markup(control.qr_svg(config or "")),
-                                    dns_domains=split_domains(), through="Everything of %s goes through the VPN now" % name
-                                    if row["split"] else "Only the network goes through %s's VPN now" % name)
+                                    dns_domains=split_domains(), through=through)
             config = control.add_device(name, group, u, split=split == "yes") if what == "add" else control.device_config(name)
         except KiwiError as e:
             return devices_page(request, error=str(e))
         if not config:
             return devices_page(request, error="There is no device called %s." % name)
+        if wgeasy.own_key(config):              # QR code and download: its key is on the phone, the config here has none
+            return devices_page(request, own=wgeasy.OWN_KEY % name)
         if what == "download":          # the file itself, as a download: works in every browser, no script
             safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in name) or "device"
             return Response(config, media_type="text/plain; charset=utf-8", headers={
@@ -4514,9 +4541,11 @@ def make_app(control: Control):
 
     @app.post("/api/devices")
     async def api_device_add(request: Request):
-        """{name, group, split} -> {name, config, qr, dns_search}: the new device's WireGuard config (its
-        private key inside: shown once to the one who asked, never logged), its QR code as SVG, and for a
-        split config the NetworkManager line's domains."""
+        """{name, group, split, public_key} -> {name, config, qr, dns_search}: the new device's WireGuard config
+        (its private key inside: shown once to the one who asked, never logged), its QR code as SVG, and for a
+        split config the NetworkManager line's domains. With `public_key`, the key the phone made itself
+        (docs/design/phone-vpn.md): the masters take that, the config's PrivateKey line is empty for the phone
+        to fill in, and there is no QR code (a config without its key is of no use to scan)."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -4525,16 +4554,21 @@ def make_app(control: Control):
         except ValueError:
             body = None
         if not isinstance(body, dict):
-            return JSONResponse({"error": "a JSON object: {name, group, split}"}, status_code=400)
+            return JSONResponse({"error": "a JSON object: {name, group, split, public_key}"}, status_code=400)
         name = str(body.get("name") or "").strip().lower()
         split = body.get("split") is True
+        key = body.get("public_key")
+        if key is not None and not wgeasy.is_public_key(key):
+            return JSONResponse({"error": "public_key is the phone's WireGuard public key: 44 letters and digits ending in ="},
+                                status_code=400)
         try:
-            config = control.add_device(name, str(body.get("group") or ""), who, split=split)
+            config = await run_in_threadpool(control.add_device, name, str(body.get("group") or ""), who, split=split,
+                                             public_key=key or "")
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=409 if util.named(e, "device-exists", "exists already") else 400)
         if not config:
             return JSONResponse({"error": "the master made no config for %s" % name}, status_code=502)
-        return JSONResponse({"name": name, "config": config, "qr": control.qr_svg(config),
+        return JSONResponse({"name": name, "config": config, "qr": "" if key else control.qr_svg(config),
                              "dns_search": split_domains() if split else ""}, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/devices/{name}")

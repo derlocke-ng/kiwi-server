@@ -34,6 +34,10 @@ kiwi-server enroll fleet.yaml sh3 --existing          # the config of a client t
   `nmcli connection modify laptop ipv4.dns-search ~home,~internal ipv4.never-default yes`
   (your domain and the linked networks' domains). After it, only those names go through the
   tunnel. `kiwi-server connect` does the same for the computer it runs on.
+- `--public-key KEY` is for a device that made its own key, such as a phone with the Kiwi app.
+  The master keeps only the public key, and the config has an empty `PrivateKey =` line that the
+  device fills in. The running VPN server takes the key without a restart
+  ([The phone's VPN](design/phone-vpn.md)). The page and the app show no QR code for such a device.
 - `vpn-server.wg_password` is what the API logs in with.
 
 Routers join the mesh with `kiwi-server openwrt` or the steps in

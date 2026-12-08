@@ -7789,12 +7789,19 @@ class TestBackup(Base):
 class FakeWgEasy:
     """The weejewel wg-easy API, as much of it as enroll uses: a session
     cookie for the password, clients as JSON, an address change, the client
-    config as text. In-process, on a loopback port, no network."""
+    config as text. In-process, on a loopback port, no network.
 
-    def __init__(self, password="w"):
+    With `state_dir`: as wg-easy 7 keeps its state. Its clients (in memory) have real keys, and every change
+    through the API writes wg0.json and wg0.conf in that folder from memory and syncs the interface (`live`:
+    its peers' public keys), as its saveConfig does. What is written to the files meanwhile is not read back
+    until it starts again (`start`)."""
+
+    def __init__(self, password="w", state_dir=None):
         self.password = password
         self.clients = []
         self.calls = []
+        self.state_dir = state_dir
+        self.server_keys = self.keypair() if state_dir else None
         fake = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -7830,6 +7837,10 @@ class FakeWgEasy:
                     n = len(fake.clients) + 2
                     fake.clients.append({"id": "id-%d" % n, "name": body["name"], "address": "10.8.0.%d" % n,
                                          "enabled": True, "publicKey": "PUB-%d" % n})
+                    if fake.state_dir:
+                        private, public = fake.keypair()
+                        fake.clients[-1].update(privateKey=private, publicKey=public, preSharedKey=fake.keypair()[0])
+                        fake.save()
                     return self._send(200, b'{"success":true}')
                 self._send(404, b'{"error":"no such route"}')
 
@@ -7838,7 +7849,8 @@ class FakeWgEasy:
                 if not self._authed():
                     return self._send(401, b'{"error":"Not Logged In"}')
                 if self.path == "/api/wireguard/client":
-                    return self._send(200, json.dumps(fake.clients).encode())
+                    return self._send(200, json.dumps([{k: v for k, v in c.items() if k not in ("privateKey", "preSharedKey")}
+                                                       for c in fake.clients]).encode())
                 m = re.match(r"^/api/wireguard/client/([^/]+)/configuration$", self.path)
                 c = fake.by_id(m.group(1)) if m else None
                 if c is None:
@@ -7846,6 +7858,9 @@ class FakeWgEasy:
                 text = ("[Interface]\nPrivateKey = PRIV-%s\nAddress = %s/24\nDNS = 10.8.0.1\n\n[Peer]\n"
                         "PublicKey = SERVERPUB\nPresharedKey = PSK\nAllowedIPs = 0.0.0.0/0, ::/0\n"
                         "PersistentKeepalive = 25\nEndpoint = vpn.example.org:51820\n") % (c["id"], c["address"])
+                if fake.state_dir:          # its getClientConfiguration: the keys it holds in memory
+                    text = text.replace("PRIV-%s" % c["id"], c["privateKey"]).replace("SERVERPUB", fake.server_keys[1]) \
+                        .replace("= PSK", "= " + c["preSharedKey"])
                 self._send(200, text.encode(), ctype="text/plain")
 
             def do_PUT(self):
@@ -7858,6 +7873,8 @@ class FakeWgEasy:
                 if c is None:
                     return self._send(404, b'{"error":"no such route"}')
                 c["address"] = body["address"]
+                if fake.state_dir:
+                    fake.save()
                 self._send(200, b'{"success":true}')
 
             def do_DELETE(self):
@@ -7869,6 +7886,8 @@ class FakeWgEasy:
                 if c is None:
                     return self._send(404, b'{"error":"no such route"}')
                 fake.clients.remove(c)
+                if fake.state_dir:
+                    fake.save()
                 self._send(200, b'{"success":true}')
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -7881,6 +7900,45 @@ class FakeWgEasy:
             if c["id"] == cid:
                 return c
         return None
+
+    def client_id(self, name):
+        return next(c["id"] for c in self.clients if c["name"] == name)
+
+    @staticmethod
+    def keypair():
+        import base64
+        private = base64.b64encode(os.urandom(32)).decode()
+        return private, wgeasy.public_key(private)
+
+    def save(self):
+        """wg-easy 7's saveConfig: wg0.json and wg0.conf from what it holds in memory, then wg syncconf."""
+        state = {"server": {"privateKey": self.server_keys[0], "publicKey": self.server_keys[1], "address": "10.8.0.1"},
+                 "clients": {c["id"]: {k: v for k, v in c.items() if k != "id"} for c in self.clients}}
+        conf = "\n# Server\n[Interface]\nPrivateKey = %s\nAddress = 10.8.0.1/24\nListenPort = 51820\n" % self.server_keys[0]
+        for c in self.clients:
+            if c.get("enabled", True):
+                conf += "\n\n# Client: %s (%s)\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = %s/32" % (
+                    c["name"], c["id"], c["publicKey"], c["preSharedKey"], c["address"])
+        write(os.path.join(self.state_dir, "wg0.json"), json.dumps(state, indent=2))
+        write(os.path.join(self.state_dir, "wg0.conf"), conf)
+        self.sync()
+
+    def sync(self):
+        """wg syncconf wg0 <(wg-quick strip wg0): the interface's peers as wg0.conf has them."""
+        with open(os.path.join(self.state_dir, "wg0.conf")) as fh:
+            keys = re.findall(r"(?m)^PublicKey = (\S+)$", fh.read())
+        write(os.path.join(self.state_dir, "live"), "\n".join(sorted(keys)) + "\n")
+
+    def live(self):
+        with open(os.path.join(self.state_dir, "live")) as fh:
+            return fh.read().split()
+
+    def start(self):
+        """Started again: it reads wg0.json into memory."""
+        with open(os.path.join(self.state_dir, "wg0.json")) as fh:
+            state = json.load(fh)
+        self.clients = [dict(c, id=cid) for cid, c in state["clients"].items()]
+        self.save()
 
     def stop(self):
         self.server.shutdown()
@@ -8984,6 +9042,220 @@ class TestManage(Base):
         self.assertEqual(rc, 0, err)
         self.assertEqual(util.read_text(os.path.join(d, "desk.conf")).count("[Peer]"), 1)
         self.assertEqual(util.read_text(os.path.join(d, "desk@gate-b.conf")).count("[Peer]"), 1)
+
+    def phone_key_run(self, apis, written, writes=True):
+        """remote.run for the phone's own key: each master's wg-easy state file as `apis` (target: FakeWgEasy)
+        has it, what give_key writes kept in `written`; with `writes=False` the write does not come through."""
+        def fake_run(tgt, script, data=None, runner=None, options=(), timeout=None):
+            if script.startswith("cat ") and "cat > " not in script:
+                return json.dumps({"server": {"privateKey": "S"}, "clients": {
+                    c["id"]: {"id": c["id"], "name": c["name"], "address": c["address"], "privateKey": "PRIV-" + c["id"],
+                              "publicKey": c["publicKey"]} for c in apis[tgt].clients}}).encode()
+            if "cat > " in script:
+                if not writes:
+                    return b""
+                written.setdefault(tgt, []).append(json.loads(data))
+                return b"given\n"
+            return b""
+        return fake_run
+
+    def test_a_phone_brings_its_own_key(self):
+        """docs/design/phone-vpn.md: the Kiwi app makes the phone's WireGuard key and sends only its public half.
+        wg-easy 7 makes a client's keys itself and has no call for a public key alone, so the phone's key goes into
+        its state file (give_key) with no private key beside it, on each master in use; the config has an empty
+        PrivateKey line for the phone to fill in. No master and no file here keeps a private key of it."""
+        import base64
+        own = base64.b64encode(bytes(range(32))).decode()
+        a, b = FakeWgEasy("w"), FakeWgEasy("w")
+        self.addCleanup(a.stop)
+        self.addCleanup(b.stop)
+        written = {}
+        reach = mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name)
+        # one master
+        f = self.manage_fleet()
+        with mock.patch.object(remote, "run", self.phone_key_run({"root@gate": a}, written)), reach:
+            rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--public-key", own, "--api", a.url)
+        self.assertEqual(rc, 0, err)
+        given = [c for c in written["root@gate"][-1]["clients"].values() if c["name"] == "annas-phone"][0]
+        self.assertEqual((given["privateKey"], given["publicKey"]), ("", own))
+        d = os.path.join(self.tmp, "secrets", "devices")
+        conf = util.read_text(os.path.join(d, "annas-phone.conf"))
+        self.assertIn("[Interface]\nPrivateKey = \nAddress = ", conf)
+        self.assertNotIn("PRIV-", conf)
+        self.assertIn("MTU = 1280\n", conf)                         # the rest as for any device
+        # a key that is not one, a machine of the network, --remove: refused before a master is asked
+        calls = len(a.calls)
+        for argv, said in ((["laptop", "--public-key", "not-a-key"], "44 letters and digits"),
+                           (["laptop", "--public-key", own + "\n"], "44 letters and digits"),
+                           (["sh3", "--public-key", own], "a machine or a computer of the network"),
+                           (["annas-phone", "--public-key", own, "--remove"], "--remove takes it off")):
+            rc, out, err = self.run_cli("enroll", f.path, *argv, "--api", a.url)
+            self.assertEqual(rc, 1, argv)
+            self.assertIn(said, err)
+        self.assertEqual(len(a.calls), calls)
+        # a key another client has: refused, nothing made
+        a.by_id(a.client_id("annas-phone"))["publicKey"] = own
+        with mock.patch.object(remote, "run", self.phone_key_run({"root@gate": a}, written)), reach:
+            rc, out, err = self.run_cli("enroll", f.path, "tablet", "--public-key", own, "--api", a.url)
+        self.assertEqual(rc, 1)
+        self.assertIn("another client on gate has this key", err)
+        self.assertNotIn("tablet", [c["name"] for c in a.clients])
+        # the key not written on the master: the client made for it is taken back, nothing half-made stays
+        other = base64.b64encode(bytes(range(1, 33))).decode()
+        with mock.patch.object(remote, "run", self.phone_key_run({"root@gate": a}, written, writes=False)), reach:
+            rc, out, err = self.run_cli("enroll", f.path, "tablet", "--public-key", other, "--api", a.url)
+        self.assertEqual(rc, 1)
+        self.assertIn("the key was not written", err)
+        self.assertNotIn("tablet", [c["name"] for c in a.clients])
+        self.assertFalse(os.path.exists(os.path.join(d, "tablet.conf")))
+        # two masters in use: the same public key on both, one config with both peers and no private key
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
+        written.clear()
+        api = "gate=%s,gate-b=%s" % (a.url, b.url)
+        with mock.patch.object(remote, "run", self.phone_key_run({"root@gate": a, "root@gate-b": b}, written)), reach:
+            rc, out, err = self.run_cli("enroll", f.path, "bens-phone", "--public-key", other, "--api", api)
+        self.assertEqual(rc, 0, err)
+        for tgt in ("root@gate", "root@gate-b"):
+            given = [c for c in written[tgt][-1]["clients"].values() if c["name"] == "bens-phone"][0]
+            self.assertEqual((given["privateKey"], given["publicKey"]), ("", other), tgt)
+        both = util.read_text(os.path.join(d, "bens-phone.conf"))
+        self.assertEqual((both.count("[Peer]"), both.count("PrivateKey")), (2, 1))
+        self.assertIn("PrivateKey = \n", both)
+        self.assertNotIn("PRIV-", both + util.read_text(os.path.join(d, "bens-phone@gate-b.conf")))
+
+    def masters_here(self, f, apis):
+        """remote.run on each master's wg-easy folder here (`apis`: master name -> FakeWgEasy with a state_dir): the
+        script runs in a shell as it would there, with `docker exec km-vpn-server` doing wg syncconf from that
+        folder's wg0.conf (or failing, when the folder has a file `no-exec`) and `systemctl` written down."""
+        where = os.path.dirname(backup._wireguard_file(f.hosts[next(iter(apis))]))
+        bins = {}
+        for name, api in apis.items():
+            b = os.path.join(api.state_dir, "bin")
+            write(os.path.join(b, "docker"), "#!/bin/sh\necho \"$*\" >> %s/docker.log\n[ -f %s/no-exec ] && exit 1\n"
+                  "case \"$*\" in \"exec km-vpn-server bash -c wg syncconf wg0 <(wg-quick strip wg0)\") "
+                  "grep '^PublicKey = ' %s/wg0.conf | sed 's/^PublicKey = //' | sort > %s/live ;; *) exit 1 ;; esac\n"
+                  % ((api.state_dir,) * 4))
+            write(os.path.join(b, "podman"), "#!/bin/sh\nexit 1\n")
+            write(os.path.join(b, "systemctl"), "#!/bin/sh\necho \"$*\" >> %s/systemctl.log\n" % api.state_dir)
+            for x in os.listdir(b):
+                os.chmod(os.path.join(b, x), 0o755)
+            bins["root@" + name] = (api.state_dir, b)
+
+        def run(tgt, script, data=None, runner=None, options=(), timeout=None):
+            folder, b = bins[tgt]
+            r = subprocess.run(["sh", "-c", script.replace(where, folder)], input=data, capture_output=True,
+                               env=dict(os.environ, PATH=b + os.pathsep + os.environ["PATH"]))
+            if r.returncode != 0:
+                raise KiwiError("%s: %s" % (tgt, r.stderr.decode()[-300:]))
+            return r.stdout
+        return run
+
+    def test_a_given_key_goes_on_the_running_vpn_server(self):
+        """No restart for a key wg-easy did not make (the owner, 8 Dec 2026: downtime always sucks): the phone's own key
+        goes into wg-easy's state file and onto the running interface the way wg-easy 7 changes it itself (wg0.conf,
+        wg syncconf), so no other peer notices. wg-easy reads the file at its next start; until then a change through its
+        API writes its old keys back from memory, and enroll gives them again. A restart only when the live change fails,
+        and the output says so. The same on two masters, and for the key a phone has on the first master."""
+        import base64
+        own, other = (base64.b64encode(os.urandom(32)).decode() for _ in range(2))
+        reach = mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name)
+        f = self.manage_fleet()
+        a = FakeWgEasy("w", state_dir=os.path.join(self.tmp, "gate-wg"))
+        self.addCleanup(a.stop)
+        a.save()                                                # as wg-easy writes them when it starts
+        d = os.path.join(self.tmp, "secrets", "devices")
+
+        def file_of(api, name):
+            with open(os.path.join(api.state_dir, "wg0.json")) as fh:
+                return next(c for c in json.load(fh)["clients"].values() if c["name"] == name)
+
+        def logged(api, what):
+            p = os.path.join(api.state_dir, what + ".log")
+            return util.read_text(p) if os.path.exists(p) else ""
+        with mock.patch.object(remote, "run", self.masters_here(f, {"gate": a})), reach:
+            rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--public-key", own, "--api", a.url)
+            self.assertEqual(rc, 0, err)
+            made = a.by_id(a.client_id("annas-phone"))
+            self.assertEqual((file_of(a, "annas-phone")["privateKey"], file_of(a, "annas-phone")["publicKey"]), ("", own))
+            self.assertIn("PublicKey = %s\n" % own, util.read_text(os.path.join(a.state_dir, "wg0.conf")))
+            self.assertIn(own, a.live())                        # on the running interface
+            self.assertNotIn(made["publicKey"], a.live())       # the key wg-easy made opens nothing
+            self.assertIn("exec km-vpn-server bash -c wg syncconf wg0 <(wg-quick strip wg0)", logged(a, "docker"))
+            self.assertEqual(logged(a, "systemctl"), "")        # nothing started again
+            self.assertNotIn("started again", err)
+            self.assertNotEqual(made["publicKey"], own)          # wg-easy itself holds its own key until it starts again
+            # the next device: wg-easy writes its memory over the file and the interface; enroll gives the key again
+            rc, out, err = self.run_cli("enroll", f.path, "laptop", "--api", a.url)
+            self.assertEqual(rc, 0, err)
+            self.assertEqual((file_of(a, "annas-phone")["privateKey"], file_of(a, "annas-phone")["publicKey"]), ("", own))
+            self.assertIn(own, a.live())
+            self.assertIn(file_of(a, "laptop")["publicKey"], a.live())
+            self.assertNotIn(made["publicKey"], a.live())
+            self.assertEqual(logged(a, "systemctl"), "")
+            # its config fetched again while wg-easy still holds its own key: no private key comes with it
+            rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--existing", "--split", "--api", a.url)
+            self.assertEqual(rc, 0, err)
+            conf = util.read_text(os.path.join(d, "annas-phone.conf"))
+            self.assertIn("PrivateKey = \n", conf)
+            self.assertNotIn(made["privateKey"], conf)
+            self.assertEqual(util.read_text(os.path.join(d, "annas-phone.pub")), own + "\n")     # the fleet keeps its key
+            # a change on wg-easy's own page, then a start: the phone's key is gone from that master; the next change
+            # through enroll gives it back from the fleet's copy
+            a.save()
+            a.start()
+            self.assertNotIn(own, a.live())
+            rc, out, err = self.run_cli("enroll", f.path, "desk", "--api", a.url)
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(file_of(a, "annas-phone")["publicKey"], own)
+            self.assertIn(own, a.live())
+            # once it started again it holds the phone's key itself
+            a.start()
+            self.assertEqual(a.by_id(a.client_id("annas-phone"))["publicKey"], own)
+            self.assertIn(own, a.live())
+            # the live change fails: the VPN server is started again, and the output says so
+            write(os.path.join(a.state_dir, "no-exec"), "")
+            rc, out, err = self.run_cli("enroll", f.path, "tablet", "--public-key", other, "--api", a.url)
+            self.assertEqual(rc, 0, err)
+            self.assertIn("try-restart km-vpn-server.service", logged(a, "systemctl"))
+            self.assertIn("the VPN server was started again, its peers were gone for a few seconds", err)
+            os.remove(os.path.join(a.state_dir, "no-exec"))
+            a.sync()                    # the interface as wg0.conf has it (the fake's systemctl starts nothing)
+            # a device removed: wg-easy writes its memory over the file again; the tablet's key is given back
+            rc, out, err = self.run_cli("enroll", f.path, "laptop", "--remove", "--api", a.url)
+            self.assertEqual(rc, 0, err)
+            self.assertNotIn("laptop", [c["name"] for c in a.clients])
+            self.assertEqual(file_of(a, "tablet")["publicKey"], other)
+            self.assertEqual(sorted(a.live()), sorted([own, other, file_of(a, "desk")["publicKey"]]))
+            rc, out, err = self.run_cli("enroll", f.path, "tablet", "--remove", "--api", a.url)
+            self.assertEqual(rc, 0, err)
+            self.assertFalse(os.path.exists(os.path.join(d, "tablet.pub")))
+        # two masters in use: the phone's key live on both; a phone whose key the first master made has that key on
+        # the second, live too; nothing started again
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
+        a, b = (FakeWgEasy("w", state_dir=os.path.join(self.tmp, n)) for n in ("a-wg", "b-wg"))
+        self.addCleanup(a.stop)
+        self.addCleanup(b.stop)
+        a.save()
+        b.save()
+        api = "gate=%s,gate-b=%s" % (a.url, b.url)
+        with mock.patch.object(remote, "run", self.masters_here(f, {"gate": a, "gate-b": b})), reach:
+            rc, out, err = self.run_cli("enroll", f.path, "bens-phone", "--public-key", own, "--api", api)
+            self.assertEqual(rc, 0, err)
+            rc, out, err = self.run_cli("enroll", f.path, "carls-phone", "--api", api)
+            self.assertEqual(rc, 0, err)
+        for x in (a, b):
+            self.assertIn(own, x.live())
+            self.assertEqual(file_of(x, "bens-phone")["privateKey"], "")
+            self.assertEqual(logged(x, "systemctl"), "")
+        carl = a.by_id(a.client_id("carls-phone"))
+        self.assertIn(carl["publicKey"], b.live())              # the first master's key, on the second
+        self.assertEqual(file_of(b, "carls-phone")["publicKey"], carl["publicKey"])
+        self.assertIn("PrivateKey = %s\n" % carl["privateKey"], util.read_text(os.path.join(d, "carls-phone.conf")))
+        self.assertIn("PrivateKey = \n", util.read_text(os.path.join(d, "bens-phone.conf")))
 
     def test_two_masters_a_group_leaves_through_its_exit(self):
         """docs/design/two-masters.md, the exit per group: a phone of a group whose exit is the second master has that
@@ -15398,7 +15670,7 @@ class TestWeb(WebBase):
         made, gone = [], []
         conf = "[Interface]\nPrivateKey = test-not-a-key\nAddress = 10.8.3.2/32\n"
 
-        def add(name, group="", user="admin", split=False):
+        def add(name, group="", user="admin", split=False, public_key=""):
             if name in made:
                 raise KiwiError("a device called %s exists already" % name)
             made.append(name)
@@ -15436,6 +15708,84 @@ class TestWeb(WebBase):
             self.assertEqual(ask("PUT", "/api/devices/annas-phone", None, {"split": False})[0], 401)
             code, out, _ = ask("PUT", "/api/devices/annas-phone", "tok", {"split": False})
             self.assertEqual((code, changed), (200, [("annas-phone", False, "phone")]))
+
+    def test_a_phone_sends_its_own_public_key(self):
+        """docs/design/phone-vpn.md: the Kiwi app makes the phone's WireGuard key and sends the public half with the
+        device's name. The masters take it (enroll --public-key); the config that comes back has an empty PrivateKey
+        line for the phone to fill in, and no QR code (a config without its key is of no use to scan)."""
+        import base64
+        import urllib.request
+        import urllib.error
+
+        def ask(method, path, token=None, body=None):
+            headers = {"Authorization": "Bearer " + token} if token else {}
+            data = None
+            if body is not None:
+                data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
+            req = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status, json.loads(r.read() or b"{}"), r.headers.get("Cache-Control")
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.loads(e.read() or b"{}"), None
+        own = base64.b64encode(bytes(range(32))).decode()
+        self.assertEqual(ask("POST", "/api/devices", None, {"name": "annas-phone", "public_key": own})[0], 401)
+        self.ask("/login", {"password": self.PW})
+        # the fake kiwi-server: the config enroll --public-key writes (no key in it), and what it was asked; any other
+        # command (the page's own looks, in the background) does nothing
+        self.c.kiwi = [sys.executable, "-c", "import sys,os; sys.argv[1]=='enroll' or sys.exit(0); "
+                       "d=os.path.join(os.path.dirname(sys.argv[2]),'secrets','devices'); "
+                       "os.makedirs(d,exist_ok=True); open(os.path.join(d,sys.argv[3]+'.conf'),'w').write('[Interface]\\n"
+                       "PrivateKey = \\nAddress = 10.8.3.2/24\\n\\n[Peer]\\nAllowedIPs = 0.0.0.0/0, ::/0\\n'); "
+                       "open(os.path.join(d,'argv-'+sys.argv[1]),'w').write(' '.join(sys.argv[3:]))"]
+        ddir = os.path.join(self.c.fleet_dir, "secrets", "devices")
+        with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None):
+            for bad in ("not-a-key", own + "\n", own[:-1], 12345, ["x"], own.replace("=", "")):
+                code, out, _ = ask("POST", "/api/devices", "tok", {"name": "annas-phone", "public_key": bad})
+                self.assertEqual(code, 400, bad)
+                self.assertIn("44 letters and digits", out["error"])
+            self.assertFalse(os.path.exists(os.path.join(ddir, "argv-enroll")))      # nothing was asked of a master
+            code, out, cache = ask("POST", "/api/devices", "tok", {"name": "Annas-Phone", "public_key": own, "split": True})
+            self.assertEqual((code, out["name"], out["qr"], cache), (200, "annas-phone", "", "no-store"))
+            self.assertIn("[Interface]\nPrivateKey = \nAddress = 10.8.3.2/24\n", out["config"])
+            self.assertTrue(out["dns_search"].startswith("~"))            # a split config: the network's names
+            self.assertEqual(util.read_text(os.path.join(ddir, "argv-enroll")), "annas-phone --split --public-key " + own)
+            self.assertIn("added the device annas-phone with the key made on it", [e["what"] for e in self.c.audit_tail(5)])
+            self.assertEqual(ask("POST", "/api/devices", "tok", {"name": "annas-phone", "public_key": own})[0], 409)
+            # the Kiwi app follows its config as for any device
+            code, out, _ = ask("GET", "/api/devices/annas-phone", "tok")
+            self.assertEqual((code, out["split"], len(out["sum"])), (200, False, 16))
+            self.assertIn("PrivateKey = \n", out["config"])
+            # without a key: as before, the master makes it
+            code, out, _ = ask("POST", "/api/devices", "tok", {"name": "laptop", "public_key": None})
+            self.assertEqual((code, util.read_text(os.path.join(ddir, "argv-enroll"))), (200, "laptop"))
+        with self.assertRaisesRegex(KiwiError, "not a WireGuard public key"):
+            self.c.add_device("tablet", public_key="nope")
+        # the page: a device whose key is on the phone says so in one sentence, with no QR code and no file to take
+        write(os.path.join(ddir, "laptop.conf"), "[Interface]\nPrivateKey = test-not-a-key\nAddress = 10.8.3.3/24\n\n"
+              "[Peer]\nAllowedIPs = 0.0.0.0/0, ::/0\n")
+        self.c._gen = getattr(self.c, "_gen", 0) + 1
+        tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', self.ask("/")[1]).group(1)
+        said = "annas-phone made its own key; its config is on the phone."
+        for what in ("show", "download"):
+            code, body = self.ask("/devices/" + what, {"name": "annas-phone", "csrf": tok})
+            self.assertEqual(code, 200, what)
+            self.assertIn(said, body)
+            self.assertNotIn('<div class="qr">', body)
+            self.assertNotIn("PrivateKey", body)
+            self.assertNotIn('action="/devices/download"', body)
+        code, body = self.ask("/devices/through", {"name": "annas-phone", "csrf": tok})
+        self.assertIn(said, body)
+        self.assertIn("goes through", body)
+        self.assertNotIn('<div class="qr">', body)
+        self.assertIn("annas-phone --existing", util.read_text(os.path.join(ddir, "argv-enroll")))
+        # a device whose key was made here: its QR code as before
+        code, body = self.ask("/devices/show", {"name": "laptop", "csrf": tok})
+        self.assertIn('<div class="qr">', body)
+        self.assertNotIn("made its own key", body)
+        listed = self.ask("/devices")[1]
+        self.assertEqual(listed.count("It needs its new QR code or file afterwards."), 1)        # the laptop's only
 
     def test_the_accounts_buttons_on_the_page_and_for_a_controller(self):
         """The Accounts page's buttons and the API do the same, through one function."""
@@ -18425,6 +18775,51 @@ class TestFirstRunPage(StoreBase):
         self.c.kiwi = [sys.executable, "-c", "import sys; print('error: papaya does not back up', file=sys.stderr); sys.exit(1)"]
         self.assertIn("papaya does not back up", self.ask("/backups/papaya", cookie=cookie)[1])
         self.assertEqual(self.ask("/backups/papaya")[:2], (303, "/login"))
+
+    def test_a_controller_asks_what_a_machines_backups_hold(self):
+        """GET /api/hosts/{name}/snapshots: what Bring something back offers, for the Android app with its token (or the
+        page's login): the snapshots by part, newest first, and the backup machines that did not answer."""
+        import urllib.error
+        import urllib.request
+        cookie, _csrf = self.made()
+
+        def api(path, token=None, cookie=""):
+            headers = {"Authorization": "Bearer " + token} if token else {}
+            if cookie:
+                headers["Cookie"] = cookie
+            try:
+                with urllib.request.urlopen(urllib.request.Request(self.url + path, headers=headers)) as r:
+                    return r.status, json.loads(r.read()), r.headers.get("Cache-Control")
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.loads(e.read() or b"{}"), None
+        said = {"servers": [
+            {"server": "backup.lychee.home", "ok": True, "snapshots": [
+                {"module": "vault", "time": "2026-11-13T02:10:05Z"}, {"module": "vault", "time": "2026-11-12T02:10:01Z"},
+                {"module": "cloud", "time": "2026-11-13T02:11:40Z"}]},
+            {"server": "backup.fig.home", "ok": False, "snapshots": []}]}
+        self.c.kiwi = [sys.executable, "-c", "import sys; open(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n'); print(%r)"
+                       % (os.path.join(self.tmp, "asked"), json.dumps(said))]
+        path = "/api/hosts/papaya/snapshots"
+        self.assertEqual(api(path)[0], 401)                               # no token
+        self.assertEqual(api(path, "nope")[0], 401)                       # not a controller's token
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "asked")))   # no backup machine was asked
+        want = {"host": "papaya", "missed": ["backup.fig.home"], "parts": {
+            "cloud": [["2026-11-13T02:11:40Z", ["lychee"]]],
+            "vault": [["2026-11-13T02:10:05Z", ["lychee"]], ["2026-11-12T02:10:01Z", ["lychee"]]]}}
+        with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None):
+            self.assertEqual(api(path, "tok"), (200, want, "no-store"))
+            self.assertEqual(api("/api/v1/hosts/papaya/snapshots", "tok")[:2], (200, want))
+            self.assertEqual(api(path, cookie=cookie)[:2], (200, want))       # the page's login reads it too
+            for bad in ("Papaya", "-x", "a%0A", "a.b", "a" * 64):
+                code, out, _ = api("/api/hosts/%s/snapshots" % bad, "tok")
+                self.assertEqual(code, 400, bad)
+                self.assertIn("not a machine's name", out["error"])
+            self.assertEqual(api("/api/hosts/nobody/snapshots", "tok")[:2], (404, {"error": "no such machine"}))
+            self.assertEqual(len(util.read_text(os.path.join(self.tmp, "asked")).splitlines()), 3)
+            # a machine whose backup machines give no answer: said as the other API routes say it
+            self.c.kiwi = [sys.executable, "-c", "import sys; print('error: papaya does not back up', file=sys.stderr); sys.exit(1)"]
+            self.assertEqual(api(path, "tok")[:2], (400, {"error": "papaya does not back up"}))
 
     def test_linked_networks_are_seen_and_changed_on_the_page(self):
         cookie, csrf = self.made()

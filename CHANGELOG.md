@@ -3,18 +3,20 @@
 ## Unreleased
 
 - **Install firmware updates from a machine's page and the app** (the owner, 8 Dec 2026). A machine with
-  fwupd, the firmware updater, now says which updates fwupd offers. It asks fwupd at most every six hours, in
-  a unit of its own, from what fwupd has already fetched: nothing is downloaded for the look, and the system's
-  own `fwupd-refresh.timer` stays as it is. While an update is offered, *What you can do* has **Install
-  firmware updates** and **Install and restart now**, each asking first with the updates and what restarts the
-  machine. The install runs as a job (`kiwi-server firmware FLEET MACHINE --yes`, `fwupdmgr update -y
-  --no-reboot-check`); then the machine restarts in its update window, as for a system update, or at once.
-  The Secure Boot warning about Microsoft's 2023 certificate carries the same button while fwupd offers it,
-  and its hint names the button. A firmware that refuses the write (Permission denied) is said in words, with
-  what to do in its setup. A machine without fwupd says nothing and gets no button
-  ([Firmware updates](docs/machines.md#firmware-updates)).
-- uCore's restart in the update window also restarts for `/run/reboot-required`, as Debian's and Armbian's
-  do; a uCore machine installed before gets this with its first firmware install.
+  fwupd, the firmware updater, says which updates fwupd offers, asked at most every six hours in a unit of its
+  own. Where the system does not fetch fwupd's list itself (`fwupd-refresh.timer` off, as on uCore), the
+  machine fetches the list once a day first; firmware itself is downloaded only when it is installed. While an
+  update is offered, *What you can do* has **Install firmware updates**, and **Install and restart now** when
+  one needs a restart; each asks first with the updates and what will restart the machine (its update window,
+  only when its rings answer, or not by itself when its disk waits for its key). The job (`kiwi-server firmware
+  FLEET MACHINE --yes --only …`) asks fwupd again and installs exactly what was shown, device by device, or
+  nothing when the list changed since. The machine restarts only when an installed update needs it. The
+  Secure Boot warning about Microsoft's 2023 certificate carries the button while fwupd offers the signature
+  database's update. A firmware that refuses the write (Permission denied) is said in words, with what to do
+  in its setup ([Firmware updates](docs/machines.md#firmware-updates)).
+- **The restart in the update window waits while fwupd writes a firmware update** (a lock that blocks a
+  shutdown; up to half an hour, then the next window), on Debian, Armbian and uCore. uCore's also restarts for
+  `/run/reboot-required`, as Debian's does. A machine set up before gets both with its first firmware install.
 
 ## 2.337.2 — combined keys for a secret store are an option, not the default
 

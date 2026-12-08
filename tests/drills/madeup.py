@@ -191,7 +191,9 @@ def answers():
     # kumquat's fwupd offers a firmware update (firmware.py): Install firmware updates on its page and in the app
     for w in said:
         if w["host"] == "kumquat":
-            w["facts"] = dict(w["facts"], fwupd=True, firmware=[{"name": "System Firmware", "version": "0.1.2", "to": "0.1.4"}])
+            w["facts"] = dict(w["facts"], fwupd=True, firmware_restart="window", firmware=[
+                {"id": "a45df35ac0e948ee180fe216a5f703f32dda163f", "plugin": "uefi_capsule", "restart": True,
+                 "name": "System Firmware", "version": "0.1.2", "to": "0.1.4"}])
             w["notes"] = w["notes"] + ["fwupd offers 1 firmware update: System Firmware from 0.1.2 to 0.1.4"]
     # kumquat stands at a friend's (another site); sorbet has a standby; a second network is linked
     for h in hosts:

@@ -9,6 +9,15 @@ ROLE_DIR = "/var/lib/kiwi-server"
 ROLE_SCRIPT = ROLE_DIR + "/role.sh"
 ROLE_MARKER = ROLE_DIR + "/role.done"
 
+# The update window's restart waits while something holds a restart back: fwupd, writing a firmware
+# update, takes a lock that blocks a shutdown, and a restart asked by root would not wait for it. Only
+# such locks count, not who is logged in (`systemctl reboot --check-inhibitors=yes` also refuses for any
+# session, kiwi-server's own SSH among them). Up to half an hour, then the next window. No `-q`: a grep
+# that stops early would break the pipe of a script with pipefail. Plain sh, no quote of either kind:
+# it stands in a unit's ExecStart too (debian.REBOOT_SERVICE).
+HELD = "systemd-inhibit --list 2>/dev/null | grep shutdown | grep -w block >/dev/null"
+HELD_WAIT = "n=0; while %s && [ $n -lt 30 ]; do n=$((n + 1)); sleep 60; done" % HELD
+
 
 def on_calendar(days, time_hhmm):
     """systemd OnCalendar= for 'these weekdays at HH:MM' (local time)."""

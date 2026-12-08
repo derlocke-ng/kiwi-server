@@ -365,7 +365,7 @@ def parse(data, local_now=None):
             t, _sp, what = value.partition(" ")
             if t.isdigit() and what.strip():
                 acted.append({"at": int(t), "what": what.strip()})
-        elif key == "firmware":       # an update fwupd offers: NAME|ITS VERSION|THE NEWEST (firmware.py)
+        elif key == "firmware":       # an update fwupd offers: ID|PLUGIN|RESTART|ITS VERSION|THE NEWEST|NAME (firmware.py)
             u = firmware.parse_line(value)
             if u and len(firmware_found) < 20:
                 firmware_found.append(u)
@@ -462,6 +462,8 @@ def parse(data, local_now=None):
     if raw.get("fwupd") == "yes":       # fwupd is there: the firmware updates it offers (firmware.py), maybe none
         out["fwupd"] = True
         out["firmware"] = firmware_found
+        # what restarts it after an install: its window (and only while its rings answer), its key, or nothing
+        out["firmware_restart"] = raw.get("firmware_restart", "")[:20]
     if _int(raw.get("plaindata")):
         out["plain_data_disks"] = _int(raw["plaindata"])
     if raw.get("luks"):
@@ -487,8 +489,7 @@ HINTS = {
     "unhealthy": "Read its log under the machine's services; a restart often helps.",
     "tunnel": "Apply the machine. If it stays, read the VPN client's log.",
     "secureboot-ca": "The firmware updater fwupd brings the certificate: its update of the Secure Boot Signature "
-                     "Database. Install firmware updates on its page, then a restart (the button is there when fwupd "
-                     "offers it). A firmware (BIOS) update does too. It adds "
+                     "Database, installed on the machine, then a restart. A firmware (BIOS) update does too. It adds "
                      "the 2023 certificate and keeps the 2011 one. When fwupd's write is refused (Permission denied), "
                      "the firmware takes changes signed by its maker only (its KEK has no Microsoft key, an ASUS "
                      "board, 23 Nov 2026): in its setup, Secure Boot, Key Management, Restore Factory Keys after a "
@@ -521,9 +522,12 @@ _BREAKS = {"label": "Recovery", "page": "/recovery", "app": "recovery"}
 _UNLOCK = {"label": "Unlock it", "run": "unlock"}
 _RINGS = {"label": "Disk unlock", "page": "/unlock", "app": "unlock-picture"}
 _BACKUPS = {"label": "Backups", "page": "/backups", "app": "backups"}
-# fwupd's firmware updates on the machine (firmware.py): with a problem only while fwupd offers one; the
-# page and the app ask first, with the updates and what restarts
+# fwupd's firmware updates on the machine (firmware.py): with the Secure Boot problem only while fwupd offers
+# the update of its signature database; the page and the app ask first, with the updates and what restarts
 FIRMWARE = {"label": "Install firmware updates", "run": "firmware"}
+SECUREBOOT_OFFERED = ("fwupd, the firmware updater, offers the certificate: its update of the Secure Boot Signature "
+                      "Database. Install firmware updates on its page, then a restart. " + HINTS["secureboot-ca"].split(
+                          "then a restart. ", 1)[1])
 ACTIONS = {
     "unreachable": [_BREAKS],
     "locked": [_UNLOCK, _RINGS, _BREAKS],
@@ -587,8 +591,9 @@ def assess(f, quiet=(), now=None):
     if f.get("secureboot_ca_missing"):
         problems.append(warn("Secure Boot: the firmware lacks Microsoft's 2023 UEFI certificate, so the bootloader is "
                              "not updated (it still starts)", "secureboot-ca"))
-        if f.get("firmware"):           # fwupd brings it: its button with the problem
+        if any(firmware.is_db(u) for u in f.get("firmware") or []):     # fwupd offers it now: its button
             problems[-1]["actions"] = [dict(FIRMWARE)] + problems[-1]["actions"]
+            problems[-1]["hint"] = SECUREBOOT_OFFERED
     loops = sorted(((n, s) for s, n in (f.get("restarts") or {}).items() if n >= CRASH_LOOP), reverse=True)
     if loops:
         # restarted again and again by systemd or docker: it does not stay up (a setting, a disk, its data)

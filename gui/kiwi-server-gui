@@ -9162,16 +9162,18 @@ class Window(Adw.ApplicationWindow):
         if not fw:
             self.toast("fwupd offers no firmware update on %s now" % name)
             return
+        now = ("\n\nInstall and restart now: %s" % fw["now"]) if fw["needs_restart"] else ""
         dlg = Adw.AlertDialog(heading="Install firmware updates on %s?" % name,
-                              body="fwupd, the firmware updater, offers %s.\n\n%s\n\nInstall and restart now: %s"
-                                   % (fw["list"], fw["restart"], fw["now"]))
+                              body="fwupd, the firmware updater, offers %s.\n\n%s%s" % (fw["list"], fw["restart"], now))
         dlg.add_response("cancel", "Cancel")
-        dlg.add_response("now", "Install and restart now")
+        if fw["needs_restart"]:
+            dlg.add_response("now", "Install and restart now")
         dlg.add_response("go", "Install")
         dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
         dlg.set_close_response("cancel")
+        # only what it showed (--only): when fwupd offers something else by now, nothing is installed
         dlg.connect("response", lambda _d, r: r in ("go", "now") and self.spawn(
-            ["firmware", self.doc.path, name, "--yes"] + (["--now"] if r == "now" else []),
+            ["firmware", self.doc.path, name, "--yes", "--only", fw["only"]] + (["--now"] if r == "now" else []),
             "Installing firmware updates on %s…" % name))
         dlg.present(self)
 

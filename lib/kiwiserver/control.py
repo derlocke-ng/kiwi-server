@@ -1340,9 +1340,13 @@ class Control:
                 raise KiwiError("which machine?")
             return list(self.kiwi) + ["power", self.fleet_path, hosts[0], "off" if action == "poweroff" else "restart", "--yes"]
         if action in ("firmware", "firmware-now"):  # the page listed the updates and asked first
+            from . import firmware as firmwaremod
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
-            return list(self.kiwi) + ["firmware", self.fleet_path, hosts[0], "--yes"] + (["--now"] if action == "firmware-now" else [])
+            if not firmwaremod.TOKENS.match(at or ""):     # at: the updates it showed; only those are installed
+                raise KiwiError("which firmware updates? Look at the machine's page again")
+            return (list(self.kiwi) + ["firmware", self.fleet_path, hosts[0], "--yes", "--only", at]
+                    + (["--now"] if action == "firmware-now" else []))
         if action == "wake":                # Wake-on-LAN, from a machine of its LAN
             if len(hosts) != 1:
                 raise KiwiError("which machine?")

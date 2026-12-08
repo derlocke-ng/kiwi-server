@@ -149,29 +149,47 @@ Two things keep a restart from taking a machine away:
 fwupd is the firmware updater of most Linux systems. It updates a machine's
 BIOS, its Secure Boot key databases and some devices, from the Linux Vendor
 Firmware Service (LVFS). When a machine has fwupd, it says which updates fwupd
-offers. It asks fwupd at most every six hours, from the list of updates that
-fwupd has already downloaded. The look downloads nothing and changes nothing.
-Whether that list is fetched by itself is the system's own setting
-(`fwupd-refresh.timer`), and kiwi-server leaves it as it is. A machine without
-fwupd says nothing about firmware.
+offers. It asks fwupd at most every six hours. A machine without fwupd says
+nothing about firmware.
+
+fwupd decides from a list of updates that it fetches from LVFS. Where fwupd's
+own timer (`fwupd-refresh.timer`) is on, that timer fetches it. Where it is
+off, as Fedora's settings leave it on uCore, the machine fetches the list
+itself once a day, with fwupd's own command, before it asks. Only the list is
+fetched. Firmware is downloaded only when you install it.
 
 While fwupd offers an update, the machine's page and the app show it under
-*What you can do*, with two buttons:
+*What you can do*:
 
-- **Install firmware updates** names the updates and asks first. Once they are
-  installed, the machine restarts in its update window to finish them, as it
-  does for a system update. This works on Debian, Armbian and uCore. A Fedora
-  CoreOS machine (`target: coreos`) restarts in its window for a new system
-  only, so its firmware is finished at its next restart.
-- **Install and restart now** does the same and restarts the machine at once,
-  as *Restart* does.
+- **Install firmware updates** names the updates and asks first. The task asks
+  fwupd again and installs exactly the updates you were shown, one device after
+  the other. If fwupd offers something else by then (a newer BIOS release, say),
+  it installs nothing and says so; look at the page again.
+- **Install and restart now** does the same and then restarts the machine at
+  once, as *Restart* does. It is there only when an update needs a restart.
+
+fwupd says for each device whether its update needs a restart. Only then does
+the machine restart, in its update window, as it does for a system update. The
+question says what will happen on that machine:
+
+- Debian, Armbian and uCore restart in their window. A machine whose disk is
+  opened by its rings restarts only when they answer, else in a later window.
+- A machine whose disk opens only with its key does not restart by itself,
+  because its disk would then wait for the key. The update is finished at its
+  next restart.
+- Fedora CoreOS (`target: coreos`) restarts in its window for a new system only,
+  so the firmware is finished at its next restart.
+
+The restart in the update window waits while fwupd writes a firmware update,
+for up to half an hour, and otherwise waits for the next window.
 
 The Secure Boot warning about Microsoft's 2023 certificate carries the same
 button while fwupd offers the update of the Secure Boot Signature Database.
 Some firmware takes changes signed by its maker only. fwupd's write is then
 refused with "Permission denied", and the task says so and what to do in the
 firmware's setup. In a terminal, `kiwi-server firmware <fleet> <host>` lists
-the updates; `--yes` installs them and `--now` restarts at once.
+the updates; `--yes` installs what fwupd offers then, and `--now` restarts at
+once.
 
 ## A master in RAM
 

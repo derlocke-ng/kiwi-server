@@ -12,7 +12,7 @@ import yaml
 from .. import unlock, util
 from ..util import KiwiError
 from ..config import DAYS
-from . import ROLE_DIR, ROLE_SCRIPT, on_calendar, role_unit
+from . import HELD, HELD_WAIT, ROLE_DIR, ROLE_SCRIPT, on_calendar, role_unit
 
 BUTANE_VARIANT = "fcos"
 BUTANE_VERSION = "1.6.0"
@@ -150,14 +150,20 @@ if rpm-ostree status --json | grep -Eq '"staged" *: *true'; then
 elif [ -e /run/reboot-required ]; then
     why="an update waits for a restart (/run/reboot-required)"
 fi
-if [ -n "$why" ]; then
-    echo "$why, rebooting"
-    mkdir -p /run/kiwi-server && echo "an update (its update window)" > /run/kiwi-server/going-down
-    systemctl reboot
-else
+if [ -z "$why" ]; then
     echo "no staged update"
+    exit 0
 fi
-"""
+# not while a firmware update is being written (fwupd holds a lock that blocks a shutdown): up to half an hour
+%(wait)s
+if %(held)s; then
+    echo "$why, but a restart is held back (a firmware update being written?): the next window"
+    exit 0
+fi
+echo "$why, rebooting"
+mkdir -p /run/kiwi-server && echo "an update (its update window)" > /run/kiwi-server/going-down
+systemctl reboot
+""" % {"wait": HELD_WAIT, "held": HELD}
 
 
 def staged_reboot_units(host):

@@ -942,11 +942,11 @@ no admins on it. Its next profile brings it.</p></form>
 {% set big = (" It is the master: the VPN and everything reached through it stop until it is back." if m.role == "master" else "")
    ~ (" It runs this page: the page goes away until it is back." if "control" in (m.modules or []) else "") %}
 {% if m.firmware %}<form method="post" action="/run" onsubmit="return confirm({{ m.firmware.ask|tojson|forceescape }})">{{ tok }}
-<input type="hidden" name="action" value="firmware"><input type="hidden" name="host" value="{{ m.name }}"><button>Install firmware updates</button></form>
+<input type="hidden" name="action" value="firmware"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="at" value="{{ m.firmware.only }}"><button>Install firmware updates</button></form>
 <p>fwupd, the firmware updater, offers {{ m.firmware.list }}. <span class="muted">{{ m.firmware.restart }}</span></p>
-<form method="post" action="/run" onsubmit="return confirm({{ m.firmware.ask_now|tojson|forceescape }})">{{ tok }}
-<input type="hidden" name="action" value="firmware-now"><input type="hidden" name="host" value="{{ m.name }}"><button>Install and restart now</button></form>
-<p>The same, and it restarts at once to finish them. <span class="muted">{{ m.firmware.now }}</span></p>{% endif %}
+{% if m.firmware.needs_restart %}<form method="post" action="/run" onsubmit="return confirm({{ m.firmware.ask_now|tojson|forceescape }})">{{ tok }}
+<input type="hidden" name="action" value="firmware-now"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="at" value="{{ m.firmware.only }}"><button>Install and restart now</button></form>
+<p>The same, and it restarts at once to finish them. <span class="muted">{{ m.firmware.now }}</span></p>{% endif %}{% endif %}
 <form method="post" action="/run" onsubmit="return confirm('Restart {{ m.name }}? It is gone for a few minutes, then back by itself.{{ big }}')">{{ tok }}
 <input type="hidden" name="action" value="reboot"><input type="hidden" name="host" value="{{ m.name }}"><button>Restart</button></form>
 <p>Shuts it down and starts it again. <span class="muted">Its disk opens again the way it always does.</span></p>
@@ -1947,12 +1947,13 @@ if h.page.startswith("/") and not h.page.startswith("//") %}<a class="btn" href=
 # what a person can do about a problem (facts.ACTIONS): a job for this machine as a button, a page as a link
 TEMPLATES["acts.html"] = """{% macro acts(m, p, tok) %}{% set list = p.actions if p.actions else
 ([{"label": "Unlock it", "run": "unlock"}] if "disk is locked" in p.text|lower else []) %}{% if list %}<div class="actions">
-{% for a in list %}{% if a.run %}<form class="inline" method="post" action="/run"{% if a.run == "apply" %}
+{% for a in list %}{% if a.run == "firmware" and not m.firmware %}{# never without its question and the updates it names #}
+{% elif a.run %}<form class="inline" method="post" action="/run"{% if a.run == "apply" %}
 onsubmit="return confirm('Apply to {{ m.name }} now? Services that changed restart for a moment.')"{% elif a.run == "switch" %}
 onsubmit="return confirm('{{ a.label }} now? It goes on with the copy there; when {{ m.name }} is back it gives the part up.')"{% elif a.run == "firmware" and m.firmware %}
 onsubmit="return confirm({{ m.firmware.ask|tojson|forceescape }})"{% endif %}>{{ tok }}
 <input type="hidden" name="action" value="{{ a.run }}"><input type="hidden" name="host" value="{{ m.name }}">
-{% if a.part %}<input type="hidden" name="module" value="{{ a.part }}">{% endif %}
+{% if a.part %}<input type="hidden" name="module" value="{{ a.part }}">{% endif %}{% if a.run == "firmware" %}<input type="hidden" name="at" value="{{ m.firmware.only }}">{% endif %}
 <button{% if loop.first %} class="primary"{% endif %}>{{ a.label }}</button></form>
 {% elif a.page and a.page.startswith("/") and not a.page.startswith("//") %}<a class="btn" href="{{ a.page }}">{{ a.label }}</a>{% endif %}{% endfor %}
 </div>{% endif %}{% endmacro %}"""
@@ -3857,7 +3858,8 @@ def make_app(control: Control):
         if action not in ACTIONS:
             return JSONResponse({"error": "unknown action"}, status_code=400)
         try:
-            jid = control.start(action, [host] if host else [], user=u, at=at if action in ("setup", "restore", "service") else "",
+            jid = control.start(action, [host] if host else [], user=u,
+                                at=at if action in ("setup", "restore", "service", "firmware", "firmware-now") else "",
                                 module=module if action in ("restore", "service", "rotate-ring", "switch") else "",
                                 only=bool(only) and action == "setup")
         except KiwiError as e:

@@ -1,5 +1,6 @@
 """Firmware updates through fwupd (lib/kiwiserver/firmware.py; the owner, 8 Dec 2026): what a machine says
-of them, the button shown only while fwupd offers one, the job's command line, and the words when the
+of them, the button shown only while fwupd offers one, the job's command line, the updates it installs
+(those the person was shown, device by device), the restart that finishes them, and the words when the
 firmware refuses the write. fwupd and systemd are stood in for: nothing here touches a machine."""
 import contextlib
 import io
@@ -20,24 +21,26 @@ os.environ["KIWI_SERVER_HOME"] = ROOT
 
 import yaml  # noqa: E402
 
-from kiwiserver import cli, control as controlmod, facts, firmware, remote, timeline  # noqa: E402
-from kiwiserver.targets import coreos as coreos_t  # noqa: E402
+from kiwiserver import cli, control as controlmod, facts, firmware, remote, timeline, unlock  # noqa: E402
+from kiwiserver.targets import coreos as coreos_t, debian as debian_t  # noqa: E402
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+test+kiwi+server+key+0000000000000000000 test@kiwi"
 BASE = "now=1000\napplied=x\nos=Debian GNU/Linux 13 (trixie)\nclock=yes\nuptime=99999\n"
 WINDOW = {"enabled": True, "days": ["Sun"], "time": "03:30", "length_minutes": 90}
+BIOS, DB = "a45df35ac0e948ee180fe216a5f703f32dda163f", "5bc922b7c0e948ee180fe216a5f703f32dda1640"
 
 # what `fwupdmgr get-updates --json` prints (json-glib's layout): a BIOS with two newer releases, newest
-# first, a key database, and a device without a release
+# first, that needs a restart; the key database, which does not; a device without a release
 FWUPD = r'''{
   "Devices" : [
     {
       "Name" : "System Firmware",
-      "DeviceId" : "a45df35ac0e948ee180fe216a5f703f32dda163f",
+      "DeviceId" : "%s",
       "Guid" : [
         "230c8b18-8d9b-53ec-838b-6cfc0383493a"
       ],
       "Summary" : "UEFI ESRT device, \"quoted\" {not a brace} | bar",
+      "Plugin" : "uefi_capsule",
       "Flags" : [
         "internal",
         "updatable",
@@ -53,7 +56,7 @@ FWUPD = r'''{
           "Size" : 13501,
           "Flags" : [
             "trusted-payload",
-            "is-upgrade"
+            "needs-reboot"
           ]
         },
         {
@@ -64,25 +67,39 @@ FWUPD = r'''{
     },
     {
       "Name" : "UEFI db",
+      "DeviceId" : "%s",
+      "Plugin" : "uefi_db",
+      "Flags" : [
+        "internal",
+        "updatable"
+      ],
       "Version" : "2011",
       "Releases" : [
         {
+          "Name" : "Secure Boot Signature Database",
           "Version" : "2023"
         }
       ]
     },
     {
       "Name" : "Without releases",
+      "DeviceId" : "0000000000000000000000000000000000000001",
       "Version" : "1"
     }
   ]
 }
-'''
-FOUND = ["ThinkPad P14s System Update|0.1.2|0.1.4", "UEFI db|2011|2023"]
+''' % (BIOS, DB)
+FOUND = [BIOS + "|uefi_capsule|restart|0.1.2|0.1.4|ThinkPad P14s System Update",
+         DB + "|uefi_db|-|2011|2023|Secure Boot Signature Database"]
 
 
 def have(tool):
     return shutil.which(tool) is not None
+
+
+def offered(*lines, how="window"):
+    return facts.parse(BASE + "fwupd=yes\nfirmware_restart=%s\n" % how + "".join("firmware=%s\n" % x for x in lines),
+                       local_now=1000)
 
 
 class TestWhatAMachineSays(unittest.TestCase):
@@ -95,60 +112,89 @@ class TestWhatAMachineSays(unittest.TestCase):
         self.assertIsNone(firmware.offer(f, "quince", "debian", WINDOW))
 
     def test_fwupd_with_nothing_to_offer_is_no_button_either(self):
-        f = facts.parse(BASE + "fwupd=yes\n", local_now=1000)
-        self.assertEqual((f["fwupd"], f["firmware"]), (True, []))
+        f = offered()
+        self.assertEqual((f["fwupd"], f["firmware"], f["firmware_restart"]), (True, [], "window"))
         self.assertFalse([n for n in facts.assess(f, now=1000)[2] if "fwupd" in n])
         self.assertIsNone(firmware.offer(f, "quince", "debian", WINDOW))
 
-    def test_the_updates_fwupd_offers_are_listed_as_a_note_and_offered(self):
-        f = facts.parse(BASE + "fwupd=yes\n" + "".join("firmware=%s\n" % x for x in FOUND)
-                        + "firmware=garbage\nfirmware=no newer||\n", local_now=1000)
-        self.assertEqual(f["firmware"], [{"name": "ThinkPad P14s System Update", "version": "0.1.2", "to": "0.1.4"},
-                                         {"name": "UEFI db", "version": "2011", "to": "2023"}])
+    def test_the_updates_fwupd_offers_are_listed_as_a_note_and_offered_with_what_was_shown(self):
+        f = offered(*FOUND + ["firmware=garbage", "nothex|a|-|1|2|x", BIOS + "|p|-|1||no newer"])
+        self.assertEqual(f["firmware"], [
+            {"id": BIOS, "plugin": "uefi_capsule", "restart": True, "version": "0.1.2", "to": "0.1.4",
+             "name": "ThinkPad P14s System Update"},
+            {"id": DB, "plugin": "uefi_db", "restart": False, "version": "2011", "to": "2023",
+             "name": "Secure Boot Signature Database"}])
         state, problems, notes = facts.assess(f, now=1000)
         self.assertEqual((state, problems), ("ok", []))         # an update on offer is nothing broken
         self.assertIn("fwupd offers 2 firmware updates: ThinkPad P14s System Update from 0.1.2 to 0.1.4, "
-                      "UEFI db from 2011 to 2023", notes)
+                      "Secure Boot Signature Database from 2011 to 2023", notes)
         fw = firmware.offer(f, "quince", "debian", WINDOW)
-        self.assertEqual(fw["count"], 2)
         self.assertEqual(fw["ask"], "Install the firmware updates on quince? ThinkPad P14s System Update from 0.1.2 to 0.1.4, "
-                                    "UEFI db from 2011 to 2023. It restarts in its update window (Sunday from 03:30) to finish them.")
+                                    "Secure Boot Signature Database from 2011 to 2023. It restarts in its update window "
+                                    "(Sunday from 03:30) to finish them.")
+        self.assertTrue(fw["needs_restart"])
         self.assertTrue(fw["ask_now"].startswith("Install the firmware updates on quince and restart it now?"))
-        self.assertIn("It is gone for a few minutes, then back by itself.", fw["ask_now"])
+        self.assertEqual(fw["only"].split(","), [firmware.token(u) for u in f["firmware"]])
+        self.assertRegex(fw["only"], firmware.TOKENS)
+        # a version that changed changes the token: the job installs nothing then
+        self.assertNotEqual(firmware.token(dict(f["firmware"][0], to="0.1.5")), firmware.token(f["firmware"][0]))
+        # none that needs a restart: no restart is said, and none is offered
+        fw = firmware.offer(offered(FOUND[1]), "quince", "debian", WINDOW)
+        self.assertEqual((fw["needs_restart"], fw["restart"]), (False, "None of them needs a restart."))
         self.assertIn("It is the master", firmware.offer(f, "sorbet", "debian", WINDOW, "master")["now"])
         self.assertIn("control page", firmware.offer(f, "papaya", "ucore", WINDOW, "node", ["control"])["now"])
         # the look at fwupd itself is no unit of the machine's to show
         f = facts.parse(BASE + "kiwi_units=kiwi-firmware-look.service:active:running kiwi-runbook.service:inactive:dead\n")
         self.assertEqual([u["name"] for u in f["kiwi_units"]], ["kiwi-runbook"])
 
-    def test_the_secure_boot_certificate_gets_the_button_while_fwupd_offers_an_update(self):
-        sb = BASE + "failed=bootloader-update.service\nsecureboot_ca=missing\nfwupd=yes\n"
-        p = next(x for x in facts.assess(facts.parse(sb + "firmware=Secure Boot Signature Database|2011|2023\n"), now=1000)[1]
-                 if x["key"] == "secureboot-ca")
+    def test_the_secure_boot_certificate_gets_the_button_only_while_fwupd_offers_the_db_update(self):
+        sb = "failed=bootloader-update.service\nsecureboot_ca=missing\n"
+
+        def problem(*lines):
+            f = facts.parse(BASE + sb + "fwupd=yes\n" + "".join("firmware=%s\n" % x for x in lines), local_now=1000)
+            return next(x for x in facts.assess(f, now=1000)[1] if x["key"] == "secureboot-ca")
+        p = problem(*FOUND)
         self.assertEqual(p["actions"][0], {"label": "Install firmware updates", "run": "firmware"})
         self.assertIn("Install firmware updates on its page, then a restart", p["hint"])
-        self.assertIn("firmware updater fwupd", p["hint"])
-        p = next(x for x in facts.assess(facts.parse(sb), now=1000)[1] if x["key"] == "secureboot-ca")
-        self.assertEqual([a for a in p["actions"] if a.get("run") == "firmware"], [])     # none offered: no button
-        self.assertEqual(facts.ACTIONS.get("secureboot-ca"), None)                         # the table itself stays as it was
+        for lines in ((), (FOUND[0],), (DB + "|uefi_dbx|-|371|397|Secure Boot dbx",)):     # no db update: as it was
+            p = problem(*lines)
+            self.assertEqual([a for a in p["actions"] if a.get("run") == "firmware"], [], lines)
+            self.assertEqual(p["hint"], facts.HINTS["secureboot-ca"], lines)
+        self.assertNotIn("Install firmware updates", facts.HINTS["secureboot-ca"])
+        self.assertNotIn("fwupdmgr", facts.SECUREBOOT_OFFERED)                    # a button, never a command
+        for name, plugin, db in (("UEFI db", "-", True), ("Secure Boot Signature Database", "-", True),
+                                 ("UEFI Secure Boot Forbidden Signature Database", "-", False), ("UEFI dbx", "-", False),
+                                 ("Whatever", "uefi-db", True), ("System Firmware", "uefi_capsule", False)):
+            self.assertEqual(firmware.is_db({"name": name, "plugin": plugin}), db, name)
 
-    def test_the_restart_that_finishes_them(self):
-        self.assertEqual(firmware.restart("ucore", WINDOW),
+    def test_the_restart_that_finishes_them_is_the_one_that_comes(self):
+        self.assertEqual(firmware.restart("ucore", WINDOW, "window"),
                          ("It restarts in its update window (Sunday from 03:30) to finish them.", True))
-        for target in ("debian", "armbian"):
-            self.assertTrue(firmware.restart(target, WINDOW)[1], target)
-        self.assertEqual(firmware.restart("debian", dict(WINDOW, days=[]))[0],
+        self.assertEqual(firmware.restart("debian", dict(WINDOW, days=[]), "window")[0],
                          "It restarts in its update window (every day from 03:30) to finish them.")
-        # Fedora CoreOS's window (Zincati) restarts for a new system only; no window: the next restart
-        self.assertEqual(firmware.restart("coreos", WINDOW),
+        said, window = firmware.restart("debian", WINDOW, "window rings")
+        self.assertTrue(window)
+        self.assertIn("Only when the rings that open its disk answer then; else in a later window.", said)
+        # its disk opens with its key only: no restart by itself, and it says so
+        self.assertEqual(firmware.restart("ucore", WINDOW, "key"),
+                         ("It does not restart by itself, because its disk then waits for its key: they are finished "
+                          "at its next restart.", False))
+        self.assertIn("Its disk then waits for its key: Unlock it on its page.", firmware.now_words("node", [], "key"))
+        # no window restart there (rings forwarded by hand, updates off): the next restart
+        self.assertEqual(firmware.restart("debian", WINDOW, "none"),
+                         ("It does not restart by itself for them: they are finished at its next restart.", False))
+        self.assertEqual(firmware.restart("debian", dict(WINDOW, enabled=False), "window")[1], False)
+        # Fedora CoreOS's window (Zincati) restarts for a new system only
+        self.assertEqual(firmware.restart("coreos", WINDOW, "none"),
                          ("They are finished at its next restart: its update window restarts it for a new system only.", False))
-        self.assertEqual(firmware.restart("debian", dict(WINDOW, enabled=False)), ("They are finished at its next restart.", False))
-        self.assertEqual(firmware.restart("coreos-ram", WINDOW)[1], False)
+        self.assertEqual(firmware.restart("coreos-ram", WINDOW, "")[1], False)
+        self.assertEqual((firmware.KEY_ONLY, firmware.RINGS_ANSWER), (unlock.KEY_ONLY_PATH, unlock.RINGS_ANSWER_PATH))
 
 
 @unittest.skipUnless(have("awk") and have("sh") and have("find") and have("timeout"), "awk, sh, find or timeout missing")
 class TestOnTheMachine(unittest.TestCase):
-    """The scripts as a machine runs them, with fwupdmgr, systemd-run and rpm-ostree stood in for."""
+    """The scripts as a machine runs them, with fwupdmgr, systemd-run, systemctl, systemd-inhibit and rpm-ostree
+    stood in for. CI's Ubuntu runs them with mawk, as Debian and Armbian have it."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-firmware-test-")
@@ -156,7 +202,7 @@ class TestOnTheMachine(unittest.TestCase):
         self.bin = os.path.join(self.tmp, "bin")
         os.makedirs(self.bin)
         for tool in ("sh", "bash", "find", "touch", "mkdir", "cat", "awk", "head", "mv", "rm", "timeout", "chmod", "grep",
-                     "printf", "env", "sleep"):
+                     "env", "sleep"):
             if have(tool):
                 os.symlink(shutil.which(tool), os.path.join(self.bin, tool))
         self.log = os.path.join(self.tmp, "log")
@@ -165,6 +211,8 @@ class TestOnTheMachine(unittest.TestCase):
 
     def fake(self, name, body):
         path = os.path.join(self.bin, name)
+        if os.path.lexists(path):           # a stand-in for a tool linked in: the link goes, never the tool
+            os.remove(path)
         with open(path, "w") as fh:
             fh.write("#!/bin/sh\necho \"$*\" >> %s/%s\n%s\n" % (self.log, name, body))
         os.chmod(path, 0o755)
@@ -172,7 +220,7 @@ class TestOnTheMachine(unittest.TestCase):
     def fwupd(self, answer=FWUPD, rc=0):
         with open(os.path.join(self.tmp, "answer"), "w") as fh:
             fh.write(answer)
-        self.fake("fwupdmgr", "cat %s/answer\nexit %d" % (self.tmp, rc))
+        self.fake("fwupdmgr", 'case $1 in get-updates) cat %s/answer; exit %d ;; esac' % (self.tmp, rc))
 
     def calls(self, name):
         try:
@@ -182,8 +230,9 @@ class TestOnTheMachine(unittest.TestCase):
             return []
 
     def here(self, script):
-        """The script with this test's folders for /run and /var/lib."""
-        return script.replace("/run/", self.run_dir + "/").replace("/var/lib/kiwi-server/", self.tmp + "/lib/")
+        """The script with this test's folders for /run, /var/lib, /usr/local/sbin and /etc/systemd."""
+        return (script.replace("/run/", self.run_dir + "/").replace("/var/lib/kiwi-server", self.tmp + "/lib")
+                .replace("/usr/local/sbin/", self.tmp + "/sbin/").replace("/etc/systemd/system/", self.tmp + "/units/"))
 
     def sh(self, script, shell="sh"):
         return subprocess.run([shell, "-c", script], capture_output=True, text=True,
@@ -197,83 +246,158 @@ class TestOnTheMachine(unittest.TestCase):
             self.assertEqual(one_line.stdout.splitlines(), FOUND, flags)
         for nothing in ('{ "Devices" : [ ] }', "", "not json {", 'WARNING: "unterminated'):
             self.assertEqual(subprocess.run(["awk", firmware.AWK], input=nothing, capture_output=True, text=True).stdout, "", nothing)
+        self.assertEqual([firmware.parse_line(x)["id"] for x in FOUND], [BIOS, DB])
 
     def probe(self):
         return self.sh("kv() { printf '%s=%s\\n' \"$1\" \"$2\"; }\n" + self.here(firmware.PROBE))
 
+    def unit_like(self):
+        """systemd-run as a unit of its own would: the look runs, here at once."""
+        self.fake("systemd-run", 'while [ $# -gt 0 ] && [ "$1" != /bin/sh ]; do shift; done\nshift\nexec sh "$@"')
+
     def test_the_probe_asks_fwupd_in_a_unit_of_its_own_at_most_every_six_hours(self):
         self.fwupd()
-        # (a unit of its own: the agent's unit takes what it started with it; here it runs at once)
-        self.fake("systemd-run", 'while [ $# -gt 0 ] && [ "$1" != /bin/sh ]; do shift; done\nshift\nexec sh "$@"')
+        self.unit_like()
+        self.fake("systemctl", 'case "$*" in "is-enabled kiwi-reboot-if-required.timer") echo enabled ;; *) echo disabled ;; esac')
         said = self.probe()
-        self.assertEqual(said.splitlines(), ["fwupd=yes"] + ["firmware=" + x for x in FOUND])
-        self.assertEqual(self.calls("fwupdmgr"), ["get-updates --json --no-metadata-check --no-remote-check --no-unreported-check"])
+        self.assertEqual(said.splitlines(), ["fwupd=yes", "firmware_restart=window"] + ["firmware=" + x for x in FOUND])
+        # fwupd's list fetched first, once a day, as fwupd-refresh.timer is off here (uCore)
+        self.assertEqual(self.calls("fwupdmgr"), ["refresh --no-remote-check --no-unreported-check",
+                                                  "get-updates --json --no-metadata-check --no-remote-check --no-unreported-check"])
         self.assertIn("--unit=kiwi-firmware-look", self.calls("systemd-run")[0])
         self.assertEqual(self.probe(), said)                       # within six hours: its last answer, fwupd not asked
-        self.assertEqual(len(self.calls("fwupdmgr")), 1)
+        self.assertEqual(len(self.calls("fwupdmgr")), 2)
         cache = os.path.join(self.run_dir, "kiwi-server", "firmware")
         os.utime(cache, (os.path.getmtime(cache) - 7 * 3600,) * 2)
         self.fwupd(rc=1, answer="")                                 # an answer fwupd did not give keeps the last one
         self.assertEqual(self.probe(), said)
-        self.assertEqual(len(self.calls("fwupdmgr")), 2)
+        self.assertEqual(self.calls("fwupdmgr")[2:], ["get-updates --json --no-metadata-check --no-remote-check "
+                                                      "--no-unreported-check"])     # (fetched today already)
+        refreshed = os.path.join(self.tmp, "lib", "fwupd-refreshed")
+        os.utime(refreshed, (os.path.getmtime(refreshed) - 25 * 3600,) * 2)
         os.utime(cache, (os.path.getmtime(cache) - 7 * 3600,) * 2)
         self.fwupd(rc=2, answer='{\n  "Devices" : [ ]\n}\n')       # nothing to offer (2: nothing to do)
-        self.assertEqual(self.probe().splitlines(), ["fwupd=yes"])
+        self.assertEqual(self.probe().splitlines(), ["fwupd=yes", "firmware_restart=window"])
+        self.assertEqual(self.calls("fwupdmgr")[3], "refresh --no-remote-check --no-unreported-check")    # a day later
+
+    def test_where_the_system_fetches_fwupds_list_itself_the_look_does_not(self):
+        self.fwupd()
+        self.unit_like()
+        self.fake("systemctl", 'case "$*" in "is-enabled fwupd-refresh.timer") echo enabled ;; *) echo disabled ;; esac')
+        self.assertIn("firmware_restart=none", self.probe())
+        self.assertEqual([c.split()[0] for c in self.calls("fwupdmgr")], ["get-updates"])
+
+    def test_what_restarts_it_is_what_the_machine_is_set_up_for(self):
+        self.fwupd()
+        self.fake("systemd-run", "exit 0")
+        self.fake("systemctl", 'case "$*" in "is-enabled kiwi-staged-reboot.timer") echo enabled ;; *) echo disabled ;; esac')
+        sbin = os.path.join(self.tmp, "sbin")
+        os.makedirs(sbin)
+        self.assertIn("firmware_restart=window\n", self.probe())
+        rings = os.path.join(sbin, "kiwi-rings-answer")
+        with open(rings, "w") as fh:
+            fh.write("#!/bin/sh\n")
+        os.chmod(rings, 0o755)
+        self.assertIn("firmware_restart=window rings\n", self.probe())
+        key = os.path.join(sbin, "kiwi-key-only")
+        with open(key, "w") as fh:
+            fh.write("#!/bin/sh\nexit 1\n")
+        os.chmod(key, 0o755)
+        self.assertIn("firmware_restart=key\n", self.probe())
 
     def test_without_fwupd_the_probe_says_nothing(self):
         self.fake("systemd-run", "exit 0")
         self.assertEqual(self.probe(), "")
         self.assertEqual(self.calls("systemd-run"), [])
 
-    def test_the_install_runs_fwupd_without_a_question_and_says_how_it_went(self):
+    def test_the_install_takes_device_after_device_and_says_how_each_went(self):
         cache = os.path.join(self.run_dir, "kiwi-server", "firmware")
         os.makedirs(os.path.dirname(cache))
         open(cache, "w").close()
-        self.fake("fwupdmgr", "echo 'Successfully installed firmware'")
-        said = self.sh(self.here(firmware.INSTALL))
-        self.assertEqual(self.calls("fwupdmgr"), [firmware.COMMAND.split(" ", 1)[1]])
+        self.fake("fwupdmgr", 'case "$*" in *%s*) echo "Successfully installed firmware" ;; '
+                              '*) echo "Writing..."; echo "failed to write data to efivarfs: Permission denied" >&2; exit 1 ;; esac' % BIOS)
+        said = self.sh(self.here(firmware.install_script([BIOS, DB, "x; reboot"])))
+        self.assertEqual(self.calls("fwupdmgr"), [firmware.COMMAND.split(" ", 1)[1] + " " + i for i in (BIOS, DB)])
         self.assertIn("update -y --no-reboot-check --no-metadata-check --no-remote-check --no-unreported-check",
                       self.calls("fwupdmgr")[0])
-        self.assertTrue(said.endswith("kiwi-firmware: 0\n"), said)
-        self.assertEqual(firmware.said(said, "quince"), ("installed", "quince: the firmware updates are installed"))
         self.assertFalse(os.path.exists(cache))                    # its next look asks fwupd again
+        done, there = firmware.results(said)
+        self.assertTrue(there)
+        self.assertEqual([(r["id"], r["rc"]) for r in done], [(BIOS, 0), (DB, 1)])
+        found = [firmware.parse_line(x) for x in FOUND]
+        got = firmware.outcome("lemonaide", found, done)
+        self.assertEqual([u["id"] for u in got["installed"]], [BIOS])
+        self.assertTrue(got["restart"])                            # the BIOS needs one: fwupd says so for it
+        self.assertEqual(got["words"][0], "lemonaide: installed ThinkPad P14s System Update from 0.1.2 to 0.1.4")
         # the firmware takes changes signed by its maker only: the words say so, and what to do
-        self.fake("fwupdmgr", "echo 'Writing...'\necho 'failed to write data to efivarfs: Error writing to file descriptor: "
-                              "Permission denied' >&2\nexit 1")
-        state, words = firmware.said(self.sh(self.here(firmware.INSTALL)), "lemonaide")
-        self.assertEqual(state, "refused")
-        self.assertTrue(words.startswith("lemonaide's firmware refused the update (Permission denied): it takes changes "
-                                         "signed by its maker only."), words)
-        self.assertIn("Restore Factory Keys", words)
+        self.assertTrue(got["words"][1].startswith("lemonaide's firmware refused the update of Secure Boot Signature Database "
+                                                   "(Permission denied): it takes changes signed by its maker only."), got["words"])
+        self.assertIn("Restore Factory Keys", got["words"][1])
+        # only the db, refused: nothing installed, nothing waits for a restart
+        got = firmware.outcome("lemonaide", found[1:], done)
+        self.assertEqual((got["installed"], got["restart"], len(got["refused"])), ([], False, 1))
         os.remove(os.path.join(self.bin, "fwupdmgr"))
-        self.assertEqual(firmware.said(self.sh(self.here(firmware.INSTALL)), "quince")[0], "none")
+        self.assertFalse(firmware.results(self.sh(self.here(firmware.install_script([BIOS]))))[1])
 
-    def test_after_the_install_its_update_window_restarts_it(self):
-        lib = os.path.join(self.tmp, "lib")
+    def test_before_the_first_install_the_window_restart_waits_while_fwupd_writes(self):
+        lib, units = os.path.join(self.tmp, "lib"), os.path.join(self.tmp, "units")
         os.makedirs(lib)
-        script = os.path.join(lib, "staged-reboot.sh")
-        with open(script, "w") as fh:                               # a uCore machine installed before this
-            fh.write("#!/usr/bin/env bash\nif rpm-ostree status --json | grep -Eq '\"staged\" *: *true'; then systemctl reboot; fi\n")
-        self.sh(self.here(firmware.mark_script()))
-        self.assertTrue(os.path.exists(os.path.join(self.run_dir, "reboot-required")))
+        os.makedirs(units)
+        script, unit = os.path.join(lib, "staged-reboot.sh"), os.path.join(units, "kiwi-reboot-if-required.service")
+        for path in (script, unit):                                 # as a machine installed before this has them
+            with open(path, "w") as fh:
+                fh.write("#!/usr/bin/env bash\nsystemctl reboot\n")
+        self.fake("systemctl", "exit 0")
+        self.sh(self.here(firmware.prepare_script()))
         with open(script) as fh:
-            self.assertEqual(fh.read(), self.here(coreos_t.STAGED_REBOOT_SH))
-        # Debian and Armbian: no such script, none is made (their window's restart looks for the file already)
+            self.assertEqual(fh.read(), coreos_t.STAGED_REBOOT_SH.replace("/var/lib/kiwi-server", self.tmp + "/lib")
+                             .replace("/run/", self.run_dir + "/"))
+        with open(unit) as fh:
+            self.assertIn("systemd-inhibit --list", fh.read())
+        self.assertEqual(self.calls("systemctl"), ["daemon-reload"])
+        self.sh(self.here(firmware.prepare_script()))               # once: what is current stays
+        self.assertEqual(self.calls("systemctl"), ["daemon-reload"])
         os.remove(script)
-        self.sh(self.here(firmware.mark_script()))
+        self.sh(self.here(firmware.prepare_script()))               # Debian, Armbian: no uCore script is made
         self.assertFalse(os.path.exists(script))
 
-    @unittest.skipUnless(have("bash"), "bash missing")
-    def test_ucores_window_restarts_for_a_new_system_or_for_an_update_that_waits(self):
+    def window(self, script, shell):
         self.fake("rpm-ostree", "echo '{\"deployments\": [{\"staged\": false}]}'")
         self.fake("systemctl", "exit 0")
-        script = self.here(coreos_t.STAGED_REBOOT_SH)
-        self.assertIn("no staged update", self.sh(script, "bash"))
-        self.assertEqual(self.calls("systemctl"), [])
-        os.makedirs(self.run_dir)
+        self.fake("sleep", "exit 0")
+        os.makedirs(self.run_dir, exist_ok=True)
         open(os.path.join(self.run_dir, "reboot-required"), "w").close()
-        self.assertIn("an update waits for a restart", self.sh(script, "bash"))
+        # fwupd writes: it holds a lock that blocks a shutdown (systemd-inhibit --list, as systemd prints it)
+        held = os.path.join(self.tmp, "held")
+        open(held, "w").close()
+        self.fake("systemd-inhibit", '[ -e %s ] && echo "fwupd 0 root 4242 fwupd shutdown Updating System Firmware block"\n'
+                                     'echo "ModemManager 0 root 806 ModemManager sleep ModemManager needs to reset devices delay"'
+                                     % held)
+        said = self.sh(self.here(script), shell)
+        self.assertIn("a restart is held back (a firmware update being written?): the next window", said)
+        self.assertEqual(self.calls("systemctl"), [])
+        self.assertEqual(len(self.calls("sleep")), 30)            # it waited half an hour first
+        os.remove(held)
+        said = self.sh(self.here(script), shell)
+        self.assertNotIn("held back", said)
         self.assertEqual(self.calls("systemctl"), ["reboot"])
+        with open(os.path.join(self.run_dir, "kiwi-server", "going-down")) as fh:
+            self.assertEqual(fh.read(), "an update (its update window)\n")
+
+    @unittest.skipUnless(have("bash"), "bash missing")
+    def test_ucores_window_restarts_for_an_update_that_waits_but_not_while_fwupd_writes(self):
+        self.fake("rpm-ostree", "echo '{\"deployments\": [{\"staged\": false}]}'")
+        self.fake("systemctl", "exit 0")
+        self.fake("systemd-inhibit", "exit 0")
+        self.assertIn("no staged update", self.sh(self.here(coreos_t.STAGED_REBOOT_SH), "bash"))
+        self.assertEqual(self.calls("systemctl"), [])
+        self.window(coreos_t.STAGED_REBOOT_SH, "bash")
+
+    def test_debians_window_does_not_restart_while_fwupd_writes(self):
+        line = next(x for x in debian_t.REBOOT_SERVICE.splitlines() if x.startswith("ExecStart=/bin/sh -c '"))
+        command = line[len("ExecStart=/bin/sh -c '"):-1].replace("$$", "$")     # as systemd hands it to sh
+        self.assertNotIn("'", command)
+        self.window(command.replace("/var/run/", "/run/"), "sh")
 
 
 class TestTheJob(unittest.TestCase):
@@ -285,16 +409,22 @@ class TestTheJob(unittest.TestCase):
             yaml.safe_dump({"defaults": {"target": "ucore", "role": "bare", "domain": "kiwi", "timezone": "Europe/Berlin",
                                          "disk": "/dev/sda", "admin": {"user": "core", "password": "pw", "ssh_keys": [KEY]}},
                             "hosts": {"quince": {"target": "debian"}, "core1": {"target": "coreos"}}}, fh)
+        self.found = [firmware.parse_line(x) for x in FOUND]
+        self.only = firmware.tokens(self.found)
 
-    def run_cli(self, *args, answer="System Firmware|0.1.2|0.1.4\nkiwi-firmware: 0\n"):
+    def run_cli(self, *args, listed=None, how="window", installed=None):
         sent = []
+        listed = FOUND if listed is None else listed
+        installed = {BIOS: ("Successfully installed firmware", 0), DB: ("Done", 0)} if installed is None else installed
 
         def run(tgt, script, *a, **kw):
             sent.append(script)
-            if script == firmware.LIST:
-                return b"System Firmware|0.1.2|0.1.4\nkiwi-firmware: listed\n"
-            if script == firmware.INSTALL:
-                return answer.encode()
+            if script.endswith(firmware.LIST):
+                return ("kiwi-restart: %s\n%s\nkiwi-firmware: listed\n" % (how, "\n".join(listed))).encode()
+            if "kiwi-firmware-device" in script:
+                ids = script.split("for id in ", 1)[1].split(";", 1)[0].split()
+                return "".join("kiwi-firmware-device: %s\n%s\nkiwi-firmware: %s %d\n" % ((i,) + installed[i][:1] + (i,) + installed[i][1:])
+                               for i in ids).encode()
             return b"ok\n"
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(remote, "run", run), mock.patch.object(remote, "reach", lambda h, o=None: "core@" + h.name), \
@@ -305,13 +435,15 @@ class TestTheJob(unittest.TestCase):
                 rc = e.code
         return rc or 0, out.getvalue(), err.getvalue(), sent
 
-    def test_the_page_starts_it_as_a_job_with_these_words(self):
+    def test_the_page_starts_it_as_a_job_with_the_updates_it_showed(self):
         me = types.SimpleNamespace(kiwi=["kiwi-server"], fleet_path="/n/fleet.yaml")
-        self.assertEqual(controlmod.Control.argv(me, "firmware", ["quince"]), ["kiwi-server", "firmware", "/n/fleet.yaml", "quince", "--yes"])
-        self.assertEqual(controlmod.Control.argv(me, "firmware-now", ["quince"])[-2:], ["--yes", "--now"])
-        for hosts in ([], ["a", "b"]):
+        self.assertEqual(controlmod.Control.argv(me, "firmware", ["quince"], self.only),
+                         ["kiwi-server", "firmware", "/n/fleet.yaml", "quince", "--yes", "--only", self.only])
+        self.assertEqual(controlmod.Control.argv(me, "firmware-now", ["quince"], self.only)[-3:], ["--only", self.only, "--now"])
+        for hosts, at in (([], self.only), (["a", "b"], self.only), (["quince"], ""), (["quince"], "x; reboot"),
+                          (["quince"], self.only + ",")):
             with self.assertRaises(cli.KiwiError):
-                controlmod.Control.argv(me, "firmware", hosts)
+                controlmod.Control.argv(me, "firmware", hosts, at)
         for action in ("firmware", "firmware-now"):
             self.assertIn(action, controlmod.ACTIONS)
             self.assertIn(action, controlmod.CHANGES)               # the audit log says who
@@ -320,54 +452,89 @@ class TestTheJob(unittest.TestCase):
             self.assertIn(action, timeline.DOING)
         self.assertEqual(firmware.COMMAND, "fwupdmgr update -y --no-reboot-check --no-metadata-check --no-remote-check "
                                            "--no-unreported-check")
+        self.assertNotIn("x; reboot", firmware.install_script([BIOS, "x; reboot"]))
 
     def test_without_yes_it_lists_them_and_installs_nothing(self):
         rc, out, err, sent = self.run_cli("firmware", self.path, "quince")
         self.assertEqual(rc, 0, err)
-        self.assertEqual(sent, [firmware.LIST])
-        self.assertIn("quince: fwupd offers 1 firmware update: System Firmware from 0.1.2 to 0.1.4", out)
+        self.assertEqual(sent, [firmware.LIST])                    # nothing prepared, nothing installed
+        self.assertIn("quince: fwupd offers 2 firmware updates: ThinkPad P14s System Update from 0.1.2 to 0.1.4, "
+                      "Secure Boot Signature Database from 2011 to 2023", out)
         self.assertIn("It restarts in its update window (Sunday from 03:30) to finish them.", out)
         rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--porcelain")
-        self.assertEqual(json.loads(out)["updates"], [{"name": "System Firmware", "version": "0.1.2", "to": "0.1.4"}])
+        self.assertEqual([u["token"] for u in json.loads(out)["updates"]], self.only.split(","))
 
-    def test_installed_then_restarted_in_its_update_window_or_now(self):
-        rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes")
+    def test_what_was_shown_is_installed_and_its_window_restarts_it_or_now(self):
+        rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--only", self.only)
         self.assertEqual(rc, 0, err)
-        self.assertEqual(sent, [firmware.INSTALL, firmware.mark_script()])
+        self.assertEqual(sent[0], firmware.prepare_script() + firmware.LIST)     # its window waits while fwupd writes
+        self.assertEqual(sent[1], firmware.install_script([BIOS, DB]))
+        self.assertEqual(sent[2], firmware.MARK)
         self.assertIn("quince: It restarts in its update window (Sunday from 03:30) to finish them.", out)
-        rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--now")
+        rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--now", "--only", self.only)
         self.assertEqual(rc, 0, err)
-        self.assertEqual(sent[0], firmware.INSTALL)
-        self.assertTrue(sent[1].endswith("systemctl reboot --no-block; echo ok"), sent)
-        self.assertIn("'firmware updates installed (kiwi-server firmware)' > /run/kiwi-server/going-down", sent[1])
-        rc, out, err, sent = self.run_cli("firmware", self.path, "core1", "--yes")
+        self.assertTrue(sent[2].endswith("systemctl reboot --no-block; echo ok"), sent)
+        self.assertIn("'firmware updates installed (kiwi-server firmware)' > /run/kiwi-server/going-down", sent[2])
+        # only the db, which needs no restart: nothing is marked, nothing restarts
+        only_db = firmware.tokens(self.found[1:])
+        for more in ([], ["--now"]):
+            rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--only", only_db, *more)
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(sent[1:], [firmware.install_script([DB])])
+            self.assertIn("quince: none of them needs a restart", out)
+        # its disk opens with its key only: no window restart comes, and it says so
+        rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--only", self.only, how="key")
+        self.assertIn("quince: It does not restart by itself, because its disk then waits for its key", out)
+        rc, out, err, sent = self.run_cli("firmware", self.path, "core1", "--yes", "--only", self.only, how="none")
         self.assertIn("core1: They are finished at its next restart: its update window restarts it for a new system only.", out)
 
-    def test_a_refusal_is_said_in_words_and_nothing_waits_for_a_restart(self):
-        rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes",
-                                          answer="failed to write data to efivarfs: Permission denied\nkiwi-firmware: 1\n")
+    def test_a_list_that_changed_since_it_was_shown_installs_nothing(self):
+        newer = [FOUND[0].replace("|0.1.4|", "|0.1.5|"), FOUND[1]]       # a BIOS release came in meanwhile
+        rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--only", self.only, listed=newer)
         self.assertEqual(rc, 1)
-        self.assertIn("quince's firmware refused the update (Permission denied): it takes changes signed by its maker only.", err)
-        self.assertIn("failed to write data to efivarfs: Permission denied", out)     # fwupd's own words, in the job's log
-        self.assertEqual(sent, [firmware.INSTALL])                                    # no restart marked
-        rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", answer="Device is busy\nkiwi-firmware: 1\n")
-        self.assertEqual(rc, 1)
-        self.assertIn("fwupd did not install the firmware updates on quince: Device is busy", err)
-        rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", answer="No updates available\nkiwi-firmware: 2\n")
+        self.assertIn("the firmware updates fwupd offers on quince changed since they were shown (a45df35a): nothing was "
+                      "installed", err)
+        self.assertEqual(len(sent), 1)                              # asked, and nothing else
+        rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--only", self.only, listed=FOUND[1:])
+        self.assertEqual(rc, 1)                                     # one of them is gone
+        # one more on offer than was shown: only what was shown is installed
+        rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--only", firmware.tokens(self.found[:1]))
         self.assertEqual(rc, 0, err)
-        self.assertEqual(sent, [firmware.INSTALL])
-        self.assertIn("fwupd has no firmware update for quince now", out + err)
-        self.assertEqual(firmware.said("", "quince")[0], "failed")
+        self.assertEqual(sent[1], firmware.install_script([BIOS]))
+        rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--only", "nonsense")
+        self.assertEqual(rc, 1)
+        self.assertEqual(sent, [])
+
+    def test_a_refusal_is_said_in_words_and_what_was_installed_still_restarts(self):
+        refused = {BIOS: ("Successfully installed firmware", 0), DB: ("failed to write data to efivarfs: Permission denied", 1)}
+        rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--only", self.only, installed=refused)
+        self.assertEqual(rc, 1)
+        self.assertIn("quince: installed ThinkPad P14s System Update from 0.1.2 to 0.1.4", out)
+        self.assertIn("quince: It restarts in its update window", out)                # the BIOS still needs its restart
+        self.assertEqual(sent[2], firmware.MARK)
+        self.assertIn("quince's firmware refused the update of Secure Boot Signature Database (Permission denied): it takes "
+                      "changes signed by its maker only.", err)
+        self.assertIn("failed to write data to efivarfs: Permission denied", out)     # fwupd's own words, in the job's log
+        # the db alone, refused: nothing marked
+        rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--only", firmware.tokens(self.found[1:]),
+                                          installed=refused)
+        self.assertEqual((rc, len(sent)), (1, 2))
+        busy = {BIOS: ("Device is busy", 1), DB: ("No updates available", 2)}
+        rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--only", self.only, installed=busy)
+        self.assertEqual(rc, 1)
+        self.assertIn("fwupd did not install ThinkPad P14s System Update on quince: Device is busy", err)
+        self.assertIn("quince: fwupd had nothing to install for Secure Boot Signature Database", out)
 
 
 class TestTheApp(unittest.TestCase):
     """The app is not started here (test_app_starts walks it): its button and question read the same offer."""
 
-    def test_the_app_asks_with_the_updates_and_offers_a_restart_now(self):
+    def test_the_app_asks_with_the_updates_and_installs_only_those(self):
         with open(os.path.join(ROOT, "gui", "kiwi-server-gui"), encoding="utf-8") as fh:
             src = fh.read()
         self.assertIn("fw = self.firmware_of(name)\n        if live and live.get(\"ok\") and fw:", src)
-        self.assertIn('["firmware", self.doc.path, name, "--yes"] + (["--now"] if r == "now" else [])', src)
+        self.assertIn('["firmware", self.doc.path, name, "--yes", "--only", fw["only"]] + (["--now"] if r == "now" else [])', src)
+        self.assertIn('if fw["needs_restart"]:\n            dlg.add_response("now", "Install and restart now")', src)
         self.assertIn('if a.get("run") == "firmware" and self.doc.path:', src)       # a problem's button asks too
 
     def test_the_made_up_network_has_a_machine_with_an_update(self):
@@ -380,6 +547,8 @@ class TestTheApp(unittest.TestCase):
         fw = firmware.offer(f, "kumquat", row["target"], row["updates"], row["role"], row["modules"])
         self.assertEqual(fw["list"], "System Firmware from 0.1.2 to 0.1.4")
         self.assertEqual(fw["restart"], "It restarts in its update window (Sunday from 03:30) to finish them.")
+        self.assertEqual(f["firmware"], [firmware.parse_line("%s|uefi_capsule|restart|0.1.2|0.1.4|System Firmware"
+                                                             % f["firmware"][0]["id"])])        # what the probe would say
 
 
 if __name__ == "__main__":

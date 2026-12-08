@@ -9,7 +9,7 @@ readable — and the same directory is what `render` leaves next to it.
 import ipaddress
 
 from .. import luks, unlock
-from . import ROLE_DIR, ROLE_SCRIPT, on_calendar, role_unit
+from . import HELD, HELD_WAIT, ROLE_DIR, ROLE_SCRIPT, on_calendar, role_unit
 
 CDROM_DIR = "/cdrom/kiwi-server"
 KERNEL_ARGS = "auto=true priority=critical"
@@ -267,14 +267,20 @@ def guard_script(host):
     ])
 
 
+# not while a firmware update is being written (HELD: fwupd holds a lock that blocks a shutdown), up to
+# half an hour. `$$`: a unit's own `$` (systemd puts in variables), the shell gets `$`.
+REBOOT_SERVICE = ("[Unit]\nDescription=Kiwi Server: reboot if an update requires it\n\n"
+                  "[Service]\nType=oneshot\n"
+                  "ExecStart=/bin/sh -c 'if [ -e /var/run/reboot-required ]; then %s; "
+                  "if %s; then echo \"a restart is held back (a firmware update being written?): the next window\"; "
+                  "else echo \"reboot required by an update, rebooting\"; mkdir -p /run/kiwi-server; "
+                  "echo \"an update (its update window)\" > /run/kiwi-server/going-down; systemctl reboot; fi; "
+                  "else echo \"no reboot required\"; fi'\n" % (HELD_WAIT.replace("$", "$$"), HELD))
+
+
 def reboot_units(host):
     u = host.updates()
-    svc = ("[Unit]\nDescription=Kiwi Server: reboot if an update requires it\n\n"
-           "[Service]\nType=oneshot\n"
-           "ExecStart=/bin/sh -c 'if [ -e /var/run/reboot-required ]; then "
-           "echo \"reboot required by an update, rebooting\"; mkdir -p /run/kiwi-server; "
-           "echo \"an update (its update window)\" > /run/kiwi-server/going-down; systemctl reboot; "
-           "else echo \"no reboot required\"; fi'\n")
+    svc = REBOOT_SERVICE
     timer = ("[Unit]\nDescription=Kiwi Server: update reboot window\n\n"
              "[Timer]\nOnCalendar=%s\nPersistent=false\nRandomizedDelaySec=5min\n\n"
              "[Install]\nWantedBy=timers.target\n" % on_calendar(u["days"], u["time"]))

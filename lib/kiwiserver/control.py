@@ -1012,7 +1012,7 @@ class Control:
         other = storemod.kind_error(key, self.store.pq())
         if other:                               # the invite stays: an updated computer uses it
             self.audit("?", "join refused: a key of the other kind", address=address)
-            raise KiwiError(other)
+            raise storemod.KindError(other)
         taken = dict(self.controllers())
         if key in taken.values():
             return None

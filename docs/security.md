@@ -28,8 +28,17 @@ The store keeps `secrets/` encrypted when you are not using it.
   protected as long as one of the two algorithms is not broken. With an older
   age its keys are classic (X25519 only), and `secrets init` says so.
 - A store keeps its kind: a key added later is of the same kind, because age
-  encrypts for one kind at a time. To open a post-quantum store, a computer
-  needs age 1.3 or later; with an older one it says what to install.
+  encrypts for one kind at a time.
+- A computer whose own age is older than 1.3 (Ubuntu 26.04 ships 1.2.1) still
+  works with a post-quantum store: kiwi-server then runs age from its
+  toolchain image, or from the control node's image, if podman or docker has
+  one of them. That container has no network and keeps no log, and the keys
+  pass only through its input and output. Without either image it says so:
+  `kiwi-server toolchain build` makes the toolchain image (in the app: Help,
+  the check for the build tools).
+- Update every computer and the control node's image before you make a new
+  store. An older kiwi-server makes classic keys and cannot add them to a
+  post-quantum store.
 - While it is open, anything running as you can read it.
 
 ### It locks by itself

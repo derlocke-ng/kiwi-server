@@ -12594,12 +12594,29 @@ class TestStoreKinds(StoreBase):
 
     def needs_pq(self):
         if not store.makes_pq():
+            if os.environ.get("KIWI_TEST_PQ") == "must":        # CI's run in the control image: a skip is a failure
+                self.fail("this age (%s) makes no post-quantum keys: the post-quantum tests did not run" % store.age_version())
             self.skipTest("this age makes no post-quantum keys (before 1.3)")
 
+    def fake_podman(self):
+        """A stand-in for podman on PATH: every image is here, and `run … --entrypoint P IMAGE ARGS` runs P
+        here (this computer's age is the image's). What it was asked is in the returned log."""
+        log = os.path.join(self.tmp, "podman.log")
+        tool = os.path.join(self.tmp, "bin", "podman")
+        write(tool, '#!/bin/sh\nprintf "%%s\\n" "$*" >> %s\ncase $1 in image) exit 0 ;; run) shift ;; *) exit 1 ;; esac\n'
+                    'while [ $# -gt 0 ]; do case $1 in\n'
+                    '  --entrypoint) prog=$2; shift 2 ;;\n  --network|--log-driver) shift 2 ;;\n'
+                    '  --rm|-i|--pull=never) shift ;;\n  *) break ;;\nesac; done\nshift\nexec "$prog" "$@"\n' % shlex.quote(log))
+        os.chmod(tool, 0o755)
+        return log
+
     @contextlib.contextmanager
-    def old_age(self):
-        """age and age-keygen as before 1.3: no -pq, and no post-quantum key read or encrypted for."""
+    def old_age(self, container=False):
+        """age and age-keygen as before 1.3: no -pq, and no post-quantum key read or encrypted for. No
+        container image with a newer age either, unless `container` (then fake_podman's)."""
         real = subprocess.run
+        store._IMAGE_AGE.clear()
+        self.addCleanup(store._IMAGE_AGE.clear)
 
         def run(argv, **kw):
             argv = [str(a) for a in argv]
@@ -12618,7 +12635,11 @@ class TestStoreKinds(StoreBase):
                 return subprocess.CompletedProcess(argv, 1, "" if text else b"", said if text else said.encode())
             return real(argv, **kw)
         with mock.patch.object(store.subprocess, "run", run):
-            yield
+            if container:
+                yield
+            else:
+                with mock.patch.object(store, "_container", lambda: None):
+                    yield
 
     def test_a_post_quantum_key_from_a_password_is_the_same_32_bytes(self):
         """age's post-quantum identity is 32 bytes in bech32 under AGE-SECRET-KEY-PQ-, as the classic one is,
@@ -12677,6 +12698,14 @@ class TestStoreKinds(StoreBase):
         self.assertEqual(c.join(code, "phone", store.keygen(True)[1]), "phone")
         with self.assertRaisesRegex(KiwiError, "keys are post-quantum, and its recovery key must be too"):
             st.new_recovery(secret=store.keygen()[0])
+        copy_key = util.read_text(os.path.join(self.secrets, store.COPY_KEY))
+
+        def saved_over():
+            raise KiwiError("secrets.age changed on disk since this computer opened it")
+        with mock.patch.object(st, "_unchanged_on_disk", saved_over):    # not put in place: the old copy key stays
+            with self.assertRaisesRegex(KiwiError, "changed on disk"):
+                st.new_recovery()
+        self.assertEqual(util.read_text(os.path.join(self.secrets, store.COPY_KEY)), copy_key)
         new = st.new_recovery()
         self.assertTrue(new.startswith("AGE-SECRET-KEY-PQ-1"))
         self.assertEqual(util.read_text(os.path.join(self.secrets, store.COPY_KEY)).strip(), store.copy_key_from(new))
@@ -12718,13 +12747,70 @@ class TestStoreKinds(StoreBase):
         write(key, recovery + "\n")
         with self.old_age():
             rc, out, err = self.run_cli("secrets", "unlock", self.f.path, "--identity", key)
-            with self.assertRaisesRegex(KiwiError, r"age \(v1\.2\.1\).*install age 1\.3 or later"):
+            with self.assertRaisesRegex(store.AgeTooOld, r"age \(v1\.2\.1\).*toolchain build.*install age 1\.3 or later"):
                 store.keygen(pq=True)
         self.assertEqual(rc, 1)
-        self.assertIn("this computer's age (v1.2.1) knows only classic ones: install age 1.3 or later", err)
+        self.assertIn("this computer's age (v1.2.1) knows only classic ones: run kiwi-server toolchain build once", err)
+        self.assertNotIn("does not open", err)
         self.assertFalse(os.path.lexists(self.secrets))
         rc, out, err = self.run_cli("secrets", "unlock", self.f.path, "--identity", key)
         self.assertEqual(rc, 0, err)                                         # a newer age opens it
+        # a copy of the network, brought back on such a computer: not "the wrong key" during a disaster
+        data = backup.create_copy(config.Fleet.load(self.f.path))
+        into = os.path.join(self.tmp, "back")
+        with self.old_age():
+            with self.assertRaisesRegex(store.AgeTooOld, "knows only classic ones"):
+                backup.restore_copy(data, recovery, into)
+            with self.assertRaisesRegex(KiwiError, "that key does not open this copy"):
+                backup.restore_copy(data, store.keygen()[0], into)         # a wrong key is still said so
+        self.assertFalse(os.path.exists(into))
+        self.assertEqual(backup.restore_copy(data, recovery, into)[0], "fleet.yaml")
+
+    def test_the_app_names_its_button_and_takes_both_kinds_of_recovery_key(self):
+        """The app shows the command line's messages: in place of the command it names its own button.
+        And every place where it picks a recovery key out of what it was told takes AGE-SECRET-KEY-PQ-1… too
+        (one of them showed no recovery key at all after a post-quantum store was made)."""
+        import ast
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
+            src = fh.read()
+        node = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "app_words")
+        ns = {}
+        exec(compile(ast.Module([node], []), "kiwi-server-gui", "exec"), ns)
+        said = ns["app_words"](store.too_old())
+        self.assertNotIn("kiwi-server toolchain build", said)
+        self.assertIn("press Build toolchain image once", said)
+        self.assertNotIn('"AGE-SECRET-KEY-1', src)
+        self.assertEqual(src.count('r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+"'), 3)
+
+    def test_an_older_age_works_through_a_container_image(self):
+        """Ubuntu 26.04, for one, ships age 1.2.1. Such a computer opens, saves and joins a post-quantum
+        store (one the control node made) through the age in kiwi-server's toolchain image: no network, no
+        log, nothing pulled, and a secret only on stdin and stdout, never on a command line."""
+        self.needs_pq()
+        recovery = self.init()
+        st = store.Store.for_fleet(self.f.path)
+        st.lock()
+        key = os.path.join(self.tmp, "recovery.txt")
+        write(key, recovery + "\n")
+        log = self.fake_podman()
+        with self.old_age(container=True):
+            self.assertFalse(store.makes_pq())
+            rc, out, err = self.run_cli("secrets", "unlock", self.f.path, "--identity", key)
+            self.assertEqual(rc, 0, err)
+            write(os.path.join(self.secrets, "added"), "x")
+            self.assertTrue(st.sync())
+            secret, public = store.keygen(st.pq())                          # joining: a key of the store's kind
+            self.assertTrue(store.is_pq(public))
+            self.assertEqual(store.public_of(secret), public)
+            st.add("laptop", public)
+        self.assertIn(b"added", store.decrypt_file(secret, st.file))
+        said = util.read_text(log)
+        runs = [line for line in said.splitlines() if line.startswith("run ")]
+        self.assertTrue(runs)
+        for line in runs:
+            self.assertTrue(line.startswith("run --rm -i --pull=never --network none --log-driver none --entrypoint "), line)
+        self.assertTrue(any("ghcr.io/derlocke-ng/kiwi-server-control:2" in line or "kiwi-server-toolchain" in line for line in runs))
+        self.assertNotIn("AGE-SECRET-KEY", said)                             # no secret on a command line
 
 
 class TestControl(StoreBase):
@@ -13757,6 +13843,32 @@ class WebBase(StoreBase):
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
 class TestWeb(WebBase):
     """The control page's own pages."""
+
+    def test_the_join_api_says_why_only_for_a_key_of_the_other_kind(self):
+        """A joining computer hears why its key of the other kind was refused, so it can be fixed; any other
+        error of a join stays the server's own, as before."""
+        def post(body):
+            req = urllib.request.Request(self.url + "/api/join", data=json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status, r.read().decode()
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, e.read().decode()
+        st = store.Store.for_fleet(self.f.path)
+        util.write_text(os.path.join(self.c.dir, "ca.pem"), "-----BEGIN CERTIFICATE-----\n", 0o644)
+        with urllib.request.urlopen(self.url + "/api/ca") as r:     # what a joining computer is told: the kind too
+            self.assertIs(json.loads(r.read() or b"{}").get("pq"), st.pq())
+        said = store.kind_error(store.keygen()[1], True)
+        with mock.patch.object(self.c, "join", mock.Mock(side_effect=store.KindError(said))):
+            status, body = post({"code": "c", "name": "laptop", "key": "k"})
+        self.assertEqual((status, json.loads(body)), (403, {"error": said}))
+        with mock.patch.object(self.c, "join", mock.Mock(side_effect=KiwiError("the inner workings"))):
+            with self.assertLogs("uvicorn.error", "ERROR"):              # the server's own, as before
+                status, body = post({"code": "c", "name": "laptop", "key": "k"})
+        self.assertEqual(status, 500)
+        self.assertNotIn("inner workings", body)
 
     def wait_look(self, seconds=60):
         """The look a login starts writes fleet.json and status.json too: a test writes its own after it."""

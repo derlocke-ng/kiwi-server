@@ -351,6 +351,8 @@ def open_copy(data, identity, unsigned_ok=False):
             util.write_bytes(staged, files[name], 0o600)
             try:
                 opened = storemod.decrypt_file(identity, staged)
+            except storemod.AgeTooOld:
+                raise           # the key may be right: this computer's age is too old for it, and it says what helps
             except KiwiError:
                 raise KiwiError("that key does not open this copy" if name == storemod.FILE else
                                 "the copy is damaged: the key opens its store but not %s" % name)

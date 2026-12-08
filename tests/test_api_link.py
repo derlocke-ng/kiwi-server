@@ -1,0 +1,248 @@
+"""Remove a desktop and link a network by its link file, for Kiwi (the Android app): the control page's own
+functions as JSON. DELETE /api/desktops/{name} is a desktop's *Remove…* (control.remove_computer);
+POST /api/federation/invite and /api/federation/accept are Linked networks' *Download link file* and *Link network*
+(control.federation_card, control.take_card). The commands behind them run for real, on a network made by the page's
+first run in a folder of the test's own."""
+import base64
+import json
+import os
+import sys
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from unittest import mock
+
+import yaml
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+
+from test_kiwiserver import ROOT, StoreBase, _have_web, have  # noqa: E402
+from kiwiserver import control as controlmod, federation as fedmod, fleettext, remote, util  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
+
+PW = "a long enough password"
+WITH_MASTER = {"master_where": "vps", "master_address": "203.0.113.7", "exit": "direct", "lan_subnet": "192.168.1.0/24",
+               "lan_gateway": "192.168.1.1", "nodes.0.preset": "cloud", "nodes.0.address": "192.168.1.30"}
+NO_MASTER = {"master_where": "none", "lan_subnet": "192.168.1.0/24", "lan_gateway": "192.168.1.1",
+             "nodes.0.preset": "cloud", "nodes.0.address": "192.168.1.30", "nodes.0.name": "mango"}
+# the commands that read or write only the network's own files run for real (the list, link, desktop remove); any
+# other one says what it was asked and does nothing (no machine is reached from a test)
+KIWI = ("import sys\nif sys.argv[1:2] in (['list'], ['roles'], ['targets'], ['federate'], ['link'], ['client'], ['desktop']):\n"
+        "    sys.path.insert(0, %r)\n    from kiwiserver import cli\n    sys.exit(cli.main(sys.argv[1:]))\n"
+        "print('ran', *sys.argv[1:])\n" % os.path.join(ROOT, "lib"))
+
+
+def key(n):
+    """A WireGuard public key's form (44 letters and digits ending in =)."""
+    return base64.b64encode(bytes([n]) * 32).decode()
+
+
+def their_card(name="kiwi2", **change):
+    """Another network's link file, as `link --invite` writes it there."""
+    entry = dict({"endpoint": "198.51.100.9", "public_key": key(7), "mesh": "10.77.0.0/16", "domain": "internal",
+                  "dns": "10.77.0.1", "groups": {"devices": "10.77.3.0/24"}}, **change)
+    return fedmod.card_text(name, entry)
+
+
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
+class TestLinkApi(StoreBase):
+    def setUp(self):
+        super().setUp()
+        import uvicorn
+        from kiwiserver import web
+        self.dir = os.path.join(self.tmp, "node")
+        os.makedirs(self.dir)
+        self.c = controlmod.Control(os.path.join(self.dir, "fleet.yaml"), run_dir=os.path.join(self.tmp, "ram"),
+                                    kiwi_cmd=[sys.executable, "-c", KIWI])
+        port = remote.free_port()
+        self.server = uvicorn.Server(uvicorn.Config(web.make_app(self.c), host="127.0.0.1", port=port, log_level="error"))
+        t = threading.Thread(target=self.server.run, daemon=True)
+        t.start()
+        self.addCleanup(lambda: (setattr(self.server, "should_exit", True), t.join(5)))
+        self.url = "http://127.0.0.1:%d" % port
+        for _ in range(600):
+            if self.server.started:
+                break
+            time.sleep(0.05)
+        self.enterContext(mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None))
+        self.cookie = ""
+
+    def page(self, path, form=None):
+        class Stay(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **kw):
+                return None
+        req = urllib.request.Request(self.url + path, data=urllib.parse.urlencode(form).encode() if form is not None else None,
+                                     headers={"Cookie": self.cookie} if self.cookie else {})
+        try:
+            with urllib.request.build_opener(Stay).open(req) as r:
+                return r.status, r.read().decode(), (r.headers.get("set-cookie") or "").split(";")[0]
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, e.headers.get("location") or e.read().decode(), (e.headers.get("set-cookie") or "").split(";")[0]
+
+    def call(self, method, path, body=None, token="tok", cookie=False):
+        """(status, the answer as JSON, its headers)."""
+        h = {"Authorization": "Bearer " + token} if token else {}
+        if cookie:
+            h["Cookie"] = self.cookie
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            h["Content-Type"] = "application/json"
+        req = urllib.request.Request(self.url + path, data=data, method=method, headers=h)
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read() or b"null"), r.headers
+        except urllib.error.HTTPError as e:
+            with e:
+                out = e.read()
+                return e.code, json.loads(out) if out[:1] == b"{" else out, e.headers
+
+    def network(self, form=WITH_MASTER):
+        _s, _b, self.cookie = self.page("/setup", dict(form, password=PW, again=PW, code=self.c.setup_code()))
+        self.assertTrue(self.cookie)
+        self.c.fleet_info(fresh=True)
+
+    def fleet_file(self):
+        return yaml.safe_load(util.read_text(os.path.realpath(self.c.fleet_path)))
+
+    def audit(self, n=1):
+        return [(e["user"], e["what"]) for e in self.c.audit_tail(n)]
+
+    def no_leftovers(self):
+        self.assertFalse([f for f in os.listdir(self.c.run) if f.startswith("tmp")])     # the pasted text is not kept
+
+    # ---- who may ----------------------------------------------------------------------------------------------
+    def test_a_controllers_token_only(self):
+        self.network()
+        for method, path in (("DELETE", "/api/desktops/x"), ("POST", "/api/federation/invite"),
+                             ("POST", "/api/federation/accept")):
+            self.assertEqual(self.call(method, path, {}, token=None)[0], 401, path)
+            self.assertEqual(self.call(method, path, {}, token="nope")[0], 401, path)
+            self.assertEqual(self.call(method, path, {}, token=None, cookie=True)[0], 401, path)   # the page has its forms
+
+    # ---- a desktop's Remove… -----------------------------------------------------------------------------------
+    def test_a_desktop_is_removed_as_its_page_removes_it(self):
+        self.network()
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {"annas-laptop": {}, "desk2": {}}), 0o600)
+        self.c.save_fleet()
+        st, out, _h = self.call("DELETE", "/api/desktops/Annas-Laptop")
+        self.assertEqual(st, 200, out)
+        self.assertEqual(out["removed"], "annas-laptop")
+        self.assertEqual([d["name"] for d in out["desktops"]], ["desk2"])               # as GET /api/desktops lists them
+        self.assertEqual(out["desktops"], self.call("GET", "/api/desktops")[1]["clients"])
+        self.assertEqual(sorted(self.fleet_file()["clients"]), ["desk2"])
+        self.assertEqual(self.audit(), [("phone", "removed the desktop annas-laptop")])
+        st, out, _h = self.call("DELETE", "/api/desktops/annas-laptop")
+        self.assertEqual((st, out["error"]), (404, "there is no desktop called annas-laptop"))
+        self.assertEqual(self.call("DELETE", "/api/desktops/mango")[0], 404)       # a machine is no desktop
+        # the page's refusals and errors, said as the page says them
+        with mock.patch.object(self.c, "locked", lambda: True):
+            st, out, _h = self.call("DELETE", "/api/desktops/desk2")
+        self.assertEqual((st, out["error"]), (400, "the secret store is closed: log in"))
+        with mock.patch.object(controlmod.Control, "remove_computer", side_effect=KiwiError("the desktop was not removed")):
+            st, out, _h = self.call("DELETE", "/api/desktops/desk2")
+        self.assertEqual((st, out), (400, {"error": "the desktop was not removed"}))
+        self.assertEqual(sorted(self.fleet_file()["clients"]), ["desk2"])
+        # the last one: the fleet file has no clients any more, the list is empty
+        self.assertEqual(self.call("DELETE", "/api/desktops/desk2")[1], {"removed": "desk2", "desktops": []})
+        self.assertNotIn("clients", self.fleet_file())
+
+    # ---- this network's link file ------------------------------------------------------------------------------
+    def test_the_link_file_is_the_pages(self):
+        self.network()
+        before = self.c.audit_tail(50)
+        st, out, headers = self.call("POST", "/api/federation/invite")
+        self.assertEqual(st, 200, out)
+        self.assertEqual(sorted(out), ["card", "qr", "until"])
+        self.assertIsNone(out["until"])
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        card = yaml.safe_load(out["card"])
+        self.assertEqual((card["federation"], card["name"], card["endpoint"]), (1, "node", "203.0.113.7"))
+        self.assertEqual(fedmod.field_problems(card["name"], card), [])
+        self.assertNotIn("PRIVATE", out["card"])
+        self.assertNotIn("secret", out["card"].split("\n", 1)[1].lower())                # the link key's public half
+        self.assertEqual(out["qr"], self.c.qr_svg(out["card"]))                          # "" when too long for one
+        self.assertEqual(self.page("/federation/card.yaml")[1], out["card"])             # the page's download, the same
+        self.assertEqual(self.call("POST", "/api/federation/invite", {})[0], 200)
+        st, out, _h = self.call("POST", "/api/federation/invite", {"name": "x", "share": ["mango"]})
+        self.assertEqual((st, sorted(out["wrong"])), (400, ["name", "share"]))
+        self.assertEqual(self.c.audit_tail(50), before)                                   # nothing changes, nothing to log
+        self.no_leftovers()
+
+    def test_a_network_without_a_master_has_no_link_file(self):
+        self.network(NO_MASTER)
+        st, out, _h = self.call("POST", "/api/federation/invite")
+        self.assertEqual(st, 409, out)
+        self.assertIn("needs exactly one master", out["error"])
+
+    # ---- their link file ---------------------------------------------------------------------------------------
+    def test_their_link_file_is_taken_as_the_page_takes_it(self):
+        self.network()
+        st, out, headers = self.call("POST", "/api/federation/accept", {"card": their_card()})
+        self.assertEqual(st, 200, out)
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        self.assertEqual((out["network"], out["domain"], out["mesh"], out["share"], out["from"], out["again"]),
+                         ("kiwi2", "internal", "10.77.0.0/16", [], [], False))
+        row = self.call("GET", "/api/federation")[1]["kiwi2"]
+        self.assertEqual({k: out[k] for k in row}, row)                                    # its row, as Linked networks has it
+        self.assertTrue(any("kiwi2 is a linked network of node now" in x for x in out["said"]), out["said"])
+        said = "\n".join(out["said"])
+        self.assertNotIn(self.c.run, said)                       # the file the command wrote beside it is gone: not named
+        self.assertNotIn("--accept", said)
+        self.assertEqual(self.audit(), [("phone", "linked with another network (its link file taken)")])
+        self.assertEqual(fedmod.partners(self.c.fleet_dir)["kiwi2"]["endpoint"], "198.51.100.9")
+        self.no_leftovers()
+        # linked already: said, nothing taken; with again, its link file again (a new address), what is set here kept
+        group = sorted((self.c.fleet_info() or {}).get("groups") or {})[0]
+        self.assertEqual(self.call("POST", "/api/federation", {"kiwi2": {"exit": [group]}})[0], 200)
+        moved = their_card(endpoint="198.51.100.10")
+        st, out, _h = self.call("POST", "/api/federation/accept", {"card": moved})
+        self.assertEqual((st, out["network"]), (409, "kiwi2"), out)
+        self.assertEqual(fedmod.partners(self.c.fleet_dir)["kiwi2"]["endpoint"], "198.51.100.9")
+        st, out, _h = self.call("POST", "/api/federation/accept", {"card": moved, "again": True})
+        self.assertEqual((st, out["network"], out["again"], out["exit"]), (200, "kiwi2", True, [group]), out)
+        self.assertEqual(fedmod.partners(self.c.fleet_dir)["kiwi2"]["endpoint"], "198.51.100.10")
+        # the same network after its folder was renamed: linked already, under the name it has here
+        st, out, _h = self.call("POST", "/api/federation/accept", {"card": their_card("kiwi-two", endpoint="198.51.100.10")})
+        self.assertEqual((st, out["network"]), (409, "kiwi2"), out)
+        st, out, _h = self.call("POST", "/api/federation/accept",
+                                {"card": their_card("kiwi-two", endpoint="198.51.100.10"), "again": True})
+        self.assertEqual((st, out["network"]), (200, "kiwi2"), out)
+        self.assertEqual(list(fedmod.partners(self.c.fleet_dir)), ["kiwi2"])
+        # another network with that VPN subnet: the link could not tell them apart
+        st, out, _h = self.call("POST", "/api/federation/accept",
+                                {"card": their_card("kiwi3", endpoint="192.0.2.4", public_key=key(9))})
+        self.assertEqual(st, 409, out)
+        self.assertIn("two linked networks of one VPN subnet cannot share the link", out["error"])
+        self.assertEqual(list(fedmod.partners(self.c.fleet_dir)), ["kiwi2"])
+        self.no_leftovers()
+
+    def test_a_link_file_that_is_not_one(self):
+        self.network()
+        for body, field in (({}, "card"), ({"card": "  "}, "card"), ({"card": 5}, "card"), ({"card": "x", "share": []}, "share")):
+            st, out, _h = self.call("POST", "/api/federation/accept", body)
+            self.assertEqual((st, field in out["wrong"]), (400, True), (body, out))
+        for text, said in (("something else", "not a link file"),
+                           (their_card(endpoint="203.0.113.7;id"), "endpoint is its master's address or name"),
+                           ("federation: 1\nname: kiwi2\nmesh: 10.77.0.0/16\n", "the link file lacks endpoint, public_key"),
+                           (their_card("node"), "a network called node, as this one"),
+                           (yaml.safe_dump({"federation-signed": 1, "by": "nobody", "for": "node", "certs": {}}),
+                            "nobody is not a linked network of node")):
+            st, out, _h = self.call("POST", "/api/federation/accept", {"card": text})
+            self.assertEqual(st, 400, (text, out))
+            self.assertIn(said, out["error"])
+            self.assertEqual(out["wrong"], {"card": out["error"]})
+            self.assertNotIn(self.c.run, out["error"])           # said of the pasted text, not of a file it was put in
+            self.assertNotIn("partner.card.yaml", out["error"])
+        self.assertEqual(fedmod.partners(self.c.fleet_dir), {})
+        self.assertNotIn(("phone", "linked with another network (its link file taken)"), self.audit(20))
+        self.no_leftovers()
+
+
+if __name__ == "__main__":
+    unittest.main()

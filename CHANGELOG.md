@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Kiwi (the Android app) can remove a desktop and link a network by its link file**, on the page's own functions:
+  `DELETE /api/desktops/{name}` is a desktop's *Remove…*; `POST /api/federation/invite` gives this network's link
+  file as *Download link file* does, and `POST /api/federation/accept` takes the other network's as *Link network*
+  does. A network linked already answers 409 unless `again: true` takes its link file again. Removing and taking
+  are written in the audit log under the controller. Also: linking a network again (its link file taken again, or
+  `kiwi-server link A B`) made it the exit of every group where it had been the exit of some groups only (*Only
+  these VPN groups*); those groups stay now. An error about a pasted link file no longer names the file it was put
+  in for the command, and the page no longer says to hand on a file of this network that was gone already
+  (*Download link file* gives it).
 - **Popup menus on the control page and in the Kiwi Server app** (the owner, 8 Dec 2026: "maybe use a nice popup
   menu and then ppl can choose what to add"). The + beside the network's name opens one menu of what to add, each
   entry a drawing, a name and one line, the same list in the same order on both: *Smartphone or PC*, *Machine*,

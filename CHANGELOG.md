@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.338.1 — the Unlock page's auto-unlock buttons work; the Android app manages computers, firmware and parts
 
 - **Move a part and keep it ready from the Android app.** `GET /api/hosts/{name}/move` gives the machine's parts,
   the machines a part can go to and what another machine keeps ready of it; with `part` and `to` it gives the plan

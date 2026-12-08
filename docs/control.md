@@ -35,6 +35,8 @@ for every machine" on Home for what all of them inherit. They are the fields the
 shows, from one shared list. A change is checked before it is kept; "Apply" then
 brings it to the machine. The app does the same from a computer and sends its changes
 here by itself.
+Below the settings for every machine, *Documents for audits* gives drafts of the documents an
+audit asks for, as one zip file: see [Documents for audits](security.md#documents-for-audits).
 
 ## Set it up
 
@@ -155,6 +157,26 @@ Several filters narrow the list; the same kind twice is either-or (`state:down s
 
 Tick machines (the box in a site's heading ticks the whole site) and a bar appears: Check,
 Preview or Apply the ticked ones, one after the other.
+
+### Two masters
+
+A network can have two masters in use, each with a range of its own (see
+[the design](design/two-masters.md)). Then the page shows both where it matters. With one
+master none of this shows.
+
+- **Home**: a card *Masters*, each master with its range and whether it answers now, as the
+  last look saw it. When one does not answer, the card says who carries the network:
+  "gate-b does not answer: gate carries the network until it is back."
+- **Machines**: each master's range beside its name.
+- **A machine's page**: under Details, its address on each master (*VPN addresses*); a
+  master's page shows its range.
+- **Devices**: each device's address on each master, and, beside *Everything*, the master
+  that carries its Internet: the first master in its config.
+- **A desktop**: on its Overview and under *Computers that report*, the master that carries
+  its Internet now, as its agent says. The agent (version 17 and later) moves the Internet to
+  the second master while the first does not answer.
+
+The app shows the same.
 
 ### The Devices table
 
@@ -534,7 +556,9 @@ joined sees the same list in the app (menu, *Activity…*) or in a terminal:
 kiwi-server control activity ~/kiwi/fleet.yaml
 ```
 
-It holds names and times, no output and no secret.
+It holds names and times, no output and no secret. A login also notes the address it came
+from. `privacy: { audit_days: N }` drops the lines older than N days
+([How long logs are kept](security.md#how-long-logs-are-kept)); without it they are kept for good.
 
 `kiwi-server control watch ~/kiwi/fleet.yaml` prints a line whenever something
 there changes (a look, a job, the activity), until the stream ends. The app

@@ -127,7 +127,7 @@ def _fetch(tgt, rdir):
     return got
 
 
-def push(fleet, host, tgt, force=False, identity=None):
+def push(fleet, host, tgt, force=False, identity=None, keep=None):
     fleet_dir, fleet_name = os.path.dirname(fleet.path), os.path.basename(fleet.path)
     rdir = remote_dir(host)
     st = _store(fleet_dir)
@@ -139,7 +139,7 @@ def push(fleet, host, tgt, force=False, identity=None):
         if not key:
             raise KiwiError("the control node's copy changed since the last sync (an apply or enroll there): "
                             "kiwi-server control pull first, or push --force to overwrite it")
-        _reconcile(fleet_dir, fleet_name, st, _fetch(tgt, rdir), key, "the control node's copy")
+        _reconcile(fleet_dir, fleet_name, st, _fetch(tgt, rdir), key, "the control node's copy", keep=keep)
     blobs = _blobs(fleet_dir, fleet_name, st)
     d = blobs_digest(blobs)
     script = ("set -e; d=%(d)s; install -d -m 0700 \"$d\" \"$d/control\"; rm -rf \"$d/.incoming\"; "
@@ -159,7 +159,7 @@ def push(fleet, host, tgt, force=False, identity=None):
     return len(blobs)
 
 
-def pull(fleet, host, tgt, force=False, identity=None):
+def pull(fleet, host, tgt, force=False, identity=None, keep=None):
     fleet_dir, fleet_name = os.path.dirname(fleet.path), os.path.basename(fleet.path)
     rdir = remote_dir(host)
     st = _store(fleet_dir)
@@ -179,7 +179,7 @@ def pull(fleet, host, tgt, force=False, identity=None):
         raise KiwiError("pull opens what comes with this computer's key, and the keyring has none: "
                         "kiwi-server control pull <fleet> --identity FILE (the recovery key)")
     if changed_here:        # both changed: push makes one copy of the two and sends it
-        return push(fleet, host, tgt, identity=key)
+        return push(fleet, host, tgt, identity=key, keep=keep)
     n = _take(fleet_dir, fleet_name, st, _fetch(tgt, rdir), key)
     remote.run(tgt, "printf '%%s\\n' %s > %s/%s" % (there, shlex.quote(rdir), STAMP))
     _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), there)

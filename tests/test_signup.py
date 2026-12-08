@@ -186,7 +186,7 @@ class TestJabberSignup(unittest.TestCase):
         t = threading.Thread(target=server.run, daemon=True)
         t.start()
         self.addCleanup(lambda: (setattr(server, "should_exit", True), t.join(5)))
-        for _ in range(100):
+        for _ in range(600):
             if server.started:
                 break
             time.sleep(0.05)

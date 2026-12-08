@@ -230,6 +230,9 @@ DEFAULTS = {
         "heartbeat": "",
         "after": 10,
     },
+    # how many days the logs that name people are kept (privacy.py; docs/design/compliance.md).
+    # None: as before, each log as its program keeps it
+    "privacy": {"logs_days": None, "dns_days": None, "audit_days": None},
     "lan": {
         # groups of the home network: a subnet at home given what it may reach (docs/design/lans.md)
         "groups": {},
@@ -298,7 +301,8 @@ _KEY_PREFIXES = ("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-", "sk-ssh-ed25519@", "
 
 
 # the blocks whose keys are fixed: a misspelled one is an error, not a silently ignored line
-_FIXED_BLOCKS = ("admin", "network", "updates", "coreos", "ucore", "ram", "debian", "armbian", "unlock", "tls", "backup", "vps")
+_FIXED_BLOCKS = ("admin", "network", "updates", "coreos", "ucore", "ram", "debian", "armbian", "unlock", "tls", "backup", "vps",
+                 "privacy")
 
 
 def unknown_keys(block, roles, where):
@@ -407,7 +411,7 @@ def is_ssh_key(s):
 # (`network:` with its lines deleted or commented out) or written as one value (`unlock: away`) ended
 # validate, list and status in a Python error (2 Dec 2026). An empty one counts as not written; any
 # other kind is said in words. (The sections that took such a value without an error are left alone.)
-_SECTIONS = ("admin", "coreos", "debian", "network", "ucore", "unlock", "updates")
+_SECTIONS = ("admin", "coreos", "debian", "network", "privacy", "ucore", "unlock", "updates")
 _SECTIONS_KIND = _SECTIONS + ("install", "tls")
 
 
@@ -607,8 +611,9 @@ class Host:
             errs.append("install.over_vpn must be true or false")
         elif ov and self.target not in ("debian", "coreos", "ucore"):
             errs.append("install.over_vpn is for Debian, CoreOS and uCore machines")
-        from . import asleep as asleepmod
+        from . import asleep as asleepmod, privacy as privacymod
         errs += asleepmod.problems(c)
+        errs += privacymod.problems(self.overrides, machine=True)
         if not isinstance(n.get("wol", False), bool):
             errs.append("network.wol must be true or false")
         if n.get("mac") and not re.match(r"^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$", str(n["mac"])):
@@ -721,6 +726,8 @@ class Fleet:
         hosts = data.get("hosts")
         if not isinstance(hosts, dict) or not hosts:
             raise KiwiError("%s: hosts: must be a mapping with at least one host" % path)
+        # False: a missing seed is an error instead of being made (what only reads the fleet, compliance.py)
+        self.make_seed = True
         self.hosts = {}
         for name, over in hosts.items():
             if not _LABEL.match(str(name)):
@@ -739,7 +746,8 @@ class Fleet:
             adv = domain_advice(d)
             if adv:
                 (self.errors if adv[0] == "error" else self.warnings).append(adv[1])
-        self.errors += self._masters_problems()
+        self.errors += self._masters_problems() + self._exits_problems()
+        self.warnings += self._groups_on_one()
         b = self.defaults.get("backup") or {}
         if not isinstance(b.get("hosts") or [], list):
             self.errors.append("backup.hosts must be a list of host names")
@@ -753,6 +761,8 @@ class Fleet:
                 raise ValueError
         except (TypeError, ValueError):
             self.errors.append("backup.keep must be a positive integer")
+        from . import privacy as privacymod
+        self.errors += privacymod.problems(self.defaults_raw)
         lan = (self.defaults.get("lan") or {}).get("groups") or {}
         if not isinstance(lan, dict):
             self.errors.append("lan.groups: a name per group, each with a subnet")
@@ -840,6 +850,69 @@ class Fleet:
             seen.append((h.name, net))
         return out
 
+    def vpn_groups(self):
+        """The VPN's groups as the fleet file gives them to the network's first master (vpn-server.groups): {} when it
+        names none. A second master in use has them at the same places in its own range."""
+        every = self.masters()
+        groups = ((every[0].role_settings_raw or {}).get("vpn-server") or {}).get("groups") if every else None
+        return groups if isinstance(groups, dict) else {}
+
+    def exit_of(self, address):
+        """The master a peer's Internet goes through (docs/design/two-masters.md): the one its group names
+        (vpn-server.groups.NAME.exit), by the peer's address on the network's first master; else the first master."""
+        every = self.masters()
+        if len(every) < 2 or not address:
+            return every[0] if every else None
+        try:
+            ip = ipaddress.ip_interface(str(address).strip()).ip
+        except ValueError:
+            return every[0]
+        for g in self.vpn_groups().values():
+            if not isinstance(g, dict) or not g.get("exit") or not g.get("subnet"):
+                continue
+            try:
+                inside = ip in ipaddress.ip_network(str(g["subnet"]), strict=False)
+            except ValueError:
+                continue
+            if inside:
+                return next((m for m in every if m.name == str(g["exit"])), every[0])
+        return every[0]
+
+    def exit_order(self, address):
+        """The masters in use, the one a peer's Internet goes through first (exit_of), then the others."""
+        every = self.masters()
+        first = self.exit_of(address)
+        return [m for m in every if m is first] + [m for m in every if m is not first]
+
+    def _groups_on_one(self):
+        """Two masters in use and VPN groups in one master's own block: the other one has the module's groups,
+        so what a group may reach is not kept there. They belong in the defaults."""
+        every = self.masters()
+        if len(every) < 2:
+            return []
+        own = [m for m in every if "groups" in (((m.overrides.get(m.role) or {}).get("vpn-server") or {}))]
+        if not own or len(own) == len(every):
+            return []
+        return ["%s has VPN groups of its own, %s has not: put them in the defaults (defaults.master.vpn-server.groups), "
+                "so both masters keep them; kiwi-server access moves them there with its next change"
+                % (", ".join(m.name for m in own), ", ".join(m.name for m in every if m not in own))]
+
+    def _exits_problems(self):
+        """A VPN group's exit names a master in use."""
+        every = self.masters()
+        names = [m.name for m in every]
+        out = []
+        for h in every:
+            groups = ((h.role_settings_raw or {}).get("vpn-server") or {}).get("groups")
+            for name, g in (groups.items() if isinstance(groups, dict) else ()):
+                e = g.get("exit") if isinstance(g, dict) else None
+                if e in (None, "") or (isinstance(e, str) and e in names):
+                    continue
+                msg = "vpn-server.groups.%s: exit %s is not a master in use (there is: %s)" % (name, e, ", ".join(names))
+                if msg not in out:
+                    out.append(msg)
+        return out
+
     @classmethod
     def load(cls, path):
         if not os.path.isfile(path):
@@ -865,6 +938,8 @@ class Fleet:
         render of the fleet gives the same values. Backed up with the fleet;
         a new seed rotates every generated secret."""
         p = self.resolve_path("secrets/seed")
+        if not os.path.isfile(p) and not getattr(self, "make_seed", True):
+            raise KiwiError("this network has no seed yet (secrets/seed): nothing is made here")
         if not os.path.isfile(p):
             from . import store
             st = store.Store.for_fleet(self.path)

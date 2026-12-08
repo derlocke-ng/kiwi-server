@@ -1,0 +1,261 @@
+{% import "words.j2" as w %}
+{% set encrypted = f.machines|selectattr("disk", "in", ["encrypted", "ram"])|list %}
+{% set plain = f.machines|rejectattr("disk", "in", ["encrypted", "ram"])|list %}
+{% set hsts_off = f.machines|selectattr("proxy")|rejectattr("hsts")|list %}
+{% set exits = f.processors|selectattr("kind", "equalto", "exit")|map(attribute="proto")|unique|map("replace", "wireguard", "WireGuard")|map("replace", "openvpn", "OpenVPN")|list %}
+{% set managed = f.clients|selectattr("managed")|list %}
+# Technische und organisatorische Maßnahmen (Art. 32 DSGVO)
+
+{{ w.draft(f) }}
+
+| | |
+|---|---|
+| Verantwortlicher | {{ w.BLANK }} |
+| Datenschutzbeauftragter | {{ w.BLANK }} |
+| Gültig ab | {{ w.BLANK }} |
+| Geprüft und unterschrieben von | {{ w.BLANK }} |
+
+## 1. Geltungsbereich
+
+Das Netzwerk `{{ f.domain }}` hat {{ f.machines|length }} Maschinen. Sie stehen an diesen Standorten:
+{{ f.sites.keys()|map("replace", "hoster", "bei einem Hoster")|list|names("und") }}. Die Maschinen und ihre Teile stehen in
+{{ files.lists }}, die Verarbeitungstätigkeiten in {{ files.processing }}.
+
+## 2. Verschlüsselung (Art. 32 Abs. 1 lit. a)
+
+### Gespeicherte Daten
+
+Die Tabelle sagt für jede Maschine, ob ihre Systemfestplatte verschlüsselt ist (LUKS2), wie das
+Netzwerk sie schreibt. Unter uCore und Fedora CoreOS verschlüsselt kiwi-server sie, außer eine
+Person hat das für die Maschine abgeschaltet; unter Debian und Armbian ist sie verschlüsselt, wo
+die Einstellungen der Maschine es sagen. Kein Passwort und kein Schlüssel geht an eine Maschine,
+deren Festplatte nicht verschlüsselt ist: kiwi-server verweigert das, außer eine Person hat diese
+Festplatte für diese Maschine akzeptiert.
+{{ encrypted|length }} von {{ f.machines|length }} Maschinen sind mit verschlüsselter Festplatte geschrieben oder speichern nichts auf einer Festplatte.
+
+| Maschine | Festplatte verschlüsselt | Beim Start geöffnet durch | Datenfestplatten |
+|---|---|---|---|
+{% for m in f.machines %}
+| {{ m.name }} | {{ w.DISK[m.disk] }} | {{ w.opens(m) }} | {{ w.disks(m) }} |
+{% endfor %}
+
+{% if plain %}
+**Nicht verschlüsselt:** {{ plain|map(attribute="name")|list|names("und") }}. Grund und Ersatzmaßnahmen: {{ w.BLANK }}
+{% endif %}
+
+Die eigenen Geheimnisse des Netzwerks (die Passwörter seiner Fleet-Datei, die Schlüssel seiner
+Maschinen, seine Zertifizierungsstelle) {% if f.netcopy.store %}liegen in einem verschlüsselten Speicher (age). Er öffnet sich mit dem
+Wiederherstellungsschlüssel und mit den Schlüsseln von {{ f.netcopy.computers }} Computer{{ "n" if f.netcopy.computers != 1 }}, die das Netzwerk verwalten.{% else %}liegen als einfache Dateien im Ordner des Netzwerks auf dem Computer, der es verwaltet. **Lücke:** sie in den verschlüsselten Speicher verschieben (in der App: Protect).{% endif %}
+
+
+Sicherungen und Kopien des Netzwerks werden verschlüsselt, bevor sie eine Maschine verlassen;
+siehe {{ files.backup }}. Die Verfahren stehen in {{ files.crypto }}.
+
+### Übertragene Daten
+
+- **Zwischen Maschinen und Geräten:** WireGuard. Jeder Node und jedes Gerät des Netzwerks
+  erreicht die anderen über diese verschlüsselten Tunnel (das Mesh).
+- **Webseiten:** HTTPS (TLS 1.2 und 1.3) durch nginx auf jeder Maschine mit Webseiten.
+  Die Zertifikate kommen für Namen im Netzwerk von der eigenen Zertifizierungsstelle des
+  Netzwerks, für öffentliche Namen von Let's Encrypt. HSTS (Browser nutzen nur HTTPS): {{ "an" if not hsts_off else "an, außer auf " ~ hsts_off|map(attribute="name")|list|names("und") }}.
+- **Sicherungen:** auf der Maschine verschlüsselt, dann über HTTPS an die Sicherungsmaschinen.
+{% if exits %}
+- **Der Weg ins Internet:** der Master schickt den Verkehr des Netzwerks durch den
+  VPN-Tunnel des Ausgangs-Anbieters ({{ exits|names("und") }}); Namensabfragen gehen per DNS over TLS.
+{% endif %}
+- **Administration:** SSH mit Schlüsseln; die Host-Schlüssel der Maschinen sind fest hinterlegt.
+- **Die Berichte der Maschinen** an den Control-Node: HTTPS mit den Zertifikaten des
+  Netzwerks, jeder Bericht signiert.
+{% if f.onion %}
+- **Hidden Services (Tor)** auf {{ f.onion|names("und") }}: die eigene Verschlüsselung von Tor, über das VPN zum Master.
+{% endif %}
+
+## 3. Vertraulichkeit: wer was erreicht
+
+### Zugang zum Netzwerk
+
+{% if f.masters %}
+- Nur {{ "die Master" if f.masters|length > 1 else "der Master" }} ({{ f.masters|names("und") }}) {{ "sind" if f.masters|length > 1 else "ist" }} aus dem Internet erreichbar.
+  Alles andere antwortet nur im VPN, außer ein Teil hat einen öffentlichen Namen.
+{% else %}
+- Das Netzwerk hat keinen Master: kiwi-server öffnet keine seiner Maschinen zum Internet. Wie
+  die Standorte von außen erreicht werden, wenn überhaupt: {{ w.BLANK }}
+{% endif %}
+{% if f.clients %}
+- **Computer von Personen**, um die sich das Netzwerk kümmert: {{ f.clients|map(attribute="name")|list|names("und") }}.
+  {{ ("Verwaltete (" ~ managed|map(attribute="name")|list|names("und") ~ ") nehmen ihre Anmeldungen aus den Konten des Netzwerks.") if managed else "Jeder gehört seiner Person." }}
+{% endif %}
+{% if f.groups %}
+- Geräte im VPN sind in Gruppen. Jede Gruppe erreicht nur, was für sie eingestellt ist:
+
+| Gruppe | Erreicht | Admin-Seiten | Andere Geräte der Gruppe | Internet |
+|---|---|---|---|---|
+{% for g in f.groups %}
+| {{ g.name }} | {{ w.reach(g) }} | {{ "ja" if g.admin else "nein" }} | {{ "ja" if g.peers else "nein" }} | {{ "ja" if g.internet else "nein" }} |
+{% endfor %}
+
+- Die eigenen Seiten des VPN-Servers und von Pi-hole auf dem Master: {{ "für jedes Gerät im VPN" if f.admin_from_mesh else "nur für Gruppen mit Admin-Seiten" }}.
+{% endif %}
+{% if f.partners %}
+- Verbundene Netzwerke ({{ f.partners|names("und") }}) erreichen nur, was mit ihnen geteilt ist (Zugriffsregeln).
+{% endif %}
+
+### Anmeldung an den Diensten
+
+{% if f.accounts %}
+- Personen melden sich mit einem Konto an (Kanidm), auf {{ f.accounts.machine }}. Ein zweiter Faktor (ein Passkey
+  oder ein Code aus einer Authenticator-App) ist {{ "Pflicht" if f.accounts.second_factor else "keine Pflicht; jede Person kann einen hinzufügen" }}.
+  Ein Passwort hat mindestens {{ f.accounts.min_length }} Zeichen.
+- Neue Konten: {{ "mit einem Einladungscode oder einem Antrag, den jemand annimmt" if f.accounts.signup else "nur von den Personen angelegt, die das Netzwerk betreiben" }}.
+- Teile, die Personen mit diesen Konten anmelden: {{ f.signed_in|names("und") or "noch keine" }}. Die anderen haben eigene Konten.
+{% else %}
+- Das Netzwerk hat keinen Konten-Teil: jeder Dienst hat eigene Konten. Wie sie vergeben und entzogen werden: {{ w.BLANK }}
+{% endif %}
+
+### Betrieb des Netzwerks
+
+{% if f.control %}
+- **Die Kontrollseite** auf {{ f.control.machine }} antwortet nur im VPN{{ " und in einem weiteren Netz aus ihren Einstellungen" if f.control.more }}.
+  Eine Anmeldung gilt höchstens {{ f.control.hours }} Stunden und endet nach {{ f.control.idle }} Minuten ohne Nutzung; das
+  Passwort hat mindestens {{ f.control.min_password }} Zeichen. Was dort getan wird, steht mit der Zeit in ihrem Audit-Log.
+- **Lücke:** die Kontrollseite hat ein Passwort für alle, die das Netzwerk verwalten, ohne
+  zweiten Faktor, und ihr Audit-Log kann ändern, wer diese Maschine betreibt.
+{% endif %}
+{% if f.netcopy.store %}
+- **Computer, die das Netzwerk verwalten,** öffnen seinen Geheimnisspeicher jeder mit einem
+  eigenen Schlüssel. Ein verlorener wird auf der Kontrollseite (Controllers) oder in der App
+  entfernt; danach werden seine Schlüssel ersetzt.
+{% else %}
+- **Der Computer, der das Netzwerk verwaltet,** hält seine Schlüssel als einfache Dateien (siehe Abschnitt 2).
+{% endif %}
+- **SSH** zu den Maschinen: nur mit Schlüsseln{{ "" if not f.ssh.password else ", außer " ~ f.ssh.password|names("und") ~ " (Passwort-Anmeldung an)" }}.
+  Admin-Schlüssel: {% for k, n in f.ssh.kinds|dictsort %}{{ n }} × {{ k }}{{ ", " if not loop.last }}{% else %}keine{% endfor %}.
+{% if f.ssh.ca %}
+  Eine SSH-Zertifizierungsstelle signiert die Host-Schlüssel der Maschinen.
+{% endif %}
+{% if f.fail2ban %}
+  fail2ban sperrt Adressen, die sich immer wieder falsch anmelden, auf {{ f.fail2ban|names("und") }}.
+{% endif %}
+- Personen mit Administrationsrechten, und wie sie bestimmt werden: {{ w.BLANK }}
+
+### Trennung
+
+- Jeder Teil läuft in eigenen Containern. Die Sicherungen jeder Maschine liegen in einem
+  eigenen Repository mit eigenem Passwort: eine Maschine erreicht nur ihr eigenes.
+- Trennung von Daten verschiedener Zwecke oder Mandanten: {{ w.BLANK }}
+
+## 4. Integrität
+
+- **Sicherungen wachsen nur:** eine Maschine kann ihren Sicherungen etwas hinzufügen, aber
+  nichts löschen. Nur der Betreiber entfernt alte („Prune now“).
+{% if f.netcopy.signed %}
+- **Kopien des Netzwerks sind signiert** mit einem Schlüssel aus dem Wiederherstellungsschlüssel;
+  eine Kopie, die nicht die des Netzwerks ist, wird abgelehnt.
+{% elif f.netcopy.store %}
+- **Lücke:** Kopien des Netzwerks sind noch nicht signiert: der Speicher ist älter als die
+  Signaturen und bekommt seinen Signaturschlüssel, sobald jemand einmal den
+  Wiederherstellungsschlüssel dafür angibt.
+{% else %}
+- **Lücke:** Kopien des Netzwerks sind mit einer Passphrase verschlossen und nicht signiert (es
+  gibt keinen Geheimnisspeicher).
+{% endif %}
+- **Die Berichte der Maschinen sind signiert**, jede Maschine mit ihrem eigenen Schlüssel.
+  Eine Maschine nimmt aus der Antwort keine Befehle an.
+- **Änderungen am Netzwerk** sind Änderungen an seiner Fleet-Datei. {{ "Die Kontrollseite schreibt in ihr Audit-Log, wer was getan hat." if f.control else "" }}
+- Was die Dienste selbst über Änderungen festhalten (Eingabekontrolle): {{ w.BLANK }}
+
+## 5. Verfügbarkeit und Belastbarkeit (Art. 32 Abs. 1 lit. b)
+
+{% set withdata = f.backups|selectattr("parts")|list %}
+{% set without = withdata|rejectattr("backed")|list %}
+- **Sicherungen:** {{ withdata|length - without|length }} von {{ withdata|length }} Maschinen mit Daten sichern sie jede Nacht; Einzelheiten in {{ files.backup }}.
+{% if without %}
+  **Lücke:** {{ without|map(attribute="machine")|list|names("und") }} {{ "hat" if without|length == 1 else "haben" }} Daten ohne Sicherung.
+{% endif %}
+{% for s in f.stores if s.offsite %}
+- **Eine Kopie an einem anderen Ort:** {{ s.machine }} kopiert jede Sicherung, die sie hält, jede Nacht zu {{ s.offsite.name or s.offsite.host }}.
+{% endfor %}
+{% if f.standbys %}
+- **Standby-Maschinen** für den Master: {% for a, b in f.standbys %}{{ b }} für {{ a }}{{ ", " if not loop.last }}{% endfor %}.
+{% endif %}
+{% if f.masters|length > 1 %}
+- **Zwei Master** in Betrieb ({{ f.masters|names("und") }}): jedes Gerät und jede Maschine hat auf jedem einen Platz.
+{% endif %}
+{% if f.ready %}
+- **Teile, die auf einer zweiten Maschine bereitstehen:** {% for r in f.ready %}{{ r.part }} von {{ r.machine }} auf {{ r.on }}{{ ", " if not loop.last }}{% endfor %}.
+{% endif %}
+{% if f.ring_machines %}
+- **Festplatten öffnen sich selbst** nach einem Stromausfall, durch die Ringe auf {{ f.ring_machines|names("und") }}.
+{% endif %}
+{% if f.control %}
+- **Überwacht:** der Control-Node prüft jede Maschine alle zehn Minuten und schickt
+  Meldungen, wenn etwas nicht stimmt.
+{% endif %}
+- Strom, Kühlung und Internetanschluss an jedem Standort: {{ w.BLANK }}
+
+## 6. Rasche Wiederherstellung (Art. 32 Abs. 1 lit. c)
+
+Wie jede Art von Verlust behoben wird, steht in {{ files.backup }}, Abschnitt
+*Wiederherstellung*. Ein Teil, eine Maschine und das Netzwerk selbst kommen über die Knöpfe der
+Kontrollseite und die App zurück. Zugesagte Wiederherstellungszeiten: {{ w.BLANK }}
+
+## 7. Regelmäßige Überprüfung (Art. 32 Abs. 1 lit. d)
+
+- *Recovery* auf der Kontrollseite sagt, ob die Sicherungen, die Kopien des Netzwerks und die
+  Ringe das Netzwerk zurückbringen würden, und was fehlt. Es liest nur die Dateien des Netzwerks.
+- **Lücke:** kiwi-server testet eine Wiederherstellung noch nicht von selbst.
+
+| Datum | Was getestet wurde | Ergebnis | Von |
+|---|---|---|---|
+| {{ w.BLANK }} | | | |
+
+## 8. Updates
+
+| Maschine | System | Wie sie aktualisiert wird | Neustart im Fenster |
+|---|---|---|---|
+{% for m in f.machines %}
+| {{ m.name }} | {{ w.SYSTEM.get(m.system, m.system) }} | {{ w.UPDATES.get(m.system, w.BLANK) }} | {{ w.window(m) }} |
+{% endfor %}
+
+Die Teile laufen als Container, deren Images kiwi-server auf eine Version festlegt. Sie ändern
+sich mit einer neuen Version von kiwi-server, die die Maschinen von selbst übernehmen.
+
+## 9. Protokolle
+
+| Protokoll | Auf | Was es enthält | Aufbewahrt |
+|---|---|---|---|
+{% for l in f.logs %}
+{% if l.kind == "journal" %}
+| Das Systemjournal (journald) | jeder Maschine | Dienste, Anmeldungen, Fehler | wie journald es nach Größe begrenzt; kiwi-server setzt keine Grenze |
+{% elif l.kind == "pihole" %}
+| Das Abfrageprotokoll von Pi-hole | {{ l.machines|names("und") }} | die Namen, die jedes Gerät abfragt, mit seiner Adresse | 91 Tage (Vorgabe von Pi-hole) |
+{% elif l.kind == "nginx" %}
+| Das Zugriffsprotokoll von nginx | {{ l.machines|names("und") }} | die Anfragen an die Webseiten, mit Adressen | nach Größe rotiert, nicht nach Tagen |
+{% elif l.kind == "fail2ban" %}
+| fail2ban | {{ l.machines|names("und") }} | gesperrte Adressen | wie fail2ban sie aufbewahrt |
+{% elif l.kind == "nextcloud" %}
+| Die Aktivitätsliste von Nextcloud | {{ l.machines|names("und") }} | was jeder Benutzer mit welcher Datei getan hat | 365 Tage (Vorgabe von Nextcloud) |
+{% elif l.kind == "xmpp" %}
+| Der Nachrichtenverlauf von Jabber | {{ l.machines|names("und") }} | Nachrichten, für neue Geräte | wie seine Einstellungen sagen |
+{% elif l.kind == "audit" %}
+| Das Audit-Log der Kontrollseite | {{ l.machines|names("und") }} | wer was auf der Seite getan hat, wann | bis jemand es löscht |
+{% endif %}
+{% endfor %}
+
+**Lücke:** kiwi-server setzt für diese Protokolle noch keine eigene Aufbewahrungsdauer. Wie
+lange jedes aufbewahrt wird: {{ w.OPEN }}
+
+## 10. Organisatorische Maßnahmen
+
+| Maßnahme | Wie sie umgesetzt ist |
+|---|---|
+{% for s, names in f.sites|dictsort %}
+| Zutritt, {{ w.site(s) }} ({{ names|names("und") }}) | {{ w.BLANK }} |
+{% endfor %}
+| Wer das Netzwerk verwalten darf, und wie das entschieden wird | {{ w.BLANK }} |
+| Vertraulichkeit und Schulung dieser Personen | {{ w.BLANK }} |
+| Verträge mit Auftragsverarbeitern (Art. 28), siehe {{ files.processing }} | {{ w.BLANK }} |
+| Umgang mit einer Datenpanne: wer sie bemerkt, wer sie binnen 72 Stunden meldet (Art. 33) | {{ w.BLANK }} |
+| Löschen von Daten am Ende ihrer Frist, und von Personen, die gehen | {{ w.BLANK }} |
+| {{ "Wo der Wiederherstellungsschlüssel liegt, und wer an ihn herankommt" if f.netcopy.store else "Wo die Passphrase der Kopien des Netzwerks liegt, und wer an sie herankommt" }} | {{ w.BLANK }} |
+| Überprüfung dieses Dokuments: wie oft, von wem | {{ w.BLANK }} |

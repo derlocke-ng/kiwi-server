@@ -1,0 +1,40 @@
+{% import "words.j2" as w %}
+# Documents for audits
+
+{{ w.draft(f) }}
+
+These files describe the network with the domain `{{ f.domain }}` as kiwi-server sees it on
+{{ f.date }}: {{ f.machines|length }} machines at {{ f.sites|length }} site{{ "s" if f.sites|length != 1 }}.
+
+| File | What it is | Who checks it |
+|---|---|---|
+| {{ files.tom }} | The technical and organisational measures (GDPR Art. 32) | Data protection officer, security officer |
+| {{ files.processing }} | The record of processing activities (GDPR Art. 30): one activity per part with personal data | Data protection officer |
+| {{ files.crypto }} | The crypto concept: the algorithms in use, with notes on BSI TR-02102 | Security officer |
+| {{ files.backup }} | The backup concept: what is saved, when, where, for how long, and how it comes back | Security officer |
+| {{ files.procedure }} | An outline of a Verfahrensdokumentation (GoBD Rz. 151 ff.) for the parts with tax-relevant documents | Tax advisor |
+| {{ files.lists }} | The machines and their parts | Everyone |
+
+## What these documents are
+
+- **Drafts.** kiwi-server writes what the network's fleet file says. A machine that was not
+  applied since its settings changed is described as the file says, not as it runs.
+- **Without secrets.** They hold no password, key, token, e-mail address or IP address. Of a
+  provider they name the company or its domain.
+- **With blanks.** What the network cannot know is left blank: who is responsible, why data
+  is processed, contracts, rooms, people. Each blank is marked {{ w.BLANK }}.
+- **No legal advice.** Whether the measures are enough for your case is decided by people:
+  your data protection officer, a lawyer, a tax advisor.
+- **Written again after a change.** They show the network as it is on the day they are written.
+  Keep each version that was checked and signed.
+
+A few words of the network, used in every file:
+
+- **Master:** the only machine reachable from the Internet. It runs the VPN server.
+- **Node:** a machine at home or in an office that runs services.
+- **Part:** one service on a machine, such as `cloud` (Nextcloud) or `paperless`.
+- **Site:** where machines stand: a home, an office, a hoster.
+- **Ring:** a small server (Tang) on another machine that opens a machine's encrypted disk when
+  it starts.
+
+What kiwi-server does not do yet is said where it matters, marked **Gap** or under *Known gaps*.

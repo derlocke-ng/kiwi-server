@@ -7,6 +7,92 @@
   combined with ML-KEM, and RSA-PSS or ECDSA signatures, for every site of the machine. The default
   `standard` stays as it was. The TLS servers that keep their own settings (Jabber, Kanidm, Portainer's
   own port, the starter's page) are listed there.
+- **Two masters: the exit per group** (docs/design/two-masters.md). A VPN group names the master its
+  Internet goes through (`vpn-server.groups.NAME.exit`, `kiwi-server access FLEET GROUP --exit MASTER`);
+  without it, the network's first master. A phone's one config lists that master first (its address
+  there first too); a desktop's first connection is to it, and its agent moves the Internet to the other
+  master as before. Changing the exit rewrites the configs of the group's phones here, without asking a
+  master; nothing is applied. On the page and in the app: *Internet through* per group in Access rules,
+  shown only with two masters in use. `access` works with two masters: the first master's groups, a new
+  one in the network's own range, all written into the defaults (moved there from the first master's own
+  block), so both have them; `validate` warns about groups on one master alone and refuses an exit that is
+  no master in use. Agent 18 says the address of the master that carries its Internet (`exit_via`), since
+  `a` is its group's exit now; the page and the app name that master, the Devices table a computer's by its
+  group's exit (`list --porcelain`: `exits`). A new first connection takes the Internet at once. `enroll
+  --existing` puts a new place on the other master into the device's group; `--address` lands at the same
+  place in each master's range. Not tried on machines yet.
+- **kiwi-modules 0.153.0 vendored**: the reverse proxy's TLS profile after BSI TR-02102-2 (`tls_profile: bsi`),
+  Nextcloud for a company (`cloud.company`), restore tests that run by themselves (`backup.restore_test`), how
+  long logs with addresses are kept (`privacy:` days for dns, reverse-proxy and fail2ban), and a security
+  policy, SBOM and image scan in kiwi-modules. fail2ban's start file also removes copies of its log beyond
+  the image's seven, so fail2ban restarts once on the next apply.
+- **Documents for audits** (proposal 3 of docs/design/compliance.md; waits for the owner's word).
+  `kiwi-server compliance FLEET [--lang de|en] [--out DIR | --zip FILE]` writes drafts from the fleet
+  file, in German (the default) or English: the technical and organisational measures (GDPR Art. 32),
+  the record of processing (Art. 30) with the hoster, the exit provider, the DNS resolver and the
+  offsite place, the crypto concept with notes on BSI TR-02102, the backup concept with the restore
+  steps by the page's buttons, an outline of a Verfahrensdokumentation (GoBD) and the machines with
+  their parts. Each file says it is a draft and marks its blanks. No password, key, token, e-mail
+  address or IP address goes in, and every document is compared with the network's secret values
+  (the store's included) and checked for addresses before it is written; a machine whose parts do
+  not resolve stops them. A network without a secret store, an OpenVPN exit, no master and people's
+  computers are each described as they are. On the control page: Settings for every machine, *Documents for audits*,
+  *Download* (a zip, made on the control node); in the app the same place, *Save the documents…*.
+- **A job works with the copy just pushed.** A copy pushed to the control node over SSH was taken only at
+  its next minute's look: an apply started in between rendered the machine from the old one (lab: a part
+  just added was missing). A job's start takes it first, when nothing else holds the control node.
+- **A copy kept over SSH can settle a file changed on both sides.** `control pull` said "push --keep …" and
+  `push` said "pull first", and on this path neither took `--keep` (nor `push` the `--identity` key): the two
+  messages sent a person in a circle. Both take them now.
+- **A security policy, an SBOM with every release, and a weekly image scan** (proposal 10 of
+  docs/design/compliance.md, the basics of the EU Cyber Resilience Act). `SECURITY.md` says how to report a
+  vulnerability privately, how fast the answer and the fix come, that only the newest release gets fixes, and
+  how fixes are announced. `.github/workflows/sbom.yml` attaches two CycloneDX SBOMs to each release, made by
+  Syft: one of the tree (with the kiwi-modules, kiwi-stack and kiwi-template releases it carries) and one of
+  the control image. `.github/workflows/image-scan.yml` scans the control image with Trivy every Monday and
+  after a release; it only reports, to the run's summary and the Security tab. docs/security.md has a
+  section on all three. New actions are pinned to commits.
+- **fail2ban sees wrong Nextcloud logins** (kiwi-modules 0.152.2): the cloud part's jail read a log that
+  Nextcloud AIO does not write; it follows `/var/www/html/data/nextcloud.log` now.
+- **Two masters on the control page and in the app** (docs/design/two-masters.md). With two masters in use:
+  Home has a card *Masters*, each with its range and whether it answers now (from the last look), and who
+  carries the network while one does not answer; the Machines table shows each master's range beside its
+  name; a machine's Details its address on each master (`list --porcelain`: `masters`, and `places` per
+  machine, read from `NAME.conf` and `NAME@MASTER.conf`); Devices each device's address on each master and
+  the master that carries its Internet (its config's first peer); a desktop the master its agent says
+  carries its Internet now. The agent (17) reports it (`exit a|b`). With one master nothing changes. A second
+  master's VPN address in the listing is its own now (it was the first master's). The app no longer lists a
+  device's second-master config (`NAME@MASTER.conf`) as a device of its own. The made-up network of the
+  previews has a second master with `KIWI_PREVIEW_TWO=1` (or `failover`: the first does not answer).
+- **How long logs that name people are kept: `privacy:`** (proposal 1 of `docs/design/compliance.md`;
+  docs/security.md, How long logs are kept). Three keys in the defaults, the first two also per machine:
+  `logs_days` (each machine's journal, through a journald drop-in written by the role, which also starts
+  a new journal file every day; nginx's log files; what fail2ban remembers of banned addresses),
+  `dns_days` (Pi-hole's query log and its list of devices) and `audit_days` (the control node's audit
+  log: older lines dropped when a line is written; the fleet is read for it at most once an hour, set or
+  not; a full disk leaves the line written and no temporary file). Not set, every log is kept as before;
+  days taken away again leave no copies behind (kiwi-modules deletes them). The docs say what fail2ban's
+  purge keeps: the days plus three times an address's last ban. A new network from `init` or the first
+  run gets 7, 7 and 365; the commented example too. The
+  page and the app show them under Settings → Privacy. The parts' days need kiwi-modules with
+  `dns.query_days`, `reverse-proxy.logs_days` and `fail2ban.logs_days` (kiwi-modules#236);
+  kiwi-server fills them in where the module has them and the machine does not set them itself.
+  Days are 1 to 3650; `audit_days` on one machine is refused.
+- **Recovery says when each machine last tested a restore** (proposal 4 of docs/design/compliance.md;
+  GDPR Art. 32(1)(d), BSI CON.3). With the backup part's new `restore_test: weekly` (kiwi-modules, next
+  release; the default `off` changes nothing) a machine restores one part's newest backup a week into a
+  scratch folder, checks it and deletes it ([Restore tests](docs/backups.md#restore-tests)). The machine
+  reports each part's last result while its test's timer is set up, for the parts it still has
+  (`backup_test` in its facts, counts and fixed words, no file names), whether the timer is set up, and
+  a turn the test missed for a backup that ran. The report has a line per machine with backups:
+  "restore last tested 3 days ago, ok (vault from lychee: …)"; a gap when a part's last test failed or
+  the newest is older than two weeks (saying so when tests kept giving way to backups); a question mark
+  when the test is off, not applied yet, or a part had no room to be tested. A failed test is a warning
+  in the machine's status, with Recovery and Backups as its buttons. The control page and the app show
+  the report's lines as they are.
+
+## 2.336.0 — two masters in use; desktops installed from the page; buttons instead of commands
+
 - **A board's encrypted image is built by the network itself** (the owner, 7 Dec 2026: every image built
   in). `armbian.builder: control` builds on the control node's machine, a machine's name on that
   machine, as root and with Docker or Podman; an SSH name as before. The framework's checkout is made

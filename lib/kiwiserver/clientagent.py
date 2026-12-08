@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 16
+VERSION = 18
 ORDERS = ("update", "profile")     # what a client's agent takes; nothing else, never a command
 
 FACTS = r'''
@@ -58,6 +58,15 @@ fi
 [ -s /var/lib/kiwi-client/profile.sum ] && echo "profile $(cut -c1-12 /var/lib/kiwi-client/profile.sum)"
 [ -s /var/lib/kiwi-client/kind ] && echo "kind $(cat /var/lib/kiwi-client/kind)"
 if [ -s /var/lib/kiwi-client/unlock.json ]; then [ -s /var/lib/kiwi-client/unlock.slot ] && echo "unlock bound" || echo "unlock waits"; fi
+# two masters, everything through the VPN: which one carries its Internet now (a: its first connection, b: its
+# second), and that master's address (the first of the range routed into the connection): which master is first
+# goes by its group's exit, so only the address names it (agent 18)
+if [ -s /var/lib/kiwi-client/vpn-b.sum ] && [ "$(cat /var/lib/kiwi-client/vpn.mode 2>/dev/null)" = full ]; then
+    x=$(cat /var/lib/kiwi-client/exit 2>/dev/null); echo "exit ${x:-a}"
+    c=$(cat /var/lib/kiwi-client/vpn.name 2>/dev/null); [ "$x" = b ] && c=$c-b
+    r=$([ -n "$c" ] && ip -4 route show dev "$c" 2>/dev/null | awk '$1 ~ /\// && $1 != "0.0.0.0/0" {print $1; exit}')
+    n=${r%%%%/*}; [ -n "$n" ] && echo "exit_via ${n%%.*}.$(( ${n##*.} + 1 ))"
+fi
 echo "agent %(version)s"
 '''
 
@@ -403,6 +412,9 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
             say "its VPN connection could not be made: $(tr '\n' ' ' < "$err" | cut -c1-160)"; rm -rf "$tmp"; return 1
         fi
         rm -rf "$tmp"
+        # another first connection (its group's exit changed, the order of its masters with it): the Internet goes
+        # through it, not through the one that was the second while the first did not answer (agent 18)
+        [ "$(printf '%%s%%s' "$vpn" "$ks" | sha256sum | cut -d' ' -f1)" != "$(cat "$st/vpn.sum" 2>/dev/null)" ] && rm -f "$st/exit"
         printf '%%s%%s' "$vpn" "$ks" | sha256sum | cut -d' ' -f1 > "$st/vpn.sum"; echo "$con" > "$st/vpn.name"
         say "its VPN connection $con is made"
     fi
@@ -697,7 +709,7 @@ def install_script(fleet, name, url, ca):
 
 def parse(text):
     """A report's facts: {box, os, os_id, kernel, uptime, hostname, vpn: [(link, address)], route,
-    crypt, clevis, updates, agent}."""
+    crypt, clevis, updates, agent, exit, exit_via}."""
     out = {"vpn": []}
     for line in (text or "").splitlines():
         k, _sp, v = line.partition(" ")
@@ -709,6 +721,10 @@ def parse(text):
             out[k] = int(v)
         elif k in ("box", "os", "os_id", "kernel", "hostname", "route", "updates", "agent", "profile", "unlock", "kind", "place"):
             out[k] = v[:200]
+        elif k == "exit" and v in ("a", "b"):      # two masters: the one that carries its Internet now
+            out[k] = v
+        elif k == "exit_via" and re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}", v):     # and its address (agent 18)
+            out[k] = v
     return out
 
 
@@ -960,22 +976,32 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=()):
         lines.append("ca " + base64.b64encode(util.read_bytes(ca_path)).decode())
     conf = vpn_conf_path(fleet, name)
     every = fleet.masters() if hasattr(fleet, "masters") else []
-    if os.path.isfile(conf):
-        data = util.read_bytes(conf)
+    at = lambda m: conf if m is every[0] else "%s@%s.conf" % (conf[:-len(".conf")], m.name)      # noqa: E731
+    order = every
+    if len(every) > 1 and os.path.isfile(conf) and hasattr(fleet, "exit_order"):
+        # its first connection goes to the master its Internet goes through: its group's exit (vpn-server.groups.NAME
+        # .exit), else the network's first master; the agent moves the Internet to the other when that one is gone
+        from . import access as accessmod
+        order = fleet.exit_order(accessmod.device_address(util.read_text(conf), fleet.mesh_of(every[0])))
+        if not os.path.isfile(at(order[0])):
+            order = every           # no place on its exit yet: as before
+    first = at(order[0]) if order else conf
+    if os.path.isfile(first):
+        data = util.read_bytes(first)
         full = any(re.match(r"\s*AllowedIPs\s*=.*\b0\.0\.0\.0/0", line) for line in data.decode(errors="replace").splitlines())
         if len(every) > 1:
-            data = with_range(data, fleet.mesh_of(every[0]))
+            data = with_range(data, fleet.mesh_of(order[0]))
         lines += ["vpn " + base64.b64encode(data).decode(), "vpn_mode " + ("full" if full else "split"),
                   "search " + ",".join(["~" + domain] + ["~" + d for d in sorted(set(linked)) if d and d != domain])]
     if len(every) > 1:          # the second master in use: its own connection (docs/design/two-masters.md)
-        conf_b = os.path.join(os.path.dirname(conf), "%s@%s.conf" % (os.path.basename(conf)[:-len(".conf")], every[1].name))
+        conf_b = at(order[1])
         if os.path.isfile(conf_b):
-            lines.append("vpn_b " + base64.b64encode(with_range(util.read_bytes(conf_b), fleet.mesh_of(every[1]))).decode())
-    if os.path.isfile(conf):    # its kill switch's policy (kiwi-killswitch): the modes, the network's gateways
+            lines.append("vpn_b " + base64.b64encode(with_range(util.read_bytes(conf_b), fleet.mesh_of(order[1]))).decode())
+    if os.path.isfile(first):   # its kill switch's policy (kiwi-killswitch): the modes, the network's gateways
         import json
         block = names(fleet).get(name) or {}
         policy = killswitch_policy(re.sub(r"[^a-z0-9-]", "", domain.split(".")[0].lower()), connectmod.connection_name(domain), block,
-                                   util.read_text(conf), list(gateways), [domain] + [d for d in sorted(set(linked)) if d and d != domain])
+                                   util.read_text(first), list(gateways), [domain] + [d for d in sorted(set(linked)) if d and d != domain])
         if policy:
             lines.append("killswitch " + base64.b64encode(json.dumps(policy, sort_keys=True).encode()).decode())
     if managed:         # a managed computer: logins with the network's accounts, sudo for its admins

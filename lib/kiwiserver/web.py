@@ -525,6 +525,10 @@ machines at home, then your phone{% endif %}.</p>{% endblock %}""",
 <form class="inline" method="post" action="/refresh">{{ tok }}<button>Check now</button></form></div>
 {% if stats %}<div class="stats">{% for x in stats %}<a class="stat" href="{{ x.href }}"><span class="lbl">{{ icon(x.pic) }}{{ x.label }}</span>
 <b class="{{ x.level }}">{{ x.value }}{% if x.of is defined %}<small> of {{ x.of }}</small>{% endif %}</b><span class="cap">{{ x.caption }}</span></a>{% endfor %}</div>{% endif %}
+{% if masters %}<div class="card"><strong>Masters{{ info("Each master has a range of its own. Every machine and device has an address on both: when one master does not answer, the other carries the network.") }}</strong>
+<div class="scroll"><table class="tbl"><tbody>{% for x in masters %}<tr><td><a href="/hosts/{{ x.name }}"><b>{{ x.name }}</b></a></td>
+<td><code class="sm">{{ x.mesh }}</code></td><td><span class="badge {{ x.level }}">{{ x.words }}</span></td></tr>{% endfor %}</tbody></table></div>
+{% if carries %}<p class="small" style="margin:8px 0 0">{{ carries }}.</p>{% endif %}</div>{% endif %}
 {% for e in gone %}<div class="card"><div class="row"><strong><span class="dot {{ "warn" if e.kind in ["waiting", "restarted", "unlocked"] else "bad" }}"></span>{{ e.host }}</strong>
 <a class="btn" href="/hosts/{{ e.host }}">Open</a></div><p>{{ e.text }}.</p>
 {% if e.kind == "waiting" %}<p class="muted">Nothing is done yet: a short break is normal.</p>
@@ -596,7 +600,7 @@ placeholder="Filter: a name, state:down, site:{{ t.sites[0]|slug }}, part:dns, r
 onclick="for(const b of this.closest('table').querySelectorAll('tbody input[type=checkbox]'))b.checked=this.checked;mtn()"></th>
 <th class="cm">Machine</th><th class="cs">State</th><th class="w2 cr">Role</th><th class="w3 cp">Parts</th><th class="w2 cd" title="CPU, memory and the fullest disk">Use</th><th class="w3 cb">Backup</th><th class="w4 cb" title="When it last got its role">Applied</th><th class="w4 cb">Seen</th></tr></thead><tbody>
 {% for m in g.machines %}<tr><td class="tick">{% if m.phase not in fresh %}<input type="checkbox" name="host" value="{{ m.name }}" aria-label="Tick {{ m.name }}" onclick="mtn()">{% endif %}</td>
-<td><a href="/hosts/{{ m.name }}"><b>{{ m.name }}</b></a>{% if g.masters and m.site and m.site != "home" %} <span class="sm">{{ m.site }}</span>{% endif %}{% for x in m.tags %} <span class="sm">{{ x }}</span>{% endfor %}{% if not g.masters and m.written_site and m.written_site != m.site %} <span class="sm" title="{{ m.name }} reports from {{ m.site }}; its settings say {{ m.written_site }}">moved here</span>{% endif %}{% if m.waiting %} <span class="sm warn" title="An apply did not reach it. It gets it by itself when it answers again.">apply waits</span>{% endif %}</td>
+<td><a href="/hosts/{{ m.name }}"><b>{{ m.name }}</b></a>{% if g.masters and m.site and m.site != "home" %} <span class="sm">{{ m.site }}</span>{% endif %}{% if m.mesh %} <span class="sm" title="Its range: every machine and device has an address in it">{{ m.mesh }}</span>{% endif %}{% for x in m.tags %} <span class="sm">{{ x }}</span>{% endfor %}{% if not g.masters and m.written_site and m.written_site != m.site %} <span class="sm" title="{{ m.name }} reports from {{ m.site }}; its settings say {{ m.written_site }}">moved here</span>{% endif %}{% if m.waiting %} <span class="sm warn" title="An apply did not reach it. It gets it by itself when it answers again.">apply waits</span>{% endif %}</td>
 <td><span class="badge {{ level(m.st) }}{{ " busy" if looking }}"{% if m.story %} title="{{ m.story }}"{% endif %}>{{ stword(m.st) }}</span></td>
 <td class="w2">{{ kind(m.role, m.standby_of) }}</td>
 <td class="w3 parts"{% if m.part_titles %} title="{{ m.part_titles|join(", ") }}"{% endif %}>{% if m.part_all %}<div class="pcw"><div class="pc">{% for p in m.part_all %}<span class="part">{{ p }}</span>{% endfor %}</div><span class="part more pm"></span></div>{% else %}-{% endif %}</td>
@@ -842,6 +846,7 @@ encrypted disk and joins it at its first start: a file of about 1.3 GB.</p><butt
 <dt>Where it is</dt><dd>{{ d.site }}</dd><dt>System</dt><dd>{{ f.os or "-" }}</dd>
 <dt>Runs on the hardware of</dt><dd>{{ box_of or ("its own" if f.box else "-") }}</dd>
 <dt>VPN</dt><dd>{% if f.vpn %}{{ f.vpn | map(attribute="link") | join(", ") }}{% else %}none{% endif %}</dd>
+{% if exit_master %}<dt>Internet{{ info("Everything of it goes through the VPN: through the master its group leaves by (the first master, unless the group names another), and through the other while that one does not answer. Its agent moves it.") }}</dt><dd>through {{ exit_master }}</dd>{% endif %}
 <dt>Disk</dt><dd>{% if f.crypt %}encrypted{% if f.clevis %}, opens by the network's rings{% else %}, opens with its passphrase{% endif %}{% elif f.crypt == 0 %}not encrypted{% else %}-{% endif %}</dd>
 {% set u = f.updates %}<dt>Updates</dt><dd>{{ "-" if not u else "one waits for a restart" if u == "staged" else "none waiting" if u in ("none-staged", "0") else u ~ " waiting" }}</dd>
 <dt>Its agent</dt><dd>{% if f.agent %}version {{ f.agent }}{% if not takes %} (takes no orders: a new join code renews it){% endif %}{% else %}-{% endif %}</dd>
@@ -1019,7 +1024,10 @@ and what {{ m.name }} itself remembers of the last 30 days.</p>
 {% if m.facts.running is defined and m.facts.expected is defined %}<dt>Services</dt><dd>{{ m.facts.running|length if m.facts.running is iterable and m.facts.running is not string else m.facts.running }} running</dd>{% endif %}
 {% if m.facts.backup and m.facts.backup.age is not none %}<dt>Last backup</dt><dd>{{ age(m.facts.backup.age) }} ago</dd>{% endif %}
 {% if m.facts.reboot %}<dt>Updates</dt><dd>installed, it restarts in its update window</dd>{% endif %}
-{% if m.vpn_ip %}<dt>VPN address</dt><dd>{{ m.vpn_ip }}</dd>{% endif %}
+{% if m.places %}<dt>VPN addresses{{ info("Its address in each master's range. When one master does not answer, the others reach it through the other one.") }}</dt>
+<dd>{% for p in m.places %}{{ p.address or "none yet" }} <span class="muted">on {{ p.master }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
+{% elif m.vpn_ip %}<dt>VPN address</dt><dd>{{ m.vpn_ip }}</dd>{% endif %}
+{% if m.mesh %}<dt>Its range{{ info("One of the network's two masters: every machine and device has an address in this range too.") }}</dt><dd>{{ m.mesh }}</dd>{% endif %}
 <dt>Parts</dt><dd>{{ m.modules|parts }}</dd></dl>
 {% if m.notes %}<ul class="muted">{% for n in m.notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
 {% if m.output %}<details><summary>Logs</summary><pre>{{ m.output }}</pre></details>{% endif %}</div>{% endif %}
@@ -1093,6 +1101,15 @@ name="reset:{{ f.name }}" value="1"><span>As for every machine{% if to_text(f.ty
 <button class="primary" name="then" value="apply" title="Save, then apply {{ host or "every machine" }} and every other machine the change reaches">Save &amp; apply</button></div></form>{% endif %}
 <script>(function(){var e=location.hash&&document.getElementById(location.hash.slice(1));if(e){if(e.tagName=="DETAILS")e.open=true;
 e.querySelectorAll("details").forEach(function(d){d.open=true});e.scrollIntoView();e.style.outline="2px solid var(--accent)"}})()</script>
+{% if not host %}<div class="card" id="documents" style="scroll-margin-top:64px"><h2 style="margin-top:0">Documents for audits</h2>
+<p>Drafts of what an audit asks for, written from what the network knows: the technical and organisational measures,
+the record of processing, the crypto and backup concepts, an outline of a Verfahrensdokumentation (GoBD), and the
+machines with their parts. <span class="muted">Your data protection officer, tax advisor or security officer checks
+them and fills in the blanks. They hold no password, key or address.</span></p>
+{% if documents_error %}<p class="banner bad">{{ documents_error }}</p>{% endif %}
+<form method="get" action="/settings/documents.zip"><label for="doc-lang">Language</label>
+<select id="doc-lang" name="lang" style="width:auto;display:inline-block;padding:3px 8px"><option value="de" selected>Deutsch</option>
+<option value="en">English</option></select> <button>Download</button></form></div>{% endif %}
 {% if not host %}<div class="card"><h2 style="margin-top:0">Try the messages</h2><p>Sends one test message to every place set under
 "Messages when something is wrong" (save first). <span class="muted">Real ones come when something has been wrong for a
 while, and when it is fine again. What everyone on your network sees without a login is <a href="/status">the status page</a>.</span></p>
@@ -1197,8 +1214,8 @@ href="/devices?q={{ toggled(t.q, "site", x)|urlencode }}" title="Show only this 
 <form method="post" action="/devices/show">{{ tok }}{% for g in (t.sites if by_site else [{"site": "", "devices": t.devices}]) %}
 {% if by_site %}<h3 id="site-{{ g.slug }}">{{ g.site or "Master not known" }} <span class="muted small">({{ g.devices|length }})</span></h3>{% endif %}
 <div class="scroll"><table class="tbl dt"><thead><tr><th>Device</th><th class="w2">Group</th><th class="w2">Address</th><th class="w3">Through the VPN</th><th></th></tr></thead><tbody>
-{% for d in g.devices %}<tr><td><b>{{ d.name }}</b></td><td class="w2">{{ d.group or "-" }}</td><td class="w2"><code class="sm">{{ d.address or "-" }}</code></td>
-<td class="w3">{{ "Only the network" if d.split else "Everything" }}
+{% for d in g.devices %}<tr><td><b>{{ d.name }}</b></td><td class="w2">{{ d.group or "-" }}</td><td class="w2">{% if d.places %}{% for p in d.places %}<code class="sm">{{ p.address or "-" }}</code> <span class="sm">{{ p.master }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}<code class="sm">{{ d.address or "-" }}</code>{% endif %}</td>
+<td class="w3">{{ "Only the network" if d.split else "Everything" }}{% if d.internet %} <span class="sm" title="Its Internet goes through {{ d.internet }}: the first master in its config">through {{ d.internet }}</span>{% endif %}
 <button class="sm" name="name" value="{{ d.name }}" formaction="/devices/through" title="{{ "Everything through the VPN" if d.split else "Only the network through the VPN" }}"
 onclick="return confirm('{{ ("Everything of " ~ d.name ~ " through the VPN?") if d.split else ("Only the network through the VPN of " ~ d.name ~ ", its own Internet otherwise?") }} It needs its new QR code or file afterwards.')">Change</button></td>
 <td class="acts"><button name="name" value="{{ d.name }}" formaction="/devices/show">QR code</button>
@@ -1229,7 +1246,7 @@ computer is. A computer is its installed system: a system on a portable disk sho
 {"on": "on", "away": "away", "never": "not yet"}[c.state] }}</span></td>
 <td>{{ (c.box_of ~ "'s hardware") if c.box_of else ("its own box" if f.box else "-") }}</td>
 <td>{{ f.os or "-" }}{% if f.profile %}<br><span class="sm" title="The profile it applied: the network's CA, its VPN">profile {{ f.profile[:7] }}</span>{% endif %}</td>
-<td>{% if f.vpn %}{{ f.vpn | map(attribute="link") | join(", ") }}{% else %}<span class="muted">none</span>{% endif %}</td>
+<td>{% if f.vpn %}{{ f.vpn | map(attribute="link") | join(", ") }}{% else %}<span class="muted">none</span>{% endif %}{% if c.exit_master %}<br><span class="sm">Internet through {{ c.exit_master }}</span>{% endif %}</td>
 <td>{% if f.crypt %}encrypted{% if f.clevis %}, opens by rings{% endif %}{% elif f.crypt == 0 %}<span class="badge bad">not encrypted</span>{% else %}-{% endif %}</td>
 {% set u = f.updates %}<td>{{ "-" if not u else "one waits for a restart" if u == "staged" else "none waiting" if u in ("none-staged", "0") else u ~ " waiting" }}</td>
 <td class="acts">{% if (f.agent or "0") | int >= 2 %}<form class="inline" method="post" action="/devices/computer-update">{{ tok }}
@@ -1375,7 +1392,9 @@ name="s.{{ w.name }}.{{ m.name }}.{{ s }}" style="width:auto"{% if s in o.servic
 {% if w.kind == "group" %}<p class="muted small" style="margin:4px 0 0">A linked network by its name (kiwi2): what it opens to this network. Without it, or <em>Everything</em>, the group reaches nothing of it.</p>{% endif %}
 {% if w.kind in ("group", "lan") %}<div style="margin-top:8px">
 {% if w.kind == "group" %}<label style="display:inline"><input type="checkbox" name="peers.{{ w.name }}" style="width:auto"{% if w.peers %} checked{% endif %}> Other devices on the VPN</label>
-<label style="display:inline;margin-left:12px"><input type="checkbox" name="internet.{{ w.name }}" style="width:auto"{% if w.internet %} checked{% endif %}> The Internet through the VPN</label>{% endif %}
+<label style="display:inline;margin-left:12px"><input type="checkbox" name="internet.{{ w.name }}" style="width:auto"{% if w.internet %} checked{% endif %}> The Internet through the VPN</label>
+{% if masters|length > 1 %}<label for="x-{{ w.name }}">Internet through{{ info("The master its devices leave through to the Internet. When that master does not answer, a desktop moves to the other by itself. A phone gets a new config: scan its QR code again.") }}</label>
+<select id="x-{{ w.name }}" name="exit.{{ w.name }}">{% for m in masters %}<option value="{{ m }}"{% if m == (w.exit or masters[0]) %} selected{% endif %}>{{ m }}</option>{% endfor %}</select>{% endif %}{% endif %}
 <label style="display:inline;margin-left:12px"><input type="checkbox" name="admin.{{ w.name }}" style="width:auto"{% if w.admin %} checked{% endif %}> The admin pages</label>
 <p class="muted" style="margin:4px 0 0">Admin pages are the network's controls: this control page, Portainer, Pi-hole, the
 VPN's device page, backups. Without this tick a group does not open them, also not with "everything", unless one is
@@ -1759,6 +1778,9 @@ share is under <a href="/settings">Settings for every machine</a>. Then <em>Appl
 <dt>…bring something back that broke?</dt><dd><a href="/recovery">Recovery</a> says what happens by
 itself and what to press: for a service's data, a lost machine, the master, a lost phone or computer. It also says
 now whether you could.</dd>
+<dt>…hand an auditor the documents about the network?</dt><dd><a href="/settings#documents">Settings for every
+machine</a>, <em>Documents for audits</em>: drafts of the measures, the record of processing, the crypto and backup
+concepts, for your data protection officer or tax advisor to check and complete.</dd>
 <dt>…add a machine?</dt><dd><a href="/machines/add">Add a machine</a>, at the top of <a href="/machines">Machines</a>: what it is, how it gets its system, what it does.</dd>
 <dt id="gone" style="scroll-margin-top:64px">…get a machine back that stopped answering?</dt><dd>Check that it is on and has a
 connection. A rented server: restart it in its provider's panel. This machine can do that by itself: under
@@ -2373,12 +2395,14 @@ def make_app(control: Control):
         info = control.fleet_info() or {}
         said = {h.get("host"): h for h in st.get("hosts") or []}
         waits = control.waiting()
+        two = machtable.masters_in_use(info)
         out = []
         for h in info.get("hosts") or []:
             s = said.get(h["name"])
             out.append({"name": h["name"], "hostname": h["hostname"], "role": h["role"], "standby_of": h.get("standby_of") or "",
                         "site": h.get("site") or "home", "modules": h.get("modules") or [],
                         "sites": h.get("sites") or [], "vpn_ip": h.get("vpn_ip") or "", "next": h.get("next") or "",
+                        "places": (h.get("places") or []) if two else [],     # two masters: its address on each
                         "phase": h.get("phase") or "", "provider": h.get("provider") or "", "address": h.get("address") or "",
                         "here": bool(h.get("here")), "wol": bool(h.get("wol")),
                         "locked": bool((s or {}).get("locked")), "stage": (s or {}).get("stage") or "",
@@ -2999,7 +3023,9 @@ def make_app(control: Control):
         devs = control.devices()
         up = {m["name"] for m in ms if m["state"] in ("ok", "warn", "bad")}
         silent = [s for s in control.health().get("services") or [] if not s["ok"] and s["host"] in up]
+        two, carries = machtable.masters_now(machtable.masters_in_use(_info), ms)    # two masters in use: each, and whether it answers
         return page("index.html", request, "/", live=True, machines=ms, tiles=with_logins(tiles(ms), _info), looked=st.get("time"),
+                    masters=two, carries=carries,
                     changed=[n for n in to_apply(ms, _info) if n != os.environ.get("KIWI_CONTROL_HOST")]
                             + [n for n in to_apply(ms, _info) if n == os.environ.get("KIWI_CONTROL_HOST")],
                     stats=stats(ms, devs), wide=picture(ms, len(devs), 4, (_info or {}).get("linked")),
@@ -3046,8 +3072,10 @@ def make_app(control: Control):
             titles = {m["name"]: m.get("title") for m in (control.schema() or {}).get("modules") or []}
         except (KiwiError, OSError, ValueError, KeyError):
             titles = {}
+        ranges = machtable.mesh_of(machtable.masters_in_use(_info))      # two masters in use: each with its range
         for m in ms:
             m["kind"] = KIND.get(m["role"], m["role"])
+            m["mesh"] = ranges.get(m["name"], "")
             m["part_titles"] = [titles.get(n) or n for n in machtable.parts_first(m["modules"])]
             m["part_all"] = machtable.parts_first(m["modules"])    # its modules' names, each a chip, as in the app: as many as the width takes
         try:            # people's computers, at their site under its machines
@@ -3346,6 +3374,7 @@ def make_app(control: Control):
             "DHCP" if inst["network"] == "dhcp" else inst["network"]["address"],
             ", Wi-Fi %s" % inst["wifi"]["ssid"] if inst.get("wifi") else "")
         return page("desktop.html", request, "/machines", d=d, f=f, tab=tab, orders=orders,
+                    exit_master=machtable.desk_exit(f, machtable.masters_in_use(_info)),
                     desk_systems=clientiso.LABELS, inst=inst, inst_words=inst_words,
                     luks_password=control.desk_password(name) if tab == "overview" else None,
                     when=lambda at: time.strftime("%d %b %H:%M", time.localtime(int(at or 0))),
@@ -3432,6 +3461,7 @@ def make_app(control: Control):
         show = request.query_params.get("show", "all")
         show = show if show in dict(timeline.FILTERS) else "all"
         days = timeline.by_day(timeline.keep(timeline.merge(own=own, jobs=jobs, log=mine), show)) if tab == "history" else []
+        m["mesh"] = machtable.mesh_of(machtable.masters_in_use(_info)).get(name, "")     # two masters: a master's range
         return page("host.html", request, "/", live=True, m=m, tiles=tiles([m]), logins=logins_of(_info, name), tab=tab,
                     chips=machine_chips(m, mine), history=mine[:60], jobs=jobs, standby=standby, own=own,
                     days=days, show=show, show_filters=timeline.FILTERS, badge=timeline.badge, clock=timeline.clock,
@@ -3529,7 +3559,7 @@ def make_app(control: Control):
         return Response(text, media_type="text/plain; charset=utf-8", headers={"Cache-Control": "no-store"})
 
     # ---- settings: a machine's, and the defaults every machine inherits (form.py) -----------
-    def settings_page(request, host, typed=None, wrong=None, error=None, touched=()):
+    def settings_page(request, host, typed=None, wrong=None, error=None, touched=(), documents_error=None):
         rows = {h["name"]: h for h in (control.fleet_info() or {}).get("hosts") or []}
         if host is not None and host not in rows:
             return RedirectResponse("/", status_code=303)
@@ -3543,7 +3573,7 @@ def make_app(control: Control):
                     error=error, touched=list(touched), running=running, saved=request.query_params.get("saved"),
                     only=bool(host) and request.query_params.get("only") == "set",
                     open=[g["id"] for g in groups if any(f["name"] in touched for f in g["fields"])],
-                    same="as inherited" if host else "the usual")
+                    same="as inherited" if host else "the usual", documents_error=documents_error)
 
     def settings_change(host, groups, typed, secrets, u, apply=False):
         """Values against the form's fields (form.changes): only what changed is written; with `apply`,
@@ -3625,6 +3655,21 @@ def make_app(control: Control):
     @app.post("/settings")
     async def settings_do(request: Request):
         return await settings_post(request, None)
+
+    @app.get("/settings/documents.zip")
+    def audit_documents(request: Request, lang: str = "de"):
+        """The documents for audits as a zip (compliance.py): drafts from this node's copy of the
+        fleet, with no secret in them. Made in memory, nothing kept here."""
+        u = user(request)
+        if not u:
+            return login_page()
+        try:
+            name, data = control.audit_documents(lang, u)
+        except KiwiError as e:
+            return settings_page(request, None, documents_error="Nothing was written: %s" % e)
+        name = "".join(c if c.isalnum() or c in "._-" else "_" for c in name)
+        return Response(data, media_type="application/zip", headers={
+            "Content-Disposition": 'attachment; filename="%s"' % name, "Cache-Control": "no-store"})
 
     @app.get("/hosts/{name}/disks")
     def host_disks(request: Request, name: str):
@@ -4111,6 +4156,9 @@ def make_app(control: Control):
             clients = control.clients()
         except (KiwiError, OSError, ValueError):
             clients = []
+        two = machtable.masters_in_use(info)
+        for c in clients:           # two masters: the one that carries its Internet now, as its agent says
+            c["exit_master"] = machtable.desk_exit(c.get("facts"), two)
         return page("devices.html", request, "/devices", devices=control.devices(), t=machtable.device_table(control.device_rows(), q),
                     groups=sorted(info.get("groups") or {}), default_group=info.get("default_group"), clients=clients,
                     now=time.time(), **kw)
@@ -4447,7 +4495,7 @@ def make_app(control: Control):
         try:
             a = control.access()
         except KiwiError as e:
-            return page("access.html", request, "/access", who=[], machines=[], loose=[], error=str(e))
+            return page("access.html", request, "/access", who=[], machines=[], loose=[], masters=[], error=str(e))
         for w in a["who"]:          # what the ticks do not show: single ports, addresses, names of no machine
             w["extra"] = ["%s:%s" % (n, p) for n, o in w["open"]["machines"].items() for p in o["ports"]] + w["open"]["other"]
         grouped = {d for w in a["who"] for d in w["devices"]}
@@ -4456,7 +4504,8 @@ def make_app(control: Control):
             hidden = control.onion()
         except KiwiError:
             hidden = {}
-        return page("access.html", request, "/access", who=a["who"], machines=a["machines"], loose=loose, hidden=hidden, **kw)
+        return page("access.html", request, "/access", who=a["who"], machines=a["machines"], loose=loose, hidden=hidden,
+                    masters=a.get("masters") or [], **kw)
 
     @app.post("/onion")
     async def onion_do(request: Request):
@@ -4521,6 +4570,8 @@ def make_app(control: Control):
                             reach += ["%s.%s" % (s, m["name"]) for s in m["services"] if "s.%s.%s.%s" % (n, m["name"], s) in form]
                     reach += [e for e in str(form.get("p." + n, "")).split() if e not in reach]
                 changes[n] = dict({"reach": reach}, **{k: "%s.%s" % (k, n) in form for k in ("peers", "internet", "admin")})
+                if form.get("exit." + n):           # two masters in use: the one its Internet goes through
+                    changes[n]["exit"] = str(form["exit." + n])
             done = control.save_access(changes, new=str(form.get("new", "")).strip().lower(),
                                        new_lan=str(form.get("new_lan", "")).strip(),
                                        new_as=str(form.get("new_as", "nothing")), user=u)
@@ -4537,7 +4588,9 @@ def make_app(control: Control):
 
     @app.get("/api/access")
     def api_access(request: Request):
-        """Who may reach what, as the page shows it: {master, who, machines} (`access --porcelain`)."""
+        """Who may reach what, as the page shows it: {master, masters, who, machines} (`access --porcelain`).
+        `masters`: the masters in use, the network's first first; a group's `exit` is the one of them its
+        Internet goes through ("": the first)."""
         if not bearer(request) and not user(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         try:
@@ -4547,10 +4600,11 @@ def make_app(control: Control):
 
     @app.post("/api/access")
     async def api_access_do(request: Request):
-        """{who: {name: {reach, peers, internet, admin}}, new, new_as, new_lan} -> {saved: [names]}. What a
+        """{who: {name: {reach, peers, internet, admin, exit}}, new, new_as, new_lan} -> {saved: [names]}. What a
         name leaves out stays as it is; `reach` is a list (machines, services like cloud.papaya,
-        ports like papaya:22, "apps", "all"); `new` makes a group starting with `new_as` (nothing,
-        apps, all); with `new_lan` (a subnet at home) it is a group of the home network."""
+        ports like papaya:22, "apps", "all"); `exit`: with two masters in use, the one a group's Internet
+        goes through; `new` makes a group starting with `new_as` (nothing, apps, all); with `new_lan`
+        (a subnet at home) it is a group of the home network."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -4568,6 +4622,8 @@ def make_app(control: Control):
                     raise KiwiError("%s: {reach: [...], peers, internet, admin}" % name)
                 changes[name] = dict({"reach": [str(e) for e in c["reach"]] if "reach" in c else now[name]["reach"]},
                                      **{k: (c[k] is True) if k in c else bool(now[name].get(k)) for k in ("peers", "internet", "admin")})
+                if c.get("exit"):
+                    changes[name]["exit"] = str(c["exit"])
             done = await run_in_threadpool(control.save_access, changes, str(body.get("new") or "").strip().lower(),
                                            str(body.get("new_as") or "nothing"), who, str(body.get("new_lan") or "").strip())
         except KiwiError as e:

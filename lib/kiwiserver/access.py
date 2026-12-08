@@ -156,6 +156,7 @@ def view(groups, partners, found, domain, device_addresses=None):
                "says": words(reach), "devices": []}
         for k in FLAGS:
             row[k] = bool(g.get(k, FLAG_DEFAULT[k]))
+        row["exit"] = str(g.get("exit") or "")      # the master its Internet goes through; "": the network's first
         try:
             net = ipaddress.ip_network(row["range"], strict=False)
             row["devices"] = sorted(n for n, a in (device_addresses or {}).items() if ipaddress.ip_address(a) in net)
@@ -411,9 +412,12 @@ def next_range(groups, mesh):
     raise KiwiError("no free range left in %s" % mesh)
 
 
-def change(groups, name, found, domain, mesh, reach=None, add=(), remove=(), new=False, flags=None, partners=()):
+def change(groups, name, found, domain, mesh, reach=None, add=(), remove=(), new=False, flags=None, partners=(), exit=None,
+           masters=()):
     """The groups with one of them changed (a copy). `reach` replaces what it has; `add`
-    and `remove` change it by entries; `new` makes the group with the next free range."""
+    and `remove` change it by entries; `new` makes the group with the next free range. `exit`:
+    the master its Internet goes through, one of `masters` (the masters in use, the network's
+    first first); the first master is the one without it, so naming it takes `exit` away."""
     groups = {k: dict(v or {}) for k, v in (groups or {}).items()}
     if name not in groups:
         if not new:
@@ -441,17 +445,56 @@ def change(groups, name, found, domain, mesh, reach=None, add=(), remove=(), new
     for k, v in (flags or {}).items():
         if v is not None:
             g[k] = bool(v)
+    if exit is not None:
+        e = str(exit).strip()
+        if e not in masters:
+            raise KiwiError("%s is not a master in use (there is: %s)" % (e or "\"\"", ", ".join(masters) or "none"))
+        if e == masters[0]:
+            g.pop("exit", None)
+        else:
+            g["exit"] = e
     return groups
 
 
-def put(data, master, role, groups):
+def device_address(text, mesh=""):
+    """A device's address from its WireGuard config: the one in `mesh` (the network's first master's range)
+    when its config has an address on several masters, else its first."""
+    m = re.search(r"^\s*Address\s*=\s*(.*)$", text or "", re.M)
+    found = [a.strip().split("/")[0] for a in (m.group(1).split(",") if m else []) if a.strip()]
+    try:
+        net = ipaddress.ip_network(mesh, strict=False) if mesh else None
+    except ValueError:
+        net = None
+    for a in found:
+        try:
+            if net is not None and ipaddress.ip_address(a) in net:
+                return a
+        except ValueError:
+            pass
+    return found[0] if found else ""
+
+
+def put(data, master, role, groups, everywhere=False):
     """The groups into the fleet file's data, where it has them: the master's own settings,
-    or the defaults when they are set there and not on the master."""
+    or the defaults when they are set there and not on the master. `everywhere` (several
+    masters in use): always the defaults, so every master has them (each in its own range);
+    the master's own block loses them."""
     host = (data.get("hosts") or {}).get(master)
     own = isinstance(host, dict) and isinstance(host.get(role), dict) and isinstance(host[role].get("vpn-server"), dict) \
         and "groups" in host[role]["vpn-server"]
     d = data.get("defaults") if isinstance(data.get("defaults"), dict) else {}
     shared = isinstance(d.get(role), dict) and isinstance(d[role].get("vpn-server"), dict) and "groups" in d[role]["vpn-server"]
+    if everywhere:
+        if own:             # on the first master alone, the other one had the module's groups instead
+            del host[role]["vpn-server"]["groups"]
+            own = False
+        if not isinstance(data.get("defaults"), dict):
+            d = data["defaults"] = {}
+        if not isinstance(d.get(role), dict):
+            d[role] = {}
+        if not isinstance(d[role].get("vpn-server"), dict):
+            d[role]["vpn-server"] = {}
+        shared = True
     if shared and not own:
         d[role]["vpn-server"]["groups"] = groups
         return
@@ -496,7 +539,7 @@ def _block(lines, path):
     return top, end, indent
 
 
-def rewrite(text, master, role, groups):
+def rewrite(text, master, role, groups, everywhere=False):
     """The fleet file's text with the groups changed. Only their lines are replaced where the
     file has them as a block of their own, so its comments stay; otherwise the whole file is
     written anew. Returns (text, comments kept)."""
@@ -504,7 +547,7 @@ def rewrite(text, master, role, groups):
 
     from . import form
     doc = form.Doc.parse(text)
-    put(doc.data, master, role, groups)
+    put(doc.data, master, role, groups, everywhere)
     lines = text.split("\n")
     for path in (["hosts", master, role, "vpn-server", "groups"], ["defaults", role, "vpn-server", "groups"]):
         at = _block(lines, path)

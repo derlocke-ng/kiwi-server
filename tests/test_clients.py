@@ -244,6 +244,23 @@ class TestClientProfileAndOrders(unittest.TestCase):
                       self.read("nm"))
         self.assertEqual(self.read("state/exit"), "")
         self.assertIn("its first master (10.9.0.1) answers again", self.read("logged"))
+        # its group's exit becomes B while A does not answer: the profile flips its connections, and the Internet
+        # goes through the new first one (B) at once, not through the second (A, gone) until the next watch (agent 18)
+        self.w("answering", "kiwi-home-b 10.10.0.1\n")
+        self.run_agent()
+        self.assertEqual(self.read("state/exit"), "b\n")
+        flipped = body.decode().replace(base64.b64encode(conf_a.encode()).decode(), "A-CONF") \
+            .replace(base64.b64encode(conf_b.encode()).decode(), base64.b64encode(conf_a.encode()).decode()) \
+            .replace("A-CONF", base64.b64encode(conf_b.replace("10.10.0.0/16", "10.10.0.0/16, 0.0.0.0/0").encode()).decode()).encode()
+        self.w("profile", flipped.decode())
+        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", flipped))
+        self.answer("profile " + hashlib.sha256(flipped).hexdigest())
+        self.w("nm", "")
+        self.run_agent()
+        self.assertEqual(self.read("state/exit"), "")
+        nm = self.read("nm")
+        self.assertIn("connection modify kiwi-home ipv4.never-default no", nm)
+        self.assertIn("connection modify kiwi-home-b ipv4.never-default yes", nm)
 
     def test_the_status_for_the_app_holds_no_secret(self):
         self.answer()
@@ -710,6 +727,31 @@ class TestClientAgent(unittest.TestCase):
         with open(os.path.join(self.t, "run", "sent"), "rb") as f:
             return head, f.read()
 
+    def test_with_two_masters_it_says_which_master_carries_its_internet(self):
+        """Agent 18: `exit a|b` and the master's address (`exit_via`). Which master its first connection goes to
+        follows its group's exit, so only the address names the master."""
+        st = os.path.join(self.t, "st")
+        os.makedirs(st)
+        for k, v in (("vpn-b.sum", "x"), ("vpn.mode", "full"), ("vpn.name", "kiwi-home")):
+            with open(os.path.join(st, k), "w") as f:
+                f.write(v + "\n")
+        with open(os.path.join(self.t, "bin", "ip"), "w") as f:
+            f.write('#!/bin/sh\ncase "$*" in *"dev kiwi-home-b"*) echo "10.8.0.0/16 proto static" ;;'
+                    ' *"dev kiwi-home"*) echo "10.9.0.0/16 proto static"; echo "default proto static" ;; esac\n')
+        os.chmod(os.path.join(self.t, "bin", "ip"), 0o755)
+        facts = (clientagent.FACTS % {"version": clientagent.VERSION}).replace("/var/lib/kiwi-client", st)
+
+        def said():
+            r = subprocess.run(["bash", "-c", facts], env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]),
+                               capture_output=True, text=True, timeout=60)
+            got = clientagent.parse(r.stdout)
+            return got.get("exit"), got.get("exit_via")
+        self.assertEqual(said(), ("a", "10.9.0.1"))
+        with open(os.path.join(st, "exit"), "w") as f:
+            f.write("b\n")
+        self.assertEqual(said(), ("b", "10.8.0.1"))
+        self.assertNotIn("exit_via", clientagent.parse("exit a\nexit_via 10.9.0.1; rm -rf /\n"))     # an address, nothing else
+
     def test_it_reports_signed_with_its_own_key(self):
         head, body = self.run_agent()
         self.assertEqual(head["X-Kiwi-Client"], "pentest-1")
@@ -724,6 +766,28 @@ class TestClientAgent(unittest.TestCase):
         self.assertIsInstance(facts.get("uptime"), int)
         self.assertIn("crypt", facts)
         self.assertNotIn(KEY, body.decode())
+
+    def test_with_two_masters_it_says_which_one_carries_its_internet(self):
+        """docs/design/two-masters.md: everything through the VPN, two masters: its report says which master carries
+        its Internet now (a: the first, b: the second), for the page and the app; without a second master, nothing."""
+        st = os.path.join(self.t, "state")
+        os.makedirs(st)
+        path = os.path.join(self.t, "agent", "facts.sh")
+        with open(path, "w") as f:
+            f.write((clientagent.FACTS % {"version": clientagent.VERSION}).replace("/var/lib/kiwi-client", st))
+
+        def said(**files):
+            for name, text in files.items():
+                with open(os.path.join(st, name.replace("_", ".")), "w") as f:
+                    f.write(text)
+            r = subprocess.run(["bash", path], env=dict(os.environ, d=os.path.join(self.t, "agent")), capture_output=True,
+                               text=True, timeout=60)
+            return clientagent.parse(r.stdout).get("exit")
+        self.assertIsNone(said())                                       # one master
+        self.assertEqual(said(vpn_mode="full\n", **{"vpn-b_sum": "x\n"}), "a")
+        self.assertEqual(said(exit="b\n"), "b")
+        self.assertIsNone(said(vpn_mode="split\n"))                     # only the network through the VPN
+        self.assertEqual(clientagent.parse("exit c\nexit a\n").get("exit"), "a")      # nothing else is taken
 
     def test_a_clients_report_never_passes_for_a_machines(self):
         """The same key, the same body: a client's signature is not a machine's, nor the other way round."""

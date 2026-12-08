@@ -10,7 +10,8 @@ or changed.
         ghcr.io/derlocke-ng/kiwi-server-control:2 tests/drills/page-preview.py [port]
 
 The control image has what the page needs (FastAPI, uvicorn, age). Then open
-http://127.0.0.1:8741: the password is printed.
+http://127.0.0.1:8741: the password is printed. `-e KIWI_PREVIEW_TWO=1` (or `=failover`) gives
+the network a second master in use (madeup.py).
 """
 import json
 import os

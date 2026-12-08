@@ -147,8 +147,44 @@ Found in the lab on the way:
 - A master whose VPN server was stopped kept tracking a peer's tries without the forward to the
   container: the peer was never heard again. kiwi-modules 0.152.1 forgets unanswered UDP after 3 s.
 
-Not built yet: the Kiwi app's tunnel (another session), the exit per group, the control page's view of
-two masters.
+### The exit per group (8 December 2026)
+
+A group names the master its Internet goes through; without it, the network's first master:
+
+```yaml
+defaults:
+  master:
+    vpn-server:
+      groups:
+        family: { subnet: 10.59.5.0/24, reach: [apps], exit: gateb }
+```
+
+- `kiwi-server access FLEET family --exit gateb` writes it; naming the first master takes it away. The
+  groups are the first master's, by a peer's address there; with two masters `access` writes them into the
+  defaults (from the first master's own block too), so both have them, and `validate` warns about groups on
+  one master alone. An exit that is no master in use is refused.
+- A phone: its one config lists the exit's peer first, with the Internet, and its address there first (what
+  leaves for the Internet leaves from it). When the exit changes, the configs of the group's phones are
+  re-ordered at once, without asking a master; the phone needs its config again.
+- A desktop: its profile's first connection (`vpn`) is to the exit, the second (`vpn_b`) to the other
+  master. The agent works as before: when the exit does not answer, the Internet goes to the other one.
+  Agent 18 reports that master's address (`exit_via`): `a` and `b` say only which connection. When the
+  order changes, the new first connection takes the Internet at once.
+- Nodes keep their own way to the Internet.
+- The page and the app: *Internet through* per group in Access rules, only with two masters in use.
+
+Not tried on machines yet.
+
+### The control page's view (8 December 2026)
+
+The page and the app show both masters where it matters ([control.md](../control.md#two-masters)): Home
+with each master's range and whether it answers, the Machines table with the ranges, a machine's address
+on each master, a device's addresses and the master of its first peer, and a desktop's Internet as its
+agent reports it (agent 18: `exit_via`, the master's address; agent 17: `exit a|b`). Nothing is asked for
+it: the page reads the listing (`masters`, a machine's `places`, the groups' `exits`), the device configs
+and the agents' reports. With one master nothing of it shows.
+
+Not built yet: the Kiwi app's tunnel (another session).
 
 ## Decided
 

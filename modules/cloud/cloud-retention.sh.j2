@@ -1,0 +1,103 @@
+#!/usr/bin/bash
+# What {{ hostname }}'s Nextcloud keeps, and for how long: cloud.company and the settings beside it
+# (audit_log, versions_keep_days, trash_keep_days, activity_keep_days, log_rotate_mb).
+# kn-cloud-retention.service runs this after every start of the stack. A value already in place is
+# not written again. A setting set back to 0 or off leaves Nextcloud's value as it is then.
+set -euo pipefail
+
+WWW_DATA=33
+occ() { {{ runtime }} exec --user "$WWW_DATA" nextcloud-aio-nextcloud php /var/www/html/occ "$@"; }
+# occ writes the whole config.php from what it read when it started: one writer at a time, with
+# cloud-accounts.sh (the same lock)
+occ_set() { flock -w 600 /run/kn-cloud-config.lock {{ runtime }} exec --user "$WWW_DATA" nextcloud-aio-nextcloud \
+    php /var/www/html/occ "$@"; }
+
+# Up in a minute after a restart, up to half an hour on the very first start. The container's start
+# script gives a new Nextcloud its values after the installation and starts PHP (port 9000) only
+# when it is through: a value set here before that would be set back.
+for _ in {1..360}; do
+    status=$(occ status --output=json 2>/dev/null || true)
+    [[ $status == *'"installed":true'*'"maintenance":false'*'"needsDbUpgrade":false'* ]] \
+        && {{ runtime }} exec nextcloud-aio-nextcloud nc -z 127.0.0.1 9000 2>/dev/null && break
+    sleep 5
+done
+
+# a system value, written only when it differs: Nextcloud writes the whole config.php for each one
+system() { # KEY VALUE [TYPE]
+    [[ $(occ config:system:get "$1" 2>/dev/null || true) == "$2" ]] && return 0
+    occ_set config:system:set "$1" --value="$2" ${3:+--type="$3"} >/dev/null
+    echo "kiwi: Nextcloud's $1 is $2 now"
+}
+apps=$(occ app:list --output=json)
+enabled=${apps%%'"disabled"'*}
+{% if nc_audit %}
+
+# the audit log: every sign-in, and every file opened, changed, shared or deleted, by whom and from where
+if [[ $enabled != *'"admin_audit"'* ]]; then
+    occ_set app:enable admin_audit >/dev/null
+    echo "kiwi: Nextcloud's audit log is on"
+fi
+# written at every log level: Nextcloud writes it at info, below the log level warn
+conditions=$(occ config:system:get log.condition apps --output=json 2>/dev/null || true)
+if [[ $conditions != *'"admin_audit"'* ]]; then
+    n=$(grep -o '"[^"]*"' <<<"$conditions" | wc -l || true)       # the next place in the list
+    occ_set config:system:set log.condition apps "$((n))" --value=admin_audit >/dev/null
+fi
+# and rotated where it is written: the rotation reads the app's own setting, the log the system's
+audit=$(occ config:system:get logfile_audit 2>/dev/null || true)
+if [[ -n $audit && $(occ config:app:get admin_audit logfile 2>/dev/null || true) != "$audit" ]]; then
+    occ_set config:app:set admin_audit logfile --value="$audit" >/dev/null
+fi
+{% endif %}
+{% if nc_versions_days %}
+
+# every earlier version of a file is kept so long, then deleted. Nextcloud's space rule still holds:
+# for a person with a quota, the oldest go when versions take more than half of the free quota
+system versions_retention_obligation "{{ nc_versions_days }}, {{ nc_versions_days }}"
+{% endif %}
+{% if nc_trash_days %}
+
+# deleted files the same, in the trash; none goes sooner to make room
+system trashbin_retention_obligation "{{ nc_trash_days }}, {{ nc_trash_days }}"
+{% endif %}
+{% if nc_activity_days %}
+
+# the activity, as people see it in Nextcloud
+system activity_expire_days {{ nc_activity_days }} integer
+{% endif %}
+{% if nc_log_rotate_mb %}
+
+# nextcloud.log and audit.log start anew at this size; the one before is kept as .1
+system log_rotate_size {{ (nc_log_rotate_mb | int) * 1048576 }} integer
+{% endif %}
+{% if company %}
+
+# A company's documents stay readable for the tax office (GoBD Rz. 134): no end-to-end encryption.
+# A new Nextcloud never gets the app (it is left out of STARTUP_APPS). One that has it loses it only
+# when it is sure that nobody keeps a key in it; with keys, their encrypted folders would be out of
+# their reach. Any doubt (no data directory, an error) leaves the app as it is.
+if [[ $enabled == *'"end_to_end_encryption"'* ]]; then
+    # the app's keys are in this Nextcloud's own app data: <data directory>/appdata_<instanceid>
+    datadir=$(occ config:system:get datadirectory 2>/dev/null || true)
+    instance=$(occ config:system:get instanceid 2>/dev/null || true)
+    keys=
+    if [[ $datadir == /* && $instance =~ ^[A-Za-z0-9]+$ ]]; then
+        # shellcheck disable=SC2016 # expanded in the container
+        keys=$({{ runtime }} exec --user "$WWW_DATA" nextcloud-aio-nextcloud sh -c '
+            [ -d "$1" ] || { echo unknown; exit; }
+            k=$1/end_to_end_encryption/public-keys
+            if [ -e "$k" ] && ! ls "$k" >/dev/null 2>&1; then echo unknown; exit; fi
+            set -- "$k"/*.public.key
+            if [ -e "$1" ]; then echo keys; else echo none; fi' sh "$datadir/appdata_$instance" 2>/dev/null || true)
+    fi
+    case $keys in
+        none)
+            occ_set app:disable end_to_end_encryption >/dev/null
+            echo "kiwi: end-to-end encryption is off (nobody kept a key in it)" ;;
+        keys)
+            echo "kiwi: end-to-end encryption stays on: people keep keys in it, and the tax office cannot read their encrypted folders. Once those files are moved out, an admin turns the app off on Nextcloud's Apps page." ;;
+        *)
+            echo "kiwi: end-to-end encryption stays on: whether anyone keeps a key in it could not be read (app data: ${datadir:-?}/appdata_${instance:-?}). It is tried again at the next start." ;;
+    esac
+fi
+{% endif %}

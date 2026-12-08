@@ -222,6 +222,49 @@ A disk can open itself at boot. The `tang` module on one node serves a
   machine can open.
 - Back up the rings' keys: the `backup` module keeps them.
 
+## How long logs are kept
+
+Some logs name people: the addresses of devices and visitors, the names a device asked
+for, who logged in to the control page. The data protection rules of the EU (the GDPR)
+ask that such data is kept only as long as it is needed. The `privacy:` setting says how
+many days the network keeps these logs. You find it on the page and in the app under
+**Settings → Privacy**. In the fleet file it looks like this:
+
+```yaml
+defaults:
+  privacy:
+    logs_days: 7        # each machine: its journal, nginx's log files, fail2ban's banned addresses
+    dns_days: 7         # Pi-hole's query log: which device asked for which name
+    audit_days: 365     # the control page's audit log: who did what, and from which address
+```
+
+| Key | What is kept that many days | Not set |
+|---|---|---|
+| `logs_days` | The system journal of each machine. With podman the parts' output is in it too, nginx's requests among them; a machine with docker keeps that output in files limited by size, not by days. nginx's log files on a machine with public sites. What fail2ban remembers of the addresses it banned, and its own log. | The journal has no limit of its own; nginx keeps today's file and yesterday's; fail2ban remembers a day and keeps its log up to eight weeks. |
+| `dns_days` | Pi-hole's query log, and its list of devices: address, MAC address and host name. Under 6 days, Pi-hole also stops writing its text log, neither the queries nor, when it is the DHCP server, the leases, because it keeps that file about six days by itself. | 91 days, Pi-hole's own default. |
+| `audit_days` | The control node's audit log, which the page shows under *Activity*. Older lines are dropped when a new one is written, at most once an hour. | Kept for good. |
+
+fail2ban keeps an address it banned longer than `logs_days` when its ban was long: its database
+keeps an address for these days plus three times the address's last ban. An address that comes
+back again and again therefore stays up to three times the longest ban (*Longest ban*, one week
+unless set) plus these days. An address banned for good (a ban of `-1`) stays for good.
+
+`logs_days` and `dns_days` can be set for one machine as well, in its own settings; a
+machine's value replaces the network's. `audit_days` is for the whole network only. When you
+take the days away again, the copies of the log files they kept are deleted, so nothing stays
+longer than before: fail2ban's when it starts after the next apply, nginx's at its next daily
+turn.
+
+A network that `kiwi-server init` or the first run on the page makes gets 7, 7 and 365. A
+network made before keeps every log as it was until you set these. The days reach a machine
+with its next apply: the journal's limit with the role, the parts' limits with its parts.
+The parts' limits need kiwi-modules with these settings (`dns.query_days`,
+`reverse-proxy.logs_days`, `fail2ban.logs_days`); with an older one only the journal and the
+audit log follow the setting.
+
+This is one part of what the GDPR asks. Which retention fits your organisation, and what else
+it needs, is for your data protection officer to decide.
+
 ## The agents' reports
 
 Each machine's agent signs its report to the control node with a key of its own,
@@ -346,3 +389,90 @@ The control page and the app show it among the reverse proxy's settings as *TLS 
 
 The network's CA also signs its certificates with RSA and PKCS#1 v1.5. TR-02102-2 lists that
 for certificates in TLS only until 2025.
+
+## Documents for audits
+
+An audit asks for documents that describe the network: how data is protected (the technical
+and organisational measures of GDPR Art. 32), which personal data is processed where (the
+record of processing of Art. 30), which algorithms are used, and how the backups work.
+kiwi-server writes drafts of them from the fleet file, in German or in English:
+
+| Document | What it holds |
+|---|---|
+| Technical and organisational measures | The encryption of each machine's disk and of what travels between machines; who reaches what (VPN groups, accounts, the control page, SSH); backups, copies at another place, standbys; restore; updates and their windows; the logs. Blanks for the organisational part. |
+| Record of processing | One activity per part with personal data (Nextcloud, Paperless, Immich, the accounts, Jabber, the VPN, the control page and others): the data, the people concerned, the machine and site, how long it is kept where a setting says so. The hoster from `vps.provider`, the exit provider, the DNS resolver and the place of the offsite copy. |
+| Crypto concept | The algorithms in use, each with a note on BSI TR-02102. |
+| Backup concept | What each machine saves, when, to which machines, for how long (`keep_daily`, `keep_weekly`, `keep_monthly`), the copy at another place, and how each kind of loss is restored with the page's buttons. |
+| Verfahrensdokumentation | An outline after GoBD Rz. 151 ff. for the parts where tax-relevant documents commonly are (Paperless, Nextcloud). |
+| Machines and parts | Every machine with its kind, system, site and whether its disk is encrypted, and the parts of each. |
+
+On the control page they are under *Settings for every machine*, *Documents for audits*:
+choose the language, then *Download*. In the app they are in the same place, with *Save the
+documents…*. Both give one zip file. From a terminal:
+
+```bash
+kiwi-server compliance ~/kiwi/fleet.yaml --lang en --out ~/audit-documents
+kiwi-server compliance ~/kiwi/fleet.yaml --lang de --zip ~/pruefunterlagen.zip
+```
+
+- **They are drafts.** Every file says so. Your data protection officer, tax advisor or
+  security officer checks them and fills in what the network cannot know: who is
+  responsible, the purpose and legal basis of each activity, contracts, rooms and people.
+  Each blank is marked `_[to be filled in]_` (in German `_[auszufüllen]_`). Nothing in them is
+  legal advice.
+- **They are written from the fleet file.** A machine whose settings changed and that was not
+  applied since is described as the file says. Writing them opens no connection and changes
+  nothing: no machine, hoster or VPN provider is asked, a Riseup certificate is not renewed,
+  and a module source that this computer has not fetched yet stops them.
+- **They hold no secret:** no password, key, token, e-mail address or IP address. Of a place
+  at another provider they name the company or its domain only, since some services put a
+  token in the host name. Before anything is written, each document is compared with every
+  secret value of the network: the generated ones, what the secret store keeps, and the key
+  material in its files. A document that would show one of them, or any IP address, is not
+  written at all.
+- **They leave no machine out.** A machine whose parts cannot be worked out from its
+  settings stops them, with the reason, so that no document says it holds nothing.
+- **They name the known gaps:** what kiwi-server does not do yet, such as a retention time
+  for its logs, a test of a restore by itself, or an archive that cannot be changed.
+
+## Vulnerabilities, fixes and the SBOM
+
+This part is about kiwi-server itself: how to report a security problem in it,
+which versions get fixes, and what each release tells you about its parts.
+
+### Report a vulnerability
+
+Report it privately, never in a public issue. The
+[security policy](https://github.com/derlocke-ng/kiwi-server/blob/main/SECURITY.md)
+says how, and how fast you get an answer.
+
+### Which versions get security fixes
+
+Only the newest release. A fix comes as a new release, so update to it. The
+control image `ghcr.io/derlocke-ng/kiwi-server-control:2` is rebuilt with every
+change to kiwi-server's code on `main`, so it has the newest fixes of
+kiwi-server.
+
+### The SBOM of a release
+
+An SBOM (software bill of materials) lists every component a piece of software
+is made of, with its version. You need it to see whether a newly published
+vulnerability affects you. Each release has two SBOMs attached, as CycloneDX
+JSON files that Syft makes:
+
+| File | What it lists |
+|---|---|
+| `kiwi-server-<version>.cdx.json` | the source tree at the release tag, with the kiwi-modules, kiwi-stack and kiwi-template releases it carries |
+| `kiwi-server-control-<version>.cdx.json` | the control image of that version: its Fedora packages and Python packages |
+
+They are made by the workflow `.github/workflows/sbom.yml`, after the release's
+control image is pushed.
+
+### Scans of the control image
+
+Trivy, a vulnerability scanner, checks the control image for known
+vulnerabilities once a week and after each release. It only reports: a finding
+does not stop a release. The findings with a medium, high or critical severity
+are in the repository's **Security** tab, under code scanning. The run's
+summary lists the high and critical ones. The workflow is
+`.github/workflows/image-scan.yml`.

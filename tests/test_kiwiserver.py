@@ -14083,8 +14083,8 @@ class TestMotd(StoreBase):
         same = "" if have("cmp") else 'cmp() { shift 2; [[ $(sha256sum < "$1") == "$(sha256sum < "$2")" ]]; }; '
 
         def run(text):
-            line = ('set -euo pipefail; source "$1"; chown() { :; }; ks_say() { echo "say $*"; }; ' + same +
-                    'KS_STATE_DIR=$2; KS_MOTD_FILE=$3; KS_MOTD=$4\n' + body + "\nks_motd\n")
+            line = ('set -euo pipefail; source "$1"; ks_say() { echo "say $*"; }; ' + same +
+                    'KS_STATE_DIR=$2; KS_MOTD_FILE=$3; KS_MOTD=$4; KS_MOTD_OWNER="$(id -un):$(id -gn)"\n' + body + "\nks_motd\n")
             r = subprocess.run(["bash", "-c", line, "_", lib, state, motd, text], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             return r.stdout

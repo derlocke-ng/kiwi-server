@@ -248,15 +248,16 @@ def motd_lines():
     """The role script's part for the message of the day (fleet.yaml motd): /etc/motd, the file the install
     writes, at every apply, so that a changed message reaches the machine. Not set: the file is left as it
     is (the system's own), unless it still holds the message the network wrote last; that one is taken
-    back. KS_MOTD_FILE: another file, for the tests."""
+    back. KS_MOTD_FILE and KS_MOTD_OWNER: another file and owner, for the tests (they run as no root: a file
+    that must be root's would never be "as it is already")."""
     return ["# ---- message of the day (fleet.yaml motd) ----------------------------------",
             "ks_motd() {",
-            "    local f=${KS_MOTD_FILE:-/etc/motd} sum=$KS_STATE_DIR/motd.sum have",
+            "    local f=${KS_MOTD_FILE:-/etc/motd} sum=$KS_STATE_DIR/motd.sum owner=${KS_MOTD_OWNER:-root:root} have",
             "    if [[ -n ${KS_MOTD:-} ]]; then",
-            "        ks_write \"$f\" 0644 root:root <<< \"$KS_MOTD\"     # (in this shell: KS_WROTE says whether it changed)",
+            "        ks_write \"$f\" 0644 \"$owner\" <<< \"$KS_MOTD\"     # (in this shell: KS_WROTE says whether it changed)",
             "        (( KS_WROTE == 0 )) || ks_say \"message of the day written\"",
             "        have=$(sha256sum < \"$f\")",
-            "        ks_write \"$sum\" 0600 root:root <<< \"$have\"",
+            "        ks_write \"$sum\" 0600 \"$owner\" <<< \"$have\"",
             "    elif [[ -f $sum && -f $f && $(sha256sum < \"$f\") == \"$(<\"$sum\")\" ]]; then",
             "        : > \"$f\"",
             "        rm -f \"$sum\"",

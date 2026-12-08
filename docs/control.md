@@ -156,6 +156,26 @@ Several filters narrow the list; the same kind twice is either-or (`state:down s
 Tick machines (the box in a site's heading ticks the whole site) and a bar appears: Check,
 Preview or Apply the ticked ones, one after the other.
 
+### Two masters
+
+A network can have two masters in use, each with a range of its own (see
+[the design](design/two-masters.md)). Then the page shows both where it matters. With one
+master none of this shows.
+
+- **Home**: a card *Masters*, each master with its range and whether it answers now, as the
+  last look saw it. When one does not answer, the card says who carries the network:
+  "gate-b does not answer: gate carries the network until it is back."
+- **Machines**: each master's range beside its name.
+- **A machine's page**: under Details, its address on each master (*VPN addresses*); a
+  master's page shows its range.
+- **Devices**: each device's address on each master, and, beside *Everything*, the master
+  that carries its Internet: the first master in its config.
+- **A desktop**: on its Overview and under *Computers that report*, the master that carries
+  its Internet now, as its agent says. The agent (version 17 and later) moves the Internet to
+  the second master while the first does not answer.
+
+The app shows the same.
+
 ### The Devices table
 
 Devices lists every phone and laptop on the VPN in a table: its name, its group, its address

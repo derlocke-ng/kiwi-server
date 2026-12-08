@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 16
+VERSION = 17
 ORDERS = ("update", "profile")     # what a client's agent takes; nothing else, never a command
 
 FACTS = r'''
@@ -58,6 +58,10 @@ fi
 [ -s /var/lib/kiwi-client/profile.sum ] && echo "profile $(cut -c1-12 /var/lib/kiwi-client/profile.sum)"
 [ -s /var/lib/kiwi-client/kind ] && echo "kind $(cat /var/lib/kiwi-client/kind)"
 if [ -s /var/lib/kiwi-client/unlock.json ]; then [ -s /var/lib/kiwi-client/unlock.slot ] && echo "unlock bound" || echo "unlock waits"; fi
+# two masters, everything through the VPN: which one carries its Internet now (a: the first, b: the second)
+if [ -s /var/lib/kiwi-client/vpn-b.sum ] && [ "$(cat /var/lib/kiwi-client/vpn.mode 2>/dev/null)" = full ]; then
+    x=$(cat /var/lib/kiwi-client/exit 2>/dev/null); echo "exit ${x:-a}"
+fi
 echo "agent %(version)s"
 '''
 
@@ -697,7 +701,7 @@ def install_script(fleet, name, url, ca):
 
 def parse(text):
     """A report's facts: {box, os, os_id, kernel, uptime, hostname, vpn: [(link, address)], route,
-    crypt, clevis, updates, agent}."""
+    crypt, clevis, updates, agent, exit}."""
     out = {"vpn": []}
     for line in (text or "").splitlines():
         k, _sp, v = line.partition(" ")
@@ -709,6 +713,8 @@ def parse(text):
             out[k] = int(v)
         elif k in ("box", "os", "os_id", "kernel", "hostname", "route", "updates", "agent", "profile", "unlock", "kind", "place"):
             out[k] = v[:200]
+        elif k == "exit" and v in ("a", "b"):      # two masters: the one that carries its Internet now
+            out[k] = v
     return out
 
 

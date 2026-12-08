@@ -3550,15 +3550,18 @@ class Control:
         return sorted(f[:-5] for f in os.listdir(d) if f.endswith(".conf") and HOST.match(f[:-5]))
 
     def device_rows(self):
-        """Every device with what its file says: [{name, address, group, split}]. Its address and
-        what goes through the tunnel are read; its key stays where it is."""
+        """Every device with what its file says: [{name, address, group, split, places, internet}]. Its address and
+        what goes through the tunnel are read; its key stays where it is. With two masters in use (two-masters.md):
+        its address on each (`places`), and the master that carries its Internet (`internet`, its first peer)."""
         import ipaddress
+        from . import machtable
         names = self.devices()
         if not names:
             return []
         d = os.path.join(self.fleet_dir, "secrets", "devices")
         info = self.fleet_info() or {}
         groups = info.get("groups") or {}
+        two = machtable.masters_in_use(info)
         # the master a device connects to (its Endpoint) and that master's site
         masters = {str(h.get("wg_host")): (h["name"], h.get("site") or "home") for h in info.get("hosts") or [] if h.get("wg_host")}
 
@@ -3585,15 +3588,24 @@ class Control:
                     group = next((g for g, net in nets if ip is not None and ip in net), "")
                 except ValueError:
                     pass
-                out.append({"name": n, "address": addr, "group": group, "master": at[0], "site": at[1],
-                            "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1)})
+                row = {"name": n, "address": addr, "group": group, "master": at[0], "site": at[1],
+                       "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1), "places": [], "internet": ""}
+                if two:         # a phone's one config has both; a computer's agent has a config per master
+                    more = []
+                    for x in two[1:]:
+                        try:
+                            more.append(util.read_text(os.path.join(d, "%s@%s.conf" % (n, x["name"]))))
+                        except OSError:
+                            pass
+                    row.update(places=machtable.device_places([text] + more, two), internet=machtable.internet_master(text, two))
+                out.append(row)
             return out
         try:
             changed = os.stat(d).st_mtime_ns
         except OSError:
             changed = 0
         return self._read_once("devices", read, also=(tuple(names), changed, tuple(sorted(groups.items())),
-                                                      tuple(sorted(masters.items()))))
+                                                      tuple(sorted(masters.items())), json.dumps(two, sort_keys=True)))
 
     def device_config(self, name):
         """A device's WireGuard config (from the open store), or None."""

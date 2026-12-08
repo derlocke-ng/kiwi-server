@@ -87,6 +87,17 @@ def script(win):
     win.select_scope(":backups")
     yield from settled(900)
     yield from shot("11-backups", win)
+    for n, key in (("12", "recovery"), ("13", "unlock"), ("14", "devices")):
+        win.select_scope(":" + key)
+        area, waited = win.area_bins[key].get_child(), 0
+        while key != "devices" and getattr(area, "stack", None) is not None and area.stack.get_visible_child_name() != "shared" \
+                and waited < 30000:         # (Recovery and NBDE ask kiwi-server beside the window)
+            yield 300
+            waited += 300
+        yield from settled(1500)
+        name = "%s-%s" % (n, {"unlock": "nbde"}.get(key, key))
+        yield from shot(name, win)
+        whole(name, win.pages.get_visible_child())
 
 
 shots["script"] = script

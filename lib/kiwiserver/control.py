@@ -4170,8 +4170,7 @@ class Control:
         """Every device with what its file says: [{name, address, group, split, places, internet}]. Its address and
         what goes through the tunnel are read; its key stays where it is. With two masters in use (two-masters.md):
         its address on each (`places`), and the master that carries its Internet (`internet`, its first peer)."""
-        import ipaddress
-        from . import machtable, wgeasy
+        from . import machtable
         names = self.devices()
         if not names:
             return []
@@ -4179,52 +4178,10 @@ class Control:
         info = self.fleet_info() or {}
         groups = info.get("groups") or {}
         two = machtable.masters_in_use(info)
-        # the master a device connects to (its Endpoint) and that master's site
         masters = {str(h.get("wg_host")): (h["name"], h.get("site") or "home") for h in info.get("hosts") or [] if h.get("wg_host")}
 
         def read():
-            nets = []
-            for g, cidr in groups.items():
-                try:
-                    nets.append((g, ipaddress.ip_network(str(cidr), strict=False)))
-                except ValueError:
-                    pass
-            out = []
-            for n in names:
-                try:
-                    text = util.read_text(os.path.join(d, n + ".conf"))
-                except OSError:
-                    text = ""
-                m = re.search(r"^\s*Address\s*=\s*([0-9A-Fa-f.:]+)", text, re.M)
-                allowed = re.search(r"^\s*AllowedIPs\s*=\s*(.*)$", text, re.M)
-                end = re.search(r"^\s*Endpoint\s*=\s*(\S+)", text, re.M)
-                at = masters.get(end.group(1).rsplit(":", 1)[0].strip("[]") if end else "", ("", ""))
-                addr, group = (m.group(1) if m else ""), ""
-                # with two masters its config has an address on each, its exit's first: the group is by the one
-                # in the groups' range
-                every = re.search(r"^\s*Address\s*=\s*(.*)$", text, re.M)
-                for a in [addr] + [x.strip().split("/")[0] for x in (every.group(1).split(",") if every else [])]:
-                    try:
-                        ip = ipaddress.ip_address(a) if a else None
-                        group = next((g for g, net in nets if ip is not None and ip in net), "")
-                    except ValueError:
-                        continue
-                    if group:
-                        break
-                row = {"name": n, "address": addr, "group": group, "master": at[0], "site": at[1],
-                       "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1), "places": [], "internet": "",
-                       "own_key": wgeasy.own_key(text)}         # its key made on the phone: nothing here to scan
-                if two:         # a phone's one config has both; a computer's agent has a config per master
-                    configs = {two[0]["name"]: text}
-                    for x in two[1:]:
-                        try:
-                            configs[x["name"]] = util.read_text(os.path.join(d, "%s@%s.conf" % (n, x["name"])))
-                        except OSError:
-                            pass
-                    row.update(places=machtable.device_places(list(configs.values()), two),
-                               internet=machtable.internet_of(configs, two, groups, info.get("exits")))
-                out.append(row)
-            return out
+            return machtable.device_rows(d, names, info)
         try:
             changed = os.stat(d).st_mtime_ns
         except OSError:

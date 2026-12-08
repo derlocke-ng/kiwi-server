@@ -1594,6 +1594,17 @@ def long_row(title, subtitle="", **kw):
     return row
 
 
+def shared_column(stack, widgets):
+    """An area's place from kiwiserver.ui, in a Column of its own, in place of its spinner."""
+    col = Column()
+    col.show(widgets)
+    old = stack.get_child_by_name("shared")
+    if old is not None:
+        stack.remove(old)
+    stack.add_named(col.widget, "shared")
+    stack.set_visible_child_name("shared")
+
+
 class UnlockDialog(Area):
     """Who opens whom (`unlock FLEET --porcelain`, docs/design/unlock.md): how each machine's disk
     opens at boot, with which rings, and whether it comes back by itself after a power cut."""
@@ -1620,6 +1631,19 @@ class UnlockDialog(Area):
         GLib.idle_add(self.show, got, err.strip())
 
     def show(self, got, err):
+        """NBDE from kiwiserver.ui (Kiwi Server's own drawing behind KIWI_UI=classic)."""
+        if CLASSIC_UI:
+            return self.show_classic(got, err)
+        rows = None if got is None else got.get("machines") or []
+        said = (got or {}).get("summary")
+        if rows and not said:               # (an older kiwi-server: the power cut worked out here, as it does)
+            from kiwiserver import unlock as unlockmod
+            said = unlockmod.summary(rows)
+        place = uimod.nbde(rows, said, (err.splitlines() or [""])[-1])
+        shared_column(self.stack, self.win.ui_draw(place["parts"]))
+        return False
+
+    def show_classic(self, got, err):
         """One line per machine in plain words (unlock.line), the power cut said once on top."""
         if got is None:
             self.status.set_title("No answer")
@@ -1736,6 +1760,14 @@ class RecoveryDialog(Area):
                 "device": lambda: DeviceDialog(w).present(w)}.get(kind)
 
     def show(self, data, err):
+        """Recovery from kiwiserver.ui (Kiwi Server's own drawing behind KIWI_UI=classic)."""
+        if CLASSIC_UI:
+            return self.show_classic(data, err)
+        place = uimod.recovery(data, (err.splitlines() or [""])[-1])
+        shared_column(self.stack, self.win.ui_draw(place["parts"]))
+        return False
+
+    def show_classic(self, data, err):
         if data is None:
             self.status.set_title("No answer")
             self.status.set_description(err.splitlines()[-1] if err else "")
@@ -5590,8 +5622,33 @@ class DeviceDialog(Area):
         self.fill()
         scroll = Gtk.ScrolledWindow(child=Adw.Clamp(child=box, maximum_size=640), hscrollbar_policy=Gtk.PolicyType.NEVER,
                                     propagate_natural_height=True)
+        if not CLASSIC_UI:          # Devices from kiwiserver.ui, as the control page draws it (its tables)
+            self.q = Gtk.SearchEntry(hexpand=True)
+            self.q.connect("search-changed", lambda *_: self.draw_shared())
+            self.col = Column()
+            scroll = self.col.widget
+            self.draw_shared()
         self.nav.add(Adw.NavigationPage(title="Devices", child=scroll, tag="devices"))
         self.set_child(self.nav)
+
+    def draw_shared(self):
+        """The list from kiwiserver.ui.devices: the devices on the VPN (their WireGuard configs here), the desktops (how
+        the control node last heard of them)."""
+        if not hasattr(self, "col"):
+            return                          # (still being made: __init__ draws it at its end)
+        folder = os.path.join(self.win.doc.dir, "secrets", "devices") if self.win.doc.path else ""
+        info = self.win.fleet_info or {}
+        locked = self.win.locked()
+        reports, why = getattr(self, "people_reports", None), getattr(self, "people_why", "")
+        if locked and not why:
+            why = "the secret store is closed: open it and its state shows"
+        have = self.clients()
+        desks = [{"name": n, "kind": have[n].get("kind") or "",
+                  "report": None if reports is None or why else reports.get(n),
+                  "why": why or ("no report of it yet" if reports is not None and n not in reports else "")} for n in sorted(have)]
+        net = {"devices": [] if locked or not folder else machtable.device_rows(folder, machtable.device_names(folder), info),
+               "info": info, "locked": locked, "desktops_seen": desks}
+        self.col.show(self.win.ui_draw(uimod.devices(net, self.q.get_text())["parts"], entry=self.q))
 
     # ---- Add a phone or computer: what it is, then only what that kind needs ----
     def steps_page(self, title, heading, rows):
@@ -5707,6 +5764,8 @@ class DeviceDialog(Area):
 
     def fill(self):
         """The devices this network has, each with its code again and a way off the VPN."""
+        if not CLASSIC_UI:
+            return self.draw_shared()
         for row in self.have_rows:
             self.have.remove(row)
         self.have_rows = []
@@ -5784,6 +5843,13 @@ class DeviceDialog(Area):
     def fill_people(self, reports=None, why=""):
         """The network's people's computers, each with its join code again and a way out; how each is
         comes from the control node, asked beside the window."""
+        if not CLASSIC_UI:
+            self.people_reports, self.people_why = reports, why
+            self.people_locked = self.win.locked()
+            self.draw_shared()
+            if self.clients() and reports is None and not why and not self.people_locked:
+                self.ask_people()
+            return
         for row in self.people_rows:
             self.people.remove(row)
         self.people_rows = []
@@ -5817,19 +5883,23 @@ class DeviceDialog(Area):
         self.people.add(add)
         self.people_rows.append(add)
         if have and reports is None and not why:
-            path, cli = self.win.doc.path, self.win.cli
+            self.ask_people()
 
-            def work():
-                rc, out, err = run_cli(cli, ["client", "list", path, "--porcelain"], timeout=180)
-                try:
-                    got = {r["name"]: r for r in json.loads(out)["clients"]} if rc == 0 else None
-                except (ValueError, KeyError, TypeError):
-                    got = None
-                said = (err.strip().replace("error: ", "").splitlines() or ["the control node did not answer"])[-1]
-                if told(err, said, "not-joined", "join it first"):     # this copy of the network belongs to no control node
-                    said = "it reports to the control node, which this network does not have here (Controllers)"
-                GLib.idle_add(lambda: (self.fill_people(got, "" if got is not None else said), False)[1])
-            threading.Thread(target=work, daemon=True).start()
+    def ask_people(self):
+        """How the desktops are, asked of the control node beside the window (`client list --porcelain`)."""
+        path, cli = self.win.doc.path, self.win.cli
+
+        def work():
+            rc, out, err = run_cli(cli, ["client", "list", path, "--porcelain"], timeout=180)
+            try:
+                got = {r["name"]: r for r in json.loads(out)["clients"]} if rc == 0 else None
+            except (ValueError, KeyError, TypeError):
+                got = None
+            said = (err.strip().replace("error: ", "").splitlines() or ["the control node did not answer"])[-1]
+            if told(err, said, "not-joined", "join it first"):     # this copy of the network belongs to no control node
+                said = "it reports to the control node, which this network does not have here (Controllers)"
+            GLib.idle_add(lambda: (self.fill_people(got, "" if got is not None else said), False)[1])
+        threading.Thread(target=work, daemon=True).start()
 
     def add_computer_page(self, managed=False):
         """A desktop or a managed desktop, from Add a phone or computer: its name, whether it gets a place on the VPN,
@@ -9742,8 +9812,9 @@ class Window(Adw.ApplicationWindow):
                 "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
                 "controllers": ctl, "sshca": ca, "titles": self.part_titles()}
 
-    def ui_action(self, do, label=""):
-        """What a `do` of kiwiserver.ui means here: a callable, or None where this window has no way for it."""
+    def ui_action(self, do, label="", entry=None):
+        """What a `do` of kiwiserver.ui means here: a callable, or None where this window has no way for it. `entry`: the
+        search entry of the place the `do` is in, for a filter's address ("/devices?q=group:family")."""
         path = self.doc.path
         if not do:
             return None
@@ -9764,6 +9835,8 @@ class Window(Adw.ApplicationWindow):
                     self.m_filter.set_text(urllib.parse.unquote_plus(q.get("q", "")))
                     self.select_scope(":machines")
                 return machines
+            if entry is not None and bits == ["devices"]:       # (a count of the table: its filter)
+                return lambda: entry.set_text(urllib.parse.unquote_plus(q.get("q", "")))
             if bits[0] == "desktops" and len(bits) == 2:
                 return lambda: self.show_computer(bits[1])
             if bits[0] == "settings" and len(bits) == 1:
@@ -9814,6 +9887,16 @@ class Window(Adw.ApplicationWindow):
             "render-all": lambda: self.render(None), "build-all": lambda: self.confirm_build(None),
             "copy": lambda: (self.get_clipboard().set(rest), self.toast("Address copied")),
             "restore": lambda: CopyDialog(self, restore=True).present(self),
+            "rebuild": lambda: host in self.doc.hosts() and RebuildDialog(self, host).present(self),
+            "device-qr": lambda: self.devices_area(lambda a: a.done(0, "", host)),
+            "device-tunnel": lambda: self.devices_area(lambda a: a.ask_change(host, a.everything(
+                os.path.join(self.doc.dir, "secrets", "devices", host + ".conf")))),
+            "device-remove": lambda: self.devices_area(lambda a: a.ask_remove(host)),
+            "desk-order": lambda: self.devices_area(lambda a: a.order(host, rest.split(":")[0])),
+            "desk-code": lambda: self.devices_area(lambda a: a.join_command(host)),
+            "desk-remove": lambda: self.devices_area(lambda a: a.ask_remove_computer(host)),
+            "move-gone": lambda: host in self.doc.hosts() and MoveDialog(self, host, gone=True).present(self),
+            "ring": lambda: self.ring(rest.split(":")[0], host),
             "restore-all": lambda: self.spawn(["backups", path, host, "--restore"], "Restoring %s…" % host),
             "start-new": lambda: self.spawn(["backups", path, host, "--new"], "Backing up %s…" % host),
             "prune": lambda: self.spawn(["prune", path, host], "Pruning %s…" % host),
@@ -9822,8 +9905,25 @@ class Window(Adw.ApplicationWindow):
                                "desk-profile": lambda: self.desk_order(sorted(self.ticked_desks), "profile")}[rest]()}
         return table.get(verb)
 
+    def ring(self, state, ring):
+        """A switched Tang server through the control node: on, off, or on for the unlock window; NBDE asks again after it."""
+        self.spawn(["control", "run", self.doc.path, "ring-" + state, "--part", ring],
+                   {"on": "Automated unlocking on…", "off": "Automated unlocking off…", "window": "Opening the unlock window…"}[state])
+        self.areas_stale.add("unlock")
+
     # (what asks by itself before it does anything: the model's question is that one)
-    UI_ASKS_ITSELF = ("apply", "firmware", "machine", "remove-controller", "revoke-invite")
+    UI_ASKS_ITSELF = ("apply", "firmware", "machine", "remove-controller", "revoke-invite", "device-tunnel", "device-remove",
+                      "desk-remove")
+
+    def devices_area(self, then):
+        """Devices' own dialogs (its QR code, its questions) for a `do` of its rows: the area, made where it is not yet."""
+        holder = self.area_bins.get("devices")
+        area = holder.get_child() if holder is not None else None
+        if not isinstance(area, DeviceDialog):
+            self.select_scope(":devices")
+            area = holder.get_child() if holder is not None else None
+        if isinstance(area, DeviceDialog):
+            then(area)
 
     def invite_by_id(self, ident):
         known = getattr(self, "_controllers", None) or (None, None, None, [])
@@ -9872,12 +9972,24 @@ class Window(Adw.ApplicationWindow):
                 row.connect("activated", lambda *_: then())
             return row
         lines = r.get("lines")
-        if lines:
+        if r.get("expand"):                 # a row that opens to the rows inside (AdwExpanderRow)
+            row = Adw.ExpanderRow(use_markup=False, title=r["title"], subtitle=r.get("sub") or "", title_lines=lines or 0,
+                                  subtitle_lines=0)
+            for x in r["expand"]:
+                row.add_row(self.ui_row(x))
+        elif lines is not None:
             row = Adw.ActionRow(use_markup=False, title=r["title"], subtitle=r.get("sub") or "", title_lines=lines, subtitle_lines=0)
         else:
             row = plain_row(r["title"], r.get("sub") or "")
+        if r.get("property"):
+            row.add_css_class("property")
         if r.get("dot"):
             row.add_prefix(dot(r["dot"]))
+        if r.get("icon"):
+            name, level, tip = (list(r["icon"]) + ["", ""])[:3]
+            img = Gtk.Image(icon_name=name, valign=Gtk.Align.CENTER, tooltip_text=tip or None)
+            img.add_css_class({"ok": "success", "warn": "warning", "bad": "error", "dim": "dim-label"}.get(level, "dim-label"))
+            row.add_prefix(img)
         if r.get("tip"):
             row.set_tooltip_text(r["tip"])
         if r.get("copy") and r.get("value") is None:
@@ -9892,7 +10004,15 @@ class Window(Adw.ApplicationWindow):
         for b in buttons:
             w = self.ui_button(b)
             if w is not None:
+                if b.get("tip"):
+                    w.set_tooltip_text(b["tip"])
                 row.add_suffix(w)
+        sw = r.get("switch")
+        then = self.ui_action(sw["do"], r["title"]) if sw else None
+        if then is not None:
+            w = Gtk.Switch(active=bool(sw.get("on")), valign=Gtk.Align.CENTER, tooltip_text=sw.get("tip") or None)
+            w.connect("notify::active", lambda s, _p, on=bool(sw.get("on")): s.get_active() != on and then())
+            row.add_suffix(w)
         mark = r.get("mark") or (None, None)
         if mark[0]:                         # (what a walk finds the row by: row.ks_controller = its name)
             setattr(row, "ks_" + mark[0], mark[1])
@@ -9911,7 +10031,7 @@ class Window(Adw.ApplicationWindow):
             row.add_css_class("ks-even")    # (a list's rows as high with one line as with two)
         go = r.get("go")
         then = self.ui_action(go) if go else None
-        if then is not None:
+        if then is not None and not r.get("expand"):
             row.set_activatable(True)
             row.connect("activated", lambda *_: then())
             if go.startswith("/") and not any(b["do"] == go for b in buttons):
@@ -9920,11 +10040,14 @@ class Window(Adw.ApplicationWindow):
                 row.add_suffix(Gtk.Image(icon_name="adw-external-link-symbolic"))
         return row
 
-    def ui_draw(self, parts, slots=None):
-        """The widgets of a place's parts: tiles, groups of rows, a fold; a slot is drawn by `slots[name]()`."""
+    def ui_draw(self, parts, slots=None, entry=None):
+        """The widgets of a place's parts: tiles, groups of rows, a fold, a table; a slot is drawn by `slots[name]()`.
+        `entry`: the search entry a table's filter is typed into (its owner keeps it, and draws again when it changes)."""
         out = []
         for p in uimod.for_side(parts, "app"):
-            if p["kind"] == "tiles":
+            if p["kind"] == "table" and p.get("widths"):
+                out.append(self.ui_grid(p, entry))
+            elif p["kind"] == "tiles":
                 out.append(flow([tile(t["value"], t["label"], t.get("level"),
                                       (lambda then=self.ui_action(t["go"]): then and then()) if t.get("go") else None,
                                       t.get("tip") or None) for t in p["tiles"]], p.get("most") or 4))
@@ -9940,7 +10063,7 @@ class Window(Adw.ApplicationWindow):
                 out.append(g)
             elif p["kind"] == "fold":
                 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, margin_top=14)
-                for w in self.ui_draw(p["parts"], slots):
+                for w in self.ui_draw(p["parts"], slots, entry):
                     box.append(w)
                 fold = Gtk.Expander(expanded=self.details_open)
                 fold.set_label_widget(Gtk.Label(label=p["title"], xalign=0, wrap=True, css_classes=["heading"]))
@@ -9966,6 +10089,119 @@ class Window(Adw.ApplicationWindow):
                 made = (slots or {}).get(p["name"], lambda _p: None)(p)
                 out += [w for w in (made if isinstance(made, list) else [made]) if w is not None]
         return out
+
+    def ui_grid(self, p, entry=None):
+        """A table of kiwiserver.ui whose rows say their cells (Devices, Desktops): a group with its ⓘ and its small flat
+        buttons in the heading, the counts as toggle buttons, the filter's line with the other buttons, then a boxed list
+        (an expander per group where they have titles) of rows whose cells line up (size groups)."""
+        g = Adw.PreferencesGroup(title=p.get("title") or "")
+        flat = [(b, self.ui_then(b["do"], b["label"], b.get("ask"))) for b in p.get("buttons") or [] if b.get("style") == "flat"]
+        if flat:
+            self.header(g, p.get("info") or "", *[(b.get("icon") or None, b["label"], then) for b, then in flat if then])
+        elif p.get("info"):
+            g.set_header_suffix(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        if p.get("counts"):
+            counts = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=False, column_spacing=6, row_spacing=6,
+                                 min_children_per_line=2, max_children_per_line=12)      # (as Machines' counts)
+            for c in p["counts"]:
+                b = Gtk.ToggleButton(label=c["label"], active=c["on"], css_classes=["ks-count", c["level"]], tooltip_text=c["tip"],
+                                     halign=Gtk.Align.START)
+                b.connect("clicked", lambda _b, then=self.ui_action(c["go"], entry=entry): then and then())
+                counts.append(b)
+            box.append(counts)
+        f = p.get("filter")
+        others = [self.ui_button(b) for b in p.get("buttons") or [] if b.get("style") != "flat"]
+        others = [w for w in others if w is not None]
+        if (f and entry is not None) or others:
+            line = Gtk.Box(spacing=8)
+            if f and entry is not None:
+                if entry.get_parent() is not None:
+                    entry.get_parent().remove(entry)
+                entry.set_placeholder_text(f["placeholder"])
+                line.append(entry)
+            else:
+                line.append(Gtk.Box(hexpand=True))
+            for w in others:
+                line.append(w)
+            box.append(line)
+        cols = [c for c in p["cols"]]
+        hide = p["hide"]["narrow" if self.compact else "medium"] if self.compact or self.medium else ()
+        sizes = {k: Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for k, _h, _t in cols if k != "name"}
+        widths = dict(zip([k for k, _h, _t in cols], p.get("widths") or ()))
+
+        def line_of(cells):
+            row = Gtk.Box(spacing=14, margin_top=7, margin_bottom=7, margin_start=12, margin_end=12)
+            for key, w in cells:
+                px = re.search(r"(\d+)px", widths.get(key) or "")
+                if key in sizes:
+                    sizes[key].add_widget(w)
+                    if px and not (widths.get(key) or "").startswith("minmax"):
+                        w.set_size_request(int(px.group(1)), -1)
+                    elif px and isinstance(w, Gtk.Label):
+                        w.set_max_width_chars(int(px.group(1)) // 7)
+                w.set_visible(key not in hide)
+                row.append(w)
+            return row
+        for grp in p["groups"]:
+            lb = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+            head = Gtk.ListBoxRow(activatable=False, selectable=False, css_classes=["ks-thead"])
+            head.set_child(line_of([(k, Gtk.Label(label=h, xalign=0, tooltip_text=tip or None, hexpand=k == "name")) for k, h, tip in cols]))
+            lb.append(head)
+            for r in grp["rows"]:
+                cells = []
+                for k, _h, _t in cols:
+                    if k == "name":
+                        who = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, hexpand=True, valign=Gtk.Align.CENTER)
+                        who.append(Gtk.Label(label=r["name"], xalign=0, css_classes=["heading"]))
+                        if r.get("sub"):
+                            who.append(caption(r["sub"]))
+                        cells.append((k, who))
+                    elif k == "menu":
+                        entries = [(None, e["label"], e.get("line") or "", self.ui_then(e["do"], e["label"], e.get("ask")))
+                                   for e in r.get("menu") or []]
+                        entries = [e for e in entries if e[3] is not None]
+                        if entries:
+                            more = menu_button(lambda entries=entries: entries, "More for %s" % r["name"], css_classes=["flat"])
+                            more.ks_for = (r.get("mark") or ("", ""))[0]
+                            cells.append((k, more))
+                        else:
+                            cells.append((k, menu_gap()))
+                    else:
+                        c = r["cells"].get(k) or {"text": "–", "dim": True}
+                        if c.get("pill"):
+                            w = Gtk.Box(valign=Gtk.Align.CENTER)
+                            w.append(pill(c["text"], c["pill"], c.get("tip") or None))
+                        else:
+                            w = Gtk.Label(label=c["text"], xalign=0, ellipsize=3, tooltip_text=c.get("tip") or None,
+                                          css_classes=["caption"] + (["dim-label"] if c.get("dim") else []) + (["monospace"] if c.get("mono") else []))
+                        cells.append((k, w))
+                row = Gtk.ListBoxRow(activatable=bool(r.get("go")), selectable=False)
+                mark = r.get("mark") or (None, None)
+                if mark[0]:
+                    setattr(row, "ks_" + mark[0], mark[1])
+                row.ks_go = self.ui_action(r["go"]) if r.get("go") else None
+                row.set_child(line_of(cells))
+                lb.append(row)
+            lb.connect("row-activated", lambda _l, row: getattr(row, "ks_go", None) and row.ks_go())
+            if grp.get("title"):
+                head = Gtk.Box(spacing=8)
+                head.append(Gtk.Label(label=grp["title"], css_classes=["heading"]))
+                head.append(caption("(%d)" % grp["n"]))
+                fold = Gtk.Expander(expanded=True)
+                fold.set_label_widget(head)
+                lb.set_margin_top(8)
+                fold.set_child(lb)
+                box.append(fold)
+            else:
+                box.append(lb)
+        if p.get("empty"):
+            none = caption(p["empty"])
+            none.set_wrap(True)
+            none.set_ellipsize(0)
+            box.append(none)
+        g.add(box)
+        return g
 
     def ui_hero(self, hero):
         box = Gtk.Box(spacing=14, margin_top=16, margin_bottom=2, margin_start=14, margin_end=14)

@@ -13,7 +13,11 @@ A place is plain data (dicts and lists, JSON as it is: the Kiwi app could draw i
     row    {title, sub, dot, tag, pills, value, copy, buttons, menu, gap, go, where, lines, button_row, mark}  (tag: a
            small pill after the words ("this controller"); gap: an empty place as wide as a ⋮ where the row has none, so
            a list's buttons stay in one column; button_row: AdwButtonRow, the whole row one button that does `go`;
-           mark: (kind, name), what tests find the row by)
+           mark: (kind, name), what tests find the row by; lines: 0 shows title and subtitle whole)
+           {…, icon: [name, level, tip]}  an icon before the words (level ok, warn, bad, dim: its colour)
+           {…, expand: [rows]}  AdwExpanderRow: the row opens to the rows inside
+           {…, property: True}  AdwActionRow.property: the title small and dimmed above its text
+           {…, switch: {on, do, tip}}  a GtkSwitch at the end; `do` is what turning it does
     button {label, do, style ("", "suggested", "destructive", "flat"), ask: [heading, body, verb], icon}  (a group's
            `buttons` stand in its heading, small and flat, after its ⓘ)
     menu   [{label, line, do, ask}]
@@ -85,7 +89,8 @@ def for_side(parts, side):
         if p.get("where") not in (None, side):
             continue
         if p["kind"] == "group":
-            rows = [r for r in p["rows"] if r.get("where") in (None, side)]
+            rows = [dict(r, expand=[x for x in r["expand"] if x.get("where") in (None, side)]) if r.get("expand") else r
+                    for r in p["rows"] if r.get("where") in (None, side)]
             if not rows and p["rows"]:
                 continue
             p = dict(p, rows=rows)
@@ -680,6 +685,249 @@ def backups(net):
     parts.append({"kind": "note", "text": "Restoring a file: open the service (Nextcloud, Immich…) and use its own trash or "
                                           "versions first. A lost machine: rebuild it; it fetches its data by itself."})
     return {"key": "backups", "title": "Backups", "sub": "", "parts": parts}
+
+
+# ---- Recovery ----
+# a readiness check's icon, by its answer: ready, a gap, cannot be told from here (Kiwi Server's)
+CHECK_ICONS = {True: ("emblem-ok-symbolic", "ok"), False: ("dialog-warning-symbolic", "warn"), None: ("dialog-question-symbolic", "dim")}
+# a scenario's step (the report's `app`): what each side does for it, and its button's words
+RECOVERY_STEPS = {"snapshots": ("snapshots", "Restore…"), "rebuild": ("rebuild", "Steps…"), "move": ("move-gone", "Move…"),
+                  "unlock": ("run:unlock", "Unlock disk"), "copy": ("backup-file", "Back up to a file…"),
+                  "restore-copy": ("restore", "Restore network…"), "rotate": ("lost", "Rotate…"), "device": ("/devices", "Devices…")}
+
+
+def no_answer(key, title, error):
+    return {"key": key, "title": title, "sub": "", "parts": [{"kind": "status", "icon": "dialog-warning-symbolic",
+                                                              "title": "No answer", "desc": error or ""}]}
+
+
+def recovery(rep, error="", now=None):
+    """Recovery as Kiwi Server has it (`recovery --porcelain`, recovery.report): the readiness checks with their icon,
+    the gaps first, each with what to do; then each scenario to open: what happens by itself, your steps, and a button
+    for each step where the side has a way for it."""
+    if rep is None:
+        return no_answer("recovery", "Recovery", error)
+    now = now or time.time()
+    gaps = sum(1 for c in rep["checks"] if c["ok"] is False)
+    rows = []
+    for c in rep["checks"]:
+        name, level = CHECK_ICONS.get(c["ok"], CHECK_ICONS[None])
+        rows.append(row(c["text"], c["fix"] if c["ok"] is not True and c.get("fix") else "", icon=[name, level, ""], lines=0))
+    desc = (("%d gap%s: each says what to do. " % (gaps, "" if gaps == 1 else "s")) if gaps else "No gaps found. ") \
+        + "A question mark: it cannot be told from here." \
+        + (" Last status check %s ago." % short(now - rep["looked"]) if rep.get("looked") else "")
+    parts = [group("Readiness", rows, desc=desc, link="docs/recovery.md",
+                   info="Before anything breaks: could you restore your network? When something breaks: what happens by "
+                        "itself, and what you do.")]
+    cases = []
+    for k in rep["cases"]:
+        inner = [row("Automatic", k["by_itself"], property=True, lines=0), row("Your steps", k["you"], property=True, lines=0)]
+        for h in k["how"]:
+            kind, _c, host = (h.get("app") or "").partition(":")
+            if kind in RECOVERY_STEPS:
+                do, label = RECOVERY_STEPS[kind]
+                do += (":" + host) if host else ""
+            elif (h.get("page") or "").startswith("/") and not h["page"].startswith("//"):
+                do, label = h["page"], "Open…"
+            else:
+                continue
+            if do == "restore":         # (a network is restored on a controller, or on a new control node's first page)
+                inner.append(row(h["label"], buttons=[button(label, do)], lines=0, where="app"))
+                inner.append(row(h["label"], "In Kiwi Server on a controller, or on a new control node's first page",
+                                 lines=0, where="page"))
+            else:
+                inner.append(row(h["label"], buttons=[button(label, do)], lines=0))
+        cases.append(row(k["title"], expand=inner, mark=("case", k["id"])))
+    parts.append(group("Scenarios", cases, desc="What happens by itself, and what you do."))
+    return {"key": "recovery", "title": "Recovery", "sub": "", "parts": parts}
+
+
+# ---- NBDE ----
+NBDE_INFO = ("Network-Bound Disk Encryption: Clevis on each machine unlocks its LUKS disk at boot while its Tang servers "
+             "answer. Automated unlocking on or off is for a machine with a Tang server of its own (its settings, NBDE): "
+             "that Tang server runs or is stopped, at once.")
+
+
+def nbde(machines, said, error=""):
+    """NBDE as Kiwi Server has it (`unlock --porcelain`, unlock.picture): what a power cut does, said once on top; then
+    each machine, how its disk opens (unlock.line), its switch where it has a Tang server of its own, and the Tang
+    servers it is bound to inside it."""
+    if machines is None:
+        return no_answer("unlock", "NBDE", error)
+    if not machines:
+        return {"key": "unlock", "title": "NBDE", "sub": "", "parts": [{
+            "kind": "status", "icon": "changes-prevent-symbolic", "title": "No machines yet",
+            "desc": "How each machine's disk is unlocked at boot shows here."}]}
+    state, words = said or ("ok", "")
+    parts = [group("", [row("After a power cut", words, lines=0,
+                            icon=["emblem-ok-symbolic", "ok", ""] if state == "ok" else ["dialog-warning-symbolic", "warn", ""])])]
+    rows = []
+    for m in machines:
+        inside = []
+        for r in m.get("rings") or []:
+            inside.append(row("Tang server %s on %s" % (r["ring"], r["server"] or "nobody"), r["path"]))
+        if m.get("switch"):
+            inside.append(row("Its own Tang server %s on %s" % (m["switch"], m.get("switch_server") or "nobody"),
+                              "running" if m.get("switch_on") else "stopped"))
+        elif m.get("rings"):
+            inside.append(row("To switch its automated unlocking", "a Tang server of its own in its settings (NBDE)",
+                              buttons=[button("Settings", "/hosts/%s?tab=settings" % m["name"], "flat")]))
+        r = row(m["name"], m.get("line") or m["way"], lines=0, mark=("machine", m["name"]),
+                icon=["dialog-warning-symbolic", "warn", "After a power cut it waits for you"] if m.get("attention") else None)
+        if m.get("switch"):
+            if not m.get("switch_on"):
+                r["buttons"] = [dict(button("Unlock window: %d min" % m.get("window", 5), "ring:window:%s" % m["switch"], "flat"),
+                                     tip="Its Tang server runs for a while: reboot the machine now, and if it waits at boot "
+                                         "it unlocks within seconds")]
+            r["switch"] = {"on": bool(m.get("switch_on")), "do": "ring:%s:%s" % ("off" if m.get("switch_on") else "on", m["switch"]),
+                           "tip": "Automated unlocking: its Tang server %s on %s runs or is stopped" % (m["switch"], m.get("switch_server"))}
+        if inside:
+            r["expand"] = inside
+        rows.append(r)
+    parts.append(group("Each machine", rows, info=NBDE_INFO, link="docs/design/unlock.md"))
+    parts.append({"kind": "note", "text": "Automated unlocking off does not protect a machine that is off or stolen (a Tang "
+                                          "server answers anyone who reaches it): rotating its Tang servers' keys does.",
+                  "links": [("Lost controller", "lost")]})
+    return {"key": "unlock", "title": "NBDE", "sub": "", "parts": parts}
+
+
+# ---- Devices ----
+DEVICE_COLS = (("name", "DEVICE", ""), ("group", "GROUP", "Its VPN group: what it may reach (Access rules)"),
+               ("address", "VPN ADDRESS", ""), ("traffic", "TRAFFIC", "Traffic through the VPN"), ("menu", "", ""))
+DESKTOP_COLS = (("name", "DESKTOP", ""), ("state", "STATE", ""), ("box", "VM HOST", ""), ("os", "OPERATING SYSTEM", ""),
+                ("vpn", "VPN", ""), ("disk", "DISK", ""), ("updates", "OS UPDATES", ""), ("menu", "", ""))
+DEVICES_INFO = ("Phones, tablets and laptops that use your VPN. On the VPN a device reaches your services from anywhere and "
+                "browses through your network. A lost device: remove it here. From that moment it cannot reach your "
+                "network, even with its WireGuard config still in the Kiwi app or the WireGuard app on it.")
+DESKTOPS_INFO = ("A desktop, a laptop, a system on a portable disk: the network sees it run, puts its CA and its VPN on it, "
+                 "and updates it when you ask. A desktop is enrolled with a one-time enrolment code, typed into Kiwi Agent "
+                 "there. From then on its machine agent reports to the control node every minute, and shows here. A desktop "
+                 "is its installed operating system: one on a portable disk shows the hardware it runs on now.")
+DESKTOP_STATES = {"on": ("Reporting", "ok"), "away": ("Away", "dim"), "never": ("Not enrolled", "dim")}
+
+
+def cell(text, pill=None, tip="", mono=False, dim=False):
+    """A table's cell: words, or a pill of a level; its tooltip."""
+    empty = text in (None, "")
+    return {"text": "–" if empty else str(text), "pill": pill, "tip": tip, "mono": mono and not empty, "dim": dim or empty}
+
+
+def device_row(d):
+    """A device's row of the Devices table (machtable.device_rows): its group, its VPN address on each master, its traffic;
+    under ⋮ its QR code again, the other traffic, and Remove."""
+    places = d.get("places") or []
+    address = ", ".join("%s %s" % (p.get("address") or "–", p.get("master") or "") for p in places) if places else d.get("address")
+    change = "full" if d.get("split") else "split"
+    again = "" if d.get("own_key") else " It needs its new QR code or WireGuard config afterwards."
+    return {"name": d["name"], "sub": "", "tags": [], "go": None, "mark": ("device", d["name"]),
+            "cells": {"group": cell(d.get("group")), "address": cell(address, mono=True),
+                      "traffic": cell(("Split tunnel" if d.get("split") else "Full tunnel")
+                                      + (" · exit %s" % d["internet"] if d.get("internet") else ""),
+                                      tip="Exit through %s: the first master in its WireGuard config" % d["internet"]
+                                      if d.get("internet") else "")},
+            "menu": [{"label": "Show QR code", "line": "Its WireGuard config again, to scan or save", "do": "device-qr:%s" % d["name"]},
+                     {"label": "Change to %s tunnel…" % change,
+                      "line": "Everything, the Internet too, goes through the VPN" if change == "full" else "Only the network goes through the VPN",
+                      "do": "device-tunnel:%s" % d["name"],
+                      "ask": ["Traffic through the VPN of %s: %s tunnel?" % (d["name"], change.capitalize()),
+                              ("Everything, the Internet too, goes through the VPN." if change == "full"
+                               else "Only the network goes through the VPN; its own Internet stays as it is.") + again, "Change"]},
+                     {"label": "Remove…", "line": "Off the VPN: its connection stops at once", "do": "device-remove:%s" % d["name"],
+                      "ask": ["Take %s off the VPN?" % d["name"], "Its connection stops working at once.", "Remove"]}]}
+
+
+def desktop_row(d, masters=(), now=None):
+    """A desktop's row from Kiwi Agent's reports (`client list --porcelain`): {name, kind, report, why}; under ⋮ what to do."""
+    from . import machtable
+    now = now or time.time()
+    rep, kind = d.get("report"), d.get("kind") or ""
+    f = (rep or {}).get("facts") or {}
+    host = f.get("hostname") if f.get("hostname") and f.get("hostname") != d["name"] else ""
+    if rep is None:
+        state = cell(d.get("why") or "asking the control node…", dim=True)
+    else:
+        words, level = DESKTOP_STATES.get(rep.get("state"), (rep.get("state") or "?", "dim"))
+        state = cell(words, pill=level, tip="Last report %s ago" % duration(now - rep["seen"]) if rep.get("seen") else "")
+    exit_ = machtable.desk_exit(f, masters)
+    vpn = ", ".join(v.get("link") or "?" for v in f.get("vpn") or [])
+    if f.get("crypt"):
+        disk = cell("encrypted, NBDE" if f.get("clevis") else "encrypted")
+    elif f.get("crypt") == 0:
+        disk = cell("not encrypted", pill="bad")
+    else:
+        disk = cell("")
+    u = f.get("updates")
+    cells = {"state": state, "box": cell(rep.get("box_of") if rep and rep.get("box_of") else "bare metal" if f.get("box") else ""),
+             "os": cell(f.get("os"), tip="profile %s: the network's CA, its VPN" % f["profile"][:7] if f.get("profile") else ""),
+             "vpn": cell((vpn or ("none" if rep else "")) + (" · exit %s" % exit_ if exit_ else ""), dim=not vpn), "disk": disk,
+             "updates": cell("" if not u else "one staged, applied at the next reboot" if u == "staged"
+                             else "none waiting" if u in ("none-staged", "0") else "%s waiting" % u)}
+    agent = str(f.get("agent") or "0")
+    menu = ([{"label": "Update OS", "line": "Its OS update, now: rpm-ostree or apt", "do": "desk-order:update:%s" % d["name"]},
+             {"label": "Apply profile", "line": "The network's CA and its VPN connection, set up again",
+              "do": "desk-order:profile:%s" % d["name"]}] if agent.isdigit() and int(agent) >= 2 else [])     # (an older agent takes no orders)
+    menu += [{"label": "Enrolment code…", "line": "A new one-time code for Kiwi Agent on it", "do": "desk-code:%s" % d["name"]},
+             {"label": "Remove…", "line": "Its reports are refused, and it goes off the VPN", "do": "desk-remove:%s" % d["name"],
+              "ask": ["Remove %s?" % d["name"], "The network refuses its reports from now on, and it is taken off the VPN.", "Remove"]}]
+    return {"name": d["name"], "sub": " · ".join(x for x in ("managed desktop" if kind == "managed" else "", host) if x), "tags": [],
+            "go": "/desktops/%s" % d["name"], "mark": ("desktop", d["name"]), "cells": cells, "menu": menu}
+
+
+def devices(net, q="", now=None):
+    """Devices as Kiwi Server has them, in tables: Add smartphone or PC, the devices on the VPN (group, VPN address,
+    traffic; under ⋮ the QR code again and a way off the VPN; a filter and a count per group when there are many, a fold
+    per site when they connect to masters at several sites), the desktops with Kiwi Agent (how each reports, under ⋮ what
+    to do), and on a controller Connect this controller. `net["devices"]`: machtable.device_rows; `net["desktops_seen"]`:
+    [{name, kind, report, why}]."""
+    from . import machtable
+    now = now or time.time()
+    t = machtable.device_table(net.get("devices") or [], q)
+    words = t["q"].lower().split()
+
+    def filtered(text):
+        return "/devices" + ("?q=" + urllib.parse.quote_plus(text) if text else "")
+    counts = []
+    if len(t["groups"]) > 1:
+        counts = [{"label": "%d device%s" % (t["all"], "" if t["all"] == 1 else "s"), "level": "plain", "on": not t["q"],
+                   "go": "/devices", "tip": "Show all"}]
+        counts += [{"label": "%d %s" % (g["n"], g["group"]), "level": "plain", "on": "group:" + g["group"].lower() in words,
+                    "go": filtered(machtable.toggled(t["q"], "group", g["group"])), "tip": "Show only this group"} for g in t["groups"]]
+    by_site = len(t["site_names"]) > 1
+    groups = [{"title": (g["site"] or "Master not known") if by_site else "", "slug": g["slug"], "n": len(g["devices"]),
+               "rows": [device_row(d) for d in g["devices"]]}
+              for g in (t["sites"] if by_site else [{"site": "", "slug": "", "devices": t["devices"]}])]
+    if net.get("locked"):
+        empty, groups = "The secret store is closed: open it and the devices show.", []
+    elif not t["all"]:
+        empty, groups = "No device yet. A phone or computer you add shows here, with its QR code again and a way off the VPN.", []
+    elif not t["shown"]:
+        empty, groups = "No device matches.", []
+    else:
+        empty = ""
+    table = {"kind": "table", "title": "On your VPN", "info": DEVICES_INFO, "counts": counts, "groups": groups, "empty": empty,
+             "cols": DEVICE_COLS, "hide": {"medium": (), "narrow": ("group",)}, "mark": "devices",
+             "widths": ("minmax(0,1fr)", "110px", "minmax(0,230px)", "150px", "34px"),
+             "filter": {"q": t["q"], "go": "/devices", "label": "Filter the devices",
+                        "placeholder": "Filter: a piece of a name, a VPN address, group:NAME, site:NAME"}
+             if t["all"] > 8 or t["q"] else None,
+             "buttons": [button("Add smartphone or PC…", "add:device", "suggested")], "menu": [], "bar": None}
+    parts = [{"kind": "slot", "name": "said", "where": "page"}, table]
+    if t["filtered"] and t["shown"]:
+        parts.append({"kind": "note", "text": "%d of %d shown." % (t["shown"], t["all"])})
+    masters = machtable.masters_in_use(net.get("info") or {})
+    drows = [desktop_row(d, masters, now) for d in net.get("desktops_seen") or []]
+    parts.append({"kind": "slot", "name": "ordered", "where": "page"})
+    parts.append({"kind": "table", "title": "Desktops", "info": DESKTOPS_INFO, "link": "docs/machines.md#peoples-computers",
+                  "counts": [], "filter": None, "menu": [], "bar": None, "mark": "desktops",
+                  "buttons": [button("Add desktop…", "add:desktop", "flat", icon="list-add-symbolic")],
+                  "cols": DESKTOP_COLS, "hide": {"medium": ("box", "updates"), "narrow": ("box", "updates", "os", "vpn", "disk")},
+                  "widths": ("minmax(0,1fr)", "100px", "90px", "minmax(0,170px)", "minmax(0,120px)", "110px", "minmax(0,130px)", "34px"),
+                  "groups": [{"title": "", "slug": "", "n": len(drows), "rows": drows}] if drows else [],
+                  "empty": "" if drows else "No desktop yet: Add desktop… enrols one with Kiwi Agent."})
+    parts.append(group("This controller", [go_row("Connect this controller", "Puts this controller on the network's VPN: your "
+                                                  "services open from here. Split tunnel: only your network goes through it.",
+                                                  "Connect…", "connect")], where="app"))
+    return {"key": "devices", "title": "Devices", "sub": "", "parts": parts}
 
 
 # ---- Controllers ----

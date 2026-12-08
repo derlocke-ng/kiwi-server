@@ -41,14 +41,62 @@ def dos(place):
             out.append(t.get("go"))
         out += [b["do"] for b in p.get("buttons") or []] + [e["do"] for e in p.get("menu") or []]
         out += [c["go"] for c in p.get("counts") or []] + [r["go"] for g in p.get("groups") or [] for r in g["rows"]]
+        out += [e["do"] for g in p.get("groups") or [] for r in g["rows"] for e in r.get("menu") or []]
         out += [b["do"] for b in ((p.get("bar") or {}).get("machines") or []) + ((p.get("bar") or {}).get("desktops") or [])]
-        for r in p.get("rows") or []:
+        for r in [x for r in p.get("rows") or [] for x in [r] + (r.get("expand") or [])]:
             out += [r.get("go")] + [b["do"] for b in r.get("buttons") or []] + [e["do"] for e in r.get("menu") or []]
+            out += [r["switch"]["do"]] if r.get("switch") else []
+        out += [go for _label, go in p.get("links") or []]
     out += [e["do"] for e in place.get("menu") or []]
     return [d for d in out if d]
 
 
+def made_up_recovery():
+    """A recovery report (recovery.report) of the shape `recovery --porcelain` gives: a gap, a check that cannot be
+    told, a ready one; a scenario with a step on each side, one only Kiwi Server has, one only the page names."""
+    return {"looked": 1, "checks": [{"id": "copy", "ok": False, "text": "No network backup yet", "fix": "Back up the network."},
+                                    {"id": "key", "ok": None, "text": "Your recovery key cannot be checked from here", "fix": "Find it."},
+                                    {"id": "data", "ok": True, "text": "quince backs up", "fix": ""}],
+            "cases": [{"id": "network", "title": "The network data is lost", "by_itself": "Nothing.", "you": "Restore it.",
+                       "how": [{"label": "Restore network", "command": "x", "page": None, "app": "restore-copy"},
+                               {"label": "Download network backup", "command": "x", "page": "/backups/network.tar", "app": "copy"}]},
+                      {"id": "machine", "title": "A machine is lost", "by_itself": "Nothing.", "you": "Rebuild it.",
+                       "how": [{"label": "Rebuild quince", "command": "x", "page": "/hosts/quince#rebuild", "app": "rebuild:quince"},
+                               {"label": "quince's app elsewhere", "command": "x", "page": "/hosts/quince?tab=services#move",
+                                "app": "move:quince"},
+                               {"label": "Unlock the disk of quince", "command": "x", "page": "/hosts/quince", "app": "unlock:quince"},
+                               {"label": "Restore on quince", "command": "x", "page": "/backups/quince", "app": "snapshots:quince"}]},
+                      {"id": "computer", "title": "A controller was lost", "by_itself": "Nothing.", "you": "Remove it.",
+                       "how": [{"label": "Controllers", "command": "x", "page": "/controllers", "app": None},
+                               {"label": "Rotate keys", "command": "x", "page": "/controllers", "app": "rotate"},
+                               {"label": "Devices", "command": "x", "page": "/devices", "app": "device"}]}]}
+
+
+def made_up_nbde():
+    from kiwiserver import unlock
+    rows = madeup.nbde()
+    return rows, unlock.summary(rows)
+
+
+def made_up_devices(net):
+    """The made-up devices as both sides read them (machtable.device_rows over their WireGuard configs) and the desktops
+    as `client list --porcelain` says them."""
+    import tempfile
+    from kiwiserver import machtable
+    with tempfile.TemporaryDirectory() as d:
+        for name, text in madeup.devices():
+            with open(os.path.join(d, name + ".conf"), "w") as fh:
+                fh.write(text)
+        rows = machtable.device_rows(d, machtable.device_names(d), dict(net["info"], groups={"family": "10.9.3.0/24",
+                                                                                            "guests": "10.9.4.0/24"}))
+    desks = [{"name": c["name"], "kind": c.get("kind") or "", "report": c} for c in madeup.clients()["clients"]]
+    return dict(net, devices=rows, desktops_seen=desks)
+
+
 def places():
+    yield ui.devices(made_up_devices(made_up_net())), ("app", "page")
+    yield ui.recovery(made_up_recovery()), ("app", "page")
+    yield ui.nbde(*made_up_nbde()), ("app", "page")
     net = made_up_net(invites=madeup.open_invites(), old_store=True, control="papaya.example")
     yield ui.home(net), ("app", "page")
     for side in ("app", "page"):            # (a place made for one side: what is in it is that side's)
@@ -156,6 +204,74 @@ class PlacesTest(unittest.TestCase):
         page = [r["title"] for r in ui.for_side(place["parts"], "page")[0]["rows"]]
         self.assertEqual(page, ["Back up the network now", "Back up to a file", "Restore network"])
 
+    def test_recovery_as_kiwi_server(self):
+        place = ui.recovery(made_up_recovery(), now=121)
+        ready, cases = [p for p in place["parts"] if p["kind"] == "group"]
+        self.assertEqual(ready["title"], "Readiness")
+        self.assertTrue(ready["desc"].startswith("1 gap: each says what to do."))
+        self.assertIn("Last status check 2 min ago.", ready["desc"])
+        self.assertEqual([r["icon"][:2] for r in ready["rows"]], [["dialog-warning-symbolic", "warn"],
+                                                                  ["dialog-question-symbolic", "dim"], ["emblem-ok-symbolic", "ok"]])
+        self.assertEqual(ready["rows"][2]["sub"], "")            # (a ready check says no fix)
+        self.assertEqual([r["title"] for r in cases["rows"]], ["The network data is lost", "A machine is lost", "A controller was lost"])
+        inside = cases["rows"][1]["expand"]
+        self.assertEqual([(r["title"], r.get("property")) for r in inside[:2]], [("Automatic", True), ("Your steps", True)])
+        self.assertEqual([b["do"] for r in inside[2:] for b in r["buttons"]],
+                         ["rebuild:quince", "move-gone:quince", "run:unlock:quince", "snapshots:quince"])
+        # Restore network: a button in Kiwi Server; the page says where it is done
+        app = ui.for_side(place["parts"], "app")[1]["rows"][0]["expand"]
+        page = ui.for_side(place["parts"], "page")[1]["rows"][0]["expand"]
+        self.assertEqual([b["label"] for b in app[2]["buttons"]], ["Restore network…"])
+        self.assertFalse(page[2].get("buttons"))
+        self.assertIn("Kiwi Server", page[2]["sub"])
+        self.assertEqual(ui.recovery(None, "it broke")["parts"][0]["kind"], "status")
+
+    def test_nbde_as_kiwi_server(self):
+        place = ui.nbde(*made_up_nbde())
+        top, each = [p for p in place["parts"] if p["kind"] == "group"]
+        self.assertEqual(top["rows"][0]["title"], "After a power cut")
+        self.assertEqual(top["rows"][0]["icon"][1], "warn")          # quince waits after a power cut
+        rows = {r["title"]: r for r in each["rows"]}
+        self.assertEqual(rows["quince"]["switch"]["do"], "ring:on:quince-own")
+        self.assertEqual(rows["quince"]["icon"][2], "After a power cut it waits for you")
+        self.assertEqual([b["do"] for b in rows["quince"]["buttons"]], ["ring:window:quince-own"])
+        self.assertEqual(rows["papaya"]["switch"]["do"], "ring:off:papaya-own")
+        self.assertNotIn("buttons", rows["papaya"])                 # (its unlock window only while it is off)
+        self.assertIn("Tang server lychee-tang on lychee", [r["title"] for r in rows["papaya"]["expand"]])
+        self.assertNotIn("expand", rows["lime"])                    # not encrypted: nothing inside
+        self.assertEqual(ui.nbde([], None)["parts"][0]["kind"], "status")
+
+    def test_devices_as_tables(self):
+        net = made_up_devices(made_up_net())
+        place = ui.devices(net)
+        tables = [p for p in place["parts"] if p["kind"] == "table"]
+        self.assertEqual([t["title"] for t in tables], ["On your VPN", "Desktops"])
+        devs, desks = tables
+        rows = {r["name"]: r for g in devs["groups"] for r in g["rows"]}
+        self.assertEqual(sorted(rows), ["annas-phone", "laptop", "tablet"])
+        self.assertEqual(rows["laptop"]["cells"]["traffic"]["text"], "Split tunnel")
+        self.assertEqual(rows["annas-phone"]["cells"]["group"]["text"], "family")
+        self.assertEqual([e["label"] for e in rows["laptop"]["menu"]], ["Show QR code", "Change to full tunnel…", "Remove…"])
+        self.assertEqual([c["label"] for c in devs["counts"]], ["3 devices", "2 family", "1 guests"])     # a count per group
+        self.assertIsNone(devs["filter"])                       # (three devices: no filter)
+        self.assertEqual([b["label"] for b in devs["buttons"]], ["Add smartphone or PC…"])
+        drows = {r["name"]: r for g in desks["groups"] for r in g["rows"]}
+        self.assertEqual(drows["annas-laptop"]["cells"]["state"]["text"], "Reporting")
+        self.assertEqual(drows["annas-laptop"]["cells"]["disk"]["text"], "encrypted, NBDE")
+        self.assertEqual(drows["pentest-stick"]["cells"]["box"]["text"], "annas-laptop")
+        self.assertEqual(drows["office-pc"]["sub"], "managed desktop")
+        self.assertNotIn("Update OS", [e["label"] for e in drows["office-pc"]["menu"]])     # (no agent: takes no orders)
+        self.assertEqual([b["label"] for b in desks["buttons"]], ["Add desktop…"])
+        # a filter: the devices of one group; none matches; the secret store closed
+        one = ui.devices(net, "group:guests")
+        self.assertEqual([r["name"] for t in one["parts"] if t["kind"] == "table" for g in t["groups"] for r in g["rows"]][:1], ["tablet"])
+        self.assertTrue(next(c for c in one["parts"][1]["counts"] if c["label"] == "1 guests")["on"])
+        self.assertEqual(ui.devices(net, "nothing-like-it")["parts"][1]["empty"], "No device matches.")
+        self.assertIn("secret store is closed", ui.devices(dict(net, locked=True))["parts"][1]["empty"])
+        # Connect this controller: Kiwi Server's; the page's messages: its own
+        self.assertIn("This controller", [p.get("title") for p in ui.for_side(place["parts"], "app")])
+        self.assertNotIn("This controller", [p.get("title") for p in ui.for_side(place["parts"], "page")])
+
     def test_every_do_has_a_way_on_each_side_or_is_the_others(self):
         """What a button, a row, a tile or a menu entry does is looked up by each side in its own table: a `do` neither
         knows would be a dead button. Kiwi Server's table is in gui/kiwi-server-gui (ui_action), the page's in web.py
@@ -258,8 +374,10 @@ class SharedPageTest(unittest.TestCase):
         listed, said = madeup.answers()
         stand_in = os.path.join(case.tmp, "stand-in.py")
         with open(stand_in, "w") as fh:
-            fh.write(tour["STAND_IN"] % {"here": os.path.join(ROOT, "tests", "drills"), "bin": tour["BIN"],
-                                         "listed": json.dumps(listed), "status": json.dumps(said)})
+            # (this checkout's kiwiserver for madeup.nbde, not one installed elsewhere)
+            fh.write("import sys\nsys.path.insert(0, %r)\n" % os.path.join(ROOT, "lib")
+                     + tour["STAND_IN"] % {"here": os.path.join(ROOT, "tests", "drills"), "bin": tour["BIN"],
+                                           "listed": json.dumps(listed), "status": json.dumps(said)})
         case.c.kiwi = [sys.executable, stand_in]
         case.c.refresh_status()
         names = [h["name"] for h in (case.c.fleet_info() or {}).get("hosts") or []]
@@ -293,6 +411,23 @@ class SharedPageTest(unittest.TestCase):
         status, body = case.ask("/controllers/lost")
         self.assertEqual(status, 200)
         self.assertIn("Rotate SSH keys", body)
+        status, body = case.ask("/devices")              # Devices: Kiwi Server's groups as tables
+        self.assertEqual(status, 200)
+        self.assertIn('<section class="adw-group adw-grid" id="tbl-devices">', body)
+        self.assertIn('<section class="adw-group adw-grid" id="tbl-desktops">', body)
+        self.assertNotIn("Connect this controller", body)
+        self.assertIn("<h2>Devices on your VPN</h2>", case.ask("/devices?look=classic")[1])
+        status, body = case.ask("/unlock")               # NBDE: the power cut, each machine with its switch
+        self.assertEqual(status, 200)
+        self.assertIn('<h2 class="heading">Each machine</h2>', body)
+        self.assertIn('class="adw-switch on" role="switch"', body)
+        self.assertIn('name="action" value="ring-on"', body)
+        self.assertIn('<details class="adw-exp" id="machine-papaya">', body)
+        self.assertIn("Network-Bound Disk Encryption", case.ask("/unlock?look=classic")[1])
+        status, body = case.ask("/recovery")             # Recovery: readiness, then each scenario to open
+        self.assertEqual(status, 200)
+        self.assertIn('<h2 class="heading">Readiness</h2>', body)
+        self.assertIn('<details class="adw-exp" id="case-machine">', body)
         status, body = case.ask("/find?q=controllers")
         self.assertEqual(status, 200)
         self.assertIn('"href": "/controllers"'.replace(" ", ""), body.replace(" ", ""))

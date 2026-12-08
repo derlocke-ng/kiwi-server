@@ -461,6 +461,72 @@ def table_json(t):
                         "desktops": [{k: d.get(k) for k in TABLE_DESKTOP} for d in g["desktops"]]} for g in t["groups"]]}
 
 
+def device_names(folder):
+    """The devices of a network by their WireGuard configs in secrets/devices (NAME@MASTER.conf is a device's config
+    from a second master, not a device of its own)."""
+    import os
+    try:
+        files = os.listdir(folder)
+    except OSError:
+        return []
+    return sorted(f[:-5] for f in files if f.endswith(".conf") and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", f[:-5]))
+
+
+def device_rows(folder, names, info):
+    """Every device with what its WireGuard config says: [{name, address, group, master, site, split, places, internet,
+    own_key}]. Its address and what goes through the tunnel are read; its key stays where it is. With two masters in use
+    (two-masters.md): its address on each (`places`), and the master that carries its Internet (`internet`, its first
+    peer). The control page (control.device_rows) and Kiwi Server read them the same way."""
+    import ipaddress
+    import os
+    from . import util, wgeasy
+    groups = (info or {}).get("groups") or {}
+    two = masters_in_use(info)
+    # the master a device connects to (its Endpoint) and that master's site
+    masters = {str(h.get("wg_host")): (h["name"], h.get("site") or "home") for h in (info or {}).get("hosts") or [] if h.get("wg_host")}
+    nets = []
+    for g, cidr in groups.items():
+        try:
+            nets.append((g, ipaddress.ip_network(str(cidr), strict=False)))
+        except ValueError:
+            pass
+    out = []
+    for n in names:
+        try:
+            text = util.read_text(os.path.join(folder, n + ".conf"))
+        except OSError:
+            text = ""
+        m = re.search(r"^\s*Address\s*=\s*([0-9A-Fa-f.:]+)", text, re.M)
+        allowed = re.search(r"^\s*AllowedIPs\s*=\s*(.*)$", text, re.M)
+        end = re.search(r"^\s*Endpoint\s*=\s*(\S+)", text, re.M)
+        at = masters.get(end.group(1).rsplit(":", 1)[0].strip("[]") if end else "", ("", ""))
+        addr, group = (m.group(1) if m else ""), ""
+        # with two masters its config has an address on each, its exit's first: the group is by the one in the groups' range
+        every = re.search(r"^\s*Address\s*=\s*(.*)$", text, re.M)
+        for a in [addr] + [x.strip().split("/")[0] for x in (every.group(1).split(",") if every else [])]:
+            try:
+                ip = ipaddress.ip_address(a) if a else None
+                group = next((g for g, net in nets if ip is not None and ip in net), "")
+            except ValueError:
+                continue
+            if group:
+                break
+        row = {"name": n, "address": addr, "group": group, "master": at[0], "site": at[1],
+               "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1), "places": [], "internet": "",
+               "own_key": wgeasy.own_key(text)}         # its key made on the phone: nothing here to scan
+        if two:         # a phone's one config has both; a computer's agent has a config per master
+            configs = {two[0]["name"]: text}
+            for x in two[1:]:
+                try:
+                    configs[x["name"]] = util.read_text(os.path.join(folder, "%s@%s.conf" % (n, x["name"])))
+                except OSError:
+                    pass
+            row.update(places=device_places(list(configs.values()), two),
+                       internet=internet_of(configs, two, groups, (info or {}).get("exits")))
+        out.append(row)
+    return out
+
+
 def device_table(rows, q=""):
     """The Devices table: {all, shown, q, filtered, devices, groups, sites}. The filter's text:
     `group:NAME` and `site:NAME` (twice is either-or) and bare words, each a part of a name or the

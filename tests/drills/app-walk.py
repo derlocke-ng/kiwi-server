@@ -87,6 +87,13 @@ def close_dialogs(win):
         d.force_close()
 
 
+def said_by(row):
+    """What a row says: an AdwActionRow its subtitle, a table's row (kiwiserver.ui) its cells."""
+    if isinstance(row, Adw.ActionRow):
+        return row.get_subtitle() or ""
+    return " · ".join(x.get_label() for x in walk(row) if isinstance(x, Gtk.Label) and x.get_label())
+
+
 def words(w):
     """What a page says in its groups and rows (titles and descriptions)."""
     out = []
@@ -186,6 +193,16 @@ def script(win):
             area = win.area_bins[key].get_child()
             if not isinstance(area, gui.AREA_CLASSES[key]):
                 raise RuntimeError("the area %s holds %r" % (title, area))
+            if key in ("recovery", "unlock") and not FRESH and not gui.CLASSIC_UI:
+                waited = 0          # (it asks kiwi-server beside the window: drawn from kiwiserver.ui when the answer came)
+                while area.stack.get_visible_child_name() != "shared" and waited < 20000:
+                    yield 300
+                    waited += 300
+                opens = [x for x in walk(area) if isinstance(x, Adw.ExpanderRow)
+                         or (key == "unlock" and getattr(x, "ks_machine", None))]     # (NBDE: a row per machine)
+                if area.stack.get_visible_child_name() != "shared" or not opens:
+                    raise RuntimeError("%s from kiwiserver.ui shows %r, with %d rows" % (
+                        title, area.stack.get_visible_child_name(), len(opens)))
             if key == "devices" and area.groups:
                 # a new device is offered the group without the admin pages, not the first by alphabet (in both
                 # networks of this walk another group sorts first; the app dropped the listing's default until 1 Dec 2026)
@@ -208,6 +225,8 @@ def script(win):
                     said += [x.get_subtitle() or "" for x in walk(area) if isinstance(x, (Adw.ActionRow, Adw.ExpanderRow))]
                     said += [x.get_title() or "" for x in walk(area) if isinstance(x, Adw.ActionRow)]
                     said += [x.get_label() or "" for x in walk(area) if isinstance(x, Gtk.Button)]
+                    if not gui.CLASSIC_UI:      # (Devices from kiwiserver.ui: tables, their cells are labels)
+                        said += [x.get_label() or "" for x in walk(area) if isinstance(x, Gtk.Label)]
                     # what a device and a desktop offer is under its row's ⋮ (the owner, 8 Dec 2026: popup menus)
                     menus = [x for x in walk(area) if isinstance(x, Gtk.MenuButton) and getattr(x, "ks_for", "")]
                     if {m.ks_for for m in menus} != {"device", "desktop"}:
@@ -222,7 +241,10 @@ def script(win):
                              "devices": ("Desktops", "annas-laptop", "reporting · Bluefin 43 · VPN kiwi-home · encrypted, bound to Tang servers",
                                          "VM host annas-laptop", "managed desktop · not enrolled",
                                          "Add desktop…", "Update OS", "Apply profile", "Enrolment code…", "Remove…",
-                                         "through the VPN", "Change to", "Show QR code")}[key]:
+                                         "through the VPN", "Change to", "Show QR code") if gui.CLASSIC_UI else
+                             ("Desktops", "annas-laptop", "Reporting", "Bluefin 43", "kiwi-home", "encrypted, NBDE", "managed desktop",
+                              "Not enrolled", "Add desktop…", "Update OS", "Apply profile", "Enrolment code…", "Remove…",
+                              "Full tunnel", "Change to", "Show QR code", "Add smartphone or PC…")}[key]:
                     if not any(word in s for s in said):
                         raise RuntimeError("the area %s does not show %r: %s" % (title, word, [s for s in said if s][:16]))
                 if key == "devices":
@@ -234,15 +256,15 @@ def script(win):
                     win.locked = lambda: True
                     try:
                         area.fill_people()
-                        rows = [x.get_subtitle() or "" for x in walk(area) if getattr(x, "ks_desktop", None)]
+                        rows = [said_by(x) for x in walk(area) if getattr(x, "ks_desktop", None)]
                     finally:
                         win.locked = real_locked
                     if not any("secret store is closed" in s for s in rows):
                         raise RuntimeError("Devices with the secrets locked says %s" % rows)
                     win.render_current()
                     yield from settled(900)
-                    rows = [x.get_subtitle() or "" for x in walk(area) if getattr(x, "ks_desktop", None)]
-                    if not any(s.startswith("reporting · Bluefin") for s in rows):
+                    rows = [said_by(x) for x in walk(area) if getattr(x, "ks_desktop", None)]
+                    if not any(s.startswith("reporting · Bluefin") or ("Reporting" in s and "Bluefin" in s) for s in rows):
                         raise RuntimeError("Devices after the secrets opened again says %s" % rows)
                     at("Devices: a desktop's enrolment code")
                     area.join_command("annas-laptop")

@@ -13,3 +13,7 @@ symbolic icon; Papirus-Dark's symbolic icons are the same shapes in the dark sty
 
 Except adw-external-link-symbolic.svg: libadwaita draws that one itself (it is not in Papirus); this drawing of a
 box with an arrow out of it was made for kiwi-server, under kiwi-server's licence.
+
+Except emblem-ok-symbolic.svg and dialog-question-symbolic.svg: these two are from the Papirus release of February
+2025 (its symbolic/ folder, unchanged), as installed on the desktop Kiwi Server's pictures are taken on; drawn in the
+text's colour where they say #444444, as GTK recolours a symbolic icon.

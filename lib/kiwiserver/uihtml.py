@@ -40,6 +40,7 @@ def theme_icon(name, cls="ico sym"):
             text = re.sub(r"<defs>.*?</defs>", "", text, flags=re.S)      # (its colour scheme: the text's colour instead)
             m = re.search(r"<svg[^>]*>(.*)</svg>", text, flags=re.S)
             body = re.sub(r'\s+class="ColorScheme-[A-Za-z]+"', "", m.group(1)).strip() if m else ""
+            body = body.replace("fill:#444444", "fill:currentColor")      # (Papirus 2025's symbolic colour: GTK recolours it)
         _THEME[name] = body
     return ('<svg class="%s" viewBox="0 0 16 16" aria-hidden="true">%s</svg>' % (cls, _THEME[name])) if _THEME[name] else ""
 
@@ -133,6 +134,11 @@ def row(r, ctx):
             esc(a["post"]), (' onsubmit="return confirm(%s)"' % esc(_js(a["confirm"]))) if a.get("confirm") else "", ctx.tok,
             "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in a.get("fields", {}).items()),
             esc(r["title"])))
+    if r.get("expand"):                     # AdwExpanderRow: a row that opens to the rows inside
+        inside = "".join(row(x, ctx) for x in r["expand"])
+        head = row(dict(r, expand=None, go=None, arrow=True), ctx)
+        return '<details class="adw-exp"%s><summary>%s</summary><div class="adw-exp-in">%s</div></details>' % (
+            (' id="%s"' % esc("-".join(r["mark"]))) if r.get("mark") else "", head, inside)
     buttons = [control(b, ctx) for b in r.get("buttons") or []]
     go = ctx.act(r["go"], r["title"]) if r.get("go") else None
     chevron = go is not None and r["go"].startswith("/") and not any(b["do"] == r["go"] for b in r.get("buttons") or [])
@@ -141,12 +147,20 @@ def row(r, ctx):
     if r.get("value") is not None:
         tail += '<span class="adw-value dim%s">%s</span>' % (" sel" if r.get("copy") else "", esc(r["value"]))
     tail += "".join(buttons)
+    if r.get("switch"):
+        tail += switch(r["switch"], ctx, r["title"])
     more = menu(r["menu"], ctx, "More for %s" % r["title"]) if r.get("menu") else ""
     tail += more or ('<span class="adw-gap"></span>' if r.get("gap") else "")
     if chevron:
         tail += icon("go-next-symbolic")
     elif r.get("link") and go is not None:
         tail += icon("adw-external-link-symbolic")
+    elif r.get("arrow"):
+        tail += theme_icon("pan-end-symbolic", "ico sym adw-exparrow")
+    pic = ""
+    if r.get("icon"):
+        name, level, tip = (list(r["icon"]) + ["", ""])[:3]
+        pic = '<span class="adw-ricon %s"%s>%s</span>' % (esc(level or ""), (' title="%s"' % esc(tip)) if tip else "", theme_icon(name))
     attrs = ""
     if go is not None:
         attrs = ' data-go="%s"' % esc(go["href"]) if "href" in go else ' data-go="button"'
@@ -155,9 +169,23 @@ def row(r, ctx):
         attrs += ' title="%s"' % esc(r["tip"])
     if r.get("copy") and r.get("value") is None:
         sub = '<span class="sel">%s</span>' % sub
-    return ('<div class="adw-row%s%s"%s>%s<span class="adw-rt"><span class="title">%s</span>%s</span>%s</div>' % (
-        " activatable" if go is not None else "", " even" if r.get("gap") or r.get("menu") else "", attrs, dot(r["dot"]) if r.get("dot") else "", esc(r["title"]),
+    return ('<div class="adw-row%s%s%s"%s>%s%s<span class="adw-rt"><span class="title">%s</span>%s</span>%s</div>' % (
+        " activatable" if go is not None or r.get("arrow") else "", " even" if r.get("gap") or r.get("menu") else "",
+        " property" if r.get("property") else "", attrs, dot(r["dot"]) if r.get("dot") else "", pic, esc(r["title"]),
         ('<span class="subtitle">%s</span>' % sub) if sub else "", ('<span class="adw-rs">%s</span>' % tail) if tail else ""))
+
+
+def switch(s, ctx, title):
+    """A GtkSwitch: a form whose button looks like the switch and turns it (its `do` says to on or off)."""
+    a = ctx.act(s["do"], title)
+    if a is None or "post" not in a:
+        return ""
+    on = bool(s.get("on"))
+    return ('<form class="adw-f" method="post" action="%s"%s>%s%s<button class="adw-switch%s" role="switch" aria-checked="%s" '
+            'aria-label="%s" title="%s"><span></span></button></form>' % (
+                esc(a["post"]), (' onsubmit="return confirm(%s)"' % esc(_js(a["confirm"]))) if a.get("confirm") else "", ctx.tok,
+                "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in a.get("fields", {}).items()),
+                " on" if on else "", "true" if on else "false", esc(s.get("tip") or title), esc(s.get("tip") or title)))
 
 
 def spark(bars):
@@ -276,6 +304,76 @@ def table(p, ctx):
                 counts, line, bar_html, hide, ctx.tok, "".join(sites), empty, TABLE_JS))
 
 
+def grid(p, ctx):
+    """A table of kiwiserver.ui whose rows say their cells (Devices, Desktops): a group's heading with its ⓘ and its small
+    flat buttons, the counts as toggle buttons, the filter's line with the other buttons, then a boxed list (a fold per
+    group where they have titles) of rows on one grid: the same columns, Kiwi Server's size groups."""
+    ident = "tbl-" + esc(p.get("mark") or "t")
+    cols = [c for c in p["cols"]]
+    flat = [b for b in p.get("buttons") or [] if b.get("style") == "flat"]
+    others = [b for b in p.get("buttons") or [] if b.get("style") != "flat"]
+    heads = "".join(control(b, ctx, "adw-btn adw-hbtn") for b in flat)
+    suffix = (help_mark(p["info"], p.get("link") or "") if p.get("info") else "") + heads
+    out = ['<div class="adw-gh"><div class="adw-gl"><h2 class="heading">%s</h2></div>%s</div>' % (
+        esc(p.get("title") or ""), ('<div class="adw-hs">%s</div>' % suffix) if suffix else "")] if p.get("title") or suffix else []
+    if p.get("counts"):
+        out.append('<div class="adw-counts">%s</div>' % "".join('<a class="adw-btn ks-count %s%s" href="%s" title="%s"%s>%s</a>' % (
+            esc(c["level"]), " on" if c["on"] else "", esc((ctx.act(c["go"]) or {}).get("href") or c["go"]), esc(c["tip"]),
+            ' aria-pressed="true"' if c["on"] else "", esc(c["label"])) for c in p["counts"]))
+    f, buttons = p.get("filter"), "".join(control(b, ctx) for b in others)
+    if f or buttons:
+        out.append('<div class="adw-mline">%s%s</div>' % (
+            ('<form class="adw-filter" method="get" action="%s" role="search">%s<input type="search" name="q" value="%s" placeholder="%s" '
+             'aria-label="%s"%s></form>' % (esc(f["go"]), theme_icon("system-search-symbolic"), esc(f["q"]), esc(f["placeholder"]),
+                                            esc(f.get("label") or "Filter"), " autofocus" if f["q"] else "")) if f else '<span class="adw-fill"></span>',
+            buttons))
+    head = '<div class="adw-tr adw-thead">%s</div>' % "".join(
+        '<span class="c-%s"%s>%s</span>' % (esc(k), (' title="%s"' % esc(tip)) if tip else "", esc(h)) for k, h, tip in cols)
+    for g in p["groups"]:
+        rows = []
+        for r in g["rows"]:
+            a = ctx.act(r["go"], r["name"]) or {} if r.get("go") else {}
+            cells = []
+            for k, _h, _tip in cols:
+                if k == "name":
+                    name = ('<a class="heading" href="%s">%s</a>' % (esc(a["href"]), esc(r["name"])) if a.get("href")
+                            else '<span class="heading">%s</span>' % esc(r["name"]))
+                    cells.append('<span class="c-name"><span class="n1">%s%s</span>%s</span>' % (
+                        name, ('<span class="caption dim">%s</span>' % esc(" · ".join(r["tags"]))) if r.get("tags") else "",
+                        ('<span class="caption dim">%s</span>' % esc(r["sub"])) if r.get("sub") else ""))
+                elif k == "menu":
+                    cells.append('<span class="c-menu">%s</span>' % (menu(r.get("menu") or [], ctx, "More for %s" % r["name"]) or ""))
+                else:
+                    c = r["cells"].get(k) or {"text": "–", "dim": True}
+                    tip = (' title="%s"' % esc(c["tip"])) if c.get("tip") else ""
+                    if c.get("pill"):
+                        cells.append('<span class="c-%s"><span class="ks-pill %s"%s>%s</span></span>' % (esc(k), esc(c["pill"]), tip, esc(c["text"])))
+                    else:
+                        cells.append('<span class="c-%s caption%s%s"%s>%s</span>' % (
+                            esc(k), " dim" if c.get("dim") else "", " mono" if c.get("mono") else "", tip, esc(c["text"])))
+            mark = r.get("mark") or ("", "")
+            rows.append('<div class="adw-tr"%s data-%s="%s">%s</div>' % ((' data-go="%s"' % esc(a["href"])) if a.get("href") else "",
+                                                                     esc(mark[0] or "row"), esc(mark[1]), "".join(cells)))
+        lst = '<div class="boxed-list adw-table">%s%s</div>' % (head, "".join(rows))
+        if g.get("title"):
+            out.append('<details class="adw-fold adw-site" open><summary>%s<span class="heading">%s</span><span class="caption dim">(%d)</span>'
+                       '</summary>%s</details>' % (theme_icon("pan-end-symbolic", "ico sym arrow"), esc(g["title"]), g["n"], lst))
+        else:
+            out.append(lst)
+    if p.get("empty"):
+        out.append('<p class="caption dim adw-empty">%s</p>' % esc(p["empty"]))
+    widths = list(p.get("widths") or [])
+
+    def template(hidden):
+        return " ".join(w for (k, _h, _t), w in zip(cols, widths) if k not in hidden)
+    medium, narrow = p.get("hide", {}).get("medium") or (), p.get("hide", {}).get("narrow") or ()
+    style = ("#%s .adw-tr{grid-template-columns:%s}@media (max-width:1150px){#%s .adw-tr{grid-template-columns:%s}%s}"
+             "@media (max-width:760px){#%s .adw-tr{grid-template-columns:%s}%s}" % (
+                 ident, template(()), ident, template(medium), "".join("#%s .c-%s{display:none}" % (ident, k) for k in medium),
+                 ident, template(narrow), "".join("#%s .c-%s{display:none}" % (ident, k) for k in narrow)))
+    return '<section class="adw-group adw-grid" id="%s">%s<style>%s</style></section>' % (ident, "".join(out), style)
+
+
 TABLE_JS = """<script>function mtn(){var t=document.getElementById('mt');if(!t)return;var m=t.querySelectorAll('input[name=host]:checked').length,
 d=t.querySelectorAll('input[name=desk]:checked').length,n=document.getElementById('mn'),said=[m?m+(m==1?' machine':' machines'):'',d?d+(d==1?' desktop':' desktops'):''].filter(Boolean);
 n.textContent=said.length?said.join(' and ')+' ticked:':n.dataset.hint;n.className=said.length?'heading':'dim';
@@ -290,7 +388,7 @@ def draw(parts, ctx):
         if p["kind"] == "tiles":
             out.append(tiles(p, ctx))
         elif p["kind"] == "table":
-            out.append(table(p, ctx))
+            out.append(grid(p, ctx) if p.get("widths") else table(p, ctx))
         elif p["kind"] == "note":
             links = [(label, ctx.act(go, label)) for label, go in p.get("links") or []]
             out.append('<p class="caption adw-note"><span class="dim">%s</span>%s</p>' % (esc(p["text"]), "".join(
@@ -378,6 +476,19 @@ textarea{padding:6px 9px}
 .adw-pwd{flex-wrap:wrap;padding-top:8px;padding-bottom:8px}.adw-pwd .rt{flex:1 1 100%}.adw-pwd .full{flex:1 1 100%;display:grid;gap:6px}
 .adw-pwd .ra{margin-left:auto}.adw-row.button-row:hover{background-color:color-mix(in srgb,currentColor 3%,transparent)}
 svg.ico.sym{width:16px;height:16px;flex:none;fill:currentColor;stroke:none}
+/* AdwExpanderRow: the row opens to its rows (a lighter list inside), its arrow turns; .property rows; an icon before
+   the words; GtkSwitch */
+.boxed-list>*+.adw-exp,.boxed-list>.adw-exp+*{border-top:1px solid var(--adw-shade)}
+details.adw-exp>summary{list-style:none;display:block}details.adw-exp>summary::-webkit-details-marker{display:none}
+.adw-exparrow{transform:rotate(90deg);transition:transform .2s;opacity:.8}details.adw-exp[open]>summary .adw-exparrow{transform:rotate(-90deg)}
+.adw-exp-in{border-top:1px solid var(--adw-shade);background:color-mix(in srgb,currentColor 2%,transparent)}
+.adw-exp-in>*+*{border-top:1px solid var(--adw-shade)}.boxed-list>.adw-exp:last-child .adw-exp-in{border-radius:0 0 12px 12px}
+.adw-row.property .title{font-size:smaller;opacity:.55}.adw-row.property .subtitle{font-size:inherit;opacity:1}
+.adw-ricon{display:inline-flex;flex:none;margin:0 6px 0 2px}.adw-ricon.ok{color:var(--adw-success)}.adw-ricon.warn{color:var(--adw-warning)}
+.adw-ricon.bad{color:var(--adw-error)}.adw-ricon.dim{opacity:.55}
+.adw-switch{width:48px;min-width:48px;height:26px;min-height:26px;padding:0;border-radius:14px;position:relative;background:color-mix(in srgb,currentColor 15%,transparent)}
+.adw-switch>span{position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 2px 4px rgb(0 0 6/20%);transition:left .2s}
+.adw-switch.on,.adw-switch.on:hover{background:var(--adw-accent-bg)}.adw-switch.on>span{left:25px}
 /* dots and pills as Kiwi Server's (its own CSS: ks-dot, ks-pill) */
 .ks-dot{display:inline-block;flex:none;width:10px;height:10px;border-radius:999px;background:color-mix(in srgb,currentColor 25%,transparent)}
 .ks-dot.ks-big{width:16px;height:16px}.ks-dot.ok{background:var(--adw-success-bg)}.ks-dot.warn{background:var(--adw-warning-bg)}
@@ -423,6 +534,9 @@ a.adw-tile:hover{background-image:linear-gradient(color-mix(in srgb,currentColor
 .c-tick input{margin:0 0 0 6px;width:18px;height:18px}details.adw-fold{margin:0}.ok-t{color:var(--adw-success)}.warn-t,.caption.warning{color:var(--adw-warning)}.bad-t,.caption.error{color:var(--adw-error)}
 @media (max-width:1150px){.adw-tr{grid-template-columns:28px minmax(0,1fr) 112px 96px 72px}.hide-medium-parts .c-parts,.hide-medium-applied .c-applied{display:none}}
 @media (max-width:760px){.adw-tr{grid-template-columns:28px minmax(0,1fr) 112px 72px}.hide-narrow-use .c-use{display:none}}
+.adw-grid .adw-mline{gap:8px}.adw-fill{flex:1}.adw-grid .adw-tr{min-height:41px}.c-menu{display:flex;justify-content:flex-end}
+.adw-tr .mono{font-family:monospace;font-size:.82em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.adw-grid .adw-tr>span:not(.c-name){min-width:0}.adw-grid .adw-tr>.caption{overflow:hidden;text-overflow:ellipsis}
 .adw-note,.adw-empty{margin:0}.adw-note a{color:var(--adw-accent);margin-left:8px}.adw-rt .sel{user-select:text;cursor:text}
 .adw-status{display:flex;flex-direction:column;align-items:center;text-align:center;gap:12px;padding:48px 12px}.adw-status .big{width:128px;height:128px;opacity:.55}
 .adw-status p{margin:0;max-width:60ch}

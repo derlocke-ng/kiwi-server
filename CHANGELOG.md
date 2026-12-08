@@ -12,8 +12,12 @@
   heading, descriptions behind the ⓘ, *this controller* as a tag, invites with ⋮ Revoke…; the same groups in the
   same order on both sides; Lost controller is its own page on the control page) and **Machines** (Kiwi Server's
   table: the counts as filters, the filter, the bar for the ticked ones, a fold per site; the standby master's row
-  now in Kiwi Server too, *Settings for every machine* in the ⋮ on both). Without `KIWI_UI=shared` the page is as it
-  was. The page draws Kiwi Server's icons by the names Kiwi Server asks its icon theme for, from Papirus (bundled in
+  now in Kiwi Server too, *Settings for every machine* in the ⋮ on both), **Services** and **Backups** by machine,
+  **Recovery** (the readiness checks with Kiwi Server's icons, each scenario a row that opens, a button for each step),
+  **NBDE** (the power cut once on top, each machine with its switch, the Tang servers it is bound to inside its row)
+  and **Devices** (the devices on the VPN and the desktops as tables: group, VPN address, traffic; state, OS, VPN,
+  disk, OS updates; under ⋮ what to do; Kiwi Server gains the page's columns, counts per group and filter, the page
+  Kiwi Server's Add desktop…). Without `KIWI_UI=shared` the page is as it was. The page draws Kiwi Server's icons by the names Kiwi Server asks its icon theme for, from Papirus (bundled in
   lib/kiwiserver/icons, GPL-3.0, its notice there).
 
 - **The inside of the control page looks like Kiwi Server's** (the owner, 8 Dec 2026: the page as an app, not a

@@ -2264,6 +2264,9 @@ TEMPLATES["ctl-said.html"] = (_cut("controllers.html", "{% if changed %}", "{% m
                               + _cut("controllers.html", "{% if invite %}", '<div class="card list">')
                               + _cut("controllers.html", "{% if error %}", '<div class="gh" id="lost">')
                               + _cut("controllers.html", "{% if ca_made %}", '<div class="card list"><div class="li"><span><b>SSH CA'))
+TEMPLATES["dev-said.html"] = ('{% from "menus.html" import item %}' + _cut("devices.html", "{% for x in leftover %}", "<h2>Devices on your VPN</h2>")
+                              + _cut("devices.html", "{% if removed %}", "{% if clients %}"))
+TEMPLATES["dev-ordered.html"] = '{% if ordered %}<p class="banner ok">{{ ordered }}</p>{% endif %}'
 TEMPLATES["ctl-sign.html"] = '<div class="card" style="padding:14px 16px">' + _cut("controllers.html", "{% if cert %}", "</form></div>{% endif %}") + "</form></div>"
 TEMPLATES["ctl-lost.html"] = ('{% extends "base.html" %}{% set bar = {"title": "Lost controller", "back": "/controllers", "to": "Controllers"} %}'
                               '{% block main %}' + _cut("controllers.html", '<div class="card list">\n<details class="lf"', '<div class="gh" id="ssh">')
@@ -5637,6 +5640,8 @@ def make_app(control: Control):
 
     # ---- devices ------------------------------------------------------------------------
     def devices_page(request, **kw):
+        if not classic(request):
+            return shared_devices(request, **kw)
         info = control.fleet_info() or {}
         q = request.query_params.get("q") or "" if request.method == "GET" else ""
         try:
@@ -6419,6 +6424,8 @@ def make_app(control: Control):
             rep, error = control.recovery(), None
         except (KiwiError, OSError) as e:
             rep, error = None, "The report could not be made: %s" % e
+        if not classic(request):
+            return shared_place(request, "/recovery", uimod.recovery(rep, error or ""))
         return page("breaks.html", request, "/recovery", rep=rep, error=error)
 
     @app.get("/unlock")
@@ -6432,6 +6439,8 @@ def make_app(control: Control):
         except (KiwiError, OSError) as e:
             machines, error = [], "The NBDE overview could not be made: %s" % e
         said = unlockmod.summary(machines) if machines else None
+        if not classic(request):
+            return shared_place(request, "/unlock", uimod.nbde(None if error else machines, said, error or ""))
         return page("unlock.html", request, "/unlock", machines=machines, error=error, said=said)
 
     @app.post("/unlock/{name}/opens")
@@ -6583,6 +6592,14 @@ def make_app(control: Control):
                 "start-new": run("start-new"), "prune": run("prune"),
                 "revoke-invite": {"post": "/controllers/withdraw", "fields": {"name": rest}}, "rekey": {"href": "/controllers/move"},
                 "delete-old-store": {"post": "/controllers/delete-old"}, "lost": {"href": "/controllers/lost"},
+                "rebuild": {"href": "/hosts/%s#rebuild" % host},
+                "device-qr": {"post": "/devices/show", "fields": {"name": host}},
+                "device-tunnel": {"post": "/devices/through", "fields": {"name": host}},
+                "device-remove": {"post": "/devices/remove", "fields": {"name": host}},
+                "desk-order": {"post": "/devices/computer-" + rest.split(":")[0], "fields": {"name": host}},
+                "desk-code": {"post": "/devices/computer-join", "fields": {"name": host}},
+                "desk-remove": {"post": "/desktops/%s/remove" % host}, "move-gone": {"href": "/hosts/%s?tab=services#move" % host},
+                "ring": {"post": "/run", "fields": {"action": "ring-" + rest.split(":")[0], "module": host}},
                 "ticked": {"post": "/run-many", "fields": {"action": rest}}}
             return table.get(verb)
         return act
@@ -6674,6 +6691,34 @@ def make_app(control: Control):
         body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/backups"))
         return page("ui.html", request, "/backups", live=True, adw=True, place=place, body=body,
                     said=markupsafe.Markup('<p class="banner bad">%s</p>' % markupsafe.escape(kw["error"])) if kw.get("error") else "")
+
+    def shared_place(request, here, place, slots=None, said=""):
+        """A place of kiwiserver.ui that needs nothing of the page's own but its frame (Recovery, NBDE …)."""
+        net, _ms, _st, _info = page_net()
+        body = uihtml.draw(place["parts"], PageCtx(request, net, slots or {}, here))
+        return page("ui.html", request, here, adw=True, place=place, body=body, said=said)
+
+    def shared_devices(request, **kw):
+        """Devices from kiwiserver.ui: Kiwi Server's groups as tables (devices on the VPN, desktops); what the page says
+        after an action (a QR code, an enrolment code, an order) stays the page's own, above them."""
+        net, _ms, _st, info = page_net()
+        q = request.query_params.get("q") or "" if request.method == "GET" else ""
+        try:
+            clients = control.clients()
+        except (KiwiError, OSError, ValueError):
+            clients = []
+        net["devices"] = control.device_rows()
+        net["desktops_seen"] = [{"name": c["name"], "kind": c.get("kind") or "", "report": c} for c in clients]
+        place = uimod.devices(net, q)
+        tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
+        common = dict(kw, tok=tok, leftover=control.leftover_places(), alone=alone(), now=time.time())
+        slots = {"said": lambda _p: markupsafe.Markup(env.get_template("dev-said.html").render(**common)),
+                 "ordered": lambda _p: markupsafe.Markup(env.get_template("dev-ordered.html").render(**common))}
+        body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/devices"))
+        resp = page("ui.html", request, "/devices", adw=True, place=place, body=body, said="")
+        if kw.get("config") or kw.get("join"):
+            resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     def shared_controllers(request, **kw):
         net, _ms, _st, _info = page_net(full=True)

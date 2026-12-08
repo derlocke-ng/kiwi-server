@@ -65,7 +65,8 @@ KIWI_SHOTS_MIN=860 "$here/add-shots.sh" "$work/page" "$out/page" $size >/dev/nul
 KIWI_SHOTS_MIN=860 "$here/add-shots.sh" "$work/page-classic" "$out/page-classic" $size >/dev/null
 # the long places whole, to lie beside Kiwi Server's whole pictures (*-whole.png)
 mkdir -p "$work/whole"
-cp "$work/page/02-page-controllers.html" "$work/page/07-page-machines.html" "$work/page/08-page-services.html" "$work/whole/"
+cp "$work/page/02-page-controllers.html" "$work/page/07-page-machines.html" "$work/page/08-page-services.html" \
+   "$work/page/10-page-recovery.html" "$work/page/11-page-nbde.html" "$work/page/12-page-devices.html" "$work/whole/"
 "$here/add-shots.sh" "$work/whole" "$out/page-whole" 1280x2600 >/dev/null
 python3 - "$out" <<'PY'
 import glob, os, sys
@@ -80,7 +81,9 @@ PAIRS = (("01-home", "01-page-home"), ("02-controllers", "02-page-controllers"),
          ("04-machine-menu", "10-page-machine-menu"), ("05-add-menu", "11-page-add-menu"), ("06-main-menu", "12-page-main-menu"),
          ("07-find", "13-page-find"), ("11-backups", "09-page-backups"), ("08-help", "06-page-help"), ("09-machines", "07-page-machines"), ("10-services", "08-page-services"),
          ("02-controllers-whole", "02-page-controllers"), ("09-machines-whole", "07-page-machines"),
-         ("10-services-whole", "08-page-services"))
+         ("10-services-whole", "08-page-services"), ("12-recovery", "10-page-recovery"), ("13-nbde", "11-page-nbde"),
+         ("14-devices", "12-page-devices"), ("12-recovery-whole", "10-page-recovery"), ("13-nbde-whole", "11-page-nbde"),
+         ("14-devices-whole", "12-page-devices"))
 for n, (a, b) in enumerate(PAIRS, 1):
     pa, pb = os.path.join(out, "app", a + ".png"), os.path.join(out, "page-whole" if a.endswith("-whole") else "page", b + ".png")
     if not (os.path.exists(pa) and os.path.exists(pb)):

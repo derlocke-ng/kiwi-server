@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 2.337.1 — a control node moves to the mesh part as the warning says
 
+- **kiwi-modules 0.156.0 vendored**: a machine moved from vpn-client to the mesh part loses the old route
+  into the VPN client's container, which kept it out of reach through the first master (lab, 8 Dec 2026).
 - **kiwi-modules 0.155.0 vendored**: a node on the mesh part takes its address from its first master's config,
   as vpn-client did. A control node moved to the mesh part, as the warning of 2.337.0 says, no longer
   fails validate for a missing `vpn_ip` (lab, 8 Dec 2026).

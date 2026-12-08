@@ -509,7 +509,8 @@ def script(win):
         win.m_filter.set_text("")
         yield 300
         lines = [b for b in walk(win.side_counts) if isinstance(b, Gtk.Button)]     # the sidebar's counts by state lead there too
-        down = [b for b in lines if any(isinstance(c, Gtk.Label) and c.get_label() == "not reachable" for c in walk(b))]
+        word = next(many for key, _one, many, _lvl in gui.machtable.STATES if key == "down")    # the word the app shows
+        down = [b for b in lines if any(isinstance(c, Gtk.Label) and c.get_label() == word for c in walk(b))]
         if not down:
             raise RuntimeError("the sidebar's foot has no line for the machine that is not reachable (%d lines)" % len(lines))
         win.select_scope(gui.FLEET)

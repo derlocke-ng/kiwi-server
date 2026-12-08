@@ -26,7 +26,7 @@ ORDERS = ("restart", "start", "stop", "update", "held", "again")   # what the ag
 ORDER_AGE = 900     # seconds an order counts; older ones are answered "too old" and not run
 
 SCRIPT = r'''#!/bin/bash
-# kiwi-server: this machine's agent (docs/design/scale.md). Every minute it tells the control node
+# kiwi-server: this machine's machine agent (docs/design/scale.md). Every minute it tells the control node
 # how this machine is: what the control node used to log in for. Signed with a key of this
 # machine's own, sent over the network's own HTTPS. The control node's answer may carry orders for
 # it, signed with the same key: restart, start or stop one of the stack's services, or run the
@@ -400,4 +400,4 @@ def after_apply(fleet, host, tgt, ms, runner=None):
         run(tgt, script, key(fleet, host).encode())
         util.say("%s: reports to %s every minute" % (host.name, where))
     except (KiwiError, OSError) as e:
-        util.warn("%s: its agent was not set up: %s" % (host.name, e))
+        util.warn("%s: its machine agent was not set up: %s" % (host.name, e))

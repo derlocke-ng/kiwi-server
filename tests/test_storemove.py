@@ -93,7 +93,7 @@ class TestStoreMove(Moves, StoreBase):
         new_recovery = store.keygen(True)[0]
         before = {p: util.read_bytes(p) for p in (st.file, st.recipients)}
         for given, why in (("wrong wrong wrong\npw-of-this-pc\n", "not the control node's password"),
-                           (PW + "\nnot this one\n", "does not open this computer's key")):
+                           (PW + "\nnot this one\n", "does not open this controller's key")):
             rc, out, err = self.cli_in(new_recovery + "\n" + given, "secrets", "move-pq", self.f.path, "--key-stdin", "--password-stdin")
             self.assertEqual(rc, 1)
             self.assertIn(why, err)
@@ -102,9 +102,9 @@ class TestStoreMove(Moves, StoreBase):
                                    "secrets", "move-pq", self.f.path, "--key-stdin", "--password-stdin")
         self.assertEqual(rc, 0, err)
         self.assertNotIn(new_recovery, out + err)
-        self.assertIn("join again with an invite: laptop", out)
-        self.assertIn("It locks then, and opens again when you log in on its page", out)
-        self.assertIn("keys are combined now", out.strip().splitlines()[-1])
+        self.assertIn("join again with a controller invite: laptop", out)
+        self.assertIn("Its secret store closes then, and opens again when you log in on its page", out)
+        self.assertIn("keys are hybrid now", out.strip().splitlines()[-1])
         self.assertNotIn("kiwi-server ", out)                     # the app shows these lines
         # every way in is combined, the store keeps its id, the laptop is gone
         self.assertTrue(st.pq())
@@ -139,7 +139,7 @@ class TestStoreMove(Moves, StoreBase):
         c.lock_store()
         # once is enough
         plan = json.loads(self.run_cli("secrets", "move-pq", self.f.path, "--porcelain")[1])
-        self.assertEqual((plan["can"], plan["why"]), (False, "this store's keys are combined already"))
+        self.assertEqual((plan["can"], plan["why"]), (False, "this secret store's keys are hybrid already"))
         rc, out, err = self.run_cli("secrets", "move-pq", self.f.path, "--delete-old")
         self.assertEqual(rc, 0, err)
         self.assertEqual(st.old_files(), [])
@@ -170,8 +170,8 @@ class TestStoreMove(Moves, StoreBase):
         rc, out, err = self.cli_in(rec + "\n", "secrets", "move-pq", self.f.path, "--identity", keyfile, "--key-stdin",
                                    "--password-stdin")
         self.assertEqual(rc, 0, err)
-        self.assertIn("join again with an invite: desktop", out)
-        self.assertIn("its old key stays there too: remove that line by hand once nothing else needs it", out)
+        self.assertIn("join again with a controller invite: desktop", out)
+        self.assertIn("its old one stays there too: remove that line by hand once nothing else needs it", out)
         text = util.read_text(target)
         self.assertTrue(text.startswith(before))    # every line of before stays, the old key's too (sops, say)
         new = text.strip().splitlines()[-1]
@@ -253,7 +253,7 @@ class TestStoreMove(Moves, StoreBase):
         self.assertEqual(util.read_bytes(st.file), before)
         with contextlib.redirect_stderr(io.StringIO()) as said:
             self.assertEqual(st.recover_move(), "undone")
-        self.assertIn("it is undone, and the store keeps its classic keys", said.getvalue())
+        self.assertIn("it is undone, and the secret store keeps its classic keys", said.getvalue())
         self.assertFalse([f for f in os.listdir(self.tmp) if f.endswith((store.OLD, store.NEW))
                           or f in (store.JOURNAL, store.OLD_LIST)])
         self.assertEqual((util.read_bytes(st.file), store.keyring_get(sid)), (before, held))
@@ -364,7 +364,7 @@ class TestStoreMove(Moves, StoreBase):
         store.keyring_put(sid + store.BEFORE, held)
         store.keyring_put(sid, new)
         util.write_text(refuse, "", 0o600)
-        with self.assertRaisesRegex(KiwiError, "both keys are kept"):
+        with self.assertRaisesRegex(KiwiError, "both controller keys are kept"):
             controlsync._not_moved(self.tmp, sid)
         self.assertEqual((store.keyring_get(sid), store.keyring_get(sid + store.BEFORE)), (new, held))
         self.assertIsNotNone(controlsync.move_pending(self.tmp))
@@ -407,7 +407,7 @@ class TestStoreMove(Moves, StoreBase):
                 mock.patch.object(store, "age_version", lambda: "v1.2.1"):
             plan = json.loads(self.run_cli("secrets", "move-pq", self.f.path, "--porcelain")[1])
             self.assertFalse(plan["can"])
-            self.assertIn("combined keys need age 1.3 or later, and this computer's age (v1.2.1)", plan["why"])
+            self.assertIn("hybrid keys need age 1.3 or later, and this controller's age (v1.2.1)", plan["why"])
             for args in ((), ("--make",)):
                 rc, out, err = self.cli_in("", "secrets", "move-pq", self.f.path, *args)
                 self.assertEqual((rc, out), (1, ""))
@@ -434,7 +434,7 @@ class TestStoreMove(Moves, StoreBase):
         self.assertFalse(store.held_pq(store.keyring_get(st.store_id())))      # the key of before, opening nothing
         public = st.join()                          # replaced by one of the store's kind
         self.assertTrue(store.is_pq(public) and store.held_pq(store.keyring_get(st.store_id())))
-        with self.assertRaisesRegex(KiwiError, "already holds a key for this store"):
+        with self.assertRaisesRegex(KiwiError, "already holds a controller key for this secret store"):
             st.join()
 
     # ---- a move here starts from the newest copy (a synced folder, the control node over SSH) ----
@@ -472,7 +472,7 @@ class TestStoreMove(Moves, StoreBase):
             rc, out, err = self.cli_in(rec + "\n", "secrets", "move-pq", self.f.path, "--key-stdin", "--password-stdin")
         self.assertEqual(rc, 0, err)
         self.assertEqual(util.read_bytes(self.f.path), changed)
-        self.assertIn("the move is done here, but the synced folder still has the copy with the classic keys", out)
+        self.assertIn("the rekey is done here, but the synced folder still has the network data with the classic keys", out)
         self.assertIn("Read-only file system", out)
         self.assertTrue(st.pq() and st.before_kept())
         # meanwhile another computer saves there, in the classic copy: the next sync reads it with the key of before
@@ -528,7 +528,7 @@ class TestStoreMove(Moves, StoreBase):
             self.assertEqual(rc, 0, err)
             self.assertEqual(util.read_bytes(self.f.path), changed)
             self.assertTrue(st.pq())
-            self.assertIn("the control node still has the copy with the classic keys", out)
+            self.assertIn("the control node still has the network data with the classic keys", out)
             self.assertEqual(store.keyring_get(st.store_id() + store.BEFORE), held)    # kept until the node has it
             self.assertTrue(st.before_kept())
             self.assertFalse(store.is_pq(util.read_text(os.path.join(node, "secrets.recipients")).splitlines()[-1]))
@@ -631,7 +631,7 @@ class TestMoveThroughTheNode(Moves, StoreBase):
         rec = store.keygen(True)[0]
         rc, out, err = self.move(rec)
         self.assertEqual(rc, 0, err)
-        self.assertIn("join again with an invite: laptop", out)
+        self.assertIn("join again with a controller invite: laptop", out)
         self.assert_moved(rec)
         self.assertNotIn(rec, json.dumps(self.c._moves))           # the node never saw the recovery key
         self.assertEqual(util.read_text(os.path.join(self.c.store.runtime(), "secrets", store.COPY_KEY)).strip(),
@@ -666,7 +666,7 @@ class TestMoveThroughTheNode(Moves, StoreBase):
         finally:
             holding.set()
         self.assertEqual(rc, 1)
-        self.assertIn("a task is running on the control node", err)
+        self.assertIn("a job is running on the control node", err)
         self.assert_not_moved()
 
     def test_an_answer_that_does_not_come_is_asked_for_and_the_new_key_kept(self):
@@ -720,7 +720,7 @@ class TestMoveThroughTheNode(Moves, StoreBase):
             time.sleep(0.1)
         rc, out, err = self.run_cli("secrets", "move-pq", self.pc_fleet)          # Ask the control node again
         self.assertEqual(rc, 0, err)
-        self.assertIn("the control node moved the keys", out)
+        self.assertIn("the control node rekeyed the secret store", out)
         self.assert_moved(rec)
 
     def test_a_failure_after_the_move_does_not_turn_it_into_failed(self):
@@ -729,7 +729,7 @@ class TestMoveThroughTheNode(Moves, StoreBase):
         real = self.c.audit
 
         def audit(user, what, **more):
-            if what.startswith("moved the store"):
+            if what.startswith("rekeyed the secret store"):
                 raise OSError(28, "No space left on device")
             return real(user, what, **more)
         self.c.audit = audit
@@ -902,7 +902,7 @@ class TestStoreMovePage(Moves, WebBase):
         self.assertNotEqual(dict(st.ways())["recovery"], old_recovery_public)
         self.assertEqual(store.decrypt_file(key, st.file), store.snapshot(st._tree()))
         self.assertEqual(util.read_text(os.path.join(st._tree(), store.COPY_KEY)).strip(), store.copy_key_from(key))
-        self.assertIn("moved the store to combined keys", util.read_text(os.path.join(self.c.dir, "audit.jsonl")))
+        self.assertIn("rekeyed the secret store to hybrid keys", util.read_text(os.path.join(self.c.dir, "audit.jsonl")))
         self.assertIsNone(self.c.keys_pending_key())
         self.c.lock_store()                                                 # the same password opens it
         self.assertIsNotNone(self.c.login(self.PW))

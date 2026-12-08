@@ -46,7 +46,7 @@ GROUP_INFO = ("The group decides what the device may reach on the network. Acces
 MANAGE = "Controller"
 MANAGE_INFO_PHONE = ("May manage the network: the Kiwi app on it joins as controller, with machines, devices and "
                      "settings on the phone. Only with a group that opens the admin services: the control page is one. "
-                     "On by itself for such a group.")
+                     "On automatically for such a group.")
 MANAGE_INFO_PC = ("May manage the network: the Kiwi Server app on it joins as controller, with a controller invite "
                   "shown next. Only with a group that opens the admin services: the control page is one.")
 TRAFFIC = "Traffic through the VPN"
@@ -65,7 +65,7 @@ WITHOUT_KIWI = ("A phone or PC without the Kiwi app (an iPhone, a laptop): the W
 
 # Android's own VPN settings, in Android's words: Kiwi keeps its VPN on by itself (kiwi-app#58), so blocking is not
 # asked for; what it costs is said
-ANDROID_VPN = ("The Kiwi app keeps its VPN on by itself. Android's own Always-on VPN and Block connections without VPN are not "
+ANDROID_VPN = ("The Kiwi app keeps its VPN on automatically. Android's own Always-on VPN and Block connections without VPN are not "
                "needed: with Block connections without VPN the phone has no network at all while the VPN is down.")
 
 # a phone's name is its name as a controller too: that name's rule
@@ -80,7 +80,7 @@ def bootstrap_name(name):
 
 def traffic_split(traffic):
     """"network" -> only the network through the VPN (a split config); anything else: everything."""
-    return str(traffic or "").strip().lower() in ("network", "split", "only the network")
+    return str(traffic or "").strip().lower() in ("network", "split", "split tunnel", "only the network")
 
 
 def traffic_default(kind):

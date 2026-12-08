@@ -73,7 +73,7 @@ def refusal(host, state=""):
     if not plain or accepted(host) or not carries_secrets(host):
         return None
     return ("%s: its disk is not encrypted, so no secret goes to it: whoever takes the disk could read them. "
-            "Install it again with an encrypted disk, or accept it as it is: in its settings, leave out the warning "
+            "Install it again with an encrypted disk, or accept it as it is: in its settings, mute the warning "
             "\"The disk is not encrypted\" (quiet: [%s])" % (host.name, ACCEPT))
 
 

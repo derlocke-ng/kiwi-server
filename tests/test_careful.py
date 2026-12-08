@@ -151,7 +151,7 @@ class TestRestartInSteps(unittest.TestCase):
         self.assertIn("systemctl reboot", sent[0])
         self.assertEqual(sent.count("cat /proc/sys/kernel/random/boot_id"), 3)     # away, the same boot, then back
         # not back in time (its disk waits for its LUKS password): said, and nothing after it goes
-        with self.assertRaisesRegex(KiwiError, "LUKS password"):
+        with self.assertRaisesRegex(KiwiError, "waiting for unlock"):
             careful.restart_and_wait(h, lambda: "core@lime", "boot-2", run=lambda t, s: b"boot-2\n", wait=60,
                                      sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0])
         # its rings answer with their advertisements before the next machine goes

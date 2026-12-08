@@ -172,7 +172,7 @@ class TestMachineTable(unittest.TestCase):
         # a person's own computer: its kill switch is theirs; what an older file limited goes
         b = mt.desk_settings({"killswitch_modes": ["off"], "killswitch_mode": "off"}, rings=["home"], network_rings=rings)
         self.assertEqual(b, {"unlock": {"rings": ["home"]}})
-        with self.assertRaisesRegex(KiwiError, "theirs"):
+        with self.assertRaisesRegex(KiwiError, "its person's"):
             mt.desk_settings({}, mode="network", network_rings=rings)
         self.assertEqual(mt.desk_settings({}, mode="auto", network_rings=rings), {})          # (the page's "as it is")
         # a managed desktop: the network sets the mode it runs with, full unless said

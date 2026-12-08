@@ -100,7 +100,7 @@ def services(host):
             raise KiwiError("%s: onion.services.%s.round is a whole number, 1 or more (kiwi-server onion --new-address)"
                             % (host.name, name))
         if clients is None or not NAME.match(str(name)) or not all(NAME.match(c) for c in clients):
-            raise KiwiError("%s: onion.services.%s: a service of this machine, and clients: [names] in small letters" % (host.name, name))
+            raise KiwiError("%s: onion.services.%s: a service of this machine, and clients: [names] in lowercase letters" % (host.name, name))
         out[str(name)] = clients
     return out
 

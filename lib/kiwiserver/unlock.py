@@ -361,7 +361,7 @@ class OperatorRing:
     has no other machine it could rely on, the machine that serves the other rings. Its keys
     are in the secret store. It runs only while kiwi-server needs it, on a port of its own,
     so it answers nobody else, and a store that is locked means it cannot run at all."""
-    name = "this machine"
+    name = "this controller"
 
     def __init__(self, fleet, run=subprocess.run):
         self.fleet, self.run, self.port, self.container = fleet, run, None, None
@@ -381,20 +381,20 @@ class OperatorRing:
             r = self.run(base + ["--entrypoint", "/bin/sh", OPERATOR_IMAGE, "-c", "/usr/libexec/tangd-keygen /db && chown -R 0:0 /db"],
                          capture_output=True)
             if r.returncode != 0:
-                raise KiwiError("the operator ring's keys could not be made: %s" % r.stderr.decode(errors="replace").strip()[-200:])
+                raise KiwiError("the controller Tang server's Tang keys could not be made: %s" % r.stderr.decode(errors="replace").strip()[-200:])
         port = remote.free_port()
         name = "kiwi-tang-operator-%d" % port
         r = self.run(base[:2] + ["-d", "--name", name, "-p", "127.0.0.1:%d:7500" % port] + base[2:]
                      + ["--entrypoint", "/usr/libexec/tangd", OPERATOR_IMAGE, "-l", "-p", "7500", "/db"], capture_output=True)
         if r.returncode != 0:
-            raise KiwiError("the operator ring did not start: %s" % r.stderr.decode(errors="replace").strip()[-200:])
+            raise KiwiError("the controller Tang server did not start: %s" % r.stderr.decode(errors="replace").strip()[-200:])
         self.container, self.port = name, port
         atexit.register(self.stop)
         for _ in range(40):
             if remote._answers("127.0.0.1", port) and self.advertisement(quiet=True):
                 return port
             time.sleep(0.25)
-        raise KiwiError("the operator ring started but does not answer")
+        raise KiwiError("the controller Tang server started but does not answer")
 
     def stop(self):
         if self.container:
@@ -407,7 +407,7 @@ class OperatorRing:
     def thumbprint(self):
         out = self._exec("tang-show-keys", "7500").stdout.decode(errors="replace").split()
         if not out:
-            raise KiwiError("the operator ring reports no key")
+            raise KiwiError("the controller Tang server reports no Tang key")
         return out[0]
 
     def advertisement(self, quiet=False):
@@ -417,7 +417,7 @@ class OperatorRing:
         except ValueError:
             if quiet:
                 return ""
-            raise KiwiError("the operator ring gave no advertisement")
+            raise KiwiError("the controller Tang server gave no advertisement")
         return text
 
 
@@ -455,7 +455,7 @@ def ring_servers(fleet, resolve):
             continue
         for ring, port in h.module_settings["tang"]["rings"].items():
             if ring in out:
-                raise KiwiError("the ring %s is served by both %s and %s" % (ring, out[ring][0].name, h.name))
+                raise KiwiError("the Tang server %s runs on both %s and %s" % (ring, out[ring][0].name, h.name))
             out[ring] = (h, int(port))
     return out
 
@@ -489,8 +489,8 @@ def url(client, ring, server, port):
         public = (server.module_settings.get("vpn-server") or {}).get("wg_host")
         if public:
             return "http://%s:%d" % (public, port)
-    raise KiwiError("%s cannot reach the ring on %s at boot: they are not on one LAN with static addresses at one "
-                    "site, and the fleet has no master to relay it (unlock.via says where else to find it)"
+    raise KiwiError("%s cannot reach the Tang server on %s at boot: they are not on one LAN with static IP addresses at one "
+                    "site, and the network has no master for a Tang port forward (unlock.via says where else to find it)"
                     % (client.name, server.name))
 
 
@@ -534,7 +534,7 @@ def relays(fleet, servers, mesh_ip):
     taken = {}
     for ring, e in sorted(out.items()):
         if e["port"] in taken:
-            raise KiwiError("the rings %s and %s would share the master's relay port %d: give one of them unlock.via and "
+            raise KiwiError("the Tang servers %s and %s would share the master's Tang port forward %d: give one of them unlock.via and "
                             "vpn-server.unlock_relay by hand" % (taken[e["port"]], ring, e["port"]))
         taken[e["port"]] = ring
     return out
@@ -545,7 +545,7 @@ def thumbprint(server, ring, port):
     out = _in_ring(server, ring, "tang-show-keys %d" % _inner_port(server, ring))
     for line in out.split():
         return line
-    raise KiwiError("%s: the ring %s reports no key — is its container running?" % (server.name, ring))
+    raise KiwiError("%s: the Tang server %s reports no Tang key — is its container running?" % (server.name, ring))
 
 
 def advertisement(server, ring):
@@ -555,7 +555,7 @@ def advertisement(server, ring):
     try:
         json.loads(out)
     except ValueError:
-        raise KiwiError("%s: the ring %s gave no advertisement — is its container running?" % (server.name, ring))
+        raise KiwiError("%s: the Tang server %s gave no advertisement — is its container running?" % (server.name, ring))
     return out
 
 
@@ -576,11 +576,11 @@ def ring_facts(server, ring):
     thp, _nl, adv = out.strip().partition("\n")
     thp, adv = (thp.split() or [""])[0], adv.strip()
     if not thp:
-        raise KiwiError("%s: the ring %s reports no key — is its container running?" % (server.name, ring))
+        raise KiwiError("%s: the Tang server %s reports no Tang key — is its container running?" % (server.name, ring))
     try:
         json.loads(adv)
     except ValueError:
-        raise KiwiError("%s: the ring %s gave no advertisement — is its container running?" % (server.name, ring))
+        raise KiwiError("%s: the Tang server %s gave no advertisement — is its container running?" % (server.name, ring))
     with _RING_LOCK:
         _RING_FACTS[key] = (now, thp, adv)
     return thp, adv
@@ -625,7 +625,7 @@ def regen(host, tgt):
     each binding then opens with them. KiwiError when it cannot (a ring forwarded only at boot)."""
     out = remote.run(tgt, REGEN_SCRIPT).decode(errors="replace")
     if "regen " not in out:
-        raise KiwiError("%s: no Tang binding on its disks" % host.name)
+        raise KiwiError("%s: no Clevis binding on its disks" % host.name)
     return out.count("regen ")
 
 
@@ -661,16 +661,16 @@ def pins(host, servers, rings=None):
     out = []
     for ring in (host.cfg["unlock"]["rings"] if rings is None else rings):
         if ring not in servers:
-            raise KiwiError("%s: no host of this fleet serves the ring %s (the tang module's rings)" % (host.name, ring))
+            raise KiwiError("%s: no machine of this network runs the Tang server %s (the `tang` app's Tang servers)" % (host.name, ring))
         server, port = servers[ring]
         if isinstance(server, OperatorRing):
             if not (host.cfg["unlock"].get("via") or {}).get(ring):
-                raise KiwiError("%s: the operator ring is reached through a forwarded port: unlock.via needs it" % host.name)
+                raise KiwiError("%s: the controller Tang server is reached through a forwarded port: unlock.via needs it" % host.name)
             server.start()
             out.append({"url": url(host, ring, server, port), "thp": server.thumbprint(), "adv": server.advertisement()})
             continue
         if server is host:
-            raise KiwiError("%s cannot be opened by the ring %s: it serves that ring itself" % (host.name, ring))
+            raise KiwiError("%s cannot be unlocked by the Tang server %s: it runs that Tang server itself" % (host.name, ring))
         thp, adv = ring_facts(server, ring)
         out.append({"url": url(host, ring, server, port), "thp": thp, "adv": adv})
     return out
@@ -811,12 +811,12 @@ def drop_standin(host, tgt, servers=None):
         out = remote.run(tgt, DROP_TPM_SCRIPT).decode(errors="replace")
         if "dropped" in out:
             changed = True
-            util.say("%s: the disk no longer opens by its TPM; it opens with the key in %s (typed at its screen)"
+            util.say("%s: the disk no longer unlocks by its TPM; it unlocks with the LUKS password in %s (typed at its console)"
                      % (host.name, luks.key_file(host)))
     if b"guarded" in remote.run(tgt, INSTALL_KEY_ONLY):
         changed = True
-        util.say("%s: it fetches its updates and starts them at the next restart, which it no longer does by itself: "
-                 "after a restart its disk waits for its key at the screen" % host.name)
+        util.say("%s: it fetches its updates and starts them at the next reboot, which it no longer does by itself: "
+                 "after a reboot its disk waits for its LUKS password at the console" % host.name)
     return changed
 
 
@@ -847,13 +847,13 @@ def unbind_rings(host, tgt):
     key = luks.current_key(host) or luks.one_time_key(host)
     if not key:
         if b"bound " in remote.run(tgt, BOUND_SCRIPT):
-            util.warn("%s: its disk is still bound to rings it no longer names, and its key is not on record here to "
-                      "check before they go" % host.name)
+            util.warn("%s: its disk still has Clevis bindings to Tang servers it no longer names, and its LUKS password is not on record "
+                      "here to check before they go" % host.name)
         return False
     out = remote.run(tgt, UNBIND_SCRIPT, data=key.encode()).decode(errors="replace")
     gone = [ln for ln in out.splitlines() if ln.startswith("unbound ")]
     if gone:
-        util.say("%s: it names no ring any more: %d binding(s) to rings removed; its disk opens with its key"
+        util.say("%s: it names no Tang server any more: %d Clevis binding(s) removed; its disk unlocks with its LUKS password"
                  % (host.name, len(gone)))
     return bool(gone)
 
@@ -933,9 +933,9 @@ def _coreos_key(host, tgt, servers):
     out = said.split()
     state = out[0] if out else "none"
     if state == "added":
-        util.say("%s: the disk has a key for the console now, in %s" % (host.name, luks.key_file(host)))
+        util.say("%s: the disk has a LUKS password for the console now, in %s" % (host.name, luks.key_file(host)))
     elif state != "already":
-        raise KiwiError("%s: no disk bound to Tang here — installed without unlock:? It cannot be added to a running CoreOS" % host.name)
+        raise KiwiError("%s: no disk with a Clevis binding here — installed without unlock:? It cannot be added to a running CoreOS" % host.name)
     return state == "added"
 
 
@@ -968,7 +968,7 @@ chmod 0755 %(path)s.new
 mv %(path)s.new %(path)s
 kiwi_unit kiwi-leash.service <<'UNIT'
 [Unit]
-Description=kiwi-server: lock again when the rings of this site are gone (the leash)
+Description=kiwi-server: lock again when the Tang servers of this site are gone (the leash)
 
 [Service]
 Type=oneshot
@@ -1023,8 +1023,8 @@ def leash_script(host, wanted_tree):
         return None
     urls = leash_urls(host, wanted_tree)
     if not urls:
-        raise KiwiError("%s: unlock.leash needs a ring at its own site (on its LAN, a fixed address): it locks the "
-                        "machine when that ring is gone" % host.name)
+        raise KiwiError("%s: unlock.leash needs a Tang server at its own site (on its LAN, a static IP address): it locks the "
+                        "machine when that Tang server is gone" % host.name)
     return LEASH_SCRIPT.replace("URLS", " ".join(urls)).replace("MINUTES", str(max(minutes, 5)))
 
 
@@ -1049,14 +1049,14 @@ def bind(host, tgt, servers, force=False):
         _coreos_key(host, tgt, servers)
     key = luks.current_key(host)
     if not key:
-        raise KiwiError("%s: unlock: is set but the disk's key is not on record (secrets/luks/%s.key)" % (host.name, host.name))
+        raise KiwiError("%s: unlock: is set but its LUKS password is not on record (secrets/luks/%s.key)" % (host.name, host.name))
     wanted_tree = tree(host, servers)
     iface = str((host.cfg.get("network") or {}).get("interface") or "")     # a board with two ports: the one named
     if not coreos and b"updated" in remote.run(tgt, PREPARE_DEBIAN, (_ip_setting(host) + "\n" + iface + "\n").encode()):
         util.say("%s: the initramfs now brings up the network at boot" % host.name)
     changed = _rebind(host, tgt, key, wanted_tree, force=force)
     if not coreos and b"removed" in remote.run(tgt, REMOVE_KEY_ONLY):
-        util.say("%s: its disk opens by itself again: it restarts for updates in its window again" % host.name)
+        util.say("%s: its disk unlocks automatically again: it reboots for updates in its maintenance window again" % host.name)
     if host.target == "armbian":        # the encrypted volume to the size of its disk, once
         grow(host, tgt, key)
     if forwarded(host):
@@ -1067,11 +1067,11 @@ def bind(host, tgt, servers, force=False):
     leash = leash_script(host, wanted_tree)
     if leash:
         remote.run(tgt, INSTALL_LEASH, leash.encode())
-        util.say("%s: the leash is on: when the rings of its site are gone for a while it restarts locked" % host.name)
+        util.say("%s: the leash is on: when the Tang servers of its site are gone for a while it reboots locked" % host.name)
     elif b"removed" in remote.run(tgt, REMOVE_LEASH):
         util.say("%s: the leash is off" % host.name)
     if coreos and not host.cfg["unlock"].get("ssh") and b"updated" in remote.run(tgt, RING_TIMEOUTS_COREOS):
-        util.say("%s: the unlock at boot gives a silent ring seconds, not minutes, from the next boot on" % host.name)
+        util.say("%s: the unlock at boot gives a silent Tang server seconds, not minutes, from the next boot on" % host.name)
     if host.cfg["unlock"].get("ssh"):
         _initramfs_ssh(host, tgt, servers)
         if coreos:
@@ -1098,7 +1098,7 @@ def _listing(host, tgt, key):
 def _rebind(host, tgt, key, wanted_tree, force=False):
     listing = _listing(host, tgt, key)
     if not listing.startswith("device "):
-        raise KiwiError("%s: no disk on the machine opens with the key on record" % host.name)
+        raise KiwiError("%s: no disk on the machine opens with the LUKS password on record" % host.name)
     dev = listing.split()[1]
     now = _bound(listing)
     if _bound_sigs(listing) == [_sig(wanted_tree)] and not force:
@@ -1107,9 +1107,9 @@ def _rebind(host, tgt, key, wanted_tree, force=False):
     data = "%s\n%s\n%s\n%s\n" % (key, dev, json.dumps(wanted_tree, separators=(",", ":")), old)
     remote.run(tgt, BIND_SCRIPT, data.encode())
     sw = switch_ring(host)
-    util.say("%s: its disk is unlocked by %d of %s%s; its key stays for the console"
+    util.say("%s: its disk is unlocked by %d of the Tang servers %s%s; its LUKS password stays for the console"
              % (host.name, int(host.cfg["unlock"].get("threshold") or 1), ", ".join(host.cfg["unlock"]["rings"]),
-                " and its own ring %s (switched on and off)" % sw if sw else ""))
+                " and its own Tang server %s (automated unlocking on and off)" % sw if sw else ""))
     return True
 
 
@@ -1134,8 +1134,8 @@ def locked_advice(host, fleet_path):
                if r in servers and not isinstance(servers[r][0], OperatorRing)]
     except (KiwiError, KeyError, AttributeError, TypeError):
         pass
-    return ("the machines that open it do not answer%s. Switch one of them on and it opens by itself within a minute; "
-            "or type the key in secrets/luks/%s.key at its screen"
+    return ("the machines that unlock it are unreachable%s. Power one of them on and it unlocks automatically within a minute; "
+            "or type the LUKS password in secrets/luks/%s.key at its console"
             % (": " + ", ".join(who) if who else "", host.name))
 
 
@@ -1148,13 +1148,13 @@ def _forward(host, servers, ring=None):
     """(ring, what ssh -R needs) for a ring this operator's machine can reach."""
     name, inside = forwarded_ring(host, ring)
     if name not in servers:
-        raise KiwiError("no host of this fleet serves the ring %s" % name)
+        raise KiwiError("no machine of this network runs the Tang server %s" % name)
     server, port = servers[name]
     if isinstance(server, OperatorRing):
         return name, "127.0.0.1:%d:127.0.0.1:%d" % (inside, server.start())
     ring_at = next((a for a in remote.addresses(server) if remote._answers(a, port)), None)
     if not ring_at:
-        raise KiwiError("the ring %s on %s does not answer from this machine" % (name, server.name))
+        raise KiwiError("the Tang server %s on %s does not answer from this controller" % (name, server.name))
     return name, "127.0.0.1:%d:%s:%d" % (inside, ring_at, port)
 
 
@@ -1163,9 +1163,9 @@ def forwarded_ring(host, ring=None):
     via = host.cfg["unlock"].get("via") or {}
     choices = _forwarded_rings(host)
     if ring and ring not in choices:
-        raise KiwiError("%s: unlock.via does not forward the ring %s to 127.0.0.1" % (host.name, ring))
+        raise KiwiError("%s: unlock.via does not forward the Tang server %s to 127.0.0.1" % (host.name, ring))
     if not choices:
-        raise KiwiError("%s: this computer cannot open it (no ring of it is forwarded, unlock.via): %s"
+        raise KiwiError("%s: this controller cannot unlock it (none of its Tang servers is forwarded, unlock.via): %s"
                         % (host.name, locked_advice(host, host.fleet.path)))
     name = ring or choices[0]
     return name, urllib.parse.urlsplit(str(via[name])).port
@@ -1211,9 +1211,9 @@ def _as_new_installation(host, address, port, runner):
     which opens the old installation's disk, never goes to a host that cannot prove which it is."""
     once = luks.one_time_key(host)
     if not once:
-        raise KiwiError("%s: its initramfs at %s shows a host key that is not on record and there is no one-time key "
-                        "(%s) for a new installation: if it was reinstalled, build its ISO again" % (host.name, address, luks.once_file(host)))
-    util.say("%s: its initramfs shows a host key that is not on record: a new installation, it gets the one-time key"
+        raise KiwiError("%s: its initramfs at %s shows an SSH host key that is not on record and there is no one-time LUKS "
+                        "password (%s) for a new installation: if it was reinstalled, build its install media again" % (host.name, address, luks.once_file(host)))
+    util.say("%s: its initramfs shows an SSH host key that is not on record: a new installation, it gets the one-time LUKS password"
              % host.name)
     with tempfile.TemporaryDirectory() as d:
         argv = (["ssh", "-o", "UserKnownHostsFile=%s" % os.path.join(d, "known_hosts"), "-o", "StrictHostKeyChecking=accept-new",
@@ -1236,10 +1236,10 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
     """The disk's key, handed to the initramfs over SSH, for when no ring can help. It goes
     on stdin without a line end: Debian passes stdin to cryptsetup as it is."""
     if not debian_like(host):
-        raise KiwiError("%s: typing the key over SSH is built for Debian; on %s use the console" % (host.name, host.target))
+        raise KiwiError("%s: typing the LUKS password over SSH is built for Debian; on %s use the console" % (host.name, host.target))
     key = luks.current_key(host) or luks.one_time_key(host)
     if not key:
-        raise KiwiError("%s: the disk's key is not on record (secrets/luks/%s.key)" % (host.name, host.name))
+        raise KiwiError("%s: its LUKS password is not on record (secrets/luks/%s.key)" % (host.name, host.name))
     addresses = [address] if address else remote.addresses(host)
     sshport = port or ssh_port(host)
     deadline, last = clock() + timeout, ""
@@ -1263,7 +1263,7 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
             if "Timeout reached" in said[0] and _goes_away(a, sshport, clock, sleep):
                 util.say("%s: the disk is open; the machine goes on booting" % host.name)
                 return True
-            raise KiwiError("%s: the initramfs did not take the key (%s) — it counts tries; see the console before trying again" % (host.name, said[0]))
+            raise KiwiError("%s: the initramfs did not take the LUKS password (%s) — it counts tries; see the console before trying again" % (host.name, said[0]))
         sleep(3)
     raise KiwiError("%s: no initramfs answered within %d s%s" % (host.name, timeout, " (ssh: %s)" % last if last else ""))
 
@@ -1273,7 +1273,7 @@ def open_disk(host, servers, ring=None, address=None, port=None, timeout=300, ru
     is when the initramfs and its SSH server go away. The machine learns nothing it can
     use, and needs no key or tunnel of its own on the unencrypted boot partition."""
     name, forward = _forward(host, servers, ring)
-    util.say("%s: waiting for its initramfs; forwarding the ring %s" % (host.name, name))
+    util.say("%s: waiting for its initramfs; forwarding the Tang server %s" % (host.name, name))
     addresses = [address] if address else remote.addresses(host)
     sshport = port or ssh_port(host)
     options = ["-p", str(sshport), "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
@@ -1289,8 +1289,8 @@ def open_disk(host, servers, ring=None, address=None, port=None, timeout=300, ru
             r = runner(_initramfs_ssh_argv(host, a, options, command), stdin=subprocess.DEVNULL, capture_output=True)
             if _key_not_on_record(r):
                 # with a ring, a machine that cannot prove which it is could open the real one's disk
-                raise KiwiError("%s: its initramfs at %s shows a host key that is not on record, so no ring goes to it. "
-                                "A reinstalled machine opens with kiwi-server unlock %s %s --manual until its first apply"
+                raise KiwiError("%s: its initramfs at %s shows an SSH host key that is not on record, so no Tang server is forwarded to it. "
+                                "A reinstalled machine unlocks with kiwi-server unlock %s %s --manual until its first apply"
                                 % (host.name, a, os.path.basename(host.fleet.path), host.name))
             if r.returncode == 255:
                 last = _last_words(r)
@@ -1309,7 +1309,7 @@ def _way(host):
     if host.target == "coreos-ram":
         return "in RAM"
     if cfg.get("rings"):
-        return "by a person (auto-unlock off)" if cfg.get("opens") == "by-a-person" else "by itself"
+        return "by a person (automated unlocking off)" if cfg.get("opens") == "by-a-person" else "by itself"
     d = host.cfg.get("debian") or {}
     if host.target == "debian" and (d.get("encrypt") or d.get("partitioning") == "crypto"):
         return "by a person"            # encrypted, no ring: its key at the screen or over SSH
@@ -1360,7 +1360,7 @@ def picture(fleet, roles, ms):
             if server is None:
                 path = "nobody serves it"
             elif isinstance(server, OperatorRing):
-                path = "the computer with kiwi-server, by hand"
+                path = "the controller with kiwi-server, by hand"
             elif r in forwarded:
                 own = any(op is server and ring == r for op, ring, _v, _p in openers(h, servers))
                 path = "a tunnel %s opens" % ("its own machine or the control node" if own and control is not None
@@ -1371,7 +1371,7 @@ def picture(fleet, roles, ms):
             elif one_lan(h, server):
                 path = "the LAN"
             else:
-                path = "the master's relay"
+                path = "the master's Tang port forward"
             rings.append({"ring": r, "server": getattr(server, "name", None) if not isinstance(server, OperatorRing)
                           else "operator", "path": path})
         sw = switch_ring(h)

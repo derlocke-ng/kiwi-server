@@ -19,7 +19,7 @@ def plan(fleet, roles, ms, mesh=None, domain=None):
     """{from, to, problems, warnings, machines, groups, devices, partners, secrets, pins, disks,
     certs, ca, people}: what a move would change. Nothing is touched."""
     if not mesh and not domain:
-        raise KiwiError("move to what? --mesh 10.X.0.0/16 and/or --domain D")
+        raise KiwiError("renumber to what? --vpn-subnet 10.X.0.0/16 and/or --domain D")
     old_mesh, old_domain = _mesh(fleet), str(fleet.defaults.get("domain") or "home")
     problems, warnings, people = [], [], []
     new_mesh = None
@@ -27,11 +27,11 @@ def plan(fleet, roles, ms, mesh=None, domain=None):
         try:
             new_mesh = ipaddress.ip_network(str(mesh), strict=True)
         except ValueError:
-            raise KiwiError("--mesh %s is not a network like 10.42.0.0/16" % mesh)
+            raise KiwiError("--vpn-subnet %s is not a network like 10.42.0.0/16" % mesh)
         if new_mesh.version != 4 or not new_mesh.is_private or new_mesh.prefixlen != 16:
-            problems.append("the mesh must be a private IPv4 /16, like 10.42.0.0/16")
+            problems.append("the VPN subnet must be a private IPv4 /16, like 10.42.0.0/16")
         if str(new_mesh) == old_mesh:
-            problems.append("the mesh is %s already" % old_mesh)
+            problems.append("the VPN subnet is %s already" % old_mesh)
     if domain:
         domain = str(domain).strip().strip(".").lower()
         advice = config.domain_advice(domain)
@@ -87,16 +87,16 @@ def plan(fleet, roles, ms, mesh=None, domain=None):
             if net.overlaps(new_mesh):
                 hit.setdefault(str(net), []).append(name)
         for net, names in sorted(hit.items()):
-            problems.append("the network at home %s (%s) overlaps %s" % (net, ", ".join(names), new_mesh))
+            problems.append("the LAN %s (%s) overlaps %s" % (net, ", ".join(names), new_mesh))
         for gname, g in sorted(((fleet.defaults.get("lan") or {}).get("groups") or {}).items()):
             try:
                 if ipaddress.ip_network(str((g or {}).get("subnet")), strict=False).overlaps(new_mesh):
-                    problems.append("the home network's group %s (%s) overlaps %s" % (gname, g["subnet"], new_mesh))
+                    problems.append("the LAN group %s (%s) overlaps %s" % (gname, g["subnet"], new_mesh))
             except ValueError:
                 pass
         for pname, p in sorted(partners.items()):
             if str(p.get("mesh")) == str(new_mesh):
-                people.append("%s has the mesh %s too: the link would be translated (as now for a partner of one mesh)" % (pname, new_mesh))
+                people.append("%s has the VPN subnet %s too: the link would be translated (as now for a linked network with the same VPN subnet)" % (pname, new_mesh))
         if devices:
             people.append("every phone and laptop on the VPN gets a new config once (a new QR code): %d of them" % len(devices))
     if partners:
@@ -141,10 +141,10 @@ def say(p, out=print):
     f, t = p["from"], p["to"]
     head = []
     if t["mesh"]:
-        head.append("mesh %s -> %s" % (f["mesh"], t["mesh"]))
+        head.append("VPN subnet %s -> %s" % (f["mesh"], t["mesh"]))
     if t["domain"]:
         head.append("domain .%s -> .%s" % (f["domain"], t["domain"]))
-    out("A move of this network: %s. Nothing is changed by this plan." % ", ".join(head))
+    out("Renumbering this network: %s. Nothing is changed by this preview." % ", ".join(head))
     for m in p["machines"]:
         bits = []
         if m.get("mesh"):
@@ -156,7 +156,7 @@ def say(p, out=print):
             bits.append("%d generated password(s) kept as they are (pinned first)" % n)
         d = next((x for x in p["disks"] if x["name"] == m["name"]), None)
         if d and t["domain"]:
-            bits.append("data disk key(s) for %s kept" % ", ".join(d["mounts"]))
+            bits.append("data disk LUKS password(s) for %s kept" % ", ".join(d["mounts"]))
         if bits:
             out("  %s: %s" % (m["name"], "; ".join(bits)))
     for g in p["groups"]:
@@ -171,4 +171,4 @@ def say(p, out=print):
     for x in p["problems"]:
         out("Not possible: %s" % x)
     if not p["problems"]:
-        out("The move itself is not built yet: this is what it would do.")
+        out("Renumbering itself is not built yet: this is what it would do.")

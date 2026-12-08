@@ -81,7 +81,7 @@ def _mesh_address_from_wireguard(host, module_files, where):
         host.role_settings["vpn_ip"] = addr
     elif vpn_ip != addr:
         host.warnings.append("%s: vpn_ip is %s but the WireGuard config's Address is %s — "
-                             "mesh traffic for this host arrives at %s" % (where, vpn_ip, addr, addr))
+                             "VPN traffic for this machine arrives at %s" % (where, vpn_ip, addr, addr))
 
 
 def _warn(host, msg):
@@ -159,7 +159,7 @@ def resolve_settings(role, host, modset=None):
             # custom WireGuard is the mesh's config; a provider's own .ovpn (Riseup, say) is an exit
             if exit_only and provider == "custom" and vtype != "openvpn":
                 raise KiwiError("%s: vpn is false, so its vpn-client can only be a commercial VPN's (an exit for Tor "
-                                "or downloads: vpn_provider mullvad, protonvpn, …), not the mesh's" % where)
+                                "or downloads: vpn_provider mullvad, protonvpn, …), not the network's own VPN" % where)
             if not exit_only:
                 wanted = [m for m in wanted if m != "vpn-client"]
         # a node whose sites strangers reach bans who keeps failing at them: fail2ban comes with it
@@ -218,7 +218,7 @@ def _home_address_as_mesh(host, where):
     net = (getattr(host, "cfg", None) or {}).get("network") or {}
     addr = str(net.get("address") or "")
     if net.get("dhcp", True) or not addr:
-        raise KiwiError("%s: vpn is false, so its services answer at its address at home: give it a fixed one "
+        raise KiwiError("%s: vpn is false, so its services answer at its LAN address: give it a static IP address "
                         "(network: { dhcp: false, address: 192.168.1.30/24 })" % where)
     try:
         iface = ipaddress.ip_interface(addr if "/" in addr else addr + "/24")

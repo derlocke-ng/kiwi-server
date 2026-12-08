@@ -244,7 +244,8 @@ def answers():
     master = next(w for w in said if w["host"] == "sorbet")
     master["facts"] = dict(master["facts"], opened={"kiwi2": ["git.damson", "cloud.damson", "crumble:22"]},
                            partner_masters={"kiwi2": "crumble.internal"})
-    linked = [{"name": "kiwi2", "mesh": "10.10.0.0/16", "exit": False, "internet": False, "shared": 2, "reach": ["cloud.papaya", "git.medlar"]}]
+    linked = [{"name": "kiwi2", "mesh": "10.10.0.0/16", "domain": "internal", "exit": False, "internet": False, "shared": 2,
+               "reach": ["cloud.papaya", "git.medlar"]}]
     sources = [{"name": "kiwi-modules-personal", "url": "https://github.com/someone/kiwi-modules-personal",
                 "commit": "d8464b8b8ffbe0ba9848fe1e2009c0e6f252204f", "tag": "v0.1.0", "modules": ["smartfritz"]}]
     if os.environ.get("KIWI_PREVIEW_MANY"):

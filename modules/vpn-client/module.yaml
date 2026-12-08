@@ -2,7 +2,7 @@ schema_version: "1.0"
 
 module:
   name: vpn-client
-  title: VPN connection
+  title: VPN client (gluetun)
   version: 1.1.1
   description: "gluetun — the tunnel every node hangs off: to the master (custom WireGuard config) or to a commercial VPN (the master's exit)"
   category: core
@@ -69,15 +69,16 @@ host_integration:
 
 settings:
   - key: vpn_provider
-    label: Provider
-    help: "custom = a WireGuard config file (a node joining the master); or a gluetun provider name — mullvad, protonvpn, airvpn, ivpn, windscribe, … (the master's exit)."
+    label: VPN provider
+    help: "custom = a WireGuard config file (a node's VPN peer on the master); or a gluetun provider name — mullvad, protonvpn, airvpn, ivpn, windscribe, … (the master's exit)."
     default: custom
   - key: keepalive
     type: int
     label: Keepalive (seconds)
-    help: "How often the tunnel says it is there. A restarted master knows where a node is only from its next one. 0: 10 for a master of the fleet (custom), 25 for a provider."
+    help: "How often the tunnel says it is there. A restarted master knows where a node is only from its next one. 0: 10 for a master of the network (custom), 25 for a provider."
     default: 0
   - key: vpn_type
+    label: VPN type
     type: enum
     options: [wireguard, openvpn]
     help: "wireguard for a custom config and most providers. openvpn only for a provider without WireGuard; its login then goes in extra_env (OPENVPN_USER, OPENVPN_PASSWORD)."
@@ -85,7 +86,7 @@ settings:
   - key: wireguard_config
     type: file
     label: WireGuard config file
-    help: "For provider custom: the client config issued by the master's wg-easy — it holds the private key and endpoint. Embedded into the role script. Empty: secrets/<hostname>.conf when that exists, which is where `kiwi-server enroll <host>` puts it."
+    help: "For provider custom: the WireGuard config issued by the master's wg-easy — it holds the private key and endpoint. Embedded into the role script. Empty: secrets/<hostname>.conf when that exists, which is where `kiwi-server enroll <machine>` puts it."
     placeholder: secrets/sh3.home.conf
     fallback_file: "secrets/{hostname}.conf"
   - key: openvpn_config
@@ -102,7 +103,7 @@ settings:
     help: "The Address line of the same config, its IPv4 part, e.g. 10.66.1.2/32. Not needed for protonvpn and nordvpn."
   - key: wireguard_preshared_key
     type: secret
-    label: WireGuard preshared key
+    label: WireGuard pre-shared key
     help: "The PresharedKey line of the same config: airvpn and windscribe need it; custom when its config has one."
   - key: wireguard_public_key
     group: Advanced
@@ -122,7 +123,7 @@ settings:
     label: Server cities
     help: "VPN providers: narrow it to cities, e.g. Frankfurt. Comma separated."
   - key: reconnect
-    label: Connect anew every day at
+    label: Daily reconnect
     help: "A time like 07:00: the VPN client connects anew every day then (kiwi-stack vpn-restart; what runs in its network follows it, a few seconds without a tunnel). With server_countries or server_cities, a provider gives a random server of those at every connect: another exit every day. Empty: only when it has to."
     default: ""
   - key: server_hostnames
@@ -137,12 +138,12 @@ settings:
     default: 0
   - key: dot_providers
     label: DNS-over-TLS provider
-    help: "gluetun resolves through DNS-over-TLS to this provider (cloudflare, google, quad9, …). On a master this is where the whole network's lookups end up, through the exit tunnel. Cloudflare answers every name and passes nothing about the asker on. Google answers every name too, but tells the sites' name servers the subnet the question came from (ECS): the exit's, which shows a VPN to a site you visit over your home line. quad9 leaves out names it holds to be malicious, which blocks more than your own blocklist does."
+    help: "gluetun resolves through DNS-over-TLS to this provider (cloudflare, google, quad9, …). On a master this is where the whole network's lookups end up, through the exit tunnel. Cloudflare answers every name and passes nothing about the asker on. Google answers every name too, but tells the websites' name servers the subnet the question came from (ECS): the exit's, which shows a VPN to a website you visit over your home line. quad9 leaves out names it holds to be malicious, which blocks more than your own blocklist does."
     default: cloudflare
   - key: vpn_input_ports
     group: Advanced
     label: Ports allowed in from the tunnel
-    help: "Comma separated. Ports 80 and 443 are added automatically when a module is reachable at the mesh address."
+    help: "Comma separated. Ports 80 and 443 are added automatically when an app is reachable at the VPN address."
     default: ""
   - key: outbound_subnets
     group: Advanced
@@ -152,46 +153,46 @@ settings:
   - key: published_ports
     group: Advanced
     type: list
-    label: Published host ports
-    help: "host:container pairs published on the VPN client (so on the services sharing its namespace), e.g. 3129:3129."
+    label: Published ports
+    help: "host:container pairs published on the VPN client (so on the containers sharing its namespace), e.g. 3129:3129."
     default: []
   - key: extra_dnat_rules
     group: Advanced
     type: list
     label: Extra DNAT rules
-    help: "port/proto:destination[:port] — forwards mesh traffic for the node's mesh address, e.g. 2224/tcp:172.128.0.251:22; a range as 27000-27100/udp:172.128.0.200 (the ports stay as they are). The reverse proxy's 80/443 are automatic."
+    help: "port/proto:destination[:port] — forwards VPN traffic for the node's VPN address, e.g. 2224/tcp:172.128.0.251:22; a range as 27000-27100/udp:172.128.0.200 (the ports stay as they are). The reverse proxy's 80/443 are automatic."
     default: []
   - key: mesh_ssh
     type: bool
-    label: SSH over the mesh
-    help: "On a node: port 22 of its mesh address goes to the machine's sshd, so the control node and admin devices reach it from anywhere in the VPN, also when its LAN address changes. Keys only, as everywhere. Not on a master (its sshd is on the host)."
+    label: SSH over the VPN
+    help: "On a node: port 22 of its VPN address goes to the machine's sshd, so the control node and admin devices reach it from anywhere in the VPN, also when its LAN address changes. Keys only, as everywhere. Not on a master (its SSH server is on the machine)."
     default: true
   - key: ssh_port
     type: int
-    label: The host's SSH port
-    help: "Where mesh SSH ends on the machine; follows admin.ssh_port."
+    label: The machine's SSH port
+    help: "Where SSH over the VPN ends on the machine; follows admin.ssh_port."
     default: 22
   - key: standby_endpoints
     type: list
     group: Advanced
-    label: The master and its standbys
-    help: "address:WireGuard port:SSH port of the master, then of each standby. kiwi-server fills it in for a node whose master has a standby (docs/design/standby.md): the tunnel moves to the next one after three minutes without the master, and back once the master's machine has answered for ten."
+    label: The master and its standby masters
+    help: "address:WireGuard port:SSH port of the master, then of each standby master. kiwi-server fills it in for a node whose master has a standby master (docs/design/standby.md): the tunnel moves to the next one after three minutes without the master, and back once the master's machine has answered for ten."
     default: []
   - key: endpoint_named
     type: bool
     group: Advanced
     label: The master is named
-    help: "kiwi-server sets it for a node whose client config names its master (a dynamic DNS name) instead of giving an address. gluetun takes only an address, so kiwi-stack resolves the name on the machine before the VPN client starts and whenever it changes, and the VPN client reads the config written with it (wg0.resolved.conf)."
+    help: "kiwi-server sets it for a node whose WireGuard config names its master (a dynamic DNS name) instead of giving an address. gluetun takes only an address, so kiwi-stack resolves the name on the machine before the VPN client starts and whenever it changes, and the VPN client reads the config written with it (wg0.resolved.conf)."
     default: false
   - key: standby_ping
     group: Advanced
-    label: The master's mesh address
-    help: "What the switch pings through the tunnel to see that it works (with standby_endpoints)."
+    label: The master's VPN address
+    help: "What the failover pings through the tunnel to see that it works (with standby_endpoints)."
     default: ""
   - key: mss_clamp
     type: bool
     label: Clamp TCP MSS to the tunnel
-    help: "Sets the MSS of every TCP connection forwarded through the VPN client to wg_mtu - 40, both ways, so no segment is bigger than the tunnel carries. On by default on a master (its role) and on a node with the gateway module: LAN clients routed through it advertise MSS 1460."
+    help: "Sets the MSS of every TCP connection forwarded through the VPN client to wg_mtu - 40, both ways, so no segment is bigger than the tunnel carries. On by default on a master (its role) and on a node with the gateway app: LAN hosts routed through it advertise MSS 1460."
     default: false
   - key: extra_env
     type: map
@@ -201,5 +202,5 @@ settings:
     default: {}
   - key: image
     group: Advanced
-    help: "The container image this module runs, pinned by tag. Change it to try another version or to pin a newer one."
+    help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one."
     default: docker.io/qmcgaw/gluetun:v3

@@ -78,11 +78,11 @@ def after_apply(host, tgt, runner=None):
     try:
         seen = parse(run(tgt, (WOL_ON if wol else WOL_OFF) + "; " + LEARN).decode(errors="replace"))
     except KiwiError as e:
-        util.warn("%s: its card was not looked at (Wake-on-LAN): %s" % (host.name, e))
+        util.warn("%s: its network interface was not checked (Wake-on-LAN): %s" % (host.name, e))
         return
     remember(host.fleet, host.name, seen)
     if wol and seen.get("wol") and "g" not in seen["wol"]:
-        util.warn("%s: its card %s does not wake on a magic packet yet (Wake-on: %s): the setting takes at its next "
+        util.warn("%s: its network interface %s does not wake on a magic packet yet (Wake-on: %s): the setting takes at its next "
                   "start; some machines also need it switched on in their firmware" % (host.name, seen["card"], seen["wol"]))
 
 

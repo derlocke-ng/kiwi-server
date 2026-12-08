@@ -25,6 +25,9 @@ STATES = (
     ("ok", "OK", "OK", "ok"),
 )
 WORDS = {k: one for k, one, _many, _level in STATES}
+# the words of before (8 Dec 2026): a filter saved with one of them still finds its machines
+WORDS_BEFORE = {"bad": "has a problem", "down": "not reachable", "unlock": "waits for unlock", "warn": "wants a look",
+                "new": "not set up yet", "unknown": "not checked yet", "ok": "fine"}
 LEVEL = {k: level for k, _one, _many, level in STATES}
 KEYS = ("state", "site", "part", "role")
 ALIAS = {"app": "part"}       # an app is what runs on a machine (the word list of 8 Dec 2026); part: stays
@@ -35,7 +38,7 @@ MASTERS = "Masters"
 # what a machine is, in words: the page and the app say the same
 # what kind of machine it is, in the project's own words (the owner, 2 Dec 2026: "Master is named
 # Master … but nodes are called Home server (node); why not just call it what it is, a node")
-KIND = {"master": "Master", "node": "Node", "node-gw": "Gateway node", "node-cloud": "Node (cloud)", "bare": "Bare machine"}
+KIND = {"master": "Master", "node": "Node", "node-gw": "Gateway node", "node-cloud": "Node (Files and passwords)", "bare": "Bare machine"}
 
 
 def kind(role, standby_of=""):
@@ -73,8 +76,8 @@ def product_name(name, title=""):
 # People's computers (`clients:`) in the Machines table, at the site they stand at, under its
 # machines: what they are, whether they are on, their system. What is done with one is under Devices.
 DESKTOP_STATE = {"on": ("on", "ok"), "away": ("away", "dim"), "never": ("not joined", "dim")}     # API values: the Kiwi app reads them
-# what the pages show for them (the word list of 8 Dec 2026)
-DESKTOP_WORDS = {"on": "Reporting", "away": "Away", "not joined": "Not enrolled"}
+# what the page and the Kiwi Server app show for them (the word list of 8 Dec 2026)
+DESKTOP_WORDS = {"on": "reporting", "away": "away", "not joined": "not enrolled"}
 ELSEWHERE = "elsewhere"     # a place no machine of the network stands at (a laptop on the road)
 
 
@@ -94,7 +97,7 @@ def desktops(clients, reports=None, why=""):
             words, level = DESKTOP_STATE.get(report.get("state"), (str(report.get("state") or "?"), "dim"))
         out.append({"name": name, "kind": "Managed desktop" if block.get("kind") == "managed" else "Desktop",
                     "state": words, "level": level, "system": str(facts.get("os") or ""), "place": str(facts.get("place") or ""),
-                    "line": why if report is None else "VM host %s" % report["box_of"] if report.get("box_of") else ""})
+                    "line": why if report is None else "runs on the VM host %s" % report["box_of"] if report.get("box_of") else ""})
     return out
 
 
@@ -148,19 +151,19 @@ def desk_settings(block, managed=None, mode=None, rings=None, network_rings=()):
     b.pop("killswitch_modes", None)         # no longer read: only a managed computer is restricted
     if b.get("kind") != "managed":
         if mode not in (None, "", "auto"):
-            raise KiwiError("the kill switch of a person's own computer is theirs: the network sets it on a managed desktop")
+            raise KiwiError("the kill switch of an unmanaged desktop is its person's: the network sets it on a managed desktop")
         b.pop("killswitch_mode", None)
     elif mode is not None:
         if mode in ("", "auto", "full"):    # full: a managed desktop's own
             b.pop("killswitch_mode", None)
         elif mode not in KILLSWITCH:
-            raise KiwiError("the kill switch's mode is %s" % ", ".join(KILLSWITCH))
+            raise KiwiError("the kill switch's mode is full (full tunnel), network (split tunnel) or off")
         else:
             b["killswitch_mode"] = mode
     if rings is not None:
         bad = [r for r in rings if r not in network_rings]
         if bad:
-            raise KiwiError("no ring called %s in this network" % ", ".join(bad))
+            raise KiwiError("no Tang server called %s in this network" % ", ".join(bad))
         u = dict(b.get("unlock") or {}) if isinstance(b.get("unlock"), dict) else {}
         if rings:
             u["rings"] = [r for r in network_rings if r in rings]
@@ -198,7 +201,7 @@ def desk_install(block, **changes):
             inst.pop(key, None)
             continue
         if key == "system" and value not in clientiso.SYSTEMS:
-            raise KiwiError("its system is one of %s" % ", ".join(sorted(clientiso.SYSTEMS)))
+            raise KiwiError("its operating system is one of %s" % ", ".join(sorted(clientiso.SYSTEMS)))
         if key == "keymap" and not re.fullmatch(r"[a-z0-9-]{2,24}", value):
             raise KiwiError("its keyboard is a layout's short name, like us, de or fr")
         if key == "timezone" and not re.fullmatch(r"[A-Za-z0-9_+-]{1,32}(/[A-Za-z0-9_+-]{1,32}){0,2}", value):
@@ -206,19 +209,19 @@ def desk_install(block, **changes):
         if key == "lang" and not re.fullmatch(r"[a-z]{2,3}_[A-Z]{2}(\.UTF-8)?", value):
             raise KiwiError("its language is one like en_US.UTF-8 or de_DE.UTF-8")
         if key == "disk" and value != "all" and not re.fullmatch(r"/dev/(disk/by-id/)?[A-Za-z0-9._:-]{2,80}", value):
-            raise KiwiError("its disk is all (every disk of the computer) or one device, like /dev/nvme0n1")
+            raise KiwiError("its disk is all (every disk of the desktop) or one device, like /dev/nvme0n1")
         if key == "disk_key" and value not in ("network", "own"):
-            raise KiwiError("its LUKS password is the network's (network) or its person's (own)")
+            raise KiwiError("its LUKS password is network-managed (network) or user-set (own)")
         if key == "network":
             if value != "dhcp":
                 if not isinstance(value, dict) or not re.fullmatch(_IP + r"/\d{1,2}", str(value.get("address") or "")) \
                         or not re.fullmatch(_IP, str(value.get("gateway") or "")):
-                    raise KiwiError("its network is dhcp, or a fixed address with its router: 192.168.1.40/24 and 192.168.1.1")
+                    raise KiwiError("its network is dhcp, or a static IP address with its default gateway: 192.168.1.40/24 and 192.168.1.1")
                 dns = value.get("dns") or []
                 if isinstance(dns, str):
                     dns = [x for x in re.split(r"[\s,]+", dns) if x]
                 if not all(re.fullmatch(_IP, str(x)) for x in dns):
-                    raise KiwiError("its name servers are addresses, like 192.168.1.1")
+                    raise KiwiError("its DNS servers are addresses, like 192.168.1.1")
                 value = {"address": value["address"], "gateway": value["gateway"], **({"dns": list(dns)} if dns else {})}
         if key == "wifi":
             if not isinstance(value, dict) or not value.get("ssid"):
@@ -231,7 +234,7 @@ def desk_install(block, **changes):
             value = {"ssid": ssid, **({"password": pw} if pw else {})}
         if key == "admin_key":
             if "\n" in value or not re.match(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) [A-Za-z0-9+/=]+( [^\"]*)?$", value):
-                raise KiwiError("the IT department's key is one SSH public key, like ssh-ed25519 AAAA… it@company")
+                raise KiwiError("the admin SSH key is one SSH public key, like ssh-ed25519 AAAA… it@company")
         if key not in ("system", "keymap", "timezone", "lang", "disk", "disk_key", "network", "wifi", "admin_key"):
             raise KiwiError("a desktop's install has no setting %s" % key)
         inst[key] = value
@@ -353,13 +356,9 @@ def parse(q):
     return f
 
 
-# the words before the word list of 8 Dec 2026: a filter kept in a bookmark still finds its machines
-OLD_WORDS = {"bad": "has a problem", "down": "not reachable", "unlock": "waits for unlock", "warn": "wants a look",
-             "new": "not set up yet", "unknown": "not checked yet", "asleep": "asleep", "ok": "fine"}
-
-
 def _state_is(key, value):
-    return value == key or any(value in slug(w).split("-") or value == slug(w) for w in (WORDS[key], OLD_WORDS.get(key, "")) if w)
+    return value == key or any(value in slug(w).split("-") or value == slug(w)
+                               for w in (WORDS[key], WORDS_BEFORE.get(key, WORDS[key])))
 
 
 def match(m, f, titles=None):

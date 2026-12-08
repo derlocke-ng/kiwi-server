@@ -8,6 +8,12 @@
 {% if isolated_subnet %}{% set _ = all_groups.update({'isolated': {'subnet': isolated_subnet, 'reach': ['nodes'] + isolated_allow, 'peers': false}}) %}{% endif %}
 {% set host_ips = {} %}
 {% for ip, name in dns_records %}{% set _ = host_ips.update({name: ip, name.split('.')[0]: ip}) %}{% endfor %}
+{# what answers here besides the names, for the groups below: Tor's SOCKS port, Jabber, Pi-hole's own page #}
+{% set tor_cfg = module_config.get('tor') or {} %}
+{% set tor_port = ((tor_cfg.get('socks_bind') or '9050') | string).rpartition(':')[2] if has_tor and tor_cfg.get('network_mode') == 'vpn-server' else '' %}
+{% set tor_port = '9050' if tor_port and not tor_port.isdigit() else tor_port %}
+{% set dns_cfg = module_config.get('dns') or {} %}
+{% set pihole_port = (dns_cfg.get('web_port') or (8081 if (module_config.get('reverse-proxy') or {}).get('network_mode') == 'vpn-server' else 80)) | string if has_dns and dns_cfg.get('network_mode') == 'vpn-server' else '' %}
 # iptables-nft where the image has it: on an nf_tables host (Debian 13, Fedora) the
 # legacy xtables calls fail inside the container with "Permission denied" on every
 # table, the nft ones work — found on the first master (kiwi-server, problem 42)
@@ -35,6 +41,18 @@ iptables -A FORWARD -s {{ mesh_subnet }} -d {{ docker_subnet }} -j DROP
 {% set peers = g.get('peers', true) %}
 {% set internet = g.get('internet', true) %}
 {% set admin = g.get('admin', false) %}
+{# this master itself in the group's reach: all of it (all, its name, an address or a range holding its
+   mesh address) or single ports of it (gate:22) #}
+{% set mine = namespace(whole='all' in reach, ports=[]) %}
+{% for r in reach %}
+{% set rs = r | string %}
+{% set rhost, _, rport = rs.partition(':') %}
+{% set full = rhost if rhost.endswith('.' ~ domain) else rhost ~ '.' ~ domain %}
+{% if full == hostname or (host_ips.get(full) == server_ip and '.' not in full[:-(domain | length + 1)]) %}
+{% if not rport %}{% set mine.whole = true %}{% elif rport.isdigit() %}{% set _ = mine.ports.append(rport) %}{% endif %}
+{% elif not rport and rs is holding(server_ip) %}{% set mine.whole = true %}
+{% endif %}
+{% endfor %}
 
 # group {{ gname }} ({{ subnet }}): reach {{ reach | join(', ') if reach else 'nothing' }}; other clients {{ 'yes' if peers else 'no' }}; internet {{ 'yes' if internet else 'no' }}; admin pages {{ 'yes' if admin else 'no' }}
 # (before the wg0 accept-all below — iptables stops at the first match)
@@ -43,6 +61,21 @@ iptables -A FORWARD -s {{ subnet }} -d {{ server_ip }} -j ACCEPT
 iptables -A INPUT -i wg0 -s {{ subnet }} -p tcp --dport 51821 -j DROP
 iptables -A INPUT -i wg0 -s {{ subnet }} -p tcp --dport 80 -j DROP
 iptables -A INPUT -i wg0 -s {{ subnet }} -p tcp --dport 443 -j DROP
+{% endif %}
+{% if not mine.whole %}
+{# what of this master the group has: Tor is a way to the Internet; Jabber here is one of the apps (a group
+   with every app or every node used it before); the admin pages with the switch; the ports its reach names #}
+{% set open = ([tor_port] if tor_port and internet else []) + (['5222', '5223'] if has_xmpp and ('apps' in reach or 'nodes' in reach) else [])
+              + (['51821', '80', '443'] + ([pihole_port] if pihole_port else []) if admin else []) + mine.ports %}
+# this master itself, at each of its own addresses: answers, the names (DNS) and ping{{ (', and ' ~ (open | unique | join(', '))) if open else '' }}
+iptables -A INPUT -i wg0 -s {{ subnet }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+iptables -A INPUT -i wg0 -s {{ subnet }} -p udp --dport 53 -j ACCEPT
+iptables -A INPUT -i wg0 -s {{ subnet }} -p tcp --dport 53 -j ACCEPT
+iptables -A INPUT -i wg0 -s {{ subnet }} -p icmp --icmp-type echo-request -j ACCEPT
+{% for port in open | unique %}
+iptables -A INPUT -i wg0 -s {{ subnet }} -p tcp --dport {{ port }} -j ACCEPT
+{% endfor %}
+iptables -A INPUT -i wg0 -s {{ subnet }} -j DROP
 {% endif %}
 {% if not peers %}
 iptables -A FORWARD -p icmp --icmp-type echo-request -s {{ subnet }} -d {{ mesh_subnet }} -j DROP

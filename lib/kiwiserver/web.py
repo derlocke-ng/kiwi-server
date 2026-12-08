@@ -1655,6 +1655,7 @@ the people who run this network to open it.</div>
 <td>{% if s.uptime is none %}<span class="sm">not yet</span>{% else %}<span class="badge plain {{ "ok" if s.uptime >= 99 else "warn" if s.uptime >= 90 else "bad" }}">{{ "%.2f"|format(s.uptime) if s.uptime < 100 else "100" }} %</span>{% endif %}</td>
 <td class="wide">{% if s.ms is not none %}{{ s.ms }} <span class="sm">ms</span>{% else %}<span class="sm">–</span>{% endif %}</td></tr>{% endfor %}</tbody></table>
 <p class="muted small">90 days ago on the left, today on the right: green was available all day, yellow had gaps, red was down most of the day.</p>{% endif %}
+{% if linked %}{% include "shared.html" %}{% endif %}
 {% if games %}<h2 id="games">Game servers</h2>
 <div class="scroll"><table class="tbl"><thead><tr><th>Server</th><th>State</th><th class="wide">Where to connect</th></tr></thead><tbody>
 {% for g in games %}<tr><td><b>{{ g.title or g.name }}</b>{% if g.title %}<br><span class="sm">{{ g.name }}</span>{% endif %}</td>
@@ -1865,6 +1866,16 @@ a reboot closes it again. A thief with this machine's disk gets nothing readable
 <dt>NBDE</dt><dd>Network-Bound Disk Encryption: Clevis on each machine unlocks its LUKS disk at boot while its Tang servers answer.</dd></dl></div>
 {% endblock %}""",
 }
+
+# what each linked network shares with this one, on the status page: the rows of this network's own services
+TEMPLATES["shared.html"] = """{% for n in linked if n.services %}<h2>Shared by {{ n.network }}</h2>
+<p class="muted small">What {{ n.network }}, a linked network, shares with this one.</p>
+<table class="tbl"><thead><tr><th>Service</th><th>Now</th><th class="wide">The last 90 days</th><th>Worked</th><th class="wide">Answers in</th></tr></thead><tbody>
+{% for s in n.services %}<tr><td><b>{{ s.label }}</b>{% if s.about %}<br><span class="about">{{ s.about }}</span>{% endif %}<br><a class="sm" href="https://{{ s.site }}" rel="noopener">{{ s.site }}</a></td>
+<td>{% if s.ok is none %}<span class="badge plain">not checked here</span>{% else %}<span class="badge {{ "ok" if s.ok else "bad" }}">{{ "Up" if s.ok else "Down" }}</span>{% if s.since %}<br><span class="sm">for {{ age(now - s.since) }}</span>{% endif %}{% endif %}</td>
+<td class="wide"><div class="spark" role="img" aria-label="{{ s.label }}: each of the last 90 days">{% for b in s.bars %}<span class="{% if b.pct is none %}none{% elif b.pct >= 99.9 %}up{% elif b.pct >= 99 %}dip{% elif b.pct >= 90 %}part{% else %}down{% endif %}" style="height:{{ 100 if b.pct is none or b.pct >= 99.9 else [b.pct, 25]|max|int }}%" title="{{ b.day }}: {% if b.pct is none %}not checked{% else %}{{ "%.1f"|format(b.pct) }} % worked{% if b.ms is not none %}, {{ b.ms }} ms{% endif %}{% endif %}"></span>{% endfor %}</div></td>
+<td>{% if s.uptime is none %}<span class="sm">not yet</span>{% else %}<span class="badge plain {{ "ok" if s.uptime >= 99 else "warn" if s.uptime >= 90 else "bad" }}">{{ "%.2f"|format(s.uptime) if s.uptime < 100 else "100" }} %</span>{% endif %}</td>
+<td class="wide">{% if s.ms is not none %}{{ s.ms }} <span class="sm">ms</span>{% else %}<span class="sm">–</span>{% endif %}</td></tr>{% endfor %}</tbody></table>{% endfor %}"""
 
 
 # the fields every way of adding a device shares (addone.py): its group, with what that group may reach in
@@ -2340,6 +2351,40 @@ ANDROID_APPS = {"cloud": "com.nextcloud.client", "vault": "com.x8bit.bitwarden",
                 "authenticator": "", "git": "", "paste": ""}
 
 
+def shared_with_us(linked, hosts, state, now, cas=None):
+    """What each linked network shares with this one, in rows like this network's own services
+    (health.public): [{network, domain, ca, services: [{site, label, about, ok, since, bars, uptime, ms,
+    android}]}], one per network of `linked` (list --porcelain's). The names are what its DNS tells the
+    masters for this network's mesh (their facts' `opened`, docs/design/federation.md); only a service
+    (cloud.papaya), not a whole machine or a port, under its domain as this network reaches it. Whether it
+    works only where this network's checks know it (`state`), else None. `cas`: control.partner_cas():
+    a CA only where this network's devices may import it."""
+    from . import federation as fedmod
+    said = {}
+    for x in hosts or []:
+        for name, names in ((x.get("facts") or {}).get("opened") or {}).items():
+            if names is not None:           # None: it did not say
+                said.setdefault(name, names)
+    known = {s.get("site"): s for s in (state or {}).get("services") or []}
+    out = []
+    for n in linked or []:
+        dom, rows = str(n.get("domain") or ""), {}
+        for e in said.get(n["name"]) or []:
+            e = str(e).strip().lower()
+            if not dom or "." not in e or not all(fedmod.LABEL.fullmatch(p) for p in e.split(".")):
+                continue                    # a whole machine, a port, or not a name: nothing to open
+            site = "%s.%s" % (e, dom)
+            bars, uptime = healthmod.history(state or {}, site, now)
+            s = known.get(site) or {}
+            rows[site] = {"site": site, "label": healthmod.label(site), "about": healthmod.about(site), "ok": s.get("ok"),
+                          "since": s.get("since"), "bars": bars, "uptime": uptime,
+                          "ms": next((b["ms"] for b in reversed(bars) if b["ms"] is not None), None),
+                          "android": ANDROID_APPS.get(SITE_MODULE.get(e.split(".")[0], ""), "")}
+        out.append({"network": n["name"], "domain": dom, "ca": ((cas or {}).get(n["name"]) or {}).get("pem") or None,
+                    "services": sorted(rows.values(), key=lambda r: (r["label"], r["site"]))})
+    return out
+
+
 def ca_mark(pem):
     """The CA's mark: the first eight hex digits of its certificate's SHA-256, as an invite link ends
     with. A person compares it with what an app shows before trusting that app's network."""
@@ -2649,8 +2694,21 @@ def make_app(control: Control):
             one = {"name": machine, "state": (said or {}).get("state") or ("down" if said and not said.get("ok") else "unknown")}
             found = [g for g in found if g["machine"] == machine]
         return page("status.html", h=h, now=now, tor=tor_checks(), games=found, play_host=PLAY_HOST, one=one,
+                    linked=[] if one else linked_shares(now),
                     mark=ca_mark(control.ca_pem() or ""), stale=bool(h["checked"]) and now - h["checked"] > 45 * 60,
                     **status_frame(h, play=PLAY_HOST, games=bool(found)))
+
+    def linked_shares(now, ca=False):
+        """shared_with_us for this network: its linked networks, what the masters last heard each share,
+        and with `ca` each one's CA where this network's devices may import it."""
+        linked = (control.fleet_info() or {}).get("linked") or []
+        cas = {}
+        if linked and ca:
+            try:
+                cas = control.partner_cas()
+            except KiwiError:
+                pass
+        return shared_with_us(linked, (control.status() or {}).get("hosts"), control.health(), now, cas) if linked else []
 
     def registry(request, strangers=False, machine=""):
         """The network as a person on it uses it, as data for an app (kiwi-app's user side): its name,
@@ -2679,7 +2737,13 @@ def make_app(control: Control):
                               "uptime": x.get("uptime"), "onion": x.get("onion") or "",
                               "android": ANDROID_APPS.get(SITE_MODULE.get(x["site"].split(".", 1)[0], ""), "")}
                              for x in h["services"] if not x["site"].startswith("status.")],
-                "games": [{"name": g["name"], "title": g["title"], "address": g["address"], "state": g["state"]} for g in found]}
+                "games": [{"name": g["name"], "title": g["title"], "address": g["address"], "state": g["state"]} for g in found],
+                # what each linked network shares with this one, its services in the same fields
+                "linked": [] if strangers or one else [
+                    {"network": n["network"], "domain": n["domain"], "ca": n["ca"],
+                     "services": [{"label": x["label"], "about": x["about"], "url": "https://%s/" % x["site"], "ok": x["ok"],
+                                   "uptime": x["uptime"], "onion": "", "android": x["android"]} for x in n["services"]]}
+                    for n in linked_shares(now, ca=True)]}
 
     @app.get("/api/registry")
     def api_registry(request: Request, machine: str = ""):

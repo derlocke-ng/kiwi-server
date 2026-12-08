@@ -292,7 +292,7 @@ def live_butane(host):
 def coreos_iso(tc, host, ign_path, out_iso, cache_dir):
     disk = host.cfg.get("disk")
     if not disk:
-        raise KiwiError("%s: disk: is required to build an unattended ISO" % host.name)
+        raise KiwiError("%s: disk: is required to build its install media" % host.name)
     base = fcos_base_iso(tc, host.cfg["coreos"]["stream"], cache_dir)
     argv = ["coreos-installer", "iso", "customize", "--dest-ignition", ign_path]
     mid = media_id()
@@ -442,7 +442,7 @@ def update_md5sums(text, changed):
 
 def debian_iso(tc, host, preseed_path, files_dir, out_iso, base_iso, workdir):
     if not host.cfg.get("disk"):
-        raise KiwiError("%s: disk: is required to build an unattended ISO" % host.name)
+        raise KiwiError("%s: disk: is required to build its install media" % host.name)
     if os.path.isdir(workdir):
         shutil.rmtree(workdir)
     os.makedirs(workdir, mode=0o700)

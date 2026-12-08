@@ -435,6 +435,14 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         group = sys.argv[sys.argv.index("--group") + 1] if "--group" in sys.argv else ""
         print(json.dumps(phone_code(rest[1] if len(rest) > 1 else "phone", group)))
         sys.exit(0)
+    if what == "control" and sys.argv[2:3] == ["invites"]:     # control invites FLEET [--withdraw ID] --porcelain
+        now = time.time()
+        out = [{"id": "a1b2c3d4e5f6", "for": "annas-pixel", "by": "admin", "made": now - 120, "expires": now + 780, "phone": True},
+               {"id": "0f9e8d7c6b5a", "for": "work-laptop", "by": "admin", "made": now - 300, "expires": now + 600, "phone": False}]
+        if "--withdraw" in sys.argv:
+            out = [i for i in out if i["id"] != sys.argv[sys.argv.index("--withdraw") + 1]]
+        print(json.dumps({"invites": out}))
+        sys.exit(0)
     if what == "control" and sys.argv[2:3] == ["invite"]:  # control invite FLEET --porcelain
         print(json.dumps(invite()))
         sys.exit(0)

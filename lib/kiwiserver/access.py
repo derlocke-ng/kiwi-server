@@ -37,6 +37,9 @@ import re
 from .util import KiwiError
 
 FLAGS = ("peers", "internet", "admin")
+# the group of the phones' one-time places on the VPN (docs/design/phone-vpn.md, One QR code): it reaches the
+# control page and nothing else; made when the first phone code needs it, never a new device's choice
+JOIN_GROUP = "kiwi-join"
 FLAG_DEFAULT = {"peers": True, "internet": True, "admin": False}
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 WORD = re.compile(r"^[a-z0-9][a-z0-9.-]{0,120}(:[0-9]{1,5})?$")
@@ -410,7 +413,7 @@ def default_group(groups):
     """The group a new device lands in unless someone chooses another: `family` (the apps), or else
     the first group without the admin pages. A device outside every group reaches everything,
     admin pages included, so that is never the default."""
-    groups = groups or {}
+    groups = {n: g for n, g in (groups or {}).items() if n != JOIN_GROUP}
     if "family" in groups and not (groups["family"] or {}).get("admin", FLAG_DEFAULT["admin"]):
         return "family"
     return next((n for n in sorted(groups) if not (groups[n] or {}).get("admin", FLAG_DEFAULT["admin"])), None)

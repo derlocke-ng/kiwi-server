@@ -9043,6 +9043,65 @@ class TestManage(Base):
         self.assertEqual(util.read_text(os.path.join(d, "desk.conf")).count("[Peer]"), 1)
         self.assertEqual(util.read_text(os.path.join(d, "desk@gate-b.conf")).count("[Peer]"), 1)
 
+    def test_a_one_time_place_ends_on_each_master_and_comes_off_both(self):
+        """docs/design/phone-vpn.md, One QR code: a phone's one-time place (NAME-join) ends by itself on every master
+        (a systemd timer there: a key nobody holds, no secret in it), also while the control node is locked. Its
+        removal goes on past a master that does not answer and says which still has it; that one's config stays,
+        so the control node keeps trying."""
+        import base64
+        from kiwiserver import backup
+        a, b = FakeWgEasy("w"), FakeWgEasy("w")
+        self.addCleanup(a.stop)
+        self.addCleanup(b.stop)
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
+        ends = []
+
+        def fake_run(tgt, script, data=None, runner=None, options=(), timeout=None):
+            if "kiwi-join-end-" in script:
+                ends.append((tgt, script))
+                return b"ends\n"
+            if script.startswith("cat ") and "cat > " not in script:
+                return json.dumps({"server": {"privateKey": "S"}, "clients": {}}).encode()
+            if "cat > " in script:
+                return b"given\n"
+            return b""
+        pub = lambda k: base64.b64encode(hashlib.sha256(k.encode()).digest()).decode()     # noqa: E731
+        api = "gate=%s,gate-b=%s" % (a.url, b.url)
+        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name), \
+                mock.patch.object(wgeasy, "public_key", pub):
+            rc, out, err = self.run_cli("enroll", f.path, "annas-pixel-join", "--split", "--ends", "1765203300", "--api", api)
+        self.assertEqual(rc, 0, err)
+        installs = [x for x in ends if "OnCalendar=" in x[1]]
+        self.assertEqual(sorted(t for t, _x in installs), ["root@gate", "root@gate-b"])       # each master, by itself
+        key = "PRIV-" + a.clients[0]["id"]
+        for _t, script in installs:
+            self.assertIn("OnCalendar=2025-12-08 14:15:00 UTC", script)
+            self.assertIn("Persistent=true", script)
+            self.assertIn(pub(key), script)                      # the public key it replaces
+            self.assertNotIn(key, script.replace(pub(key), ""))   # never the private one
+        d = os.path.join(self.tmp, "secrets", "devices")
+        self.assertTrue(os.path.isfile(os.path.join(d, "annas-pixel-join.conf")))
+        self.assertTrue(os.path.isfile(os.path.join(d, "annas-pixel-join@gate-b.conf")))
+        # gate-b does not answer: off gate, the error names gate-b, and its config stays for the next try
+        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name):
+            rc, out, err = self.run_cli("enroll", f.path, "annas-pixel-join", "--remove", "--api",
+                                        "gate=%s,gate-b=http://127.0.0.1:9" % a.url)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("annas-pixel-join is still on gate-b", err)
+        self.assertFalse(os.path.isfile(os.path.join(d, "annas-pixel-join.conf")))
+        self.assertTrue(os.path.isfile(os.path.join(d, "annas-pixel-join@gate-b.conf")))
+        self.assertTrue(any("disable --now kiwi-join-end-annas-pixel-join.timer" in x[1] and x[0] == "root@gate" for x in ends))
+        # gate-b back: the next try passes gate (it has it no longer) and takes it off gate-b
+        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name):
+            rc, out, err = self.run_cli("enroll", f.path, "annas-pixel-join", "--remove", "--api", api)
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(os.path.isfile(os.path.join(d, "annas-pixel-join@gate-b.conf")))
+        self.assertEqual([c["name"] for c in b.clients], [])
+        with self.assertRaisesRegex(KiwiError, "no device name"):
+            backup.end_unit("Annas Phone")
+
     def phone_key_run(self, apis, written, writes=True):
         """remote.run for the phone's own key: each master's wg-easy state file as `apis` (target: FakeWgEasy)
         has it, what give_key writes kept in `written`; with `writes=False` the write does not come through."""
@@ -15087,7 +15146,7 @@ class TestWeb(WebBase):
         self.assertEqual(code, 200)
         self.assertIn("Applying to a", body)                                      # in words, not a command name
         for path, has in (("/devices", "Add a phone or computer"), ("/backups", "The network itself"),
-                          ("/help", "The words"), ("/activity", "Applied"), ("/controllers", "Add a computer")):
+                          ("/help", "The words"), ("/activity", "Applied"), ("/controllers", "Add controller")):
             code, body = self.ask(path)
             self.assertEqual(code, 200, path)
             self.assertIn(has, body)
@@ -15886,7 +15945,7 @@ class TestWeb(WebBase):
                 mock.patch.object(self.c, "fleet_info", lambda fresh=False: info):
             code, out, _ = ask("GET", "/api/devices", "tok")
             self.assertEqual((code, out), (200, {"devices": [], "groups": ["devices", "guests"], "default_group": "devices",
-                                                 "rows": []}))
+                                                 "leftover": [], "rows": []}))
             code, out, cache = ask("POST", "/api/devices", "tok", {"name": "Annas-Phone", "group": "devices", "split": True})
             self.assertEqual((code, out["name"], out["config"], cache), (200, "annas-phone", conf, "no-store"))
             self.assertIn("<svg", out["qr"])
@@ -15990,141 +16049,121 @@ class TestWeb(WebBase):
         listed = self.ask("/devices")[1]
         self.assertEqual(listed.count("It needs its new QR code or file afterwards."), 1)        # the laptop's only
 
-    def test_add_a_phone_or_computer_is_one_flow(self):
-        """Add a phone or computer (addone.py, the owner 8 Dec 2026): what it is first, then only what that kind needs.
-        A smartphone that may manage the network gets one QR code: the invite, its name and group, and a one-time VPN
-        config that reaches this page from anywhere; that place on the VPN goes by itself. The groups say what they
-        reach, in the Access rules page's words; traffic is Everything or Only the network; Kiwi comes first."""
-        import html
+    FAKE_KIWI = r'''import os, sys
+args = sys.argv[1:]
+top = os.path.dirname(args[1])
+open(os.path.join(top, "kiwi-calls.log"), "a").write(" ".join(args) + "\n")
+if args[0] == "enroll":
+    d = os.path.join(top, "secrets", "devices")
+    os.makedirs(d, exist_ok=True)
+    name, a = args[2], args[3:]
+    down = os.path.exists(os.path.join(top, "gate-b-down"))
+    if "--remove" in a:
+        gone = False
+        for x in sorted(os.listdir(d)):
+            if x == name + ".conf" or (x.startswith(name + "@") and x.endswith(".conf") and not down):
+                os.remove(os.path.join(d, x))
+                gone = True
+        if any(x.startswith(name + "@") for x in os.listdir(d)):
+            sys.exit("error: %s is still on gate-b (no answer)" % name)
+        sys.exit(0 if gone else "error: there is no device called %s" % name)
+    text = ("[Interface]\nPrivateKey = sEcReT\nAddress = 10.8.0.9/32\n# %s\n[Peer]\nPublicKey = mAsTeR\n"
+            "Endpoint = 203.0.113.10:51820\nAllowedIPs = %s\n" % (" ".join(a), "10.8.0.0/16" if "--split" in a else "0.0.0.0/0, ::/0"))
+    open(os.path.join(d, name + ".conf"), "w").write(text)
+    if name.endswith("-join"):          # two masters: a config of the second one's too
+        open(os.path.join(d, name + "@gate-b.conf"), "w").write(text)
+'''
+
+    def add_one_setup(self):
+        """Logged in, a fake kiwi-server that enrolls (two masters for a one-time place) and says yes to `access`, the
+        groups of a network as Access rules sees them, and a made-up clock. (token, info, now)."""
         from kiwiserver import access as accessmod, addone
         self.ask("/login", {"password": self.PW})
         tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', self.ask("/")[1]).group(1)
-        self.c.kiwi = [sys.executable, "-c", "import sys,os; d=os.path.join(os.path.dirname(sys.argv[2]),'secrets','devices'); "
-                       "os.makedirs(d,exist_ok=True); f=os.path.join(d,sys.argv[3]+'.conf'); a=sys.argv[4:]\n"
-                       "if '--remove' in a: os.remove(f)\n"
-                       "else: open(f,'w').write('[Interface]\\nPrivateKey = sEcReT\\nAddress = 10.8.0.9/32\\n# %s\\n[Peer]\\n"
-                       "PublicKey = mAsTeR\\nEndpoint = 203.0.113.10:51820\\nAllowedIPs = %s\\n' % (' '.join(a), "
-                       "'10.8.0.0/16' if '--split' in a else '0.0.0.0/0, ::/0'))"]
-        rows = accessmod.view({"family": {"subnet": "10.8.1.0/24", "reach": ["apps"]},
-                               "admins": {"subnet": "10.8.2.0/24", "reach": ["all"], "admin": True},
-                               "exits": {"subnet": "10.8.3.0/24", "reach": []},
-                               "guests": {"subnet": "10.8.4.0/24", "reach": ["apps"], "peers": False}}, {}, [], "home")
-        choices = addone.groups(rows, ["admins", "exits", "family", "guests"], "family")
+        fake = os.path.join(self.tmp, "fake-kiwi.py")
+        util.write_text(fake, self.FAKE_KIWI)
+        self.c.kiwi = [sys.executable, fake]
+        groups = {"family": {"subnet": "10.8.1.0/24", "reach": ["apps"]},
+                  "admins": {"subnet": "10.8.2.0/24", "reach": ["all"], "admin": True},
+                  "exits": {"subnet": "10.8.3.0/24", "reach": []},
+                  "guests": {"subnet": "10.8.4.0/24", "reach": ["apps"], "peers": False}}
+        rows = accessmod.view(groups, {}, [], "home")
+        info = {"domain": "home", "groups": {n: g["subnet"] for n, g in groups.items()}, "default_group": "family", "changed": [],
+                "hosts": [{"name": "sorbet", "hostname": "sorbet.home", "role": "master", "modules": []},
+                          {"name": "papaya", "hostname": "papaya.home", "role": "node", "modules": ["control"]}]}
+        now = [1000.0]
+        for target, value in (("group_choices", lambda: addone.groups(rows, sorted(groups), "family")),
+                              ("fleet_info", lambda fresh=False: info), ("clock", lambda: now[0])):
+            p = mock.patch.object(self.c, target, value)
+            p.start()
+            self.addCleanup(p.stop)
+        return tok, info, now
+
+    def fetch(self, path, form):
+        """(status, headers, body) of a form posted with this session: for what ask() does not show, the headers."""
+        req = urllib.request.Request(self.url + path, data=urllib.parse.urlencode(form).encode(),
+                                     headers={"Cookie": self.cookie, "Origin": "null"})
+        with urllib.request.urlopen(req) as r:
+            return r.status, r.headers, r.read().decode()
+
+    def test_add_a_phone_or_computer_is_one_flow(self):
+        """Add a phone or computer (addone.py, the owner 8 Dec 2026): what it is first, then only what that kind needs.
+        The groups say what they reach, in the Access rules page's words; a controller needs a group that opens the
+        admin pages, and a phone in another one is not ticked by itself; a desktop keeps only the network through its
+        VPN, as before, a phone and a computer with only its VPN everything; Kiwi comes first."""
+        import html
+        from kiwiserver import addone
+        tok, info, now = self.add_one_setup()
+        choices = self.c.group_choices()
         self.assertEqual({c["name"]: c["says"] for c in choices},
                          {"admins": "everything, admin pages", "exits": "nothing of the network, only the Internet through the VPN",
                           "family": "every app", "guests": "every app, not the other devices"})
-        info = {"domain": "home", "groups": {"admins": "10.8.2.0/24", "exits": "10.8.3.0/24", "family": "10.8.1.0/24",
-                                             "guests": "10.8.4.0/24"}, "default_group": "family",
-                "hosts": [{"name": "sorbet", "hostname": "sorbet.home", "role": "master", "modules": []}]}
-        now = [1000.0]
-        with mock.patch.object(self.c, "group_choices", lambda: choices), \
-                mock.patch.object(self.c, "fleet_info", lambda fresh=False: info), \
-                mock.patch.object(self.c, "clock", lambda: now[0]):
-            body = self.ask("/add")[1]
-            self.assertIn('href="/add?kind=phone"><b>Smartphone</b>', body)
-            self.assertIn('href="/add?kind=pc"><b>PC or laptop</b>', body)
-            body = self.ask("/add?kind=phone")[1]
-            for word in ('<label for="a_group">Group', "admins: everything, admin pages", 'data-admin="1"',
-                         "exits: nothing of the network, only the Internet through the VPN", "May manage the network",
-                         "Traffic through the VPN", "Only the network", "Make its QR code"):
-                self.assertIn(word, body)
-            self.assertNotIn("Who is it for", body)
-            self.assertNotIn('class="manage" checked', body)            # family opens no admin pages: not ticked
-            # may manage the network: only with a group that opens the admin pages (the control page is one)
-            body = self.ask("/add/phone", {"name": "annas-phone", "group": "family", "manage": "yes", "csrf": tok})[1]
-            self.assertIn("does not open the admin pages", body)
-            self.assertEqual(self.c.devices(), [])
-            # the one QR code: the invite, the name and group, the one-time VPN config
-            body = self.ask("/add/phone", {"name": "annas-phone", "group": "admins", "manage": "yes", "csrf": tok})[1]
-            self.assertIn("annas-phone: its QR code", body)
-            self.assertIn(addone.KIWI_JOIN, body)
-            self.assertIn("<svg", body)
-            self.assertNotIn("Install the", body)
-            link = html.unescape(re.search(r'<pre id="pl">([^<]+)</pre>', body).group(1))
-            got = addone.read_phone_link(link)
-            self.assertEqual((got["name"], got["group"]), ("annas-phone", "admins"))
-            self.assertTrue(got["url"].startswith("http://127.0.0.1:"))
-            self.assertIn("PrivateKey = sEcReT", got["config"])
-            self.assertIn("--group admins --split", got["config"])            # only the network through the one-time place
-            self.assertEqual(self.c.devices(), ["annas-phone-join"])
-            self.assertLessEqual(len(link.encode()), 858)                      # it fits one QR code
-            # a second invite at the same time (a laptop's): both work
-            other = self.c.new_invite(self.url, "admin", meta={"as": "laptop"})
-            key = store.keygen(store.Store.for_fleet(self.f.path).pq())[1]
-            self.assertEqual(self.c.join(got["code"], "", key), "annas-phone")      # the name the code carries
-            self.assertIsNone(self.c.join(got["code"], "", key))                     # once
-            self.assertEqual(self.c.join(other.partition("#join=")[2], "laptop", store.keygen(store.Store.for_fleet(self.f.path).pq())[1]),
-                             "laptop")
-            held = json.loads(util.read_text(os.path.join(self.c.dir, "phone-codes.json")))
-            self.assertEqual(held["annas-phone-join"]["joined"], "annas-phone")
-            self.assertEqual(held["annas-phone-join"]["until"], 1000.0 + 3600)
-            self.assertEqual(self.c.sweep_phone_codes(), [])                    # not yet
-            now[0] += 3601
-            self.assertEqual(self.c.sweep_phone_codes(), ["annas-phone-join"])  # an hour after the join: off the VPN
-            self.assertEqual(self.c.devices(), [])
-            self.assertIn("removed the device annas-phone-join", [e["what"] for e in self.c.audit_tail(5)])
-            # a code that was never scanned: its place goes when the invite runs out
-            self.ask("/add/phone", {"name": "bens-phone", "group": "admins", "manage": "yes", "csrf": tok})
-            self.assertEqual(self.c.devices(), ["bens-phone-join"])
-            now[0] += 901
-            self.assertEqual(self.c.sweep_phone_codes(), ["bens-phone-join"])
-            # a phone that does not manage the network: its VPN config, Kiwi first, the WireGuard app for the rest
-            body = self.ask("/add/phone", {"name": "kids-phone", "group": "family", "traffic": "network", "csrf": tok})[1]
-            self.assertIn("kids-phone is ready", body)
-            self.assertIn("Open Kiwi on the phone: More → VPN", body)
-            self.assertIn("without Kiwi (an iPhone, a laptop): the WireGuard app", body)
-            self.assertIn("--group family --split", util.read_text(os.path.join(self.c.fleet_dir, "secrets", "devices", "kids-phone.conf")))
-            # a PC or laptop: three ways; only its VPN, and it may manage the network: an invite for Kiwi Server
-            body = self.ask("/add?kind=pc")[1]
-            for way in ("Desktop", "Managed desktop", "Only its VPN"):
-                self.assertIn("<b>%s</b>" % way, body)
-            body = self.ask("/add/vpn", {"name": "work-laptop", "group": "admins", "manage": "yes", "csrf": tok})[1]
-            self.assertIn("work-laptop is ready", body)
-            self.assertIn("work-laptop: its invite", body)
-            self.assertIn("#join=", body)
-            self.assertNotIn("--split", util.read_text(os.path.join(self.c.fleet_dir, "secrets", "devices", "work-laptop.conf")))
-            # a managed desktop: through the existing way, as a managed one; its join code shown on its page
-            added = []
-            with mock.patch.object(self.c, "add_computer", lambda name, **kw: (added.append((name, kw)), ("", "", "c.home/ABCDE"))[1]):
-                code, body = self.ask("/devices/computer-add", {"name": "office-1", "group": "family", "vpn": "yes", "traffic": "network",
-                                                                 "managed": "yes", "back": "add", "csrf": tok})
-            self.assertEqual(added, [("office-1", {"vpn": True, "group": "family", "full": False, "user": "admin", "managed": True})])
-            # the API: the same flow for the Kiwi app and the desktop app
-            import urllib.request
-            import urllib.error
-
-            def api(method, path, token=None, body=None):
-                headers = {"Authorization": "Bearer " + token} if token else {}
-                data = None
-                if body is not None:
-                    data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
-                req = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
-                try:
-                    with urllib.request.urlopen(req) as r:
-                        return r.status, json.loads(r.read() or b"{}")
-                except urllib.error.HTTPError as e:
-                    return e.code, json.loads(e.read() or b"{}")
-            self.assertEqual(api("POST", "/api/add", body={"kind": "phone", "name": "x"})[0], 401)
-            with mock.patch.object(self.c, "controller", lambda t: "annas-phone" if t == "tok" else None):
-                code, out = api("GET", "/api/add", "tok")
-                self.assertEqual((code, [k["kind"] for k in out["kinds"]], out["vpn"]), (200, ["phone", "pc"], True))
-                self.assertEqual(out["groups"][0], {"name": "admins", "says": "everything, admin pages", "admin": True, "default": False})
-                code, out = api("POST", "/api/add", "tok", {"kind": "phone", "name": "carlas-phone", "group": "admins", "manage": True})
-                self.assertEqual((code, out["kind"], out["name"], out["vpn"]), (200, "phone", "carlas-phone", True))
-                self.assertIn("<svg", out["qr"])
-                self.assertEqual(addone.read_phone_link(out["link"])["group"], "admins")
-                self.assertEqual(api("POST", "/api/add", "tok", {"kind": "phone", "name": "carlas-phone", "manage": True,
-                                                                "group": "admins"})[0], 409)
-                code, out = api("POST", "/api/add", "tok", {"kind": "phone", "name": "dads-phone", "group": "exits", "manage": True})
-                self.assertEqual(code, 400)
-                self.assertIn("does not open the admin pages", out["error"])
-                code, out = api("POST", "/api/add", "tok", {"kind": "vpn", "name": "nas", "group": "family", "traffic": "network"})
-                self.assertEqual((code, out["dns_search"]), (200, "~home"))
-                self.assertIn("PrivateKey = sEcReT", out["config"])
-                self.assertEqual(api("POST", "/api/add", "tok", {"kind": "toaster", "name": "t"})[0], 400)
-        # Devices: one button to the flow; its device's QR code names Kiwi first (logged in again: the made-up clock ran on)
-        self.ask("/login", {"password": self.PW})
-        tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', self.ask("/")[1]).group(1)
+        body = self.ask("/add")[1]
+        self.assertIn('href="/add?kind=phone"><b>Smartphone</b>', body)
+        self.assertIn('href="/add?kind=pc"><b>PC or laptop</b>', body)
+        body = self.ask("/add?kind=phone")[1]
+        for word in ('<label for="a_group">Group', "admins: everything, admin pages", 'data-admin="1"',
+                     "exits: nothing of the network, only the Internet through the VPN", "<span>Controller",
+                     "May manage the network", "Traffic through the VPN", "Only the network", "Make its QR code",
+                     'class="card addone auto-manage"'):
+            self.assertIn(word, body)
+        self.assertNotIn("Who is it for", body)
+        self.assertNotIn('class="manage" checked', body)            # family opens no admin pages: not ticked
+        self.assertNotIn("auto-manage", self.ask("/add?kind=pc&way=vpn")[1])         # ticked by itself only for a phone
+        # a desktop: only the network, as before; a phone and a computer with only its VPN: everything
+        self.assertRegex(self.ask("/add?kind=pc&way=desktop")[1], r'value="network" checked')
+        self.assertRegex(self.ask("/add?kind=pc&way=vpn")[1], r'value="everything" checked')
+        added = []
+        with mock.patch.object(self.c, "add_computer", lambda name, **kw: (added.append((name, kw)), ("", "", "c.home/ABCDE"))[1]):
+            self.ask("/devices/computer-add", {"name": "office-1", "group": "family", "vpn": "yes", "managed": "yes",
+                                               "back": "add", "csrf": tok})
+            self.c.add_one("desktop", "desk-2", "family", user="admin")
+        self.assertEqual([(n, kw["full"], kw["managed"]) for n, kw in added], [("office-1", False, True), ("desk-2", False, False)])
+        # a controller: only with a group that opens the admin pages, and only when that is known (fail closed)
+        self.assertIn("does not open the admin pages", self.ask("/add/phone", {"name": "annas-phone", "group": "family",
+                                                                               "manage": "yes", "csrf": tok})[1])
+        with mock.patch.object(self.c, "group_choices", lambda: addone.groups([], ["admins", "family"], "family")):
+            with self.assertRaisesRegex(KiwiError, "could not be read"):
+                self.c.add_one("phone", "annas-phone", "admins", manage=True)
+        self.assertFalse(addone.opens_admin([], ""))                 # no groups: not ticked by itself
+        self.assertEqual(self.c.devices(), [])
+        # a phone that is no controller: its VPN config, Kiwi first, the WireGuard app for the rest, kept by no browser
+        status, headers, body = self.fetch("/add/phone", {"name": "kids-phone", "group": "family", "csrf": tok})
+        self.assertIn("kids-phone is ready", body)
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        self.assertIn("Open Kiwi on the phone: More → VPN", body)
+        self.assertIn("without Kiwi (an iPhone, a laptop): the WireGuard app", body)
+        self.assertNotIn("--split", util.read_text(os.path.join(self.c.fleet_dir, "secrets", "devices", "kids-phone.conf")))
+        # a PC or laptop: three ways; only its VPN, as a controller: an invite for Kiwi Server
+        body = self.ask("/add?kind=pc")[1]
+        for way in ("Desktop", "Managed desktop", "Only its VPN"):
+            self.assertIn("<b>%s</b>" % way, body)
+        status, headers, body = self.fetch("/add/vpn", {"name": "work-laptop", "group": "admins", "manage": "yes",
+                                                        "traffic": "network", "csrf": tok})
+        self.assertIn("work-laptop: its invite", body)
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        self.assertIn("--split", util.read_text(os.path.join(self.c.fleet_dir, "secrets", "devices", "work-laptop.conf")))
+        # Devices: one button to the flow; a device's QR code names Kiwi first
         body = self.ask("/devices")[1]
         self.assertIn('<a class="btn primary" href="/add">Add a phone or computer</a>', body)
         self.assertNotIn("Who is it for", body)
@@ -16133,6 +16172,116 @@ class TestWeb(WebBase):
         self.assertIn("Open Kiwi on the phone", body)
         self.assertNotIn("Install the", body)
         self.assertIn('href="/add"><b>Add a phone or computer</b>', self.ask("/")[1])
+        self.assertIn("Add controller", self.ask("/controllers")[1])
+
+    def test_a_phones_one_code_and_its_one_time_place(self):
+        """A phone that is a controller gets one QR code: the invite, its name and group, and a one-time VPN config in a
+        group of its own that reaches only the control page (made the first time it is needed, applied before a code is
+        made). The place is noted before it is made, its time is the invite's, it goes two minutes after the phone made
+        its own place, and stays noted (and a problem) until every master took it off."""
+        import html
+        from kiwiserver import access as accessmod, addone
+        tok, info, now = self.add_one_setup()
+        started = []
+        with mock.patch.object(self.c, "start", lambda action, hosts=(), user="admin", **kw: (started.append((action, list(hosts))), "j1")[1]):
+            body = self.ask("/add/phone", {"name": "annas-pixel", "group": "admins", "manage": "yes", "csrf": tok})[1]
+        self.assertIn("the first phone code needs the group kiwi-join on papaya, sorbet: they take it now", body)
+        self.assertEqual(started, [("apply", ["papaya", "sorbet"])])
+        calls = util.read_text(os.path.join(self.c.fleet_dir, "kiwi-calls.log"))
+        self.assertIn("access %s kiwi-join --new control.papaya --peers no --internet no --admin no" % self.c.fleet_path, calls)
+        self.assertEqual(self.c.devices(), [])                       # no code, no place until they have the group
+        info["groups"][accessmod.JOIN_GROUP] = "10.8.9.0/24"
+        info["changed"] = ["sorbet"]
+        with mock.patch.object(self.c, "job", lambda jid: {"state": "running"}):
+            self.assertIn("still take the group kiwi-join", self.ask("/add/phone", {"name": "annas-pixel", "group": "admins",
+                                                                                  "manage": "yes", "csrf": tok})[1])
+        # never a new device's choice, nor its default
+        self.assertNotIn(accessmod.JOIN_GROUP, [c["name"] for c in controlmod.Control.group_choices(self.c)])
+        self.assertIsNone(accessmod.default_group({accessmod.JOIN_GROUP: {}, "admins": {"admin": True}}))
+        info["changed"] = []
+        status, headers, body = self.fetch("/add/phone", {"name": "annas-pixel", "group": "admins", "manage": "yes", "csrf": tok})
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        self.assertIn("annas-pixel: its QR code", body)
+        self.assertIn(addone.KIWI_JOIN, body)
+        link = html.unescape(re.search(r'<pre id="pl">([^<]+)</pre>', body).group(1))
+        app = html.unescape(re.search(r'<a class="btn primary" id="kiwi-open" href="([^"]+)">Open in Kiwi app</a>', body).group(1))
+        self.assertEqual(app, "kiwi://" + link.split("://", 1)[1])     # the QR's text, the scheme kiwi://
+        got = addone.read_phone_link(link)
+        self.assertEqual((got["name"], got["group"]), ("annas-pixel", "admins"))
+        self.assertIn("PrivateKey = sEcReT", got["config"])
+        self.assertIn("--group kiwi-join --split --ends %d" % (1000 + 900 + 3600 + 300), got["config"])
+        self.assertLessEqual(len(link.encode()), 858)
+        held = json.loads(util.read_text(os.path.join(self.c.dir, "phone-codes.json")))["annas-pixel-join"]
+        self.assertEqual((held["for"], held["until"]), ("annas-pixel", 1000 + 900))      # the invite's time
+        self.assertEqual([i["for"] for i in self.c.invites_out()], ["annas-pixel"])
+        # joined: an hour; its own place made (POST /api/devices from that phone): two minutes
+        key = store.keygen(store.Store.for_fleet(self.f.path).pq())[1]
+        self.assertEqual(self.c.join(got["code"], "", key), "annas-pixel")
+        self.assertEqual(self.c._phone_codes()["annas-pixel-join"]["until"], 1000 + 3600)
+        req = urllib.request.Request(self.url + "/api/devices", data=json.dumps(
+            {"name": "annas-pixel", "group": "admins", "public_key": "A" * 43 + "="}).encode(),
+            headers={"Content-Type": "application/json", "Authorization": "Bearer tok"}, method="POST")
+        with mock.patch.object(self.c, "controller", lambda t: "annas-pixel" if t == "tok" else None):
+            with urllib.request.urlopen(req) as r:
+                self.assertEqual(r.status, 200)
+        self.assertEqual(self.c._phone_codes()["annas-pixel-join"]["until"], 1000 + 120)
+        # gate-b does not answer: the first master's part goes, the note stays, the place is a problem, later again
+        util.write_text(os.path.join(self.c.fleet_dir, "gate-b-down"), "")
+        now[0] = 1000 + 121
+        self.assertEqual(self.c.sweep_phone_codes(), [])
+        self.assertTrue(self.c.place_anywhere("annas-pixel-join"))
+        held = self.c._phone_codes()["annas-pixel-join"]
+        self.assertEqual((held["tries"], held["next"]), (1, 1000 + 121 + 120))
+        self.assertEqual([x["name"] for x in self.c.leftover_places()], ["annas-pixel-join"])
+        self.assertIn("annas-pixel-join, the one-time place of annas-pixel on the VPN, is still there", self.ask("/devices")[1])
+        self.assertEqual(self.c.sweep_phone_codes(now=1000 + 200), [])      # not before its next try
+        os.remove(os.path.join(self.c.fleet_dir, "gate-b-down"))
+        now[0] = 1000 + 300
+        self.assertEqual(self.c.sweep_phone_codes(), ["annas-pixel-join"])
+        self.assertFalse(self.c.place_anywhere("annas-pixel-join"))
+        self.assertNotIn("annas-pixel-join", self.c._phone_codes())
+        self.assertIn("the one-time place annas-pixel-join is off the VPN", [e["what"] for e in self.c.audit_tail(5)])
+        # a code never scanned: its place goes with the invite; a code withdrawn: at once; a try that broke off is used again
+        self.ask("/add/phone", {"name": "bens-pixel", "group": "admins", "manage": "yes", "csrf": tok})
+        now[0] += 901
+        self.assertEqual(self.c.sweep_phone_codes(), ["bens-pixel-join"])
+        self.c._phone_code_put("carla-pixel-join", **{"for": "carla-pixel", "until": now[0] + 5000, "joined": ""})
+        util.write_text(os.path.join(self.c.fleet_dir, "secrets", "devices", "carla-pixel-join.conf"), "[Interface]\\n")
+        self.ask("/add/phone", {"name": "carla-pixel", "group": "admins", "manage": "yes", "csrf": tok})
+        self.assertIn("carla-pixel-join --group kiwi-join --split --ends", util.read_text(os.path.join(self.c.fleet_dir, "kiwi-calls.log")))
+        self.assertTrue(util.read_text(os.path.join(self.c.fleet_dir, "kiwi-calls.log")).rstrip().endswith("--existing"))
+        out = self.c.invites_out()
+        self.assertEqual([(i["for"], i["phone"]) for i in out], [("carla-pixel", True)])
+        self.assertEqual(self.ask("/controllers/withdraw", {"name": out[0]["id"], "csrf": tok})[0], 303)
+        self.assertEqual(self.c.invites_out(), [])
+        self.assertEqual(self.c.sweep_phone_codes(), ["carla-pixel-join"])
+        # the invites out, for the app: listed and withdrawn by a controller, never their codes
+        def api(method, path, token=None):
+            req = urllib.request.Request(self.url + path, headers={"Authorization": "Bearer " + token} if token else {}, method=method)
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status, json.loads(r.read() or b"{}")
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.loads(e.read() or b"{}")
+        self.c.new_invite(self.url, "admin", meta={"as": "desk-3"})
+        self.assertEqual(api("GET", "/api/invites")[0], 401)
+        with mock.patch.object(self.c, "controller", lambda t: "annas-pixel" if t == "tok" else None):
+            code, got = api("GET", "/api/invites", "tok")
+            self.assertEqual((code, [i["for"] for i in got["invites"]]), (200, ["desk-3"]))
+            code, got = api("DELETE", "/api/invites/%s" % got["invites"][0]["id"], "tok")
+            self.assertEqual((code, got["withdrawn"]["for"], got["invites"]), (200, "desk-3", []))
+            self.assertEqual(api("DELETE", "/api/invites/nope", "tok")[0], 404)
+        self.assertIn("withdrew the invite for desk-3", [e["what"] for e in self.c.audit_tail(3)])
+        # the timer's sweep runs beside it: whatever breaks there is said, never the timer's end, and the next one runs
+        with mock.patch.object(self.c, "one_time_due", lambda now=None: ["x-join"]), \
+                mock.patch.object(self.c, "sweep_phone_codes", mock.Mock(side_effect=RuntimeError("boom"))):
+            self.c.sweep_soon()
+            for _ in range(100):
+                if not self.c._sweeping.locked():
+                    break
+                time.sleep(0.02)
+            self.assertFalse(self.c._sweeping.locked())
 
     def test_the_accounts_buttons_on_the_page_and_for_a_controller(self):
         """The Accounts page's buttons and the API do the same, through one function."""
@@ -16955,15 +17104,36 @@ class TestControllers(StoreBase):
         self.assertEqual([n for n, _k in self.n.controllers()], ["desktop", "recovery", "control"])
 
     def test_an_invite_is_short_lived_and_guess_proof(self):
+        """An invite works once, for fifteen minutes. A wrong code costs its source a wait (2, 4, 8 … seconds) before its
+        next try is looked at; the invites stay, so wrong codes from anyone void nobody's. Several are out at once: each
+        is listed (never its code) and can be withdrawn."""
+        now = [5000.0]
+        self.n.clock = lambda: now[0]
         key = store.keygen(self.n.store.pq())[1]
         self.assertIsNone(self.n.join("anything", "x", key))                              # no invite out
-        code = controlsync.parse_invite(self.n.new_invite(self.url))[1]
-        for _ in range(3):
-            self.assertIsNone(self.n.join("a" * 20 + "." + code.rsplit(".", 1)[1], "x", key))
-        self.assertIsNone(self.n.join(code, "x", key))                                    # three wrong guesses voided it
-        code = controlsync.parse_invite(self.n.new_invite(self.url))[1]
-        self.assertIsNone(self.n.join(code, "Not A Name", key))
-        self.assertEqual(self.n.join(code, "x", key), "x")
+        code = controlsync.parse_invite(self.n.new_invite(self.url, "admin", meta={"as": "laptop"}))[1]
+        other = controlsync.parse_invite(self.n.new_invite(self.url))[1]
+        for wait in (0, 2.5, 4.5):
+            now[0] += wait
+            self.assertIsNone(self.n.join("a" * 20 + "." + code.rsplit(".", 1)[1], "x", key, address="198.51.100.7"))
+        self.assertEqual(self.n._join_tries["198.51.100.7"], {"n": 3, "until": 5007.0 + 8})
+        self.assertIsNone(self.n.join(code, "x", key, address="198.51.100.7"))            # too soon from there: not looked at
+        self.assertEqual(len(self.n.invites_out()), 2)                                     # nobody's invite voided
+        now[0] += 9
+        self.assertIsNone(self.n.join(code, "Not A Name", key, address="198.51.100.7"))
+        self.assertEqual(self.n.join(code, "x", key, address="198.51.100.7"), "x")
+        self.assertNotIn("198.51.100.7", self.n._join_tries)
+        out = self.n.invites_out()
+        self.assertEqual([(i["for"], i["by"]) for i in out], [("", "admin")])
+        self.assertNotIn(other, json.dumps(out))                                          # never the code
+        self.assertEqual(self.n.withdraw_invite(out[0]["id"], "admin")["id"], out[0]["id"])
+        self.assertIsNone(self.n.join(other, "y", store.keygen(self.n.store.pq())[1]))
+        with self.assertRaisesRegex(KiwiError, "no invite"):
+            self.n.withdraw_invite(out[0]["id"])
+        now[0] += 901
+        self.n.new_invite(self.url)
+        now[0] += 901
+        self.assertEqual(self.n.invites_out(), [])                                        # fifteen minutes
         self.assertIsNone(self.n.challenge("nobody"))
         self.assertIsNone(self.n.controller("no such token"))
         self.n.lock_store()

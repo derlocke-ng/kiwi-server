@@ -538,6 +538,9 @@ machines at home, then your phone{% endif %}.</p>{% endblock %}""",
 {% elif e.kind == "locked" %}<p class="muted">Open the machine's page: <em>Unlock it</em> is there.</p>
 {% elif e.kind == "tell" %}<p class="muted">Nothing is done by itself here. <a href="/help#gone">What you can do, and how to let the control node restart it.</a></p>{% endif %}</div>{% endfor %}
 
+{% for x in leftover or [] %}<div class="card"><div class="row"><strong><span class="dot warn"></span>{{ x.name }}</strong>
+<a class="btn" href="/devices">Devices</a></div><p>The one-time place of {{ x["for"] }} on the VPN is still there: its time is up and a master
+did not take it off ({{ x.said }}).</p><p class="muted">It is tried again by itself, later each time; each master ends it by itself as well.</p></div>{% endfor %}
 {% for s in silent %}<div class="card"><div class="row"><strong><span class="dot bad"></span>{{ s.label }}</strong>
 <a class="btn" href="/hosts/{{ s.host }}">Open {{ s.host }}</a></div><p>It does not answer at {{ s.site }}, for {{ age(now - s.since) }}.</p>
 <p class="muted">Its machine answers and may say that everything runs: the service itself was asked for a page and gave none.
@@ -740,7 +743,7 @@ document.querySelectorAll(".lookup-m").forEach(function (box) {
 <label for="cn">Name</label><input id="cn" name="name" placeholder="annas-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
 <label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>A place on the VPN{{ info("Its connection is set up on it by the network's agent, and kept.") }}</span></label>
 {{ group_field(group_rows, default_group, "cg") }}{% if group_rows %}<p class="muted small" style="margin:2px 0 0">A pentest system: a group of its own, out to the Internet and nothing at home.</p>{% endif %}
-{{ traffic_field() }}
+{{ traffic_field("network") }}
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button class="primary">Add it</button></div></form>
 {% elif w.form == "board" %}<form method="post" action="/machines/board" class="card">{{ tok }}
@@ -1179,6 +1182,8 @@ onsubmit="return confirm('Move {{ plan.part }} from {{ src }} to {{ dst }} now? 
 <div class="row"><h1>Devices</h1><a class="btn primary" href="/add">Add a phone or computer</a></div>
 <p class="muted">Phones, tablets and laptops that use your VPN. On the VPN a device reaches your
 services from anywhere and browses through your network.</p>
+{% for x in leftover %}<p class="banner warn">{{ x.name }}, the one-time place of {{ x["for"] }} on the VPN, is still there: its time is up and a
+master did not take it off ({{ x.said }}). It is tried again by itself; each master ends it by itself as well.</p>{% endfor %}
 {% if alone %}<div class="banner warn">Your network has no master yet, so there is no VPN to put a device on.</div>
 <div class="card"><p>At home, your services open by their names when a device asks {{ alone }} for names: set {{ alone }}'s
 address as the DNS server in your router (or in the device's Wi-Fi settings). Without that, open them by address.
@@ -1472,9 +1477,9 @@ onsubmit="return confirm('Remove {{ name }}? It can no longer open the network.'
 {% if old_store %}<form method="post" action="/controllers/delete-old" class="muted small"
 onsubmit="return confirm('Delete the store as it was before the move? The old keys open it.')">{{ tok }}
 The store as it was before the move to combined keys is kept beside it. <button class="small">Delete it</button></form>{% endif %}
-<h2>Add a computer</h2>
-<p class="muted small">A new phone or computer: <a href="/add">Add a phone or computer</a> gives it its VPN and, with <em>May manage the
-network</em>, this in one go.</p>
+<h2>Add controller</h2>
+<p class="muted small">A new phone or computer: <a href="/add">Add a phone or computer</a> gives it its VPN and, with <em>Controller</em>
+ticked, this in one go.</p>
 {% if invite %}<div class="card"><ol><li>On the new computer, open <strong>Kiwi Server</strong> (on a phone: <strong>Kiwi</strong>, Run a network).</li>
 <li>Choose <strong>Join a network</strong> and paste this link.</li></ol>
 <pre id="inv">{{ invite }}</pre>
@@ -1482,8 +1487,13 @@ network</em>, this in one go.</p>
 <button class="primary" onclick="navigator.clipboard.writeText(document.getElementById('inv').textContent);this.textContent='Copied'">Copy the link</button>
 <p class="muted small">It works once, for fifteen minutes. The computer must be on your VPN.</p></div>
 {% else %}<form method="post" action="/controllers/invite" class="card">{{ tok }}
-<p>Makes a link. Pasted into Kiwi Server on another computer, it gives that computer the whole network to manage.</p>
-<button class="primary">Add a computer</button></form>{% endif %}
+<p>Makes a link. Pasted into Kiwi Server on another computer, it makes that computer a controller: it gets the whole network to manage.</p>
+<button class="primary">Add controller</button></form>{% endif %}
+{% if invites %}<h3 id="invites">Invites out</h3><div class="scroll"><table class="tbl"><tbody>{% for i in invites %}<tr>
+<td>{{ i.for or "a computer" }}{% if i.phone %} <span class="sm">a phone's QR code, with its one-time place on the VPN</span>{% endif %}</td>
+<td class="sm">made by {{ i.by or "?" }}, until {{ hhmm(i.expires) }}</td>
+<td class="acts"><form class="inline" method="post" action="/controllers/withdraw">{{ tok }}<input type="hidden" name="name" value="{{ i.id }}">
+<button title="It no longer works{% if i.phone %}; the one-time place goes with it{% endif %}">Withdraw</button></form></td></tr>{% endfor %}</tbody></table></div>{% endif %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 <h2 id="lost">If a computer was lost or stolen</h2>
 <div class="card"><p>Removing it stops it from getting anything new. It still knows the keys it saw.
@@ -1557,7 +1567,7 @@ you for a week gets a key for a week.</p>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 {% if done %}<p class="banner ok">The keys are combined now: classic and post-quantum together.</p>
 <div class="card">{% if done.dropped %}<p>These no longer open the network. Each joins again with an invite
-(<a href="/controllers">Add a computer</a>): <strong>{{ done.dropped|join(", ") }}</strong>.</p>{% endif %}
+(<a href="/controllers">Add controller</a>): <strong>{{ done.dropped|join(", ") }}</strong>.</p>{% endif %}
 <p>The password of this page stays the same. The old recovery key opens only the copies made before.</p>
 {% if done.old %}<p class="muted">The store as it was stays beside the new one until you delete it (Controllers).</p>{% endif %}</div>
 {% elif key %}<div class="card"><p><strong>Your new recovery key. Write it down now</strong>, on paper or in a password manager.</p>
@@ -1860,12 +1870,12 @@ TEMPLATES["addbits.html"] = """{% macro group_field(groups, pick, id="a_group") 
 {% macro traffic_field(pick="everything", name="traffic") %}<label>Traffic through the VPN{{ info(aw.TRAFFIC_INFO) }}</label>
 <div class="pair">{% for k, label in aw.TRAFFIC_CHOICES %}<label class="check"><input type="radio" name="{{ name }}" value="{{ k }}"{% if k == pick %} checked{% endif %}><span>{{ label }}</span></label>{% endfor %}</div>{% endmacro %}
 {% macro manage_field(on, words) %}<label class="check"><input type="checkbox" name="manage" value="yes" class="manage"{% if on %} checked{% endif %}>
-<span>May manage the network{{ info(words) }}</span></label>{% endmacro %}
+<span>{{ aw.MANAGE }}{{ info(words) }}</span></label>{% endmacro %}
 {% macro qr_steps(name, qr, for_kiwi=True) %}<ol>{% if for_kiwi %}<li>{{ aw.KIWI_VPN }}</li>{% else %}<li>On the computer: import the file into the WireGuard app or NetworkManager (below).</li>
 <li>Or on a phone: {{ aw.KIWI_VPN[0]|lower }}{{ aw.KIWI_VPN[1:] }}</li>{% endif %}</ol>
 {% if qr %}<div class="qr">{{ qr }}</div>{% else %}<p class="warn">No QR code could be made here; use the file.</p>{% endif %}
 <p class="muted small">{{ aw.WITHOUT_KIWI }}</p>{% if for_kiwi %}<p class="muted small">{{ aw.ANDROID_VPN }}</p>{% endif %}{% endmacro %}
-{% macro pick_script() %}<script>document.querySelectorAll("form").forEach(function(f){var g=f.querySelector("select.grp-pick"),m=f.querySelector("input.manage");
+{% macro pick_script() %}<script>document.querySelectorAll("form.auto-manage").forEach(function(f){var g=f.querySelector("select.grp-pick"),m=f.querySelector("input.manage");
 if(!g||!m)return;var touched=false;m.addEventListener("change",function(){touched=true});
 g.addEventListener("change",function(){if(!touched)m.checked=g.selectedOptions[0].dataset.admin==="1"})})</script>{% endmacro %}"""
 
@@ -1881,10 +1891,13 @@ TEMPLATES["addone.html"] = """{% extends "base.html" %}{% block main %}{% from "
 {% if made %}
 {% if made.link %}<div class="card"><h2 style="margin-top:0">{{ made.name }}: its QR code</h2>
 <p>{{ aw.KIWI_JOIN }}</p><div class="qr big">{{ qr }}</div>
-<p>It puts {{ made.name }} on the VPN and makes it a computer that manages the network, in one go.{% if not made.vpn %}
+<p>It puts {{ made.name }} on the VPN and makes it a controller, in one go.{% if not made.vpn %}
 The network has no VPN yet: the phone joins on your home Wi-Fi.{% endif %}</p>
-<p class="muted small">It works once, for fifteen minutes. Whoever scans it gets in as {{ made.name }}: do not send it around.</p>
+<p class="muted small">It works once, for fifteen minutes. Whoever scans it gets in as {{ made.name }}: do not send it around.
+A code you no longer need: Controllers, Invites out, Withdraw.</p>
 <p class="muted small">{{ aw.ANDROID_VPN }}</p>
+<p><a class="btn primary" id="kiwi-open" href="{{ aw.app_link(made.link) }}">Open in Kiwi app</a>
+<span class="muted small">on the phone itself: the same code as a link, which Kiwi opens</span></p>
 <details><summary>The same as a link</summary><pre id="pl">{{ made.link }}</pre>
 <button type="button" onclick="navigator.clipboard.writeText(document.getElementById('pl').textContent);this.textContent='Copied'">Copy the link</button></details>
 <div class="actions"><a class="btn" href="/devices">Devices</a><a class="btn" href="/add">Add another</a></div></div>
@@ -1895,15 +1908,15 @@ The network has no VPN yet: the phone joins on your home Wi-Fi.{% endif %}</p>
 {% if made.invite %}{{ invite_card(made.name, made.invite) }}{% endif %}{% endif %}
 {% elif not kind %}<div class="tiles">{% for k, title, text in aw.KINDS %}<a class="tile" href="/add?kind={{ k }}"><b>{{ title }}</b><span>{{ text }}</span></a>{% endfor %}</div>
 <p class="muted small" style="margin-top:14px">A server, a board or a router for the network: <a href="/machines/add">Add a machine</a>.
-A computer that is on your VPN already and should manage the network too: <a href="/controllers">Controllers, Add a computer</a>.</p>
+A computer that is on your VPN already and should manage the network too: <a href="/controllers">Controllers, Add controller</a>.</p>
 {% elif kind == "pc" and not way %}<p class="muted"><a href="/add">PC or laptop</a></p>
 <div class="tiles">{% for k, title, text in aw.PC_WAYS %}<a class="tile" href="/add?kind=pc&amp;way={{ k }}"><b>{{ title }}</b><span>{{ text }}</span></a>{% endfor %}</div>
 {% elif kind == "phone" %}<p class="muted"><a href="/add">Smartphone</a></p>
-<form method="post" action="/add/phone" class="card addone">{{ tok }}
+<form method="post" action="/add/phone" class="card addone auto-manage">{{ tok }}
 <label for="a_name">Name</label><input id="a_name" name="name" value="{{ name }}" placeholder="annas-phone" pattern="[a-z0-9][a-z0-9-]*" maxlength="28" required>
 {{ group_field(groups, pick) }}
 {{ manage_field(manage_on, aw.MANAGE_INFO_PHONE) }}
-<div class="traffic">{{ traffic_field() }}<p class="muted small" style="margin:0">A phone that may manage the network is not asked: the Kiwi app changes it itself.</p></div>
+<div class="traffic">{{ traffic_field() }}<p class="muted small" style="margin:0">A controller is not asked: the Kiwi app changes it itself.</p></div>
 {% if alone %}<p class="muted small">The network has no master yet, so no VPN: the phone joins on your home Wi-Fi, and its VPN comes with a master.</p>{% endif %}
 <div class="actions"><button class="primary">Make its QR code</button></div></form>{{ pick_script() }}
 {% elif way in ("desktop", "managed") %}<p class="muted"><a href="/add">PC or laptop</a> · <a href="/add?kind=pc">{{ way_title }}</a></p>
@@ -1913,7 +1926,7 @@ A computer that is on your VPN already and should manage the network too: <a hre
 <label for="cn">Name</label><input id="cn" name="name" value="{{ name }}" placeholder="annas-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
 <label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>A place on the VPN{{ info("Its connection is set up on it by the network's agent, and kept.") }}</span></label>
 {{ group_field(groups, pick, "cg") }}{% if groups %}<p class="muted small" style="margin:2px 0 0">A pentest system: a group of its own, out to the Internet and nothing at home.</p>{% endif %}
-{{ traffic_field() }}
+{{ traffic_field(aw.traffic_default(way)) }}
 {% if way == "desktop" %}{{ manage_field(false, aw.MANAGE_INFO_PC) }}{% endif %}
 <p class="muted small">Then its join code for Kiwi Agent on it, and its install media if it gets its system from the network.</p>
 <div class="actions"><button class="primary">Add it</button></div></form>
@@ -1923,7 +1936,7 @@ A computer that is on your VPN already and should manage the network too: <a hre
 {{ group_field(groups, pick, "vg") }}
 {{ traffic_field() }}
 {{ manage_field(false, aw.MANAGE_INFO_PC) }}
-<div class="actions"><button class="primary">Add it</button></div></form>{{ pick_script() }}
+<div class="actions"><button class="primary">Add it</button></div></form>
 {% endif %}
 {% endblock %}"""
 
@@ -2401,7 +2414,7 @@ def make_app(control: Control):
             '<pre id="inv">%s</pre>%s<p><button type="button" class="primary" onclick="navigator.clipboard.writeText('
             'document.getElementById(\'inv\').textContent);this.textContent=\'Copied\'">Copy the link</button></p>'
             '<p class="muted small">It works once, for fifteen minutes, and lets %s manage the network. A new one: '
-            '<a href="/controllers">Controllers, Add a computer</a>.</p></div>'
+            '<a href="/controllers">Controllers, Add controller</a>.</p></div>'
             % (esc(name), esc(name), esc(link), ('<div class="qr">%s</div>' % svg) if svg else "", esc(name)))
     env.globals.update(invite_card=invite_card, aw=addone)
 
@@ -2477,7 +2490,10 @@ def make_app(control: Control):
         if kw.get("live"):
             kw["mark"] = control.changes()
         frame = ({"counts": {}, "total": 0, "domain": ""} if kw.get("open_frame") else shell_state()) if nav else None
-        return HTMLResponse(env.get_template(template).render(tok=tok, nav=nav, shell=frame, **kw))
+        # a page with a private key, an invite or a join code in it is kept by no browser and no proxy
+        secret = any(kw.get(k) for k in ("config", "invite", "invite_qr", "join", "made", "cert", "key", "luks_password"))
+        return HTMLResponse(env.get_template(template).render(tok=tok, nav=nav, shell=frame, **kw),
+                            headers={"Cache-Control": "no-store"} if secret else None)
 
     def alone():
         """A network without a master (docs/design/no-master.md): the name of the machine that answers
@@ -3171,7 +3187,8 @@ def make_app(control: Control):
                     stats=stats(ms, devs), wide=picture(ms, len(devs), 4, (_info or {}).get("linked")),
                     narrow=picture(ms, len(devs), 1, (_info or {}).get("linked")), silent=silent, now=time.time(),
                     error=st.get("error"), looking=control.looking, presets=setupmod.PRESETS, gone=control.gone(),
-                    add_error=request.query_params.get("add_error"), emergencies=control.emergencies())
+                    add_error=request.query_params.get("add_error"), emergencies=control.emergencies(),
+                    leftover=control.leftover_places())
 
     @app.get("/ack")
     def ack_page(request: Request, key: str = ""):
@@ -3340,7 +3357,7 @@ def make_app(control: Control):
         name, group = str(form.get("name") or "").strip().lower(), str(form.get("group") or "")
         try:
             made = await run_in_threadpool(control.add_one, what, name, group, form.get("manage") == "yes",
-                                           str(form.get("traffic") or "everything"), u, base_url(request))
+                                           str(form.get("traffic") or "") or None, u, base_url(request))
         except KiwiError as e:
             return add_one_page(request, kind=kind, way=way, error=str(e), name=name, group=group)
         if made.get("config") and wgeasy.own_key(made["config"]):
@@ -4499,6 +4516,7 @@ def make_app(control: Control):
         for c in clients:           # two masters: the one that carries its Internet now, as its agent says
             c["exit_master"] = machtable.desk_exit(c.get("facts"), two)
         return page("devices.html", request, "/devices", devices=control.devices(), t=machtable.device_table(control.device_rows(), q),
+                    leftover=control.leftover_places(),
                     groups=sorted(info.get("groups") or {}), default_group=info.get("default_group"), clients=clients,
                     now=time.time(), **kw)
 
@@ -4731,7 +4749,7 @@ def make_app(control: Control):
             if what == "computer-add" and back == "add":    # Add a phone or computer: a desktop, a managed desktop
                 kind = "managed" if managed == "yes" else "desktop"
                 try:
-                    made = control.add_one(kind, name, group, manage == "yes", traffic or "everything", u, base_url(request),
+                    made = control.add_one(kind, name, group, manage == "yes", traffic or None, u, base_url(request),
                                            vpn=vpn == "yes")
                 except KiwiError as e:
                     return add_one_page(request, kind="pc", way=kind, error=str(e), name=name, group=group)
@@ -4799,6 +4817,8 @@ def make_app(control: Control):
         info = control.fleet_info() or {}
         return {"devices": control.devices(), "groups": sorted(info.get("groups") or {}),
                 "default_group": info.get("default_group") or "",
+                # one-time places whose time is up that no master could take off yet: a problem until done
+                "leftover": control.leftover_places(),
                 # what the Devices page shows of each: its address, group, master and that master's site
                 "rows": [{k: r.get(k) for k in DEVICE_FIELDS} for r in control.device_rows()]}
 
@@ -4831,6 +4851,8 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=409 if util.named(e, "device-exists", "exists already") else 400)
         if not config:
             return JSONResponse({"error": "the master made no config for %s" % name}, status_code=502)
+        if key:             # a phone that joined with its one QR code: its one-time place goes two minutes from now
+            control.phone_has_its_place(who)
         return JSONResponse({"name": name, "config": config, "qr": "" if key else control.qr_svg(config),
                              "dns_search": split_domains() if split else ""}, headers={"Cache-Control": "no-store"})
 
@@ -4862,7 +4884,7 @@ def make_app(control: Control):
         try:
             made = await run_in_threadpool(control.add_one, str(body.get("kind") or ""), str(body.get("name") or ""),
                                            str(body.get("group") or ""), body.get("manage") is True,
-                                           str(body.get("traffic") or "everything"), who, base_url(request),
+                                           str(body.get("traffic") or "") or None, who, base_url(request),
                                            vpn=body.get("vpn") is not False)
         except KiwiError as e:
             taken = util.named(e, "device-exists", "exists already") or util.named(e, "computer-exists", "manages the network already")
@@ -4870,6 +4892,7 @@ def make_app(control: Control):
         out = dict(made)
         if made.get("link"):
             out["qr"] = control.qr_svg(made["link"])
+            out["app_link"] = addone.app_link(made["link"])     # kiwi://…: opens the Kiwi app on the phone itself
         elif made.get("config"):
             out["qr"] = "" if wgeasy.own_key(made["config"]) else control.qr_svg(made["config"])
             out["dns_search"] = split_domains() if made.get("split") else ""
@@ -5325,7 +5348,8 @@ def make_app(control: Control):
     def controllers_page(request, **kw):
         return page("controllers.html", request, "/controllers", ways=control.controllers(), rot=control.rotation(),
                     ca=control.sshca(), keys_pq=control.store.exists() and control.store.pq(),
-                    old_store=bool(control.store.old_files()), **kw)
+                    old_store=bool(control.store.old_files()), invites=control.invites_out(),
+                    hhmm=lambda t: time.strftime("%H:%M", time.localtime(int(t or 0))), **kw)
 
     def keys_move_page(request, **kw):
         kw.setdefault("plan", control.keys_move_plan())
@@ -5453,6 +5477,9 @@ def make_app(control: Control):
             if what == "remove":
                 control.remove(name, u)
                 return RedirectResponse("/controllers?removed=%s" % urllib.parse.quote(name), status_code=303)
+            if what == "withdraw":      # an invite that is out: void now (a phone's one-time place goes with it)
+                control.withdraw_invite(name, u)
+                return RedirectResponse("/controllers#invites", status_code=303)
             if what == "sshca-init":
                 control.sshca_init(u)
                 return controllers_page(request, ca_made=True)
@@ -5590,6 +5617,25 @@ def make_app(control: Control):
             return {"link": control.new_invite(base_url(request), who)}
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
+
+    @app.get("/api/invites")
+    def api_invites(request: Request):
+        """{invites: [{id, for, by, made, expires, phone}]}: the invites that are out, as Controllers lists them (never a
+        code). `phone`: a phone's QR code, with its one-time place on the VPN."""
+        if not bearer(request) and not user(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return {"invites": control.invites_out()}
+
+    @app.delete("/api/invites/{invite_id}")
+    def api_invite_withdraw(request: Request, invite_id: str):
+        """An invite that is out, void now, as the page's Withdraw (audited under the controller asking)."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        try:
+            return {"withdrawn": control.withdraw_invite(invite_id, who), "invites": control.invites_out()}
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=404)
 
     JOB_FIELDS = ("id", "action", "hosts", "user", "state", "started", "ended", "rc")
 

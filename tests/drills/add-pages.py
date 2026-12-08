@@ -119,6 +119,13 @@ def main():
     keep("add", case.ask("/add")[1])
     keep("phone", case.ask("/add?kind=phone")[1])
     keep("phone-admins", case.ask("/add?kind=phone")[1], pick_admins)
+    # the first phone code: the group of the one-time places is made and applied first (here: said, nothing applied)
+    from kiwiserver import util as kutil
+    case.c.join_group = lambda user="admin": (_ for _ in ()).throw(kutil.NamedError(
+        "join-group-pending", "the first phone code needs the group kiwi-join on papaya, sorbet: they take it now "
+                              "(Activity, job 4f2a). Make the code again when that is done, in a few minutes"))
+    keep("phone-code-first", case.ask("/add/phone", {"name": "annas-pixel", "group": "admins", "manage": "yes", "csrf": tok})[1])
+    case.c.join_group = lambda user="admin": None
     keep("phone-code", case.ask("/add/phone", {"name": "annas-pixel", "group": "admins", "manage": "yes", "csrf": tok})[1])
     keep("phone-family", case.ask("/add/phone", {"name": "kids-phone", "group": "family", "traffic": "everything", "csrf": tok})[1])
     keep("pc", case.ask("/add?kind=pc")[1])

@@ -255,6 +255,8 @@ def script(win):
                     names = [area.group.get_model().get_string(i) for i in range(area.group.get_model().get_n_items())]
                     if area.group.get_title() != "Group" or not any(n.startswith("admins: ") and "admin pages" in n for n in names):
                         raise RuntimeError("a smartphone's Group offers %s" % names)
+                    if area.manage.get_title() != "Controller":
+                        raise RuntimeError("a smartphone's switch is called %r, not Controller" % area.manage.get_title())
                     if area.manage.get_active() or not area.traffic.get_visible():
                         raise RuntimeError("a smartphone in the default group may manage the network: %s" % area.manage.get_active())
                     area.group.set_selected(area.groups.index("admins"))
@@ -274,6 +276,20 @@ def script(win):
                             or not any(isinstance(x, Adw.ComboRow) and x.get_title() == "Traffic through the VPN" for x in walk(form)):
                         raise RuntimeError("a managed desktop's form: %s" % [x.get_title() for x in walk(form) if isinstance(x, Adw.PreferencesRow)])
                     area.nav.pop_to_tag("devices")
+                    yield 300
+                    at("Controllers: Invites out")          # a new invite no longer voids the others: listed, withdrawn
+                    d = gui.InvitesDialog(win)
+                    d.present(win)
+                    yield from settled(700)
+                    titles = [x.get_title() for x in walk(d) if isinstance(x, Adw.ActionRow)]
+                    if titles != ["annas-pixel", "work-laptop"]:
+                        raise RuntimeError("Invites out lists %s" % titles)
+                    d.ask(withdraw="a1b2c3d4e5f6")
+                    yield from settled(700)
+                    titles = [x.get_title() for x in walk(d) if isinstance(x, Adw.ActionRow)]
+                    if titles != ["work-laptop"]:
+                        raise RuntimeError("Invites out after Withdraw lists %s" % titles)
+                    d.force_close()
                     yield 300
 
     for typed, lands in (("time zone", "defaults"), (node, node), ("recov", ":recovery"), ("%s hist" % node[:3], node)):

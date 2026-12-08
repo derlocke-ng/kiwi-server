@@ -253,14 +253,16 @@ node: without one, the computers are listed by name.
 is, then only what that kind needs, as the control page does
 ([control.md](control.md#add-a-phone-or-computer)):
 
-- *Smartphone*: a name, a *Group* (each with what it may reach) and *May manage the
-  network*. With it, the control node makes the phone's one QR code (`kiwi-server control
+- *Smartphone*: a name, a *Group* (each with what it may reach) and *Controller* (it may
+  manage the network). With it, the control node makes the phone's one QR code (`kiwi-server control
   add <fleet> phone <name> --manage`): in Kiwi on the phone, *Run a network*, scan it.
   Without it, *Traffic through the VPN* and then the device's QR code and its file.
 - *PC or laptop*: *Desktop* and *Managed desktop* ask for a name, a place on the VPN, a
-  group and *Traffic through the VPN*, then show its join code; *Only its VPN* asks the
-  same as a phone and shows its QR code and file. With *May manage the network* the app
-  also shows the computer's invite link for Kiwi Server.
+  group and *Traffic through the VPN* (*Only the network* first, as before), then show its
+  join code; *Only its VPN* asks the
+  same as a phone and shows its QR code and file. As a *Controller* it is made by the
+  control node (`kiwi-server control add`), which checks its group, and the app shows its
+  invite link for Kiwi Server too.
 
 The group offered first is the one a new device should get: one without the admin pages.
 *Traffic through the VPN*, *Only the network* makes a split config, as `enroll --split`

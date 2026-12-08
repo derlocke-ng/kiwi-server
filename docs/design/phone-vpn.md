@@ -69,7 +69,8 @@ tunnel WAN or not is a kiwi one usually."
 
 The owner, 8 December 2026: adding a phone took two places (*Add a phone or laptop* for its
 VPN, then *Add a computer* for the invite). Now *Add a phone or computer*, *Smartphone*,
-*May manage the network* makes one QR code that does both.
+*Controller* makes one QR code that does both. A controller is a device that may manage
+the network.
 
 The problem it solves: before the phone has the VPN, it cannot reach the control node.
 The control page answers on the VPN, and at home on the LAN only. So the code carries
@@ -79,19 +80,46 @@ a one-time VPN config besides the invite:
 https://control.HOST/#join=CODE&as=NAME&group=GROUP&vpn=CONFIG
 ```
 
-- `join`: the invite, as *Add a computer* makes it. It works once, for fifteen
+- `join`: the invite, as *Add controller* makes it. It works once, for fifteen
   minutes; its last part names the network's CA.
 - `as`: the name the phone joins as, and the name of its own place on the VPN.
 - `group`: the group its own place on the VPN goes into.
 - `vpn`: a WireGuard config for a one-time place on the VPN, `NAME-join`, made by
-  the masters: only the network goes through it, in the same group. It is compressed
-  with zlib and written in base64url without padding. A network without a master has
-  no VPN: then `vpn` is left out, and the phone joins on the home Wi-Fi.
+  the masters: only the network goes through it. It is compressed with zlib and
+  written in base64url without padding. A network without a master has no VPN: then
+  `vpn` is left out, and the phone joins on the home Wi-Fi.
 
 Everything after the `#` stays on the phone: a browser never sends it. The whole code
-fits one QR code (about 650 characters with two masters).
+fits one QR code (about 650 characters with two masters). The page shows the same text
+with the scheme `kiwi://` as a link, *Open in Kiwi app*, for the phone itself: the Kiwi
+app registers `kiwi://` and takes it straight into joining.
 
-What the Kiwi app does with it (to be built in kiwi-app; until then the code is
+### The one-time place
+
+- **Its group.** It is in the group `kiwi-join`, which reaches the control page and
+  nothing else: no other device, no Internet, no other admin page (the page is named in
+  its reach, the admin switch is off). The first phone code makes the group, then the
+  masters and the control node's machine have to take it (an apply): the page starts
+  that apply when nothing else waits on those machines, and otherwise asks you to apply
+  them first. Until then no code is made. The group is never offered as a choice.
+- **Its time.** It is noted before it is made, so that a place made only in part is
+  found and taken off, or used again by the next try. Its time is the invite's: it goes
+  when the invite runs out unused or is withdrawn, two minutes after the phone made its
+  own place (`POST /api/devices` from that phone), and an hour after the join at the
+  latest.
+- **The master ends it by itself.** When the place is made, each master gets a systemd
+  timer (`kiwi-join-end-NAME`, persistent: a master that was off does it when it starts)
+  for the end of the invite plus an hour. It gives the place a WireGuard key that nobody
+  holds, in wg-easy's state file and on the running interface, the way a phone's own key
+  is given: no restart. So the place ends also while the control node is locked or gone.
+  The timer and its script hold a name and a public key, no secret.
+- **Every master confirms.** The control node takes the place off every master
+  (`enroll --remove`, which goes on past a master that has it no longer). Its note stays
+  until no master has it; a master that does not answer is tried again later and later,
+  up to an hour apart, and the place is shown as a problem on Home and Devices meanwhile.
+  This runs beside the control node's timer, never inside it.
+
+What the Kiwi app does with the code (to be built in kiwi-app; until then the code is
 refused there and the earlier ways stay):
 
 1. Start its VPN with the one-time config.
@@ -99,16 +127,16 @@ refused there and the earlier ways stay):
    with `{code, name, key}`. An empty name takes `as`.
 3. Log in (`POST /api/controller/hello`), make its own WireGuard key and its own place:
    `POST /api/devices` with `{name, group, public_key}`, everything through the VPN.
-4. Switch its VPN to its own config, then take the one-time place off:
-   `DELETE /api/devices/NAME-join`.
+4. Switch its VPN to its own config. The one-time place goes two minutes later by itself;
+   `DELETE /api/devices/NAME-join` takes it off at once.
 
-The control node takes the one-time place off by itself as well: when the invite runs
-out unused, and an hour after the join (`sweep_phone_codes` in its timer). Several
-invites can be out at once: a phone's code does not void a laptop's invite. Three
-wrong codes void every invite that is out.
+Several invites can be out at once: a phone's code does not void a laptop's invite.
+Controllers, *Invites out* lists them and withdraws one (`GET`, `DELETE /api/invites`). A
+wrong code costs its sender a wait before its next try is looked at (2, 4, 8 … seconds,
+up to fifteen minutes); it voids nobody's invite.
 
-A phone that may not manage the network gets the device's QR code as before: in Kiwi,
-*More*, *VPN*, *Scan a device's QR code*, or in the WireGuard app.
+A phone that is no controller gets the device's QR code as before: in Kiwi, *More*, *VPN*,
+*Scan a device's QR code*, or in the WireGuard app.
 
 ## Open
 

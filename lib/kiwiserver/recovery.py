@@ -578,7 +578,7 @@ def ways_check(fleet, fleet_arg):
         return _check("keys", False, "The network's keys are plain files in its folder, and there is no recovery key.",
                       "Protect, in the app: it puts them in one encrypted file and gives you a recovery key.")
     others = [n for n, _k in st.ways() if n != "recovery"]
-    fix = ("Let a second computer manage it: Computers, Add a computer on the control page, or Join a network in the "
+    fix = ("Let a second computer manage it: Controllers, Add controller on the control page, or Join a network in the "
            "app on that computer. A home server that looks after it (in the app) is a control node.")
     if not others:
         return _check("keys", False, "Only the recovery key opens the network's keys.", fix)

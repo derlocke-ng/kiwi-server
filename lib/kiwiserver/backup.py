@@ -703,6 +703,63 @@ def _put_keys(host, tgt, state, changes, runner):
     return "live" if b"live" in done else "restarted"
 
 
+# a one-time place on a master's VPN that ends by itself (docs/design/phone-vpn.md, One QR code): the master's own
+# timer, so that it ends also while the control node is locked or gone. It gives the client a key nobody holds, in
+# wg-easy's state file and in wg0.conf, then the running interface as wg-easy changes it (_WG_SYNC): no restart, no
+# other peer notices, and keys_pending gives the dead key again after a change through wg-easy's API. The units
+# and the script hold a name and a public key, no secret.
+_END_JS = (r'const fs=require("fs");const [o,n]=process.argv.slice(1);const f="/etc/wireguard/wg0.json";'
+           r'const s=JSON.parse(fs.readFileSync(f,"utf8"));let hit=0;for(const c of Object.values(s.clients||{})){'
+           r'if(c.publicKey===o){c.publicKey=n;c.privateKey="";c.updatedAt=new Date().toISOString();hit=1}}'
+           r'if(hit){fs.writeFileSync(f+".new",JSON.stringify(s,null,2)+"\n",{mode:0o600});fs.renameSync(f+".new",f)}'
+           r'const w="/etc/wireguard/wg0.conf";if(fs.existsSync(w)){fs.writeFileSync(w,fs.readFileSync(w,"utf8").split(o).join(n))}')
+
+
+def end_unit(client):
+    """The name of the master's timer that ends a one-time place: kiwi-join-end-CLIENT."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", client or ""):
+        raise KiwiError("%r is no device name" % client)
+    return "kiwi-join-end-%s" % client
+
+
+def end_key_at(host, tgt, client, public, until, runner=subprocess.run):
+    """The client `client` of this master's wg-easy ends by itself at `until` (seconds since 1970, UTC): a systemd
+    timer on the master (Persistent: a master that was off then does it when it starts) puts a key nobody holds in
+    place of `public`, then takes its own units away."""
+    unit = end_unit(client)
+    if not _WG_KEY.fullmatch(public or ""):
+        raise KiwiError("%s: not a WireGuard public key" % client)
+    when = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(int(until)))
+    script = ("#!/bin/sh\n# kiwi-server: the one-time place %s on this master's VPN ends (docs/design/phone-vpn.md)\n"
+              "ex() { if command -v docker >/dev/null 2>&1 && docker inspect km-vpn-server >/dev/null 2>&1; then docker exec -i "
+              "km-vpn-server \"$@\"; else podman exec -i km-vpn-server \"$@\"; fi; }\n"
+              "new=$(ex sh -c 'wg genkey | wg pubkey') && [ -n \"$new\" ] || exit 1\n"
+              "ex node -e %s %s \"$new\" || exit 1\n"
+              "ex %s || systemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n"
+              "systemctl disable %s.timer 2>/dev/null\nrm -f /etc/systemd/system/%s.timer /etc/systemd/system/%s.service "
+              "/etc/kiwi/join-end/%s.sh\nsystemctl daemon-reload\n"
+              % (client, shlex.quote(_END_JS), shlex.quote(public), _WG_SYNC, unit, unit, unit, client))
+    timer = ("[Unit]\nDescription=kiwi-server: the one-time place %s on the VPN ends\n[Timer]\nOnCalendar=%s\n"
+             "Persistent=true\nAccuracySec=1s\n[Install]\nWantedBy=timers.target\n" % (client, when))
+    service = ("[Unit]\nDescription=kiwi-server: the one-time place %s on the VPN ends\n[Service]\nType=oneshot\n"
+               "ExecStart=/bin/sh /etc/kiwi/join-end/%s.sh\n" % (client, client))
+    install = ("mkdir -p /etc/kiwi/join-end\ncat > /etc/kiwi/join-end/%s.sh <<'KIWI_END'\n%sKIWI_END\n"
+               "cat > /etc/systemd/system/%s.service <<'KIWI_END'\n%sKIWI_END\n"
+               "cat > /etc/systemd/system/%s.timer <<'KIWI_END'\n%sKIWI_END\n"
+               "systemctl daemon-reload && systemctl enable --now %s.timer >/dev/null 2>&1 && echo ends"
+               % (client, script, unit, service, unit, timer, unit))
+    if b"ends" not in remote.run(tgt, install, runner=runner):
+        raise KiwiError("%s: the end of %s was not set on the master" % (host.name, client))
+
+
+def drop_end(host, tgt, client, runner=subprocess.run):
+    """The master's timer of a one-time place, taken away (the place went another way)."""
+    unit = end_unit(client)
+    remote.run(tgt, "systemctl disable --now %s.timer >/dev/null 2>&1; rm -f /etc/systemd/system/%s.timer "
+                    "/etc/systemd/system/%s.service /etc/kiwi/join-end/%s.sh; systemctl daemon-reload; true"
+               % (unit, unit, unit, client), runner=runner)
+
+
 def give_key(host, tgt, client, private, public, runner=subprocess.run):
     """A client of this master's wg-easy gets a key wg-easy did not make: the one it has on the network's first
     master (docs/design/two-masters.md), or the public key a phone made (phone-vpn.md, `private` ""). wg-easy 7

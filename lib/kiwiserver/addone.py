@@ -3,7 +3,7 @@ owner, 8 Dec 2026: "just add what it is, smartphone or pc/laptop (managed/unmana
 comes first, then only what that kind needs:
 
     phone     a smartphone. "May manage the network" ticked: one QR code for the Kiwi app (`phone_link`)
-              that puts the phone on the VPN and joins it as a computer that manages the network.
+              that puts the phone on the VPN and joins it as a controller (it may manage the network).
               Not ticked: its VPN config as a QR code (Kiwi's VPN, or the WireGuard app).
     desktop   a PC or laptop with the network's agent (Kiwi Agent): its join code, its install media.
     managed   the same as a managed desktop: a company's computer, its people log in with the network's
@@ -42,11 +42,12 @@ ASK = {"kind": "What is it?", "way": "How is it looked after?", "what": "Its nam
 GROUP = "Group"
 GROUP_INFO = ("The group decides what the device may reach on the network. Access rules changes what "
               "each group may reach.")
-MANAGE = "May manage the network"
-MANAGE_INFO_PHONE = ("The Kiwi app on it joins as a computer that manages the network: machines, devices and "
-                     "settings from the phone. Only with a group that opens the admin pages: the control page is one. "
+# a device that may manage the network is a controller (the owner, 8 Dec 2026: the project's word)
+MANAGE = "Controller"
+MANAGE_INFO_PHONE = ("May manage the network: the Kiwi app on it joins as a controller, with machines, devices and "
+                     "settings on the phone. Only with a group that opens the admin pages: the control page is one. "
                      "On by itself for such a group.")
-MANAGE_INFO_PC = ("Kiwi Server on it joins as a computer that manages the network, with an invite link shown "
+MANAGE_INFO_PC = ("May manage the network: Kiwi Server on it joins as a controller, with an invite link shown "
                   "next. Only with a group that opens the admin pages: the control page is one.")
 TRAFFIC = "Traffic through the VPN"
 TRAFFIC_CHOICES = (("everything", "Everything"), ("network", "Only the network"))
@@ -67,7 +68,7 @@ WITHOUT_KIWI = ("A phone or computer without Kiwi (an iPhone, a laptop): the Wir
 ANDROID_VPN = ("Kiwi keeps its VPN on by itself. Android's own Always-on VPN and Block connections without VPN are not "
                "needed: with Block connections without VPN the phone has no network at all while the VPN is down.")
 
-# a phone's name is its name as a computer that manages the network too: that name's rule
+# a phone's name is its name as a controller too: that name's rule
 PHONE_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,27}$")
 JOIN_SUFFIX = "-join"
 
@@ -80,6 +81,12 @@ def bootstrap_name(name):
 def traffic_split(traffic):
     """"network" -> only the network through the VPN (a split config); anything else: everything."""
     return str(traffic or "").strip().lower() in ("network", "split", "only the network")
+
+
+def traffic_default(kind):
+    """What goes through a new device's VPN unless it is chosen: a desktop (with the network's agent, managed or
+    not) only the network, as it always was; a phone and a computer with only its VPN everything."""
+    return "network" if kind in ("desktop", "managed") else "everything"
 
 
 def groups(rows, names, default=""):
@@ -98,22 +105,24 @@ def groups(rows, names, default=""):
 
 
 def opens_admin(choices, group):
-    """Does a device in `group` open the admin pages (the control page among them)? A network without
-    groups: a device in none reaches everything, admin pages included. Not known: no."""
-    if not choices:
-        return True
-    got = next((c for c in choices if c["name"] == group), None)
-    return bool(got and got["admin"])
+    """Is Controller ticked by itself for `group`: does a device in it open the admin pages (the control page
+    among them)? Not known, or a network without groups: no."""
+    got = next((c for c in choices or [] if c["name"] == group), None)
+    return bool(got and got["admin"] is True)
 
 
 def manage_refused(choices, group):
-    """Why a device in `group` cannot manage the network, or "": over the VPN it reaches the control
-    page only in a group that opens the admin pages. A group whose rules are not known is not refused."""
+    """Why a device in `group` cannot be a controller, or "": over the VPN it reaches the control page only in
+    a group that opens the admin pages. Not known (the rules could not be read): refused. A network without groups:
+    a device in none reaches what the plain mesh reaches, the admin pages among them."""
     got = next((c for c in choices or [] if c["name"] == group), None)
-    if not choices or (got is not None and got["admin"] is not False):
+    if not choices or (got is not None and got["admin"] is True):
         return ""
-    return ("the group %s does not open the admin pages, and the control page is one: a computer that manages the "
-            "network could not reach it over the VPN. Pick a group that opens them, or change %s under Access rules"
+    if got is not None and got["admin"] is None:
+        return ("whether the group %s opens the admin pages could not be read (Access rules): a controller needs a group "
+                "that does, so it is not made now" % group)
+    return ("the group %s does not open the admin pages, and the control page is one: a controller could not reach it "
+            "over the VPN. Pick a group that opens them, or change %s under Access rules"
             % (group or "(none)", group or "it"))
 
 
@@ -131,6 +140,13 @@ def phone_link(url, code, name, group="", config=""):
     if config:
         parts.append("vpn=" + base64.urlsafe_b64encode(zlib.compress(config.encode(), 9)).decode().rstrip("="))
     return "%s/#%s" % (url.rstrip("/"), "&".join(parts))
+
+
+def app_link(link):
+    """The phone's code as a link that opens the Kiwi app (it registers kiwi://): the same text with the scheme
+    kiwi:// in place of https://, so the app takes it straight into joining as a controller."""
+    rest = str(link).split("://", 1)
+    return "kiwi://" + rest[-1]
 
 
 def read_phone_link(link):

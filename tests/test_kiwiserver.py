@@ -1109,8 +1109,8 @@ print("\n".join(d.get("sigs", [])))
         stub = 'describe() { printf "  sda  500.1 GB  Samsung SSD\\n  nvme0n1  256.0 GB  WD Black\\n"; }'
         p = subprocess.Popen(["bash", "-c", '. "$0"; %s; choose_disk /dev/sda /dev/nvme0n1' % stub, live],
                              stdout=subprocess.PIPE, text=True, env=dict(os.environ, KIWI_PAGE_DIR=d))
-        for _ in range(100):
-            if os.path.exists(os.path.join(d, "choices")):
+        for _ in range(600):                                # the script writes state after choices
+            if os.path.exists(os.path.join(d, "state")):
                 break
             time.sleep(0.05)
         self.assertEqual(util.read_text(os.path.join(d, "state")).strip(), "choose")

@@ -1751,8 +1751,9 @@ class TestArmbian(Base):
         self.assertFalse(luks.uses_one_time_key(self.host(armbian={"board": "odroidn2", "encrypt": True})))   # made by hand
         self.assertTrue(any("armbian.builder builds an encrypted image" in e
                             for e in self.host(armbian={"board": "rockpi-e", "builder": "sh3"}).validate(self.roles)))
-        self.assertTrue(any("armbian.builder is an SSH name" in e
+        self.assertTrue(any("or an SSH name like sh3" in e
                             for e in self.host(armbian={"board": "rockpi-e", "encrypt": True, "builder": "a b"}).validate(self.roles)))
+        self.assertEqual(self.host(armbian={"board": "rockpi-e", "encrypt": True, "builder": "control"}).validate(self.roles), [])
         args = armbian_build.compile_args(h.cfg["armbian"])
         for want in ("BOARD=rockpi-e", "RELEASE=trixie", "CRYPTROOT_ENABLE=yes", "CRYPTROOT_SSH_UNLOCK_PORT=2222",
                      "PREFER_DOCKER=no", "BUILD_MINIMAL=yes"):
@@ -1764,13 +1765,13 @@ class TestArmbian(Base):
         # the run: the key goes on stdin into the container's tmpfs, the image comes back
         calls = []
 
-        def fake(cmd, input=None, capture_output=False, **_k):
+        def fake(cmd, input=None, capture_output=False, stdout=None, **_k):
             calls.append((cmd, input))
             out = b""
-            if cmd[-1] == "bash -s" and input and b"output/images" in input:
+            if cmd[-1] in ("bash -s", "sudo sh -c 'bash -s'") and input and b"output/images" in input:
                 out = b"/var/tmp/kiwi-armbian-build/output/images/Armbian_26.11_Rockpi-e_trixie_current_6.18-crypt_minimal.img\n"
-            if cmd[0] == "scp":
-                util.write_bytes(cmd[-1], b"image", 0o600)
+            if "cat " in cmd[-1] and cmd[-1].rstrip("'").endswith(".img") and stdout is not None:
+                stdout.write(b"image")                                  # the image, read on the builder
             return types.SimpleNamespace(returncode=0, stdout=out, stderr=b"")
         os.makedirs(os.path.join(self.tmp, "secrets"), exist_ok=True)
         write(os.path.join(self.tmp, "secrets", "admin_ed25519.pub"), KEY + "\n")
@@ -1790,7 +1791,8 @@ class TestArmbian(Base):
         # put back after, also when the build fails (its packages gave sh3's /dev/kvm to a group of
         # the container's, and no virtual machine started there for five days)
         prepare = next(i for _c, i in calls if i and b"docker run -d --privileged" in i).decode()
-        self.assertLess(prepare.index("before=$(dev_keep)"), prepare.index('docker exec -i "$c" bash -s'))
+        self.assertLess(prepare.index("before=$(dev_keep)"), prepare.index('docker exec -i -e KIWI_REF="$ref" "$c" bash -s'))
+        self.assertIn("as git -c safe.directory=/armbian fetch", prepare)           # the checkout in the container, as its owner
         self.assertIn("trap 'dev_back \"$before\"' EXIT", prepare)
         build = armbian_build.BUILD % {"c": armbian_build.CONTAINER, "args": "BOARD=x"}
         self.assertLess(build.index("before=$(dev_keep)"), build.index("./compile.sh build"))
@@ -1803,6 +1805,28 @@ class TestArmbian(Base):
         self.assertIn(":n2:eth1:off", armbian_build.customize(self.host(
             armbian={"board": "rockpi-e", "encrypt": True, "builder": "sh3"},
             network={"dhcp": False, "address": "192.168.2.5/16", "gateway": "192.168.2.1", "interface": "eth1"})))
+        # built by the network itself (the owner, 7 Dec 2026): `control` is the control node's machine, reached as
+        # every apply reaches it, the commands as root there; Docker or Podman, whichever it has
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "papaya": {"role": "node", "node": {"preset": "minimal", "modules": ["control"]}},
+            "n2": {"target": "armbian", "armbian": {"board": "rockpi-e", "encrypt": True, "builder": "control"}}}})
+        calls.clear()
+        with mock.patch.object(armbian_build.subprocess, "run", fake), \
+                mock.patch("kiwiserver.remote.reach", lambda host, o=None: "admin@" + host.name), \
+                mock.patch("kiwiserver.remote.ssh_opts", lambda identities=True: ["-o", "BatchMode=yes"]):
+            b = armbian_build.Builder(f.hosts["n2"])
+            self.assertEqual((b.name, b.root), ("papaya", True))
+            armbian_build.image(f.hosts["n2"], os.path.join(self.tmp, "out", "n2b.img"))
+        ssh = [c for c, _i in calls if c[0] == "ssh"]
+        self.assertTrue(ssh and all(c[:4] == ["ssh", "-o", "BatchMode=yes", "admin@papaya"] and c[-1].startswith("sudo sh -c ")
+                                    for c in ssh), ssh[:2])
+        self.assertTrue(all(b"command -v docker || command -v podman" in i for c, i in calls if c[-1].endswith("'bash -s'")))
+        f.hosts["n2"].cfg["armbian"]["builder"] = "papaya"                  # a machine of the fleet by its name
+        self.assertEqual(armbian_build.Builder(f.hosts["n2"]).name, "papaya")
+        f.hosts["papaya"].cfg["node"]["modules"] = []
+        f.hosts["n2"].cfg["armbian"]["builder"] = "control"
+        with self.assertRaises(KiwiError):
+            armbian_build.Builder(f.hosts["n2"])                              # no control node: said
         # Debian 13's cryptroot-unlock may time out after the disk opened: its boot system going away says so
         answers = iter([True, True, False])
         with mock.patch.object(unlock.remote, "_answers", lambda a, p: next(answers)), \
@@ -9032,6 +9056,36 @@ class TestManage(Base):
                          [("10.9.0.2", "sh3.kiwi"), ("10.9.0.2", "cloud.sh3.kiwi"), ("10.8.0.7", "elsewhere.kiwi")])
         self.assertEqual(cli.records_for_master(f, f.hosts["gate"], records), records)
 
+    def test_the_listing_says_each_master_and_a_machines_address_on_each(self):
+        """docs/design/two-masters.md, the control page's and the app's view: `list --porcelain` names the masters in use
+        with their ranges and own addresses, and each machine's address on each (the configs each master issued)."""
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")},
+                                  "sh3": {"role": "node", "node": {"preset": "minimal"}},
+                                  "fig": {"role": "node", "node": {"preset": "minimal", "vpn_ip": "10.8.0.7"}}}})
+        sec = os.path.join(self.tmp, "secrets")
+        os.makedirs(sec, exist_ok=True)
+        write(os.path.join(sec, "sh3.kiwi.conf"), "[Interface]\nPrivateKey = x\nAddress = 10.8.0.2/24\n[Peer]\nAllowedIPs = 0.0.0.0/0\n")
+        write(os.path.join(sec, "sh3.kiwi@gate-b.conf"), "[Interface]\nPrivateKey = x\nAddress = 10.9.0.2/24\n")
+        rc, out, err = self.run_cli("list", f.path, "--porcelain")
+        self.assertEqual(rc, 0, err)
+        got = json.loads(out)
+        self.assertEqual([(x["name"], x["mesh"], x["address"]) for x in got["masters"]],
+                         [("gate", "10.8.0.0/16", "10.8.0.1"), ("gate-b", "10.9.0.0/16", "10.9.0.1")])
+        rows = {h["name"]: h for h in got["hosts"]}
+        self.assertEqual(rows["sh3"]["places"], [{"master": "gate", "address": "10.8.0.2"}, {"master": "gate-b", "address": "10.9.0.2"}])
+        self.assertEqual(rows["fig"]["places"], [{"master": "gate", "address": "10.8.0.7"}, {"master": "gate-b", "address": ""}])
+        self.assertEqual((rows["gate"]["places"], rows["gate-b"]["vpn_ip"]), ([], "10.9.0.1"))   # a master: its own address
+        # one master: nothing of it in the rows
+        g = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master()},
+                                                                    "sh3": {"role": "node", "node": {"preset": "minimal"}}}})
+        rc, out, err = self.run_cli("list", g.path, "--porcelain")
+        self.assertEqual(rc, 0, err)
+        got = json.loads(out)
+        self.assertEqual(len(got["masters"]), 1)
+        self.assertEqual([h["places"] for h in got["hosts"]], [[], []])
+
     def test_enroll_a_node_then_devices(self):
         api = FakeWgEasy("w")
         self.addCleanup(api.stop)
@@ -10337,6 +10391,22 @@ class TestAppDoc(unittest.TestCase):
         ns = {"yaml": yaml, "os": os}
         exec(compile(ast.Module(body=[node], type_ignores=[]), "kiwi-server-gui", "exec"), ns)
         return ns["FleetDoc"]
+
+    def test_the_app_says_which_master_carries_a_computers_internet(self):
+        """docs/design/two-masters.md: the app's line for a person's computer says what the page's table says, the
+        master its agent says carries its Internet now; with one master nothing of it."""
+        import ast
+        from kiwiserver import machtable
+        src = util.read_text(os.path.join(ROOT, "gui", "kiwi-server-gui"))
+        cls = next(n for n in ast.parse(src).body if isinstance(n, ast.ClassDef) and n.name == "DeviceDialog")
+        node = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "computer_line")
+        node.decorator_list = []
+        ns = {"machtable": machtable}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "kiwi-server-gui", "exec"), ns)
+        report = {"state": "on", "facts": {"os": "Bluefin", "vpn": [{"link": "kiwi-home"}], "exit": "b"}}
+        two = [{"name": "gate", "mesh": "10.8.0.0/16"}, {"name": "gate-b", "mesh": "10.9.0.0/16"}]
+        self.assertEqual(ns["computer_line"]({}, report, "", two), "on · Bluefin · VPN kiwi-home · Internet through gate-b")
+        self.assertEqual(ns["computer_line"]({}, report), "on · Bluefin · VPN kiwi-home")
 
     def test_a_change_in_the_app_keeps_the_empty_blocks_that_mean_something(self):
         """The app's own copy of the page's bug: saving medlar's smartfritz settings dropped its
@@ -13447,6 +13517,30 @@ class TestMadeUpNetwork(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertEqual(json.loads(r.stdout), status)
 
+    def test_with_a_second_master_too(self):
+        """KIWI_PREVIEW_TWO: a second master in use, for the pictures of the two-masters view."""
+        import importlib
+        sys.path.insert(0, os.path.join(ROOT, "tests", "drills"))
+        self.addCleanup(sys.path.pop, 0)
+        import madeup
+        from kiwiserver import clientagent, machtable
+        with mock.patch.dict(os.environ, {"KIWI_PREVIEW_TWO": "failover"}):
+            importlib.reload(madeup)
+        self.addCleanup(importlib.reload, madeup)
+        listed, status = madeup.answers()
+        two = machtable.masters_in_use(listed)
+        self.assertEqual([x["name"] for x in two], ["sorbet", "gelato"])
+        self.assertEqual([h["name"] for h in listed["hosts"]], [h["host"] for h in status["hosts"]])
+        self.assertEqual(sorted(yaml.safe_load(madeup.fleet_yaml())["hosts"]),
+                         sorted(h["name"] for h in listed["hosts"] if not h.get("standby_of")))
+        self.assertEqual(machtable.masters_now(two, [dict(m, name=m["host"]) for m in status["hosts"]])[1],
+                         "sorbet does not answer: gelato carries the network until it is back")
+        phone = dict(madeup.devices())["annas-phone"]
+        self.assertEqual([x["address"] for x in machtable.device_places([phone], two)], ["10.9.3.2", "10.11.3.2"])
+        self.assertEqual(machtable.internet_master(phone, two), "sorbet")
+        said = madeup.page_clients("papaya")[1]["desk"]
+        self.assertEqual(machtable.desk_exit(clientagent.parse(said), two), "gelato")
+
 
 class WebBase(StoreBase):
     """The pages over a real socket, asked the way a browser asks: a form posted under the
@@ -13510,6 +13604,68 @@ class TestWeb(WebBase):
         while self.c.looking and time.time() < end:
             time.sleep(0.05)
         self.assertFalse(self.c.looking, "the look the login started did not end")
+
+    def test_two_masters_are_shown_where_it_matters(self):
+        """docs/design/two-masters.md, the control page's view: Home and the Machines table show both masters with their
+        range and whether each answers; a machine's page its address on each; Devices each device's address on each and
+        the master that carries its Internet; a desktop the master its agent says carries it now. One master: none of it."""
+        from kiwiserver import clientagent
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.wait_look()
+        two = [{"name": "gate", "mesh": "10.8.0.0/16", "address": "10.8.0.1", "wg_host": "a.example"},
+               {"name": "gate-b", "mesh": "10.9.0.0/16", "address": "10.9.0.1", "wg_host": "b.example"}]
+        hosts = [{"name": n, "hostname": n + ".home", "role": "master", "phase": "applied", "modules": [], "sites": [],
+                  "vpn_ip": a, "wg_host": w} for n, a, w in (("gate", "10.8.0.1", "a.example"), ("gate-b", "10.9.0.1", "b.example"))]
+        hosts.append({"name": "fig", "hostname": "fig.home", "role": "node", "phase": "applied", "modules": [], "sites": [],
+                      "vpn_ip": "10.8.0.5", "places": [{"master": "gate", "address": "10.8.0.5"}, {"master": "gate-b", "address": "10.9.0.5"}]})
+
+        def look(masters, down=()):
+            util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": hosts, "masters": masters}))
+            util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time(), "hosts": [
+                {"host": h["name"], "ok": h["name"] not in down, "state": "down" if h["name"] in down else "ok", "problems": [],
+                 "notes": [], "facts": {"uptime": 600}} for h in hosts]}))
+            self.c._gen = getattr(self.c, "_gen", 0) + 1
+        look(two, down=["gate-b"])
+        home = self.ask("/")[1]
+        self.assertIn("<strong>Masters", home)
+        self.assertRegex(home, r'<b>gate</b></a></td>\s*<td><code class="sm">10\.8\.0\.0/16</code></td><td><span class="badge ok">answers</span>')
+        self.assertRegex(home, r'<b>gate-b</b></a></td>\s*<td><code class="sm">10\.9\.0\.0/16</code></td><td><span class="badge bad">does not answer</span>')
+        self.assertIn("gate-b does not answer: gate carries the network until it is back.", home)
+        table = self.ask("/machines")[1]
+        self.assertRegex(table, r'<b>gate-b</b></a> <span class="sm" title="[^"]*">10\.9\.0\.0/16</span>')
+        fig = self.ask("/hosts/fig")[1]
+        self.assertIn("VPN addresses", fig)
+        self.assertIn('10.8.0.5 <span class="muted">on gate</span><br>10.9.0.5 <span class="muted">on gate-b</span>', fig)
+        self.assertRegex(self.ask("/hosts/gate-b")[1], r"Its range.*</dt><dd>10\.9\.0\.0/16</dd>")
+        # a phone: one config with both; a desktop: a config per master, and its agent says which carries its Internet
+        ddir = os.path.join(self.c.fleet_dir, "secrets", "devices")
+        os.makedirs(ddir, exist_ok=True)
+        util.write_text(os.path.join(ddir, "annas-phone.conf"),
+                        "[Interface]\nPrivateKey = made-up\nAddress = 10.8.5.4/16, 10.9.5.3/16\n\n[Peer]\nAllowedIPs = 0.0.0.0/0, ::/0\n"
+                        "Endpoint = a.example:51820\n\n[Peer]\nAllowedIPs = 10.9.0.0/16\nEndpoint = b.example:51820\n", 0o600)
+        util.write_text(os.path.join(ddir, "desk.conf"), "[Interface]\nAddress = 10.8.0.40/24\n[Peer]\nAllowedIPs = 10.8.0.0/16\n"
+                        "Endpoint = a.example:51820\n", 0o600)
+        util.write_text(os.path.join(ddir, "desk@gate-b.conf"), "[Interface]\nAddress = 10.9.0.40/24\n[Peer]\n"
+                        "AllowedIPs = 10.9.0.0/16\nEndpoint = b.example:51820\n", 0o600)
+        self.c._gen += 1
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {"desk": {}}), 0o600)
+        clientagent.keep(self.c.reports_dir, "desk", b"os Bluefin\nvpn kiwi-home 10.8.0.40/24\nvpn kiwi-home-b 10.9.0.40/24\n"
+                                                     b"exit b\nagent 17\n")
+        devices = self.ask("/devices")[1]
+        self.assertIn('<code class="sm">10.8.5.4</code> <span class="sm">gate</span><br><code class="sm">10.9.5.3</code> '
+                      '<span class="sm">gate-b</span>', devices)
+        self.assertRegex(devices, r'Everything <span class="sm" title="[^"]*">through gate</span>')
+        self.assertIn('<code class="sm">10.9.0.40</code> <span class="sm">gate-b</span>', devices)     # from its own config there
+        self.assertNotIn("<b>desk@gate-b</b>", devices)                     # a second master's config is no device
+        self.assertIn("Internet through gate-b", devices)                   # Computers that report: as its agent says
+        self.assertRegex(self.ask("/desktops/desk")[1], r"<dt>Internet<span class=\"info\"[^>]*>i</span></dt><dd>through gate-b</dd>")
+        # one master: the pages as they were
+        look(two[:1])
+        for path, gone in (("/", "<strong>Masters"), ("/machines", "10.8.0.0/16"), ("/hosts/fig", "VPN addresses"),
+                           ("/devices", "through gate"), ("/desktops/desk", "<dt>Internet")):
+            self.assertNotIn(gone, self.ask(path)[1], path)
+        self.assertIn("<dt>VPN address</dt><dd>10.8.0.5</dd>", self.ask("/hosts/fig")[1])
 
     def test_a_machine_with_wake_on_lan_that_does_not_answer_can_be_woken(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)

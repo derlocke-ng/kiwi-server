@@ -172,7 +172,7 @@ def restore(data, passphrase, into):
 
 MANIFEST = "MANIFEST.json"
 FORMAT = 2                  # (1: the passphrase kind, which has no list)
-_KEY = re.compile(r"age1[0-9a-z]{20,200}")
+_KEY = re.compile(r"age1[0-9a-z]{20,200}|age1pq1[0-9a-z]{1952}")     # classic, post-quantum
 _STORE_ID = re.compile(r"# store: [0-9a-f]{16}")
 
 

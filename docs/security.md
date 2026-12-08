@@ -23,6 +23,13 @@ The store keeps `secrets/` encrypted when you are not using it.
 - A command run while it is locked refuses and says so.
 - It needs `age` (`brew install age`); `age` and `tar` alone can open it by
   hand.
+- A store made with age 1.3 or later uses post-quantum keys: each way to
+  open it is a combined key of ML-KEM-768 and X25519, so the store stays
+  protected as long as one of the two algorithms is not broken. With an older
+  age its keys are classic (X25519 only), and `secrets init` says so.
+- A store keeps its kind: a key added later is of the same kind, because age
+  encrypts for one kind at a time. To open a post-quantum store, a computer
+  needs age 1.3 or later; with an older one it says what to install.
 - While it is open, anything running as you can read it.
 
 ### It locks by itself

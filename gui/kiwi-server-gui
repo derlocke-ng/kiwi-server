@@ -3348,7 +3348,7 @@ class LockDialog(Adw.Dialog):
         def made():
             rc, out, err = run_cli(self.win.cli, ["secrets", "recovery", path, "--make"])
             key = out.strip()
-            GLib.idle_add(lambda: (self.show_new(key) if rc == 0 and key.startswith("AGE-SECRET-KEY-1") else
+            GLib.idle_add(lambda: (self.show_new(key) if rc == 0 and re.fullmatch(r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+", key) else
                                    self.win.alert("No new recovery key", (err or out).strip().replace("error: ", "")), False)[-1])
         threading.Thread(target=made, daemon=True).start()
 
@@ -4893,7 +4893,7 @@ class SetupWizard(Adw.Dialog):
         ok = rc == 0
         box.append(Gtk.Label(label="Your network is ready" if ok else "It was not made", xalign=0,
                              css_classes=["title-2"]))
-        key = re.search(r"AGE-SECRET-KEY-1[0-9A-Z]+", out) if ok else None
+        key = re.search(r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+", out) if ok else None
         if key:
             box.append(Gtk.Label(label="Write this recovery key down now, on paper or in a password manager. It is "
                                        "shown only once. If this computer is lost, it is the only way back to your "
@@ -9302,7 +9302,7 @@ class Window(Adw.ApplicationWindow):
 
         def done(rc, out, err):
             # whatever was opened or reloaded meanwhile: the key exists only in this output
-            key = re.search(r"AGE-SECRET-KEY-1[0-9A-Z]+", out) if rc == 0 else None
+            key = re.search(r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+", out) if rc == 0 else None
             if rc != 0 or not key:
                 self.alert("The keys were not protected", ((err or out).strip().replace("error: ", "").splitlines() or ["?"])[-1])
             else:

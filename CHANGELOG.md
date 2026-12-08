@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **New secret stores are post-quantum** (step 6 of docs/design/engine.md). A store made with age 1.3 or
+  later (`secrets init`, `init`, the control node's first run) uses age's combined keys, ML-KEM-768 with
+  X25519, for every way to open it: the recovery key, each computer's key, and the control node's password,
+  which makes a combined key from the same scrypt output. With an older age the store's keys stay classic,
+  and `secrets init` says so once. A store keeps its kind: a key added later (join, a new recovery key, a new
+  password) is made of the store's kind, and a key of the other kind is refused before anything changes. A
+  computer whose age is too old for a post-quantum store is told to install age 1.3 or later. Existing
+  classic stores work unchanged; moving one is not built (engine.md says what it would take). The app and
+  the copies take post-quantum recovery keys and key lists; `secrets status` names the keys' kind.
 - **Documents for audits** (proposal 3 of docs/design/compliance.md; waits for the owner's word).
   `kiwi-server compliance FLEET [--lang de|en] [--out DIR | --zip FILE]` writes drafts from the fleet
   file, in German (the default) or English: the technical and organisational measures (GDPR Art. 32),

@@ -6,9 +6,10 @@ its output kept as the job's log, so the web page, the GTK app and the terminal 
 thing the same way.
 
 Secrets: the control node holds the fleet's secrets only as the encrypted store (secrets.age).
-Its password and the salt in control/salt make an age key (store.password_identity) that is
-one of the store's recipients; logging in with it opens the store into RAM, and until then
-the node can do nothing with the fleet. No hash of the password and no key is on its disk.
+Its password and the salt in control/salt make an age key (store.password_identity), of the
+store's kind (post-quantum or classic), that is one of the store's recipients; logging in with
+it opens the store into RAM, and until then the node can do nothing with the fleet. No hash
+of the password and no key is on its disk.
 The fleet file rests encrypted the same way (fleet.yaml.age, for the store's recipients):
 it names every machine and may hold passwords. While the store is open, fleet.yaml is a link
 into RAM, as secrets/ is. What a job prints and what the machines said last stay in RAM too.
@@ -779,23 +780,27 @@ class Control:
         if not self.store.is_open():
             raise KiwiError("the store is locked: kiwi-server secrets unlock %s first" % self.fleet_path)
         salt = pysecrets.token_hex(16)
-        public = storemod.public_of(storemod.password_identity(password, salt))
+        public = storemod.public_of(self._password_key(password, salt))
         if any(name == "control" for name, _key in self.store.ways()):
             self.store.remove("control")
         self.store.add("control", public)
         util.write_text(self.salt_file, salt + "\n", 0o600)
+
+    def _password_key(self, password, salt=None):
+        """The age key a password makes with the salt: of the store's kind, so that age takes it."""
+        salt = salt or util.read_text(self.salt_file).strip()
+        return storemod.password_identity(password.strip(), salt, pq=self.store.pq())
 
     def change_password(self, old, new, user="admin"):
         """A new password for the page. The old one's key leaves the store: it opens nothing
         any more, not even an older copy of the disk's files made after this."""
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
-        salt = util.read_text(self.salt_file).strip()
-        if storemod.public_of(storemod.password_identity(old.strip(), salt)) != self._control_key():
+        if storemod.public_of(self._password_key(old)) != self._control_key():
             raise KiwiError("the current password is not right")
         with self.lock:
             self.set_password(new)
-            self._identity = storemod.password_identity(new.strip(), util.read_text(self.salt_file).strip())
+            self._identity = self._password_key(new)
             self._for_the_keys_now()
         self.audit(user, "changed the control password")
         self.arm_auto()                     # the ring held the old password's key
@@ -810,7 +815,7 @@ class Control:
             return None
         recovery = "".join((recovery or "").split()).upper()
         try:
-            if not recovery.startswith("AGE-SECRET-KEY-") or storemod.public_of(recovery) != dict(self.store.ways()).get("recovery"):
+            if not storemod.is_identity(recovery) or storemod.public_of(recovery) != dict(self.store.ways()).get("recovery"):
                 raise KiwiError("not the recovery key")
         except KiwiError:
             recent.append(now)
@@ -822,7 +827,7 @@ class Control:
             if self.locked():
                 self._open(recovery)
             self.set_password(new)
-            self._identity = storemod.password_identity(new.strip(), util.read_text(self.salt_file).strip())
+            self._identity = self._password_key(new)
             self._for_the_keys_now()
         self.audit("admin", "the recovery key set a new control password", address=address)
         self.arm_auto()
@@ -867,7 +872,7 @@ class Control:
         self.failures[address] = recent
         if len(recent) >= 5 or not self.ready():
             return None
-        identity = storemod.password_identity(password.strip(), util.read_text(self.salt_file).strip())
+        identity = self._password_key(password)
         try:
             if self.locked():
                 with self.lock:
@@ -1002,8 +1007,12 @@ class Control:
                 self._join = None
             self.audit("?", "join refused: wrong invite", address=address)
             return None
-        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,27}", name or "") or not re.fullmatch(r"age1[0-9a-z]{58}", key or ""):
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,27}", name or "") or not storemod.is_public(key):
             return None
+        other = storemod.kind_error(key, self.store.pq())
+        if other:                               # the invite stays: an updated computer uses it
+            self.audit("?", "join refused: a key of the other kind", address=address)
+            raise KiwiError(other)
         taken = dict(self.controllers())
         if key in taken.values():
             return None

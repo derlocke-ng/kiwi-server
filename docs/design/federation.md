@@ -43,7 +43,8 @@ the link. It answers a TXT record `<the partner's mesh>._kiwi-share.<its domain>
 it opens nothing), and `_kiwi-master.<its domain>` with its own name. The linked network's
 status check asks both from its master (the master forwards the linked network's domain to the
 linked network's DNS already), and the Network map draws what the linked network opens beneath
-it. These are names, not secrets: anyone on the linked network's VPN who asks gets them.
+it. The status page and the registry (`linked` in `/api/registry`) list its services under
+*Shared by* its name, like this network's own. These are names, not secrets: anyone on the linked network's VPN who asks gets them.
 
 ## Names and certificates
 

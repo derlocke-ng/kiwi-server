@@ -564,6 +564,7 @@ gives, without a login, what the status page shows, as data for a program to rea
 | `network`, `domain` | the network's name, its private domain (`home`) |
 | `services` | each with `label`, `about`, `url`, `ok`, `uptime`, `onion`, and `android`: the package of its Android app, where there is one |
 | `games` | each game server with `name`, `title`, `address`, `state` |
+| `linked` | each linked network and what it shares with this one: `network` (its name here), `domain`, `services` with the fields above (`ok` and `uptime` are `null` where this network does not check them), and `ca`: its CA's certificate when your devices may import it (it signs only its own names), else `null`. Empty without linked networks and with `?machine=` |
 | `join`, `play`, `status` | the sign-up page, the game page, the status page |
 | `ca`, `ca_mark` | the network's CA (`/api/ca`), from which the `.home` names' certificates come, and its short fingerprint: the first eight hex digits of its SHA-256, as a controller invite ends with; the status page shows it too |
 | `machine` | with `?machine=NAME`: that machine and whether it is reachable |
@@ -1032,6 +1033,7 @@ that); the request finds it. What is wrong is kept with its time.
 - how many machines are reachable, when machines reboot for updates (the maintenance window),
   and the incidents of the last seven days;
 - its onion services (services reachable only over Tor) as Tor last found them;
+- what each linked network shares with this one, under *Shared by* its name;
 - the game servers: *Running*, *Idle* (it starts when the first player joins) or *Stopped*, and
   where to connect, with a button to [the game page](#the-game-page);
 - "Get an account", to the sign-up page when the network has the

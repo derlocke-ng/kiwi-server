@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **What a linked network shares, in the Kiwi app and on the status page**: `GET /api/registry` (and
+  `/api/v1/registry`) has `linked`, one entry per linked network: `network`, `domain`, `ca` (its CA's certificate
+  when your devices may import it, else `null`) and `services` with the fields of the network's own. The names are
+  those its DNS tells the master for this network; `ok` and `uptime` are `null`, as this network does not check
+  them. The status page shows them under *Shared by* the network's name.
 - **Home's next steps for the Kiwi app**: `GET /api/steps` gives *Still to set up* as JSON, one step per card, with
   the card's sentences as plain text and each button as the job `POST /api/jobs` takes (`only`, and `at` where the
   card asks for the machine's address), or as a page to open. The page's questions before installing at a hoster and

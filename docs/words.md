@@ -77,7 +77,7 @@ the docs write them as the code has them.
 
 | Name | What it is | Source |
 |---|---|---|
-| VPN | the network's WireGuard network: every peer connects to the master (hub and spoke) | [WireGuard topologies](https://www.procustodibus.com/blog/2020/10/wireguard-topologies/) |
+| VPN | the network's WireGuard network: every machine, desktop and device connects to the master (hub and spoke) | [WireGuard topologies](https://www.procustodibus.com/blog/2020/10/wireguard-topologies/) |
 | VPN peer | the entry of a machine, desktop or device on the VPN | [wg(8)](https://man7.org/linux/man-pages/man8/wg.8.html) |
 | VPN address | an IP address on the VPN | |
 | VPN subnet | an address block on the VPN: a master's, a group's, a linked network's | [RFC 4632](https://www.rfc-editor.org/rfc/rfc4632) |
@@ -88,10 +88,10 @@ the docs write them as the code has them.
 | Everything on the VPN | an access rule for all addresses | |
 | full tunnel, split tunnel | everything through the VPN, or only the network | [NIST split tunneling](https://csrc.nist.gov/glossary/term/split_tunneling) |
 | kill switch | a desktop's setting: full tunnel, split tunnel or off (values `full`, `network`, `off`) | |
-| Reach other devices | whether a peer may reach the other peers | |
+| Reach other devices | whether a device may reach the other machines and devices on the VPN | |
 | WireGuard config | a device's WireGuard file, also shown as a QR code | [wg-quick(8)](https://man7.org/linux/man-pages/man8/wg-quick.8.html) |
 | QR code | the square barcode | [ISO/IEC 18004](https://www.iso.org/standard/62021.html) |
-| latest handshake | when a peer last talked to the master | [wg(8)](https://man7.org/linux/man-pages/man8/wg.8.html) |
+| latest handshake | when a machine, desktop or device last talked to the master over the VPN | [wg(8)](https://man7.org/linux/man-pages/man8/wg.8.html) |
 | pre-shared key | WireGuard's extra symmetric key | [WireGuard protocol](https://www.wireguard.com/protocol/) |
 | Auto-connect | Kiwi turning the phone's VPN on by itself away from a site | |
 | exit | going out to the Internet through another master or a linked network | [Tailscale exit nodes](https://tailscale.com/kb/1103/exit-nodes) |

@@ -30,7 +30,7 @@ what to do, a grey line is something the report cannot tell from there.
 | Each machine's restore test | the last test of one of its apps failed, its newest test is older than 14 days, or it was applied more than 14 days ago and has not tested a restore yet. A question mark: `backup.restore_test` is off, the machine was not applied since it was turned on, or an app had no room to be tested ([Restore tests](backups.md#restore-tests)). |
 | An encrypted disk | all its Tang servers are on one other machine. If that machine is lost, the disk waits at its next boot until someone types its LUKS password. |
 | The master | the network has no copy of its VPN state, or it runs in memory and nothing applies its role after a reboot. The report also says whether it can be installed again from here. |
-| The control node | two masters are in use and it has a VPN peer on one of them only (vpn-client without the mesh app). When that master is Unreachable, desktops, phones and people's browsers lose the control page. With the mesh app it has a VPN peer on both. |
+| The control node | two masters are in use and it is on the VPN of one of them only (vpn-client without the mesh app). When that master is Unreachable, desktops, phones and people's browsers lose the control page. With the mesh app it is on the VPN of both. |
 | The secret store | besides the recovery key, only one controller or control node can open it. |
 | The recovery key | never checked: a reminder to keep it where you can find it. |
 
@@ -150,7 +150,7 @@ when that address is a name (`vpn-server.wg_host`) that you point to the new
 server: a machine looks every minute where the name points and connects there
 (since 2.335.0; before, a machine's VPN client took no name at all). With an
 address in place of a name, each device needs its WireGuard config again and
-each machine its VPN peer (`enroll --existing`) and an apply.
+each machine its WireGuard config again (`enroll --existing`) and an apply.
 
 **Before it happens: a standby master.** A second machine can take the master's
 place while it is Unreachable: the same master, with its own disk and address.

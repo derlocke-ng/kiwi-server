@@ -143,7 +143,7 @@ shares, and the UI rules. Kiwi Server moves onto it (the owner, 19 November).
 A desktop is a person's computer with Kiwi Agent (a Debian desktop, Fedora Silverblue or
 Bluefin). It is neither a device nor a machine: desktops are a list of their own, a device has
 only a WireGuard config, and a machine is a server of the network. The network knows a desktop's
-VPN peer, the network's CA, its disk's Clevis policy (which Tang servers unlock it; see
+WireGuard key, the network's CA, its disk's Clevis policy (which Tang servers unlock it; see
 docs/design/unlock.md) and its OS updates.
 It is managed where everything is: the control node, through the same API. Kiwi Agent, the app
 on that desktop (control-plane.md names it), uses that API as Kiwi does: it enrols the desktop,

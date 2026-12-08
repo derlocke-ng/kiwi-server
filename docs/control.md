@@ -140,7 +140,7 @@ each with its next step as a button:
 | Make its install media | builds the machine's install media, an ISO file (about 1 GB, a few minutes) |
 | Fetch the install media | downloads it to your computer, for a USB stick or your hosting provider's ISO upload |
 | Install it at netcup | for a master at a hosting provider: makes the install media, logs in (the job shows the page to open) and installs it there; everything on that server is erased |
-| Give it a VPN peer | its entry on the VPN, for a node, once the master runs |
+| Give it its VPN | puts a node on the VPN, once the master runs |
 | Set it up | when the machine is installed and on: applies it |
 
 A machine's page has tabs: Overview, Services (with the logins), Audit log (what was done to it
@@ -233,7 +233,7 @@ carries out itself:
 
 - *It runs the starter stick*: its address and setup code (below).
 - *Install media made here*: the machine is added, and its page shows each next step as a
-  button: its VPN peer, its install media, *Set it up* once it runs.
+  button: *Give it its VPN*, its install media, *Set it up* once it runs.
 - *It runs Debian already* (or Armbian, on a board): its address, its login and its password.
   The password is used once, to put the network's SSH key on it and for `sudo`, and kept
   nowhere; then the machine is adopted and set up as it is, at the IP address it has. A
@@ -245,7 +245,7 @@ carries out itself:
 - *A board*, *An image made for it*: Armbian for the board (its name at dl.armbian.com),
   made here as a disk image for its SD card or eMMC. That disk image is not encrypted, so the
   board is set up only with the tick *SD card not encrypted*.
-- *A router*: its address and root password. The control node gives it a VPN peer and runs
+- *A router*: its address and root password. The control node puts it on the VPN and runs
   the router's script on it; the password is used once and kept nowhere.
 - *A desktop*: its form, then its page with its enrolment code.
 
@@ -260,8 +260,8 @@ taken from the machines the network has, and while none of them names it the for
 are off the VPN and answer at their static IP addresses at home; the first one answers DNS
 queries for the names. Away from home nothing opens. *Add machine*, *A rented server*, takes
 its public IP address, or logs in at netcup and lets you pick the server; the nodes then go
-onto its VPN, and Home lists the *Setup steps*: the master first, then each machine's VPN peer
-and its setup.
+onto its VPN, and Home lists the *Setup steps*: the master first, then for each machine *Give it its
+VPN* and its setup.
 
 **A machine started from the starter stick** needs no install media: start it on the
 home network, and its screen shows its address and a setup code. *Add machine*, *A node*,
@@ -301,7 +301,7 @@ holds and where the passwords come from:
 
 Two reports are about the network under the VPN. *Clock set back*: WireGuard
 takes no connection dated before the last one it took, so after a clock is set back the
-machine's VPN peers may refuse it until the time has caught up; the warning names
+other ends of the machine's VPN tunnels may refuse it until the time has caught up; the warning names
 that time and goes by itself ten minutes after it. *Fragmented packets (MTU)*
 (a note, for an hour): a tunnel's MTU is larger than its path carries;
 `kiwi-server mtu` measures it ([measuring the MTU](network.md#measuring-the-mtu)).
@@ -444,7 +444,7 @@ new thing is, and then only what that kind needs. Kiwi Server has the same steps
   it makes no controller.
   - Ticked: the page shows one QR code, and the same as a link, *Open in Kiwi*
     (`kiwi://…`, for the phone itself). In Kiwi on the phone, *Join as controller*, scan
-    it. It makes the phone a VPN peer and joins it as a controller, in one go and from
+    it. It puts the phone on the VPN and joins it as a controller, in one go and from
     anywhere. *Traffic through the VPN* is not asked: Kiwi changes it itself. The first
     code needs a group of its own on the masters and the control node's machine
     (`kiwi-join`, it reaches only the control page): the page makes it, applies them when
@@ -470,7 +470,7 @@ The earlier ways stay: the device and desktop forms are the steps of this flow, 
 **Controllers**, **Add controller** still makes a controller invite for a computer that is
 on the VPN already. Several invites can be out at once. **Controllers**, *Invites out*
 lists them (for whom, made by whom, until when; never a code) with *Revoke*; a revoked
-phone code takes its one-time VPN peer with it. A wrong code costs its sender a wait
+phone code takes its one-time VPN key with it. A wrong code costs its sender a wait
 before the next try is looked at; it voids nobody's invite.
 
 ## More controllers
@@ -520,7 +520,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/devices/{name}` | a device's WireGuard config: `{name, config, split, sum}`. `config` holds its private key; `sum` changes with the config, so Kiwi sees when to fetch it again |
 | `PUT /api/devices/{name}` | `{split}`: a split tunnel (only the network through the device's VPN) or a full tunnel (everything), as *Change* in the Devices area; gives the same as `GET` |
 | `DELETE /api/devices/{name}` | takes a device off the VPN (a lost phone); the master forgets its public key at once |
-| `GET /api/invites` | the controller invites that are out: `{invites: [{id, for, by, made, expires, phone}]}`, never a code; `phone`: a phone's QR code with its one-time VPN peer |
+| `GET /api/invites` | the controller invites that are out: `{invites: [{id, for, by, made, expires, phone}]}`, never a code; `phone`: a phone's QR code with its one-time VPN key |
 | `DELETE /api/invites/{id}` | revokes one, as *Revoke* on Controllers |
 | `GET /api/add` | what *Add a phone or computer* offers: `kinds` (phone, pc), `pc_ways` (desktop, managed, vpn), `groups` (`name`, `says`: what the group may reach in the words of *Access rules*, `admin`: it reaches the admin services, `default`), `default_group`, and `vpn` (the network has a master) |
 | `POST /api/add` | adds a phone or computer, as the page's flow: `{kind, name, group, manage, traffic, vpn}` with `kind` one of `phone`, `vpn` (a PC with only its VPN), `desktop`, `managed`; `manage: true` makes it a controller; `traffic` is `everything` (full tunnel) or `network` (split tunnel), and left out each kind's own (a desktop a split tunnel, the others a full tunnel). A phone with `manage: true` gives `{link, app_link, qr, until, vpn}`: its one QR code, and the same as a `kiwi://` link ([phone-vpn.md](design/phone-vpn.md#one-qr-code)). The first one can answer 400 with the reason that the masters take the group `kiwi-join` first. `phone` and `vpn` give `{config, qr, dns_search}` (the private key inside, shown this once); `desktop` and `managed` give `{join_code}`, the enrolment code; `manage: true` on `vpn` or `desktop` adds `{invite, invite_qr}`, the controller invite. `manage` needs a group that reaches the admin services (400 with the reason); a name that is taken gives 409 |

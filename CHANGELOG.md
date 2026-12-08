@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **A service is called by its module's title, read from the module** (the word list of 8 Dec 2026). The status
+  page, the start pages, the Machines table, Kiwi Server's lists, the messages, `kiwi-server status`, the list
+  of where a person's data is (Erase) and the English compliance documents no longer keep their own copy of the
+  titles: they read module.yaml, so they cannot drift again. Kept here, by module name, is only what module.yaml
+  does not hold: what a service is for in a few words, the two sites of the downloads app, the control page, and
+  a short name for Kiwi Server's narrow list of settings. Words that change: *Accounts* → *Accounts (Kanidm)*,
+  *Hub* → *Hub (kiwi-framework)*, *Nostr relay* → *Nostr relay (strfry)*, *Backup server* → *Backup server
+  (restic)*, *Photos* → *Photos (Immich)*, *XMPP (public)* → *XMPP*, *Ai* → *Local AI (llama.cpp)*; in Erase
+  *Nextcloud* → *Files (Nextcloud)* and the like; in the compliance documents *Control page* → *Control node
+  (kiwi-server)*. Kiwi Server's list of settings: *VPN client*, *Control node*, *Onion services*, *Local AI*,
+  *Game servers*, *Package and image cache*, *Tor SOCKS proxy*, and *Backup* / *Backup server* / *Tang server* /
+  *Virtual IP* where the new titles gave *restic* twice, *NBDE* and *VRRP*.
+- **The background service on a desktop is the machine agent** (word list, row 13): the desktop's page and Kiwi
+  Server say *Machine agent: version N* and "the machine agent takes the job with its next report"; *Kiwi Agent*
+  is only the app on the desktop.
+- **The docs say plainly what happens on the VPN** (the owner, 8 Dec 2026: "VPN peer" in a sentence is
+  "complete non sense"): "puts it on the VPN", "is on the VPN already", "a one-time VPN key", "its WireGuard
+  key". "Peer" stays only where a page explains WireGuard's own config and in the word list.
+
 - **The Kiwi Server app asks for Apply only when something is not applied** (the owner, 8 Dec 2026: "why always
   apply?"). A machine's view has one Apply, in its Actions: suggested, with the line *Changes not applied yet* under
   its name, only when it is in the listing's changed machines, its own settings were saved after its last apply, or it runs

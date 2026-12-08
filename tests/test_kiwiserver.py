@@ -11155,6 +11155,38 @@ class TestModulePages(unittest.TestCase):
                          ("Grow lights", "Light schedules for the plugs"))
         self.assertEqual(health.label("cloud.papaya.home"), "Files (Nextcloud)")   # the built-in names stay
 
+    def test_every_service_is_called_by_its_modules_title(self):
+        """The word list of 8 Dec 2026: a service is called what its module is called. A table kept
+        here said "Ad blocker (Pi-hole)" and "This page" long after the modules said otherwise; the
+        names now come from module.yaml, and only the sites of a module with more than one are named here."""
+        from kiwiserver import health, modules as modmod, titles
+        health.PAGES.clear()
+        self.addCleanup(health.PAGES.clear)
+        ms = modmod.discover()
+        sites = health.sites_of(ms)
+        self.assertTrue(sites)
+        for key, site in sites.items():
+            m = ms.get(site["module"])
+            own = (m.pages.get(key) or {}).get("label")
+            keys = [s["key"] for s in m.sites()]
+            if own:
+                self.assertEqual(site["label"], own, key)              # the module's own `pages:` say it
+            elif key in health.NAMED:
+                self.assertGreater(len(keys), 1, "%s: %s has one site, so its title names it" % (key, m.name))
+            elif key in health.ALSO:                                   # as the module's own site is called
+                self.assertEqual(site["label"], next((sites[k]["label"] for k in keys if sites[k]["label"]), m.title), key)
+            elif keys == [key]:
+                self.assertEqual(site["label"], m.title, key)
+            self.assertEqual(health.label(key + ".papaya.home"), site["label"] or key.capitalize(), key)
+            self.assertEqual(health.module_of(key + ".papaya.home"), m.name, key)
+        for key, name in health.ALSO.items():
+            self.assertIn(name, ms.modules, key)
+        for name in health.ABOUT:
+            self.assertIn(name, ms.modules, name)
+        self.assertEqual(health.label("control.papaya.home"), "Control page")         # the control node's web page
+        self.assertEqual(health.label("pihole.lime.home"), titles.title("dns"))
+        self.assertEqual(titles.title("someones-own"), "someones-own")
+
 
 class TestNetcupDropped(unittest.TestCase):
     def test_a_dropped_connection_is_said_not_a_traceback(self):
@@ -15609,7 +15641,7 @@ class TestWeb(WebBase):
         os.makedirs(self.c.dir, exist_ok=True)
         util.write_text(self.c.health_file, json.dumps({"checked": 1, "machines": {"on": 2, "of": 2}, "services": [
             {"site": "chat.example.org", "label": "Chat", "host": "papaya", "admin": False, "ok": True, "public": True, "since": 1},
-            {"site": "control.papaya.home", "label": "This page", "host": "papaya", "admin": True, "ok": True, "since": 1}]}))
+            {"site": "control.papaya.home", "label": "Control page", "host": "papaya", "admin": True, "ok": True, "since": 1}]}))
         self.assertFalse(self.c.write_public())                                   # no folder named: nothing written
         with mock.patch.dict(os.environ, {"KIWI_PUBLIC_DIR": folder}):
             self.assertTrue(self.c.write_public())
@@ -15635,7 +15667,7 @@ class TestWeb(WebBase):
                           "since": now - 90000},
                          {"site": "chat.example.org", "label": "Chat", "host": "papaya", "admin": False, "ok": True,
                           "public": True, "since": now - 500},
-                         {"site": "control.papaya.home", "label": "This page", "host": "papaya", "admin": True, "ok": True, "since": 1}],
+                         {"site": "control.papaya.home", "label": "Control page", "host": "papaya", "admin": True, "ok": True, "since": 1}],
             "incidents": [{"key": "service:cloud.papaya.home", "text": "Files (Nextcloud) does not answer (cloud.papaya.home)",
                            "from": now - 2400, "to": None},
                           {"key": "service:chat.example.org", "text": "Chat does not answer (chat.example.org)",
@@ -15694,7 +15726,7 @@ class TestWeb(WebBase):
         self.assertEqual(labels["Files (Nextcloud)"]["android"], "com.nextcloud.client")
         self.assertIn("ca_mark", reg)
         self.assertFalse(labels["Files (Nextcloud)"]["ok"])
-        self.assertNotIn("This page", labels)                                   # no admin page
+        self.assertNotIn("Control page", labels)                                  # no admin page
         self.assertTrue(reg["ca"].endswith("/api/ca"))
         one = json.loads(self.ask("/api/registry?machine=papaya")[1])
         self.assertEqual(one["machine"]["name"], "papaya")

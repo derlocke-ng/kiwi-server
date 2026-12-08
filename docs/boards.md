@@ -22,7 +22,7 @@ n2plus:
 ```
 
 ```bash
-kiwi-server enroll ~/kiwi/fleet.yaml n2plus      # its place in the mesh
+kiwi-server enroll ~/kiwi/fleet.yaml n2plus      # puts it on the VPN
 kiwi-server build ~/kiwi/fleet.yaml n2plus       # output/n2plus/n2plus.img
 sudo dd if=output/n2plus/n2plus.img of=/dev/sdX bs=4M status=progress oflag=sync
 ```

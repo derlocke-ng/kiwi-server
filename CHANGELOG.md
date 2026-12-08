@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.337.0 — data protection and audits; post-quantum secret stores; the exit per group
 
 - **No command in a problem's hint.** Three hints the page and the app show named commands to type: the
   Secure Boot certificate (`sudo fwupdmgr …`, seen on core1's page in the lab, 8 Dec 2026), failed units and a
@@ -94,7 +94,7 @@
   long logs with addresses are kept (`privacy:` days for dns, reverse-proxy and fail2ban), and a security
   policy, SBOM and image scan in kiwi-modules. fail2ban's start file also removes copies of its log beyond
   the image's seven, so fail2ban restarts once on the next apply.
-- **Documents for audits** (proposal 3 of docs/design/compliance.md; waits for the owner's word).
+- **Documents for audits** (proposal 3 of docs/design/compliance.md).
   `kiwi-server compliance FLEET [--lang de|en] [--out DIR | --zip FILE]` writes drafts from the fleet
   file, in German (the default) or English: the technical and organisational measures (GDPR Art. 32),
   the record of processing (Art. 30) with the hoster, the exit provider, the DNS resolver and the

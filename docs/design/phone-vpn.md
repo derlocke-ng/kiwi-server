@@ -45,17 +45,27 @@ tunnel WAN or not is a kiwi one usually."
 - `PUT /api/devices/{name}` `{split}`: what goes through it, the other way; the same as *Change* on
   the Devices page.
 - `POST /api/devices` `{name, public_key, group, split}` (8 December 2026): the device with the key
-  the phone made. The phone sends the public key only (44 letters and digits ending in `=`). wg-easy 7
-  has no call for a public key alone, so the master makes the client, then the public key goes into
-  its wg-easy state file the way the second master's copy of a key does (`give_key`), with no private
-  key beside it, and the VPN server starts again: every peer of that master is gone for a few seconds.
-  With two masters in use, each gets the same public key. The answer is `{name, config, qr,
-  dns_search}`. The config's `PrivateKey =` line is empty and the phone fills in its own key. `qr` is
-  empty, because a config without its key is no use to scan. A key that another client has is refused
-  before anything is made. When the key cannot be written, the client made for it is taken off again.
-  `kiwi-server enroll FLEET NAME --public-key KEY` does the same.
+  the phone made. The phone sends the public key only (44 letters and digits ending in `=`). The
+  answer is `{name, config, qr, dns_search}`: the config's `PrivateKey =` line is empty and the phone
+  fills in its own key; `qr` is empty. With two masters in use, each gets the same public key.
+  `kiwi-server enroll FLEET NAME --public-key KEY` does the same. A key that another client has is
+  refused before anything is made; when the key cannot be written, the client made for it is taken
+  off again.
+- **No restart** (the owner, 8 December 2026: downtime always sucks). wg-easy 7 has no call for a
+  public key alone. The master makes the client, then the public key goes into wg-easy's state file
+  (`wg0.json`) with no private key beside it, and onto the running VPN server the way wg-easy changes
+  it itself after every change: its `wg0.conf`, then `wg syncconf` in its container. No other peer
+  notices. Only when that fails is the VPN server started again, and `enroll` says so. The key the
+  first master made, given to the second one, goes the same way.
+- wg-easy 7 reads its state file only when it starts; until then it holds the key it made in memory.
+  A change through its API (a device added or removed) writes the file and the VPN server's peers
+  anew from memory, and the phone's key is gone. So `enroll` reads the file before such a change,
+  and gives every key wg-easy does not hold yet back right after it. A change on wg-easy's own page
+  is not covered: the phone then loses its VPN until its VPN server starts again.
+- The page and the app show no QR code and no file for such a device: "NAME made its own key; its
+  config is on the phone." The API's answer stays as above: the Kiwi app needs it.
 
 ## Open
 
-- The restart for each phone that brings its key: wg-easy 7 keeps its state in memory, so a changed
-  state file needs it. After the move to wg-easy 15, check whether its API takes a public key.
+- Between a key given and wg-easy's next start, a change on wg-easy's own page writes the old key
+  back. After the move to wg-easy 15, check whether its API takes a public key.

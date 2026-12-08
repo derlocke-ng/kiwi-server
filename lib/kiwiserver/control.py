@@ -3670,7 +3670,7 @@ class Control:
         what goes through the tunnel are read; its key stays where it is. With two masters in use (two-masters.md):
         its address on each (`places`), and the master that carries its Internet (`internet`, its first peer)."""
         import ipaddress
-        from . import machtable
+        from . import machtable, wgeasy
         names = self.devices()
         if not names:
             return []
@@ -3711,7 +3711,8 @@ class Control:
                     if group:
                         break
                 row = {"name": n, "address": addr, "group": group, "master": at[0], "site": at[1],
-                       "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1), "places": [], "internet": ""}
+                       "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1), "places": [], "internet": "",
+                       "own_key": wgeasy.own_key(text)}         # its key made on the phone: nothing here to scan
                 if two:         # a phone's one config has both; a computer's agent has a config per master
                     configs = {two[0]["name"]: text}
                     for x in two[1:]:

@@ -1189,6 +1189,7 @@ Away from home they do not open: a master gives your devices the VPN.</p></div>{
 <a href="#add-computer">Add a computer</a> does it all: the connection, and only the network's names asked through it.</p>{% endif %}
 <form method="post" action="/devices/download">{{ tok }}<input type="hidden" name="name" value="{{ shown }}"><button>Download {{ shown }}.conf</button></form>
 <p class="warn small">Whoever has this code or file is on your VPN as this device. Do not send it around.</p></div>{% endif %}
+{% if own %}<div class="card">{% if through %}<p class="banner ok">{{ through }}.</p>{% endif %}<p>{{ own }}</p></div>{% endif %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 <h2>Add a phone or laptop</h2><form method="post" action="/devices/add" class="card">{{ tok }}
 <label for="n">Name</label><input id="n" name="name" placeholder="annas-phone" pattern="[a-z0-9][a-z0-9-]*" required>
@@ -1218,7 +1219,7 @@ href="/devices?q={{ toggled(t.q, "site", x)|urlencode }}" title="Show only this 
 {% for d in g.devices %}<tr><td><b>{{ d.name }}</b></td><td class="w2">{{ d.group or "-" }}</td><td class="w2">{% if d.places %}{% for p in d.places %}<code class="sm">{{ p.address or "-" }}</code> <span class="sm">{{ p.master }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}<code class="sm">{{ d.address or "-" }}</code>{% endif %}</td>
 <td class="w3">{{ "Only the network" if d.split else "Everything" }}{% if d.internet %} <span class="sm" title="Its Internet goes through {{ d.internet }}: the first master in its config">through {{ d.internet }}</span>{% endif %}
 <button class="sm" name="name" value="{{ d.name }}" formaction="/devices/through" title="{{ "Everything through the VPN" if d.split else "Only the network through the VPN" }}"
-onclick="return confirm('{{ ("Everything of " ~ d.name ~ " through the VPN?") if d.split else ("Only the network through the VPN of " ~ d.name ~ ", its own Internet otherwise?") }} It needs its new QR code or file afterwards.')">Change</button></td>
+onclick="return confirm('{{ ("Everything of " ~ d.name ~ " through the VPN?") if d.split else ("Only the network through the VPN of " ~ d.name ~ ", its own Internet otherwise?") }}{{ "" if d.own_key else " It needs its new QR code or file afterwards." }}')">Change</button></td>
 <td class="acts"><button name="name" value="{{ d.name }}" formaction="/devices/show">QR code</button>
 <button name="name" value="{{ d.name }}" formaction="/devices/remove" onclick="return confirm('Take '+this.value+' off the VPN? Its connection stops working at once.')">Remove</button></td></tr>
 {% endfor %}</tbody></table></div>{% endfor %}</form>{% endif %}{% endif %}
@@ -4466,14 +4467,19 @@ def make_app(control: Control):
                 if row is None:
                     raise KiwiError("There is no device called %s." % name)
                 config = control.set_device_split(name, not row["split"], u)
+                through = ("Everything of %s goes through the VPN now" % name if row["split"]
+                           else "Only the network goes through %s's VPN now" % name)
+                if wgeasy.own_key(config or ""):    # its key is on the phone: no code to scan, no file without it
+                    return devices_page(request, own=wgeasy.OWN_KEY % name, through=through)
                 return devices_page(request, config=config, shown=name, qr=markupsafe.Markup(control.qr_svg(config or "")),
-                                    dns_domains=split_domains(), through="Everything of %s goes through the VPN now" % name
-                                    if row["split"] else "Only the network goes through %s's VPN now" % name)
+                                    dns_domains=split_domains(), through=through)
             config = control.add_device(name, group, u, split=split == "yes") if what == "add" else control.device_config(name)
         except KiwiError as e:
             return devices_page(request, error=str(e))
         if not config:
             return devices_page(request, error="There is no device called %s." % name)
+        if wgeasy.own_key(config):              # QR code and download: its key is on the phone, the config here has none
+            return devices_page(request, own=wgeasy.OWN_KEY % name)
         if what == "download":          # the file itself, as a download: works in every browser, no script
             safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in name) or "device"
             return Response(config, media_type="text/plain; charset=utf-8", headers={

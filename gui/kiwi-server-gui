@@ -3864,7 +3864,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
         break
 # the network's areas (the sidebar) and the Machines table: the same list and the same table as the
 # control page's, from kiwiserver's plain modules
-from kiwiserver import access as accessmod, addflow, areas as areasmod, machtable  # noqa: E402
+from kiwiserver import access as accessmod, addflow, areas as areasmod, machtable, wgeasy  # noqa: E402
 from kiwiserver.util import KiwiError, NAMES_ASKED, NAME_LINES, said as split_names, told  # noqa: E402
 # The job strip with the filling kiwi, and the output pane: kiwi-template's kit (gui/kit/, a copy
 # pinned in VENDORED, never edited here). Without it the app keeps its plain progress bar.
@@ -5798,6 +5798,15 @@ class DeviceDialog(Area):
         self.client_command(["client", "remove", path, name], name, False, then)
 
     @staticmethod
+    def own_key(conf):
+        """Was the device's key made on it (docs/design/phone-vpn.md): its config here has no private key."""
+        try:
+            with open(conf, encoding="utf-8") as fh:
+                return wgeasy.own_key(fh.read())
+        except OSError:
+            return False
+
+    @staticmethod
     def everything(conf):
         """Does a device's config send everything through the VPN (its first peer takes 0.0.0.0/0)?"""
         try:
@@ -5810,9 +5819,10 @@ class DeviceDialog(Area):
     def ask_change(self, name, whole):
         """What goes through a device's VPN, the other way (as the control page's Change): the masters give its
         config again; the device needs the new one."""
+        own = self.own_key(os.path.join(self.win.doc.dir, "secrets", "devices", name + ".conf"))
         dlg = Adw.AlertDialog(heading="Only the network through %s's VPN?" % name if whole else "Everything of %s through the VPN?" % name,
-                              body="Its config is made again. Scan the new code on the device, or import the file: "
-                                   "the one it has still sends as before.")
+                              body="Its config is made again." + ("" if own else " Scan the new code on the device, or import the "
+                                                                                 "file: the one it has still sends as before."))
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", "Change")
         dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
@@ -5835,7 +5845,8 @@ class DeviceDialog(Area):
             self.note.set_label((text.replace("error: ", "").strip().splitlines() or ["It did not work."])[-1])
             self.note.set_visible(True)
         else:
-            self.win.toast("%s's config is new: scan its code again on the device" % name)
+            own = self.own_key(os.path.join(self.win.doc.dir, "secrets", "devices", name + ".conf"))
+            self.win.toast("%s's config is new" % name if own else "%s's config is new: scan its code again on the device" % name)
             self.win.sync(after_save=True)
             self.done(0, "", name)
         self.fill()
@@ -5903,6 +5914,13 @@ class DeviceDialog(Area):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
         box.append(Gtk.Label(label="%s is ready" % name, xalign=0, css_classes=["title-2"]))
+        if self.own_key(conf):          # its key is on the phone: no code to scan, no file without its key
+            box.append(Gtk.Label(label=wgeasy.OWN_KEY % name, wrap=True, xalign=0))
+            close = Gtk.Button(label="Done", css_classes=["suggested-action"], halign=Gtk.Align.CENTER)
+            close.connect("clicked", lambda *_: self.close())
+            box.append(close)
+            self.nav.push(Adw.NavigationPage(title="Ready", child=box, can_pop=False))
+            return False
         qr = None
         try:                                 # kiwi-server draws it itself: nothing else to install
             r = subprocess.run([self.win.cli, "qr", conf, "--png"], capture_output=True, timeout=30)

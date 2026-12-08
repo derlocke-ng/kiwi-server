@@ -13,7 +13,15 @@
   of a key does, with no private key beside it, on every master in use. The config that comes back has
   an empty `PrivateKey =` line for the phone to fill in, and no QR code. A key another client has is
   refused before anything is made; a client whose key could not be written is taken off again. The
-  master's VPN server starts again for it: its peers are gone for a few seconds.
+  page and the app show no QR code and no file for such a device, only "NAME made its own key; its
+  config is on the phone."
+- **A key given to wg-easy without a restart.** The phone's own key, and the key the first master made
+  that the second master gets (two masters), go into wg-easy's state file and onto the running VPN
+  server the way wg-easy 7 changes it itself (`wg0.conf`, then `wg syncconf` in its container). No other
+  peer notices; before, the VPN server was started again and every peer was gone for seconds. Only
+  when the live change fails is it started again, and `enroll` says so. wg-easy reads the file only
+  when it starts; until then a change through its API writes the old keys back from memory, so
+  `enroll` reads the file before each such change and gives those keys back right after.
 - The parity notes list what kiwi-app 0.1.75 uses (`notes/REVIEW-page-parity.md`).
 
 ## 2.337.1 — a control node moves to the mesh part as the warning says

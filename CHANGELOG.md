@@ -200,6 +200,9 @@
 - **No browser keeps a page with a private key, an invite or a join code**: they are sent with
   `Cache-Control: no-store`.
 - The documentation uses the word list; docs/words.md.
+- The tests of the rekey to hybrid keys (tests/test_storemove.py) order their steps by events, not by sleeps and short
+  timeouts: two failed now and then under load (locking while a rekey is under way; a control node slower than the
+  controller's patience).
 
 ## 2.338.1 — the Unlock page's auto-unlock buttons work; the Android app manages computers, firmware and parts
 

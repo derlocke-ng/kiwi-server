@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Recovery says when each machine last tested a restore** (proposal 4 of docs/design/compliance.md;
+  GDPR Art. 32(1)(d), BSI CON.3). With the backup part's new `restore_test: weekly` (kiwi-modules, next
+  release; the default `off` changes nothing) a machine restores one part's newest backup a week into a
+  scratch folder, checks it and deletes it ([Restore tests](docs/backups.md#restore-tests)). The machine
+  reports each part's last result (`backup_test` in its facts, counts and fixed words, no file names).
+  The report has a line per machine with backups: "restore last tested 3 days ago, ok (vault from
+  lychee: …)", a gap when a part's last test failed or the newest is older than two weeks, a question
+  mark when the test is off. A failed test is a warning in the machine's status, with Recovery and
+  Backups as its buttons. The control page and the app show the report's lines as they are.
 - **A desktop's Internet goes through the master that answers** (agent 16; docs/design/two-masters.md).
   A desktop that sends everything through the VPN, with two masters: its second connection can carry the
   Internet but does not; every minute the agent asks each master through its own connection, moves the

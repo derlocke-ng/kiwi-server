@@ -27,6 +27,7 @@ what to do, a grey line is something the report cannot tell from there.
 |---|---|
 | The network's copy | no copy was made, or the newest is older than 14 days. `kiwi-server backup` notes where and when it stored one; so does **Fetch a copy** on the control page. |
 | Each machine that keeps data | it has no backup part, no backup server, a backup server that is only itself, or a server that does not list it as a client. After a look at the machines: its last backup is older than 36 hours. |
+| Each machine's restore test | the last test of one of its parts failed, its newest test is older than 14 days, or it was applied more than 14 days ago and has not tested a restore yet. With `backup.restore_test` off it is a question mark ([Restore tests](backups.md#restore-tests)). |
 | An encrypted disk | all its rings are on one other machine. If that machine is lost, the disk waits at its next start until someone types its key. |
 | The master | the fleet has no copy of its VPN state, or it runs in memory and nothing sends it its role after a restart. The report also says whether it can be installed again from here. |
 | The network's keys | besides the recovery key, only one computer or control node can open them. |

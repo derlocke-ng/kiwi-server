@@ -20,12 +20,13 @@ import textwrap
 import time
 import urllib.parse
 
-from . import backup as backupmod, providers, store as storemod, unlock as unlockmod, util
+from . import backup as backupmod, facts as factsmod, providers, store as storemod, unlock as unlockmod, util
 from .targets import ram as ram_t
 from .util import KiwiError
 
 COPY_LATE = 14 * 86400          # the network's copy: older than this is a gap
 DATA_LATE = 36 * 3600           # a machine's nightly backup that missed a night (facts.BACKUP_LATE)
+TEST_LATE = 14 * 86400          # a machine's restore test (backup.restore_test, weekly): older than this is a gap
 ORDER = {False: 0, None: 1, True: 2}    # gaps first
 
 
@@ -233,6 +234,70 @@ def data_checks(fleet, ms, hosts, applied, said, looked, fleet_arg, now):
                 out.append(_check(cid, False, "The last backup of %s is %s old." % (n, age(ago)), late))
             else:
                 out.append(_check(cid, True, "%s saved its data %s ago, to %s." % (n, age(ago), to)))
+    return out
+
+
+def restore_checks(fleet, ms, hosts, applied, said, looked, now):
+    """Does each machine with backups test that they can be restored (backup.restore_test), and what
+    did its last test find? GDPR Art. 32(1)(d), "regularly testing" (docs/design/compliance.md,
+    proposal 4). One line a machine; its parts take turns, a test a week."""
+    out = []
+    for h in hosts.values():
+        if "backup" not in h.modules or not any(keeps_data(ms.get(m)) for m in h.modules):
+            continue
+        n, cid = h.name, "restore:" + h.name
+        if not [s for s in (_server_host(fleet, u) for u in _servers(h)) if s != n]:
+            continue        # no backup server but itself: the data check says so
+        if str((h.module_settings.get("backup") or {}).get("restore_test") or "off") != "weekly":
+            out.append(_check(cid, None, "%s does not test whether its backups can be restored." % n,
+                              "Set Restore test to weekly in the backup settings of %s, then Apply." % n))
+            continue
+        o = said.get(n) if said is not None else None
+        b = ((o or {}).get("facts") or {}).get("backup") if o and o.get("ok") else None
+        if not b:
+            out.append(_check(cid, None, "%s tests a restore of its backups every week. What its last test found is %s."
+                              % (n, "known after a look at the machines" if o is None else "not known: it did not answer"),
+                              "Look again (Check now)."))
+            continue
+        tests = [t for t in b.get("tests") or [] if isinstance(t, dict) and t.get("part")]
+        if not tests:
+            since = applied.get(n)
+            if isinstance(since, (int, float)) and now - since > TEST_LATE:
+                out.append(_check(cid, False, "%s has not tested a restore of its backups yet." % n,
+                                  "Apply %s: its restore test comes with the apply. A test needs a first backup." % n))
+            else:
+                out.append(_check(cid, None, "%s has not tested a restore of its backups yet. The first test runs "
+                                             "within a day of its first backup." % n))
+            continue
+        later = max(0, now - looked) if looked else 0
+
+        def ago(t):
+            return t["age"] + later if t.get("age") is not None else None
+        newest = min(tests, key=lambda t: ago(t) if ago(t) is not None else float("inf"))
+        failed = sorted((t for t in tests if not t.get("ok")), key=lambda t: ago(t) if ago(t) is not None else float("inf"))
+        if failed:
+            f = failed[0]
+            when = "%s ago" % age(ago(f)) if ago(f) is not None else "at a time not known"
+            more = [t["part"] for t in failed[1:]]
+            out.append(_check(cid, False, "%s: restore of %s last tested %s, failed: %s.%s" % (
+                n, f["part"], when, f.get("why") or "no reason given",
+                " The last test of %s failed too." % names(more) if more else ""),
+                "On the Backups page: what %s keeps of %s, and Save now. A part that failed once is tested again "
+                "the next day." % (n, f["part"])))
+            continue
+        if ago(newest) is None or ago(newest) > TEST_LATE:
+            out.append(_check(cid, False, "%s: restore last tested %s." % (
+                n, "%s ago" % age(ago(newest)) if ago(newest) is not None else "at a time not known"),
+                "Is %s on? Its test runs once a week. Turned on since its last apply: Apply %s." % (n, n)))
+            continue
+        what = ["%s files" % newest.get("files", 0), factsmod.human(int(newest.get("bytes") or 0) // 1024)]
+        if newest.get("read"):
+            what.append("read without writing them: too big for the scratch folder")
+        if newest.get("dump"):
+            what.append("its database dump whole")
+        frm = " from %s" % _server_host(fleet, "https://" + newest["server"]) if newest.get("server") else ""
+        out.append(_check(cid, True, "%s: restore last tested %s ago, ok (%s%s: %s)." % (
+            n, age(ago(newest)), newest["part"], frm, ", ".join(what))))
     return out
 
 
@@ -635,6 +700,7 @@ def report(fleet, roles, ms, status=None, fleet_arg=None, now=None):
     looked = (status or {}).get("time")
     checks = ([copy_check(fleet, state, applied, fleet_arg, now)]
               + data_checks(fleet, ms, hosts, applied, said, looked, fleet_arg, now)
+              + restore_checks(fleet, ms, hosts, applied, said, looked, now)
               + copies_check(fleet, roles, ms, hosts)
               + unlock_checks(fleet, hosts, fleet_arg)
               + power_cut_checks(fleet, hosts, fleet_arg)

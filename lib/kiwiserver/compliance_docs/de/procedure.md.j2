@@ -1,0 +1,96 @@
+{% import "words.j2" as w %}
+{% set by = f.by %}
+# Verfahrensdokumentation: eine Gliederung (GoBD Rz. 151 ff.)
+
+{{ w.draft(f) }}
+
+Die GoBD verlangen von einem Unternehmen eine Beschreibung, wie seine steuerlich relevanten
+Unterlagen eingehen, aufbewahrt und wiedergefunden werden. Diese Gliederung enthält, was das
+Netzwerk über die Teile weiß, in denen solche Unterlagen üblicherweise liegen. Der Rest ist
+Sache des Unternehmens und seiner Steuerberatung.
+
+{% if not f.tax %}
+Dieses Netzwerk hat keinen Teil, in dem steuerlich relevante Unterlagen üblicherweise liegen
+(Paperless, Nextcloud, OpenCloud, BTCPay). Wo es solche Unterlagen trotzdem hält: {{ w.BLANK }}
+{% endif %}
+
+## 1. Allgemeine Beschreibung
+
+| | |
+|---|---|
+| Unternehmen, und wer für diese Dokumentation verantwortlich ist | {{ w.BLANK }} |
+| Welche Unterlagen hier liegen (Rechnungen, Verträge, Briefe …) | {{ w.BLANK }} |
+| Wie lange jede Art aufbewahrt wird (§ 147 AO: Bücher 10 Jahre, Buchungsbelege 8 Jahre, Handels- und Geschäftsbriefe 6 Jahre) | {{ w.BLANK }} |
+
+{% if f.tax %}
+| Teil | Maschine | Standort | System | Festplatte verschlüsselt |
+|---|---|---|---|---|
+{% for a in f.tax %}
+| {{ w.DATA[a.part].name }} | {{ a.machine }} | {{ w.site(a.site) }} | {{ w.SYSTEM.get(by[a.machine].system, by[a.machine].system) }} | {{ w.DISK[by[a.machine].disk] }} |
+{% endfor %}
+{% endif %}
+
+## 2. Anwenderdokumentation
+
+{% for a in f.tax %}
+{% if a.part == "paperless" %}
+- **{{ w.DATA[a.part].name }} auf {{ a.machine }}:** Unterlagen kommen gescannt oder als Dateien
+  in seinen Eingangsordner. Es liest ihren Text (OCR, Sprache `{{ a.ocr }}`) und legt sie mit
+  Korrespondent, Dokumenttyp und Tags ab.
+{% elif a.part in ("cloud", "opencloud") %}
+- **{{ w.DATA[a.part].name }} auf {{ a.machine }}:** Personen laden Dateien selbst hoch, im
+  Browser oder mit einer Sync-App.
+{% elif a.part == "btcpay" %}
+- **{{ w.DATA[a.part].name }} auf {{ a.machine }}:** Rechnungen und Zahlungen entstehen im Shop.
+{% endif %}
+{% endfor %}
+- Anmeldung: {{ ("ein Konto je Person (Kanidm); die Teile " ~ f.signed_in|names("und") ~ " melden Personen damit an") if f.accounts and f.signed_in else "jeder Teil hat eigene Konten" }}.
+- Wer Unterlagen hinzufügen, ändern und löschen darf: {{ w.BLANK }}
+- Papier scannen und danach vernichten (ersetzendes Scannen, GoBD Rz. 136 ff.): wie, wer prüft: {{ w.BLANK }}
+
+## 3. Technische Systemdokumentation
+
+- Die Maschinen und ihre Teile: {{ files.lists }}. Verschlüsselung: {{ files.crypto }}.
+- kiwi-server {{ f.version }} schreibt die Systeme und Teile der Maschinen. Die Teile laufen
+  als Container, deren Images auf eine Version festgelegt sind.
+- Die Versionen im Einsatz am Tag der Unterschrift: {{ w.BLANK }}
+- Schnittstellen zu anderer Software (Buchhaltung, Export): {{ w.BLANK }}
+
+## 4. Betriebsdokumentation
+
+- Datensicherung: {{ files.backup }}. Sie ist kein Archiv (siehe dort).
+- Updates: {{ files.tom }}, Abschnitt 8.
+- Zugang für den Betrieb des Netzwerks: {{ files.tom }}, Abschnitt 3.
+
+## 5. Internes Kontrollsystem (Rz. 100 ff.)
+
+| Kontrolle | Wie |
+|---|---|
+| Wer prüft, dass Unterlagen vollständig und rechtzeitig erfasst sind | {{ w.BLANK }} |
+| Wer Einstellungen der Teile oben ändern darf | {{ w.BLANK }} |
+| Wie Änderungen festgehalten werden | {{ w.BLANK }} |
+
+## 6. Bekannte Lücken (Rz. 58, 107–111, 134)
+
+{% if f.tax|selectattr("part", "equalto", "paperless")|list %}
+- **Paperless:** eine Person mit dem Recht dazu kann Unterlagen ändern und löschen. Eine
+  Archiv-Rolle, die allein löschen darf, mit einem Papierkorb, der erhalten bleibt, ist
+  geplant (ein Archivmodus).
+{% endif %}
+{% if f.tax|selectattr("part", "equalto", "cloud")|list %}
+- **Nextcloud:** alte Versionen fallen weg, wenn der Platz knapp wird (Versionen auf „auto“),
+  sein eigenes Audit-Log (`admin_audit`) ist aus, und Ende-zu-Ende-Verschlüsselung ist von
+  sich aus an. Das Finanzamt muss die Unterlagen lesen können. Eine Voreinstellung für
+  Unternehmen ist geplant.
+{% endif %}
+- **Kein unveränderbares Archiv.** Die Sicherungen halten Monate, nicht Jahre, und die Kopie
+  an einem anderen Ort wird genauso ausgedünnt. Einmal beschreibbarer Speicher dafür ist
+  geplant.
+
+## 7. Datenzugriff der Finanzverwaltung (Rz. 158 ff.)
+
+| Art des Zugriffs | Wie er gewährt wird |
+|---|---|
+| Unmittelbarer Datenzugriff (Z1): die Prüferin liest im System | {{ w.BLANK }} |
+| Mittelbarer Datenzugriff (Z2): jemand wertet für die Prüferin aus | {{ w.BLANK }} |
+| Datenträgerüberlassung (Z3), lesbar und unverschlüsselt | {{ w.BLANK }} |

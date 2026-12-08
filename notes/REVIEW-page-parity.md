@@ -155,28 +155,30 @@ Left: a module source that is a folder on this computer (`add --path`) is for th
 
 A controller like a second computer: it joins with the invite link and reads the control node's API.
 The routes in the middle column are in the control node's code today. The right column is what the
-kiwi-app session reported on 8 December 2026 for kiwi-app 0.1.75 ("built" there); kiwi-app is another
-repository and was not read for this.
+kiwi-app session reported on 8 December 2026 for kiwi-app 0.1.75 and 0.1.107 ("built" there; 0.1.107 not tried
+on a phone yet); kiwi-app is another repository and was not read for this.
 
 | What | API | Android |
 |---|---|---|
-| Home, Machines, Services, read only | `/api/status`, `/api/machines` (2.190.0) | built; a machine's containers and units from the facts in `/api/status` (kiwi-app 0.1.75) |
+| Home, Machines, Services, read only | `/api/status`, `/api/machines` (2.190.0) | built; a machine's containers and units from the facts in `/api/status` (kiwi-app 0.1.75); `where`/`moved`, `places`, `vpn_ip`, the groups' `exits` (kiwi-app 0.1.107) |
+| The Machines page's table: masters, sites, moved, desktops, counts that filter, the page's filter words; Home's card per site | `GET /api/machine-table?q=` (2.338.0) | built (kiwi-app 0.1.107) |
 | Activity | `/api/activity` | built |
 | Changes as they happen, and "someone has it" for an emergency | `/api/v1/events`, `POST /api/v1/ack` | built (kiwi-app 0.1.75) |
 | A machine's logins and passwords | `/api/hosts/{name}/logins` (a controller too: 2.194.0) | built (kiwi-app 0.1.29) |
 | The registry, for the people who use the network | `/api/registry`, `/.well-known/kiwi` (2.193.0) | built (kiwi-app 0.1.29): services, game servers, sign-up and status page, in a web view that checks certificates against the fleet's CA |
 | The CA's mark and each service's Android app | `ca_mark`, `services[].android` in the registry (2.196.0); the mark on the status page | for the app to show and use |
-| Devices: the list, a device's config, what goes through it | `GET /api/devices`, `GET` and `PUT /api/devices/{name}` | built (kiwi-app 0.1.75) |
+| Devices: the list, a device's config, what goes through it | `GET /api/devices`, `GET` and `PUT /api/devices/{name}` | built (kiwi-app 0.1.75); by the master's site and group from `rows` (kiwi-app 0.1.107) |
 | Devices: add (config, QR code, a split config's DNS line), remove | `POST /api/devices`, `DELETE /api/devices/{name}` (2.213.0) | for the app |
-| The phone's own WireGuard key: the device added with the public key the phone made | `POST /api/devices` with `public_key` (next release) | for the app: it carries the phone's VPN (docs/design/phone-vpn.md) |
+| The phone's own WireGuard key: the device added with the public key the phone made | `POST /api/devices` with `public_key` (2.338.0) | built (kiwi-app 0.1.107): the private half never leaves the phone; a lost answer keeps the key for a retry |
 | Another computer: the invite link | `POST /api/invite` | built (kiwi-app 0.1.75) |
 | Actions as jobs (apply, update, check, plan, backup …) and their logs | `POST /api/jobs`, `/api/jobs/{job}/log` | built (kiwi-app 0.1.75) |
 | Accounts: the lists and every button of the Accounts page, Jabber too | `/api/accounts` (2.213.0) | built (kiwi-app 0.1.75) |
 | Settings: every machine's and the defaults', Save and Save & apply | `/api/settings` (2.213.0) | built (kiwi-app 0.1.75) |
 | Who may reach what, and what the linked networks may reach | `/api/access`, `/api/federation` (2.213.0) | built (kiwi-app 0.1.75) |
-| People's computers: the list, *Update now*, *Apply its profile*, a join code | `/api/clients`, `POST /api/orders` (update, profile), `POST /api/client/invite` | built (kiwi-app 0.1.75) |
-| Backups (save now, restore, prune, a new history) and a service's container (restart, stop, start, logs) | `POST /api/jobs` with `save`, `restore`, `prune`, `start-new`, `service` | jobs built (kiwi-app 0.1.75) |
-| A part back to a chosen time: what a machine's backups hold | `GET /api/hosts/{name}/snapshots` (next release); then `POST /api/jobs` `{action: restore, hosts, module, at}` | for the app |
+| People's computers: the list, *Update now*, *Apply its profile*, a join code | `/api/clients`, `POST /api/orders` (update, profile), `POST /api/client/invite` | built (kiwi-app 0.1.75); by site from `where` (kiwi-app 0.1.107) |
+| Erase a person everywhere | `POST /api/accounts/where`, then the erase job (2.337.0) | built (kiwi-app 0.1.107): from a person's dialog |
+| Backups (save now, restore, prune, a new history) and a service's container (restart, stop, start, logs) | `POST /api/jobs` with `save`, `restore`, `prune`, `start-new`, `service` | jobs built (kiwi-app 0.1.75); *Prune now* on a machine with `backup_store`, *Save* and *Bring back* only with the backup part (kiwi-app 0.1.107) |
+| A part back to a chosen time: what a machine's backups hold | `GET /api/hosts/{name}/snapshots` (2.338.0); then `POST /api/jobs` `{action: restore, hosts, module, at}` | built (kiwi-app 0.1.107): *Bring something back* on a machine with the backup part |
 | Module sources | `/api/modules` (2.213.0) | built (kiwi-app 0.1.75) |
 | Game servers | the play page is for the people who play; for an admin, a game server's container is a `service` job | nothing left |
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **kiwi-modules 0.154.0 vendored**: a part whose copy holds no bytes (a Pastebin nobody used yet) gets
+  *untested* from the weekly restore test, with the reason, not *failed* (lab, 8 Dec 2026).
 - **Two masters: a warning for a control node on one of them only** (docs/design/two-masters.md). In the lab the
   control node ran vpn-client, so it had a place on the first master only; a desktop whose tunnel to that master
   did not start could not reach it for a corrected profile. With two masters in use, a machine with the control

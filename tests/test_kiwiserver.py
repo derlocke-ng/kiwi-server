@@ -4551,7 +4551,7 @@ class TestSetup(Base):
         self.assertEqual((a["nodes"][0]["preset"], a["nodes"][0]["address"]), ("gateway", ""))
 
     def test_everything_is_asked_on_request_and_no_machine_at_home_is_said(self):
-        a, said = self.ask(["", "", "", "internal", "", "", "",          # the basics, the name ending changed
+        a, said = self.ask(["", "", "", "internal", "", "", "", "",      # the basics, the name ending changed
                             "3", "home.example.org", "", "parfait", "/dev/sda",
                             "n"], everything=True)
         self.assertEqual((a["domain"], a["master_name"], a["master_disk"], a["nodes"]), ("internal", "parfait", "/dev/sda", []))
@@ -9935,8 +9935,8 @@ class StoreBase(Base):
                 rc = e.code
         return rc, out.getvalue(), err.getvalue()
 
-    def init(self):
-        rc, out, err = self.run_cli("secrets", "init", self.f.path)
+    def init(self, combined=False):
+        rc, out, err = self.run_cli("secrets", "init", self.f.path, *(["--combined-keys"] if combined else []))
         self.assertEqual(rc, 0, err)
         return re.search(r"AGE-SECRET-KEY-(?:PQ-)?1\S+", out).group(0)
 
@@ -13028,9 +13028,10 @@ class TestStoreKinds(StoreBase):
         with self.assertRaisesRegex(KiwiError, "does not open"):
             store.decrypt_file(classic, path)
 
-    def test_a_new_store_is_post_quantum_in_every_way_to_open_it(self):
+    def test_a_store_with_combined_keys_is_combined_in_every_way_to_open_it(self):
+        """Combined keys are an option, chosen when the store is made (the owner, 8 Dec 2026: never forced)."""
         self.needs_pq()
-        rc, out, err = self.run_cli("secrets", "init", self.f.path)
+        rc, out, err = self.run_cli("secrets", "init", self.f.path, "--combined-keys")
         self.assertEqual(rc, 0, err)
         self.assertNotIn("classic", err)
         recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1\S+", out).group(0)
@@ -13075,12 +13076,18 @@ class TestStoreKinds(StoreBase):
         self.assertEqual(util.read_text(os.path.join(self.secrets, store.COPY_KEY)).strip(), store.copy_key_from(new))
         self.assertTrue(all(store.is_pq(k) for _n, k in st.ways()))
 
-    def test_an_age_before_1_3_makes_a_classic_store_and_it_stays_classic(self):
+    def test_a_store_is_classic_unless_combined_keys_are_chosen(self):
+        """Classic is the default with any age: nothing is said about it, nothing is pushed (the owner, 8 Dec 2026).
+        Combined keys chosen where age cannot make them and no image has a newer one: refused, said why."""
+        with self.old_age():
+            rc, out, err = self.run_cli("secrets", "init", self.f.path, "--combined-keys")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("(v1.2.1)", err)
+        self.assertFalse(store.Store.for_fleet(self.f.path).exists())          # nothing made
         with self.old_age():
             rc, out, err = self.run_cli("secrets", "init", self.f.path)
         self.assertEqual(rc, 0, err)
-        self.assertEqual(err.count("makes no post-quantum keys"), 1)        # said once, where it is made
-        self.assertIn("(v1.2.1)", err)
+        self.assertNotIn("post-quantum", err)
         recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1\S+", out).group(0)
         self.assertTrue(recovery.startswith("AGE-SECRET-KEY-1"))
         st = store.Store.for_fleet(self.f.path)
@@ -13105,7 +13112,7 @@ class TestStoreKinds(StoreBase):
 
     def test_a_post_quantum_store_on_an_older_age_says_what_to_install(self):
         self.needs_pq()
-        recovery = self.init()
+        recovery = self.init(combined=True)
         store.Store.for_fleet(self.f.path).lock()
         key = os.path.join(self.tmp, "recovery.txt")
         write(key, recovery + "\n")
@@ -13151,7 +13158,7 @@ class TestStoreKinds(StoreBase):
         store (one the control node made) through the age in kiwi-server's toolchain image: no network, no
         log, nothing pulled, and a secret only on stdin and stdout, never on a command line."""
         self.needs_pq()
-        recovery = self.init()
+        recovery = self.init(combined=True)
         st = store.Store.for_fleet(self.f.path)
         st.lock()
         key = os.path.join(self.tmp, "recovery.txt")

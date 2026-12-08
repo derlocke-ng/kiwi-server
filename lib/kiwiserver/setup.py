@@ -589,6 +589,11 @@ def questions(found=None):
              "advanced": True,
              "help": "This computer reaches your machines with a key file instead of a password. One of the network's "
                      "own travels with it when you later use another computer."},
+            {"id": "store_keys", "label": "Keys of the secret store", "type": "choice", "default": "classic", "advanced": True,
+             "options": [{"value": "classic", "label": "Classic (X25519)"},
+                         {"value": "combined", "label": "Combined: classic and post-quantum (X25519 with ML-KEM-768)"}],
+             "help": "Combined keys stay safe if one of the two is broken one day, a quantum computer included. Every "
+                     "computer that opens the network then needs age 1.3 or later. Classic is what age has always used."},
             {"id": "lan_subnet", "label": "Your home network", "default": found["subnet"], "advanced": have_lan,
              "help": "Like 192.168.1.0/24. Your router's settings page shows it."},
             {"id": "lan_gateway", "label": "Your router's address", "default": found["gateway"], "advanced": have_lan,

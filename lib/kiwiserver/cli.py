@@ -1298,7 +1298,7 @@ def cmd_init(args):
         util.say("wrote %s%s" % (dest, "".join(", %s" % os.path.relpath(p, fleet_dir) for p in made)))
         if not args.no_store and answers.get("store", True):
             st = store.Store.for_fleet(dest)
-            recovery, saved = st.init()
+            recovery, saved = st.init(combined=answers.get("store_keys") == "combined")
             util.say("the keys are encrypted now (%s) and open while you work" % store.FILE)
             if not saved:
                 util.warn("no keyring took this computer's key: unlocking will ask for the recovery key below")
@@ -3402,7 +3402,7 @@ def secrets_store(args):
     if args.action == "forget":
         return secrets_forget(args.fleet, st, args.host, args.setting)
     if args.action == "init":
-        recovery, saved = st.init()
+        recovery, saved = st.init(combined=bool(getattr(args, "combined_keys", False)))
         util.say("secrets/ is now %s, and open in memory" % store.FILE)
         if not saved:
             util.warn("no keyring took the desktop key: unlocking will ask for the recovery key below")
@@ -8025,6 +8025,9 @@ def build_parser():
     s.add_argument("--offline", action="store_true", help="the whole role and its secrets, not only the base system")
     sub("ca", cmd_ca).add_argument("fleet")
     s = sub("secrets", cmd_secrets); s.add_argument("action", choices=["show", "init", "unlock", "lock", "status", "join", "add", "remove", "copy-key", "recovery", "autolock", "screen-watch", "password", "admin-password", "keep", "forget"]); s.add_argument("fleet")
+    s.add_argument("--combined-keys", action="store_true",
+                   help="init: the store's keys classic and post-quantum together (X25519 with ML-KEM-768; every computer "
+                        "that opens it needs age 1.3 or later). Without it: classic (X25519)")
     s.add_argument("host", nargs="?"); s.add_argument("setting", nargs="?", help="e.g. vpn-server.wg_password, or wg_password")
     s.add_argument("--for", default=None, metavar="TIME", help="unlock: lock again after this long unused (default: autolock's idle, 30m; 0: stay open)")
     s.add_argument("--idle", metavar="TIME", help="autolock: lock after this long unused, e.g. 15m, 1h; 0: never")

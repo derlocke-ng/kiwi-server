@@ -23,22 +23,24 @@ The store keeps `secrets/` encrypted when you are not using it.
 - A command run while it is locked refuses and says so.
 - It needs `age` (`brew install age`); `age` and `tar` alone can open it by
   hand.
-- A store made with age 1.3 or later uses post-quantum keys: each way to
-  open it is a combined key of ML-KEM-768 and X25519, so the store stays
-  protected as long as one of the two algorithms is not broken. With an older
-  age its keys are classic (X25519 only), and `secrets init` says so.
+- A store's keys are classic (X25519), as age has always made them. Combined
+  keys are an option when the store is made (the first run's advanced
+  settings, or `secrets init --combined-keys`): each way to open it is then
+  one key of ML-KEM-768 and X25519 together, so the store stays protected as
+  long as one of the two algorithms is not broken. Every computer that opens
+  such a store needs age 1.3 or later.
 - A store keeps its kind: a key added later is of the same kind, because age
   encrypts for one kind at a time.
 - A computer whose own age is older than 1.3 (Ubuntu 26.04 ships 1.2.1) still
-  works with a post-quantum store: kiwi-server then runs age from its
+  works with a store of combined keys: kiwi-server then runs age from its
   toolchain image, or from the control node's image, if podman or docker has
   one of them. That container has no network and keeps no log, and the keys
   pass only through its input and output. Without either image it says so:
   `kiwi-server toolchain build` makes the toolchain image (in the app: Help,
   the check for the build tools).
-- Update every computer and the control node's image before you make a new
-  store. An older kiwi-server makes classic keys and cannot add them to a
-  post-quantum store.
+- Before you make a store of combined keys, update every computer and the
+  control node's image: an older kiwi-server makes classic keys and cannot
+  add them to it.
 - While it is open, anything running as you can read it.
 
 ### It locks by itself

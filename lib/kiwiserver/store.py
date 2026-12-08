@@ -674,18 +674,16 @@ class Store:
         with open(os.path.join(self.runtime(), "fleet-dir"), "w") as f:    # whose it is: lock_all saves it first
             f.write(self.dir)
 
-    def init(self):
+    def init(self, combined=False):
         """secrets/ into the store. Returns (recovery key, whether the keyring took the desktop key).
-        The plaintext goes only after both keys have been seen to open the file. Its keys are
-        post-quantum when this computer's age makes such keys, else classic, and it says so."""
+        The plaintext goes only after both keys have been seen to open the file. Its keys are classic
+        (X25519); `combined`: classic and post-quantum together (X25519 with ML-KEM-768, age 1.3 or
+        later), an option the person chooses (the owner, 8 Dec 2026: never forced)."""
         if self.exists():
             raise KiwiError("%s already exists" % self.file)
         if os.path.islink(self.link) or not os.path.isdir(self.link):
             raise KiwiError("there is no secrets/ directory in %s" % self.dir)
-        pq = makes_pq()
-        if not pq:
-            util.note("this computer's age (%s) makes no post-quantum keys, so this store's keys are classic "
-                      "(X25519). A store made with age 1.3 or later gets post-quantum ones" % age_version())
+        pq = bool(combined)
         desktop, recovery = keygen(pq), keygen(pq)
         fd = os.open(self.recipients, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         with os.fdopen(fd, "w") as f:

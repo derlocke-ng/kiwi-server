@@ -333,7 +333,7 @@ Nothing rests on the node in the clear. Its disk holds `secrets.age` and
 
 | | |
 |---|---|
-| The password | makes an age key (scrypt, with the salt); that key is one of the store's keys, post-quantum for a store whose keys are. No hash of it and no key file is stored. |
+| The password | makes an age key (scrypt, with the salt); that key is one of the store's keys, combined (classic and post-quantum) for a store whose keys are. No hash of it and no key file is stored. |
 | Logging in | opens the store and the fleet file into RAM inside the container. Job logs and rendered stacks stay in RAM too. |
 | A restart, a power cut, **Lock** | locked again: the node does nothing by itself until the next login. |
 | A stolen disk | holds encrypted files; each guess at the password costs scrypt (64 MiB). Use a long one: 12 characters at least. |

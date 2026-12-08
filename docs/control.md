@@ -409,6 +409,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/orders?host=NAME` | the orders of the last hours: `state` (waiting, sent, ok, failed, gone), `rc` and `said` when the agent answered |
 | `GET /api/devices` | the phones and laptops on the VPN by name, the groups, the group a new one goes into |
 | `POST /api/devices` | a new device, as the Devices page adds one: `{name, group, split}` gives `{name, config, qr, dns_search}`. `config` holds the device's private key and is shown this once; `dns_search` is the NetworkManager line's domains for a split config |
+| `POST /api/devices` with `public_key` | a new device with the key the phone made (`{name, public_key, group, split}`, the public key only, 44 letters and digits ending in `=`): every master in use takes that key and keeps no private key of it. `config` has an empty `PrivateKey =` line for the phone to fill in, `qr` is empty. A master's VPN server starts again for it: its peers are gone for a few seconds (docs/design/phone-vpn.md) |
 | `GET /api/devices/{name}` | a device's config: `{name, config, split, sum}`. `config` holds its private key; `sum` changes with the config, so the Kiwi app sees when to take it again |
 | `PUT /api/devices/{name}` | `{split}`: only the network through the device's VPN, or everything, as *Change* on the Devices page; gives the same as `GET` |
 | `DELETE /api/devices/{name}` | takes a device off the VPN (a lost phone); the master forgets its key at once |
@@ -425,6 +426,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/accounts/where` | `{name}`: what each part keeps of an account, as *Erase everywhere* lists it: `rows` (each with `part`, `label`, `machine`, `key`, `found`, `what`, `tick`, `why`, `error`, `blocks`), `backups` (`text`, `days`), `failing`, `error`. Posted, so the name is in no address |
 | `POST /api/accounts` with `{op: erase, name, parts}` | *Erase everywhere*'s button: the parts by their `key` (`cloud@papaya`), then the account; gives `{done, job}` |
 | `GET /api/hosts/{name}/logins` | a machine's logins with their passwords (`label`, `module`, `address`, `user`, `password`, `note`), never cached; the activity log says which computer was shown them |
+| `GET /api/hosts/{name}/snapshots` | what a machine's backups hold, as *Bring something back* shows it: `{host, parts, missed}`, with `parts` as `{part: [[time, [backup machines]]]}`, newest first, and `missed` the backup machines that did not answer. It asks the backup machines, so it takes a moment. A part is brought back to one of these times by `POST /api/jobs` `{action: restore, hosts: [name], module, at}` |
 
 `/api/status`, `/api/machines` and `/api/v1/events` also answer the page's login,
 only read: they leave no line in the activity log, and they do not keep a login

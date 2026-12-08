@@ -28,7 +28,7 @@ tunnel WAN or not is a kiwi one usually."
 - **Built on** Android's `VpnService` with the WireGuard library for Android (userspace, as WG
   Tunnel). Android has one VPN at a time: on a phone either the Kiwi app's or WG Tunnel's.
 - **The phone is already known**: it joined as a controller with its own key. Its WireGuard key is
-  made on the phone and only the public key goes to the masters (today wg-easy makes it).
+  made on the phone and only the public key goes to the masters (built, see below).
 - **Off by default:** the Kiwi app asks once whether it should carry the phone's VPN; the QR code for
   WG Tunnel and the WireGuard app stays.
 - **Kill switch:** Android's "Always-on VPN" and "Block connections without VPN" are the phone's
@@ -44,8 +44,18 @@ tunnel WAN or not is a kiwi one usually."
   sum that changes with the config.
 - `PUT /api/devices/{name}` `{split}`: what goes through it, the other way; the same as *Change* on
   the Devices page.
+- `POST /api/devices` `{name, public_key, group, split}` (8 December 2026): the device with the key
+  the phone made. The phone sends the public key only (44 letters and digits ending in `=`). wg-easy 7
+  has no call for a public key alone, so the master makes the client, then the public key goes into
+  its wg-easy state file the way the second master's copy of a key does (`give_key`), with no private
+  key beside it, and the VPN server starts again: every peer of that master is gone for a few seconds.
+  With two masters in use, each gets the same public key. The answer is `{name, config, qr,
+  dns_search}`. The config's `PrivateKey =` line is empty and the phone fills in its own key. `qr` is
+  empty, because a config without its key is no use to scan. A key that another client has is refused
+  before anything is made. When the key cannot be written, the client made for it is taken off again.
+  `kiwi-server enroll FLEET NAME --public-key KEY` does the same.
 
 ## Open
 
-- The key made on the phone: wg-easy 7 has no call for a public key alone; the same way as the
-  second master (its state file) or after the move to wg-easy 15.
+- The restart for each phone that brings its key: wg-easy 7 keeps its state in memory, so a changed
+  state file needs it. After the move to wg-easy 15, check whether its API takes a public key.

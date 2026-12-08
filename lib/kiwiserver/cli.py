@@ -5227,6 +5227,18 @@ def cmd_enroll(args):
     lands where the fleet file looks for it), a phone, a laptop, a router."""
     fleet, roles, ms = load(args)
     every = fleet.masters()
+    own = getattr(args, "public_key", None)
+    if own is not None:
+        # a key made on the phone (docs/design/phone-vpn.md): its public half on every master in use, no master
+        # and no config here holds its private key
+        from . import clientagent
+        if not wgeasy.is_public_key(own):
+            raise KiwiError("--public-key is a WireGuard public key: 44 letters and digits ending in =")
+        if args.remove:
+            raise KiwiError("--public-key adds a device or gives it a new key; --remove takes it off")
+        if args.name in fleet.hosts or args.name in clientagent.names(fleet):
+            raise KiwiError("%s is a machine or a computer of the network: its key is made where its config is used; "
+                            "--public-key is for a device such as a phone" % args.name)
     if len(every) > 1 and not args.master:
         # several masters in use (docs/design/two-masters.md): a place on each, a config per master
         apis = dict(x.split("=", 1) for x in str(args.api or "").split(",") if "=" in x)    # (tests: MASTER=URL,...)
@@ -5286,13 +5298,17 @@ def cmd_enroll(args):
     if args.mtu and not 1280 <= args.mtu <= wg_mtu:     # said before the master is touched
         raise KiwiError("--mtu is between 1280 and %d, what %s's tunnel carries (wg_mtu)" % (wg_mtu, master.name))
 
+    made = []
+
     def enroll(url):
         api = wgeasy.WgEasy(url, vs["wg_password"]).login()
         c = api.client(client_name)
-        made = c is None
-        if made:
+        if own and any(x.get("publicKey") == own and x.get("name") != client_name for x in api.clients()):
+            raise KiwiError("another client on %s has this key: a phone makes a key of its own" % master.name)
+        if c is None:
             util.say("creating client %s on %s" % (client_name, master.name))
             c = api.create(client_name)
+            made.append(c["id"])
         elif not args.existing:
             raise KiwiError("%s already has a client named %s — --existing fetches its config" % (master.name, client_name))
         group = args.group
@@ -5306,16 +5322,16 @@ def cmd_enroll(args):
                 api.set_address(c["id"], addr)
         return api.configuration(c["id"])
 
+    def drop(url):
+        api = wgeasy.WgEasy(url, vs["wg_password"]).login()
+        c = api.client(client_name)
+        if c is not None:
+            api.delete(c["id"])
+        return c is not None
+
     if args.remove:                     # a lost phone: off the VPN, its config gone from the fleet
         if host:
             raise KiwiError("%s is a machine of the fleet, not a device: remove it from the fleet file instead" % name)
-
-        def drop(url):
-            api = wgeasy.WgEasy(url, vs["wg_password"]).login()
-            c = api.client(client_name)
-            if c is not None:
-                api.delete(c["id"])
-            return c is not None
         if args.api:
             was = drop(args.api)
         else:
@@ -5338,6 +5354,26 @@ def cmd_enroll(args):
     else:
         with remote.Tunnel(remote.reach(master, args.ssh), 51821) as url:
             text = enroll(url)
+    if own:
+        # wg-easy 7 makes a client's keys itself and has no call for a public key alone: the phone's public key
+        # goes into its state file, as the second master's copy of a key does (give_key), with no private key
+        # beside it; the config handed out has an empty PrivateKey line, which the phone fills in
+        try:
+            if backupmod.give_key(master, remote.reach(master, args.ssh), client_name, "", own):
+                util.say("%s: %s has the key made on it; %s keeps no private key of it" % (master.name, name, master.name))
+        except KiwiError:
+            if made:                    # nothing half-made stays: a client whose private key only the master had
+                try:
+                    if args.api:
+                        drop(args.api)
+                    else:
+                        with remote.Tunnel(remote.reach(master, args.ssh), 51821) as url:
+                            drop(url)
+                except KiwiError as e:
+                    util.warn("%s: the client %s made for it is still there (%s): kiwi-server enroll %s %s --remove "
+                              "takes it off" % (master.name, client_name, e, typed_path(fleet.path), name))
+            raise
+        text = wgeasy.keyless(text)
     same = getattr(args, "same_key", None)
     if same and not host and wgeasy.private_key(text) != same:
         # the key it has on the network's first master (its one config reaches both)
@@ -7826,7 +7862,7 @@ USAGE = """kiwi-server — scripts, configs and unattended ISOs for Kiwi Network
   kiwi-server remove <fleet> <host> [--yes]     a machine leaves for good: off the VPN, out of the fleet file
   kiwi-server connect <fleet> [--name N] [--remove]
                                                 this computer on the network: VPN connection, names, certificates
-  kiwi-server enroll <fleet> <host|name> [--group G] [--split] [--qr]
+  kiwi-server enroll <fleet> <host|name> [--group G] [--split] [--public-key KEY] [--qr]
                                                 a WireGuard client on the master's wg-easy; a node's config goes to secrets/
   kiwi-server client add|invite|install|iso|list|remove <fleet> [name] [--vpn] [--here|--ssh U@A]
                                                 a person's computer as a client: its agent reports to the control node
@@ -8176,6 +8212,8 @@ def build_parser():
     s.add_argument("--mtu", type=int, metavar="N",
                    help="the tunnel's packet size in this config (a device gets 1280, which fits mobile networks; a machine the master's wg_mtu)")
     s.add_argument("--remove", action="store_true", help="take a device off the VPN: its key stops working")
+    s.add_argument("--public-key", metavar="KEY",
+                   help="the WireGuard public key the device made itself: no master keeps a private key for it, its config has an empty PrivateKey line")
     s.add_argument("--master", help="which master, when the fleet has more than one")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the master")
     s.add_argument("--api", metavar="URL", help=argparse.SUPPRESS)   # wg-easy reachable directly (tests)

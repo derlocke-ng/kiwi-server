@@ -7882,6 +7882,9 @@ class FakeWgEasy:
                 return c
         return None
 
+    def client_id(self, name):
+        return next(c["id"] for c in self.clients if c["name"] == name)
+
     def stop(self):
         self.server.shutdown()
         self.server.server_close()
@@ -8984,6 +8987,88 @@ class TestManage(Base):
         self.assertEqual(rc, 0, err)
         self.assertEqual(util.read_text(os.path.join(d, "desk.conf")).count("[Peer]"), 1)
         self.assertEqual(util.read_text(os.path.join(d, "desk@gate-b.conf")).count("[Peer]"), 1)
+
+    def phone_key_run(self, apis, written, writes=True):
+        """remote.run for the phone's own key: each master's wg-easy state file as `apis` (target: FakeWgEasy)
+        has it, what give_key writes kept in `written`; with `writes=False` the write does not come through."""
+        def fake_run(tgt, script, data=None, runner=None, options=(), timeout=None):
+            if script.startswith("cat ") and "cat > " not in script:
+                return json.dumps({"server": {"privateKey": "S"}, "clients": {
+                    c["id"]: {"id": c["id"], "name": c["name"], "address": c["address"], "privateKey": "PRIV-" + c["id"],
+                              "publicKey": c["publicKey"]} for c in apis[tgt].clients}}).encode()
+            if "cat > " in script:
+                if not writes:
+                    return b""
+                written.setdefault(tgt, []).append(json.loads(data))
+                return b"given\n"
+            return b""
+        return fake_run
+
+    def test_a_phone_brings_its_own_key(self):
+        """docs/design/phone-vpn.md: the Kiwi app makes the phone's WireGuard key and sends only its public half.
+        wg-easy 7 makes a client's keys itself and has no call for a public key alone, so the phone's key goes into
+        its state file (give_key) with no private key beside it, on each master in use; the config has an empty
+        PrivateKey line for the phone to fill in. No master and no file here keeps a private key of it."""
+        import base64
+        own = base64.b64encode(bytes(range(32))).decode()
+        a, b = FakeWgEasy("w"), FakeWgEasy("w")
+        self.addCleanup(a.stop)
+        self.addCleanup(b.stop)
+        written = {}
+        reach = mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name)
+        # one master
+        f = self.manage_fleet()
+        with mock.patch.object(remote, "run", self.phone_key_run({"root@gate": a}, written)), reach:
+            rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--public-key", own, "--api", a.url)
+        self.assertEqual(rc, 0, err)
+        given = [c for c in written["root@gate"][-1]["clients"].values() if c["name"] == "annas-phone"][0]
+        self.assertEqual((given["privateKey"], given["publicKey"]), ("", own))
+        d = os.path.join(self.tmp, "secrets", "devices")
+        conf = util.read_text(os.path.join(d, "annas-phone.conf"))
+        self.assertIn("[Interface]\nPrivateKey = \nAddress = ", conf)
+        self.assertNotIn("PRIV-", conf)
+        self.assertIn("MTU = 1280\n", conf)                         # the rest as for any device
+        # a key that is not one, a machine of the network, --remove: refused before a master is asked
+        calls = len(a.calls)
+        for argv, said in ((["laptop", "--public-key", "not-a-key"], "44 letters and digits"),
+                           (["laptop", "--public-key", own + "\n"], "44 letters and digits"),
+                           (["sh3", "--public-key", own], "a machine or a computer of the network"),
+                           (["annas-phone", "--public-key", own, "--remove"], "--remove takes it off")):
+            rc, out, err = self.run_cli("enroll", f.path, *argv, "--api", a.url)
+            self.assertEqual(rc, 1, argv)
+            self.assertIn(said, err)
+        self.assertEqual(len(a.calls), calls)
+        # a key another client has: refused, nothing made
+        a.by_id(a.client_id("annas-phone"))["publicKey"] = own
+        with mock.patch.object(remote, "run", self.phone_key_run({"root@gate": a}, written)), reach:
+            rc, out, err = self.run_cli("enroll", f.path, "tablet", "--public-key", own, "--api", a.url)
+        self.assertEqual(rc, 1)
+        self.assertIn("another client on gate has this key", err)
+        self.assertNotIn("tablet", [c["name"] for c in a.clients])
+        # the key not written on the master: the client made for it is taken back, nothing half-made stays
+        other = base64.b64encode(bytes(range(1, 33))).decode()
+        with mock.patch.object(remote, "run", self.phone_key_run({"root@gate": a}, written, writes=False)), reach:
+            rc, out, err = self.run_cli("enroll", f.path, "tablet", "--public-key", other, "--api", a.url)
+        self.assertEqual(rc, 1)
+        self.assertIn("the key was not written", err)
+        self.assertNotIn("tablet", [c["name"] for c in a.clients])
+        self.assertFalse(os.path.exists(os.path.join(d, "tablet.conf")))
+        # two masters in use: the same public key on both, one config with both peers and no private key
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
+        written.clear()
+        api = "gate=%s,gate-b=%s" % (a.url, b.url)
+        with mock.patch.object(remote, "run", self.phone_key_run({"root@gate": a, "root@gate-b": b}, written)), reach:
+            rc, out, err = self.run_cli("enroll", f.path, "bens-phone", "--public-key", other, "--api", api)
+        self.assertEqual(rc, 0, err)
+        for tgt in ("root@gate", "root@gate-b"):
+            given = [c for c in written[tgt][-1]["clients"].values() if c["name"] == "bens-phone"][0]
+            self.assertEqual((given["privateKey"], given["publicKey"]), ("", other), tgt)
+        both = util.read_text(os.path.join(d, "bens-phone.conf"))
+        self.assertEqual((both.count("[Peer]"), both.count("PrivateKey")), (2, 1))
+        self.assertIn("PrivateKey = \n", both)
+        self.assertNotIn("PRIV-", both + util.read_text(os.path.join(d, "bens-phone@gate-b.conf")))
 
     def test_two_masters_a_group_leaves_through_its_exit(self):
         """docs/design/two-masters.md, the exit per group: a phone of a group whose exit is the second master has that
@@ -15391,7 +15476,7 @@ class TestWeb(WebBase):
         made, gone = [], []
         conf = "[Interface]\nPrivateKey = test-not-a-key\nAddress = 10.8.3.2/32\n"
 
-        def add(name, group="", user="admin", split=False):
+        def add(name, group="", user="admin", split=False, public_key=""):
             if name in made:
                 raise KiwiError("a device called %s exists already" % name)
             made.append(name)
@@ -15429,6 +15514,58 @@ class TestWeb(WebBase):
             self.assertEqual(ask("PUT", "/api/devices/annas-phone", None, {"split": False})[0], 401)
             code, out, _ = ask("PUT", "/api/devices/annas-phone", "tok", {"split": False})
             self.assertEqual((code, changed), (200, [("annas-phone", False, "phone")]))
+
+    def test_a_phone_sends_its_own_public_key(self):
+        """docs/design/phone-vpn.md: the Kiwi app makes the phone's WireGuard key and sends the public half with the
+        device's name. The masters take it (enroll --public-key); the config that comes back has an empty PrivateKey
+        line for the phone to fill in, and no QR code (a config without its key is of no use to scan)."""
+        import base64
+        import urllib.request
+        import urllib.error
+
+        def ask(method, path, token=None, body=None):
+            headers = {"Authorization": "Bearer " + token} if token else {}
+            data = None
+            if body is not None:
+                data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
+            req = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status, json.loads(r.read() or b"{}"), r.headers.get("Cache-Control")
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.loads(e.read() or b"{}"), None
+        own = base64.b64encode(bytes(range(32))).decode()
+        self.assertEqual(ask("POST", "/api/devices", None, {"name": "annas-phone", "public_key": own})[0], 401)
+        self.ask("/login", {"password": self.PW})
+        # the fake kiwi-server: the config enroll --public-key writes (no key in it), and what it was asked
+        self.c.kiwi = [sys.executable, "-c", "import sys,os; d=os.path.join(os.path.dirname(sys.argv[2]),'secrets','devices'); "
+                       "os.makedirs(d,exist_ok=True); open(os.path.join(d,sys.argv[3]+'.conf'),'w').write('[Interface]\\n"
+                       "PrivateKey = \\nAddress = 10.8.3.2/24\\n\\n[Peer]\\nAllowedIPs = 0.0.0.0/0, ::/0\\n'); "
+                       "open(os.path.join(d,'argv-'+sys.argv[1]),'w').write(' '.join(sys.argv[3:]))"]
+        ddir = os.path.join(self.c.fleet_dir, "secrets", "devices")
+        with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None):
+            for bad in ("not-a-key", own + "\n", own[:-1], 12345, ["x"], own.replace("=", "")):
+                code, out, _ = ask("POST", "/api/devices", "tok", {"name": "annas-phone", "public_key": bad})
+                self.assertEqual(code, 400, bad)
+                self.assertIn("44 letters and digits", out["error"])
+            self.assertFalse(os.path.exists(ddir))                     # nothing was asked of a master
+            code, out, cache = ask("POST", "/api/devices", "tok", {"name": "Annas-Phone", "public_key": own, "split": True})
+            self.assertEqual((code, out["name"], out["qr"], cache), (200, "annas-phone", "", "no-store"))
+            self.assertIn("[Interface]\nPrivateKey = \nAddress = 10.8.3.2/24\n", out["config"])
+            self.assertTrue(out["dns_search"].startswith("~"))            # a split config: the network's names
+            self.assertEqual(util.read_text(os.path.join(ddir, "argv-enroll")), "annas-phone --split --public-key " + own)
+            self.assertIn("added the device annas-phone with the key made on it", [e["what"] for e in self.c.audit_tail(5)])
+            self.assertEqual(ask("POST", "/api/devices", "tok", {"name": "annas-phone", "public_key": own})[0], 409)
+            # the Kiwi app follows its config as for any device
+            code, out, _ = ask("GET", "/api/devices/annas-phone", "tok")
+            self.assertEqual((code, out["split"], len(out["sum"])), (200, False, 16))
+            self.assertIn("PrivateKey = \n", out["config"])
+            # without a key: as before, the master makes it
+            code, out, _ = ask("POST", "/api/devices", "tok", {"name": "laptop", "public_key": None})
+            self.assertEqual((code, util.read_text(os.path.join(ddir, "argv-enroll"))), (200, "laptop"))
+        with self.assertRaisesRegex(KiwiError, "not a WireGuard public key"):
+            self.c.add_device("tablet", public_key="nope")
 
     def test_the_accounts_buttons_on_the_page_and_for_a_controller(self):
         """The Accounts page's buttons and the API do the same, through one function."""
@@ -18418,6 +18555,51 @@ class TestFirstRunPage(StoreBase):
         self.c.kiwi = [sys.executable, "-c", "import sys; print('error: papaya does not back up', file=sys.stderr); sys.exit(1)"]
         self.assertIn("papaya does not back up", self.ask("/backups/papaya", cookie=cookie)[1])
         self.assertEqual(self.ask("/backups/papaya")[:2], (303, "/login"))
+
+    def test_a_controller_asks_what_a_machines_backups_hold(self):
+        """GET /api/hosts/{name}/snapshots: what Bring something back offers, for the Android app with its token (or the
+        page's login): the snapshots by part, newest first, and the backup machines that did not answer."""
+        import urllib.error
+        import urllib.request
+        cookie, _csrf = self.made()
+
+        def api(path, token=None, cookie=""):
+            headers = {"Authorization": "Bearer " + token} if token else {}
+            if cookie:
+                headers["Cookie"] = cookie
+            try:
+                with urllib.request.urlopen(urllib.request.Request(self.url + path, headers=headers)) as r:
+                    return r.status, json.loads(r.read()), r.headers.get("Cache-Control")
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.loads(e.read() or b"{}"), None
+        said = {"servers": [
+            {"server": "backup.lychee.home", "ok": True, "snapshots": [
+                {"module": "vault", "time": "2026-11-13T02:10:05Z"}, {"module": "vault", "time": "2026-11-12T02:10:01Z"},
+                {"module": "cloud", "time": "2026-11-13T02:11:40Z"}]},
+            {"server": "backup.fig.home", "ok": False, "snapshots": []}]}
+        self.c.kiwi = [sys.executable, "-c", "import sys; open(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n'); print(%r)"
+                       % (os.path.join(self.tmp, "asked"), json.dumps(said))]
+        path = "/api/hosts/papaya/snapshots"
+        self.assertEqual(api(path)[0], 401)                               # no token
+        self.assertEqual(api(path, "nope")[0], 401)                       # not a controller's token
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "asked")))   # no backup machine was asked
+        want = {"host": "papaya", "missed": ["backup.fig.home"], "parts": {
+            "cloud": [["2026-11-13T02:11:40Z", ["lychee"]]],
+            "vault": [["2026-11-13T02:10:05Z", ["lychee"]], ["2026-11-12T02:10:01Z", ["lychee"]]]}}
+        with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None):
+            self.assertEqual(api(path, "tok"), (200, want, "no-store"))
+            self.assertEqual(api("/api/v1/hosts/papaya/snapshots", "tok")[:2], (200, want))
+            self.assertEqual(api(path, cookie=cookie)[:2], (200, want))       # the page's login reads it too
+            for bad in ("Papaya", "-x", "a%0A", "a.b", "a" * 64):
+                code, out, _ = api("/api/hosts/%s/snapshots" % bad, "tok")
+                self.assertEqual(code, 400, bad)
+                self.assertIn("not a machine's name", out["error"])
+            self.assertEqual(api("/api/hosts/nobody/snapshots", "tok")[:2], (404, {"error": "no such machine"}))
+            self.assertEqual(len(util.read_text(os.path.join(self.tmp, "asked")).splitlines()), 3)
+            # a machine whose backup machines give no answer: said as the other API routes say it
+            self.c.kiwi = [sys.executable, "-c", "import sys; print('error: papaya does not back up', file=sys.stderr); sys.exit(1)"]
+            self.assertEqual(api(path, "tok")[:2], (400, {"error": "papaya does not back up"}))
 
     def test_linked_networks_are_seen_and_changed_on_the_page(self):
         cookie, csrf = self.made()

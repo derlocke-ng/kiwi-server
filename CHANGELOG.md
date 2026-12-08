@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **What a machine's backups hold, for the Android app**: `GET /api/hosts/{name}/snapshots` gives
+  `{host, parts, missed}`, the snapshots by part as *Bring something back* shows them. It answers a
+  controller's token or the page's login, refuses a name that is not a machine's, and says so when the
+  backup machines give no answer. The app brings one part back to a chosen time with the restore job,
+  which takes `module` and `at` already.
+- **A phone's own WireGuard key** (docs/design/phone-vpn.md): `POST /api/devices` takes `public_key`,
+  the key the phone made, and `kiwi-server enroll FLEET NAME --public-key KEY` does the same. wg-easy 7
+  has no call for a public key alone, so the key goes into its state file, as the second master's copy
+  of a key does, with no private key beside it, on every master in use. The config that comes back has
+  an empty `PrivateKey =` line for the phone to fill in, and no QR code. A key another client has is
+  refused before anything is made; a client whose key could not be written is taken off again. The
+  master's VPN server starts again for it: its peers are gone for a few seconds.
+- The parity notes list what kiwi-app 0.1.75 uses (`notes/REVIEW-page-parity.md`).
+
 ## 2.337.1 — a control node moves to the mesh part as the warning says
 
 - **kiwi-modules 0.156.0 vendored**: a machine moved from vpn-client to the mesh part loses the old route

@@ -14452,9 +14452,21 @@ class TestWeb(WebBase):
         with mock.patch.object(self.c, "join", mock.Mock(side_effect=store.KindError(said))):
             status, body = post({"code": "c", "name": "laptop", "key": "k"})
         self.assertEqual((status, json.loads(body)), (403, {"error": said}))
+        import logging
+        seen = []
+        catch = logging.Handler(logging.ERROR)
+        catch.emit = seen.append
+        log = logging.getLogger("uvicorn.error")
+        log.addHandler(catch)
+        self.addCleanup(log.removeHandler, catch)
         with mock.patch.object(self.c, "join", mock.Mock(side_effect=KiwiError("the inner workings"))):
-            with self.assertLogs("uvicorn.error", "ERROR"):              # the server's own, as before
-                status, body = post({"code": "c", "name": "laptop", "key": "k"})
+            status, body = post({"code": "c", "name": "laptop", "key": "k"})
+            # the server's own, as before: logged by the server's thread, which may come a moment after the answer
+            for _ in range(200):
+                if seen:
+                    break
+                time.sleep(0.05)
+        self.assertTrue(seen, "the server did not log its own error")
         self.assertEqual(status, 500)
         self.assertNotIn("inner workings", body)
 

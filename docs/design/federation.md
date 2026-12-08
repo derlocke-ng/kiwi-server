@@ -69,6 +69,47 @@ A drill like `tests/drills/multihop.py`: a client of A reaches the service B sha
 one B does not share, not B's other nodes; B's names resolve through A's Pi-hole; the link
 comes back after a reboot of either master (crumble is a RAM master).
 
+## The link's pre-shared key, exchanged by the masters (design, 8 December 2026)
+
+A pre-shared key on the link keeps a recorded link safe against a future quantum computer
+(step 6 of [engine.md](engine.md)). PR #529 lets the operators carry it on their cards. The
+reviews of that PR showed that keeping the two masters' keys equal by hand has too many states
+in which the link ends up down with no true message. Instead, the two masters exchange the key
+over the link themselves:
+
+1. The link comes up as it does today: classical WireGuard, no pre-shared key.
+2. Each master offers its ML-KEM-768 public key to the other over the link. A KEM ciphertext is
+   safe on a classical channel, so nothing secret crosses the link.
+3. The master whose link public key sorts first encapsulates a secret to the other's key. Both
+   derive the key and a check value with HKDF, as in #529.
+4. Each side sends its check value. Only a key whose check both sides have seen goes into
+   wg-fed, on both sides within the same WireGuard session, so the link stays up.
+5. A timer repeats the exchange: it retries what failed, renews the key now and then, and
+   notices when one side no longer has it (a master rebuilt, a RAM master started anew). The
+   link then goes without a key for a moment, and a new one is made, with nobody doing anything.
+6. When either master has no ML-KEM (OpenSSL older than 3.5), the link stays without a key, and
+   that master's status says so once.
+
+What it needs: a small part on each master, in the VPN server's network namespace (as fed-dns),
+with `wg` and OpenSSL 3.5. It answers only on its address on wg-fed, at one port. start.sh lets
+in only the partner master's address over wg-fed. WireGuard delivers a packet from that address
+only from the peer with the link's key, so that peer identity is the part's authentication.
+It keeps the confirmed key in `fed.psk` on the master's encrypted disk.
+
+What it removes from #529: the cards' `kem`, `psk`, `for` and `written` fields, the cards for one
+partner, the two phases that people drive with cards, and the messages about them. Also the
+`offer` and `psk` files in the store, the page's card for a partner, and the app's offer to
+save it. The cards stay as they were before #529.
+
+What stays from #529: the list of every tunnel and its key (engine.md), the HKDF labels, the
+ML-KEM key derived from the fleet's seed (handed to the part in the secrets piece), start.sh in
+the secrets piece, and `fed.psk` as start.sh reads it (kiwi-modules #238). The part writes
+`fed.psk`; the render no longer does.
+
+Open for the owner: how often the key is renewed (daily, or every few minutes as Rosenpass
+does); whether the short time without a key after a lost one is acceptable; Rosenpass itself
+instead of our part (it also authenticates the exchange with post-quantum keys, which ours does not).
+
 ## The exit
 
 Decided on 14 November 2026, after the owner called the first plan weird: it had the entry

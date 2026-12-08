@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Add machine and install media from Kiwi** (the Android app): the control page's *Add machine* as JSON, on the
+  page's own functions. `GET /api/machines/add` gives every kind and install method with the fields of its form;
+  `POST /api/machines/add` does what that form does (a node with install media, the starter stick with its setup
+  code, a running Debian machine or board with its login's password, a bare machine, a board's disk image, a master
+  at netcup or elsewhere, a standby master, a desktop, a router), with `{error, wrong: {field: why}}` and 409 for a
+  taken name. Beside it `POST /api/machines/take-in`, `POST /api/machines/adopt` and `POST /api/routers`; a password
+  goes only to its job's input. A login at the hosting provider for a running network: `POST
+  /api/hosters/{provider}/login` and its state with the account's servers. Install media for a controller: `GET
+  /api/machines/{name}/media` and `/api/desktops/{name}/media` stream the file with its SHA-256 and `Range` (a phone
+  goes on where a download broke off), each download in the audit log; `?info=1` says whether they are there or
+  being made; `POST` makes or removes them. A desktop's install settings: `GET` and `PUT
+  /api/desktops/{name}/install`. `/api/steps` and `/api/machines` say each machine's install media; a `desk-build`
+  sent to `POST /api/jobs` is made with its enrolment code, as the desktop's page makes it.
 - **The control page says one name per thing** (the word list of 8 Dec 2026): NBDE, Tang server, LUKS
   password, secret store, network backup, Back up / Restore / snapshot, Full tunnel / Split tunnel, Group,
   controller (*Join as controller*, controller invite), desktop (enrolment code), app for what runs on a

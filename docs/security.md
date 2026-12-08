@@ -240,12 +240,20 @@ defaults:
 
 | Key | What is kept that many days | Not set |
 |---|---|---|
-| `logs_days` | The system journal of each machine. With podman the parts' output is in it too, nginx's requests among them. nginx's log files on a machine with public sites. What fail2ban remembers of the addresses it banned, and its own log. | The journal has no limit of its own; nginx keeps today's file and yesterday's; fail2ban remembers a day and keeps its log up to eight weeks. |
-| `dns_days` | Pi-hole's query log. Under 6 days, Pi-hole also stops writing its text log of the queries, because it keeps that file about six days by itself. | 91 days, Pi-hole's own default. |
+| `logs_days` | The system journal of each machine. With podman the parts' output is in it too, nginx's requests among them; a machine with docker keeps that output in files limited by size, not by days. nginx's log files on a machine with public sites. What fail2ban remembers of the addresses it banned, and its own log. | The journal has no limit of its own; nginx keeps today's file and yesterday's; fail2ban remembers a day and keeps its log up to eight weeks. |
+| `dns_days` | Pi-hole's query log, and its list of devices: address, MAC address and host name. Under 6 days, Pi-hole also stops writing its text log, neither the queries nor, when it is the DHCP server, the leases, because it keeps that file about six days by itself. | 91 days, Pi-hole's own default. |
 | `audit_days` | The control node's audit log, which the page shows under *Activity*. Older lines are dropped when a new one is written, at most once an hour. | Kept for good. |
 
+fail2ban keeps an address it banned longer than `logs_days` when its ban was long: its database
+keeps an address for these days plus three times the address's last ban. An address that comes
+back again and again therefore stays up to three times the longest ban (*Longest ban*, one week
+unless set) plus these days. An address banned for good (a ban of `-1`) stays for good.
+
 `logs_days` and `dns_days` can be set for one machine as well, in its own settings; a
-machine's value replaces the network's. `audit_days` is for the whole network only.
+machine's value replaces the network's. `audit_days` is for the whole network only. When you
+take the days away again, the copies of the log files they kept are deleted, so nothing stays
+longer than before: fail2ban's when it starts after the next apply, nginx's at its next daily
+turn.
 
 A network that `kiwi-server init` or the first run on the page makes gets 7, 7 and 365. A
 network made before keeps every log as it was until you set these. The days reach a machine

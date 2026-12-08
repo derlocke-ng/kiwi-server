@@ -26,9 +26,12 @@
   docs/security.md, How long logs are kept). Three keys in the defaults, the first two also per machine:
   `logs_days` (each machine's journal, through a journald drop-in written by the role, which also starts
   a new journal file every day; nginx's log files; what fail2ban remembers of banned addresses),
-  `dns_days` (Pi-hole's query log) and `audit_days` (the control node's audit log: older lines dropped
-  when a line is written, at most once an hour, while the fleet is open). Not set, every log is kept as
-  before. A new network from `init` or the first run gets 7, 7 and 365; the commented example too. The
+  `dns_days` (Pi-hole's query log and its list of devices) and `audit_days` (the control node's audit
+  log: older lines dropped when a line is written; the fleet is read for it at most once an hour, set or
+  not; a full disk leaves the line written and no temporary file). Not set, every log is kept as before;
+  days taken away again leave no copies behind (kiwi-modules deletes them). The docs say what fail2ban's
+  purge keeps: the days plus three times an address's last ban. A new network from `init` or the first
+  run gets 7, 7 and 365; the commented example too. The
   page and the app show them under Settings → Privacy. The parts' days need kiwi-modules with
   `dns.query_days`, `reverse-proxy.logs_days` and `fail2ban.logs_days` (kiwi-modules#236);
   kiwi-server fills them in where the module has them and the machine does not set them itself.

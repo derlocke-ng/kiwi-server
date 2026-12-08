@@ -1083,31 +1083,41 @@ class Control:
         with self._audit_lock:
             with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as fh:
                 fh.write(json.dumps(line) + "\n")
-            self._audit_drop_old(path)
+            try:
+                self._audit_drop_old(path)
+            except OSError:
+                # a full disk, say: the line is written and what was done stands; the old lines
+                # go at the next look, and no half-written copy is left beside the log
+                with contextlib.suppress(OSError):
+                    os.remove(util.tmp_name(path))
 
     def _audit_days(self):
-        """privacy.audit_days of the fleet's defaults, or None: the audit log is kept for good, as
-        before. None too while the fleet is locked: then nothing is dropped."""
+        """(whether the fleet could be read, privacy.audit_days of its defaults or None). Not set:
+        the audit log is kept for good, as before. While the fleet is locked it cannot be read, and
+        nothing is dropped."""
         from . import privacy as privacymod
         if self.locked():
-            return None
+            return False, None
         try:
             data = yaml.safe_load(util.read_text(os.path.realpath(self.fleet_path))) or {}
         except (OSError, ValueError, yaml.YAMLError):
-            return None
-        return privacymod.days((data.get("defaults") if isinstance(data, dict) else None) or {}, "audit_days")
+            return False, None
+        return True, privacymod.days((data.get("defaults") if isinstance(data, dict) else None) or {}, "audit_days")
 
     def _audit_drop_old(self, path):
-        """The lines older than privacy.audit_days out of the audit log, at most once an hour: they
-        name people and the addresses they came from. A line that is no entry (cut off by a power
-        cut) goes with them; an entry whose time cannot be read stays."""
+        """The lines older than privacy.audit_days out of the audit log: they name people and the
+        addresses they came from. The fleet is read at most once an hour, whether the days are set
+        or not; while it is locked, again at the next line. A line that is no entry (cut off by a
+        power cut) goes with the old ones; an entry whose time cannot be read stays."""
         now = self.clock()
         if now - self._audit_looked < self.AUDIT_LOOK_EVERY:
             return
-        days = self._audit_days()
-        if not days:
+        read, days = self._audit_days()
+        if not read:
             return
         self._audit_looked = now
+        if not days:
+            return
         cutoff, kept, dropped = now - days * 86400, [], 0
         with open(path, errors="replace") as fh:
             for x in fh:
@@ -1117,7 +1127,7 @@ class Control:
                 else:
                     kept.append(x if x.endswith("\n") else x + "\n")
         if dropped:
-            self._put(path, "".join(kept))
+            util.write_text(path, "".join(kept), 0o600)     # whole or not at all: a page reads one or the other
 
     @staticmethod
     def _audit_time(line):

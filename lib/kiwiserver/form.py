@@ -200,12 +200,12 @@ BASE_GROUPS = [
     ("Privacy", [
         dict(path=("privacy", "logs_days"), type="int", label="Logs kept, in days", default=None,
              help="How many days a machine keeps its logs, which name the addresses of people and devices: the system "
-                  "journal with the parts' output, nginx's log files, the addresses fail2ban banned. 7 is common. "
-                  "Empty: as before, the journal without a limit",
+                  "journal (with podman, the parts' output too), nginx's log files, the addresses fail2ban banned. "
+                  "7 is common. Empty: as before, the journal without a limit",
              doc="docs/security.md"),
         dict(path=("privacy", "dns_days"), type="int", label="DNS queries kept, in days", default=None,
-             help="How many days Pi-hole keeps which device asked for which name (its query log). "
-                  "Empty: Pi-hole's own 91 days",
+             help="How many days Pi-hole keeps which device asked for which name (its query log), and its list of "
+                  "devices. Empty: Pi-hole's own 91 days",
              doc="docs/security.md"),
         dict(path=("privacy", "audit_days"), type="int", label="Audit log kept, in days", scope="defaults", default=None,
              help="How many days the control node keeps its audit log: who did what on its page, and from which "

@@ -12723,6 +12723,7 @@ class TestPrivacy(StoreBase):
             self.assertEqual(len(util.read_text(path).splitlines()), 5)
             write(self.f.path, yaml.safe_dump({"defaults": self.base_defaults(privacy={"audit_days": 30}),
                                                "hosts": {"a": {}}}))
+            now[0] += 3600                                              # the fleet is read once an hour
             c.audit("admin", "second")
             kept = util.read_text(path)
             self.assertNotIn("192.0.2.7", kept)
@@ -12741,6 +12742,46 @@ class TestPrivacy(StoreBase):
             now[0] += 400 * 86400
             c.audit("admin", "locked")
             self.assertIn("an hour later", util.read_text(path))
+
+
+    def test_the_audit_log_reads_the_fleet_once_an_hour_and_survives_a_full_disk(self):
+        """Every line of the audit log used to read the fleet file where no audit_days is set: now at
+        most once an hour, set or not (while locked, at the next line). A disk that is full when the
+        old lines go leaves the new line written, no error and no temporary file."""
+        import errno
+        now = [time.time()]
+        c = controlmod.Control(self.f.path, kiwi_cmd=[sys.executable, "-c", "pass"], clock=lambda: now[0],
+                               run_dir=os.path.join(self.tmp, "ram"))
+        with mock.patch.object(c, "_audit_days", wraps=c._audit_days) as asked:
+            with mock.patch.object(c, "locked", lambda: True):
+                c.audit("admin", "locked")
+                c.audit("admin", "locked again")
+            self.assertEqual(asked.call_count, 2)                         # not read: asked again at each line
+            with mock.patch.object(c, "locked", lambda: False):
+                for i in range(5):
+                    c.audit("admin", "line %d" % i)
+                self.assertEqual(asked.call_count, 3)                     # read once, no days set: not for an hour
+                now[0] += 3600
+                c.audit("admin", "an hour later")
+                self.assertEqual(asked.call_count, 4)
+        path = os.path.join(c.dir, "audit.jsonl")
+        write(path, json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now[0] - 90 * 86400)),
+                                "user": "admin", "what": "old", "address": "192.0.2.9"}) + "\n")
+        write(self.f.path, yaml.safe_dump({"defaults": self.base_defaults(privacy={"audit_days": 30}), "hosts": {"a": {}}}))
+        now[0] += 3600
+
+        def full(where, text, mode=0o644):
+            with open(util.tmp_name(where), "w") as fh:
+                fh.write(text[:5])
+            raise OSError(errno.ENOSPC, "No space left on device")
+        with mock.patch.object(c, "locked", lambda: False), mock.patch.object(controlmod.util, "write_text", full):
+            c.audit("admin", "done although the disk is full")
+        self.assertEqual([e["what"] for e in c.audit_tail(5)], ["done although the disk is full", "old"])
+        self.assertEqual([n for n in os.listdir(c.dir) if n.endswith(".tmp")], [])
+        now[0] += 3600
+        with mock.patch.object(c, "locked", lambda: False):
+            c.audit("admin", "room again")                                # the old line goes at the next look
+        self.assertNotIn("192.0.2.9", util.read_text(path))
 
 
 class TestControl(StoreBase):

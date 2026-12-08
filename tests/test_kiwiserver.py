@@ -13753,8 +13753,37 @@ class TestControl(StoreBase):
             self.assertIsNone(c.reload_if_pushed(wait=False))
         self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed")
         c.kiwi = [sys.executable, "-c", "pass"]
-        c.start("apply", [], user="admin", wait=True)
+        held = threading.Event()
+
+        def hold(seconds):                              # the look after a login holds the node as the job starts
+            with c.lock:
+                held.set()
+                time.sleep(seconds)
+        t = threading.Thread(target=hold, args=(0.5,))
+        t.start()
+        held.wait(5)
+        jid = c.start("apply", ["deb"], user="admin", wait=True)    # it waits for the lock, takes the copy, then runs
+        t.join()
         self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed again")
+        self.assertEqual(c.job(jid)["state"], "ok")
+        # held longer than a job waits: the job does nothing on the old copy and says so
+        write(os.path.join(tree, "new.conf"), "pushed a third time")
+        subprocess.run([store._tool("age"), "-e", "-R", st.recipients, "-o", st.file],
+                       input=store.snapshot(tree), check=True)
+        c.PUSHED_WAIT = 0.2
+        ran = os.path.join(self.tmp, "ran")
+        c.kiwi = [sys.executable, "-c", "import sys\nif sys.argv[1:2] == ['apply']: open(%r, 'w').write('ran')" % ran]
+        held.clear()
+        t = threading.Thread(target=hold, args=(1.0,))
+        t.start()
+        held.wait(5)
+        jid = c.start("apply", ["deb"], user="admin", wait=True)
+        t.join()
+        self.assertEqual(c.job(jid)["state"], "failed")
+        self.assertIn("could not take it yet", c.log(jid)[0])
+        self.assertFalse(os.path.exists(ran))
+        self.assertEqual(c.reload_if_pushed(), "reloaded")              # the minute's loop takes it after
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed a third time")
         # ... and one whose control password is another: the old key no longer opens it
         keys = [k for n, k in st.ways() if n != "control"]
         r2 = os.path.join(self.tmp, "r2")
@@ -18499,6 +18528,33 @@ class TestFirstRunPage(StoreBase):
         write(fed, fedmod.dump(data))
         self.assertIn("not limited to its own names", self.ask("/federation", cookie=cookie)[1])
         self.assertEqual(self.ask("/federation/kiwi2/ca.pem", cookie=cookie)[0], 404)
+
+    def test_every_node_stays_every_node_when_the_page_saves(self):
+        """A new network's guests reach every node (`nodes`, also nodes added later). Saving Access rules as
+        the page shows them wrote today's node names instead (lab, 8 Dec 2026): the word stays now."""
+        cookie, csrf = self.made()
+        node = self.node()
+        path = os.path.join(self.dir, "fleet.yaml")         # on the VPN: the page lists it
+        write(config.Fleet.load(path).resolve_path("secrets/%s.home.conf" % node), "[Interface]\nPrivateKey = x\nAddress = 10.8.0.9/32\n")
+        groups = lambda: self.data()["defaults"]["master"]["vpn-server"]["groups"]     # noqa: E731
+        self.assertEqual(groups()["guests"]["reach"], ["nodes"])
+        body = self.ask("/access", cookie=cookie)[1]
+        self.assertRegex(body, r'name="p\.guests"[^>]*value="nodes"')
+        self.assertRegex(body, r'name="m\.guests\.%s"[^>]*checked' % node)
+        shown = {"csrf": csrf, "m.guests.%s" % node: "on", "p.guests": "nodes", "internet.guests": "on",
+                 "internet.pentest": "on",
+                 "all.devices": "on", "peers.devices": "on", "internet.devices": "on", "admin.devices": "on",
+                 "all.routers": "on", "peers.routers": "on", "internet.routers": "on",
+                 "apps.family": "on", "peers.family": "on", "internet.family": "on"}
+        self.ask("/access", shown, cookie=cookie)
+        self.assertEqual(groups()["guests"]["reach"], ["nodes"])
+        # one node unticked: the ticked ones by name (here none is left)
+        del shown["m.guests.%s" % node]
+        self.ask("/access", shown, cookie=cookie)
+        self.assertEqual(groups()["guests"]["reach"], [])
+        self.assertEqual(accessmod.from_ticks(["nodes", "a", "b"], ["a", "b"]), ["nodes"])
+        self.assertEqual(accessmod.from_ticks(["nodes", "a", "cloud.c"], ["a", "b"]), ["a", "cloud.c"])
+        self.assertEqual(accessmod.from_ticks(["apps", "a"], ["a", "b"]), ["apps", "a"])
 
     def test_who_may_reach_what_is_ticked_on_the_page(self):
         cookie, csrf = self.made()

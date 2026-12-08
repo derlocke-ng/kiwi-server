@@ -24,7 +24,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 
 from . import addflow
 from .areas import ICONS, NAV
-from . import VERSION, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util
+from . import VERSION, access as accessmod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util
 from .control import ACTIONS, HOST, Control
 
 controlmod_job = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")      # a job's id, as Control.start makes it
@@ -4666,6 +4666,7 @@ def make_app(control: Control):
                         else:
                             reach += ["%s.%s" % (s, m["name"]) for s in m["services"] if "s.%s.%s.%s" % (n, m["name"], s) in form]
                     reach += [e for e in str(form.get("p." + n, "")).split() if e not in reach]
+                    reach = accessmod.from_ticks(reach, [m["name"] for m in a["machines"] if not m["master"]])
                 changes[n] = dict({"reach": reach}, **{k: "%s.%s" % (k, n) in form for k in ("peers", "internet", "admin")})
                 if form.get("exit." + n):           # two masters in use: the one its Internet goes through
                     changes[n]["exit"] = str(form["exit." + n])

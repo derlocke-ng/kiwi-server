@@ -25,6 +25,15 @@
   its VPN server without a pre-shared key. The link's private key in `start.sh` now sends that file into the
   secrets piece (it was counted as plain). docs/design/engine.md lists every tunnel and its key. CI runs the
   ML-KEM tests in the control image (OpenSSL 3.5), where they may not skip.
+- **Every node stays every node when Access rules are saved.** A new network's guests reach `nodes`
+  (every node, also ones added later). Saving Access rules on the page or in the app wrote today's node
+  names in its place, so a node added later was out of the guests' reach (lab, 8 Dec 2026). The word now
+  stays in the field for what the ticks do not show, and stays in the fleet while every node is ticked;
+  with one unticked, the ticked ones are saved by name.
+- **A job waits to take a copy pushed over SSH, and never runs on the old one.** The first fix (#524) took the pushed
+  copy at a job's start only when nothing held the control node; right after a login its look did, and the
+  lab's apply rendered the machine from the old copy again. The job now waits for the lock (5 minutes at
+  most) and takes the copy first; if it cannot, it does nothing and says so.
 - **Erase a person everywhere** (GDPR Art. 17; proposal 8 of docs/design/compliance.md). *Erase
   everywhere…* at an account, on the Accounts page and in the app: each part on each machine is asked
   what it keeps of the account's name (Nextcloud, Paperless, Immich, Forgejo, Jabber, the sign-up

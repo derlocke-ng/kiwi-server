@@ -407,6 +407,11 @@ class TestNames(unittest.TestCase):
         node = types.SimpleNamespace(locked=lambda: False, devices=lambda: ["annas-phone"])
         self.assertEqual(self.raised(controlmod.Control.add_device, node, "annas-phone"), "device-exists")
 
+    def test_computer_exists(self):
+        node = types.SimpleNamespace(locked=lambda: False, devices=lambda: [], controllers=lambda: [("annas-phone", "age1x")])
+        self.assertEqual(self.raised(controlmod.Control.phone_code, node, "https://control.papaya.home", "annas-phone"),
+                         "computer-exists")
+
     def test_no_such_device(self):
         node = types.SimpleNamespace(locked=lambda: False, devices=lambda: [])
         self.assertEqual(self.raised(controlmod.Control.set_device_split, node, "annas-phone", True), "no-such-device")
@@ -433,7 +438,7 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(cli, "main", lambda argv: 1):            # the master does not take it off
             rc, out, err = self.run_cli("client", "remove", self.path, "desk", main=real)
         self.assertEqual((rc, err.names), (0, ("vpn-place-kept",)), out + err)
-        self.assertIn("desk's VPN peer is still there", err)
+        self.assertIn("desk is still on the VPN", err)
 
     def test_kept_in_store(self):
         with open(self.path, "a") as f:

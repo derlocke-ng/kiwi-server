@@ -83,7 +83,7 @@ def openwrt_script(domain, master_ip, mesh_subnet, wg=None, via=None, full=False
         host, port = p["endpoint"].rsplit(":", 1)
         allowed = ["0.0.0.0/0"] if full else [mesh_subnet]
         mode = "everything (full tunnel)" if full else "the VPN %s (split tunnel)" % mesh_subnet
-        L += ["# WireGuard: the router is a VPN peer; LAN devices reach %s through it" % mode,
+        L += ["# WireGuard: the router is on the VPN; LAN devices reach %s through it" % mode,
               "command -v wg >/dev/null 2>&1 || opkg install wireguard-tools luci-proto-wireguard 2>/dev/null || apk add wireguard-tools luci-proto-wireguard",
               "uci -q delete network.%s || true" % name,
               "uci -q delete network.%s_peer || true" % name,

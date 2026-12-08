@@ -134,6 +134,46 @@ def join_mac(code, *parts):
     return hmac.new((code or "").strip().lower().encode(), msg, hashlib.sha256).hexdigest()
 
 
+FIRST_RESERVED = ("control", "recovery", "desktop")      # the store's own ways: no controller is called so
+
+
+def first_controller_problems(controller, combined):
+    """What is wrong with the first controller a first run is asked to make, as {field: why} (`kind`: a
+    controller key of the other kind than the secret store gets); {} when it is right. `controller`:
+    (name, controller key); `combined`: the store gets hybrid keys (store_keys: combined), else classic."""
+    name, key = (str(x or "").strip() for x in controller)
+    wrong = {}
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,27}", name):
+        wrong["name"] = "A name for the controller: lowercase letters, digits and hyphens, like phone."
+    elif name in FIRST_RESERVED:
+        wrong["name"] = "%s is the name of one of the secret store's own keys: take another, like phone." % name
+    if not storemod.is_public(key):
+        wrong["key"] = "That is not an age public key (age1… or age1pq1…)."
+    elif storemod.is_pq(key) != bool(combined):
+        wrong["kind"] = ("That controller key is hybrid (age1pq1…), and the secret store gets classic keys (age encrypts for "
+                         "one kind only): send a classic key (age1…), or choose hybrid keys (store_keys: combined)."
+                         if storemod.is_pq(key) else
+                         "That controller key is classic, and the secret store gets hybrid keys (store_keys: combined; "
+                         "age encrypts for one kind only): send a hybrid key (age1pq1…), or choose classic keys.")
+    return wrong
+
+
+def _first_ca(fleet_dir, data):
+    """The network's CA, made with the first run as the first apply would make it (the same folder, days and
+    name constraints): its certificate goes to the controller with the answer, over the connection it trusts.
+    When openssl cannot make it here, the first apply makes it, as before."""
+    from . import certs
+    defaults = data.get("defaults") or {}
+    tls = defaults.get("tls") or {}
+    if not tls.get("auto", True):
+        return
+    try:
+        certs.ensure_ca(os.path.join(fleet_dir, str(tls.get("ca_dir") or "secrets/ca")), int(tls.get("days") or certs.DAYS),
+                        tls.get("name_constraints") or [])
+    except (KiwiError, OSError) as e:
+        util.note("no CA yet (%s): the first apply makes it" % e)
+
+
 def _ask_starter(address, body, timeout=30):
     """The waiting starter's answer to being taken in (join_as_starter, through its page's API),
     or KiwiError with what it said. HTTPS with the starter's own certificate, which nobody vouches
@@ -279,9 +319,13 @@ class Control:
         self._saved = {}                      # name -> sha256 of the fleet file as it was last saved or opened
         self._age = {}                        # name -> sha256 of its encrypted file on disk, as this process left it
         self._arming = threading.Lock()       # see arm_auto
-        self._join = None                     # the join code that is out, if one is
+        self._joins = {}                      # the invites that are out: sha256 of the code -> {id, expires, made, by, meta}
+        self._phone_lock = threading.Lock()   # phone-codes.json (a phone's one-time place on the VPN)
+        self._sweeping = threading.Lock()     # one sweep of the one-time places at a time (sweep_soon)
+        self._join_tries = {}                 # address -> {n: wrong codes, until: refused until}: the invites' back-off
         self._setup_code = None               # the first run's code, while there is no network here yet
-        self._joined = ""                     # a starter: the network whose control node is taking it in
+        self._joined = ""                     # a starter: the network whose control node took it in
+        self._joining = ""                    # ... and the one taking it in right now (its slow SSH step)
         self._hoster = {}                     # the first run: a sign-in at a hoster, by its handle (hoster_start)
         self._tokens = {}                     # token -> (controller, expires): who may sync
         self._accounts_kept = {}              # the Accounts page's reads: argv -> (until, answer); "down" -> (until, error)
@@ -329,14 +373,25 @@ class Control:
             self._setup_code = "%s-%s" % (raw[:4], raw[4:])
         return self._setup_code
 
+    def setup_code_locked(self, address="?"):
+        """When the setup code is taken again from `address`, or None while it is: after five wrong tries
+        from an address (the login's count, the same list) ten minutes of nothing, and after fifty from all
+        addresses together too. The time is seconds since 1970."""
+        now = self.clock()
+        for a in list(self.failures):           # only the last ten minutes count, of every address
+            self.failures[a] = [t for t in self.failures[a] if now - t < 600]
+        recent = sorted(self.failures.get(address, []))
+        every = sorted(t for v in self.failures.values() for t in v)
+        until = [t[-n] + 600 for t, n in ((recent, 5), (every, 50)) if len(t) >= n]
+        return max(until) if until else None
+
     def setup_code_ok(self, code, address="?", mac=None):
         """Five wrong tries from an address: ten minutes of nothing, as at the login. `mac`: instead
         of the code, (parts, proof) made with it (join_mac), so that the code itself never travels."""
         now = self.clock()
-        recent = [t for t in self.failures.get(address, []) if now - t < 600]
-        self.failures[address] = recent
-        if len(recent) >= 5 or sum(len(v) for v in self.failures.values()) >= 50:     # and a cap over all addresses
+        if self.setup_code_locked(address) is not None:     # (and a cap over all addresses)
             return False
+        recent = self.failures.setdefault(address, [])
         if mac is not None:
             parts, proof = mac
             if hmac.compare_digest(str(proof or ""), join_mac(self.setup_code(), *parts)):
@@ -354,23 +409,41 @@ class Control:
     # authorized keys, through the starter key, and this machine's own host keys go back, so that
     # the control node knows it is talking to this machine and no other.
     def joined(self):
-        return self._joined
+        """The network whose control node took this starter in, or is taking it in right now: no first
+        run here then (first_run, restore_run, the API's first_run_closed)."""
+        return self._joined or self._joining
 
     def join_as_starter(self, nonce, mac, key, network, address="?"):
         """This starter is taken into a network: (its SSH host keys, its hostname, and the proof that
-        this machine, which shows the code, sent them). Once. The code never travels: `mac` proves it."""
-        from .cli import STARTER_KEY
-        if os.environ.get("KIWI_STARTER") != "1" or not self.fresh():
-            raise KiwiError("this machine is no starter stick waiting to be adopted")
-        if self._joined:
-            raise KiwiError("this machine is being adopted into %s already" % self._joined)
+        this machine, which shows the code, sent them). Once. The code never travels: `mac` proves it.
+        Checked and marked under the lock, as first_run is: a first run that starts during the slow SSH
+        step is refused, and one that runs already finishes first (then this machine is no starter)."""
         nonce, key, network_raw = str(nonce or ""), (key or "").strip(), str(network or "")
-        if not re.match(r"^[0-9a-f]{32}$", nonce) or not self.setup_code_ok(
-                None, address, mac=(("kiwi-join-1", nonce, network_raw, key), mac)):
-            raise KiwiError("that is not the setup code on this machine's screen")
-        if "\n" in key or not re.match(r"^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/]+={0,2}( [^\s]{0,80})?$", key):
-            raise KiwiError("that is not a public SSH key")
-        network = re.sub(r"[^A-Za-z0-9 ._-]", "", network_raw)[:60] or "a network"
+        with self.lock:
+            if os.environ.get("KIWI_STARTER") != "1" or not self.fresh():
+                raise KiwiError("this machine is no starter stick waiting to be adopted")
+            if self.joined():
+                raise KiwiError("this machine is being adopted into %s already" % self.joined())
+            if not re.match(r"^[0-9a-f]{32}$", nonce) or not self.setup_code_ok(
+                    None, address, mac=(("kiwi-join-1", nonce, network_raw, key), mac)):
+                raise KiwiError("that is not the code on this machine's screen")
+            if "\n" in key or not re.match(r"^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/]+={0,2}( [^\s]{0,80})?$", key):
+                raise KiwiError("that is not a public SSH key")
+            network = re.sub(r"[^A-Za-z0-9 ._-]", "", network_raw)[:60] or "a network"
+            self._joining = network
+        try:
+            host_keys, hostname = self._starter_key_in(key)
+            proof = join_mac(self.setup_code(), "kiwi-join-2", nonce, "\n".join(host_keys), hostname)
+            self._joined, self._setup_code = network, None        # the code worked once: no first run here any more
+        finally:
+            self._joining = ""                                    # adopted, or free for a first run again
+        self.audit("starter", "adopted by %s" % network, address=address)
+        return {"host_keys": host_keys, "hostname": hostname, "mac": proof}
+
+    def _starter_key_in(self, key):
+        """The slow step of join_as_starter: `key` into the admin user's authorized keys, through the
+        starter key. ([this machine's SSH host keys], its hostname)."""
+        from .cli import STARTER_KEY
         script = ('read -r k; h=/home/core/.ssh; grep -qxF "$k" "$h/authorized_keys" 2>/dev/null '
                   '|| printf "%s\\n" "$k" >> "$h/authorized_keys"; cat /etc/ssh/ssh_host_*_key.pub; hostname')
         try:
@@ -384,12 +457,7 @@ class Control:
         keys = [x for x in lines if re.match(r"^(ssh-ed25519|ecdsa-sha2-nistp\d+|ssh-rsa) ", x)]
         if r.returncode != 0 or not keys:
             raise KiwiError("this machine could not add the SSH key: %s" % (r.stderr.strip()[-200:] or "no answer"))
-        host_keys = [" ".join(k.split()[:2]) for k in keys]
-        hostname = lines[-1] if lines[-1] not in keys else ""
-        proof = join_mac(self.setup_code(), "kiwi-join-2", nonce, "\n".join(host_keys), hostname)
-        self._joined, self._setup_code = network, None        # the code worked once: no first run here any more
-        self.audit("starter", "adopted by %s" % network, address=address)
-        return {"host_keys": host_keys, "hostname": hostname, "mac": proof}
+        return [" ".join(k.split()[:2]) for k in keys], (lines[-1] if lines[-1] not in keys else "")
 
     def take_in(self, address, code, preset, name="", user="admin", ask=None, gateway="", modules=None):
         """A machine that runs the starter stick and waits on the home network: told the network's
@@ -430,13 +498,14 @@ class Control:
         # a folder of its own: an older sign-in still finishing writes its login nowhere this one reads
         d = os.path.join(self.run, "hoster", handle)
         os.makedirs(d, mode=0o700)
-        state = {"provider": who.id, "name": who.name, "state": "starting", "url": "", "rows": [], "error": "",
-                 "token": os.path.join(d, "%s.token" % who.id)}
+        state = {"provider": who.id, "name": who.name, "state": "starting", "url": "", "user_code": "", "rows": [],
+                 "error": "", "token": os.path.join(d, "%s.token" % who.id)}
         self._hoster = {handle: state}
 
         def work():
             try:
-                who.login(state["token"], lambda url: state.update(state="signing-in", url=url))
+                who.login(state["token"], lambda url: state.update(state="signing-in", url=url),
+                          code=lambda c: state.update(user_code=c))
                 rows = who.servers(state["token"])
                 state.update(rows=rows, state="listed" if rows else "failed",
                              error="" if rows else "%s lists no server for this account" % who.name)
@@ -446,9 +515,9 @@ class Control:
         return handle
 
     def hoster_state(self, handle):
-        """{provider, name, state (starting, signing-in, listed, failed), url, rows, error}, or None."""
+        """{provider, name, state (starting, signing-in, listed, failed), url, user_code, rows, error}, or None."""
         s = self._hoster.get(handle or "")
-        return None if s is None else {k: s[k] for k in ("provider", "name", "state", "url", "rows", "error")}
+        return None if s is None else {k: s[k] for k in ("provider", "name", "state", "url", "user_code", "rows", "error")}
 
     def _hoster_pick(self, handle, answers):
         """The picked server, checked against the list the sign-in gave: (token path, its row)."""
@@ -461,15 +530,17 @@ class Control:
             raise KiwiError("that server is not in the hosting provider's list: log in there again")
         return s["token"], row
 
-    def first_run(self, code, password, answers, address="?", hoster=""):
+    def first_run(self, code, password, answers, address="?", hoster="", controller=None):
         """The new network from the questionnaire's answers. Returns (recovery key, session token).
-        `hoster`: the handle of a sign-in at the hoster whose server was picked (hoster_start)."""
+        `hoster`: the handle of a sign-in at the hoster whose server was picked (hoster_start).
+        `controller`: (name, its controller key), the store's first controller besides this node (the Kiwi
+        app that started the network: it manages it at once, with no invite)."""
         from . import providers, setup as setupmod
         with self.lock:
             if not self.fresh():
                 raise KiwiError("this machine has a network already")
-            if self._joined:
-                raise KiwiError("this machine is being adopted into %s" % self._joined)
+            if self.joined():                   # (marked before its slow step: join_as_starter)
+                raise KiwiError("this machine is being adopted into %s" % self.joined())
             if not self.setup_code_ok(code, address):
                 raise KiwiError("that is not the setup code")
             password = (password or "").strip()
@@ -478,6 +549,11 @@ class Control:
             bad = setupmod.check(answers)
             if bad:
                 raise KiwiError("; ".join(bad.values()))
+            if controller is not None:          # refused before anything is made
+                wrong = first_controller_problems(controller, answers.get("store_keys") == "combined")
+                if wrong:
+                    why = next(iter(wrong.values()))
+                    raise storemod.KindError(why) if "kind" in wrong else KiwiError(why)
             login = None
             if answers.get("provider_server"):
                 login, row = self._hoster_pick(hoster, answers)
@@ -488,6 +564,7 @@ class Control:
             try:
                 data, _made = setupmod.make(answers, tmp)
                 setupmod.write(os.path.join(tmp, "fleet.yaml"), data)
+                _first_ca(tmp, data)
                 if login:                       # the hoster's login is the network's now, sealed with its secrets
                     keep = os.path.join(tmp, providers.get(answers["master_where"]).token_file())
                     os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
@@ -497,6 +574,8 @@ class Control:
                 made = Control(os.path.join(tmp, "fleet.yaml"), run_dir=os.path.join(tmp, "run"))
                 made.set_password(password)
                 st.remove("desktop")            # a keyring's way: there is no keyring on a node
+                if controller is not None:      # before the fleet file is encrypted: it opens that too
+                    st.add(controller[0], controller[1])
                 st.lock()
                 blob = storemod.encrypt_bytes(st.recipients, util.read_bytes(os.path.join(tmp, "fleet.yaml")))
                 for name in (storemod.RECIPIENTS, storemod.FILE):
@@ -511,8 +590,33 @@ class Control:
             self._setup_code = None
             self._hoster = {}
             shutil.rmtree(os.path.join(self.run, "hoster"), ignore_errors=True)
-        self.audit("admin", "first-run setup: the network was made on this machine's page", address=address)
-        return recovery, self.login(password, address)
+        # the network is made: whatever fails now, the recovery key goes back (it is shown only this once)
+        session = None
+        try:
+            self.audit("admin", "first-run setup: the network was made on this machine's page%s"
+                       % (", with %s as its controller" % controller[0] if controller is not None else ""), address=address)
+            session = self.login(password, address)
+        except Exception as e:      # noqa: BLE001 - a full disk, say: logging in on the page works later
+            util.warn("first-run setup: the network is made, but %s" % e)
+        return recovery, session
+
+    def first_network(self):
+        """What a controller needs of the network the first run made: {domain, control_url, ca}. `control_url`:
+        where its control page answers once the machine is set up (on the VPN, or at home without a master);
+        `ca`: its CA certificate (PEM), or None when openssl could not make one yet (the first apply does)."""
+        from . import config, machineagent
+        fleet = config.Fleet.load(self.fleet_path)
+        domain = str(fleet.defaults.get("domain") or "home")
+        return {"domain": domain, "control_url": machineagent.url(fleet, self._modules()), "ca": self.ca_pem() or None}
+
+    def controller_token(self, name):
+        """A token for a controller the store has, as the answer to its challenge gives one (challenge):
+        for the controller the first run made, which holds its key already and proved nothing else yet."""
+        if name not in dict(self.controllers()):
+            return None
+        token = pysecrets.token_hex(32)
+        self._tokens[token] = (name, self.clock() + 600)
+        return token
 
     # ---- a network that was lost, back from its copy ---------------------------------
     # The other thing a machine with nothing on it can do: take a copy of a network (backup.py,
@@ -526,6 +630,8 @@ class Control:
         with self.lock:
             if not self.fresh():
                 raise KiwiError("this machine has a network already")
+            if self.joined():
+                raise KiwiError("this machine is being adopted into %s" % self.joined())
             if not self.setup_code_ok(code, address):
                 raise KiwiError("that is not the setup code")
             password = (password or "").strip()
@@ -1219,32 +1325,70 @@ class Control:
                 util.write_text(cached, util.read_text(live), 0o644)
         return util.read_text(cached) if os.path.isfile(cached) else ""
 
-    def new_invite(self, base_url, user="admin"):
+    def new_invite(self, base_url, user="admin", meta=None):
         """A link for one computer, good for fifteen minutes: the control node's address and a
         code after the #, which a browser never sends anywhere. The code's last part names the
-        CA, so the computer knows it talks to this fleet before it sends anything."""
+        CA, so the computer knows it talks to this fleet before it sends anything. Several can be
+        out at once (a phone's and a laptop's); `meta`: what the invite was made for (a phone's
+        name, its group, its one-time place on the VPN: phone_code)."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         fp = hashlib.sha256(self.ca_pem().encode()).hexdigest()[:8]
         raw = "".join(pysecrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(20))
         code = "%s.%s" % (raw, fp)
-        self._join = {"hash": hashlib.sha256(code.encode()).hexdigest(), "expires": self.clock() + 900, "wrong": 0}
-        self.audit(user, "made a controller invite")
+        now = self.clock()
+        self._joins = {h: j for h, j in self._joins.items() if j["expires"] >= now}
+        self._joins[hashlib.sha256(code.encode()).hexdigest()] = {"id": pysecrets.token_hex(6), "expires": now + 900,
+                                                                  "made": now, "by": user, "meta": dict(meta or {})}
+        self.audit(user, "made a controller invite" + (" for %s" % meta["as"] if (meta or {}).get("as") else ""))
         return "%s/#join=%s" % (base_url.rstrip("/"), code)
+
+    def invites_out(self):
+        """The invites that are out, newest first: [{id, for, by, made, expires}]. Never a code: only its sum is kept."""
+        now = self.clock()
+        return sorted(({"id": j["id"], "for": (j.get("meta") or {}).get("as") or "", "by": j.get("by") or "",
+                        "made": int(j.get("made") or 0), "expires": int(j["expires"]),
+                        "phone": bool((j.get("meta") or {}).get("bootstrap"))}
+                       for j in self._joins.values() if j["expires"] >= now), key=lambda x: -x["made"])
+
+    def withdraw_invite(self, invite_id, user="admin"):
+        """An invite that is out, void now. A phone's one-time place on the VPN goes with it (sweep_phone_codes).
+        KiwiError when there is no such invite."""
+        hit = next((h for h, j in self._joins.items() if hmac.compare_digest(str(j.get("id")), str(invite_id or ""))), None)
+        if hit is None:
+            raise util.NamedError("no-such-invite", "there is no controller invite %s out (it was used, ran out or was withdrawn)" % invite_id)
+        j = self._joins.pop(hit)
+        place = (j.get("meta") or {}).get("bootstrap")
+        if place:
+            self._phone_code_put(place, until=self.clock())
+        self.audit(user, "withdrew the controller invite%s" % (" for %s" % j["meta"]["as"] if (j.get("meta") or {}).get("as") else ""))
+        return {"id": j["id"], "for": (j.get("meta") or {}).get("as") or ""}
+
+    JOIN_BACKOFF = 900      # the longest a source of wrong codes waits before its next try is looked at
 
     def join(self, code, name, key, address="?"):
         """A computer joins with an invite. The invite is the owner's yes: it was made on the
         page by someone logged in, works once and for fifteen minutes. Returns the name it got
-        (a taken one gets a number), or None."""
-        j = getattr(self, "_join", None)
-        if not j or j["expires"] < self.clock() or self.locked():
+        (a taken one gets a number), or None. A wrong code costs its source a wait before its next try is looked
+        at (2, 4, 8 … seconds, up to fifteen minutes); the invites stay, whoever sends wrong codes."""
+        now = self.clock()
+        self._joins = {h: j for h, j in self._joins.items() if j["expires"] >= now}
+        self._join_tries = {a: t for a, t in self._join_tries.items() if t["until"] > now - self.JOIN_BACKOFF}
+        if not self._joins or self.locked():
             return None
-        if not hmac.compare_digest(j["hash"], hashlib.sha256((code or "").strip().encode()).hexdigest()):
-            j["wrong"] += 1
-            if j["wrong"] >= 3:                 # three wrong guesses: the invite is void
-                self._join = None
+        tried = self._join_tries.get(address)
+        if tried and tried["until"] > now:          # too soon after a wrong code from there: not even looked at
+            self.audit("?", "join refused: too soon after a wrong controller invite", address=address)
+            return None
+        h = hashlib.sha256((code or "").strip().encode()).hexdigest()
+        hit = next((k for k in list(self._joins) if hmac.compare_digest(k, h)), None)
+        if hit is None:
+            n = (tried or {}).get("n", 0) + 1
+            self._join_tries[address] = {"n": n, "until": now + min(self.JOIN_BACKOFF, 2 ** n)}
             self.audit("?", "join refused: wrong controller invite", address=address)
             return None
+        meta = self._joins[hit]["meta"]
+        name = name or meta.get("as") or ""
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,27}", name or "") or not storemod.is_public(key):
             return None
         other = storemod.kind_error(key, self.store.pq())
@@ -1257,11 +1401,14 @@ class Control:
         base, n = name, 2
         while name in taken:
             name, n = "%s-%d" % (base, n), n + 1
-        self._join = None                       # used
+        self._joins.pop(hit, None)              # used
+        self._join_tries.pop(address, None)
         with self.lock:
             self.store.add(name, key)
             self._for_the_keys_now()
         self.audit(name, "joined as controller with a controller invite", address=address)
+        if meta.get("bootstrap"):               # a phone: its one-time VPN key goes an hour from now
+            self._phone_code_put(meta["bootstrap"], until=self.clock() + 3600, joined=name)
         return name
 
     def remove(self, name, user="admin"):
@@ -3074,7 +3221,7 @@ class Control:
         """A client's agent says how its computer is. None when taken; else why not."""
         from . import clientagent
         if self.locked():
-            return "the control node's secret store is closed"
+            return "the control node is locked"
         if not clientagent.NAME.match(name or ""):
             return "no such desktop"
         try:
@@ -3197,15 +3344,19 @@ class Control:
     # ---- a person's computer joins by a one-time command (docs/design/clients.md) -------------
     INVITE_HOURS = 24
 
-    def add_computer(self, name, vpn=False, group="", full=False, user="admin"):
+    def add_computer(self, name, vpn=False, group="", full=False, user="admin", managed=False):
         """A person's computer as a client (`kiwi-server client add`), with a place on the VPN when
-        asked, and the command that puts its agent on it. Returns that command."""
+        asked, and the command that puts its agent on it. Returns that command. `managed`: a managed
+        desktop (a company's computer: its people log in with the network's accounts)."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         if not HOST.match(name or ""):
             raise KiwiError("a name for the desktop: lowercase letters, digits and dashes, like annas-laptop")
+        if name.endswith("-join"):
+            raise KiwiError("a name ending in -join is a phone's one-time VPN key: give the desktop another name")
         argv = list(self.kiwi) + ["client", "add", self.fleet_path, name] + (["--vpn"] if vpn else []) + \
-            (["--group", group] if vpn and group else []) + (["--full"] if vpn and full else [])
+            (["--group", group] if vpn and group else []) + (["--full"] if vpn and full else []) + \
+            (["--managed"] if managed else [])
         with self.lock:
             r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir)
             if not self._pushed():
@@ -3213,7 +3364,8 @@ class Control:
         if r.returncode != 0:
             raise KiwiError(((r.stderr or r.stdout).strip().replace("error: ", "").splitlines()
                              or ["the desktop was not added"])[-1][:300])
-        self.audit(user, "added the desktop %s%s" % (name, " with a VPN peer" if vpn else ""))
+        self.audit(user, "added the %s %s%s" % ("managed desktop" if managed else "desktop", name,
+                                                   " with its VPN" if vpn else ""))
         return self.client_invite(name, user, both=True)
 
     def remove_computer(self, name, user="admin"):
@@ -3508,7 +3660,7 @@ class Control:
         and a machine that was away gets what waited for it at once."""
         from . import machineagent as agent
         if self.locked():
-            return "the control node's secret store is closed"
+            return "the control node is locked"
         if not HOST.match(name or ""):
             return "no such machine"
         try:
@@ -3527,7 +3679,7 @@ class Control:
             os.makedirs(self.reports_dir, mode=0o700, exist_ok=True)
             util.write_text(os.path.join(self.reports_dir, name + ".last"),
                             json.dumps({"at": int(self.clock()), "reason": reason[:20], "why": said[:200], "boot": boot[:64]}) + "\n", 0o600)
-            self.audit("control", "%s goes down: %s%s" % (name, {"reboot": "it reboots", "poweroff": "it powers off",
+            self.audit("control", "%s goes down: %s%s" % (name, {"reboot": "it restarts", "poweroff": "it switches off",
                                                                  "halt": "it stops"}.get(reason, "it stops"),
                                                           " (%s)" % said[:120] if said else ""), host=name)
             return None
@@ -3827,7 +3979,7 @@ class Control:
             acks = {k: v for k, v in acks.items() if self.clock() - (v.get("at") or 0) < 7 * 86400}
             acks[key] = {"by": who, "at": int(self.clock())}
             util.write_text(path, json.dumps(acks, sort_keys=True) + "\n", 0o600)
-        self.audit(who, "acknowledged: %s" % key.split(":", 1)[-1], part=key)
+        self.audit(who, "has it: %s" % key.split(":", 1)[-1], part=key)
 
     def gone(self):
         """What the last look said about machines that do not answer: [{host, kind, text}]."""
@@ -3993,6 +4145,8 @@ class Control:
             raise KiwiError("the secret store is closed: log in")
         if not HOST.match(name or ""):
             raise KiwiError("a name for the device: lowercase letters, digits and dashes, like annas-phone")
+        if name.endswith("-join"):
+            raise KiwiError("a name ending in -join is a phone's one-time VPN key: give the device another name")
         if public_key and not wgeasy.is_public_key(public_key):
             raise util.NamedError("not-a-key", "public_key is not a WireGuard public key (44 letters and digits ending in =)")
         if name in self.devices():
@@ -4054,9 +4208,309 @@ class Control:
                              or ["the master did not remove the device"])[-1][:300])
         self.audit(user, "removed the device %s" % name)
 
+    # ---- one "Add a phone or computer" (addone.py) ------------------------------------------
+    def group_choices(self):
+        """The VPN's groups a new device may go into, each with what it may reach in the Access rules
+        page's words: [{name, says, admin, default}]; [] for a network without groups. The group of the
+        phones' one-time places (access.JOIN_GROUP) is never one of them."""
+        from . import access as accessmod, addone
+        info = self.fleet_info() or {}
+        names = sorted(n for n in info.get("groups") or {} if n != accessmod.JOIN_GROUP)
+        if not names:
+            return []
+        try:
+            rows = (self.access() or {}).get("who") or []
+        except (KiwiError, OSError, ValueError):
+            rows = []           # the names alone: whether one opens the admin pages is not known then (no controller)
+        return addone.groups(rows, names, info.get("default_group") or "")
+
+    def has_vpn(self):
+        """Does the network have a VPN (a master)? Without one (docs/design/no-master.md) a phone joins at home."""
+        return any(h.get("role") == "master" for h in (self.fleet_info() or {}).get("hosts") or [])
+
+    def control_machine(self):
+        """The machine this control page runs on (its control part), or ""."""
+        return next((h["name"] for h in (self.fleet_info() or {}).get("hosts") or []
+                     if "control" in (h.get("modules") or [])), "")
+
+    def join_group(self, user="admin"):
+        """The group of the phones' one-time places on the VPN (access.JOIN_GROUP): it reaches this control
+        page and nothing else (no other device, no Internet, no other admin page). Made the first time a phone's
+        code needs it, never offered as a choice. A code is made only once every master and this machine are known
+        to have its rules: the apply that brought them ended well for each, or each was applied since the group was
+        made. Until then NamedError join-group-pending says what to do; the first time, when those machines had
+        nothing else waiting, their apply is started here. (Without its rules a master would give the one-time
+        address what the plain mesh gets.)"""
+        from . import access as accessmod
+        info = self.fleet_info() or {}
+        me = self.control_machine()
+        if not me:
+            raise KiwiError("no machine of the network runs the control app")
+        hosts = [me] + [h["name"] for h in info.get("hosts") or [] if h.get("role") == "master" and h["name"] != me]
+        markfile = os.path.join(self.dir, "join-group.json")
+        try:
+            mark = json.loads(util.read_text(markfile))
+        except (OSError, ValueError):
+            mark = {}
+        group = accessmod.JOIN_GROUP
+        if group not in (info.get("groups") or {}):
+            waiting = [h for h in hosts if h in (info.get("changed") or [])]
+            with self.lock:
+                r = subprocess.run(list(self.kiwi) + ["access", self.fleet_path, group, "--new", "control.%s" % me,
+                                                      "--peers", "no", "--internet", "no", "--admin", "no"],
+                                   capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
+                if r.returncode:
+                    raise KiwiError("the group of the one-time VPN keys was not made: %s"
+                                    % (r.stderr.strip().splitlines() or ["?"])[-1].replace("error: ", ""))
+                self.save_fleet()
+            self.audit(user, "made the group %s: a phone's one-time VPN key reaches only this control page" % group)
+            self.fleet_info(fresh=True)
+            mark = {"made": int(self.clock())}
+            if not waiting:             # their other changes are never applied unasked
+                mark["job"] = self.start("apply", hosts, user=user)
+            os.makedirs(self.dir, exist_ok=True)
+            util.write_text(markfile, json.dumps(mark) + "\n", 0o600)
+            if waiting:
+                raise util.NamedError("join-group-pending", "the first phone code needs the group %s on %s: apply %s first "
+                                      "(Home, Changes not applied yet), then make the code again"
+                                      % (group, ", ".join(hosts), ", ".join(waiting)))
+            raise util.NamedError("join-group-pending", "the first phone code needs the group %s on %s: they take it now "
+                                  "(Audit log, job %s). Make the code again when that is done, in a few minutes"
+                                  % (group, ", ".join(hosts), mark["job"]))
+        if "made" not in mark:          # made elsewhere, or before this was noted: an apply from now on proves it
+            mark = {"made": int(self.clock())}
+            os.makedirs(self.dir, exist_ok=True)
+            util.write_text(markfile, json.dumps(mark) + "\n", 0o600)
+        job = self.job(mark["job"]) if mark.get("job") else None
+        if job and job.get("state") in ("waiting", "running"):
+            raise util.NamedError("join-group-pending", "%s still take the group %s (Audit log, job %s): make the code "
+                                  "again when that is done" % (", ".join(hosts), group, mark["job"]))
+        applied = {h["name"]: int(h.get("applied") or 0) for h in info.get("hosts") or []}
+        done = set(job.get("hosts") or []) if job and job.get("state") == "ok" else set()
+        missing = [h for h in hosts if h not in done and applied.get(h, 0) < mark["made"]]
+        if missing:
+            if job and job.get("state") not in ("ok", None):
+                raise util.NamedError("join-group-pending", "the apply that brings the group %s did not end well (Audit log, "
+                                      "job %s): apply %s again, then make the code again"
+                                      % (group, mark["job"], ", ".join(missing)))
+            raise util.NamedError("join-group-pending", "%s %s not taken the group %s yet: apply %s (Machines), then make "
+                                  "the code again" % (", ".join(missing), "has" if len(missing) == 1 else "have", group,
+                                                      ", ".join(missing)))
+
+    def _phone_codes_file(self):
+        return os.path.join(self.dir, "phone-codes.json")
+
+    def _phone_codes(self):
+        try:
+            got = json.loads(util.read_text(self._phone_codes_file()))
+        except (OSError, ValueError):
+            return {}
+        return got if isinstance(got, dict) else {}
+
+    def _phone_code_put(self, place, **changes):
+        """A phone's one-time place on the VPN, noted (names and times only): when it goes (`until`), the name the
+        phone joined as, and the tries to take it off. A place not noted yet is noted only with `for`."""
+        with self._phone_lock:
+            held = self._phone_codes()
+            if place in held or "for" in changes:
+                held[place] = dict(held.get(place) or {}, **changes)
+                os.makedirs(self.dir, exist_ok=True)
+                util.write_text(self._phone_codes_file(), json.dumps(held, sort_keys=True) + "\n", 0o600)
+
+    def _phone_code_drop(self, place, due=None):
+        """A one-time place's note, forgotten: with `due`, only if it is still the one that was due then and no master
+        has the place (looked at under the lock: a new code for the same name may have noted it again meanwhile)."""
+        with self._phone_lock:
+            held = self._phone_codes()
+            v = held.get(place)
+            if v is None or (due is not None and (v.get("until", 0) > due or self.place_anywhere(place))):
+                return False
+            held.pop(place)
+            util.write_text(self._phone_codes_file(), json.dumps(held, sort_keys=True) + "\n", 0o600)
+            return True
+
+    def place_anywhere(self, place):
+        """Is a device's place on any master still in the fleet (its config, or a second master's NAME@MASTER)?"""
+        d = os.path.join(self.fleet_dir, "secrets", "devices")
+        return os.path.isdir(d) and any(f == place + ".conf" or (f.startswith(place + "@") and f.endswith(".conf"))
+                                        for f in os.listdir(d))
+
+    PLACE_LIFE = 3600       # a joined phone's one-time place, at most: the master ends it too, at the code's end + this
+
+    def phone_code(self, base_url, name, group="", user="admin"):
+        """The one QR code of a phone that may be a controller (addone.phone_link): an invite for the name, and
+        where the network has a VPN a one-time place on it (NAME-join, only the network through it, in the group
+        access.JOIN_GROUP that reaches only this control page) whose config rides in the code, so the Kiwi app
+        reaches this page from anywhere before the phone has its own place. It is noted before it is made (a place
+        made in part is found and taken off, or used again by the next try). It goes when the invite runs out
+        unused, two minutes after the phone made its own place, an hour after the join at the latest
+        (sweep_phone_codes), and each master ends it by itself as well (backup.end_key_at), also while this
+        page is locked. Returns {name, link, until, vpn}."""
+        from . import access as accessmod, addone
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        name = (name or "").strip().lower()
+        if not addone.PHONE_NAME.match(name) or name.endswith("-join"):
+            raise KiwiError("a name for the phone: lowercase letters, digits and dashes, up to 28, like annas-phone; "
+                            "not ending in -join")
+        if name in dict(self.controllers()):
+            raise util.NamedError("computer-exists", "a controller called %s manages the network already: give the phone "
+                                                     "another name" % name)
+        place = addone.bootstrap_name(name)
+        have = self.devices()
+        if name in have:
+            raise util.NamedError("device-exists", "a device called %s exists already" % name)
+        rec = self._phone_codes().get(place)
+        again = self.place_anywhere(place)
+        if again and not (rec and rec.get("for") == name and not rec.get("joined")):
+            raise util.NamedError("device-exists", "a device called %s exists already" % place)
+        config = ""
+        if self.has_vpn():
+            self.join_group(user)
+            # noted first: whatever comes of the making, the sweep finds it
+            self._phone_code_put(place, **{"for": name, "until": self.clock() + 900 + self.PLACE_LIFE, "joined": "",
+                                           "group": group})
+            ends = int(self.clock()) + 900 + self.PLACE_LIFE + 300
+            argv = list(self.kiwi) + ["enroll", self.fleet_path, place, "--group", accessmod.JOIN_GROUP, "--split",
+                                      "--ends", str(ends)] + (["--existing"] if again else [])
+            with self.lock:
+                r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir)
+                if not self._pushed():
+                    self.save_fleet()
+            config = self.device_config(place) or ""
+            if r.returncode != 0 or not config:
+                raise KiwiError(((r.stderr or r.stdout).strip().replace("error: ", "").splitlines()
+                                 or ["the master made no VPN config for %s" % place])[-1][:300])
+            self.audit(user, "made the one-time VPN key %s, for the phone %s" % (place, name))
+        link = self.new_invite(base_url, user, meta={"as": name, "group": group, "bootstrap": place if config else ""})
+        until = self._joins_until(link)
+        if config:          # the place's time is the invite's, set now that both are made
+            self._phone_code_put(place, until=until)
+        return {"name": name, "link": addone.phone_link(base_url, link.partition("#join=")[2], name, group, config),
+                "until": until, "vpn": bool(config)}
+
+    def _joins_until(self, link):
+        h = hashlib.sha256(link.partition("#join=")[2].encode()).hexdigest()
+        return (self._joins.get(h) or {}).get("expires") or self.clock() + 900
+
+    def phone_has_its_place(self, who):
+        """The phone `who` made its own place on the VPN (POST /api/devices): its one-time place goes two minutes
+        from now, time enough for the answer to reach it over that place and for the phone to change over."""
+        now = self.clock()
+        for place, v in self._phone_codes().items():
+            if (v or {}).get("joined") == who and v.get("until", 0) > now + 120:
+                self._phone_code_put(place, until=now + 120)
+
+    def one_time_due(self, now=None):
+        """The one-time places whose time is up and whose next try has come."""
+        now = self.clock() if now is None else now
+        return [p for p, v in self._phone_codes().items() if (v or {}).get("until", 0) <= now and v.get("next", 0) <= now]
+
+    def leftover_places(self):
+        """One-time places whose time is up and that could not be taken off yet: [{name, for, said, tries}],
+        for the Devices page and Home (a problem until it is done)."""
+        now = self.clock()
+        return [{"name": p, "for": v.get("for", ""), "said": v.get("said", ""), "tries": v.get("tries", 0)}
+                for p, v in sorted(self._phone_codes().items()) if v.get("tries") and v.get("until", 0) <= now]
+
+    def _remove_place(self, place):
+        """A one-time place off every master (`enroll --remove`, which goes on past a master that has it no longer).
+        The remote work runs without the lock; only the store's save takes it."""
+        r = subprocess.run(list(self.kiwi) + ["enroll", self.fleet_path, place, "--remove"], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, cwd=self.fleet_dir, timeout=600)
+        with self.lock:
+            if not self._pushed():
+                self.save_fleet()
+        if r.returncode != 0:
+            said = ((r.stderr or r.stdout).strip().replace("error: ", "").splitlines() or ["not taken off"])[-1][:300]
+            if "there is no device called" not in said:
+                raise KiwiError(said)
+
+    def sweep_phone_codes(self, now=None):
+        """The phones' one-time places whose time is up, taken off every master. The note stays until no master has
+        it any more; a try that failed is tried again later and later (a minute, doubled, an hour at most), and the
+        place is a problem meanwhile (leftover_places). Returns the names taken off."""
+        if self.locked():
+            return []
+        now = self.clock() if now is None else now
+        gone = []
+        for place in self.one_time_due(now):
+            with self._phone_lock:          # looked at again: a join or the phone's own place may have moved it
+                v = self._phone_codes().get(place)
+            if not v or v.get("until", 0) > now or v.get("next", 0) > now:
+                continue
+            try:
+                if self.place_anywhere(place):
+                    self._remove_place(place)
+                if self.place_anywhere(place):
+                    raise KiwiError("a master still has it")
+            except (KiwiError, OSError, subprocess.TimeoutExpired) as e:
+                tries = int(v.get("tries", 0)) + 1
+                self._phone_code_put(place, tries=tries, next=now + min(3600, 60 * 2 ** min(tries, 6)), said=str(e)[:300])
+                util.warn("control: the one-time VPN key %s still works (try %d): %s" % (place, tries, e))
+                continue
+            if self._phone_code_drop(place, due=now):
+                self.audit("control", "the one-time VPN key %s is off the VPN" % place)
+                gone.append(place)
+        return gone
+
+    def sweep_soon(self):
+        """sweep_phone_codes beside the timer, one at a time: a master that does not answer holds up neither the
+        look at the machines nor anything else."""
+        if self.locked() or not self.one_time_due() or not self._sweeping.acquire(blocking=False):
+            return
+
+        def run():
+            try:
+                self.sweep_phone_codes()
+            except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                util.warn("control: the one-time VPN keys were not checked: %s" % e)
+            finally:
+                self._sweeping.release()
+        threading.Thread(target=run, daemon=True).start()
+
+    def add_one(self, kind, name, group="", manage=False, traffic=None, user="admin", base_url="", vpn=True):
+        """Add a phone or computer (addone.py), the page's, the app's and the API's one way:
+        phone   with `manage` (a controller): phone_code; without: its VPN config.
+        vpn     a PC or laptop with only its VPN config; with `manage` also an invite link for Kiwi Server.
+        desktop a person's computer with the network's agent (its join code; `vpn`: a place on the VPN),
+                with `manage` also an invite link.
+        managed the same as a managed desktop (a company's computer).
+        `traffic`: everything or network; not given, each kind's own (addone.traffic_default): a phone and only its
+        VPN everything, a desktop only the network, as before. A controller needs a group that opens the admin
+        pages, and whether it does must be known (fail closed).
+        Returns {kind, name, ...}: link and until (a controller phone), config (phone, vpn), join_code
+        (desktop, managed), invite (manage on vpn and desktop). KiwiError says why not."""
+        from . import addone
+        name = (name or "").strip().lower()
+        if kind not in ("phone", "vpn", "desktop", "managed"):
+            raise KiwiError("which kind: phone, vpn, desktop or managed")
+        manage = bool(manage) and kind != "managed"
+        if manage:
+            why = addone.manage_refused(self.group_choices(), group)
+            if why:
+                raise util.NamedError("group-no-admin", why)
+            if not addone.PHONE_NAME.match(name):
+                raise KiwiError("a name for a controller: lowercase letters, digits and dashes, up to 28")
+            if name in dict(self.controllers()):
+                raise util.NamedError("computer-exists", "a controller called %s manages the network already: another name"
+                                      % name)
+        if kind == "phone" and manage:
+            return dict(self.phone_code(base_url, name, group, user), kind=kind)
+        split = addone.traffic_split(traffic or addone.traffic_default(kind))
+        if kind in ("phone", "vpn"):
+            out = {"kind": kind, "name": name, "config": self.add_device(name, group, user, split=split), "split": split}
+        else:
+            _command, _link, code = self.add_computer(name, vpn=vpn, group=group, full=not split, user=user,
+                                                      managed=kind == "managed")
+            out = {"kind": kind, "name": name, "join_code": code}
+        if manage:
+            out["invite"] = self.new_invite(base_url, user, meta={"as": name})
+        return out
+
     @staticmethod
     def qr_svg(text):
-        """The config as a QR code a phone's WireGuard app scans, or ''."""
+        """The text as a QR code (a config for Kiwi's VPN or the WireGuard app, a phone's join link), or ''."""
         from . import qr
         try:
             return qr.svg(text)
@@ -4077,6 +4531,7 @@ class Control:
                         stop.wait(30)
                     continue
                 self.reload_if_pushed()
+                self.sweep_soon()               # a phone's one-time place on the VPN, when its time is up: beside this
                 if now - last_status < self.status_minutes * 60 and self.went_silent():
                     # a machine's agent stopped reporting: the look, and what the fleet allows done
                     # about a machine that is gone, come now and not at the next ten minutes (the

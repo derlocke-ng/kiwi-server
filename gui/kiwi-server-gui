@@ -2491,7 +2491,7 @@ class AccessDialog(Area):
         if data and self.onion:
             page.add(tor)
         more = Adw.PreferencesGroup(title="A new group", description="It starts with nothing. A device joins it under "
-                                                                      "Devices, Add a phone or laptop.")
+                                                                      "Devices, Add a phone or computer.")
         self.new = Adw.EntryRow(title="Its name, like family")
         more.add(self.new)
         self.new_lan = Adw.EntryRow(title="At home: its subnet, like 192.168.20.0/24 (empty: a group of the VPN)")
@@ -4067,7 +4067,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
         break
 # the network's areas (the sidebar) and the Machines table: the same list and the same table as the
 # control page's, from kiwiserver's plain modules
-from kiwiserver import access as accessmod, addflow, areas as areasmod, firmware as firmwaremod, machtable, wgeasy  # noqa: E402
+from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, firmware as firmwaremod, machtable, wgeasy  # noqa: E402
 from kiwiserver.util import KiwiError, NAMES_ASKED, NAME_LINES, said as split_names, told  # noqa: E402
 # The job strip with the filling kiwi, and the output pane: kiwi-template's kit (gui/kit/, a copy
 # pinned in VENDORED, never edited here). Without it the app keeps its plain progress bar.
@@ -4599,6 +4599,23 @@ def help_button(text, link=None, info=False):
 
 def info_button(text, link=None):
     return help_button(text, link, info=True)
+
+
+def svg_picture(svg, size=300):
+    """A QR code's SVG drawn as a picture of `size` points, or None (no image loader for SVG here)."""
+    if not svg:
+        return None
+    try:            # drawn at its size: a picture of 37 points stretched is too soft for a camera
+        big = svg.replace("<svg ", '<svg width="%d" height="%d" ' % (size, size), 1)
+        pic = Gtk.Picture.new_for_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(big.encode())))
+    except GLib.Error:
+        return None
+    pic.set_size_request(size, size)
+    pic.set_halign(Gtk.Align.CENTER)
+    pic.set_can_shrink(False)
+    frame = Gtk.Box(halign=Gtk.Align.CENTER, css_classes=["card"])
+    frame.append(pic)
+    return frame
 
 
 class AddMachineDialog(Adw.Dialog):
@@ -5610,39 +5627,56 @@ class ControlSetupDialog(Adw.Dialog):
 
 
 class DeviceDialog(Area):
-    """A phone or laptop onto the VPN: a name, then a QR code to scan or a file to import."""
+    """The phones and computers on the VPN and the people's computers, with one Add a phone or computer
+    (kiwiserver.addone, the owner 8 Dec 2026): what it is, then only what that kind needs, then its code."""
 
     def __init__(self, win):
-        super().__init__(title="Add a phone or laptop", content_width=480)
+        super().__init__(title="Devices", content_width=480)
         self.win = win
         self.nav = Adw.NavigationView()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
+        top = Adw.PreferencesGroup()
+        add = Adw.ButtonRow(title="Add a phone or computer…", start_icon_name="list-add-symbolic")
+        add.add_css_class("suggested-action")
+        add.connect("activated", lambda *_: self.add_one())
+        top.add(add)
+        box.append(top)
         self.have = Adw.PreferencesGroup(title="On your VPN")
         box.append(self.have)
-        g = Adw.PreferencesGroup(title="Add a phone or laptop",
-                                 description="On the VPN a device reaches your services from anywhere. Give it a name.")
-        self.go = Gtk.Button(label="Add it", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER,
+        # the form of a phone and of a computer with only its VPN (made here, shown by add_one's steps)
+        self.form_kind = "phone"
+        self.form = Adw.PreferencesGroup(title="Smartphone")
+        self.go = Gtk.Button(label="Make its QR code", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER,
                              sensitive=False)
         self.go.connect("clicked", lambda *_: self.add())
         self.name = Adw.EntryRow(title="Name, like annas-phone")
         self.name.connect("changed", lambda *_: self.go.set_sensitive(bool(self.clean())))
         self.name.connect("entry-activated", lambda *_: self.add())
-        g.add(self.name)
+        self.form.add(self.name)
         # (made also while the listing is not there yet: set_groups fills it when it comes)
-        self.groups = None
-        self.group = Adw.ComboRow(title="Who is it for?", subtitle="The group decides what it may reach", visible=False)
-        g.add(self.group)
+        self.groups, self.choices, self.touched = None, [], False
+        self.group = Adw.ComboRow(title="Group", visible=False)
+        self.group.add_suffix(info_button(addone.GROUP_INFO))
+        self.group.connect("notify::selected", lambda *_: self.group_picked())
+        self.form.add(self.group)
+        self.manage = Adw.SwitchRow(title=addone.MANAGE, subtitle="May manage the network, with the Kiwi app on it")
+        self.manage.add_suffix(info_button(addone.MANAGE_INFO_PHONE))
+        self.manage.connect("notify::active", lambda *_: self.manage_changed())
+        self.form.add(self.manage)
+        # what goes through its VPN: Everything, or Only the network (a laptop at home keeps its own Internet)
+        self.traffic = Adw.ComboRow(title=addone.TRAFFIC, model=Gtk.StringList.new([t for _k, t in addone.TRAFFIC_CHOICES]))
+        self.traffic.add_suffix(info_button(addone.TRAFFIC_INFO))
+        self.form.add(self.traffic)
         self.set_groups()
-        # a laptop at home keeps its own Internet: only the network (and the linked ones) through the tunnel
-        self.split = Adw.SwitchRow(title="Only the network through the VPN",
-                                   subtitle="A laptop at home, say: its own Internet stays as it is. Off: everything goes through the VPN")
-        g.add(self.split)
-        box.append(g)
         self.note = Gtk.Label(wrap=True, xalign=0, visible=False, css_classes=["error"])
-        box.append(self.note)
-        box.append(self.go)
-        # people's computers (kiwi-server client): the page's "Add a computer" and "Computers that report"
+        form_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
+                           margin_start=18, margin_end=18)
+        form_box.append(self.form)
+        form_box.append(self.note)
+        form_box.append(self.go)
+        self.form_page = Adw.NavigationPage(title="Smartphone", child=Adw.Clamp(child=form_box, maximum_size=640))
+        # people's computers (kiwi-server client): the page's "Computers that report"
         self.people = Adw.PreferencesGroup(
             title="People's computers",
             description="A desktop, a laptop, a system on a portable disk: the network sees it run, puts its CA and its "
@@ -5665,21 +5699,120 @@ class DeviceDialog(Area):
         self.fill()
         scroll = Gtk.ScrolledWindow(child=Adw.Clamp(child=box, maximum_size=640), hscrollbar_policy=Gtk.PolicyType.NEVER,
                                     propagate_natural_height=True)
-        self.nav.add(Adw.NavigationPage(title="Devices", child=scroll))
+        self.nav.add(Adw.NavigationPage(title="Devices", child=scroll, tag="devices"))
         self.set_child(self.nav)
 
+    # ---- Add a phone or computer: what it is, then only what that kind needs ----
+    def steps_page(self, title, heading, rows):
+        """A page of choices, each a row that leads on: [(title, text, then)]."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
+                      margin_start=18, margin_end=18)
+        g = Adw.PreferencesGroup(title=heading)
+        for t, text, then in rows:
+            r = Adw.ActionRow(use_markup=False, title=t, subtitle=text, subtitle_lines=3, activatable=True)
+            r.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+            r.connect("activated", lambda _r, then=then: then())
+            g.add(r)
+        box.append(g)
+        return Adw.NavigationPage(title=title, child=Adw.Clamp(child=box, maximum_size=640))
+
+    def add_one(self, kind=""):
+        """Add a phone or computer: its first step (what it is), or straight to a kind's step."""
+        self.nav.pop_to_tag("devices")
+        texts = {k: x for k, _t, x in addone.KINDS}
+        self.nav.push(self.steps_page("Add a phone or computer", addone.ASK["kind"], [
+            ("Smartphone", texts["phone"], lambda: self.show_form("phone")),
+            ("PC or laptop", texts["pc"], self.pc_ways)]))
+        if kind == "pc":
+            self.pc_ways()
+        elif kind == "phone":
+            self.show_form("phone")
+
+    def pc_ways(self):
+        then = {"desktop": lambda: self.add_computer_page(), "managed": lambda: self.add_computer_page(managed=True),
+                "vpn": lambda: self.show_form("vpn")}
+        self.nav.push(self.steps_page("PC or laptop", addone.ASK["way"], [(t, x, then[k]) for k, t, x in addone.PC_WAYS]))
+
+    def show_form(self, kind):
+        """The form of a smartphone, or of a PC or laptop with only its VPN."""
+        self.form_kind = kind
+        phone = kind == "phone"
+        self.form.set_title("Smartphone" if phone else "PC or laptop, only its VPN")
+        self.form_page.set_title("Smartphone" if phone else "Only its VPN")
+        self.name.set_title("Name, like annas-phone" if phone else "Name, like work-laptop")
+        self.manage.set_subtitle("May manage the network, with the Kiwi app on it" if phone else
+                                 "May manage the network, with Kiwi Server on it")
+        self.touched = False
+        self.set_manage(phone and addone.opens_admin(self.choices, self.picked_group()))
+        self.go.set_label("Make its QR code" if phone else "Add it")
+        self.go.set_sensitive(bool(self.clean()))
+        self.note.set_visible(False)
+        if self.form_page.get_parent() is None:
+            self.nav.push(self.form_page)
+        else:
+            self.nav.pop_to_page(self.form_page)
+
+    def picked_group(self):
+        return self.groups[self.group.get_selected()] if self.groups and self.group.get_selected() < len(self.groups) else ""
+
+    def group_picked(self):
+        """Another group: may manage the network follows it (on for a group with the admin pages), until it was set by hand."""
+        if not self.touched and self.form_kind == "phone":
+            self.set_manage(addone.opens_admin(self.choices, self.picked_group()))
+
+    def set_manage(self, on):
+        """May manage the network set by the form itself (the group's default), not by a person."""
+        self._setting = True
+        self.manage.set_active(on)
+        self._setting = False
+        self.traffic_shown()
+
+    def manage_changed(self):
+        if not getattr(self, "_setting", False):
+            self.touched = True
+        self.traffic_shown()
+
+    def traffic_shown(self):
+        # a phone that manages the network: the Kiwi app sets what goes through its VPN itself, so it is not asked
+        self.traffic.set_visible(not (self.form_kind == "phone" and self.manage.get_active()))
+
     def set_groups(self):
-        """The VPN's groups into "Who is it for?", with the one chosen that a new device should get: a group
-        without the admin pages (kiwiserver.access.default_group), unless someone chooses another."""
+        """The VPN's groups into Group, each with what it may reach (the Access rules page's words), with the one
+        chosen that a new device should get: a group without the admin pages (kiwiserver.access.default_group),
+        unless someone chooses another. What each reaches is asked beside the window (`access --porcelain`)."""
         groups = sorted(self.win.fleet_info.get("groups") or {})
         if groups == self.groups:
             return
         self.groups = groups
-        self.group.set_model(Gtk.StringList.new(groups))
-        self.group.set_visible(bool(groups))
         pick = self.win.fleet_info.get("default_group")
-        if pick in groups:
-            self.group.set_selected(groups.index(pick))
+        self.choices = addone.groups([], groups, pick or "")      # what each reaches is not known until the rules come
+        self.show_groups(pick)
+        self.group.set_visible(bool(groups))
+        if not groups or not self.win.doc.path:
+            return
+        path, cli = self.win.doc.path, self.win.cli
+
+        def work():
+            rc, out, _err = run_cli(cli, ["access", path, "--porcelain"], timeout=120)
+            try:
+                rows = json.loads(out).get("who") or [] if rc == 0 else []
+            except (ValueError, AttributeError):
+                rows = []
+
+            def done():
+                if rows and self.groups == groups:
+                    now = self.picked_group()
+                    self.choices = addone.groups(rows, groups, pick or "")
+                    self.show_groups(now)
+                return False
+            GLib.idle_add(done)
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_groups(self, pick):
+        self.group.set_model(Gtk.StringList.new(["%s: %s" % (c["name"], c["says"]) if c["says"] else c["name"]
+                                                 for c in self.choices]))
+        if pick in self.groups:
+            self.group.set_selected(self.groups.index(pick))
 
     def fill(self):
         """The devices this network has, each with its code again and a way off the VPN."""
@@ -5691,13 +5824,13 @@ class DeviceDialog(Area):
         names = sorted(n[:-5] for n in os.listdir(folder) if n.endswith(".conf") and "@" not in n) if os.path.isdir(folder) else []
         two = machtable.masters_in_use(self.win.fleet_info)
         if not names:
-            row = plain_row("No device yet", "A phone or laptop you add below shows here, with its code again and a way off the VPN.")
+            row = plain_row("No device yet", "A phone or computer you add above shows here, with its code again and a way off the VPN.")
             self.have.add(row)
             self.have_rows.append(row)
         for name in names:
             whole = self.everything(os.path.join(folder, name + ".conf"))
             row = Adw.ActionRow(use_markup=False, title=name,
-                                subtitle="Everything through the VPN" if whole else "Only the network through the VPN")
+                                subtitle="Traffic through the VPN: %s" % ("Everything" if whole else "Only the network"))
             if two:             # two masters in use: its address on each, and the one that carries its Internet
                 configs = {}
                 for x, stem in zip(two, [name] + ["%s@%s" % (name, x["name"]) for x in two[1:]]):
@@ -5714,7 +5847,7 @@ class DeviceDialog(Area):
             show = Gtk.Button(label="Show its code", valign=Gtk.Align.CENTER, css_classes=["flat"])
             show.connect("clicked", lambda _b, n=name: self.done(0, "", n))
             change = Gtk.Button(label="Change", valign=Gtk.Align.CENTER, css_classes=["flat"],
-                                tooltip_text="Only the network through the VPN" if whole else "Everything through the VPN")
+                                tooltip_text="Traffic through the VPN: %s" % ("Only the network" if whole else "Everything"))
             change.connect("clicked", lambda _b, n=name, w=whole: self.ask_change(n, w))
             drop = Gtk.Button(label="Remove", valign=Gtk.Align.CENTER, css_classes=["flat"])
             drop.connect("clicked", lambda _b, n=name: self.ask_remove(n))
@@ -5795,7 +5928,7 @@ class DeviceDialog(Area):
             self.people.add(row)
             self.people_rows.append(row)
         add = Adw.ButtonRow(title="Add a computer…", start_icon_name="list-add-symbolic")
-        add.connect("activated", lambda *_: self.add_computer_page())
+        add.connect("activated", lambda *_: self.add_one("pc"))
         self.people.add(add)
         self.people_rows.append(add)
         if have and reports is None and not why:
@@ -5813,11 +5946,13 @@ class DeviceDialog(Area):
                 GLib.idle_add(lambda: (self.fill_people(got, "" if got is not None else said), False)[1])
             threading.Thread(target=work, daemon=True).start()
 
-    def add_computer_page(self):
-        """Add a computer: its name, and whether it gets a place on the VPN (kiwi-server client add)."""
+    def add_computer_page(self, managed=False):
+        """A desktop or a managed desktop, from Add a phone or computer: its name, whether it gets a place on the VPN,
+        its group and its traffic (kiwi-server client add); a desktop may manage the network too (an invite)."""
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
-        g = Adw.PreferencesGroup(title="Add a computer",
+        title = "Managed desktop" if managed else "Desktop"
+        g = Adw.PreferencesGroup(title="Add a computer: %s" % title,
                                  description="It is written into the network's file. Then it gets the network's agent with "
                                              "a one-time join code, which the next step shows.")
         name = Adw.EntryRow(title="Name, like annas-laptop")
@@ -5826,20 +5961,28 @@ class DeviceDialog(Area):
         g.add(vpn)
         group = None
         if self.groups:
-            group = Adw.ComboRow(title="Who is it for?", model=Gtk.StringList.new(self.groups),
-                                 subtitle="The group decides what it may reach. A pentest system: a group of its own")
+            group = Adw.ComboRow(title="Group", subtitle="A pentest system: a group of its own",
+                                 model=Gtk.StringList.new(["%s: %s" % (c["name"], c["says"]) if c["says"]
+                                                           else c["name"] for c in self.choices]))
+            group.add_suffix(info_button(addone.GROUP_INFO))
             pick = self.win.fleet_info.get("default_group")
             if pick in self.groups:
                 group.set_selected(self.groups.index(pick))
             g.add(group)
-        full = Adw.SwitchRow(title="Everything through the VPN",
-                             subtitle="Off: only the network goes through it, and its Internet stays as it is")
-        g.add(full)
-        managed = Adw.SwitchRow(title="A managed desktop",
-                                subtitle="A company's computer: its people log in with the network's accounts and are "
-                                         "no admins on it. Off: its person is its admin")
-        g.add(managed)
-        vpn.connect("notify::active", lambda *_: [w.set_sensitive(vpn.get_active()) for w in (group, full) if w is not None])
+        traffic = Adw.ComboRow(title=addone.TRAFFIC, model=Gtk.StringList.new([t for _k, t in addone.TRAFFIC_CHOICES]))
+        traffic.set_selected([k for k, _t in addone.TRAFFIC_CHOICES].index(addone.traffic_default("desktop")))
+        traffic.add_suffix(info_button(addone.TRAFFIC_INFO))
+        g.add(traffic)
+        managed_row = Adw.SwitchRow(title="A managed desktop", active=managed,
+                                    subtitle="A company's computer: its people log in with the network's accounts and are "
+                                             "no admins on it. Off: its person is its admin")
+        g.add(managed_row)
+        manage = Adw.SwitchRow(title=addone.MANAGE, subtitle="May manage the network, with Kiwi Server on it")
+        manage.add_suffix(info_button(addone.MANAGE_INFO_PC))
+        g.add(manage)
+        managed_row.connect("notify::active", lambda *_: manage.set_visible(not managed_row.get_active()))
+        manage.set_visible(not managed)
+        vpn.connect("notify::active", lambda *_: [w.set_sensitive(vpn.get_active()) for w in (group, traffic) if w is not None])
         box.append(g)
         note = Gtk.Label(wrap=True, xalign=0, visible=False, css_classes=["error"])
         box.append(note)
@@ -5867,9 +6010,13 @@ class DeviceDialog(Area):
                 note.set_visible(True)
                 go.set_label("Add it")
                 go.set_sensitive(bool(clean()))
-            self.add_computer(clean(), vpn.get_active(), full.get_active(),
-                              self.groups[group.get_selected()] if group is not None else None, failed,
-                              managed=managed.get_active())
+            picked = self.groups[group.get_selected()] if group is not None else None
+            may = manage.get_visible() and manage.get_active()
+            if may:         # a controller: made by the control node, which says no to a group without the admin pages
+                return self.by_control_node("desktop", clean(), picked, "everything" if traffic.get_selected() == 0 else "network",
+                                            failed)
+            self.add_computer(clean(), vpn.get_active(), traffic.get_selected() == 0, picked, failed,
+                              managed=managed_row.get_active())
         go.connect("clicked", start)
         name.connect("entry-activated", start)
         box.append(go)
@@ -5913,6 +6060,41 @@ class DeviceDialog(Area):
                 then(rc, ((err or out).replace("error: ", "").strip().splitlines() or ["It did not work."])[-1], err, written)
                 return False
             GLib.idle_add(done)
+        threading.Thread(target=work, daemon=True).start()
+
+    def by_control_node(self, kind, name, group, traffic, failed):
+        """A controller (a desktop, or a computer with only its VPN): `kiwi-server control add … --manage`, made by the
+        control node, which also checks that its group opens the admin pages. Then this copy is brought up to date,
+        and its join code or its config is shown with its invite."""
+        win = self.win
+        args = ["control", "add", win.doc.path, kind, name, "--manage", "--traffic", traffic, "--porcelain"] + \
+            (["--group", group] if group else [])
+
+        def work():
+            rc, out, err = run_cli(win.cli, args, timeout=600)
+            GLib.idle_add(done, rc, out, err)
+
+        def done(rc, out, err):
+            try:
+                data = json.loads(out) if rc == 0 else {}
+            except ValueError:
+                data = {}
+            if not data.get("name"):
+                why = (err.strip().replace("error: ", "").splitlines() or ["the control node did not answer"])[-1]
+                if told(err, why, "not-joined", "join it first"):
+                    why = "A controller is made by the control node, and this copy of the network belongs to none (Controllers)."
+                failed(why[0].upper() + why[1:])
+                return False
+
+            def shown():
+                if kind == "vpn":
+                    self.done(0, "", name, invite=False, computer=True)
+                else:
+                    ComputerJoinDialog(win, name, code=data.get("join_code")).present(win)
+                if data.get("invite"):
+                    InviteDialog(win, data["invite"], data.get("invite_qr") or "").present(win)
+            win.sync(pull_only=True, then=shown)
+            return False
         threading.Thread(target=work, daemon=True).start()
 
     def add_computer(self, name, vpn, full, group, failed=None, managed=False):
@@ -6023,9 +6205,10 @@ class DeviceDialog(Area):
         """What goes through a device's VPN, the other way (as the control page's Change): the masters give its
         config again; the device needs the new one."""
         own = self.own_key(os.path.join(self.win.doc.dir, "secrets", "devices", name + ".conf"))
-        dlg = Adw.AlertDialog(heading="Only the network through %s's VPN?" % name if whole else "Everything of %s through the VPN?" % name,
-                              body="Its config is made again." + ("" if own else " Scan the new code on the device, or import the "
-                                                                                 "file: the one it has still sends as before."))
+        dlg = Adw.AlertDialog(heading="Traffic through the VPN of %s: %s?" % (name, "Only the network" if whole else "Everything"),
+                              body=("Its own Internet stays as it is. " if whole else "") + "Its config is made again." + (
+                                  "" if own else " Scan the new code on the device, or import the file: the one it has still "
+                                                 "sends as before."))
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", "Change")
         dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
@@ -6093,34 +6276,106 @@ class DeviceDialog(Area):
         name = self.clean()
         if not name:
             return
+        group = self.picked_group()
+        manage = self.manage.get_active()
+        why = addone.manage_refused(self.choices, group) if manage else ""
+        if why:
+            self.note.set_label(why[0].upper() + why[1:] + ".")
+            self.note.set_visible(True)
+            return
+        label = self.go.get_label()
         self.go.set_sensitive(False)
         self.go.set_label("Adding…")
+        if self.form_kind == "phone" and manage:        # one QR code, made by the control node: its invite and VPN
+            args = ["control", "add", self.win.doc.path, "phone", name, "--manage", "--porcelain"] + (["--group", group] if group else [])
+
+            def made():
+                rc, out, err = run_cli(self.win.cli, args, timeout=300)
+                GLib.idle_add(self.phone_code, rc, out, err, label)
+            threading.Thread(target=made, daemon=True).start()
+            return
         args = ["enroll", self.win.doc.path, name]
-        if self.groups:
-            args += ["--group", self.groups[self.group.get_selected()]]
-        if self.split.get_active():
+        if group:
+            args += ["--group", group]
+        if self.traffic.get_selected() == 1:
             args.append("--split")
+        if manage:          # a computer with only its VPN, as a controller: made by the control node, which checks its group
+            def failed(why):
+                self.note.set_label(why)
+                self.note.set_visible(True)
+                self.go.set_label(label)
+                self.go.set_sensitive(True)
+            return self.by_control_node("vpn", name, group, "network" if self.traffic.get_selected() == 1 else "everything", failed)
+        invite = False
 
         def work():
             rc, out, err = run_cli(self.win.cli, args, timeout=180)
-            GLib.idle_add(self.done, rc, (err or out), name)
+            GLib.idle_add(self.done, rc, (err or out), name, label, invite, self.form_kind == "vpn")
         threading.Thread(target=work, daemon=True).start()
 
-    def done(self, rc, text, name):
+    def phone_code(self, rc, out, err, label):
+        """A phone that may manage the network: its one QR code for the Kiwi app (addone.phone_link)."""
+        try:
+            data = json.loads(out) if rc == 0 else {}
+        except ValueError:
+            data = {}
+        if not data.get("link"):
+            why = (err.replace("error: ", "").strip().splitlines() or ["the control node did not answer"])[-1]
+            if told(err, why, "not-joined", "join it first"):
+                why = "The QR code comes from the control node, and this copy of the network belongs to none (Controllers)."
+            self.note.set_label(why)
+            self.note.set_visible(True)
+            self.go.set_label(label)
+            self.go.set_sensitive(True)
+            return False
+        name = data["name"]
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
+                      margin_start=18, margin_end=18)
+        box.append(Gtk.Label(label="%s: its QR code" % name, xalign=0, css_classes=["title-2"]))
+        box.append(Gtk.Label(label=addone.KIWI_JOIN, wrap=True, xalign=0))
+        pic = svg_picture(data.get("qr") or "", 320)
+        if pic is not None:
+            box.append(pic)
+        box.append(Gtk.Label(label="It puts %s on the VPN and makes it a controller, in one go.%s"
+                                   % (name, "" if data.get("vpn") else " The network has no VPN yet: the phone joins on your "
+                                                                         "home Wi-Fi."), wrap=True, xalign=0))
+        box.append(Gtk.Label(label="It works once, for fifteen minutes. Whoever scans it gets in as %s: do not send it around."
+                                   % name, wrap=True, xalign=0, css_classes=["dim-label", "caption"]))
+        box.append(Gtk.Label(label=addone.ANDROID_VPN, wrap=True, xalign=0, css_classes=["dim-label", "caption"]))
+        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        copy = Gtk.Button(label="Copy the link")
+        copy.connect("clicked", lambda *_: (self.get_clipboard().set(data["link"]), copy.set_label("Copied")))
+        buttons.append(copy)
+        app_link = addone.app_link(data["link"])        # kiwi://…: on the phone it opens Kiwi, straight into joining
+        copy_app = Gtk.Button(label="Copy the link for Kiwi")
+        copy_app.set_tooltip_text(app_link[:60] + "…")
+        copy_app.connect("clicked", lambda *_: (self.get_clipboard().set(app_link), copy_app.set_label("Copied")))
+        buttons.append(copy_app)
+        close = Gtk.Button(label="Done", css_classes=["suggested-action"])
+        close.connect("clicked", lambda *_: (self.nav.pop_to_tag("devices"), self.fill()))
+        buttons.append(close)
+        box.append(buttons)
+        self.go.set_label(label)
+        self.nav.push(Adw.NavigationPage(title="Its QR code", child=Adw.Clamp(child=box, maximum_size=640), can_pop=False))
+        self.win.sync(pull_only=True)   # the control node made its one-time place on the VPN: the copy here learns it
+        return False
+
+    def done(self, rc, text, name, label="Add it", invite=False, computer=False):
         conf = os.path.join(self.win.doc.dir, "secrets", "devices", name + ".conf")
         if rc != 0 or not os.path.isfile(conf):
             self.note.set_label((text.replace("error: ", "").strip().splitlines() or ["It did not work."])[-1])
             self.note.set_visible(True)
-            self.go.set_label("Add it")
+            self.go.set_label(label)
             self.go.set_sensitive(True)
             return False
+        self.go.set_label(label)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
         box.append(Gtk.Label(label="%s is ready" % name, xalign=0, css_classes=["title-2"]))
         if self.own_key(conf):          # its key is on the phone: no code to scan, no file without its key
             box.append(Gtk.Label(label=wgeasy.OWN_KEY % name, wrap=True, xalign=0))
             close = Gtk.Button(label="Done", css_classes=["suggested-action"], halign=Gtk.Align.CENTER)
-            close.connect("clicked", lambda *_: self.close())
+            close.connect("clicked", lambda *_: self.finish())
             box.append(close)
             self.nav.push(Adw.NavigationPage(title="Ready", child=box, can_pop=False))
             return False
@@ -6134,23 +6389,28 @@ class DeviceDialog(Area):
         except (OSError, subprocess.TimeoutExpired, GLib.Error):
             qr = None
         control = self.win.control_host()
-        if qr is not None:
-            box.append(Gtk.Label(label="On the phone: install the WireGuard app, tap +, then Scan from QR code.",
+        if computer:            # a PC or laptop with only its VPN: its file first
+            box.append(Gtk.Label(label="On the computer: save the file and import it into the WireGuard app or NetworkManager.",
                                  wrap=True, xalign=0))
+        if qr is not None:
+            box.append(Gtk.Label(label=addone.KIWI_VPN if not computer else "On a phone: " + addone.KIWI_VPN[0].lower()
+                                 + addone.KIWI_VPN[1:], wrap=True, xalign=0))
             box.append(qr)
         else:
             box.append(Gtk.Label(label="The QR code could not be drawn here." + (
                 " Your control page shows it: Devices, then Show its QR code." if control else ""),
                 wrap=True, xalign=0))
-        box.append(Gtk.Label(label="On a laptop: install WireGuard and import the file.", wrap=True, xalign=0))
+        box.append(Gtk.Label(label=addone.WITHOUT_KIWI, wrap=True, xalign=0))
+        if not computer:
+            box.append(Gtk.Label(label=addone.ANDROID_VPN, wrap=True, xalign=0, css_classes=["dim-label", "caption"]))
         try:
             with open(conf, encoding="utf-8") as fh:
                 whole = "0.0.0.0/0" in fh.read()
         except OSError:
             whole = True
         if not whole:                       # imported as it is, its DNS line would take every name of the computer
-            box.append(Gtk.Label(label="Only the network goes through this one. For a computer, Add a computer does it all: "
-                                       "the connection, and only the network's names asked through it.",
+            box.append(Gtk.Label(label="Only the network goes through this one. For a computer, Add a phone or computer, "
+                                       "Desktop, does it all: the connection, and only the network's names asked through it.",
                                  wrap=True, xalign=0, css_classes=["dim-label"]))
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
         save = Gtk.Button(label="Save the file…")
@@ -6162,7 +6422,7 @@ class DeviceDialog(Area):
             page.connect("clicked", lambda *_: Gtk.UriLauncher.new("https://control.%s/devices" % host).launch(self.win, None, None))
             buttons.append(page)
         close = Gtk.Button(label="Done", css_classes=["suggested-action"])
-        close.connect("clicked", lambda *_: self.close())
+        close.connect("clicked", lambda *_: self.finish())
         buttons.append(close)
         box.append(buttons)
         box.append(Gtk.Label(label="Whoever has the code or the file is on your VPN as this device.", wrap=True,
@@ -6170,7 +6430,17 @@ class DeviceDialog(Area):
         self.nav.push(Adw.NavigationPage(title="Ready", child=box, can_pop=False))
         if text is not None and rc == 0 and text != "":
             self.win.sync(after_save=True)      # the control node learns the new device
+        if invite:                              # it may manage the network: its invite for Kiwi Server, from the control node
+            self.win.invite()
         return False
+
+    def finish(self):
+        """Done: back to the devices (as a page), or the dialog closed."""
+        if self.as_page:
+            self.nav.pop_to_tag("devices")
+            self.fill()
+        else:
+            self.close()
 
     def save(self, conf, name):
         dlg = Gtk.FileDialog(title="Save the device's file", initial_name=name + ".conf")
@@ -6191,7 +6461,7 @@ class ComputerJoinDialog(Adw.Dialog):
     invite --code`), for Kiwi Agent on the computer. A code to type or paste, never a command (the
     owner, 7 Dec 2026)."""
 
-    def __init__(self, win, name):
+    def __init__(self, win, name, code=None):
         super().__init__(title="%s: its join code" % name, content_width=520)
         self.win, self.name = win, name
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_bottom=18,
@@ -6218,7 +6488,10 @@ class ComputerJoinDialog(Adw.Dialog):
         tb = Adw.ToolbarView(content=box)
         tb.add_top_bar(Adw.HeaderBar())
         self.set_child(tb)
-        self.ask()
+        if code:            # made a moment ago by the control node (a controller added there): no second code
+            self.show_answer(0, code, "")
+        else:
+            self.ask()
 
     def ask(self):
         path, cli, name = self.win.doc.path, self.win.cli, self.name
@@ -6316,15 +6589,73 @@ class FolderDialog(Adw.Dialog):
         threading.Thread(target=work, daemon=True).start()
 
 
+class InvitesDialog(Adw.Dialog):
+    """The invites that are out on the control node (`kiwi-server control invites`): for whom, made by whom, until when,
+    each with Withdraw. A new invite no longer voids the older ones, so they are seen and withdrawn here."""
+
+    def __init__(self, win):
+        super().__init__(title="Invites out", content_width=520)
+        self.win = win
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_bottom=18,
+                      margin_start=18, margin_end=18)
+        self.group = Adw.PreferencesGroup(description="Each works once, for fifteen minutes. Withdrawn, it no longer works; "
+                                                      "a phone's one-time place on the VPN goes with it.")
+        box.append(self.group)
+        self.rows = []
+        tb = Adw.ToolbarView(content=box)
+        tb.add_top_bar(Adw.HeaderBar())
+        self.set_child(tb)
+        self.ask()
+
+    def ask(self, withdraw=None):
+        args = ["control", "invites", self.win.doc.path, "--porcelain"] + (["--withdraw", withdraw] if withdraw else [])
+
+        def work():
+            rc, out, err = run_cli(self.win.cli, args, timeout=120)
+            GLib.idle_add(self.show, rc, out, err)
+        threading.Thread(target=work, daemon=True).start()
+
+    def show(self, rc, out, err):
+        for r in self.rows:
+            self.group.remove(r)
+        self.rows = []
+        try:
+            got = json.loads(out).get("invites") if rc == 0 else None
+        except (ValueError, AttributeError):
+            got = None
+        if got is None:
+            why = (err.strip().replace("error: ", "").splitlines() or ["the control node did not answer"])[-1]
+            if told(err, why, "not-joined", "join it first"):
+                why = "The invites are the control node's, and this copy of the network belongs to none (Controllers)."
+            rows = [plain_row("Not asked", why)]
+        elif not got:
+            rows = [plain_row("No invite is out", "")]
+        else:
+            rows = []
+            for i in got:
+                r = Adw.ActionRow(use_markup=False, title=i.get("for") or "a computer", subtitle_lines=2,
+                                  subtitle="made by %s, until %s%s" % (i.get("by") or "?", time.strftime("%H:%M", time.localtime(i["expires"])),
+                                                                     " · a phone's QR code, with its one-time place on the VPN" if i.get("phone") else ""))
+                b = Gtk.Button(label="Withdraw", valign=Gtk.Align.CENTER)
+                b.connect("clicked", lambda _b, x=i["id"]: self.ask(withdraw=x))
+                r.add_suffix(b)
+                rows.append(r)
+        for r in rows:
+            self.group.add(r)
+            self.rows.append(r)
+        return False
+
+
 class InviteDialog(Adw.Dialog):
     """The invite link for one more computer: to copy, and as a QR code."""
 
     def __init__(self, win, link, svg):
-        super().__init__(title="Add a computer", content_width=460)
+        super().__init__(title="Add controller", content_width=460)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
         box.append(Gtk.Label(label="On the other computer, in Kiwi Server: Join a network, and paste this link. "
-                                   "It works once, for fifteen minutes. The computer must be on your VPN.",
+                                   "It works once, for fifteen minutes, and makes that computer a controller. "
+                                   "The computer must be on your VPN.",
                              wrap=True, xalign=0))
         if svg:
             try:                     # drawn by the image loader for SVG; without one the link alone is shown
@@ -6361,7 +6692,7 @@ class JoinDialog(Adw.Dialog):
         self.win = win
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
-        box.append(Gtk.Label(label="With a link: on the network's control page, Controllers, Add a computer. Paste the "
+        box.append(Gtk.Label(label="With a link: on the network's control page, Controllers, Add controller. Paste the "
                                    "link here.\nWithout a control node: name the synced folder the network is kept in.",
                              wrap=True, xalign=0))
         g = Adw.PreferencesGroup()
@@ -6541,7 +6872,7 @@ class Window(Adw.ApplicationWindow):
                          ("sources", lambda: self.doc.path and self.select_scope(":modules")),
                          ("preferences", lambda: PreferencesDialog(self).present(self)),
                          ("diff", lambda: self.doc.path and (DiffDialog(self).present(self) if self.joined()
-                                                              else self.toast("This network is not shared yet: Controllers, Add a computer"))),
+                                                              else self.toast("This network is not shared yet: Controllers, Add controller"))),
                          ("federation", lambda: self.doc.path and self.select_scope(":federation")),
                          ("sshca", lambda: self.doc.path and self.select_scope(":controllers")),
                          ("locking", lambda: self.doc.path and LockDialog(self).present(self)),
@@ -6895,11 +7226,11 @@ class Window(Adw.ApplicationWindow):
         dlg = Adw.AlertDialog(heading="Use another computer")
         if control:
             name = (self.status.get(control) or {}).get("hostname") or control
-            dlg.set_body("Add a computer makes a link. Paste it into Kiwi Server on the other computer (Join a "
+            dlg.set_body("Add controller makes a link. Paste it into Kiwi Server on the other computer (Join a "
                          "network): it fetches the network and both stay in step by themselves. The control "
-                         "page makes the same link: Controllers, Add a computer.")
+                         "page makes the same link: Controllers, Add controller.")
             dlg.add_response("page", "Open the control page")
-            dlg.add_response("invite", "Add a computer")
+            dlg.add_response("invite", "Add controller")
             dlg.set_response_appearance("invite", Adw.ResponseAppearance.SUGGESTED)
             dlg.connect("response", lambda _d, r: self.invite() if r == "invite" else r == "page" and Gtk.UriLauncher.new(
                 "https://control.%s/controllers" % name).launch(self, None, None))
@@ -7093,7 +7424,7 @@ class Window(Adw.ApplicationWindow):
         `then`: called when it is done, whatever came of it."""
         if not self.joined():
             if say:
-                self.toast("This network is not shared yet: Controllers, Add a computer")
+                self.toast("This network is not shared yet: Controllers, Add controller")
             if then:
                 then()
             return
@@ -7940,7 +8271,7 @@ class Window(Adw.ApplicationWindow):
                          None, None))
         elif not (os.path.isdir(devices) and any(f.endswith(".conf") for f in os.listdir(devices))) and not self.locked():
             rows.append(("Put your phone on the VPN", "Then your files, photos and passwords open from anywhere.",
-                         "Add a device…", lambda: DeviceDialog(self).present(self)))
+                         "Add your phone…", lambda: self.add_one_flow("phone")))
         backed = any("backup" in ((self.status.get(h) or {}).get("modules") or []) for h in self.doc.hosts())
         if not backed:
             rows.append(("Nothing is backed up yet", "Give the machines with your data the backup part, and one "
@@ -8486,6 +8817,15 @@ class Window(Adw.ApplicationWindow):
         dlg.connect("response", resp)
         dlg.present(self)
 
+    def add_one_flow(self, kind=""):
+        """Add a phone or computer (kiwiserver.addone): its steps, under Devices."""
+        if not self.doc.path:
+            return
+        self.select_scope(":devices")
+        there = self.area_bins["devices"].get_child() if "devices" in getattr(self, "area_bins", {}) else None
+        if isinstance(there, DeviceDialog):
+            there.add_one(kind)
+
     def add_desktop(self, *_a):
         """Add a machine, a desktop: the form for a person's computer, under Devices."""
         if not self.doc.path:
@@ -8704,8 +9044,8 @@ class Window(Adw.ApplicationWindow):
                 ("Update everything…", "every machine", lambda: self.activate_action("win.update-all", None)),
                 ("Add a machine…", "what it is, how it gets its system", self.add_machine_flow),
                 ("Take in a waiting machine…", "", self.take_in_dialog),
-                ("Add a phone or laptop", "Devices", lambda: self.select_scope(":devices")),
-                ("Add a person's computer", "Devices", lambda: self.select_scope(":devices")),
+                ("Add a phone or computer…", "Devices: a smartphone or a PC", self.add_one_flow),
+                ("Add a person's computer…", "Devices: a desktop, a managed desktop, only its VPN", lambda: self.add_one_flow("pc")),
                 ("Connect this computer…", "its place on your VPN", self.connect_dialog),
                 ("Sync now", "with the other computers", lambda: self.sync(True)),
                 ("Save the network now", "to its backup servers", lambda: self.activate_action("win.backup-now", None)),
@@ -8944,8 +9284,10 @@ class Window(Adw.ApplicationWindow):
         g = Adw.PreferencesGroup(title="This network on other computers",
                                  description="The computers that can manage this network with Kiwi Server. Each way "
                                              "keeps the network's copies in step; the app syncs by itself.")
-        self.go_row(g, "Add a computer", "an invite link for a computer that should manage this network too", "Add…",
+        self.go_row(g, "Add controller", "an invite link for a computer that should manage this network too", "Add…",
                     self.move_dialog)
+        self.go_row(g, "Invites out", "the invites not used yet: who each is for, until when; withdraw one", "Show…",
+                    lambda: InvitesDialog(self).present(self))
         self.go_row(g, "Without a control node: a synced folder",
                     "Nextcloud, Syncthing, a stick: the encrypted network in a folder", "Open…",
                     lambda: FolderDialog(self).present(self))

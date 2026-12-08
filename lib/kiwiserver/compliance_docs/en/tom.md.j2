@@ -176,7 +176,7 @@ Backups and network backups are encrypted before they leave a machine; see
 - **Standby masters**: {% for a, b in f.standbys %}{{ b }} for {{ a }}{{ ", " if not loop.last }}{% endfor %}.
 {% endif %}
 {% if f.masters|length > 1 %}
-- **Two masters** in use ({{ f.masters|names("and") }}): each device and machine has a VPN peer on each.
+- **Two masters** in use ({{ f.masters|names("and") }}): each device and machine is on the VPN of each.
 {% endif %}
 {% if f.ready %}
 - **Warm standby** on a second machine: {% for r in f.ready %}{{ r.part }} of {{ r.machine }} on {{ r.on }}{{ ", " if not loop.last }}{% endfor %}.

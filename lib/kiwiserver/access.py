@@ -37,6 +37,9 @@ import re
 from .util import KiwiError
 
 FLAGS = ("peers", "internet", "admin")
+# the group of the phones' one-time places on the VPN (docs/design/phone-vpn.md, One QR code): it reaches the
+# control page and nothing else; made when the first phone code needs it, never a new device's choice
+JOIN_GROUP = "kiwi-join"
 FLAG_DEFAULT = {"peers": True, "internet": True, "admin": False}
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 WORD = re.compile(r"^[a-z0-9][a-z0-9.-]{0,120}(:[0-9]{1,5})?$")
@@ -95,7 +98,7 @@ def canon(entry, found, domain, group=True, partners=()):
     m = by_name.get(machine)
     if m and not port:
         if m["master"]:
-            raise KiwiError("%s: the master's own pages are its admin pages; a group gets them with admin" % entry)
+            raise KiwiError("%s: the master's own services are admin services; a group gets them with admin" % entry)
         if service in m["services"]:
             return "%s.%s" % (service, m["name"])
         raise KiwiError("%s has no service called %s (it has: %s)" % (m["name"], service, ", ".join(m["services"]) or "none"))
@@ -142,6 +145,22 @@ def words(reach):
     if not reach:
         return "nothing"
     return ", ".join({"nodes": "every node", "apps": "every app"}.get(e, e) for e in reach)
+
+
+def group_words(row):
+    """What a VPN group may reach, in a line beside its name where a device is added: the Access rules
+    page's words (`words`), with "admin pages" when its admin switch is on and "not the other devices"
+    when its peers switch is off; a group that reaches nothing of the network says where its Internet
+    goes. `row`: a "group" row of `view` (reach, admin, peers, internet)."""
+    reach = list(row.get("reach") or [])
+    if not reach:
+        return "nothing of the network" + (", only the Internet through the VPN" if row.get("internet", True) else "")
+    out = [words(reach)]
+    if row.get("admin"):
+        out.append("admin pages")   # tests/drills/app-walk.py looks for these words
+    if not row.get("peers", True):
+        out.append("not the other devices")
+    return ", ".join(out)
 
 
 def _loose(reach, found, domain, group, partners=()):
@@ -394,7 +413,7 @@ def default_group(groups):
     """The group a new device lands in unless someone chooses another: `family` (the apps), or else
     the first group without the admin pages. A device outside every group reaches everything,
     admin pages included, so that is never the default."""
-    groups = groups or {}
+    groups = {n: g for n, g in (groups or {}).items() if n != JOIN_GROUP}
     if "family" in groups and not (groups["family"] or {}).get("admin", FLAG_DEFAULT["admin"]):
         return "family"
     return next((n for n in sorted(groups) if not (groups[n] or {}).get("admin", FLAG_DEFAULT["admin"])), None)

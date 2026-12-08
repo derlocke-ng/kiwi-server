@@ -179,7 +179,7 @@ tabs, the same as on the control page:
 | Area | What it holds |
 |---|---|
 | Services | every machine's services, each opened with a click; hidden-service addresses; *Logins…* |
-| Devices | the phones and laptops on your VPN, each with its code again and *Remove*; *Add a phone or laptop*; *People's computers*: how each is, and in its row *Update now*, *Apply its profile*, *Join command* and *Remove*; *Add a computer…*; *This computer* |
+| Devices | *Add a phone or computer…*; the phones and laptops on your VPN, each with its code again, *Change* and *Remove*; *People's computers*: how each is, and in its row *Update now*, *Apply its profile*, *Join code* and *Remove*; *Add a computer…*; *This computer* |
 | Accounts | the people of the network's services |
 | Access rules | which group of devices and which linked network may reach what: each with what it reaches now, opening to its switches |
 | Linked networks | other networks linked to this one, and what each side opens |
@@ -245,17 +245,28 @@ network ([machines.md](machines.md#peoples-computers)), each with what the contr
 last heard of it: on or away, its system, its VPN, its disk, its updates. A computer's row
 opens to what one can do with it: *Update now* and *Apply its profile* (orders its agent
 takes within a minute), *Join code* (a new one-time code for *Kiwi Agent* on it, which
-puts the network's agent there) and *Remove*. *Add a computer…* asks for a name and whether it
-gets a place on the VPN, and then shows its join code. The code, the
-orders and the reports go through the control node: without one, the computers are listed
-by name.
+puts the network's agent there) and *Remove*. *Add a computer…* opens *Add a phone or
+computer* at *PC or laptop*. The code, the orders and the reports go through the control
+node: without one, the computers are listed by name.
 
-*Add a phone or laptop* (on *Devices*) asks for a name and a group and shows the QR code
-and the file to import. The group offered first is the one a new device should
-get: one without the admin pages. *Only the network
-through the VPN* makes a split config, as `enroll --split` does; the dialog then shows the
-NetworkManager line that keeps the computer's own names (see
-[Joining the mesh](network.md#joining-the-mesh)).
+*Add a phone or computer…* (on *Devices*, and in the menu's search) asks what the new thing
+is, then only what that kind needs, as the control page does
+([control.md](control.md#add-a-phone-or-computer)):
+
+- *Smartphone*: a name, a *Group* (each with what it may reach) and *Controller* (it may
+  manage the network). With it, the control node makes the phone's one QR code (`kiwi-server control
+  add <fleet> phone <name> --manage`): in Kiwi on the phone, *Run a network*, scan it.
+  Without it, *Traffic through the VPN* and then the device's QR code and its file.
+- *PC or laptop*: *Desktop* and *Managed desktop* ask for a name, a place on the VPN, a
+  group and *Traffic through the VPN* (*Only the network* first, as before), then show its
+  join code; *Only its VPN* asks the
+  same as a phone and shows its QR code and file. As a *Controller* it is made by the
+  control node (`kiwi-server control add`), which checks its group, and the app shows its
+  invite link for Kiwi Server too.
+
+The group offered first is the one a new device should get: one without the admin pages.
+*Traffic through the VPN*, *Only the network* makes a split config, as `enroll --split`
+does (see [Joining the mesh](network.md#joining-the-mesh)).
 
 The app writes plain YAML: comments in a hand-written fleet file are not kept
 when it saves.

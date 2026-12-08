@@ -30,7 +30,7 @@ NODES = ["papaya", "lychee", "mango", "quince", "guava", "damson", "medlar", "lo
 PRESETS = {         # what a machine at home does, in the words the wizard shows; the first is the suggestion
     "cloud": "Files and passwords (Nextcloud and a password manager)",
     "gateway": "Gateway (DNS server, VPN gateway and downloads; it takes over DNS and DHCP at home)",
-    "minimal": "VPN only (a VPN peer, no apps yet)",
+    "minimal": "VPN only (on the VPN, no apps yet)",
 }
 
 

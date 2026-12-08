@@ -20,14 +20,15 @@ your network. Everything else on it stays as it is.
 [This computer on the network](network.md#this-computer-on-the-network) says
 what it changes.
 
-**A phone, a tablet, another laptop.** In the app: "Add a phone or laptop…".
-On the control page: Devices. In a terminal:
+**A phone, a tablet, another laptop.** In the app and on the control page:
+*Add a phone or computer* ([control.md](control.md#add-a-phone-or-computer)). In a terminal:
 
 ```bash
 kiwi-server enroll ~/kiwi/fleet.yaml phone --qr
 ```
 
-Scan the code with the WireGuard app on the device. To show the code again later,
+Scan the code in Kiwi on the phone (*More*, *VPN*, *Scan a device's QR code*), or with
+the WireGuard app on a device without Kiwi. To show the code again later,
 or to save it as an image, while the secret store is open
 (`kiwi-server secrets unlock`, see [Security](security.md#the-secret-store)):
 

@@ -716,9 +716,9 @@ def control_on_one_words(on, others, name=""):
     """(what, what to do) for a control node with a place on one master only (Fleet.control_on_one): the machine's
     warning says it without its name, the recovery report with it."""
     who = "%s, the control node," % name if name else "the control node"
-    return ("%s is a VPN peer of %s only: when %s is unreachable, desktops, devices and people's browsers lose the control page"
+    return ("%s is on the VPN of %s only: when %s is unreachable, desktops, devices and people's browsers lose the control page"
             % (who, on, on),
-            "give %s the `mesh` app instead of `vpn-client`, so it is a VPN peer of %s too" % (name or "it", " and ".join(others)))
+            "give %s the `mesh` app instead of `vpn-client`, so it is on the VPN of %s too" % (name or "it", " and ".join(others)))
 
 
 class Fleet:

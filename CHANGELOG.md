@@ -6,8 +6,8 @@
   2026): one name per thing, the industry's where there is one. In the help, every message, the problems and hints
   the control page shows, and the Recovery report: *network* (not fleet; the fleet file stays the file), *machine*
   (not host), *controller* (not "this computer"; Controllers, Add controller, Join as controller, controller
-  invite, controller key), *desktop* and *enrolment*, *device* and *VPN peer* (not "place on the VPN"), *app* (not
-  part), *container*, *NBDE* with *Tang server*, *Clevis binding*, *automated unlocking* and *LUKS password* (not
+  invite, controller key), *desktop* and *enrolment*, *device* (a sentence says it is on the VPN, never "its place on the VPN" or
+  "VPN peer"), *app* (not part), *container*, *NBDE* with *Tang server*, *Clevis binding*, *automated unlocking* and *LUKS password* (not
   ring, auto-unlock or disk key), *secret store* that is opened and closed, *hybrid keys* (not combined),
   *network backup*, *network data*, *snapshot*, *offsite copy*, *warm standby* and *replica*, *switchover*,
   *runbook*, *linked network* and *link file* (not partner and card), *onion service*, *XMPP*, *maintenance
@@ -24,6 +24,73 @@
   what it left out before (`add … standby`, `control diff|ring|activity|run|events|ack|order|orders`,
   `desktop policy`). Network backups are signed since 2.170.0: the restore no longer says otherwise. Fleet-file
   keys, module names, API routes and JSON fields are unchanged.
+- **Start a network from the Kiwi app** (docs/control.md, From the Kiwi app; docs/design/starter.md). A machine
+  that waits for its first run answers `GET /api/setup` with the page's questions (`steps`, `found`, `free`,
+  `this_machine`, `code_state`) and `POST /api/setup` `{code, answers, password, controller: {name, key}, hoster}`
+  with `{recovery_key, token, network: {domain, control_url, ca}, error}`. The page and the API share one code path; the
+  phone's controller key becomes the secret store's first controller, so the phone manages the network at once.
+  The store's keys are classic unless the answers choose hybrid keys (`store_keys: combined`), and a controller key
+  of the other kind is refused before anything is made. Wrong answers give 400 with `wrong: {field: why}`; wrong
+  setup codes count with the page's, and the fifth gives 429 with `locked_until`. The recovery key is sent with
+  `Cache-Control: no-store` and never logged.
+- **The hosting provider's sign-in for the app**: `POST /api/setup/hoster` `{code, hoster}` gives `{handle, url,
+  user_code}`, and `GET /api/setup/hoster/{handle}` gives `{state, servers: [{id, name, address}]}`, the same
+  sign-in as the page's *Sign in and pick it*. The page's own sign-in now also knows the code netcup shows.
+- **The starter's QR code carries the page certificate's whole fingerprint**: `https://ADDR/#fp=<43 characters>`, the
+  SHA-256's 32 bytes in base64url without padding, so the Kiwi app trusts exactly that certificate. The fingerprint
+  is now worked out from the certificate file the page serves (a test compares it with the certificate a connection
+  gets). The QR code stays at version 4, and the address, the fingerprint and the setup code come after it, right
+  above the login prompt: all of it fits on a console of 80 x 24, and no line wraps.
+- **The first run keeps its recovery key and is alone** (review of the above): once the network is made,
+  `POST /api/setup` always answers 200 with `recovery_key`; a token or network details that fail are `null`, and
+  `error` says to log in on the control page with the password. `GET /api/setup/hoster/{handle}` gives 409 after
+  the first run and while the machine is adopted, as the other setup routes and the docs say. When another
+  network's control node adopts the machine (`/api/join-me`), that is marked under the lock before its SSH step: a
+  first run or a restore from a copy that starts meanwhile is refused, one under way finishes first, and an
+  adoption that fails clears the mark.
+- **A new network has its CA certificate at once**: the first-run setup makes the network's CA as the first apply
+  would (same folder, days and name constraints), so `GET /api/ca` answers right away. Without openssl the first
+  apply makes it, as before.
+- **One *Add a phone or computer*, on the control page, in the app and in the API** (docs/control.md, Add a
+  phone or computer). It asks first what the new thing is: a *Smartphone*, or a *PC or laptop* (*Desktop*,
+  *Managed desktop*, *Only its VPN*), then only what that kind needs. Home's tile, the Devices page's button,
+  the app's Devices area and its search lead there; the earlier forms are its steps, and Controllers'
+  *Add controller* stays.
+- **A phone that is a controller gets one QR code** (docs/design/phone-vpn.md, One QR code), and the same
+  as a `kiwi://` link (*Open in Kiwi app*): the invite, its name and group, and a one-time VPN config
+  (`NAME-join`, only the network) so the Kiwi app reaches the control node from anywhere. The one-time place
+  is in a group of its own, `kiwi-join`, that reaches only the control page (made, and applied on the masters
+  and the control node's machine, when the first code needs it; no code until each of them is known to have its
+  rules). It is noted before it is made, ends with the invite, two minutes after the phone made its own place or
+  an hour after the join, and each master and standby ends it by itself as well, also while the control node is
+  locked: a timer there waits for the VPN server, puts a key nobody holds in place at once, then deletes the place
+  through wg-easy's API (keys given meanwhile given again), and tries again when that fails; an apply sets the
+  timer again, or ends the place when its end has passed. Its note stays until every master took it off; one that
+  is left over is a problem on Home and Devices. A device name ending in `-join` is reserved for these places. The
+  Kiwi app's side is not built yet. Known gap, for every group (docs/network.md): on the master itself a group
+  reaches every port its VPN address listens on, not only DNS.
+- **Controller** is the checkbox's word (with an info mark: it may manage the network), and **Add controller**
+  the Controllers page's button. It is ticked by itself only on a phone in a group that opens the admin pages,
+  never without groups; only such a group may have it, and when the page cannot read what a group reaches it
+  makes no controller. The app's controllers are made by the control node too.
+- **Invites:** several can be out at once. Controllers, *Invites out* lists them (for whom, by whom, until when;
+  never a code) with *Withdraw*, in the app too, and `GET`/`DELETE /api/invites`; `kiwi-server control invites
+  <fleet> [--withdraw ID]`. A wrong code costs its sender a wait (2, 4, 8 … seconds, up to fifteen minutes)
+  and voids nobody's invite; before, three wrong codes from anyone voided the invite.
+- **`GET /api/add` and `POST /api/add`** for the Android app and the desktop app; **`kiwi-server control add
+  <fleet> phone|vpn|desktop|managed <name> [--group G] [--manage] [--traffic everything|network]`** asks the
+  control node for the same.
+- **The words of a device's group and traffic.** The field is *Group*, and each group says what it may reach
+  in the words of Access rules ("admins: everything, admin pages", "exits: nothing of the network, only the
+  Internet through the VPN"), with an info mark. What goes through a device's VPN is *Traffic through the
+  VPN*: *Everything* or *Only the network*, on the forms, in the Devices table, on *Change* and in the app. A
+  desktop starts at *Only the network*, as before; a phone and a computer with only its VPN at *Everything*.
+- **Kiwi first where a phone scans a QR code**: "Open Kiwi on the phone: More → VPN (or VPN on its start
+  screen), Scan a device's QR code", the WireGuard app only for a phone or computer without Kiwi, and one
+  line on Android's own *Always-on VPN* and *Block connections without VPN* (Kiwi keeps its VPN on itself;
+  blocking means no network at all while the VPN is down).
+- **No browser keeps a page with a private key, an invite or a join code**: they are sent with
+  `Cache-Control: no-store`.
 
 ## 2.338.1 — the Unlock page's auto-unlock buttons work; the Android app manages computers, firmware and parts
 

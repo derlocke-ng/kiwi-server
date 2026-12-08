@@ -703,6 +703,93 @@ def _put_keys(host, tgt, state, changes, runner):
     return "live" if b"live" in done else "restarted"
 
 
+# a one-time place on a master's VPN that ends by itself (docs/design/phone-vpn.md, One QR code): the master's own
+# timer, so that it ends also while the control node is locked or gone. First at once a key nobody holds in place of
+# its key (wg-easy's state file and wg0.conf, then the running interface as wg-easy changes it, _WG_SYNC: no restart,
+# no other peer notices); then the client is deleted through wg-easy's own API, so that what wg-easy holds in memory
+# agrees, and the keys given since wg-easy started (a phone's own key, a second master's copy) are given again right
+# after, as kiwi-server does around every change (keys_pending, give_back). The units and the script hold names and
+# a public key, no secret; wg-easy's password stays in its container.
+_END_SWAP = (r'const fs=require("fs");const [o,n]=process.argv.slice(1);const f="/etc/wireguard/wg0.json";'
+             r'const s=JSON.parse(fs.readFileSync(f,"utf8"));let hit=0;for(const c of Object.values(s.clients||{})){'
+             r'if(c.publicKey===o){c.publicKey=n;c.privateKey="";c.updatedAt=new Date().toISOString();hit=1}}'
+             r'if(hit){fs.writeFileSync(f+".new",JSON.stringify(s,null,2)+"\n",{mode:0o600});fs.renameSync(f+".new",f)}'
+             r'const w="/etc/wireguard/wg0.conf";if(fs.existsSync(w)){fs.writeFileSync(w,fs.readFileSync(w,"utf8").split(o).join(n))}')
+_END_DROP = (r'const fs=require("fs"),http=require("http");const name=process.argv[1];const F="/etc/wireguard/wg0.json",'
+             r'W="/etc/wireguard/wg0.conf";function call(m,p,b,c){return new Promise((ok,no)=>{const d=b?JSON.stringify(b):null;'
+             r'const h={"Content-Type":"application/json"};if(c)h.Cookie=c;if(d)h["Content-Length"]=Buffer.byteLength(d);'
+             r'const r=http.request({host:"127.0.0.1",port:51821,path:p,method:m,headers:h},s=>{let t="";s.on("data",x=>t+=x);'
+             r's.on("end",()=>s.statusCode<300?ok({h:s.headers,t}):no(new Error(m+" "+p+": "+s.statusCode)))});r.on("error",no);'
+             r'if(d)r.write(d);r.end()})}(async()=>{const l=await call("POST","/api/session",{password:process.env.PASSWORD});'
+             r'const c=(l.h["set-cookie"]||[]).map(x=>x.split(";")[0]).join("; ");'
+             r'const mem=JSON.parse((await call("GET","/api/wireguard/client",null,c)).t)||[];'
+             r'const file=(JSON.parse(fs.readFileSync(F,"utf8")).clients)||{};const me=mem.filter(x=>x.name===name);'
+             r'if(!me.length){console.log("gone");return}const held={};for(const x of mem){const f=file[x.id];'
+             r'if(x.name!==name&&f&&f.publicKey&&f.publicKey!==x.publicKey)held[x.id]=[f.privateKey||"",f.publicKey,x.publicKey]}'
+             r'for(const x of me)await call("DELETE","/api/wireguard/client/"+x.id,null,c);if(Object.keys(held).length){'
+             r'const s=JSON.parse(fs.readFileSync(F,"utf8"));let w=fs.existsSync(W)?fs.readFileSync(W,"utf8"):"";'
+             r'for(const [id,[pr,pu,old]] of Object.entries(held)){if(s.clients[id]){s.clients[id].privateKey=pr;'
+             r's.clients[id].publicKey=pu}w=w.split(old).join(pu)}fs.writeFileSync(F+".new",JSON.stringify(s,null,2)+"\n",'
+             r'{mode:0o600});fs.renameSync(F+".new",F);if(w)fs.writeFileSync(W,w)}console.log("removed")})()'
+             r'.catch(e=>{console.error(String(e&&e.message||e));process.exit(1)})')
+
+
+def end_unit(client):
+    """The name of the master's timer that ends a one-time place: kiwi-join-end-CLIENT."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", client or ""):
+        raise KiwiError("%r is no device name" % client)
+    return "kiwi-join-end-%s" % client
+
+
+def end_key_at(host, tgt, client, public, until, runner=subprocess.run, now=False):
+    """The client `client` of this machine's wg-easy (a master, or a standby that carries its peers) ends by itself at
+    `until` (seconds since 1970, UTC): a systemd timer there (Persistent: a machine that was off then does it when it
+    starts) runs a service that waits for the VPN server, puts a key nobody holds in place of `public` at once, then
+    deletes the client through wg-easy's API (the keys given meanwhile given again), and takes its own units away. A
+    failed try is tried again (two minutes later, for a day). Set again, its timer is re-armed with the new end.
+    `now`: its end has passed: the service runs now."""
+    unit = end_unit(client)
+    if not _WG_KEY.fullmatch(public or ""):
+        raise KiwiError("%s: not a WireGuard public key" % client)
+    when = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(int(until)))
+    script = ("#!/bin/sh\n# kiwi-server: the one-time place %s on this machine's VPN ends (docs/design/phone-vpn.md)\n"
+              "ex() { if command -v docker >/dev/null 2>&1 && docker inspect km-vpn-server >/dev/null 2>&1; then docker exec -i "
+              "km-vpn-server \"$@\"; else podman exec -i km-vpn-server \"$@\"; fi; }\n"
+              "n=0\nuntil ex true >/dev/null 2>&1; do n=$((n + 1)); [ \"$n\" -ge 60 ] && exit 1; sleep 10; done\n"
+              "new=$(ex sh -c 'wg genkey | wg pubkey') && [ -n \"$new\" ] || exit 1\n"
+              "ex node -e %s %s \"$new\" || exit 1\n"
+              "ex %s || systemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n"
+              "ex node -e %s %s || exit 1\n"
+              "ex %s || true\n"
+              "systemctl stop %s.timer 2>/dev/null\nsystemctl disable %s.timer 2>/dev/null\n"
+              "rm -f /etc/systemd/system/%s.timer /etc/systemd/system/%s.service /etc/kiwi/join-end/%s.sh\nsystemctl daemon-reload\n"
+              % (client, shlex.quote(_END_SWAP), shlex.quote(public), _WG_SYNC, shlex.quote(_END_DROP), shlex.quote(client),
+                 _WG_SYNC, unit, unit, unit, unit, client))
+    timer = ("[Unit]\nDescription=kiwi-server: the one-time VPN key %s ends\n[Timer]\nOnCalendar=%s\n"
+             "Persistent=true\nAccuracySec=1s\n[Install]\nWantedBy=timers.target\n" % (client, when))
+    service = ("[Unit]\nDescription=kiwi-server: the one-time VPN key %s ends\n"
+               "Wants=km-vpn-server.service\nAfter=km-vpn-server.service docker.service network-online.target\n"
+               "StartLimitIntervalSec=1d\nStartLimitBurst=40\n"
+               "[Service]\nType=oneshot\nExecStart=/bin/sh /etc/kiwi/join-end/%s.sh\nRestart=on-failure\nRestartSec=120\n"
+               % (client, client))
+    install = ("mkdir -p /etc/kiwi/join-end\ncat > /etc/kiwi/join-end/%s.sh <<'KIWI_END'\n%sKIWI_END\n"
+               "cat > /etc/systemd/system/%s.service <<'KIWI_END'\n%sKIWI_END\n"
+               "cat > /etc/systemd/system/%s.timer <<'KIWI_END'\n%sKIWI_END\n"
+               "systemctl daemon-reload && systemctl enable %s.timer >/dev/null 2>&1 && %s && echo ends"
+               % (client, script, unit, service, unit, timer, unit,
+                  "systemctl start --no-block %s.service" % unit if now else "systemctl restart %s.timer" % unit))
+    if b"ends" not in remote.run(tgt, install, runner=runner):
+        raise KiwiError("%s: the end of %s was not set there" % (host.name, client))
+
+
+def drop_end(host, tgt, client, runner=subprocess.run):
+    """The master's timer of a one-time place, taken away (the place went another way)."""
+    unit = end_unit(client)
+    remote.run(tgt, "systemctl disable --now %s.timer >/dev/null 2>&1; rm -f /etc/systemd/system/%s.timer "
+                    "/etc/systemd/system/%s.service /etc/kiwi/join-end/%s.sh; systemctl daemon-reload; true"
+               % (unit, unit, unit, client), runner=runner)
+
+
 def give_key(host, tgt, client, private, public, runner=subprocess.run):
     """A client of this master's wg-easy gets a key wg-easy did not make: the one it has on the network's first
     master (docs/design/two-masters.md), or the public key a phone made (phone-vpn.md, `private` ""). wg-easy 7
@@ -714,12 +801,12 @@ def give_key(host, tgt, client, private, public, runner=subprocess.run):
     clients = state["clients"]
     mine = [(cid, c) for cid, c in clients.items() if c.get("name") == client]
     if not mine:
-        raise KiwiError("%s: its VPN server has no VPN peer called %s" % (host.name, client))
+        raise KiwiError("%s: nothing called %s is on its VPN server" % (host.name, client))
     cid, c = mine[0]
     if c.get("privateKey") == private and c.get("publicKey") == public:
         return False
     if any(x is not c and x.get("publicKey") == public for x in clients.values()):
-        raise KiwiError("%s: another VPN peer there has the WireGuard key of %s" % (host.name, client))
+        raise KiwiError("%s: something else on its VPN server has the WireGuard key of %s" % (host.name, client))
     return _put_keys(host, tgt, state, {cid: (private, public)}, runner)
 
 

@@ -564,7 +564,7 @@ def control_checks(fleet, hosts):
             what, fix = control_on_one_words(x[0].name, [m.name for m in x[1]], h.name)
             out.append(_check("control-places:" + h.name, False, what + ".", fix[:1].upper() + fix[1:] + "."))
         elif "mesh" in mods:
-            out.append(_check("control-places:" + h.name, True, "%s, the control node, has a VPN peer on %s and %s: with "
+            out.append(_check("control-places:" + h.name, True, "%s, the control node, is on the VPN of %s and of %s: with "
                               "one of them unreachable, the control page still answers." % (h.name, every[0].name, every[1].name)))
     return out
 
@@ -689,8 +689,9 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
     # a device
     out.append({"id": "device", "title": "A device was lost or stolen",
                 "by_itself": "Nothing. It stays on your VPN until you remove it.",
-                "you": "Remove it under Devices. From that moment its WireGuard key no longer works, even with the Kiwi app "
-                       "still on it. If it was also a controller, do what the next case says too.",
+                "you": "Remove it under Devices. From that moment its WireGuard key no longer works, even with its WireGuard "
+                       "config still in the Kiwi app or the WireGuard app on it. If it was also a controller, do what the next "
+                       "case says too.",
                 "how": [_how("Devices", "kiwi-server device remove %s <device>" % f, "/devices", "device")]})
 
     # a computer that manages the network

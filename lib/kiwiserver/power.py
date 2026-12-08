@@ -47,8 +47,8 @@ def what(host, roles, action):
 # silence that follows was asked for
 GOING_DOWN = "mkdir -p /run/kiwi-server && echo %s > /run/kiwi-server/going-down; "
 DO = {"off": "systemctl poweroff --no-block", "restart": "systemctl reboot --no-block"}
-SCRIPT = {"off": GOING_DOWN % "'powered off by kiwi-server power'" + DO["off"],
-          "restart": GOING_DOWN % "'rebooted by kiwi-server power'" + DO["restart"]}
+SCRIPT = {"off": GOING_DOWN % "'switched off by kiwi-server power'" + DO["off"],
+          "restart": GOING_DOWN % "'restarted by kiwi-server power'" + DO["restart"]}
 
 
 def run(host, action, ssh=None, runner=None, why=None):

@@ -64,7 +64,7 @@ class WgEasy:
         self._call("POST", "/api/wireguard/client", {"name": name})
         c = self.client(name)
         if c is None:
-            raise KiwiError("wg-easy created the VPN peer %r but does not list it" % name)
+            raise KiwiError("wg-easy made %r but does not list it" % name)
         return c
 
     def delete(self, client_id):

@@ -17,13 +17,13 @@ class Provider:
         """Where a fleet keeps this provider's login, below the fleet's directory."""
         return os.path.join("secrets", "%s.token" % self.id)
 
-    def login(self, token_path, show, base=None):
-        """Sign in (`show` gets the page to open in a browser); the token goes into token_path.
-        Nothing at the provider is changed by this."""
+    def login(self, token_path, show, base=None, code=None):
+        """Sign in (`show` gets the page to open in a browser; `code`, if given, the code that page asks
+        for, when the provider has one); the token goes into token_path. Nothing at the provider is changed by this."""
         raise NotImplementedError
 
     def servers(self, token_path, base=None):
-        """[{id, address, label}] of the servers the signed-in account has."""
+        """[{id, name, address, label}] of the servers the signed-in account has."""
         raise NotImplementedError
 
 
@@ -34,8 +34,8 @@ class Netcup(Provider):
         from . import netcup
         return netcup.Netcup(token_path, base or os.environ.get("KIWI_NETCUP_API") or netcup.BASE)   # (another API: tests)
 
-    def login(self, token_path, show, base=None):
-        self._client(token_path, base).login(show)
+    def login(self, token_path, show, base=None, code=None):
+        self._client(token_path, base).login(show, code=code)
 
     def servers(self, token_path, base=None):
         client = self._client(token_path, base)
@@ -44,7 +44,7 @@ class Netcup(Provider):
             d = client.server(s["id"])
             ips = [a["ip"] for a in d.get("ipv4Addresses") or []]
             if ips:
-                rows.append({"id": d["id"], "address": ips[0],
+                rows.append({"id": d["id"], "name": str(d.get("nickname") or d.get("name") or d["id"]), "address": ips[0],
                              "label": " · ".join(str(x) for x in (d.get("nickname"), d.get("name"), ips[0]) if x)})
         return rows
 

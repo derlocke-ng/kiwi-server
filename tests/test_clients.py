@@ -757,7 +757,7 @@ class TestClientAgent(unittest.TestCase):
         self.assertEqual(head["X-Kiwi-Client"], "pentest-1")
         self.assertIsNone(clientagent.check(KEY, "pentest-1", head["X-Kiwi-Time"], head["X-Kiwi-Sign"], body))
         self.assertEqual(clientagent.check("another key", "pentest-1", head["X-Kiwi-Time"], head["X-Kiwi-Sign"], body),
-                         "the signature is not this desktop's")
+                         "the signature is not this client's")
         with open(os.path.join(self.t, "run", "logged")) as f:
             self.assertIn("report to https://control.test: 200", f.read())    # said once, when it changes
         facts = clientagent.parse(body.decode())
@@ -794,7 +794,7 @@ class TestClientAgent(unittest.TestCase):
         when, body = str(int(time.time())), b"facts\n"
         machine = machineagent.signature(KEY, "pentest-1", when, "", body)
         self.assertNotEqual(machine, clientagent.signature(KEY, "pentest-1", when, body))
-        self.assertEqual(clientagent.check(KEY, "pentest-1", when, machine, body), "the signature is not this desktop's")
+        self.assertEqual(clientagent.check(KEY, "pentest-1", when, machine, body), "the signature is not this client's")
         self.assertIn("apart", clientagent.check(KEY, "pentest-1", str(int(time.time()) - 3600),
                                                  clientagent.signature(KEY, "pentest-1", str(int(time.time()) - 3600), body), body))
 

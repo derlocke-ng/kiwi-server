@@ -691,7 +691,7 @@ def check(key_text, name, when, sign, body, now=None):
     if len(body) > LIMIT:
         return "too big"
     if not hmac.compare_digest(signature(key_text, name, when, body), str(sign or "").strip().lower()):
-        return "the signature is not this desktop's"
+        return "the signature is not this client's"
     return None
 
 
@@ -780,7 +780,7 @@ def check_request(key_text, name, when, sign, now=None, what="profile"):
     if abs((now if now is not None else time.time()) - t) > SKEW:
         return "its clock and this one's are more than %d minutes apart" % (SKEW // 60)
     if not hmac.compare_digest(request_signature(key_text, name, when, what), str(sign or "").strip().lower()):
-        return "the signature is not this desktop's"
+        return "the signature is not this client's"
     return None
 
 

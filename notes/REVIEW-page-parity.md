@@ -155,8 +155,8 @@ Left: a module source that is a folder on this computer (`add --path`) is for th
 
 A controller like a second computer: it joins with the invite link and reads the control node's API.
 The routes in the middle column are in the control node's code today. The right column is what the
-kiwi-app session reported on 8 December 2026 for kiwi-app 0.1.75 and 0.1.107 ("built" there; 0.1.107 not tried
-on a phone yet); kiwi-app is another repository and was not read for this.
+kiwi-app session reported on 8 December 2026 for kiwi-app 0.1.75 to 0.1.119 ("built" there; 0.1.107 and later
+not tried on a phone yet); kiwi-app is another repository and was not read for this.
 
 | What | API | Android |
 |---|---|---|
@@ -180,6 +180,13 @@ on a phone yet); kiwi-app is another repository and was not read for this.
 | Backups (save now, restore, prune, a new history) and a service's container (restart, stop, start, logs) | `POST /api/jobs` with `save`, `restore`, `prune`, `start-new`, `service` | jobs built (kiwi-app 0.1.75); *Prune now* on a machine with `backup_store`, *Save* and *Bring back* only with the backup part (kiwi-app 0.1.107) |
 | A part back to a chosen time: what a machine's backups hold | `GET /api/hosts/{name}/snapshots` (2.338.0); then `POST /api/jobs` `{action: restore, hosts, module, at}` | built (kiwi-app 0.1.107): *Bring something back* on a machine with the backup part |
 | Module sources | `/api/modules` (2.213.0) | built (kiwi-app 0.1.75) |
+| Combined keys: the phone's key of the store's kind; Keys: classic/combined; delete the store as it was before a move | `pq` in `/api/ca`, `/api/store`, `/api/store/delete-old` (2.338.0) | built (kiwi-app 0.1.113); the move itself stays the page's and the desktop app's |
+| Firmware updates on a machine | `GET /api/hosts/{name}/firmware`; `POST /api/jobs` `firmware`, `firmware-now` with `at` (2.338.1) | built (kiwi-app 0.1.115) |
+| Computers that manage the network; a lost or stolen one: Remove, Replace the keys, Replace the secrets, Leave X out, a ring's Replace | `GET`, `DELETE /api/controllers` with `rotation`; `POST /api/jobs` `rotate`, `rotate-seed`, `rotate-ring` (2.338.1) | built (kiwi-app 0.1.115, 0.1.117) |
+| Switch off; Measure the MTU on a node | `POST /api/jobs` | built (kiwi-app 0.1.117) |
+| A problem's hint and its buttons (Apply, firmware, switch with its part, Disk unlock) | `/api/status` | built (kiwi-app 0.1.119); Recovery and Backups left to the page and the desktop app |
+| Moving a machine's parts: standby rows with Switch, Move a part with its plan, Keep it ready | `GET /api/hosts/{name}/move`, `POST /api/hosts/{name}/keep-ready` (2.338.1); `POST /api/jobs` `move`, `move-gone`, `switch` | for the app's next release (kiwi-app#57) |
+| Link a new network by its card; documents for audits; moving the store to combined keys | page and desktop app | not in the app |
 | Game servers | the play page is for the people who play; for an admin, a game server's container is a `service` job | nothing left |
 
 ## Since 2.216.0 (19 November 2026)

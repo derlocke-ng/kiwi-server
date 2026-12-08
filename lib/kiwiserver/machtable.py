@@ -17,7 +17,7 @@ STATES = (
     ("bad", "critical", "critical", "bad"),
     ("down", "unreachable", "unreachable", "bad"),
     ("unlock", "waiting for unlock", "waiting for unlock", "warn"),
-    ("warn", "warning", "warning", "warn"),
+    ("warn", "warning", "warnings", "warn"),
     ("installing", "being installed", "being installed", "plain"),
     ("new", "not installed", "not installed", "plain"),
     ("unknown", "pending", "pending", "plain"),
@@ -30,6 +30,7 @@ WORDS_BEFORE = {"bad": "has a problem", "down": "not reachable", "unlock": "wait
                 "new": "not set up yet", "unknown": "not checked yet", "ok": "fine"}
 LEVEL = {k: level for k, _one, _many, level in STATES}
 KEYS = ("state", "site", "part", "role")
+ALIAS = {"app": "part"}       # an app is what runs on a machine (the word list of 8 Dec 2026); part: stays
 
 
 MASTERS = "Masters"
@@ -74,7 +75,9 @@ def product_name(name, title=""):
 
 # People's computers (`clients:`) in the Machines table, at the site they stand at, under its
 # machines: what they are, whether they are on, their system. What is done with one is under Devices.
-DESKTOP_STATE = {"on": ("reporting", "ok"), "away": ("away", "dim"), "never": ("not enrolled", "dim")}
+DESKTOP_STATE = {"on": ("on", "ok"), "away": ("away", "dim"), "never": ("not joined", "dim")}     # API values: the Kiwi app reads them
+# what the page and the Kiwi Server app show for them (the word list of 8 Dec 2026)
+DESKTOP_WORDS = {"on": "reporting", "away": "away", "not joined": "not enrolled"}
 ELSEWHERE = "elsewhere"     # a place no machine of the network stands at (a laptop on the road)
 
 
@@ -344,9 +347,10 @@ def parse(q):
     f = {k: [] for k in KEYS + ("text",)}
     for word in str(q or "").split()[:20]:
         key, sep, value = word.partition(":")
-        if sep and key.lower() in KEYS:
+        key = ALIAS.get(key.lower(), key.lower())
+        if sep and key in KEYS:
             if value:
-                f[key.lower()].append(value.lower())
+                f[key].append(value.lower())
         else:
             f["text"].append(word.lower())
     return f

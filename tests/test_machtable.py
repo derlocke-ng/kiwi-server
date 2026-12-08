@@ -96,8 +96,8 @@ class TestMachineTable(unittest.TestCase):
             self.assertEqual(names(q), [], q)
         # a desktop's row
         rows = {d["name"]: d for d in desks}
-        self.assertEqual((rows["office-pc"]["kind"], rows["office-pc"]["state"]), ("Managed desktop", "not enrolled"))
-        self.assertEqual((rows["annas-laptop"]["kind"], rows["annas-laptop"]["state"], rows["annas-laptop"]["level"]), ("Desktop", "reporting", "ok"))
+        self.assertEqual((rows["office-pc"]["kind"], rows["office-pc"]["state"]), ("Managed desktop", "not joined"))
+        self.assertEqual((rows["annas-laptop"]["kind"], rows["annas-laptop"]["state"], rows["annas-laptop"]["level"]), ("Desktop", "on", "ok"))
         self.assertEqual([(d["state"], d["line"]) for d in mt.desktops({"x": {}}, None, "no control node to ask (Controllers)")],
                          [("–", "no control node to ask (Controllers)")])
         self.assertEqual((mt.kind("node"), mt.kind("master"), mt.kind("node-gw"), mt.kind("node", "sorbet")),
@@ -135,9 +135,9 @@ class TestMachineTable(unittest.TestCase):
                  "machines": [row("kumquat", "node", "Node", "friend", st="down"), row("lychee", "node", "Node", "friend", moved=True)]},
                 {"site": "home", "masters": False, "level": "ok", "fine": True, "counts": [ok(2)],
                  "machines": [row("lime", "node-gw", "Gateway node", "home"), row("papaya", "node", "Node", "home")],
-                 "desktops": [{"name": "annas-laptop", "state": "reporting", "site": "home"}]},
+                 "desktops": [{"name": "annas-laptop", "state": "on", "site": "home"}]},
                 {"site": "elsewhere", "masters": False, "level": "plain", "fine": False, "counts": [], "machines": [],
-                 "desktops": [{"name": "spare", "state": "not enrolled", "site": "elsewhere"}]}]})
+                 "desktops": [{"name": "spare", "state": "not joined", "site": "elsewhere"}]}]})
         import json
         for gone in ("facts", "output", "192.0.2.9", "place"):
             self.assertNotIn(gone, json.dumps(t))
@@ -211,7 +211,7 @@ class TestMachineTable(unittest.TestCase):
         self.assertEqual(t(""), ["fig", "lychee", "lime"])                          # the master, then by site, the worst first
         self.assertEqual(t("state:down"), ["lychee"])                               # lime waits for its key
         self.assertEqual(t("state:unlock"), ["lime"])
-        self.assertEqual(t("state:fine"), ["fig"])                                  # by its word too
+        self.assertEqual(t("state:ok"), ["fig"])                                  # by its word too
         self.assertEqual(t("state:down state:fine"), ["fig", "lychee"])             # the same key twice: either
         self.assertEqual(t("site:main"), ["lychee", "lime"])
         self.assertEqual(t("site:main-building li"), ["lime"])                      # and a part of a name
@@ -224,7 +224,7 @@ class TestMachineTable(unittest.TestCase):
         ms = [m("a", "ok"), m("b", "warn"), m("c", "warn"), m("d", "down", "CEO"), m("e", "ok", "CEO")]
         t = mt.table(ms)
         self.assertEqual([(c["key"], c["n"], c["words"]) for c in t["counts"]],
-                         [("down", 1, "unreachable"), ("warn", 2, "warning"), ("ok", 2, "OK")])
+                         [("down", 1, "unreachable"), ("warn", 2, "warnings"), ("ok", 2, "OK")])
         self.assertEqual([(g["site"], g["level"], g["fine"]) for g in t["groups"]], [("CEO", "bad", False), ("home", "warn", False)])
         self.assertEqual((t["all"], t["shown"], t["filtered"]), (5, 5, False))
         self.assertTrue(mt.table([m("a")])["groups"][0]["fine"])

@@ -1,4 +1,4 @@
-"""GET /api/steps: Home's "Still to set up" cards as JSON for the Kiwi app, which does the first run itself and
+"""GET /api/steps: Home's "Setup steps" cards as JSON for the Kiwi app, which does the first run itself and
 then offers the same next steps as buttons. Every branch of the STEP macro, each read against the card the page
 itself shows: the same sentences, the same buttons, and each button's job doing what the card's form does."""
 import contextlib
@@ -48,8 +48,8 @@ def plain(text):
 
 
 def cards(body):
-    """{machine: its card's HTML} under "Still to set up"."""
-    body = body.split("<h2>Still to set up</h2>", 1)[1]
+    """{machine: its card's HTML} under "Setup steps"."""
+    body = body.split("<h2>Setup steps</h2>", 1)[1]
     body = body.split("<h2>", 1)[0]
     out = {}
     for piece in body.split('<div class="card"><div class="row"><strong>')[1:]:
@@ -162,11 +162,11 @@ class TestSteps(WebBase):
         # the master's media: an ISO for its hoster; started from them, it switches itself off; no address asked
         self.assertEqual(steps["sorbet"], {
             "machine": "sorbet", "role": "master", "standby_of": "", "phase": "install",
-            "title": "1. Fetch its install media (812 MB) and upload them as an ISO at your hoster (a master at home: write "
-                     "them to a USB stick).",
-            "text": "Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's keys: delete it from "
-                    "your computer afterwards.\n2. Start the machine from them. It erases its disk, installs itself and turns "
-                    "itself off: take the stick out and switch it on again.\n3. When it is on again:",
+            "title": "1. Fetch its install media (812 MB) and upload them as an ISO at your hosting provider (a master at home: "
+                     "write them to a USB stick).",
+            "text": "Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's secrets: delete it from "
+                    "your computer afterwards.\n2. Start the machine from them. It erases its disk, installs itself and powers "
+                    "itself off: take the USB stick out and power it on again.\n3. When it is on again:",
             "actions": [{"label": "Fetch the install media", "href": "/hosts/sorbet/media"},
                         {"label": "Remove them from here", "href": "/hosts/sorbet"},
                         {"label": "Set it up", "job": {"action": "setup", "hosts": ["sorbet"], "only": True}}],
@@ -184,7 +184,7 @@ class TestSteps(WebBase):
                          ("Its settings are not complete", "fix the fleet file: bad: disk is not set"))
         self.assertEqual(steps["bad"]["actions"], [{"label": "Open its settings", "href": "/hosts/bad/settings"}])
         self.assertEqual(steps["empty"]["actions"], [{"label": "Open its settings", "href": "/hosts/empty/settings"}])
-        self.assertEqual(steps["fig"]["actions"], [{"label": "Give it its place on the VPN",
+        self.assertEqual(steps["fig"]["actions"], [{"label": "Give it its VPN",
                                                     "job": {"action": "setup", "hosts": ["fig"]}}])
         # a rented server: installed there, after the question the page asks
         self.assertEqual(steps["vps"]["provider"], "netcup")
@@ -196,19 +196,19 @@ class TestSteps(WebBase):
         mango = steps["mango"]
         self.assertEqual((mango["here"], mango["moves_to"]), (True, "https://control.mango.home"))
         self.assertEqual(mango["actions"][0], {"label": "Set it up", "job": {"action": "setup", "hosts": ["mango"], "only": True},
-                                               "confirm": "Set up mango now? This page moves to https://control.mango.home, on "
+                                               "confirm": "Set up mango now? The control page moves to https://control.mango.home, on "
                                                           "your VPN."})
         self.assertNotIn("moves_to", steps["lime"])
         self.assertNotIn("media_mb", mango)
         # a node the router gives its address: its stick, a restart, and its address asked for at Set it up
         lime = steps["lime"]
         self.assertEqual(lime["media_mb"], 1500)
-        self.assertIn("2. Start the machine from the stick. It erases its disk, installs itself and restarts.", lime["text"])
+        self.assertIn("2. Start the machine from the USB stick. It erases its disk, installs itself and reboots.", lime["text"])
         self.assertEqual(lime["title"], "1. Fetch its install media (1500 MB) and write them to a USB stick.")
         self.assertEqual(lime["actions"][-1], {
             "label": "Set it up", "job": {"action": "setup", "hosts": ["lime"], "only": True}, "needs": ["at"],
-            "ask": {"at": {"label": "Its address right now",
-                           "help": "Your router gave it one; the router's page lists it under the name lime."}}})
+            "ask": {"at": {"label": "IP address",
+                           "help": "The router's page lists it under the name lime."}}})
         # its media gone: Set it up at its fixed address, or the media made again
         pear = steps["pear"]
         self.assertEqual((pear["standby_of"], pear["title"], pear["text"]),

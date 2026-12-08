@@ -8505,7 +8505,8 @@ class Window(Adw.ApplicationWindow):
         who.append(caption(d["kind"]))
         state = Gtk.Box(valign=Gtk.Align.CENTER)
         state.set_size_request(112, -1)
-        state.append(pill("secrets locked" if self.locked() else d["state"], "dim" if self.locked() else d["level"],
+        state.append(pill("secrets locked" if self.locked() else machtable.DESKTOP_WORDS.get(d["state"], d["state"]),
+                          "dim" if self.locked() else d["level"],
                           d["line"] or None))
         system = caption(d["system"] or "–")
         system.set_max_width_chars(40)

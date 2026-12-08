@@ -872,7 +872,7 @@ class TestStoreMovePage(Moves, WebBase):
         st.add("laptop", store.keygen()[1])
         old_recovery_public = dict(st.ways())["recovery"]
         body = self.ask("/controllers")[1]
-        self.assertIn("Keys: classic", body)
+        self.assertIn("Controller keys: classic", body)
         self.assertIn('href="/controllers/move"', body)
         self.assertNotIn("recommended", body.lower())
         tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', body).group(1)
@@ -889,11 +889,11 @@ class TestStoreMovePage(Moves, WebBase):
             self.assertIn(key, body)                                        # the same key, still to be kept
             self.assertFalse(st.pq())
         body = self.ask("/controllers/move", {"csrf": tok, "typed": key[-8:].lower(), "password": self.PW})[1]
-        self.assertIn("The keys are combined now", body)
+        self.assertIn("The keys are hybrid now", body)
         self.assertIn("<strong>desktop, laptop</strong>", body)
         self.assertNotIn(key, body)                                         # shown once, before
         after = self.ask("/controllers/move")[1]
-        self.assertIn("The store's keys are combined", after)
+        self.assertIn("The secret store's keys are hybrid", after)
         self.assertNotIn("Show the new recovery key", after)
         for page_body in (body, after):
             self.assertNotIn("kiwi-server ", page_body)
@@ -907,7 +907,7 @@ class TestStoreMovePage(Moves, WebBase):
         self.c.lock_store()                                                 # the same password opens it
         self.assertIsNotNone(self.c.login(self.PW))
         body = self.ask("/controllers")[1]
-        self.assertIn("Keys: combined (classic + post-quantum)", body)
+        self.assertIn("Controller keys: hybrid", body)
         self.assertIn("Delete it", body)
         self.assertEqual(self.ask("/controllers/delete-old", {"csrf": tok}), (303, "/controllers"))
         self.assertEqual(st.old_files(), [])

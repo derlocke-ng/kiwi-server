@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Two masters: the exit per group** (docs/design/two-masters.md). A VPN group names the master its
+  Internet goes through (`vpn-server.groups.NAME.exit`, `kiwi-server access FLEET GROUP --exit MASTER`);
+  without it, the network's first master. A phone's one config lists that master first (its address
+  there first too); a desktop's first connection is to it, and its agent moves the Internet to the other
+  master as before. Changing the exit rewrites the configs of the group's phones here, without asking a
+  master; nothing is applied. On the page and in the app: *Internet through* per group in Access rules,
+  shown only with two masters in use. `access` works with two masters: the first master's groups, a new
+  one in the network's own range, all written into the defaults (moved there from the first master's own
+  block), so both have them; `validate` warns about groups on one master alone and refuses an exit that is
+  no master in use. Agent 18 says the address of the master that carries its Internet (`exit_via`), since
+  `a` is its group's exit now; the page and the app name that master, the Devices table a computer's by its
+  group's exit (`list --porcelain`: `exits`). A new first connection takes the Internet at once. `enroll
+  --existing` puts a new place on the other master into the device's group; `--address` lands at the same
+  place in each master's range. Not tried on machines yet.
 - **kiwi-modules 0.153.0 vendored**: the reverse proxy's TLS profile after BSI TR-02102-2 (`tls_profile: bsi`),
   Nextcloud for a company (`cloud.company`), restore tests that run by themselves (`backup.restore_test`), how
   long logs with addresses are kept (`privacy:` days for dns, reverse-proxy and fail2ban), and a security

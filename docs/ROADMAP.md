@@ -1060,8 +1060,10 @@ Asked for by the owner in November 2026:
   *Built: `target: armbian` (2.59.0), from Armbian's own image and not from
   its build framework. An encrypted Odroid N2+ unlocks by its Tang servers (2.251.0,
   tried on the board). Not built: kiwi-server building the encrypted disk image.*
-- **Netboot at home: PXE and Wake-on-LAN**, raised 10 November 2026. *Netboot is
-  not built. Wake-on-LAN is built (2.228.0: `network.wol`, `kiwi-server wake`,
+- **Netboot at home: PXE and Wake-on-LAN**, raised 10 November 2026. *Netboot: a first
+  slice is built and tried on virtual machines (kiwi-modules' `netboot`, `kiwi-server netboot`,
+  `tests/drills/netboot-vm.sh`); not on real hardware, no Secure Boot, no page or app button yet.
+  Wake-on-LAN is built (2.228.0: `network.wol`, `kiwi-server wake`,
   each apply learns the machine's MAC address); waking real hardware is
   untested.* A rebuilt VPS needs nobody since 2.38 (`vps install`, the one-time LUKS
   password, apply, and the backup restoring itself since kiwi-modules 0.24); a home

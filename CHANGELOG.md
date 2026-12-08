@@ -49,6 +49,62 @@
   desktop's ⋮ sit at the bar's right end. Pages change without a flash where the browser can (view transitions),
   the menu keeps where it was scrolled to, and a long page no longer shifts the content sideways. Without JavaScript
   every part works as a plain page.
+- **Reinstall over the network** (`kiwi-server netboot`, docs/design/local-first.md, 2): the `netboot` app of a
+  node (kiwi-modules) installs a machine of its site at its next network boot (PXE), with the installer its
+  install media carry, made by the same functions: Fedora CoreOS's live PXE system with the options of `iso
+  customize` (`iso.customize_args`, shared now), Debian's netboot installer with its preseed and files.
+  - **Secure Boot can stay on**: UEFI machines start through their distribution's signed shim and GRUB, BIOS
+    machines through iPXE.
+  - **The machine's own file over HTTPS only**: the loaders fetch public files over HTTP (the kernel, the initrd
+    and a small initrd with the network's CA and where the file is); Ignition (`config.merge`, with the file's
+    checksum) or Debian's installer (`url=`) fetches the machine's own file over HTTPS from the netboot node and
+    checks its certificate, which kiwi-server issues for the node's LAN address at render (`netboot.address`,
+    `tls_fullchain`, `tls_privkey`; names certificates take IP addresses now). The node keeps it in RAM and gives
+    it once, to its MAC only, for a day at most.
+  - **Machines pull**: with a control node (this folder joined to it) `--yes` is a job there (`netboot`): the
+    control node makes the installer and keeps it in RAM, the netboot node's machine agent learns of it with the
+    answer to its report (signed), fetches it from `GET /api/netboot/MAC` (signed request, sealed and signed
+    answer) and hands it to the app; when the machine took it, the control node drops it and writes it in the
+    audit log. Without a control node kiwi-server hands it over over SSH, as before.
+  - **BootNext**: a running UEFI machine gets a one-time boot from its network boot entry (efibootmgr), so its disk
+    stays first; `--restart` restarts it at once (with a control node: once the netboot node holds the installer).
+  - Pi-hole as the LAN's DHCP server on the netboot node answers the network boot itself (kiwi-modules).
+  `--out FILE` writes it for a node by hand, `--cancel` takes it off, without a machine it lists what waits. Tried on
+  virtual machines (`tests/drills/netboot-vm.sh`, `netboot-pull.sh`, `netboot-pihole.sh`): CoreOS and an encrypted
+  Debian with Secure Boot on, CoreOS with BIOS through the control node, a CoreOS reinstall by BootNext with its
+  disk first, CoreOS through Pi-hole's DHCP. kiwi-modules 0.160.0 (the `netboot` app) is vendored.
+  After a review (8 Dec):
+  - A netboot node needs an encrypted disk bound to Tang servers (the owner's rules: secrets enforced, encryption
+    for all): the control node hands installers only to such a machine that runs the `netboot` app, by the network
+    and by its last report; `--yes` refuses others, and `validate` says it for the `netboot` app on a plain machine,
+    also one accepted as it is for itself.
+  - A machine waits 24 hours at most: `--hours`, the control node's job and the node's app refuse more, NaN and
+    infinity.
+  - A cancel no longer fails in silence: the machine agent keeps its note of an installer until the app dropped it
+    (again with the next report), and a node is told to drop one it holds that the control node does not name.
+    A new installer whose fetch fails takes the old one with it.
+  - The control node lets an installer go once the netboot node holds it; what waits where is on its disk (no
+    secret), so a restart loses nothing in silence: one lost before the netboot node fetched it is said in the
+    audit log, one held there stays. Past its time it goes by the control node's timer. `--restart` waits for the
+    netboot node's word (its first download takes minutes), up to 30 minutes, and ends at once when it could not
+    take the installer.
+  - Fedora CoreOS's live PXE files are checked against Fedora's signatures (`coreos-installer download -f pxe`, as
+    for the ISO), then against the stream's checksums the netboot node checks its copies against.
+  - The installer brings up the card the machine started from (`BOOTIF=`). `--mac` refuses another machine's MAC
+    address. Over SSH the netboot app is reached with podman or docker.
+  After a re-review (8 Dec):
+  - **A machine's facts read the disk that holds /var/lib** (as the netboot node's check does), not the first LUKS
+    device found: a plain system disk beside an encrypted data disk said "bound", and the secrets bundle went to it.
+    The facts script changes on every machine with its next apply.
+  - **Swap**: a netboot node whose swap is on a plain disk (a partition or a file) gets no installer, with the
+    reason; zram, encrypted swap or none is fine (its facts and the SSH check say which). Where the system takes it
+    (Fedora CoreOS, uCore, Debian 13), the app's RAM is `noswap` (kiwi-modules).
+  - A node that could not take an installer (no TLS certificate, say) no longer fetches and decrypts it every
+    minute for a day: the control node names it no more, drops its copy and says why on the machine's page (its
+    history) and the node's; a new request starts again. A control node that did not answer, or an app that is
+    starting, is tried again with the next report.
+  - The control node's sweep no longer takes an installer the job is still queueing (its record comes a moment
+    later) and says "lost" only for one queued before the control node started.
 - **More of the page for Kiwi (the Android app), as JSON on the page's own functions.** `GET /api/store` says what
   *Rekey to hybrid* would do (`can`, `why`, `join_again`; the controller asking keeps its access). A machine's
   *History* and the *Audit log* with their filters: `GET /api/machines/{name}/history?show=` (`own_answered`: false

@@ -436,6 +436,49 @@ Tried on 20 November 2026: an ODROID-N2+ with Armbian (kernel 6.18) takes the se
 off. Its kernel says why at boot (`eth_wake_irq not found`): on this board the boot loader has
 to arm the wake-up, and Armbian's does not. Such a machine needs its power button.
 
+## Reinstall over the network
+
+A machine at home can install itself again from the network (PXE, the network boot of PCs), with nobody
+carrying install media to it. One node of its site runs the `netboot` app. It answers the network boot of a
+machine only while that machine waits for a reinstall, and it hands out no addresses: the router keeps doing
+that. Every other device on the LAN never hears from it. Where Pi-hole hands out the addresses on that node
+(the `dns` app's DHCP server), Pi-hole answers the network boot instead.
+
+```bash
+kiwi-server netboot fleet.yaml papaya --yes --restart
+```
+
+- kiwi-server makes the machine's installer as its install media get it: Fedora CoreOS's live system with its
+  Ignition config, or Debian's netboot installer with its preseed. Its MAC address comes from `network.mac`, or
+  from what an apply learned (see above).
+- With a control node, the control node makes it and keeps it in memory; the netboot node's machine agent
+  fetches it within a minute, and the control node lets it go once the netboot node holds it. Without one,
+  kiwi-server hands it to the netboot node over SSH.
+- **The netboot node needs an encrypted disk bound to Tang servers.** It holds other machines' passwords and keys
+  for up to a day. A machine with a plain disk, also one accepted as it is for itself, gets no installer, and
+  `validate` says so when it runs the `netboot` app. They wait in its RAM, so its swap must be encrypted too (or
+  zram, or none): a swap partition or file on a plain disk gets it no installer either.
+- Fedora CoreOS's files are checked against Fedora's signatures (as for the install media), Debian's against its
+  checksums. The installer uses the network card the machine started from.
+- **Secure Boot can stay on.** A UEFI machine starts through its operating system's signed loaders, shim and
+  GRUB (signed by Microsoft and by Fedora or Debian), which check the kernel. A BIOS machine starts through iPXE.
+- **Its own file goes over HTTPS only.** The loaders fetch only public files over HTTP: the kernel, the initrd and
+  the network's CA certificate. The installer itself then fetches the machine's own file (its password hash, SSH
+  keys and the LUKS password of its first start) over HTTPS from the netboot node, and checks the node's
+  certificate against the network's CA. The file stays in the netboot node's memory, goes only to the address
+  whose MAC address it is, only once, for 24 hours at most (`--hours`).
+- At its next network boot the machine installs itself: its disk is wiped. A running UEFI machine gets a one-time
+  boot from the network (BootNext), so its disk stays first in its boot order; `--restart` restarts it at once.
+  Afterwards it starts from its disk, and the first apply brings its role, as after install media.
+- `kiwi-server netboot fleet.yaml` lists what waits on each netboot node and what happened lately;
+  `--cancel` takes a machine off again. The control node's audit log says when the netboot node holds an
+  installer, when the machine fetched it, and when one was lost (a restart of the control node before the netboot
+  node fetched it): then start it again.
+
+Status: *to try out*. Tested on virtual machines (`tests/drills/netboot-vm.sh`, `tests/drills/netboot-pull.sh`):
+CoreOS and an encrypted Debian with UEFI and Secure Boot on, CoreOS with BIOS. Not tested on real hardware. A
+BIOS machine whose boot order has its disk first needs the network boot chosen once in its boot menu.
+
 ## Suspended by day, awake for the backups
 
 A machine that is only needed at night, a backup server for instance, can be suspended the

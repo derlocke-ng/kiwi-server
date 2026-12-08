@@ -61,12 +61,22 @@ def _ensure_ca(ca_dir, days=DAYS, name_constraints=()):
 
 
 def cert_names(pem_path):
-    """The DNS names of a certificate: a file, or PEM text."""
+    """The DNS names and IP addresses of a certificate: a file, or PEM text."""
     if "-----BEGIN" in str(pem_path):
         out = _openssl(["x509", "-noout", "-ext", "subjectAltName"], input=str(pem_path)).stdout
     else:
         out = _openssl(["x509", "-in", pem_path, "-noout", "-ext", "subjectAltName"]).stdout
-    return [p.strip()[4:] for p in out.replace("\n", ",").split(",") if p.strip().startswith("DNS:")]
+    parts = [p.strip() for p in out.replace("\n", ",").split(",")]
+    return [p[4:] for p in parts if p.startswith("DNS:")] + [p[11:] for p in parts if p.startswith("IP Address:")]
+
+
+def _san(name):
+    """A subjectAltName entry: an IP address as one (the netboot app's LAN address), else a DNS name."""
+    import ipaddress
+    try:
+        return "IP:%s" % ipaddress.ip_address(name)
+    except ValueError:
+        return "DNS:%s" % name
 
 
 def ca_permitted(pem):
@@ -216,7 +226,8 @@ def _ensure_host_cert(ca_dir, hostname, days=CERT_DAYS, ca_days=DAYS, name_const
 def _ensure_names_cert(ca_dir, label, names, days=CERT_DAYS, ca_days=DAYS, name_constraints=(), own=False):
     """(privkey.pem, fullchain.pem) for exactly these names, kept under hosts/<label>: reused
     while they exist, cover the names and are not to be renewed yet (kept). For names that are
-    not a machine's own, like the addresses of its hidden services. `own`: signed by itself,
+    not a machine's own, like the addresses of its hidden services, or an IP address (the
+    netboot app's LAN address, which the installers ask for by address). `own`: signed by itself,
     not by the fleet's CA (a CA limited to the fleet's names cannot vouch for others)."""
     names = sorted(set(names))
     if not names:
@@ -230,7 +241,7 @@ def _ensure_names_cert(ca_dir, label, names, days=CERT_DAYS, ca_days=DAYS, name_
         util.say("making a certificate of its own for %s" % ", ".join(names))
         _openssl(["req", "-x509", "-newkey", "rsa:4096", "-nodes", "-days", str(max(days, 3650)), "-sha256",
                   "-subj", "/C=NZ/ST=kiwi/L=kiwi/O=kiwi/OU=kiwi/CN=%s" % label,
-                  "-addext", "subjectAltName=%s" % ",".join("DNS:" + n for n in names),
+                  "-addext", "subjectAltName=%s" % ",".join(_san(n) for n in names),
                   "-keyout", key + ".tmp", "-out", full])
         os.chmod(key + ".tmp", 0o600)
         os.replace(key + ".tmp", key)
@@ -245,7 +256,7 @@ def _ensure_names_cert(ca_dir, label, names, days=CERT_DAYS, ca_days=DAYS, name_
     csr, ext = os.path.join(d, "request.csr"), os.path.join(d, "ext.cnf")
     util.write_text(ext, "authorityKeyIdentifier=keyid,issuer\nbasicConstraints=CA:FALSE\n"
                          "keyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n"
-                         "subjectAltName=%s\n" % ",".join("DNS:" + n for n in names))
+                         "subjectAltName=%s\n" % ",".join(_san(n) for n in names))
     _openssl(["genrsa", "-out", key + ".tmp", "4096"])
     os.chmod(key + ".tmp", 0o600)
     os.replace(key + ".tmp", key)

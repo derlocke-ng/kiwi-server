@@ -8,7 +8,7 @@ what is wrong; the app shows that and decides nothing of its own.
 """
 import re
 import time
-from . import firmware, util
+from . import atrest, firmware, util
 
 MARK = "--- kiwi-facts ---"
 
@@ -19,6 +19,15 @@ HUMAN = ("v=$(head -n1 /etc/kiwi-server/stack.env 2>/dev/null | sed -n 's/^# wri
          "sed 's/^/  /' /var/lib/kiwi-server/role.failed; fi; "
          "echo \"uptime: $(uptime -p 2>/dev/null || uptime)\"; "
          "if [ -x /usr/local/bin/kiwi-stack ]; then kiwi-stack status 2>&1 || true; else echo 'no stack'; fi")
+
+# its disk: the one that holds /var/lib (not just the first LUKS device of the machine: a plain system disk beside
+# an encrypted data disk is plain), in LUKS with how many Clevis bindings (ram, none); its swap (ok, plain WHERE)
+DISK = atrest.HOLDS + r"""case $kiwi_disk in
+    ram|none) kv luks "$kiwi_disk" ;;
+    *) kv luks "$(clevis luks list -d "$kiwi_disk" 2>/dev/null | grep -c .)" ;;
+esac
+kv swap "$kiwi_swap"
+"""
 
 PROBE = r"""
 kv() { printf '%s=%s\n' "$1" "$2"; }
@@ -79,12 +88,7 @@ kv failed "$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1
 # bootupd holds the bootloader back when Secure Boot's db lacks Microsoft's 2023 UEFI CA (23 Nov 2026)
 kv secureboot_ca "$(systemctl is-failed -q bootloader-update.service 2>/dev/null && journalctl -b -u bootloader-update.service -o cat 2>/dev/null | grep -q 'UEFI CA 2023' && echo missing)"
 """ + firmware.PROBE + r"""kv kiwi_units "$(systemctl list-units --all --no-legend --plain --type=service 'kiwi-*' 2>/dev/null | awk '{print $1":"$3":"$4}' | tr '\n' ' ')"
-luks=$(blkid -c /dev/null -t TYPE=crypto_LUKS -o device 2>/dev/null | head -n 1)
-if [ -n "$luks" ]; then kv luks "$(clevis luks list -d "$luks" 2>/dev/null | wc -l)"
-elif grep -q 'coreos.liveiso=' /proc/cmdline 2>/dev/null || [ "$(findmnt -n -o FSTYPE / 2>/dev/null)" = tmpfs ]; then
-  kv luks ram       # in RAM only (a live system): no disk holds anything
-else kv luks none; fi
-# the data disks kiwi-server mounts (fleet.yaml mounts) that are not in LUKS
+""" + DISK + r"""# the data disks kiwi-server mounts (fleet.yaml mounts) that are not in LUKS
 kv plaindata "$(sed -n '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/p' /etc/fstab 2>/dev/null | grep -v '^#' | grep -vc '^/dev/mapper/kiwi-data')"
 if [ -f /etc/kiwi-server/stack.env ]; then
     # shellcheck disable=SC1091
@@ -475,6 +479,8 @@ def parse(data, local_now=None):
     if raw.get("luks"):
         out["encryption"] = (raw["luks"] if raw["luks"] in ("none", "ram")
                              else ("bound" if _int(raw["luks"]) else "key"))
+    if raw.get("swap"):                 # ok, or "plain WHERE": memory can land on a disk in the clear there
+        out["swap"] = raw["swap"][:200]
     if raw.get("vpn"):
         container = next((s for s in services if s["name"] == raw["vpn"]), None)
         out["tunnel"] = {"container": raw["vpn"], "running": bool(container and container["running"]),

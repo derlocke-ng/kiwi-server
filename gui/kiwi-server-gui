@@ -2041,7 +2041,7 @@ class FederationDialog(Area):
             fh.write(text)
         self.close()
         # (as a page the window's bar says which machines wait for an apply, once the look has seen it)
-        self.win.toast("Saved" if self.as_page else "Saved — apply the master and the nodes")
+        self.win.toast("Saved" if self.as_page else "Saved — not applied yet on the master and the nodes")
 
     def save_ca(self, name):
         path = self.win.doc.path
@@ -2348,7 +2348,7 @@ class AccessDialog(Area):
                         self.win.alert("No new address", ((err or out).strip().replace("error: ", "").splitlines() or ["?"])[-1])
                     else:
                         row.set_subtitle(found.group(1))
-                        self.win.toast("%s: new address; apply %s for it to take effect" % (what, what.partition(".")[2]))
+                        self.win.toast("%s: new address, not applied yet on %s" % (what, what.partition(".")[2]))
                     return False
                 GLib.idle_add(done)
             threading.Thread(target=work, daemon=True).start()
@@ -2418,7 +2418,7 @@ class AccessDialog(Area):
                 self.win.select_scope(here if here is not None and self.win.is_place(here) else ":access")
                 self.win.toast("Saved")
             else:
-                self.win.toast("Saved — apply the master, and the machines whose services are named")
+                self.win.toast("Saved — not applied yet on the master and the machines whose services are named")
             return False
         threading.Thread(target=work, daemon=True).start()
 
@@ -3091,7 +3091,7 @@ class AccountsDialog(Area):
                 else:
                     b = Gtk.Button(label="Enable single sign-on", valign=Gtk.Align.CENTER)
                     b.connect("clicked", lambda _b, h=host, mod=m, l=label: self.act(
-                        ["connect", h, mod], "%s on %s has single sign-on: apply %s now" % (l, h, h)))
+                        ["connect", h, mod], "%s on %s has single sign-on, not applied yet on %s" % (l, h, h)))
                     row.add_suffix(b)
                 g.add(row)
             page.add(g)
@@ -4032,6 +4032,8 @@ def flow(children, most):
     return box
 
 
+# Apply when nothing is pending: still there, said as what it is for
+APPLY_AGAIN = "Sets it up again the way the settings say; only needed after a repair."
 # the kill switch's modes in words (the owner, 8 Dec 2026); the files keep full, network, off
 KILLSWITCH_WORDS = {"full": "Full tunnel", "network": "Split tunnel", "off": "Off"}
 
@@ -6608,6 +6610,7 @@ class Window(Adw.ApplicationWindow):
         self.status = {}          # `list --porcelain` by host: what the fleet file and the output say
         self.fleet_info = {}      # the same answer's domain, mesh and master
         self.live = {}            # `status --porcelain` by host: what the machines say
+        self.saved_at = {}        # machine -> when a save here changed its own settings (apply_pending)
         self.computer_reports = None    # people's computers by name, as the control node last heard of them (None: not asked)
         self.computer_why = ""          # why there is no such answer
         self.open_computer = None       # the computer whose entry under Devices opens next
@@ -6647,6 +6650,7 @@ class Window(Adw.ApplicationWindow):
                          ("build-host", lambda: self.confirm_build(self.current_scope)),
                          ("status-host", self.show_status), ("script-host", self.show_script),
                          ("plan-host", self.preview_host), ("update-all", self.update_all),
+                         ("apply-host", lambda: self.is_host() and self.confirm_apply(self.current_scope)),
                          ("stack-host", self.show_stack), ("folder-host", self.open_folder),
                          ("remove-host", self.remove_host_dialog),
                          ("access", lambda: self.doc.path and self.select_scope(":access")), ("take-in", self.take_in_dialog),
@@ -6877,14 +6881,17 @@ class Window(Adw.ApplicationWindow):
         section.append_submenu("Inspect", look)
         host_menu.append_section(None, section)
         section = Gio.Menu()
+        section.append("Apply again…", "win.apply-host")
         section.append("Rebuild…", "win.rebuild-host")
         section.append("Remove…", "win.remove-host")
         host_menu.append_section(None, section)
         self.b_more = Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=host_menu, tooltip_text="More for this machine",
                                      visible=False)
         self.content_hb.pack_end(self.b_more)
+        # Apply in the header only when the machine has something not applied (apply_pending); else "Apply again"
+        # in its menu and in its Actions (the owner, 8 Dec 2026: "WHY ALWAYS APPLY?")
         self.b_apply = Gtk.Button(label="Apply", visible=False,
-                                  tooltip_text="Send the role script to the running machine over SSH and run it")
+                                  tooltip_text="Sets it up the way its settings say now: its changes are not applied yet")
         self.b_apply.add_css_class("suggested-action")
         self.b_apply.connect("clicked", lambda *_: self.confirm_apply(self.current_scope))
         self.content_hb.pack_end(self.b_apply)
@@ -7372,6 +7379,7 @@ class Window(Adw.ApplicationWindow):
             # come: emptied, every page stood without its groups, states and counts for that moment, and a page
             # made in it (Devices after a computer was added) kept the gap: no "Who is it for?"
             self.status, self.fleet_info, self.live, self.last_seen, self.store = {}, {}, {}, {}, {}
+            self.saved_at = {}
             self.computer_reports, self.computer_why, self.open_computer = None, "", None
             self.checked = None
         else:                   # (a machine removed and added again under its name is a new one, not the one seen
@@ -7442,10 +7450,19 @@ class Window(Adw.ApplicationWindow):
             return False
         self.undo_discard = None        # (what was saved now would be undone with it)
         try:
+            with open(self.doc.path, encoding="utf-8") as fh:
+                was = (yaml.safe_load(fh) or {}).get("hosts") or {}
+        except (OSError, yaml.YAMLError, AttributeError):
+            was = {}
+        try:
             self.doc.save()
         except OSError as e:
             self.alert("Save failed", str(e))
             return False
+        now = time.time()           # a machine whose own settings changed: Apply is its call to action until applied
+        for h, block in (self.doc.data.get("hosts") or {}).items():
+            if block != (was.get(h) if isinstance(was, dict) else None):
+                self.saved_at[h] = now
         self.mark_dirty()
         self.poll()
         self.toast("Saved %s" % os.path.basename(self.doc.path))
@@ -7625,6 +7642,31 @@ class Window(Adw.ApplicationWindow):
 
     def locked(self):
         return bool(self.store.get("store")) and not self.store.get("open")
+
+    def apply_pending(self, name):
+        """What the machine has that is not applied, in a line, or "": Apply is a call to action only then (the
+        owner, 8 Dec 2026: "WHY ALWAYS APPLY?"). Its name in the listing's changed, its own settings saved here
+        after its last apply, or a machine that runs and has not been set up yet. A machine that keeps itself
+        current (it fetches what changed by itself) never has one."""
+        if not self.doc.path or self.locked() or self.keeps_itself_current(name):
+            return ""
+        st = self.status.get(name) or {}
+        if name in (self.fleet_info.get("changed") or []):
+            return "Changes not applied yet"
+        try:
+            applied = float(st.get("applied") or 0)
+        except (TypeError, ValueError):
+            applied = 0
+        if self.saved_at.get(name, 0) > applied:
+            return "Changes not applied yet"
+        if self.phase_of(name) in ("build", "install") and not self.is_new(name):
+            return "Not applied yet"
+        return ""
+
+    def keeps_itself_current(self, name):
+        """Does the machine fetch its whole role by itself (docs/design/engine.md)? Said as engine: {whole: true}
+        where the listing or the machine's status carry it."""
+        return any(((src.get(name) or {}).get("engine") or {}).get("whole") for src in (self.status, self.live))
 
     def phase_of(self, name):
         st = self.status.get(name) or {}
@@ -7936,7 +7978,7 @@ class Window(Adw.ApplicationWindow):
 
     def update_header(self):
         scope, is_host = self.current_scope, self.is_host()
-        self.b_apply.set_visible(is_host)
+        self.b_apply.set_visible(is_host and bool(self.apply_pending(scope)))
         self.b_more.set_visible(is_host)
         self.b_back.set_visible((is_host or bool(self.desk_of(scope))) and not self.compact)
         self.b_refresh.set_visible(bool(self.doc.path))
@@ -8202,7 +8244,7 @@ class Window(Adw.ApplicationWindow):
         for label, tip, then, style in (
                 ("Check now", "A status check of the ticked machines", self.poll, None),
                 ("Preview", "Shows what Apply would change on the ticked machines. Changes nothing.", self.preview_ticked, None),
-                ("Apply", "Sets the ticked machines up the way the settings say now", self.apply_ticked, "suggested-action")):
+                ("Apply", "Sets the ticked machines up the way the settings say now", self.apply_ticked, None)):
             b = Gtk.Button(label=label, tooltip_text=tip, css_classes=[style] if style else [])
             b.connect("clicked", lambda _b, then=then: then())
             self.m_bar.append(b)
@@ -8769,6 +8811,11 @@ class Window(Adw.ApplicationWindow):
         self.m_bar_label.set_css_classes(["heading"] if said else ["dim-label"])
         for b in self.m_bar_buttons:
             b.set_sensitive(bool(n))
+        pending = any(self.apply_pending(h) for h in self.ticked)
+        self.m_bar_buttons[-1].set_label("Apply" if pending or not n else "Apply again")
+        self.m_bar_buttons[-1].set_tooltip_text("Sets the ticked machines up the way the settings say now" if pending or not n
+                                                else APPLY_AGAIN)
+        (self.m_bar_buttons[-1].add_css_class if pending else self.m_bar_buttons[-1].remove_css_class)("suggested-action")
         for b in getattr(self, "m_desk_buttons", []):
             b.set_visible(bool(d))
 
@@ -9354,6 +9401,10 @@ class Window(Adw.ApplicationWindow):
         story = self.story_of(name)
         if story:
             col.append(Gtk.Label(label=story, xalign=0, wrap=True, margin_top=2))
+        pending = self.apply_pending(name)
+        self.b_apply.set_visible(bool(pending))     # (the listing came again: the header says the same)
+        if pending:
+            col.append(Gtk.Label(label=pending, xalign=0, wrap=True, margin_top=2, css_classes=["warning", "heading"]))
         chips = [] if self.locked() else machine_chips(self.phase_of(name), st.get("modules"), f, st.get("applied"))
         if chips:                       # the page's chips: one look at the machine, part by part
             line = Gtk.Box(spacing=6, margin_top=4)
@@ -9368,8 +9419,11 @@ class Window(Adw.ApplicationWindow):
         g = Adw.PreferencesGroup(title="Actions")
         self.go_row(g, "Check now", "A status check of the machine. Changes nothing.", "Check", self.refresh)
         self.go_row(g, "Preview", "Shows what Apply would change. Changes nothing.", "Preview", self.preview_host)
-        self.go_row(g, "Apply", "Sets it up the way its settings say now. Apps that changed restart for a moment.",
-                    "Apply", lambda: self.confirm_apply(name))
+        if self.apply_pending(name):
+            self.go_row(g, "Apply", "%s; apps that changed restart for a moment." % self.apply_pending(name),
+                        "Apply", lambda: self.confirm_apply(name), "suggested-action")
+        else:
+            self.go_row(g, "Apply again", APPLY_AGAIN, "Apply again…", lambda: self.confirm_apply(name))
         fw = self.firmware_of(name)
         if live and live.get("ok") and fw:  # fwupd offers firmware updates there (firmware.py): asks first, with them
             self.go_row(g, "Install firmware updates", "fwupd, the firmware updater, offers %s. %s" % (fw["list"], fw["restart"]),
@@ -10285,7 +10339,7 @@ class Window(Adw.ApplicationWindow):
             self.lookup_action(name).set_enabled(ok)
         self.lookup_action("update-all").set_enabled(ok)
         for name in ("render-host", "build-host", "status-host", "script-host", "stack-host", "folder-host", "plan-host",
-                     "rebuild-host"):
+                     "rebuild-host", "apply-host"):
             self.lookup_action(name).set_enabled(ok and host)
         self.lookup_action("remove-host").set_enabled(host and not self.busy)
         self.lookup_action("refresh").set_enabled(bool(self.doc.path))

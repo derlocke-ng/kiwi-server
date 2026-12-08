@@ -28,6 +28,29 @@ def close_all(win):
         d.force_close()
 
 
+def apply_shots(win, calm, pending):
+    """A machine with nothing to apply and one whose changes are not applied yet (the owner, 8 Dec 2026: "WHY
+    ALWAYS APPLY?"): its view, and the window's foot. KIWI_SHOTS_TAG (before/after) goes into the names."""
+    tag = os.environ.get("KIWI_SHOTS_TAG", "after")
+    was = list(win.fleet_info.get("changed") or [])
+    for number, name, changed in (("40", calm, []), ("41", pending, [pending])):
+        win.fleet_info["changed"] = changed
+        win.update_changes()
+        win.select_scope(":machines")
+        yield 300
+        win.select_scope(name)
+        win.host_stack.set_visible_child_name("overview")
+        yield from settled(900)
+        yield from shot("%s-apply-%s-%s" % (number, tag, "nothing-pending" if not changed else "change-pending"), win)
+    win.b_more.popup()
+    yield 600
+    yield from shot("42-apply-%s-machine-menu" % tag, win, win.b_more.get_popover())
+    win.b_more.popdown()
+    win.fleet_info["changed"] = was
+    win.update_changes()
+    yield 300
+
+
 def script(win):
     yield 1200
     win.open_path(FLEET, sync=False)
@@ -39,6 +62,9 @@ def script(win):
     yield from settled()
     hosts = list(win.doc.hosts())
     node = "papaya" if "papaya" in hosts else next(h for h in hosts if win.group_of(h) == "Nodes")
+    yield from apply_shots(win, node, next((h for h in ("quince", "lime") if h in hosts and h != node), hosts[-1]))
+    if os.environ.get("KIWI_SHOTS_ONLY") == "apply":
+        return
 
     win.select_scope(gui.FLEET)                                   # Home: the network's overview
     yield from settled(1200)

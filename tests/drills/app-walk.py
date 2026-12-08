@@ -347,6 +347,26 @@ def script(win):
     yield from settled(400)
     win.host_stack.set_visible_child_name("overview")
 
+    # Apply is a call to action only when the machine has something not applied (the owner, 8 Dec 2026: "WHY
+    # ALWAYS APPLY?"): the header's Apply and a suggested Apply in its Actions then, else Apply again there
+    if not FRESH:
+        at("Apply only when something is not applied")
+        for changed in ([], [node]):
+            win.fleet_info["changed"] = changed
+            win.update_changes()
+            win.select_scope(":machines")
+            yield 200
+            win.select_scope(node)
+            yield from settled(500)
+            rows = [x.get_title() for x in walk(win.host_columns["overview"].widget) if isinstance(x, Adw.ActionRow)]
+            want = ("Apply" in rows, "Apply again" in rows, win.b_apply.get_visible())
+            if want != ((True, False, True) if changed else (False, True, False)):
+                raise RuntimeError("Apply with %s not applied: Apply %s, Apply again %s, the header's Apply %s"
+                                   % (changed or "nothing", *want))
+        win.fleet_info["changed"] = []
+        win.update_changes()
+        yield 200
+
     if FRESH:           # Access rules with something to switch (the made-up network's file cannot be read by the real command)
         at("Access rules: a change, and the window's bar")
         win.select_scope(":access")

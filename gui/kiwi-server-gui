@@ -382,7 +382,7 @@ def start_agent(cli):
         return
     try:
         subprocess.Popen([cli, "agent", "--parent", str(os.getpid())], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True, env=cli_env())
+                         stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError:
         pass
 
@@ -391,7 +391,7 @@ def run_cli(cli, args, timeout=120, input=None):
     """(exit status, stdout, stderr). stderr is a Said: what was said, and in its .names the names of what
     happened (cli_env), for told()."""
     if input is None and agent_reads(list(args)):
-        got = agent_ask({"argv": [str(a) for a in args]}, timeout)
+        got = agent_ask({"argv": [str(a) for a in args], "names": True}, timeout)
         if got and "rc" in got:
             return got["rc"], got.get("out", ""), split_names(got.get("err", ""))
     else:
@@ -10187,7 +10187,7 @@ class Window(Adw.ApplicationWindow):
 
         def worker():
             GLib.idle_add(self.append_log, "\n$ %s\n" % " ".join(shlex.quote(c) for c in cmd))
-            rc, lines, names, sign_in = 1, [], [], False
+            rc, lines, names, sign_in, sign_in_named = 1, [], [], False, False
             try:
                 proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=cli_env(),
                                         stdin=subprocess.PIPE if secret is not None else subprocess.DEVNULL, start_new_session=True)
@@ -10199,17 +10199,16 @@ class Window(Adw.ApplicationWindow):
                     if line.startswith(NAME_LINES):         # a name of what happened: for the app, not the output
                         name = line.split(": ", 1)[1].strip()
                         names.append((len(lines), name))
-                        sign_in = sign_in or name == "sign-in-page"
+                        sign_in_named = sign_in_named or name == "sign-in-page"    # its link is the next https line
                         continue
                     lines.append(line)
                     GLib.idle_add(self.append_log, line)
                     # a hoster's sign-in ("Open this page and sign in to netcup:" and its link on the next
                     # line): nobody reads the closed output, so the page is opened, as the wizard does
-                    if sign_in and line.strip().startswith("https://"):
+                    if (sign_in or sign_in_named) and line.strip().startswith("https://"):
                         GLib.idle_add(self.open_sign_in, line.strip())
-                        sign_in = False
-                    elif not names:         # a kiwi-server that says no names: by its sentence
-                        sign_in = line.startswith("Open this page and sign in to ")
+                        sign_in_named = False
+                    sign_in = line.startswith("Open this page and sign in to ")
                     if self.jobs and self._job_steps and re.match(r":: \S+: applied\s*$", line):
                         GLib.idle_add(self.jobs.step)
                 rc = proc.wait()

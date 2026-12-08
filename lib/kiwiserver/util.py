@@ -75,19 +75,23 @@ def said(text, names=()):
     return out
 
 
-def told(names, text, name, *phrases):
-    """Did kiwi-server say `name` (one, or a tuple of them)? By its names (`names`: a Said, or a list)
-    when it gave any. One that gave none (an older kiwi-server, or an error that has no name) is
-    judged as before: by the phrases of its sentence in `text`."""
-    names = tuple(getattr(names, "names", names) or ())
+def told(what, text, name, *phrases):
+    """Did kiwi-server say `name` (one, or a tuple of them)? Yes when it gave that name, or when its
+    sentence has one of the phrases the caller searched for before names: an older kiwi-server gives
+    no names, and every decision taken by the sentence stays as it was. `what`: a Said, a text that
+    may hold name lines, or a list of names; `text`: where the phrases are looked for."""
+    if isinstance(what, Said):
+        names = what.names
+    elif isinstance(what, str):
+        names = said(what).names
+    else:
+        names = tuple(what or ())
     wanted = (name,) if isinstance(name, str) else tuple(name)
-    if names:
-        return any(n in names for n in wanted)
-    return any(p in (text or "") for p in phrases)
+    return any(n in names for n in wanted) or any(p in str(text or "") for p in phrases)
 
 
 def named(e, name, *phrases):
-    """Is the error `e` the one called `name` (or one of a tuple)? One without a name: by the phrases."""
+    """Is the error `e` the one called `name` (or one of a tuple), or does its sentence have a phrase?"""
     return told((error_name(e),) if error_name(e) else (), str(e), name, *phrases)
 
 

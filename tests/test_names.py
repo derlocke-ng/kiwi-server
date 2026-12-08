@@ -53,36 +53,81 @@ hosts:
 """ % KEY
 
 
-def used_names():
-    """{name: where} of every name the app and the page decide by: the app's told(said, text, NAME, …)
-    and the library's util.told(said, text, NAME, …) and util.named(e, NAME, …)."""
-    found = {}
-
-    def take(node, where):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            found.setdefault(node.value, where)
-        elif isinstance(node, ast.Tuple):
-            for x in node.elts:
-                take(x, where)
-
-    files = [os.path.join(ROOT, "gui", "kiwi-server-gui")] + sorted(glob.glob(os.path.join(ROOT, "lib", "kiwiserver", "*.py")))
+def sources():
+    """(path, tree) of the app and every module of the library, targets/ included."""
+    files = [os.path.join(ROOT, "gui", "kiwi-server-gui")] + sorted(
+        glob.glob(os.path.join(ROOT, "lib", "kiwiserver", "**", "*.py"), recursive=True))
     for path in files:
         with open(path, encoding="utf-8") as f:
-            tree = ast.parse(f.read(), path)
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            fn = node.func
-            name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else ""
-            at = {"told": 2, "named": 1}.get(name)
-            if at is None or len(node.args) <= at:
-                continue
-            if isinstance(fn, ast.Attribute) and not (isinstance(fn.value, ast.Name) and fn.value.id == "util"):
-                continue
-            if path.endswith("util.py"):
-                continue            # (their own definitions)
-            take(node.args[at], "%s:%d" % (os.path.relpath(path, ROOT), node.lineno))
+            yield os.path.relpath(path, ROOT), ast.parse(f.read(), path)
+
+
+def producers(tree):
+    """The calls that give a name: util.NamedError(NAME, …), util.tell(NAME, …), util.say(MSG, NAME),
+    util.warn(MSG, NAME), as (call, the argument that is the name)."""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        if isinstance(fn, ast.Name) and fn.id == "NamedError":
+            at = 0
+        elif isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) and fn.value.id == "util":
+            at = {"NamedError": 0, "tell": 0, "say": 1, "warn": 1}.get(fn.attr)    # (not a module's own say or warn)
+        else:
+            continue
+        if at is None:
+            continue
+        arg = node.args[at] if len(node.args) > at else next((k.value for k in node.keywords if k.arg == "name"), None)
+        if arg is not None:
+            yield node, arg
+
+
+def names_in(node):
+    """The names a constant, a tuple of them or an `a if c else b` holds."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return {node.value}
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return set().union(*(names_in(x) for x in node.elts)) if node.elts else set()
+    if isinstance(node, ast.IfExp):
+        return names_in(node.body) | names_in(node.orelse)
+    return set()
+
+
+def given_names():
+    """{name: where}: every name kiwi-server gives (lib/kiwiserver, targets/ included)."""
+    found = {}
+    for path, tree in sources():
+        if not path.startswith("lib/"):
+            continue
+        for node, arg in producers(tree):
+            for n in names_in(arg):
+                found.setdefault(n, "%s:%d" % (path, node.lineno))
     return found
+
+
+def used_names():
+    """{name: where} of every name the app and the page decide by: any string in their code, wherever it
+    stands (told(…), named(…), `name == "…"`, a variable), that is a name kiwi-server gives, outside the
+    calls that give it. And {name: where} of the names in told()/named() that kiwi-server never gives."""
+    given = given_names()
+    used, unknown = {}, {}
+    for path, tree in sources():
+        if path.endswith("kiwiserver/util.py"):
+            continue                # (the protocol's own definitions and examples)
+        skip = {id(x) for node, _arg in producers(tree) for x in ast.walk(node)}
+        for node in ast.walk(tree):
+            if id(node) in skip:
+                continue
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in given:
+                used.setdefault(node.value, "%s:%d" % (path, node.lineno))
+            if isinstance(node, ast.Call):
+                fn = node.func
+                name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else ""
+                at = {"told": 2, "named": 1}.get(name)
+                if at is not None and len(node.args) > at:
+                    for n in names_in(node.args[at]) - set(given):
+                        unknown.setdefault(n, "%s:%d" % (path, node.lineno))
+    return used, unknown
 
 
 class TestNames(unittest.TestCase):
@@ -117,9 +162,10 @@ class TestNames(unittest.TestCase):
     # ---- the protocol --------------------------------------------------------------------------
 
     def test_every_name_used_is_made_to_happen(self):
-        used = used_names()
-        self.assertIn("host-key-changed", used)         # (the search finds the app's)
-        self.assertIn("no-such-device", used)           # (and the page's)
+        used, unknown = used_names()
+        for name in ("host-key-changed", "sign-in-page", "no-such-device", "tools-missing"):
+            self.assertIn(name, used)       # (the search finds the app's, its comparisons, and the page's)
+        self.assertEqual(unknown, {}, "a name decided by that kiwi-server never gives")
         missing = {n: w for n, w in used.items() if not hasattr(self, "test_" + n.replace("-", "_"))}
         self.assertEqual(missing, {}, "a name the app or the page decides by, with no test here that makes it happen")
 
@@ -138,23 +184,63 @@ class TestNames(unittest.TestCase):
             util.error(util.NamedError("x-y", "it broke"))
         self.assertEqual(raw.getvalue(), "error: it broke\nkiwi-error: x-y\n")
 
-    def test_told_by_the_name_and_by_the_sentence_without_one(self):
+    def test_told_by_the_name_or_by_the_sentence(self):
+        """Decided = the name is there, or the sentence searched before is: every old decision stays."""
         named = util.said("error: whatever it says now\nkiwi-error: store-locked\n")
         self.assertEqual((str(named), named.names), ("error: whatever it says now\n", ("store-locked",)))
-        self.assertTrue(util.told(named, named, "store-locked", "is locked"))
+        self.assertTrue(util.told(named, named, "store-locked", "is locked"))          # reworded: the name
         self.assertTrue(util.told(named, named, ("key-has-password", "store-locked")))
-        # a name decides: the sentence is not searched then
-        self.assertFalse(util.told(util.said("error: it is locked\nkiwi-error: other\n"), "it is locked", "store-locked", "is locked"))
-        # an older kiwi-server, or an error without a name: the sentence, as before
+        # another name beside an error without one (a job's last lines): its sentence still counts
+        other = util.said("error: plum does not answer\nkiwi-error: other\n")
+        self.assertTrue(util.told(other, other, "not-answering-yet", "does not answer"))
+        self.assertFalse(util.told(other, other, "not-answering-yet", "is locked"))
+        # an older kiwi-server: the sentence, as before
         old = util.said("error: the secret store is locked: kiwi-server secrets unlock\n")
         self.assertEqual(old.names, ())
         self.assertTrue(util.told(old, old, "store-locked", "is locked"))
         self.assertFalse(util.told(old, old, "store-locked", "has a password"))
+        # a plain string (a Said is one no more after strip, + or replace): its name lines, and the sentence
+        self.assertTrue(util.told("error: x already", "error: x already", "source-unchanged", " already"))
+        self.assertTrue(util.told("error: reworded\nkiwi-note: source-unchanged\n", "reworded", "source-unchanged", " already"))
+        self.assertFalse(util.told("error: reworded", "error: reworded", "source-unchanged", " already"))
+        self.assertTrue(util.told(["store-locked"], "", "store-locked"))
         self.assertTrue(util.named(KiwiError("the store is locked"), "store-locked", "is locked"))
-        self.assertFalse(util.named(util.NamedError("other", "the store is locked"), "store-locked", "is locked"))
+        self.assertTrue(util.named(util.NamedError("store-locked", "reworded"), "store-locked", "is locked"))
+        self.assertFalse(util.named(util.NamedError("other", "reworded"), "store-locked", "is locked"))
         e = util.NamedError("store-locked", "x")
         self.assertIsInstance(e, KiwiError)
         self.assertEqual((str(e), util.error_name(e), util.error_name(KiwiError("x"))), ("x", "store-locked", None))
+
+    def test_a_job_that_ends_says_its_names_and_its_sentence(self):
+        """The app's end of a job (after_spawn) decides by told(): `next --set-up` failing with an error
+        without a name ("does not answer") is tried again even when another name is in its last lines."""
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui"), encoding="utf-8") as f:
+            app = f.read()
+        end = app.split("    def after_spawn(", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn('told(said, said, "not-answering-yet", "does not answer")', end)
+        self.assertIn('told(said, said, "tools-missing", "kiwi-server toolchain build")', end)
+        said = util.said("error: plum does not answer at 192.168.1.5 yet\nerror: failed: plum\nkiwi-error: store-locked\n")
+        self.assertTrue(util.told(said, said, "not-answering-yet", "does not answer"))
+
+    def test_the_agent_gives_names_only_to_who_asks(self):
+        """The resident kiwi-server answers every app of the session on one socket: one that did not ask
+        for names (an older one) gets no name lines, which it would show as what went wrong."""
+        from kiwiserver import agent as agentmod
+
+        def main(argv):
+            util.error(util.NamedError("store-locked", "the secret store is locked"))
+            return 1
+        a = agentmod.Agent()
+        a.cli = types.SimpleNamespace(main=main)
+        with mock.patch.dict(os.environ):
+            os.environ.pop(util.NAMES_ASKED, None)
+            plain = a.answer({"argv": ["version"]})
+            asked = a.answer({"argv": ["version"], "names": True})
+            self.assertNotIn(util.NAMES_ASKED, os.environ)          # (as it was, after)
+        self.assertEqual((plain["rc"], plain["err"]), (1, "error: the secret store is locked\n"))
+        self.assertEqual(asked["err"], "error: the secret store is locked\nkiwi-error: store-locked\n")
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui"), encoding="utf-8") as f:
+            self.assertIn('"names": True', f.read().split("def run_cli(", 1)[1].split("\ndef ", 1)[0])
 
     def test_the_app_asks_for_names_and_shows_none(self):
         """The app's runners start kiwi-server with KIWI_NAMES=1 and take the name lines out of what they show."""
@@ -275,6 +361,22 @@ class TestNames(unittest.TestCase):
             self.assertEqual(self.raised(tc.argv_for, ["butane", "x.bu"]), "tools-missing")
         with mock.patch.object(util, "which", lambda t: None), mock.patch.object(Toolchain, "runtime", lambda self: None):
             self.assertIsNone(self.raised(tc.argv_for, ["butane", "x.bu"]))      # no podman: building them would not help
+
+    def test_tools_missing_through_build(self):
+        """build of a Debian machine without curl and xorriso here, and no toolchain image: the error each
+        machine says carries the name (the app offers to build the tools)."""
+        with open(self.path) as f:
+            text = f.read()
+        with open(self.path, "w") as f:
+            f.write(text.replace("  sh3:\n    role: node\n", "  sh3:\n    role: node\n    target: debian\n", 1))
+        with mock.patch.object(util, "which", lambda t: None), mock.patch.object(Toolchain, "runtime", lambda self: "podman"), \
+                mock.patch.object(Toolchain, "image_present", lambda self: False), \
+                mock.patch.dict(os.environ, {"KIWI_SERVER_CACHE": os.path.join(self.tmp, "cache"),
+                                             "KIWI_MEDIA_DIR": os.path.join(self.tmp, "media")}):
+            rc, out, err = self.run_cli("build", self.path, "sh3")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("tools-missing", err.names, out + err)
+        self.assertIn("kiwi-server toolchain build", err)
 
     def test_unsigned_copy(self):
         self.assertEqual(self.raised(backup.check_signature, {}, "AGE-SECRET-KEY-1X"), "unsigned-copy")

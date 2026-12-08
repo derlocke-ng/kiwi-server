@@ -5757,7 +5757,7 @@ def _render_or_build(args, build):
                 util.warn("%s: %s" % (h.name, w))
         except KiwiError as e:
             failed.append(h.name)
-            print("error: %s" % e, file=sys.stderr)
+            util.error(e)       # with its name (the app offers to build the tools for tools-missing)
     if failed:
         raise KiwiError("failed: %s" % ", ".join(failed))
     if offline:

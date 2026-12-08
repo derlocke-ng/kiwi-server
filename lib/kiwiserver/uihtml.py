@@ -358,7 +358,7 @@ textarea{padding:6px 9px}
 .adw-col{display:flex;flex-direction:column;gap:24px}
 .shell main.adw-main{max-width:none;padding:18px 14px 30px}.adw-main>.adw-clamp{width:var(--clamp,100%);max-width:1012px;margin:0 auto}
 /* a group: AdwPreferencesGroup: its title bold, its description dimmed, 12 px above its boxed list */
-.adw-group{display:flex;flex-direction:column;gap:12px}.adw-gh{display:flex;align-items:flex-end;gap:6px}.adw-gh:has(.adw-hbtn){align-items:center}
+.adw-group{display:flex;flex-direction:column;gap:12px}.adw-gh{display:flex;align-items:center;gap:6px}.adw-hs>details.adw-help{height:22px}
 .adw-gl{flex:1;display:flex;flex-direction:column;gap:6px;min-width:0}.adw-desc{margin:0}
 .boxed-list{background:var(--adw-card);border-radius:12px;box-shadow:0 0 0 1px rgb(0 0 6/3%),0 1px 3px 1px rgb(0 0 6/7%),0 2px 6px 2px rgb(0 0 6/3%)}
 .boxed-list>.adw-row+.adw-row{border-top:1px solid var(--adw-shade)}

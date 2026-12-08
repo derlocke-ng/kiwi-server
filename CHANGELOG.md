@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **More of the page for Kiwi (the Android app), as JSON on the page's own functions.** `GET /api/store` says what
+  *Rekey to hybrid* would do (`can`, `why`, `join_again`; the controller asking keeps its access). A machine's
+  *History* and the *Audit log* with their filters: `GET /api/machines/{name}/history?show=` (`own_answered`: false
+  when the machine did not answer) and `GET /api/timeline?show=`; `/api/activity` stays. Controllers' forms:
+  `POST /api/control/password` (the control page's password, the form's checks), `GET`/`POST /api/sshca` and
+  `POST /api/sshca/sign` (`{certificate, days}`), and `POST /api/store/lock` (*Close the secret store now*). A
+  change needs a controller's token and is written in the audit log under that controller; a read takes the page's
+  login too. Passwords go into no log, audit line or answer.
+- **Rekey to hybrid no longer says the Kiwi app cannot join again.** Since kiwi-app 0.1.113 it makes a key of the
+  secret store's kind, a hybrid one included, and joins again with a controller invite like any controller; the
+  page, Kiwi Server and docs/security.md say so.
 - **Kiwi (the Android app) can remove a desktop and link a network by its link file**, on the page's own functions:
   `DELETE /api/desktops/{name}` is a desktop's *Remove…*; `POST /api/federation/invite` gives this network's link
   file as *Download link file* does, and `POST /api/federation/accept` takes the other network's as *Link network*

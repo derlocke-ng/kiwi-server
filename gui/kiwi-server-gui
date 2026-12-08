@@ -3403,8 +3403,8 @@ class LockDialog(Adw.Dialog):
                  "shut while either holds.",
                  "You get a new recovery key to keep offline. The old one opens only the network backups made before."]
         if plan.get("join_again"):
-            lines.append("These can no longer open the network and join again as controller with a controller invite: %s. The Kiwi app on a phone "
-                         "makes classic keys only and cannot join again yet." % ", ".join(plan["join_again"]))
+            lines.append("These can no longer open the network and join again as controller with a controller invite: %s. On a phone, the Kiwi app "
+                         "joins again the same way." % ", ".join(plan["join_again"]))
         else:
             lines.append("No other controller has to join again.")
         if plan.get("through") == "control node":

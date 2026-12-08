@@ -6,7 +6,7 @@ A second machine that takes over from the master when the master is gone. Step 6
 ## What it is
 
 The same master on a second machine: the same role, stack, settings and WireGuard identity
-(the server's WireGuard key and every VPN peer, as the network data keeps them in
+(the server's WireGuard key and everything on its VPN, as the network data keeps them in
 `secrets/wg-easy/`). Its disk, its address and its NBDE settings (which Tang servers unlock its
 disk) are its own. In the fleet file it is a block of the master:
 
@@ -26,7 +26,7 @@ address 10.10.0.1, same secrets). An apply of the master applies its standby mas
 
 ## How the network moves over
 
-Both run. A VPN peer talks to the one it is pointed at; the same WireGuard key answers on both.
+Both run. A machine or device talks to the one it is pointed at; the same WireGuard key answers on both.
 
 - **Nodes** know both addresses. A node whose tunnel stays down for three minutes moves to the
   next address, and back to the first once that answers again for ten (`kiwi-master-switch`,
@@ -37,7 +37,7 @@ Both run. A VPN peer talks to the one it is pointed at; the same WireGuard key a
 
 ## Not load balancing
 
-Two masters with the same identity split the VPN: a VPN peer on one cannot reach a VPN peer on
+Two masters with the same identity split the VPN: a device on one cannot reach a device on
 the other. So a standby master is for when the master is gone, not to share the load. Two
 masters that share the load are two linked networks.
 

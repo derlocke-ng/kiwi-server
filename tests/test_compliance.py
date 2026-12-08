@@ -101,6 +101,11 @@ class TestDocuments(Base):
                 self.assertTrue(text.startswith("# "), name)
                 self.assertNotIn("\n\n\n", text, name)
             self.assertIn(blank, docs[compliance.FILES[lang]["tom"]])
+        # the machines and their apps ("part" became "app" in the word list of 8 Dec 2026)
+        self.assertEqual((compliance.FILES["en"]["lists"], compliance.FILES["de"]["lists"]),
+                         ("06-machines-and-apps.md", "06-maschinen-und-apps.md"))
+        self.assertTrue(self.make("de")["06-maschinen-und-apps.md"].startswith("# Maschinen und Apps\n"))
+        self.assertTrue(self.make("en")["06-machines-and-apps.md"].startswith("# Machines and apps\n"))
         with self.assertRaisesRegex(KiwiError, "de or en"):
             compliance.write({}, "fr")
 
@@ -123,7 +128,7 @@ class TestDocuments(Base):
             self.assertIn(who, rec)
         self.assertNotIn("smtp.example.org", rec)                      # the registrable domain only
         for title in ("Files (Nextcloud)", "Documents (Paperless)", "Photos (Immich)", "Accounts (Kanidm)",
-                      "VPN and name lookups", "Control page"):
+                      "VPN and name lookups", "Control node (kiwi-server)"):
             self.assertRegex(rec, r"### \d\. %s\n" % re.escape(title))
         self.assertIn("Faces recognised by machine learning", rec)
         self.assertIn("Deleted data stays in the backups until they are pruned; pruned, for up to 12 months.", rec)
@@ -193,7 +198,7 @@ class TestDocuments(Base):
     def test_a_network_without_personal_data_still_gets_every_document(self):
         data = {"defaults": dict(FLEET["defaults"]), "hosts": {"quince": {}}}
         for lang, nothing in (("en", "No app of this network holds personal data"),
-                              ("de", "Kein Teil dieses Netzwerks hält personenbezogene Daten")):
+                              ("de", "Keine App dieses Netzwerks hält personenbezogene Daten")):
             docs = self.make(lang, data)
             self.assertEqual(len(docs), len(compliance.DOCS))
             self.assertIn(nothing, docs[compliance.FILES[lang]["processing"]])

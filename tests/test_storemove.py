@@ -5,6 +5,7 @@ way leaves the old store as it was; a move cut off by a crash is finished or und
 computer that asks the control node and gets no answer keeps both keys until the node says how it ended
 (docs/security.md, docs/control.md)."""
 import contextlib
+import fcntl
 import hashlib
 import io
 import json
@@ -183,6 +184,10 @@ class TestStoreMove(Moves, StoreBase):
         self.assertIsNone(store.keyring_get(sid))
         self.assertFalse([f for f in os.listdir(os.path.dirname(target)) if f != "laptop.txt"])
         self.assertEqual(store.key_in_file(keyfile, True), new)        # the file opens the store again
+        with mock.patch("sys.stdin", io.StringIO("\n%s\n" % new)):           # "-": from stdin (Kiwi Server's recovery key)
+            self.assertEqual(store.key_in_file("-"), new)
+        with mock.patch("sys.stdin", io.StringIO("nothing\n")), self.assertRaisesRegex(KiwiError, "stdin holds no age secret key"):
+            store.key_in_file("-")
         st.lock()
         rc, out, err = self.run_cli("secrets", "unlock", self.f.path, "--identity", keyfile)
         self.assertEqual(rc, 0, err)
@@ -374,30 +379,54 @@ class TestStoreMove(Moves, StoreBase):
         self.assertIsNone(controlsync.move_pending(self.tmp))
 
     def test_locking_waits_for_a_move_under_way(self):
+        # In order, by events and no sleep: the move holds the store's lock and stops; locking comes to that
+        # lock and finds it held; only then the move goes on. Locking returns once the move ended (its thread
+        # may still be on its way out then: it is joined, not asked whether it is alive).
         self.needs_pq()
         self.init()
         st = store.Store.for_fleet(self.f.path)
-        inside, done, real = threading.Event(), [], store.encrypt_bytes
+        other = store.Store.for_fleet(self.f.path)          # the screen's, say
+        ram, me, journal = os.path.realpath(st.runtime()), threading.get_ident(), os.path.join(st.dir, store.JOURNAL)
+        inside, locking, done, saw = threading.Event(), threading.Event(), [], []
+        real_encrypt, real_dir_lock = store.encrypt_bytes, util.dir_lock
+        self.addCleanup(locking.set)                        # (a failure below never leaves the move waiting)
 
-        def slow(*a, **kw):
+        def encrypt(*a, **kw):          # the move, inside the store's lock: goes on once locking came to that lock
             inside.set()
-            time.sleep(1.0)
-            return real(*a, **kw)
+            if not locking.wait(30):
+                raise AssertionError("locking never came to the store's lock")
+            return real_encrypt(*a, **kw)
+
+        def dir_lock(d):                # locking, at the store's lock: held by someone? (tried and given back at once)
+            if threading.get_ident() == me and os.path.realpath(d) == ram and not locking.is_set():
+                fd = os.open(os.path.join(d, ".kiwi-lock"), os.O_RDWR)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    saw.append("free")
+                except BlockingIOError:
+                    saw.append("held")
+                finally:
+                    os.close(fd)
+                locking.set()
+            return real_dir_lock(d)
 
         def move():
             try:
                 done.append(st.move_pq({"desktop": store.keygen(True)[0]}))
             except BaseException as e:      # noqa: B036 (said in the test's failure)
                 done.append(e)
-        with mock.patch.object(store, "encrypt_bytes", slow):
+        with mock.patch.object(store, "encrypt_bytes", encrypt), mock.patch.object(util, "dir_lock", dir_lock):
             t = threading.Thread(target=move)
             t.start()
             self.assertTrue(inside.wait(30))
-            store.Store.for_fleet(self.f.path).lock()      # the screen locks, say: it waits for the move's end
-            self.assertFalse(t.is_alive())
-            t.join()
+            other.lock()                                    # the screen locks: it waits for the move's end
+            ended = (st.pq(), os.path.exists(journal))      # as locking left it
+            locking.set()                                   # (had it not waited: the checks below fail)
+            t.join(30)
+        self.assertFalse(t.is_alive())
         self.assertIsInstance(done[0], dict, done)
-        self.assertTrue(st.pq())
+        self.assertEqual(saw, ["held"])                     # locking found the move holding the lock ...
+        self.assertEqual(ended, (True, False))              # ... and went on only after the move's end
         self.assertFalse(st.is_open())
 
     def test_an_age_before_1_3_is_refused_and_nothing_changes(self):
@@ -574,18 +603,24 @@ class TestMoveThroughTheNode(Moves, StoreBase):
             if self.server.started:
                 break
             time.sleep(0.05)
+        self.assertTrue(self.server.started)
         self.assertTrue(self.c.login(PW))
         util.write_text(os.path.join(self.pc, controlsync.REMOTE), json.dumps(
             {"url": self.url, "name": "desktop", "store": self.sid}), 0o600)
         controlsync._set_stamp(self.pc, controlsync.here_digest(self.pc, "fleet.yaml"), controlsync.node_digest(self.tmp))
         self.pc_fleet = os.path.join(self.pc, "fleet.yaml")
         self.held = store.keyring_get(self.sid)
+        # the node's move, held by the test (hold_node): begun, let go, ended; requests whose answer was lost
+        self.node_in, self.node_go, self.node_out, self.lost = threading.Event(), threading.Event(), threading.Event(), []
         for name, value in (("MOVE_EVERY", 0.1),):
             patch = mock.patch.object(controlsync, name, value)
             patch.start()
             self.addCleanup(patch.stop)
 
     def tearDown(self):
+        self.node_go.set()                          # a node's move still held goes on, and a lost answer comes
+        for t in self.lost:
+            t.join(60)
         try:
             self.c.lock_store()                     # its RAM folder goes before the test's folder does
         except (KiwiError, OSError):
@@ -598,16 +633,47 @@ class TestMoveThroughTheNode(Moves, StoreBase):
                                         "--password-stdin")
         return rc, out, said + err.getvalue()
 
-    def slow_node(self, seconds, fail=None):
-        """The node's move, slower (or failing on the way): its answer outlives the computer's patience."""
-        real = self.c.store.move_pq
+    def hold_node(self, fail=None):
+        """The node's move, held once begun (the computer's id noted, the node's lock taken) until the test
+        sets node_go; then it moves, or fails on the way (`fail`). node_out: the node has said how it ended.
+        Events, no clock: a node slower than the computer's patience, however loaded the machine is."""
+        real_move, real_keys_move = self.c.store.move_pq, self.c.keys_move
 
-        def slow(*a, **kw):
-            time.sleep(seconds)
+        def move_pq(*a, **kw):
+            self.node_in.set()
+            if not self.node_go.wait(60):
+                raise AssertionError("the test never let the node's move go on")
             if fail:
                 raise fail
-            return real(*a, **kw)
-        self.c.store.move_pq = slow
+            return real_move(*a, **kw)
+
+        def keys_move(*a, **kw):
+            try:
+                return real_keys_move(*a, **kw)
+            finally:
+                self.node_out.set()
+        self.c.store.move_pq, self.c.keys_move = move_pq, keys_move
+
+    def lose_answer(self, go=False):
+        """The answer to the computer's request to move is lost: once the node has begun that move, the
+        computer is told the node does not answer, as after its timeout; the answer goes nowhere when it
+        comes. `go`: the node's move goes on then (else the test lets it go)."""
+        real = controlsync.Api.call
+
+        def call(api, method, path, body=None, timeout=None):
+            if (method, path) != ("POST", "/api/store/move"):
+                return real(api, method, path, body, timeout)
+            t = threading.Thread(target=real, args=(api, method, path, body, 300), daemon=True)
+            self.lost.append(t)
+            t.start()
+            if not self.node_in.wait(60):
+                raise AssertionError("the node never began the move")
+            if go:
+                self.node_go.set()
+            raise util.NamedError("control-node-silent", "the control node at %s does not answer: timed out" % api.u.netloc)
+        patch = mock.patch.object(controlsync.Api, "call", call)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def assert_not_moved(self):
         self.assertFalse(self.c.store.pq())
@@ -655,10 +721,11 @@ class TestMoveThroughTheNode(Moves, StoreBase):
             def task():
                 self.c.lock.acquire()
                 held.set()
-                holding.wait(10)
+                holding.wait(60)
                 self.c.lock.release()
             threading.Thread(target=task, daemon=True).start()
-            held.wait(10)
+            if not held.wait(60):
+                raise AssertionError("the task never took the node's lock")
         self.c.keys_move_begin = begin
         self.c.MOVE_WAIT = 0.3
         try:
@@ -672,24 +739,26 @@ class TestMoveThroughTheNode(Moves, StoreBase):
     def test_an_answer_that_does_not_come_is_asked_for_and_the_new_key_kept(self):
         """The request's answer lost (the computer's patience ended first): it asks by the move's id
         until the node says, and keeps the key the node moved with."""
-        self.slow_node(1.5)
+        self.hold_node()
+        self.lose_answer(go=True)
         rec = store.keygen(True)[0]
-        with mock.patch.object(controlsync, "MOVE_CALL", 0.4):
-            rc, out, err = self.move(rec)
+        rc, out, err = self.move(rec)
         self.assertEqual(rc, 0, err)
         self.assert_moved(rec)
 
     def test_a_node_that_fails_on_the_way_leaves_the_old_key(self):
-        self.slow_node(0, OSError(28, "No space left on device"))
+        self.hold_node(OSError(28, "No space left on device"))
+        self.node_go.set()
         rc, out, err = self.move(store.keygen(True)[0])
         self.assertEqual(rc, 1)
         self.assertIn("the control node failed on the way: nothing changed", err)
         self.assert_not_moved()
 
     def test_no_answer_at_all_keeps_both_keys_until_the_node_says(self):
-        self.slow_node(2.5)
+        self.hold_node()
+        self.lose_answer()
         rec = store.keygen(True)[0]
-        with mock.patch.object(controlsync, "MOVE_CALL", 0.3), mock.patch.object(controlsync, "MOVE_WAIT", 0.5):
+        with mock.patch.object(controlsync, "MOVE_WAIT", 0.5):          # it asks, the node's move held meanwhile
             rc, out, err = self.move(rec)
         self.assertEqual(rc, 1)
         self.assertIn("is not known yet", err)
@@ -700,24 +769,23 @@ class TestMoveThroughTheNode(Moves, StoreBase):
         self.assertTrue(status["move_pending"])
         plan = json.loads(self.run_cli("secrets", "move-pq", self.pc_fleet, "--porcelain")[1])
         self.assertEqual((plan["pending"], plan["can"]), (True, False))
-        for _ in range(100):
-            if self.c.store.pq():
-                break
-            time.sleep(0.1)
+        self.node_go.set()
+        self.assertTrue(self.node_out.wait(60))
+        self.assertTrue(self.c.store.pq())
         with contextlib.redirect_stderr(io.StringIO()):
             rc, out, err = self.run_cli("control", "pull", self.pc_fleet)     # the next sync settles it by itself
         self.assertEqual(rc, 0, err)
         self.assert_moved(rec)
 
     def test_asking_again_settles_a_move_whose_answer_did_not_come(self):
-        self.slow_node(1.5)
+        self.hold_node()
+        self.lose_answer()
         rec = store.keygen(True)[0]
-        with mock.patch.object(controlsync, "MOVE_CALL", 0.3), mock.patch.object(controlsync, "MOVE_WAIT", 0.3):
+        with mock.patch.object(controlsync, "MOVE_WAIT", 0.3):
             self.assertEqual(self.move(rec)[0], 1)
-        for _ in range(100):
-            if self.c.store.pq():
-                break
-            time.sleep(0.1)
+        self.node_go.set()
+        self.assertTrue(self.node_out.wait(60))
+        self.assertTrue(self.c.store.pq())
         rc, out, err = self.run_cli("secrets", "move-pq", self.pc_fleet)          # Ask the control node again
         self.assertEqual(rc, 0, err)
         self.assertIn("the control node rekeyed the secret store", out)
@@ -783,18 +851,17 @@ class TestMoveThroughTheNode(Moves, StoreBase):
         self.addCleanup(setattr, store.Store, "password_given", None)
         store.keyring_put(self.sid, store.wrap(self.held, "pw-of-this-pc"))
         self.held = store.keyring_get(self.sid)
-        self.slow_node(1.5)
+        self.hold_node()
+        self.lose_answer()
         rec = store.keygen(True)[0]
-        with mock.patch.object(controlsync, "MOVE_CALL", 0.3), mock.patch.object(controlsync, "MOVE_WAIT", 0.3), \
-                contextlib.redirect_stderr(io.StringIO()):
+        with mock.patch.object(controlsync, "MOVE_WAIT", 0.3), contextlib.redirect_stderr(io.StringIO()):
             rc, _out, err = self.cli_in(rec + "\n" + PW + "\npw-of-this-pc\n", "secrets", "move-pq", self.pc_fleet,
                                         "--key-stdin", "--password-stdin")
         self.assertEqual(rc, 1)
         self.assertIn("is not known yet", err)
-        for _ in range(100):
-            if self.c.store.pq():
-                break
-            time.sleep(0.1)
+        self.node_go.set()
+        self.assertTrue(self.node_out.wait(60))
+        self.assertTrue(self.c.store.pq())
         store.Store.password_given = None
         rc, _out, err = self.run_cli("control", "pull", self.pc_fleet)             # in the background: not yet
         self.assertEqual(rc, 1)
@@ -812,21 +879,34 @@ class TestMoveThroughTheNode(Moves, StoreBase):
         self.assertIsNone(store.keyring_get(self.sid + store.BEFORE))
 
     def test_a_request_and_its_cancel_take_one_lock(self):
-        held, went = threading.Event(), []
+        held, release, asking, went = threading.Event(), threading.Event(), threading.Event(), []
+        real = self.c._moves_lock
 
-        def hold():
-            with self.c._moves_lock:
+        class Watched:                              # the lock, saying when the request comes to it
+            def __enter__(self):
+                asking.set()
+                return real.__enter__()
+
+            def __exit__(self, *a):
+                return real.__exit__(*a)
+
+        def hold():                                 # a cancel under way
+            with real:
                 held.set()
-                time.sleep(0.5)
+                release.wait(60)
         t = threading.Thread(target=hold)
         t.start()
-        held.wait(5)
+        self.addCleanup(release.set)
+        self.assertTrue(held.wait(30))
+        self.c._moves_lock = Watched()
+        self.addCleanup(setattr, self.c, "_moves_lock", real)
         begun = threading.Thread(target=lambda: went.append(self.c.keys_move_begin("ab" * 16, "desktop")))
         begun.start()
-        time.sleep(0.2)
+        self.assertTrue(asking.wait(30))
         self.assertEqual(went, [])                  # it waits while a cancel holds the lock
-        t.join()
-        begun.join(5)
+        release.set()
+        t.join(30)
+        begun.join(30)
         self.assertEqual(went, [None])
 
     def test_a_late_request_changes_nothing_once_its_id_was_given_up(self):
@@ -872,7 +952,7 @@ class TestStoreMovePage(Moves, WebBase):
         st.add("laptop", store.keygen()[1])
         old_recovery_public = dict(st.ways())["recovery"]
         body = self.ask("/controllers")[1]
-        self.assertIn("Controller keys: classic", body)
+        self.assertIn("<b>Controller keys</b><small>Classic</small>", body)
         self.assertIn('href="/controllers/move"', body)
         self.assertNotIn("recommended", body.lower())
         tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', body).group(1)
@@ -907,11 +987,11 @@ class TestStoreMovePage(Moves, WebBase):
         self.c.lock_store()                                                 # the same password opens it
         self.assertIsNotNone(self.c.login(self.PW))
         body = self.ask("/controllers")[1]
-        self.assertIn("Controller keys: hybrid", body)
-        self.assertIn("Delete it", body)
+        self.assertIn("<b>Controller keys</b><small>Hybrid: classical and post-quantum combined</small>", body)
+        self.assertIn("<b>Secret store before the rekey</b>", body)
         self.assertEqual(self.ask("/controllers/delete-old", {"csrf": tok}), (303, "/controllers"))
         self.assertEqual(st.old_files(), [])
-        self.assertNotIn("Delete it", self.ask("/controllers")[1])
+        self.assertNotIn("Secret store before the rekey", self.ask("/controllers")[1])
 
     def test_the_key_page_is_kept_by_no_cache_and_the_key_not_kept_past_its_time(self):
         self.needs_pq()
@@ -931,11 +1011,17 @@ class TestStoreMovePage(Moves, WebBase):
         finally:
             self.c.clock = real
         self.c.MOVE_KEY_MINUTES = 0.005                            # and by itself once its time is up
-        self.c.keys_move_key()
-        for _ in range(60):
-            if self.c._move_key is None:
-                break
-            time.sleep(0.1)
+        timers, real_timer = [], threading.Timer
+
+        def timer(*a, **kw):
+            t = real_timer(*a, **kw)
+            if a[1:2] == (self.c._drop_move_key,):            # (not another thread's timer)
+                timers.append(t)
+            return t
+        with mock.patch.object(controlmod.threading, "Timer", timer):
+            self.c.keys_move_key()
+        self.assertEqual(len(timers), 1)
+        timers[0].join(60)
         self.assertIsNone(self.c._move_key)
 
     def test_a_computer_moves_it_through_the_api_and_keeps_its_way(self):

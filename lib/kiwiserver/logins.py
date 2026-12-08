@@ -26,7 +26,7 @@ def for_host(host, role, ms):
     if not role.stack:
         return console(host)
     found = modmod.Renderer(ms).logins(rolesmod.stack_spec(host, role))
-    return [dict(x, has_password=bool(x["password"])) for x in found] + console(host) + at_home(host, role) + disk(host)
+    return [dict(x, has_password=bool(x["password"])) for x in found] + console(host) + at_home(host, role, ms) + disk(host)
 
 
 def admin_password_file(host, own=False):
@@ -66,9 +66,10 @@ def disk(host):
                      "Write it down and keep it away from the machine."}]
 
 
-def at_home(host, role):
+def at_home(host, role, ms):
     """Not a login, and what people miss most: how the devices at home use a gateway machine.
-    Only with a fixed address, since devices are pointed at it."""
+    Only with a fixed address, since devices are pointed at it. The DNS server is called by its
+    module's title (module.yaml)."""
     net = host.cfg.get("network") or {}
     if net.get("dhcp", True) or not net.get("address") or role.node_type == "master":
         return []
@@ -79,7 +80,7 @@ def at_home(host, role):
             "app, has ads blocked, and reaches the Internet through the VPN. Set both on the device, or in your router "
             "for the whole home." % ip)
     elif "dns" in host.modules:
-        label, note = "DNS server (Pi-hole)", (
+        label, note = ms.get("dns").title, (
             "Not a page. A device that uses %s as its DNS server has ads blocked and finds your network's names. "
             "Set it on the device, or in your router for the whole home." % ip)
     else:

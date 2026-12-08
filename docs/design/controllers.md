@@ -29,7 +29,7 @@ step, a pull) far too much:
    the public half, and fetches the network data.
 
 The controller invite is the owner's yes: it was made by someone logged in. There is no waiting
-list. A phone gets its controller invite and its VPN peer in one QR code (8 December 2026,
+list. A phone gets its controller invite and its VPN in one QR code (8 December 2026,
 [phone-vpn.md](phone-vpn.md#one-qr-code)); several invites can be out at once.
 **Remove** takes the controller key out again, re-encrypts the secret store and the fleet
 file, and (later) opens a rotation (below) for what that controller could read.
@@ -73,7 +73,7 @@ control page runs the list as jobs, each marked done:
 | The control password | `serve --set-password` | a new login |
 | The admin SSH key the network shared | gone: every controller has its own SSH key | one apply per machine |
 | Generated secrets (database, admin and API passwords; all derive from the seed) | a new seed epoch; each module gets a `rotate` step that changes the password where it lives (a database keeps the old one otherwise) | an apply per machine, apps restart |
-| WireGuard keys of masters and nodes | new WireGuard keys, VPN peers set up again by the main controller | the VPN drops for a moment per machine |
+| WireGuard keys of masters and nodes | new WireGuard keys, each machine put on the VPN again by the main controller | the VPN drops for a moment per machine |
 | Leaf certificates | reissued | none |
 | The CA key (a main controller only) | a new CA; every device and desktop imports it | high: the reason a site controller never holds it |
 | LUKS passwords, Tang keys | the existing swap and Tang server rotation | a reboot window for Tang servers |
@@ -110,7 +110,7 @@ Not the network's secret store. Its own, with only its machines' secrets:
   the network's (`derive(seed, "host", name)`); a site controller gets its machines' seeds. This
   changes every generated secret once, so it comes with the first seed rotation, not before.
 - **Certificates**: an intermediate CA per site, name-constrained to its machines.
-- **The VPN**: its nodes' WireGuard configs. VPN peers are added by the main controller (it
+- **The VPN**: its nodes' WireGuard configs. The main controller puts them on the VPN (it
   holds the master); a site controller asks it through the API.
 
 ## Order

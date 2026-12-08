@@ -190,7 +190,7 @@ beforehand (6 seconds with the base image cached).
 The manual steps were: attach the ISO and boot from it; after the power-off
 detach it and restore the boot order; type the one-time LUKS password at the
 console; remove the old SSH host key from `secrets/known_hosts`, as `apply`
-asks after a reinstall; run `apply`. The node kept its VPN peer: its WireGuard
+asks after a reinstall; run `apply`. The node stayed on the VPN: its WireGuard
 config was in `secrets/`. Lost: Portainer's data, which the backup app will
 cover.
 
@@ -257,8 +257,8 @@ Stack and first boot:
 9. Under podman an app removed from the stack has its quadlet deleted but
    its container keeps running and its ports. Stop the old containers before
    rewriting stack.env (the docker path has `--remove-orphans`).
-10. The DNAT masquerade makes every VPN peer appear as the VPN client's
-    address, so Nextcloud's and Vaultwarden's rate limits act on one source.
+10. The DNAT masquerade makes every machine and device on the VPN appear as
+    the VPN client's address, so Nextcloud's and Vaultwarden's rate limits act on one source.
     Drop the masquerade where the route to the VPN exists.
 11. The Nextcloud data directory mount has no SELinux label.
 12. On CoreOS/uCore the machine's resolv.conf points at the upstream
@@ -519,8 +519,8 @@ UX and ecosystem:
     10.9.0.x never noticed. `start.sh` now routes the whole `mesh_subnet`
     into `wg0`; the peers' AllowedIPs still decide who gets what.
     (modules/vpn-server/start.sh.j2, tests/golden/gate)
-57. *Found with the first device, fixed in 2.7.1 (the owner chose b).* A VPN peer's
-    connection to a node's reverse proxy (the DNAT in the VPN client) never
+57. *Found with the first device, fixed in 2.7.1 (the owner chose b).* A device's
+    connection over the VPN to a node's reverse proxy (the DNAT in the VPN client) never
     completes on uCore: the SYN goes VPN client → nginx directly on the
     bridge, nginx's reply goes to its gateway, the machine, which routes the
     VPN subnet back through the VPN client — an asymmetric path, and the
@@ -528,8 +528,8 @@ UX and ecosystem:
     eats it (`SYN_SENT [UNREPLIED]` in the VPN client, nothing on the machine).
     Debian without a firewall passes it. Two fixes: (a) masquerade the
     DNAT'd flows again (symmetric, the machine not involved, but nginx logs the
-    VPN client's address for every VPN peer — what 2.5.0 removed on
-    purpose); (b) keep the peer's address and let the machine carry the
+    VPN client's address for every device on the VPN — what 2.5.0 removed on
+    purpose); (b) keep the device's address and let the machine carry the
     reply: `net.bridge.bridge-nf-call-iptables=1` (br_netfilter) so both
     directions are tracked, plus the VPN subnet as a trusted source in
     firewalld — tested half way on papaya: bridge-nf alone turns the timeout
@@ -543,7 +543,7 @@ UX and ecosystem:
     trusted zone, runtime and permanent. Machines with ufw are untouched for
     now. With bridged traffic tracked, the gateway app's `-o bridge
     MASQUERADE` for LAN clients caught the containers' and the VPN's traffic
-    too (nginx logged every VPN peer as 172.128.0.1); it now excludes the
+    too (nginx logged every device on the VPN as 172.128.0.1); it now excludes the
     stack network and the VPN subnet. (roles/common/lib.sh, modules/gateway)
 58. *Found with the first device, fixed in 2.7.1.* A node whose only web
     service was Portainer (the minimal preset plus `portainer`) had no VPN
@@ -576,9 +576,9 @@ UX and ecosystem:
     still comes up. Not tried: a boot with a deliberately fast clock. Still
     open: `kiwi-stack health` reporting a backwards clock step next to a
     stale handshake. (roles/common/lib.sh)
-61. *Found on hardware (9 November 2026), fixed in 2.9.1.* After a reboot a
-    master's VPN peers reached the master and its DNS but not the
-    internet. A new network namespace copies the machine's `ip_forward` when it
+61. *Found on hardware (9 November 2026), fixed in 2.9.1.* After a reboot the
+    machines and devices on a master's VPN reached the master and its DNS but
+    not the internet. A new network namespace copies the machine's `ip_forward` when it
     is made, and at boot on podman the VPN client's is made before the
     machine's forwarding is on, so gluetun received the peers' packets and
     did not forward them (0 in the namespace, its FORWARD counters still). A
@@ -650,7 +650,7 @@ UX and ecosystem:
     - Recreating Pi-hole and Tor with `docker compose up -d --force-recreate
       --no-deps` (compose 2.21) gave them the literal network mode
       `service:kmvpn-server`; docker refused to start them and the master's
-      Pi-hole, every VPN peer's DNS, was down ten minutes.
+      Pi-hole, the DNS server of everything on the VPN, was down ten minutes.
 
     Measured with the `Ip:` counters of `/proc/net/snmp` on the machine and in
     each VPN container's namespace, before and after a 50 MB download and a
@@ -882,7 +882,7 @@ Asked for by the owner in October 2026, for the test round and after:
   `modules: [vpn-server, dns, tor, reverse-proxy]` (multihop is skipped,
   groups masquerade out of `eth0`, Pi-hole asks its fallbacks); the
   setting names it, turns `mullvad_socks` off when the VPN provider is not
-  Mullvad, and `validate` says where a master's VPN peers exit. `master` is
+  Mullvad, and `validate` says where the machines and devices on a master's VPN exit. `master` is
   multihop through another network's master and waits for linked networks
   that add each other's devices. Together with linked networks and the
   orchard: a VPN service of one's own.

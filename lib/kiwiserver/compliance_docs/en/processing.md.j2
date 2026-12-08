@@ -38,7 +38,7 @@ that machine stands. The measures for all of them are in {{ files.tom }}.
 
 {% for a in f.activities %}
 {% set d = w.DATA[a.part] %}
-### {{ loop.index }}. {{ d.name }}
+### {{ loop.index }}. {{ w.named(a) }}
 
 | | |
 |---|---|

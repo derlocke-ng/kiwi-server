@@ -272,7 +272,10 @@ files that changed. This is how to see where an apply's time goes; a trace of th
 machines that answer for names (the master, a gateway node) must learn; a public
 name is one the master passes on by TLS passthrough; a new backup client is one its backup
 server must take. kiwi-server remembers what each apply sent and names every machine
-whose role script is another now. To find them it renders only the machines a change can
+whose role script is another now in what the network says for it. A newer kiwi-server
+alone (its library, kiwi-stack, the role's steps) is not such a change: a network update
+(*Update network*) brings it to every machine, and `list --porcelain` names those machines
+under `newer_release`. To find them it renders only the machines a change can
 reach: a machine's fingerprint holds its own settings, what every machine shares (names,
 addresses, apps, the masters) and what its last render read of the other machines' apps. An
 app's setting on one machine renders that machine alone; a comment in the fleet file renders
@@ -315,7 +318,8 @@ back within 15 minutes stops it; it may wait for its LUKS password (`kiwi-server
 
 Kiwi Server's **Apply** offers them along; the control page has **Save and apply** in the
 settings and **Apply all** on Home under "Changes not applied yet". Kiwi Server has the same
-two actions on the machine's page.
+two actions on the machine's page. Machines that a newer kiwi-server release has steps for, and
+nothing else, get one quiet line on Home and in Kiwi Server's overview, with **Update network**.
 
 **The reverse proxy is asked first.** Before an apply writes anything of a machine's apps,
 nginx tests the config it would get, in a throwaway container on the machine. If nginx refuses
@@ -508,7 +512,7 @@ kiwi-server logins fleet.yaml --porcelain   # the same as JSON
 
 For each service the list has the address, the user name, the password and,
 where one is needed, a note. A machine is listed with the apps it has in
-the fleet file. A node that has no VPN peer yet is left out, and the command
+the fleet file. A node that is not on the VPN yet is left out, and the command
 says so.
 
 The passwords come from the network data on this controller: the ones written in
@@ -537,10 +541,9 @@ booted in two PCs is one desktop on two PCs. The [design](design/clients.md) say
 next.
 
 **Add one on the control page or in Kiwi Server:** *Add a phone or computer*, *PC or laptop*,
-*Desktop* (or *Managed desktop*). Give it a name, and leave *VPN peer* (its own entry on the
-VPN) ticked for a desktop that goes out of the house. A
-pentest system belongs in a VPN group of its own, which reaches the Internet and nothing at
-home. The control page shows its enrolment code, like
+*Desktop* (or *Managed desktop*). Give it a name, and leave *On the VPN* ticked for a desktop that
+goes out of the house. A pentest system belongs in a VPN group of its own, which reaches the
+Internet and nothing at home. The control page shows its enrolment code, like
 `control.papaya.home/7K2QX-M0PD9-RTA4H-PCW3N-B5E8G`: type or paste it into Kiwi Agent, the
 app on the desktop (*Enrol…*; any case, with or without the dashes). The control page proves
 itself with the code: it sends the network's CA certificate with a sum that only the control
@@ -557,7 +560,7 @@ kiwi-server control push fleet.yaml
 kiwi-server client install fleet.yaml desk --here
 ```
 
-`--vpn` gives it a VPN peer (`--group` its group; `--full` makes it a full tunnel: everything
+`--vpn` puts it on the VPN (`--group` its group; `--full` makes it a full tunnel: everything
 through the VPN, not only the network). `client invite --code` prints the enrolment code
 instead of the command. `install --here` puts the machine agent on the computer you run it on
 (`sudo` asks for your password); `--ssh USER@ADDRESS` puts it on another one.
@@ -702,7 +705,7 @@ desktop.
 kiwi-server remove fleet.yaml lime
 ```
 
-The machine leaves the network for good. Its VPN peer is removed, so its WireGuard key stops
+The machine leaves the network for good. It is taken off the VPN, so its WireGuard key stops
 working; its keys and rendered files on this controller are removed; its block is taken out of
 the fleet file, and the comments of the other machines stay. Kiwi Server's "Remove" and the
 control page's "Remove this machine" do the same.

@@ -5,6 +5,17 @@ run included. Compared command by command and setting by setting, first on 14 No
 at kiwi-server 2.80.2. The first section is the state today; the sections after it are the
 review as it grew.
 
+## Popup menus (8 December 2026, branch popup-menus)
+
+The + beside the network's name and a machine's ⋮ read one list each (`areas.ADD`, `areas.MACHINE_MENU`): the same
+entries in the same order and words on the page and in the app. Device and desktop rows have one ⋮ on both.
+
+| Who lacks it | What | Where it is |
+|---|---|---|
+| ~~The app~~ | ~~The list of controllers, each with *Remove…*~~ | done: Controllers lists them through the control node |
+| The page | *Install media* and *Inspect* under a machine's ⋮ (the page has *The role script* and the install media on the machine's page) | the app |
+| ~~The page~~ | ~~Apply over an IP address~~ | done: the card on a machine's page whose name does not resolve |
+
 ## State on 1 December 2026 (after 2.332.0; the app's restructure, built on branches, not released)
 
 The review of 1 December 2026 found the app's window with places for machines only. The app takes the page's structure, step by step, each step
@@ -178,6 +189,7 @@ not tried on a phone yet); kiwi-app is another repository and was not read for t
 | Settings: every machine's and the defaults', Save and Save & apply | `/api/settings` (2.213.0) | built (kiwi-app 0.1.75) |
 | Who may reach what, and what the linked networks may reach | `/api/access`, `/api/federation` (2.213.0) | built (kiwi-app 0.1.75) |
 | People's computers: the list, *Update now*, *Apply its profile*, a join code | `/api/clients`, `POST /api/orders` (update, profile), `POST /api/client/invite` | built (kiwi-app 0.1.75); by site from `where` (kiwi-app 0.1.107) |
+| A desktop's *Remove…* | `DELETE /api/desktops/{name}` (unreleased) | for the app |
 | Erase a person everywhere | `POST /api/accounts/where`, then the erase job (2.337.0) | built (kiwi-app 0.1.107): from a person's dialog |
 | Backups (save now, restore, prune, a new history) and a service's container (restart, stop, start, logs) | `POST /api/jobs` with `save`, `restore`, `prune`, `start-new`, `service` | jobs built (kiwi-app 0.1.75); *Prune now* on a machine with `backup_store`, *Save* and *Bring back* only with the backup part (kiwi-app 0.1.107) |
 | A part back to a chosen time: what a machine's backups hold | `GET /api/hosts/{name}/snapshots` (2.338.0); then `POST /api/jobs` `{action: restore, hosts, module, at}` | built (kiwi-app 0.1.107): *Bring something back* on a machine with the backup part |
@@ -188,7 +200,12 @@ not tried on a phone yet); kiwi-app is another repository and was not read for t
 | Switch off; Measure the MTU on a node | `POST /api/jobs` | built (kiwi-app 0.1.117) |
 | A problem's hint and its buttons (Apply, firmware, switch with its part, Disk unlock) | `/api/status` | built (kiwi-app 0.1.119); Recovery and Backups left to the page and the desktop app |
 | Moving a machine's parts: standby rows with Switch, Move a part with its plan, Keep it ready | `GET /api/hosts/{name}/move`, `POST /api/hosts/{name}/keep-ready` (2.338.1); `POST /api/jobs` `move`, `move-gone`, `switch` | for the app's next release (kiwi-app#57) |
-| Link a new network by its card; documents for audits; moving the store to combined keys | page and desktop app | not in the app |
+| Add machine: every kind and install method with its form's fields (node with install media, starter stick, running Debian or board, bare, board's disk image, master at netcup or elsewhere, standby master, desktop, router) | `GET`/`POST /api/machines/add`, `POST /api/machines/take-in`, `POST /api/machines/adopt`, `POST /api/routers` (unreleased) | for the app |
+| A login at the hosting provider for a running network, its servers listed, a master installed there | `POST /api/hosters/{provider}/login`, `GET …/login/{handle}`; then `POST /api/machines/add` and the `setup` job of its `next` (unreleased) | for the app |
+| Install media onto the phone: a machine's ISO or a board's disk image, a desktop's ISO, with SHA-256 and resume; make and remove them; a desktop's install settings | `GET`/`POST /api/machines/{name}/media`, `/api/desktops/{name}/media`, `?info=1`, `GET`/`PUT /api/desktops/{name}/install`; `media` in `/api/steps` and `/api/machines` (unreleased) | for the app; writing a USB stick or an SD card stays with a computer |
+| The starter stick's ISO | not on the control node; the GitHub release has it | the app links the release |
+| Link a new network: this network's link file, theirs taken | `POST /api/federation/invite`, `POST /api/federation/accept` (unreleased) | for the app; a link file with the network's CA (about 2.4 KB) is too long for a QR code, so it goes as text |
+| Documents for audits; moving the store to combined keys | page and desktop app | not in the app |
 | Game servers | the play page is for the people who play; for an admin, a game server's container is a `service` job | nothing left |
 
 ## Since 2.216.0 (19 November 2026)

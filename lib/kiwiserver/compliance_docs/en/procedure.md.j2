@@ -22,10 +22,10 @@ OpenCloud, BTCPay). Where it keeps such documents all the same: {{ w.BLANK }}
 | How long each kind is kept (§ 147 AO: books 10 years, vouchers 8 years, letters 6 years) | {{ w.BLANK }} |
 
 {% if f.tax %}
-| Part | Machine | Site | System | Disk encrypted |
+| App | Machine | Site | System | Disk encrypted |
 |---|---|---|---|---|
 {% for a in f.tax %}
-| {{ w.DATA[a.part].name }} | {{ a.machine }} | {{ w.site(a.site) }} | {{ w.SYSTEM.get(by[a.machine].system, by[a.machine].system) }} | {{ w.DISK[by[a.machine].disk] }} |
+| {{ w.named(a) }} | {{ a.machine }} | {{ w.site(a.site) }} | {{ w.SYSTEM.get(by[a.machine].system, by[a.machine].system) }} | {{ w.DISK[by[a.machine].disk] }} |
 {% endfor %}
 {% endif %}
 
@@ -33,14 +33,14 @@ OpenCloud, BTCPay). Where it keeps such documents all the same: {{ w.BLANK }}
 
 {% for a in f.tax %}
 {% if a.part == "paperless" %}
-- **{{ w.DATA[a.part].name }} on {{ a.machine }}:** documents come in scanned or as files in its consume
+- **{{ w.named(a) }} on {{ a.machine }}:** documents come in scanned or as files in its consume
   folder. It reads their text (OCR, language `{{ a.ocr }}`) and files them with correspondent,
   type and tags.
 {% elif a.part in ("cloud", "opencloud") %}
-- **{{ w.DATA[a.part].name }} on {{ a.machine }}:** people upload files themselves, from the
+- **{{ w.named(a) }} on {{ a.machine }}:** people upload files themselves, from the
   browser or from a sync app.
 {% elif a.part == "btcpay" %}
-- **{{ w.DATA[a.part].name }} on {{ a.machine }}:** invoices and payments are made by the shop.
+- **{{ w.named(a) }} on {{ a.machine }}:** invoices and payments are made by the shop.
 {% endif %}
 {% endfor %}
 - Logins: {{ ("one account per person (Kanidm); the apps " ~ f.signed_in|names("and") ~ " log people in with it (single sign-on)") if f.accounts and f.signed_in else "each app keeps its own accounts" }}.

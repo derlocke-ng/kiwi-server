@@ -8,7 +8,7 @@ integrate/support that (kinda like the subnet-group filter)". Step 1 is built in
 ## What there is now
 
 The access rules (what each group may reach) know two kinds of "who": a VPN group (a VPN subnet
-of VPN peer addresses on the master) and a linked network. The home network itself is trusted as
+of addresses on the master's VPN) and a linked network. The home network itself is trusted as
 a whole: any computer or phone at home reaches every node's services across the switch, by the
 node's LAN address (docs/network.md, DNS), and only the master's firewall and the nodes' nginx
 filter, both on VPN addresses.

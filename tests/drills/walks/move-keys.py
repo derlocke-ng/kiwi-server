@@ -1,4 +1,4 @@
-# Lab walk: Controllers, Move to combined keys, as a person does it (engine-lab.sh walk FILE): the plan, the new
+# Lab walk: Controllers, Rekey to hybrid, as a person does it (engine-lab.sh walk FILE): the plan, the new
 # recovery key (written to /tmp/new-recovery.key in the control node's container, 0600, never printed), its last
 # 8 characters and the page's password typed back, then what the page says.
 import html, os
@@ -17,5 +17,5 @@ print("a new recovery key was shown:", key[:18] + "…", "(%d characters, writte
 tok = csrf("/controllers/move")
 st, h, body = ask("/controllers/move", {"csrf": tok, "typed": key[-8:], "password": pw}, cookie)
 t = text(body)
-i = t.find("Move to combined keys")
+i = t.find("Rekey to hybrid")
 print(st, t[i:i + 700])

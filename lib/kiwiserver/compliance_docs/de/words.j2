@@ -2,7 +2,7 @@
     Entscheidung _[festzulegen]_: beides lässt sich leicht suchen. -#}
 {% set BLANK = "_[auszufüllen]_" %}
 {% set OPEN = "_[festzulegen]_" %}
-{% set KIND = {"master": "Master", "node": "Node", "bare": "Maschine ohne Teile"} %}
+{% set KIND = {"master": "Master", "node": "Node", "bare": "Maschine ohne Apps"} %}
 {% set SYSTEM = {"ucore": "uCore (Fedora CoreOS)", "coreos": "Fedora CoreOS", "debian": "Debian", "armbian": "Armbian",
                  "coreos-ram": "Fedora CoreOS, im Arbeitsspeicher"} %}
 {% set DISK = {"encrypted": "ja (LUKS2)", "ram": "nichts liegt auf einer Festplatte (läuft im Arbeitsspeicher)",
@@ -26,7 +26,7 @@
                 "data": "Gescannte Dokumente und ihr Text (OCR), Korrespondenten, Tags, Dokumenttypen, Benutzerkonten"},
   "immich": {"name": "Fotos (Immich)", "purpose": "Fotos und Videos ablegen und teilen",
              "who": "Die Benutzer; Personen auf den Fotos", "data": "Fotos und Videos mit Zeit und Ort (GPS), Alben, Freigaben"},
-  "xmpp": {"name": "Jabber (XMPP)", "purpose": "Chat", "who": "Die Benutzer und die Personen, mit denen sie schreiben",
+  "xmpp": {"name": "XMPP (ejabberd)", "purpose": "Chat", "who": "Die Benutzer und die Personen, mit denen sie schreiben",
            "data": "Konten, Kontakte, Nachrichten, Gruppenräume, gesendete Dateien, wann Personen online sind"},
   "vault": {"name": "Passwörter (Vaultwarden)", "purpose": "Passwörter verwahren", "who": "Die Benutzer",
             "data": "Konten und E-Mail-Adressen; die Tresore (Passwörter, Notizen), verschlüsselt auf dem Gerät der Person, sodass der Server sie nicht lesen kann"},
@@ -38,9 +38,9 @@
                     "data": "Die Geheimnisse ihrer Logins mit zweitem Faktor und die Konten, zu denen sie gehören"},
   "paste": {"name": "Pastebin (PrivateBin)", "purpose": "Texte und Dateien per Link weitergeben", "who": "Personen, die etwas einstellen",
             "data": "Texte und Dateien, im Browser verschlüsselt: der Server speichert, was er nicht lesen kann"},
-  "nostr-relay": {"name": "Relay (nostr)", "purpose": "die Ereignisse eines Hubs", "who": "Personen, die etwas veröffentlichen",
+  "nostr-relay": {"name": "Nostr-Relay (strfry)", "purpose": "die Ereignisse eines Hubs", "who": "Personen, die etwas veröffentlichen",
                   "data": "Signierte Ereignisse: öffentliche Schlüssel, Beiträge, Zeiten"},
-  "btcpay": {"name": "Zahlungen (BTCPay)", "purpose": "Zahlungen annehmen", "who": "Kunden; die Mitarbeiter des Shops",
+  "btcpay": {"name": "BTCPay Server", "purpose": "Zahlungen annehmen", "who": "Kunden; die Mitarbeiter des Shops",
              "data": "Rechnungen, Zahlungen, was ein Shop von seinen Käufern erfragt, Bitcoin-Adressen und Transaktionen"},
   "vpn": {"name": "VPN und Namensauflösung", "signin": "ein Schlüssel je Gerät (WireGuard)", "purpose": "das VPN, über das Geräte die Dienste und das Internet erreichen",
           "who": "Personen mit einem Gerät im VPN", "data": "Gerätenamen und Schlüssel, die Adresse, von der aus sich jedes Gerät verbindet, die Namen, die jedes Gerät abfragt (Pi-hole)"},
@@ -76,7 +76,7 @@
 {%- endmacro %}
 
 {% macro opens(m) -%}
-{% if m.disk == "ram" %}nichts zu öffnen{% elif m.disk != "encrypted" %}keine Verschlüsselung{% elif m.opens == "by-a-person" %}eine Person, mit dem LUKS-Passwort (automatisches Entsperren aus){% elif m.rings %}{{ m.rings }} Ring{{ "e" if m.rings > 1 }} (Tang) von selbst, sonst das LUKS-Passwort{% if m.leash %}; sperrt sich selbst, wenn die Maschine fortgetragen wird (Leine){% endif %}{% else %}das LUKS-Passwort{% endif %}
+{% if m.disk == "ram" %}nichts zu öffnen{% elif m.disk != "encrypted" %}keine Verschlüsselung{% elif m.opens == "by-a-person" %}eine Person, mit dem LUKS-Passwort (automatisches Entsperren aus){% elif m.rings %}{{ m.rings }} Tang-Server von selbst (NBDE), sonst das LUKS-Passwort{% if m.leash %}; sperrt sich selbst, wenn die Maschine fortgetragen wird (Leine){% endif %}{% else %}das LUKS-Passwort{% endif %}
 {%- endmacro %}
 
 {% macro disks(m) -%}

@@ -45,7 +45,7 @@ def carries_secrets(host):
 
 
 def accepted(host):
-    """A person accepted this machine's disk as it is (its settings, Warnings left out)."""
+    """A person accepted this machine's disk as it is (its settings, Muted warnings)."""
     return ACCEPT in (host.cfg.get("quiet") or [])
 
 

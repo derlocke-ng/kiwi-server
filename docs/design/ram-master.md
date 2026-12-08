@@ -40,8 +40,8 @@ storage, or someone at boot. The master keeps nothing, and "someone" is a machin
    new ones. Then it applies the master's role and the stack starts.
 4. The `backup` app restores the rest over the VPN (`restore: auto`).
 
-While the master runs, `watch` refreshes what the network data keeps of it hourly, so VPN
-peers added and certificates renewed survive a reboot. A token on the medium does not work here: it is used up
+While the master runs, `watch` refreshes what the network data keeps of it hourly, so machines
+and devices added to the VPN and certificates renewed survive a reboot. A token on the medium does not work here: it is used up
 at the first boot, and a blank master could only pull from something public.
 
 **Security.** At the hosting provider there is the live image and nothing else. A stolen live

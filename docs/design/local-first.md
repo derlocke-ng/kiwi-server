@@ -80,9 +80,9 @@ web UI, on a home node, never on the rented master. What this adds:
 - **A starter disk image for a Raspberry Pi** (arm64, Debian): flash it, plug it in, open
   `http://kiwi.local`. The first page is the first-run setup the terminal and Kiwi Server
   already have (`init --questions` / `--answers`), then it builds the master's install media,
-  rents nothing by itself but walks through the hosting provider (`vps install`), adds the VPN
-  peers, and from there is the control node: fleet file, secrets, CA, network backups, `watch`,
-  the prune timer, the Tang servers, the cache and netboot for its LAN.
+  rents nothing by itself but walks through the hosting provider (`vps install`), puts the
+  machines and devices on the VPN, and from there is the control node: fleet file, secrets, CA,
+  network backups, `watch`, the prune timer, the Tang servers, the cache and netboot for its LAN.
 - **arm64 everywhere it matters**: every operating system's install media are built for x86-64
   only today. The Pi is a
   Debian arm64 node first (role script and stack are architecture-neutral; the container

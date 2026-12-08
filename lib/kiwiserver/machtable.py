@@ -58,10 +58,13 @@ def short(name, title=""):
     return str(name)
 
 
-# A part's name in a list of the settings (the app's list of a machine's parts): the product's name
-# where the title has one in brackets, else the title; a few that would read twice are said shorter.
-SETTINGS_SHORT = {"vpn-client": "VPN", "vpn-server": "VPN server", "tor": "Tor", "onion": "Onion", "gateway": "Gateway",
-                  "control": "Control", "games": "Games", "cache": "Cache", "ai": "AI", "hub": "Hub"}
+# A part's name in a list of the settings (Kiwi Server's narrow list of a machine's parts): the
+# program's name where its title (module.yaml) has one in brackets, else the title. Said otherwise
+# only where the brackets hold no program (NBDE, VRRP, policy routing), where two parts would get one
+# name (restic), or where the program is not what people pick it for; by module name.
+SETTINGS_SHORT = {"vpn-client": "VPN client", "vpn-server": "VPN server", "onion": "Onion services", "gateway": "Gateway",
+                  "control": "Control node", "ai": "Local AI", "hub": "Hub", "tang": "Tang server", "vip": "Virtual IP",
+                  "backup": "Backup", "backup-server": "Backup server"}
 
 
 def product_name(name, title=""):

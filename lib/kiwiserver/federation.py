@@ -273,6 +273,21 @@ def field_problems(name, spec, card=True):
     return bad
 
 
+def same_network(entry, card):
+    """Is a linked network's entry here the network of this link file under another name (its folder renamed
+    since): the same VPN subnet, and its master's address or its link key?"""
+    return entry.get("mesh") == card.get("mesh") and (entry.get("endpoint") == card.get("endpoint")
+                                                       or entry.get("public_key") == card.get("public_key"))
+
+
+def linked_as(found, name, card):
+    """The name the network of a link file (`card`, read as it is) is a linked network under here (`found`:
+    partners()), or None: its own name, or the one it had."""
+    if name in found:
+        return name
+    return next((n for n, x in found.items() if same_network(x, card)), None)
+
+
 def read_card(path):
     try:
         data = yaml.safe_load(util.read_text(path)) or {}
@@ -461,9 +476,9 @@ def write(fleet_dir, partner, entry):
             entry["ca"] = old["ca"]
     if not entry.get("seen_as"):            # only when its mesh or domain is this network's own
         entry.pop("seen_as", None)
-    for k in ("exit", "internet"):          # the owner's, like share and from
+    for k in ("exit", "internet"):          # the owner's, like share and from (exit: the groups that leave that way)
         if old.get(k):
-            entry[k] = True
+            entry[k] = old[k]
     data[partner] = entry
     util.write_text(p, dump(data), 0o644)
     return partner

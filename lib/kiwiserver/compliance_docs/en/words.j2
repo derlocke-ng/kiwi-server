@@ -11,39 +11,41 @@
                   "coreos": "Zincati fetches and stages updates; it restarts only in the window",
                   "debian": "unattended-upgrades", "armbian": "unattended-upgrades",
                   "coreos-ram": "a new image with new install media; every start begins from the image"} %}
+{#- What each app's processing is, by module. Its name is its module's title (module.yaml), as the
+    activity carries it (named below); only the VPN, which is no single app, has a name here. -#}
 {% set DATA = {
-  "accounts": {"name": "Accounts (Kanidm)", "purpose": "one login for the network's services",
+  "accounts": {"purpose": "one login for the network's services",
                "who": "People with an account on the network; people who ask for one",
                "data": "Name, user name, e-mail address, password hash, passkeys and second-factor keys, group memberships, sign-up requests and invite codes"},
-  "cloud": {"name": "Files (Nextcloud)", "purpose": "keeping and sharing files, contacts and calendars",
+  "cloud": {"purpose": "keeping and sharing files, contacts and calendars",
             "who": "Its users; people named in the files or sharing them",
             "data": "Files and their versions, contacts, calendars, shares, the activity list; chats and calls when Talk is on; logins"},
-  "opencloud": {"name": "Files (OpenCloud)", "purpose": "keeping and sharing files",
+  "opencloud": {"purpose": "keeping and sharing files",
                 "who": "Its users; people named in the files or sharing them", "data": "Files, shares, user accounts"},
-  "paperless": {"name": "Documents (Paperless)", "purpose": "filing letters, invoices and contracts",
+  "paperless": {"purpose": "filing letters, invoices and contracts",
                 "who": "Its users; senders and recipients of the documents (customers, suppliers, authorities)",
                 "data": "Scanned documents and their text (OCR), correspondents, tags, document types, user accounts"},
-  "immich": {"name": "Photos (Immich)", "purpose": "keeping and sharing photos and videos",
+  "immich": {"purpose": "keeping and sharing photos and videos",
              "who": "Its users; people in the photos", "data": "Photos and videos with their time and place (GPS), albums, shares"},
-  "xmpp": {"name": "XMPP (ejabberd)", "purpose": "chat", "who": "Its users and the people they chat with",
+  "xmpp": {"purpose": "chat", "who": "Its users and the people they chat with",
            "data": "Accounts, contacts, messages, group rooms, files sent, when people are online"},
-  "vault": {"name": "Passwords (Vaultwarden)", "purpose": "keeping passwords", "who": "Its users",
+  "vault": {"purpose": "keeping passwords", "who": "Its users",
             "data": "Accounts and e-mail addresses; the vaults (passwords, notes), encrypted on the person's device, so the server cannot read them"},
-  "git": {"name": "Git (Forgejo)", "purpose": "code and its history", "who": "Its users and contributors",
+  "git": {"purpose": "code and its history", "who": "Its users and contributors",
           "data": "Accounts, e-mail addresses, repositories, issues, commits with names and e-mail addresses"},
-  "firefox-sync": {"name": "Firefox Sync", "purpose": "the same browser data on several devices", "who": "Its users",
+  "firefox-sync": {"purpose": "the same browser data on several devices", "who": "Its users",
                    "data": "Bookmarks, open tabs, history and passwords of Firefox, encrypted in the browser"},
-  "authenticator": {"name": "Authenticator (2FAuth)", "purpose": "codes for two-factor logins", "who": "Its users",
+  "authenticator": {"purpose": "codes for two-factor logins", "who": "Its users",
                     "data": "The secrets of their two-factor logins and the accounts they belong to"},
-  "paste": {"name": "Pastebin (PrivateBin)", "purpose": "passing texts and files on by a link", "who": "People who paste",
+  "paste": {"purpose": "passing texts and files on by a link", "who": "People who paste",
             "data": "Texts and files, encrypted in the browser: the server keeps what it cannot read"},
-  "nostr-relay": {"name": "Nostr relay (strfry)", "purpose": "the events of a hub", "who": "People who post",
+  "nostr-relay": {"purpose": "the events of a hub", "who": "People who post",
                   "data": "Signed events: public keys, posts, times"},
-  "btcpay": {"name": "BTCPay Server", "purpose": "taking payments", "who": "Customers; the shop's staff",
+  "btcpay": {"purpose": "taking payments", "who": "Customers; the shop's staff",
              "data": "Invoices, payments, what a shop asks of its buyers, Bitcoin addresses and transactions"},
   "vpn": {"name": "VPN and name lookups", "signin": "a WireGuard key per device", "purpose": "the VPN, through which devices reach the services and the Internet",
           "who": "People with a device on the VPN", "data": "Device names and keys, the address each device connects from, the names each device looks up (Pi-hole)"},
-  "control": {"name": "Control page", "signin": "the control page's password; each controller has a controller key of its own", "purpose": "running the network", "who": "People who manage the network",
+  "control": {"signin": "the control page's password; each controller has a controller key of its own", "purpose": "running the network", "who": "People who manage the network",
               "data": "Logins, the audit log (what was done and when), the machines' reports, the list of devices"},
 } %}
 {% set PROCESSOR = {
@@ -54,6 +56,10 @@
   "acme": "Signs the certificates of the public names on %s, and so learns those names.",
   "notify": "Gets the network's notifications%s when something is wrong: names of machines and services.",
 } %}
+
+{% macro named(a) -%}
+{{ DATA[a.part].get("name") or a.title }}
+{%- endmacro %}
 
 {% macro draft(f) -%}
 > **Draft.** Written by kiwi-server {{ f.version }} on {{ f.date }} from the network's fleet file.

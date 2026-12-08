@@ -1633,7 +1633,7 @@ anything new. It still knows what it saw before; if that controller was lost or 
 (ML-KEM-768): the secret store stays closed while either holds.</p>
 <ul><li>You get a new recovery key to keep offline. The old one opens only the network backups made before.</li>
 <li>{% if plan.join_again %}These can no longer open the secret store and join again as controller with a controller invite:
-<strong>{{ plan.join_again|join(", ") }}</strong>. The Kiwi app on a phone makes classic keys only and cannot join again yet.
+<strong>{{ plan.join_again|join(", ") }}</strong>. On a phone, the Kiwi app joins again the same way.
 {% else %}No controller has to join again.{% endif %}</li>
 <li>The control page password stays the same.</li>
 <li>The secret store as it is stays beside the new one until you delete it.</li></ul>
@@ -4481,8 +4481,7 @@ def make_app(control: Control):
             return RedirectResponse("/", status_code=303)
         tab = request.query_params.get("tab", "overview")
         tab = tab if tab in ("overview", "services", "history", "backups") else "overview"
-        mine = [e for e in control.audit_tail(600) if name in (e.get("hosts") or [])]
-        jobs = [j for j in control.jobs(40) if name in (j.get("hosts") or [])][:10]
+        mine, jobs = history_sources(name)
         standby = standby_on(m) if tab == "services" else []
         own = control.own_history(name) if tab == "history" else None     # what the machine itself remembers
         show = request.query_params.get("show", "all")
@@ -6377,9 +6376,7 @@ def make_app(control: Control):
     def activity(request: Request):
         if not user(request):
             return login_page()
-        show = request.query_params.get("show", "all")
-        show = show if show in dict(timeline.FILTERS) else "all"
-        days = timeline.by_day(timeline.keep(timeline.merge(jobs=control.jobs(40), log=control.audit_tail(200)), show))
+        show, days = audit_days(request.query_params.get("show", "all"))
         return page("activity.html", request, "/activity", live=True, days=days, show=show, show_filters=timeline.FILTERS,
                     badge=timeline.badge, clock=timeline.clock)
 
@@ -6607,12 +6604,102 @@ def make_app(control: Control):
 
     @app.get("/api/store")
     def api_store(request: Request):
-        """{keys: classic or combined, old: [files]}: the store's kind, and the files from before a move to
-        combined keys that this node still keeps."""
-        if not (user(request) or bearer(request)):
+        """{keys: classic or combined, old: [files], can, why, join_again}: the store's kind, the files from before
+        a move to combined keys that this node still keeps, and what *Rekey to hybrid* would do (keys_move_plan, as
+        the page's Rekey to hybrid shows it): `can` it be done here, `why` not, the controllers that `join_again`
+        after it. The controller asking is not among them: it keeps its access with its new key (POST /api/store/move)."""
+        who = bearer(request)
+        if not (who or user(request)):
             return JSONResponse({"error": "who?"}, status_code=401)
         plan = control.keys_move_plan()
-        return {"keys": plan["keys"], "old": plan["old"]}
+        return {"keys": plan["keys"], "old": plan["old"], "can": plan["can"], "why": plan["why"],
+                "join_again": [n for n in plan["join_again"] if n != who]}
+
+    @app.post("/api/store/lock")
+    @app.post("/api/store/close")          # the word list's verb (the secret store: open, close)
+    def api_store_lock(request: Request):
+        """-> {closed: true}: *Close the secret store now*, as the page's button (POST /lock): after the running job,
+        audited under the controller asking. Nothing is checked or done by itself until the next login."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        control.lock_store(who)
+        return {"closed": True}
+
+    # ---- Controllers' forms as JSON (Kiwi): the page's own functions, checks and words ------------------------
+    @app.post("/api/control/password")
+    async def api_control_password(request: Request):
+        """{old, new, again?} -> {changed: true}: the control page's password, as Controllers' *Change the password*
+        (control.change_password: the same checks and words; `again`, when given, must be `new`). Audited under the
+        controller asking; neither password goes into a log, the audit log or an answer."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None or not all(isinstance(body.get(k, ""), str) for k in ("old", "new", "again")):
+            return JSONResponse({"error": "a JSON object: {old, new}"}, status_code=400)
+        new = body.get("new") or ""
+        if "again" in body and body["again"] != new:
+            return JSONResponse({"error": "the two new passwords are not the same"}, status_code=400)
+        if control.locked():
+            return JSONResponse({"error": "the secret store is closed: log in"}, status_code=409)
+        try:
+            await run_in_threadpool(control.change_password, body.get("old") or "", new, who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {"changed": True}
+
+    @app.get("/api/sshca")
+    def api_sshca(request: Request):
+        """{made, fingerprint}: the network's SSH CA, as Controllers shows it (`made` false while the store is closed)."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return control.sshca()
+
+    @app.post("/api/sshca")
+    def api_sshca_create(request: Request):
+        """-> {made, fingerprint}: Controllers' SSH CA *Create…* (control.sshca_init), audited under the controller
+        asking. Each machine takes it at its next apply. 409: there is one already, or the store is closed."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        if control.locked():
+            return JSONResponse({"error": "the secret store is closed: log in"}, status_code=409)
+        if control.sshca()["made"]:
+            return JSONResponse({"error": "the network has an SSH CA already"}, status_code=409)
+        try:
+            control.sshca_init(who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        return control.sshca()
+
+    @app.post("/api/sshca/sign")
+    async def api_sshca_sign(request: Request):
+        """{public_key, days} -> {certificate, days}: Controllers' *Sign SSH key* (control.sshca_sign): a certificate
+        that lets the SSH key in on every machine as the network's admin user for `days` days (1 to 365, the page's
+        30 when left out), audited under the controller asking. 400: not one line of a public SSH key, or `days`
+        outside the form's 1 to 365. 409: no SSH CA yet, or the store is closed."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {public_key, days}"}, status_code=400)
+        days = body.get("days", 30)
+        if isinstance(days, str) and days.strip().isdigit():
+            days = int(days)
+        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 365:     # the form's min and max
+            return JSONResponse({"error": "days: a whole number from 1 to 365"}, status_code=400)
+        if control.locked():
+            return JSONResponse({"error": "the secret store is closed: log in"}, status_code=409)
+        if not control.sshca()["made"]:
+            return JSONResponse({"error": "the network has no SSH CA yet: create it first"}, status_code=409)
+        key = body.get("public_key", body.get("key"))       # `key`: the page's field
+        try:
+            cert = await run_in_threadpool(control.sshca_sign, key if isinstance(key, str) else "", days, who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"certificate": cert, "days": days}, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/store/delete-old")
     def api_store_delete_old(request: Request):
@@ -6729,6 +6816,55 @@ def make_app(control: Control):
         return {"jobs": [{k: j.get(k) for k in keep} for j in control.jobs(15)], "entries": control.audit_tail(40)}
 
     EVENT_QUIET = 20            # seconds: a comment then, so that no proxy closes a quiet stream
+
+    # ---- a machine's History and the Audit log as JSON (Kiwi): the page's sources, timeline's merge and filters --
+    def history_sources(name):
+        """What a machine's History tab merges besides what the machine remembers itself: the audit log's lines
+        about it and its newest jobs. One for the page and the API."""
+        return ([e for e in control.audit_tail(600) if name in (e.get("hosts") or [])],
+                [j for j in control.jobs(40) if name in (j.get("hosts") or [])][:10])
+
+    def merged_days(show, **sources):
+        """(filter, [(day, entries)]): the sources merged (timeline), kept by the filter (another key: all), by day."""
+        show = show if show in dict(timeline.FILTERS) else "all"
+        return show, timeline.by_day(timeline.keep(timeline.merge(**sources), show))
+
+    def audit_days(show):
+        """The Audit log page's days: the jobs and the audit log, merged. One for the page and the API."""
+        return merged_days(show, jobs=control.jobs(40), log=control.audit_tail(200))
+
+    def days_json(show, days):
+        """The days as the page draws them: each entry's words, how it ended (`badge`, the page's word or ""), its
+        time of day (`clock`) and who; at most 150 a day, as the page."""
+        return {"show": show, "filters": [list(f) for f in timeline.FILTERS],
+                "days": [{"day": day, "items": [{"what": i["what"], "detail": i.get("detail") or "", "job": i.get("job") or "",
+                                                  "state": i.get("state") or "", "badge": timeline.badge(i),
+                                                  "clock": timeline.clock(i), "who": i.get("who") or "",
+                                                  "hosts": list(i.get("hosts") or []), "time": i.get("time") or ""}
+                                                 for i in items[:150]]} for day, items in days]}
+
+    @app.get("/api/hosts/{name}/history")
+    @app.get("/api/machines/{name}/history")
+    def api_history(request: Request, name: str, show: str = "all"):
+        """A machine's History tab: {show, filters: [[key, label]], days: [{day, items}], own_answered}. `own_answered`
+        is false when the machine did not answer, and what it remembers itself is not in it (the page says so).
+        It asks the machine, so it takes a moment. 409 while the secret store is closed."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        if control.locked():
+            return JSONResponse({"error": "the secret store is closed: log in"}, status_code=409)
+        if not any(h.get("name") == name for h in (control.fleet_info() or {}).get("hosts") or []):
+            return JSONResponse({"error": "no such machine"}, status_code=404)
+        mine, jobs = history_sources(name)
+        own = control.own_history(name)                 # what the machine itself remembers
+        return dict(days_json(*merged_days(show, own=own, jobs=jobs, log=mine)), own_answered=own is not None)
+
+    @app.get("/api/timeline")
+    def api_timeline(request: Request, show: str = "all"):
+        """The Audit log page: {show, filters, days} as a machine's History has them, for the whole network."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return days_json(*audit_days(show))
 
     @app.get("/api/v1/events")
     async def api_events(request: Request):

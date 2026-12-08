@@ -166,7 +166,7 @@ Left: a module source that is a folder on this computer (`add --path`) is for th
 
 A controller like a second computer: it joins with the invite link and reads the control node's API.
 The routes in the middle column are in the control node's code today. The right column is what the
-kiwi-app session reported on 8 December 2026 for kiwi-app 0.1.75 to 0.1.119 ("built" there; 0.1.107 and later
+kiwi-app session reported on 8 December 2026 for kiwi-app 0.1.75 to 0.1.140 ("built" there; 0.1.107 and later
 not tried on a phone yet); kiwi-app is another repository and was not read for this.
 
 | What | API | Android |
@@ -199,13 +199,18 @@ not tried on a phone yet); kiwi-app is another repository and was not read for t
 | Computers that manage the network; a lost or stolen one: Remove, Replace the keys, Replace the secrets, Leave X out, a ring's Replace | `GET`, `DELETE /api/controllers` with `rotation`; `POST /api/jobs` `rotate`, `rotate-seed`, `rotate-ring` (2.338.1) | built (kiwi-app 0.1.115, 0.1.117) |
 | Switch off; Measure the MTU on a node | `POST /api/jobs` | built (kiwi-app 0.1.117) |
 | A problem's hint and its buttons (Apply, firmware, switch with its part, Disk unlock) | `/api/status` | built (kiwi-app 0.1.119); Recovery and Backups left to the page and the desktop app |
-| Moving a machine's parts: standby rows with Switch, Move a part with its plan, Keep it ready | `GET /api/hosts/{name}/move`, `POST /api/hosts/{name}/keep-ready` (2.338.1); `POST /api/jobs` `move`, `move-gone`, `switch` | for the app's next release (kiwi-app#57) |
-| Add machine: every kind and install method with its form's fields (node with install media, starter stick, running Debian or board, bare, board's disk image, master at netcup or elsewhere, standby master, desktop, router) | `GET`/`POST /api/machines/add`, `POST /api/machines/take-in`, `POST /api/machines/adopt`, `POST /api/routers` (unreleased) | for the app |
-| A login at the hosting provider for a running network, its servers listed, a master installed there | `POST /api/hosters/{provider}/login`, `GET …/login/{handle}`; then `POST /api/machines/add` and the `setup` job of its `next` (unreleased) | for the app |
-| Install media onto the phone: a machine's ISO or a board's disk image, a desktop's ISO, with SHA-256 and resume; make and remove them; a desktop's install settings | `GET`/`POST /api/machines/{name}/media`, `/api/desktops/{name}/media`, `?info=1`, `GET`/`PUT /api/desktops/{name}/install`; `media` in `/api/steps` and `/api/machines` (unreleased) | for the app; writing a USB stick or an SD card stays with a computer |
+| Moving a machine's apps: warm standby rows with Switch, Move an app with its plan, Keep it ready | `GET /api/hosts/{name}/move`, `POST /api/hosts/{name}/keep-ready` (2.338.1); `POST /api/jobs` `move`, `move-gone`, `switch` | built (kiwi-app 0.1.120 to 0.1.140) |
+| Add machine: every kind and install method with its form's fields (node with install media, starter stick, running Debian or board, bare, board's disk image, master at netcup or elsewhere, standby master, desktop, router) | `GET`/`POST /api/machines/add`, `POST /api/machines/take-in`, `POST /api/machines/adopt`, `POST /api/routers` (unreleased) | built (kiwi-app 0.1.120 to 0.1.140): every kind and way, adopting by setup code or password, routers |
+| A login at the hosting provider for a running network, its servers listed, a master installed there | `POST /api/hosters/{provider}/login`, `GET …/login/{handle}`; then `POST /api/machines/add` and the `setup` job of its `next` (unreleased) | built (kiwi-app 0.1.120 to 0.1.140): the login and the server list |
+| Install media onto the phone: a machine's ISO or a board's disk image, a desktop's ISO, with SHA-256 and resume; make and remove them; a desktop's install settings | `GET`/`POST /api/machines/{name}/media`, `/api/desktops/{name}/media`, `?info=1`, `GET`/`PUT /api/desktops/{name}/install`; `media` in `/api/steps` and `/api/machines` (unreleased) | built (kiwi-app 0.1.120 to 0.1.140): download with resume and SHA-256, a desktop's install settings; writing a USB stick or an SD card stays with a computer |
 | The starter stick's ISO | not on the control node; the GitHub release has it | the app links the release |
-| Link a new network: this network's link file, theirs taken | `POST /api/federation/invite`, `POST /api/federation/accept` (unreleased) | for the app; a link file with the network's CA (about 2.4 KB) is too long for a QR code, so it goes as text |
-| Documents for audits; moving the store to combined keys | page and desktop app | not in the app |
+| Link a new network by its link file | `POST /api/federation/invite`, `POST /api/federation/accept` (unreleased) | built (kiwi-app 0.1.120 to 0.1.140) |
+| Remove a desktop | `DELETE /api/desktops/{name}` (unreleased) | built (kiwi-app 0.1.120 to 0.1.140) |
+| Rekey to hybrid: what it would do (who joins again, why not), then the rekey with the phone's new key | `GET /api/store` with `can`, `why`, `join_again` (unreleased); `POST /api/store/move`, `GET /api/store/move/{id}` (2.338.0) | coming |
+| A machine's History and the Audit log, with their filters | `GET /api/machines/{name}/history?show=`, `GET /api/timeline?show=` (unreleased); `/api/activity` stays | for the app |
+| Controllers: the control page's password, the SSH CA (create, sign an SSH key), Close the secret store now | `POST /api/control/password`, `GET`/`POST /api/sshca`, `POST /api/sshca/sign`, `POST /api/store/lock` (unreleased) | for the app |
+| The VPN as a Quick Settings tile; a WireGuard config, a controller invite or a link file shared into Kiwi from another app | Android only | coming |
+| Documents for audits | page and desktop app | not in the app |
 | Game servers | the play page is for the people who play; for an admin, a game server's container is a `service` job | nothing left |
 
 ## Since 2.216.0 (19 November 2026)

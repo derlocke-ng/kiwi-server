@@ -1,0 +1,283 @@
+"""What only the page's forms did, for Kiwi (the Android app), on the page's own functions: the plan of *Rekey to
+hybrid* in GET /api/store, a machine's History and the Audit log as JSON (GET /api/machines/{name}/history,
+GET /api/timeline), and the Controllers page's forms: the control page's password, the SSH CA (create, sign), and
+*Close the secret store now*. A change needs a controller's token and is audited under that controller; a read
+takes the page's login too. Passwords go into no log, no audit line and no answer."""
+import contextlib
+import html
+import io
+import json
+import logging
+import os
+import subprocess
+import sys
+import time
+import unittest
+import urllib.error
+import urllib.request
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+
+from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
+from kiwiserver import store, timeline, util  # noqa: E402
+
+NEW_PW = "another long password"
+MACHINES = [{"name": "papaya", "hostname": "papaya.home", "role": "node", "modules": ["cloud", "backup"], "sites": [], "next": ""},
+            {"name": "sorbet", "hostname": "sorbet.home", "role": "master", "modules": [], "sites": [], "next": ""}]
+
+
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
+class TestApiForms(WebBase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None))
+
+    def call(self, method, path, body=None, token="tok", cookie=False):
+        """(status, the answer as JSON, its headers)."""
+        headers = {"Authorization": "Bearer " + token} if token else {}
+        if cookie:
+            headers["Cookie"] = self.cookie
+        data = None
+        if body is not None:
+            data = body if isinstance(body, bytes) else json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read() or b"null"), r.headers
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read() or b"null"), e.headers
+
+    def log_in(self):
+        """The page's login: the store opens; the status check it starts is over before a test writes its own files."""
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        end = time.time() + 60
+        while self.c.looking and time.time() < end:
+            time.sleep(0.05)
+        self.assertFalse(self.c.locked())
+
+    def last_audit(self):
+        line = self.c.audit_tail(1)[0]
+        return line["user"], line["what"]
+
+    def caught(self):
+        """Where a password must never be: everything said while asking, the audit log, the jobs."""
+        said = logging.getLogger()
+        seen = io.StringIO()
+        catch = logging.StreamHandler(seen)
+        said.addHandler(catch)
+        self.addCleanup(said.removeHandler, catch)
+        err = io.StringIO()
+        self.enterContext(contextlib.redirect_stderr(err))
+
+        def everything():
+            texts = [seen.getvalue(), err.getvalue(), util.read_text(os.path.join(self.c.dir, "audit.jsonl"))]
+            texts += [util.read_text(os.path.join(self.c.jobs_dir, f)) for f in os.listdir(self.c.jobs_dir)]
+            return "\n".join(texts)
+        return everything
+
+    # ---- who may ask -----------------------------------------------------------------------------------------
+    def test_a_change_needs_a_controller_and_a_read_takes_the_page_login_too(self):
+        self.log_in()
+        writes = (("POST", "/api/control/password"), ("POST", "/api/sshca"), ("POST", "/api/sshca/sign"),
+                  ("POST", "/api/store/lock"), ("POST", "/api/store/close"))
+        reads = ("/api/store", "/api/sshca", "/api/timeline", "/api/machines/papaya/history", "/api/hosts/papaya/history")
+        for method, path in writes:
+            for token, cookie in ((None, False), ("not-a-token", False), (None, True)):
+                self.assertEqual(self.call(method, path, {}, token=token, cookie=cookie)[0], 401, (path, token, cookie))
+        util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": MACHINES}))
+        with mock.patch.object(self.c, "own_history", lambda name, days=30: []):
+            for path in reads:
+                self.assertEqual(self.call("GET", path, token=None)[0], 401, path)
+                self.assertEqual(self.call("GET", path, token="not-a-token")[0], 401, path)
+                self.assertEqual(self.call("GET", path, token=None, cookie=True)[0], 200, path)
+                self.assertEqual(self.call("GET", path)[0], 200, path)
+        self.assertFalse(self.c.locked())                                   # nothing above closed it
+
+    # ---- the plan of Rekey to hybrid ---------------------------------------------------------------------------
+    def test_the_store_says_what_a_rekey_would_do(self):
+        self.log_in()
+        st = self.c.store
+        if st.pq():
+            self.skipTest("this age makes hybrid keys by default")
+        for name in ("laptop", "phone"):
+            st.add(name, store.keygen()[1])
+        self.c.note_kind("phone", "phone")                                 # a phone joins again like any controller
+        everyone = [n for n, _k in st.ways() if n not in ("control", "recovery")]
+        self.assertIn("phone", self.c.keys_move_plan()["join_again"])
+        with mock.patch.object(store, "pq_possible", lambda: True):
+            _s, page, _h = self.call("GET", "/api/store", token=None, cookie=True)
+            self.assertEqual(page, {"keys": "classic", "old": [], "can": True, "why": "", "join_again": everyone})
+            _s, phone, _h = self.call("GET", "/api/store")                 # the controller asking keeps its access
+            self.assertEqual(phone["join_again"], [n for n in everyone if n != "phone"])
+            body = self.ask("/controllers/move")[1]
+            self.assertIn("On a phone, the Kiwi app joins again the same way.", body)
+            self.assertNotIn("classic keys only", body)
+        with mock.patch.object(store, "pq_possible", lambda: False), mock.patch.object(store, "age_version", lambda: "1.2.1"):
+            _s, out, _h = self.call("GET", "/api/store")
+            self.assertFalse(out["can"])
+            self.assertIn("age 1.3 or later", out["why"])
+            self.assertIn(out["why"], html.unescape(self.ask("/controllers/move")[1]))     # the page's words
+
+    # ---- History and the Audit log -----------------------------------------------------------------------------
+    def history_setup(self):
+        self.log_in()
+        util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": MACHINES}))
+        self.c.audit("admin", "apply", hosts=["papaya"], result="failed")
+        self.c.audit("laptop", "apply", hosts=["sorbet"], result="ok")
+        now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        util.write_text(os.path.join(self.c.jobs_dir, "20261208-000001-aaaa.json"), json.dumps(
+            {"id": "20261208-000001-aaaa", "action": "save", "hosts": ["papaya"], "user": "phone", "state": "ok", "started": now}))
+        return [{"time": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() - 3 * 3600)),
+                 "what": "applied: 3 changes, from laptop", "kind": "apply"}]
+
+    def test_a_machines_history_as_its_tab_shows_it(self):
+        own = self.history_setup()
+        with mock.patch.object(self.c, "own_history", lambda name, days=30: own if name == "papaya" else None):
+            st, out, _h = self.call("GET", "/api/machines/papaya/history")
+            self.assertEqual(st, 200, out)
+            self.assertEqual(out["filters"], [list(f) for f in timeline.FILTERS])
+            self.assertEqual((out["show"], out["own_answered"]), ("all", True))
+            self.assertEqual(out["days"][0]["day"], "Today")
+            items = [i for d in out["days"] for i in d["items"]]
+            self.assertEqual({k for i in items for k in i},
+                             {"what", "detail", "job", "state", "badge", "clock", "who", "hosts", "time"})
+            failed = next(i for i in items if i["state"] == "failed")
+            self.assertEqual((failed["what"], failed["badge"], failed["who"]), ("Applied", "did not work", "admin"))
+            self.assertRegex(failed["clock"], r"^\d\d:\d\d$")
+            saved = next(i for i in items if i["job"] == "20261208-000001-aaaa")
+            self.assertEqual((saved["what"], saved["who"], saved["badge"]), ("Backed up", "phone", ""))
+            self.assertIn("Applied (3 changes)", [i["what"] for i in items])                # what papaya remembers itself
+            self.assertNotIn("laptop", [i["who"] for i in items if i["state"] == "ok" and i["what"] == "Applied"])  # sorbet's
+            page = self.ask("/hosts/papaya?tab=history")[1]
+            for i in items:                                                                 # the tab shows the same
+                self.assertIn(i["what"], page)
+            self.assertEqual(self.call("GET", "/api/hosts/papaya/history")[1], out)        # the old name of the route
+            _s, problems, _h = self.call("GET", "/api/machines/papaya/history?show=problems")
+            self.assertEqual([i["state"] for d in problems["days"] for i in d["items"]], ["failed"])
+            _s, backups, _h = self.call("GET", "/api/machines/papaya/history?show=backups")
+            self.assertEqual([i["what"] for d in backups["days"] for i in d["items"]], ["Backed up"])
+            _s, other, _h = self.call("GET", "/api/machines/papaya/history?show=nonsense")
+            self.assertEqual(other["show"], "all")                                          # as the page: all
+            _s, sorbet, _h = self.call("GET", "/api/machines/sorbet/history")
+            self.assertFalse(sorbet["own_answered"])                                        # it did not answer
+            self.assertIn("did not answer", self.ask("/hosts/sorbet?tab=history")[1])
+            self.assertEqual(self.call("GET", "/api/machines/nowhere/history")[:2], (404, {"error": "no such machine"}))
+
+    def test_the_audit_log_as_its_page_shows_it(self):
+        self.history_setup()
+        st, out, _h = self.call("GET", "/api/timeline")
+        self.assertEqual(st, 200, out)
+        self.assertEqual((out["show"], out["filters"]), ("all", [list(f) for f in timeline.FILTERS]))
+        self.assertNotIn("own_answered", out)                       # no machine is asked
+        items = [i for d in out["days"] for i in d["items"]]
+        self.assertEqual(sorted(i["hosts"][0] for i in items if i["what"] == "Applied"), ["papaya", "sorbet"])
+        page = self.ask("/activity")[1]
+        for i in items:
+            self.assertIn(i["what"], page)
+        _s, problems, _h = self.call("GET", "/api/timeline?show=problems")
+        self.assertEqual([i["hosts"] for d in problems["days"] for i in d["items"]], [["papaya"]])
+        self.assertEqual(sorted(self.call("GET", "/api/activity")[1]), ["entries", "jobs"])     # /api/activity stays
+
+    # ---- Controllers: the control page's password ----------------------------------------------------------------
+    def test_the_control_page_password_as_the_form_changes_it(self):
+        everything = self.caught()
+        st, out, _h = self.call("POST", "/api/control/password", {"old": self.PW, "new": NEW_PW})
+        self.assertEqual((st, out), (409, {"error": "the secret store is closed: log in"}))
+        self.log_in()
+        for body, code, said in (({"old": self.PW, "new": NEW_PW, "again": NEW_PW + "x"}, 400, "the two new passwords are not the same"),
+                                 ({"old": "wrong wrong wrong", "new": NEW_PW}, 400, "the current password is not right"),
+                                 ({"old": self.PW, "new": "short"}, 400, "12 characters at least"),
+                                 ({"old": self.PW, "new": 12345678901234}, 400, "a JSON object"),
+                                 (b"not json", 400, "a JSON object")):
+            st, out, _h = self.call("POST", "/api/control/password", body)
+            self.assertEqual(st, code, out)
+            self.assertIn(said, out["error"])
+        self.assertIsNotNone(self.c.login(self.PW))                        # nothing changed so far
+        st, out, _h = self.call("POST", "/api/control/password", {"old": self.PW, "new": NEW_PW, "again": NEW_PW})
+        self.assertEqual((st, out), (200, {"changed": True}))
+        self.assertEqual(self.last_audit(), ("phone", "changed the control password"))
+        self.c.lock_store()
+        self.assertIsNone(self.c.login(self.PW))
+        self.assertIsNotNone(self.c.login(NEW_PW))
+        text = everything()
+        for secret in (self.PW, NEW_PW):
+            self.assertNotIn(secret, text)
+
+    # ---- Controllers: the SSH CA ------------------------------------------------------------------------------------
+    def fake_sshca(self):
+        """`kiwi-server sshca` as it works, with ssh-keygen: init makes the CA, sign signs the key file given."""
+        ca = os.path.join(self.c.fleet_dir, "secrets", "ssh_ca")
+
+        def do(*argv, user="admin"):
+            if self.c.locked():
+                raise util.KiwiError("the secret store is closed: log in")
+            if argv[0] == "init":
+                subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kiwi ssh ca", "-f", ca], check=True)
+            elif argv[0] == "sign":
+                subprocess.run(["ssh-keygen", "-q", "-s", ca, "-I", "test", "-n", "core", "-V", "-5m:+%sd" % argv[3], argv[1]],
+                               check=True, capture_output=True)
+            return ""
+        self.enterContext(mock.patch.object(self.c, "sshca_do", do))
+
+    @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
+    def test_the_ssh_ca_is_created_and_signs_as_the_page_does(self):
+        self.fake_sshca()
+        key = os.path.join(self.tmp, "id_ed25519")
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "anna@laptop", "-f", key], check=True)
+        public = util.read_text(key + ".pub").strip()
+        self.assertEqual(self.call("POST", "/api/sshca")[:2], (409, {"error": "the secret store is closed: log in"}))
+        self.log_in()
+        self.assertEqual(self.call("GET", "/api/sshca")[1], {"made": False, "fingerprint": ""})
+        st, out, _h = self.call("POST", "/api/sshca/sign", {"public_key": public})
+        self.assertEqual((st, out), (409, {"error": "the network has no SSH CA yet: create it first"}))
+        st, made, _h = self.call("POST", "/api/sshca")
+        self.assertEqual(st, 200, made)
+        self.assertTrue(made["made"])
+        self.assertTrue(made["fingerprint"].startswith("SHA256:"))
+        self.assertEqual(made, self.call("GET", "/api/sshca", token=None, cookie=True)[1])
+        self.assertIn(made["fingerprint"], self.ask("/controllers")[1])     # the page shows the same CA
+        self.assertEqual(self.last_audit(), ("phone", "SSH CA created"))
+        self.assertEqual(self.call("POST", "/api/sshca")[:2], (409, {"error": "the network has an SSH CA already"}))
+        for body, said in (({"public_key": "not a key"}, "not a public SSH key"),
+                           ({"public_key": public + "\n" + public}, "not a public SSH key"),
+                           ({"public_key": public, "days": 0}, "1 to 365"),
+                           ({"public_key": public, "days": 366}, "1 to 365"),
+                           ({"public_key": public, "days": "a week"}, "1 to 365"),
+                           ({"public_key": public, "days": True}, "1 to 365")):
+            st, out, _h = self.call("POST", "/api/sshca/sign", body)
+            self.assertEqual(st, 400, (body, out))
+            self.assertIn(said, out["error"])
+        st, out, headers = self.call("POST", "/api/sshca/sign", {"public_key": public, "days": 7})
+        self.assertEqual(st, 200, out)
+        self.assertEqual(sorted(out), ["certificate", "days"])
+        self.assertEqual(out["days"], 7)
+        self.assertTrue(out["certificate"].startswith("ssh-ed25519-cert-v01@openssh.com "))
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        line = self.c.audit_tail(1)[0]
+        self.assertEqual((line["user"], line["what"], line["name"]), ("phone", "an SSH key signed for 7 days", "anna@laptop"))
+        st, out, _h = self.call("POST", "/api/sshca/sign", {"public_key": public})          # the page's 30 when left out
+        self.assertEqual((st, out["days"]), (200, 30))
+        cert = os.path.join(self.tmp, "cert.pub")
+        util.write_text(cert, out["certificate"] + "\n")
+        shown = subprocess.run(["ssh-keygen", "-L", "-f", cert], capture_output=True, text=True).stdout
+        self.assertIn("core", shown)                                        # the network's admin user, no other
+        self.assertNotIn(util.read_text(key).strip(), json.dumps(out))      # the private key never came here at all
+
+    # ---- Close the secret store now ---------------------------------------------------------------------------------
+    def test_the_store_is_closed_as_the_audit_log_page_closes_it(self):
+        self.log_in()
+        self.assertEqual(self.call("POST", "/api/store/lock")[:2], (200, {"closed": True}))
+        self.assertTrue(self.c.locked())
+        self.assertEqual(self.last_audit(), ("phone", "closed the secret store"))
+        self.assertEqual(self.call("GET", "/api/machines/papaya/history")[:2], (409, {"error": "the secret store is closed: log in"}))
+        self.assertEqual(self.call("GET", "/api/timeline")[0], 200)          # the audit log is not in the store
+        self.assertIsNotNone(self.c.login(self.PW))
+        self.assertEqual(self.call("POST", "/api/store/close")[:2], (200, {"closed": True}))     # the word list's verb
+        self.assertTrue(self.c.locked())
+
+
+if __name__ == "__main__":
+    unittest.main()

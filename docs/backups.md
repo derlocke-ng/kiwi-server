@@ -315,14 +315,27 @@ test goes on with the other parts, and the failure stays in the report until
 that part's next turn.
 
 The machine's own work needs room on its disk. A part fits into `/var/tmp` when
-a tenth of the disk and 2 GiB stay free after the restore. A part that does not
-fit is read through and not written (`restic dump`), with the same checks; only
-its database part is written. When even that does not fit, the test fails and
-says so. A test that takes longer than 20 hours fails too. A scratch folder left
-behind by a power cut is deleted at the next test.
+a twentieth of the disk stays free after the restore, at least 1 GiB and at
+most 10 GiB. A part that does not fit is read through and not written
+(`restic dump`), with the same checks; only its database part is written. When
+even that does not fit, the part is not tested, and the report says so with a
+question mark: that is no fault of the backup. A test that takes longer than 20
+hours fails.
 
 `kn-backup-test.timer` asks every day, two hours after the nightly backup,
-whether a test is due. It waits while a backup or a restore runs on the machine.
+whether a test is due. The first test runs only after the machine's first
+backup of its own, so a rebuilt machine restores its data first. A test and a
+backup or a restore never run at the same time:
+
+- A test waits for a backup or a restore that is running, for six hours at
+  most. Then it tries again the next day.
+- A backup or a restore that starts while the timer's test runs stops the test.
+  A test you started by hand is not stopped; the backup waits for its next try.
+- A prune from your computer waits for a test, as it waits for a backup.
+
+The scratch folder of a test that was stopped is deleted at once. One left
+behind by a power cut is deleted at the start of the next test. When tests keep
+giving way to backups, the report says so.
 
 Each part's last result is a line in `kiwi/backup/restore-test` in the stack
 folder: the time, the part, its snapshots and backup server, counts, and why it

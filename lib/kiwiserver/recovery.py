@@ -259,45 +259,73 @@ def restore_checks(fleet, ms, hosts, applied, said, looked, now):
                               % (n, "known after a look at the machines" if o is None else "not known: it did not answer"),
                               "Look again (Check now)."))
             continue
-        tests = [t for t in b.get("tests") or [] if isinstance(t, dict) and t.get("part")]
-        if not tests:
-            since = applied.get(n)
-            if isinstance(since, (int, float)) and now - since > TEST_LATE:
-                out.append(_check(cid, False, "%s has not tested a restore of its backups yet." % n,
-                                  "Apply %s: its restore test comes with the apply. A test needs a first backup." % n))
-            else:
-                out.append(_check(cid, None, "%s has not tested a restore of its backups yet. The first test runs "
-                                             "within a day of its first backup." % n))
+        if b.get("test_on") is False:
+            out.append(_check(cid, None, "%s is set to test a restore of its backups every week, and does not yet." % n,
+                              "Apply %s: its restore test comes with the apply." % n))
             continue
+        # each part's last test, of the parts it still has
+        tests = [t for t in b.get("tests") or [] if isinstance(t, dict) and t.get("part") in h.modules]
         later = max(0, now - looked) if looked else 0
 
         def ago(t):
             return t["age"] + later if t.get("age") is not None else None
-        newest = min(tests, key=lambda t: ago(t) if ago(t) is not None else float("inf"))
-        failed = sorted((t for t in tests if not t.get("ok")), key=lambda t: ago(t) if ago(t) is not None else float("inf"))
+
+        def when(seconds):
+            return "%s ago" % age(seconds) if seconds is not None else "at a time not known"
+        missed = b.get("test_missed") or {}
+        newest = min(tests, key=lambda t: ago(t) if ago(t) is not None else float("inf")) if tests else None
+        # a test that kept giving way to a backup or a restore (it waits six hours, and one that starts stops it)
+        gave_way = (missed.get("age") is not None and (newest is None or ago(newest) is None or missed["age"] + later < ago(newest)))
+        why_late = (" Its test kept giving way to a backup or a restore that ran at the same time (last %s)."
+                    % when(missed["age"] + later) if gave_way else "")
+        fix_late = ("On the Backups page: when the backups of %s run and how long they take. A test waits six hours for "
+                    "one; a backup that starts stops a test." % n if gave_way else
+                    "Is %s on? Its test runs once a week, after its nightly backup." % n)
+        if not tests:
+            since = applied.get(n)
+            if isinstance(since, (int, float)) and now - since > TEST_LATE:
+                out.append(_check(cid, False, "%s has not tested a restore of its backups yet.%s" % (n, why_late),
+                                  fix_late if gave_way else
+                                  "Apply %s: its restore test comes with the apply. A test needs a first backup." % n))
+            else:
+                out.append(_check(cid, None, "%s has not tested a restore of its backups yet. The first test runs "
+                                             "within a day of its first backup.%s" % (n, why_late)))
+            continue
+        failed = sorted((t for t in tests if not t.get("ok") and not t.get("untested")),
+                        key=lambda t: ago(t) if ago(t) is not None else float("inf"))
         if failed:
             f = failed[0]
-            when = "%s ago" % age(ago(f)) if ago(f) is not None else "at a time not known"
             more = [t["part"] for t in failed[1:]]
             out.append(_check(cid, False, "%s: restore of %s last tested %s, failed: %s.%s" % (
-                n, f["part"], when, f.get("why") or "no reason given",
+                n, f["part"], when(ago(f)), f.get("why") or "no reason given",
                 " The last test of %s failed too." % names(more) if more else ""),
                 "On the Backups page: what %s keeps of %s, and Save now. A part that failed once is tested again "
                 "the next day." % (n, f["part"])))
             continue
         if ago(newest) is None or ago(newest) > TEST_LATE:
-            out.append(_check(cid, False, "%s: restore last tested %s." % (
-                n, "%s ago" % age(ago(newest)) if ago(newest) is not None else "at a time not known"),
-                "Is %s on? Its test runs once a week. Turned on since its last apply: Apply %s." % (n, n)))
+            out.append(_check(cid, False, "%s: restore last tested %s.%s" % (n, when(ago(newest)), why_late), fix_late))
             continue
-        what = ["%s files" % newest.get("files", 0), factsmod.human(int(newest.get("bytes") or 0) // 1024)]
-        if newest.get("read"):
-            what.append("read without writing them: too big for the scratch folder")
-        if newest.get("dump"):
-            what.append("its database dump whole")
-        frm = " from %s" % _server_host(fleet, "https://" + newest["server"]) if newest.get("server") else ""
-        out.append(_check(cid, True, "%s: restore last tested %s ago, ok (%s%s: %s)." % (
-            n, age(ago(newest)), newest["part"], frm, ", ".join(what))))
+        # parts it could not test (no room for their database part): not a fault of the backups, not known either
+        untested = [t for t in tests if t.get("untested")]
+        passed = [t for t in tests if t.get("ok")]
+        if passed:
+            last = min(passed, key=lambda t: ago(t) if ago(t) is not None else float("inf"))
+            what = ["%s files" % last.get("files", 0), factsmod.human(int(last.get("bytes") or 0) // 1024)]
+            if last.get("read"):
+                what.append("read without writing them: too big for the scratch folder")
+            if last.get("dump"):
+                what.append("its database dump whole")
+            frm = " from %s" % _server_host(fleet, "https://" + last["server"]) if last.get("server") else ""
+            text = "%s: restore last tested %s, ok (%s%s: %s)." % (n, when(ago(last)), last["part"], frm, ", ".join(what))
+        else:
+            text = "%s has not been able to test a restore of its backups." % n
+        if untested:
+            u = untested[0]
+            out.append(_check(cid, None, text + " %s could not be tested: %s." % (u["part"], u.get("why") or "no reason given"),
+                              "Free room on the disk of %s for that part's database: the test needs it once a week, "
+                              "besides a twentieth of the disk." % n))
+            continue
+        out.append(_check(cid, True, text))
     return out
 
 

@@ -26,7 +26,7 @@ from . import addflow
 from .areas import ICONS, NAV
 from . import VERSION, access as accessmod, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
 from . import store as storemod
-from .control import ACTIONS, HOST, Control
+from .control import ACTIONS, HOST, MODULE, Control
 
 controlmod_job = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")      # a job's id, as Control.start makes it
 from .util import KiwiError
@@ -3544,7 +3544,7 @@ def make_app(control: Control):
         tab = tab if tab in ("overview", "services", "history", "backups") else "overview"
         mine = [e for e in control.audit_tail(600) if name in (e.get("hosts") or [])]
         jobs = [j for j in control.jobs(40) if name in (j.get("hosts") or [])][:10]
-        standby = [l for l in control.standby() if l.get("on") == name] if tab == "services" and m["keep_ready"] else []
+        standby = standby_on(m) if tab == "services" else []
         own = control.own_history(name) if tab == "history" else None     # what the machine itself remembers
         show = request.query_params.get("show", "all")
         show = show if show in dict(timeline.FILTERS) else "all"
@@ -3560,16 +3560,37 @@ def make_app(control: Control):
         return [x["name"] for x in ms if x["name"] != m["name"] and x["role"] == m["role"] and not x["standby_of"]
                 and x["phase"] not in machtable.FRESH]
 
+    # the Services tab's move and keep-ready, one each for the page and the API (GET /api/hosts/NAME/move,
+    # POST /api/hosts/NAME/keep-ready), so that the two can never differ
+    def standby_on(m):
+        """The parts of this machine another one keeps ready, with how old each copy is: [{part, on, ready_on, age}]."""
+        return [l for l in control.standby() if l.get("on") == m["name"]] if m.get("keep_ready") else []
+
+    def plan_of(name, part, to, gone):
+        """What moving a part of this machine to another would do (the Move page): what stands in its way
+        is in `stops`, a plan that could not be made too."""
+        try:
+            return control.move_plan(part, name, to, gone=gone)
+        except KiwiError as e:
+            return {"part": part, "name": "", "steps": [], "notes": [], "stops": [str(e)]}
+
+    def keep_ready(name, part, to, who):
+        """Another machine keeps a part of this one ready: into the fleet file, then both are applied. The
+        job's id; KiwiError when the part is not this machine's or the other machine is not one of its kind."""
+        ms, _st, _info = machines()
+        m = next((x for x in ms if x["name"] == name), None)
+        if not m or to not in same_kind(m, ms) or part not in m["modules"]:
+            raise KiwiError("which part of %s, kept ready on which machine?" % name)
+        control.save_settings(name, {"keep_ready": dict(m["keep_ready"], **{part: to})}, user=who)
+        return control.start("apply", [name, to], user=who)
+
     @app.get("/hosts/{name}/move")
     def move_plan_page(request: Request, name: str, part: str = "", to: str = "", gone: str = ""):
         """What moving a part of this machine to another would do, before anything is done. `gone`: this
         machine is dead; the part comes from its newest backup."""
         if not user(request):
             return login_page()
-        try:
-            plan = control.move_plan(part, name, to, gone=bool(gone))
-        except KiwiError as e:
-            plan = {"part": part, "name": "", "steps": [], "notes": [], "stops": [str(e)]}
+        plan = plan_of(name, part, to, bool(gone))
         return page("move.html", request, "/machines", plan=plan, src=name, dst=to, gone=bool(gone),
                     error=request.query_params.get("error"))
 
@@ -3591,13 +3612,8 @@ def make_app(control: Control):
         u = posted(request, csrf)
         if not u:
             return login_page()
-        ms, _st, _info = machines()
-        m = next((x for x in ms if x["name"] == name), None)
         try:
-            if not m or to not in same_kind(m, ms) or part not in m["modules"]:
-                raise KiwiError("which part of %s, kept ready on which machine?" % name)
-            control.save_settings(name, {"keep_ready": dict(m["keep_ready"], **{part: to})}, user=u)
-            jid = control.start("apply", [name, to], user=u)
+            jid = keep_ready(name, part, to, u)
         except KiwiError as e:
             return RedirectResponse("/hosts/%s/move?part=%s&to=%s&error=%s" % (name, urllib.parse.quote(part), urllib.parse.quote(to),
                                                                                 urllib.parse.quote(str(e))), status_code=303)
@@ -3650,6 +3666,78 @@ def make_app(control: Control):
         except (KiwiError, OSError) as e:
             return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-machine") else 400)
         return JSONResponse({"host": name, "parts": got["parts"], "missed": got["missed"]}, headers={"Cache-Control": "no-store"})
+
+    # ---- the Services tab's move and keep-ready, for the Android app ------------------------------------
+    STANDBY_SHOWN = ("part", "ready_on", "age")
+
+    def services_machine(name, part, to=""):
+        """(the machine as its page has it, every machine, None), or (None, None, the answer that says why
+        not): a name that is no machine's name or a part that is no module's name (400), the fleet locked
+        (503), a machine the fleet file does not name (404)."""
+        if not HOST.fullmatch(name or ""):
+            return None, None, JSONResponse({"error": "not a machine's name: %s" % name[:64]}, status_code=400)
+        if part and not MODULE.fullmatch(part):
+            return None, None, JSONResponse({"error": "not a part's name: %s" % part[:64]}, status_code=400)
+        if to and not HOST.fullmatch(to):
+            return None, None, JSONResponse({"error": "not a machine's name: %s" % to[:64]}, status_code=400)
+        if control.locked():
+            return None, None, JSONResponse({"error": "the fleet is locked: log in"}, status_code=503)
+        ms, _st, info = machines()
+        m = next((x for x in ms if x["name"] == name), None)
+        if m is None or name not in {h.get("name") for h in (info or {}).get("hosts") or []}:
+            return None, None, JSONResponse({"error": "there is no machine called %s" % name}, status_code=404)
+        return m, ms, None
+
+    @app.get("/api/hosts/{name}/move")
+    def api_move(request: Request, name: str, part: str = "", to: str = "", gone: str = ""):
+        """Move a part and Keep it ready, for the Android app's Services tab: what the page shows, from the
+        same functions. Without `part`: {parts, targets, standby}: the machine's parts, the machines a part can
+        go to (set up, of its kind), and its parts another machine keeps ready ({part, ready_on, age}: seconds,
+        null while there is no copy). With `part` and `to` (gone=1: the machine is dead, the part comes from
+        its newest backup): the plan as the Move page shows it, {part, name, steps, notes, stops, targets,
+        standby}; nothing is done. `stops` not empty: it cannot be done as things are. The move itself: POST
+        /api/jobs {action: move or move-gone, hosts: [name, to], module: part}; the switch: {action: switch,
+        hosts: [name], module: part}. Only reads: no line in the activity."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        m, ms, why = services_machine(name, part, to)
+        if why:
+            return why
+        out = {"targets": same_kind(m, ms) if m["phase"] not in machtable.FRESH else [],      # the page offers none either
+               "standby": [{k: l.get(k) for k in STANDBY_SHOWN} for l in standby_on(m)]}
+        if not part:
+            return dict(out, parts=[str(p) for p in m["modules"]])
+        plan = plan_of(name, part, to, gone not in ("", "0", "false"))
+        # what the Move page shows of a plan, and nothing more (not its pins, not what stays where)
+        return dict({"part": str(plan.get("part") or part), "name": str(plan.get("name") or ""),
+                     "steps": [str(x) for x in plan.get("steps") or []], "notes": [str(x) for x in plan.get("notes") or []],
+                     "stops": [str(x) for x in plan.get("stops") or []]}, **out)
+
+    @app.post("/api/hosts/{name}/keep-ready")
+    async def api_keep_ready(request: Request, name: str):
+        """Keep it ready, for the Android app: {part, to} -> {job}, the page's button: `to` keeps the part
+        ready (keep_ready in the fleet file), then both machines are applied, in the activity under the
+        computer asking."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "a JSON object: {part, to}"}, status_code=400)
+        part, to = str(body.get("part") or ""), str(body.get("to") or "")
+        if not part or not to:
+            return JSONResponse({"error": "which part, kept ready on which machine?"}, status_code=400)
+        _m, _ms, why = await run_in_threadpool(services_machine, name, part, to)
+        if why:
+            return why
+        try:
+            jid = await run_in_threadpool(keep_ready, name, part, to, who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {"job": jid}
 
     @app.post("/hosts/{name}/script")
     async def host_script(request: Request, name: str):

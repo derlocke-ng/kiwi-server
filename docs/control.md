@@ -446,8 +446,11 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/accounts` with `{op: erase, name, parts}` | *Erase everywhere*'s button: the parts by their `key` (`cloud@papaya`), then the account; gives `{done, job}` |
 | `GET /api/hosts/{name}/logins` | a machine's logins with their passwords (`label`, `module`, `address`, `user`, `password`, `note`), never cached; the activity log says which computer was shown them |
 | `GET /api/hosts/{name}/snapshots` | what a machine's backups hold, as *Bring something back* shows it: `{host, parts, missed}`, with `parts` as `{part: [[time, [backup machines]]]}`, newest first, and `missed` the backup machines that did not answer. It asks the backup machines, so it takes a moment. A part is brought back to one of these times by `POST /api/jobs` `{action: restore, hosts: [name], module, at}` |
+| `GET /api/hosts/{name}/move` | *Move a part, or keep it ready* on a machine's Services tab: `{parts, targets, standby}`. `parts`: the machine's parts; `targets`: the machines a part can go to (set up, of its kind; none while the machine itself is not set up); `standby`: its parts another machine keeps ready, each with `part`, `ready_on` and `age` (seconds since its copy, `null` while there is none). Only these rows are in the answer: `/api/machines` stays small |
+| `GET /api/hosts/{name}/move?part=P&to=M` | the plan of a move, as the Move page shows it, with nothing done: `{part, name, steps, notes, stops, targets, standby}`; `name` is the name the part keeps. `stops` not empty: it cannot be done as things are, and says why. `&gone=1`: the machine is dead, the part comes from its newest backup. The move itself: `POST /api/jobs` `{action: move or move-gone, hosts: [name, to], module: part}`; the switch to the machine that keeps it ready: `{action: switch, hosts: [name], module: part}` |
+| `POST /api/hosts/{name}/keep-ready` | `{part, to}` gives `{job}`, as the Move page's *Keep it ready*: `to` keeps the part ready (`keep_ready` in the fleet file), then both machines are applied; the activity log names the computer. 400: not one of the machine's parts, or `to` not a machine of its kind |
 
-`/api/status`, `/api/machines`, `/api/machine-table` and `/api/v1/events` also
+`/api/status`, `/api/machines`, `/api/machine-table`, `GET /api/hosts/{name}/move` and `/api/v1/events` also
 answer the page's login, only read: they leave no line in the activity log, and
 they do not keep a login alive. The Android app (kiwi-app) reads its Home,
 Machines and Services from them.

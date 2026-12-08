@@ -19552,6 +19552,131 @@ class TestFirstRunPage(StoreBase):
         with self.assertRaisesRegex(KiwiError, "which part"):
             self.c.argv("switch", [a, b], module=part)
 
+    def test_the_app_moves_and_keeps_a_part_ready_as_the_page_does(self):
+        """GET /api/hosts/NAME/move and POST /api/hosts/NAME/keep-ready, for the Android app's Services tab:
+        the page's own functions behind them, so the two can never differ; nothing secret in an answer."""
+        import urllib.error
+        import urllib.request
+        cookie, csrf = self.made()
+        a, b = sorted(self.data()["hosts"])[:2]
+        part = "vault"
+        argv_log = os.path.join(self.tmp, "argv")
+        plant = "plant-7f3a-never-in-an-answer"
+        listing = {"hosts": [
+            {"name": a, "hostname": a + ".home", "role": "node", "modules": [part, "backup"], "sites": [], "next": "",
+             "phase": "applied", "keep_ready": {"cloud": b}},
+            {"name": b, "hostname": b + ".home", "role": "node", "modules": ["backup"], "sites": [], "next": "", "phase": "applied"},
+            {"name": "fresh", "hostname": "fresh.home", "role": "node", "modules": [], "sites": [], "next": "", "phase": "install"},
+            {"name": "top", "hostname": "top.home", "role": "master", "modules": [], "sites": [], "next": "", "phase": "applied"}]}
+        plan = {"part": part, "from": a, "to": b, "name": "vault.%s.home" % a, "carry": True, "pins": [plant], "kept": [plant],
+                "name_setting": "url", "name_value": plant, "data": {"password": plant},
+                "steps": ["%s stops on %s, and %s makes one last backup" % (part, a, a), "%s is applied" % b],
+                "stops": [], "notes": ["its data stays on %s's disk" % a]}
+        refused = dict(plan, steps=[], stops=["top is a master and %s a node" % a])
+        rows = [{"part": "cloud", "on": a, "ready_on": b, "age": 42, "key": plant},
+                {"part": "git", "on": b, "ready_on": a, "age": None}]
+        self.c.kiwi = [sys.executable, "-c", (
+            "import json, sys\n"
+            "a = sys.argv[1:]\n"
+            "open(%r, 'a').write(' '.join(a) + '\\n')\n"
+            "if a[0] == 'list': print(json.dumps(%r))\n"
+            "elif a[0] == 'validate': print(json.dumps({'errors': []}))\n"
+            "elif a[0] == 'standby': print(json.dumps({'standby': %r}))\n"
+            "elif a[0] == 'move' and '--porcelain' in a:\n"
+            "    p = %r if a[4] == 'top' else %r\n"
+            "    p['notes'] += ['from its newest backup'] if '--gone' in a else []\n"
+            "    print(json.dumps(p))\n"
+            "else: print('ran')\n") % (argv_log, listing, rows, refused, plan)]
+        self.c.fleet_info(fresh=True)
+        bodies = []
+
+        def api(method, path, token="tok", body=None, cookie=""):
+            headers = {"Authorization": "Bearer " + token} if token else {}
+            if cookie:
+                headers["Cookie"] = cookie
+            data = None
+            if body is not None:
+                data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
+            req = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(req) as r:
+                    raw = r.read().decode()
+                    code = r.status
+            except urllib.error.HTTPError as e:
+                with e:
+                    raw, code = e.read().decode(), e.code
+            bodies.append(raw)
+            return code, json.loads(raw or "{}")
+
+        def done(jid):
+            for _ in range(200):
+                if self.c.job(jid)["state"] in ("ok", "failed"):
+                    break
+                time.sleep(0.05)
+            return self.c.job(jid)
+        move = "/api/hosts/%s/move" % a
+        self.assertEqual(api("GET", move, token=None)[0], 401)
+        self.assertEqual(api("POST", "/api/hosts/%s/keep-ready" % a, token=None, body={"part": part, "to": b})[0], 401)
+        with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None):
+            self.assertEqual(api("GET", move, token="nope")[0], 401)
+            # no part: the machine's parts, where one can go (set up, of its kind), what is kept ready of it
+            code, got = api("GET", move)
+            self.assertEqual((code, got), (200, {"parts": [part, "backup"], "targets": [b],
+                                                 "standby": [{"part": "cloud", "ready_on": b, "age": 42}]}))
+            self.assertEqual(api("GET", move, token=None, cookie=cookie), (200, got))          # the page's login too
+            self.assertEqual(api("GET", "/api/v1/hosts/%s/move" % a), (200, got))
+            self.assertEqual(api("GET", "/api/hosts/fresh/move")[1]["targets"], [])          # the page offers no move there
+            # the plan, as the Move page shows it
+            code, got = api("GET", move + "?part=%s&to=%s" % (part, b))
+            self.assertEqual(code, 200)
+            self.assertEqual(got, {"part": part, "name": plan["name"], "steps": plan["steps"], "notes": plan["notes"],
+                                   "stops": [], "targets": [b], "standby": [{"part": "cloud", "ready_on": b, "age": 42}]})
+            self.assertIn("makes one last backup", self.ask("/hosts/%s/move?part=%s&to=%s" % (a, part, b), cookie=cookie)[1])
+            got = api("GET", move + "?part=%s&to=%s&gone=1" % (part, b))[1]
+            self.assertEqual(got["notes"][-1], "from its newest backup")
+            self.assertIn("move %s %s %s %s --porcelain --gone" % (self.c.fleet_path, part, a, b), util.read_text(argv_log))
+            # refused: what stands in the way, and a plan that could not be made at all
+            code, got = api("GET", move + "?part=%s&to=top" % part)
+            self.assertEqual((code, got["stops"], got["steps"]), (200, refused["stops"], []))
+            code, got = api("GET", move + "?part=%s" % part)
+            self.assertEqual((code, got["stops"], got["name"]), (200, ["which part, from which machine, to which?"], ""))
+            # names as the page takes them
+            self.assertEqual(api("GET", "/api/hosts/nobody/move")[0], 404)
+            self.assertEqual(api("GET", "/api/hosts/nobody/move?part=%s&to=%s" % (part, b))[0], 404)
+            self.assertEqual(api("GET", move + "?part=No%20part!&to=" + b)[0], 400)
+            self.assertEqual(api("GET", move + "?part=%s&to=Not%%20one" % part)[0], 400)
+            self.assertEqual(api("GET", "/api/hosts/Not_one/move")[0], 400)
+            # keep it ready: the app and the page's button start the same job
+            self.assertEqual(api("POST", "/api/hosts/%s/keep-ready" % a, token=None, body={"part": part, "to": b},
+                                 cookie=cookie)[0], 401)                                       # a change needs the token
+            code, got = api("POST", "/api/hosts/%s/keep-ready" % a, body={"part": part, "to": b})
+            self.assertEqual((code, list(got)), (200, ["job"]))
+            by_app = done(got["job"])
+            self.assertEqual((by_app["action"], by_app["hosts"], by_app["user"]), ("apply", [a, b], "phone"))
+            self.assertEqual(self.data()["hosts"][a]["keep_ready"], {"cloud": b, part: b})
+            said = [(e["what"], e["hosts"], e.get("job")) for e in self.c.audit_tail(20) if e.get("user") == "phone"]
+            self.assertIn(("settings changed", [a], None), said)                              # under the computer asking
+            self.assertIn(("apply", [a, b], got["job"]), said)
+            status, where, _ = self.ask("/hosts/%s/keep-ready" % a, {"part": part, "to": b, "csrf": csrf}, cookie=cookie)
+            self.assertEqual(status, 303)
+            by_page = done(where.rsplit("/", 1)[1])
+            self.assertEqual((by_app["action"], by_app["hosts"]), (by_page["action"], by_page["hosts"]))
+            # refused, and nothing changed: not one of its parts, not a machine of its kind, no such machine, no JSON
+            jobs = len(self.c.jobs(500))
+            self.assertEqual(api("POST", "/api/hosts/%s/keep-ready" % a, body={"part": "No part!", "to": b})[0], 400)
+            self.assertEqual(api("POST", "/api/hosts/%s/keep-ready" % a, body={"part": part})[0], 400)
+            self.assertEqual(api("POST", "/api/hosts/%s/keep-ready" % a, body=[part, b])[0], 400)
+            code, got = api("POST", "/api/hosts/%s/keep-ready" % a, body={"part": part, "to": "top"})
+            self.assertEqual((code, got["error"]), (400, "which part of %s, kept ready on which machine?" % a))
+            self.assertEqual(api("POST", "/api/hosts/%s/keep-ready" % a, body={"part": "git", "to": b})[0], 400)
+            self.assertEqual(api("POST", "/api/hosts/nobody/keep-ready", body={"part": part, "to": b})[0], 404)
+            self.assertEqual(len(self.c.jobs(500)), jobs)
+        # nothing secret in any answer: not the plan's pins or data, not a standby row's other fields
+        self.assertTrue(bodies)
+        for raw in bodies:
+            self.assertNotIn(plant, raw)
+            self.assertNotIn("password", raw)
+
     def test_an_order_reaches_a_machines_agent_with_its_reports_answer(self):
         """Orders (docs/design/scale.md): a person asks, the machine's agent gets the order, signed
         with its own key, in the answer to its next report, and says what came of it in the one

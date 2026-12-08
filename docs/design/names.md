@@ -3,7 +3,7 @@
 Step 3 of [engine.md](engine.md). Today every machine carries a copy of every name of the
 network, so one changed name or address means new pieces for nearly every machine. After this
 step the names are one file, the **zone**: the network's DNS records, made on the control node
-and fetched only by the machines that answer for names. Every other machine asks them for a name.
+and fetched only by the machines that answer for names. Every other machine asks those machines.
 Designed, not built; it waits for the owner's word.
 
 ## Why it is copied today

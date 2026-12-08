@@ -584,7 +584,8 @@ a.adw-tile:hover{background-image:linear-gradient(color-mix(in srgb,currentColor
 .adw-tr .mono{font-family:monospace;font-size:.82em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .adw-grid .adw-tr>span:not(.c-name){min-width:0}.adw-grid .adw-tr>.caption{overflow:hidden;text-overflow:ellipsis}
 .adw-form{display:flex;flex-direction:column;gap:12px;margin:0}.adw-form>div>.pill{margin-top:2px}
-.adw-row.adw-entry{flex-direction:column;align-items:stretch;justify-content:center;gap:0;cursor:text}
+label.adw-row.adw-entry{display:flex;flex-direction:column;align-items:stretch;justify-content:center;gap:0;cursor:text;margin:0;font-weight:400}
+.adw-entry input::placeholder{color:inherit;opacity:.45}
 .adw-elabel{font-size:smaller;opacity:.55;margin-top:6px}.adw-entry input{background:none;padding:0;min-height:26px;margin-bottom:4px;border-radius:0}
 .adw-entry input:focus{outline:none}.adw-entry:focus-within{box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--adw-accent) 50%,transparent)}
 .boxed-list>label.adw-row+label.adw-row{border-top:1px solid var(--adw-shade)}

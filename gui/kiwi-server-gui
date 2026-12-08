@@ -10159,6 +10159,7 @@ class Window(Adw.ApplicationWindow):
                 text = caption(p["text"])
                 text.set_wrap(True)
                 text.set_ellipsize(0)
+                text.set_natural_wrap_mode(Gtk.NaturalWrapMode.NONE)    # (as wide as its words, not squeezed by a link)
                 box.append(text)
                 for label, go in p.get("links") or []:
                     then = self.ui_action(go)

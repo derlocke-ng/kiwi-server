@@ -66,7 +66,7 @@ Backups and network backups are encrypted before they leave a machine; see
 - **The machines' reports** to the control node: HTTPS with the network's certificates,
   each report signed.
 {% if f.onion %}
-- **Onion services (Tor)** on {{ f.onion|names("and") }}: Tor's own encryption, through the VPN to the master.
+- **{{ "onion"|module_title }}** on {{ f.onion|names("and") }}: Tor's own encryption, through the VPN to the master.
 {% endif %}
 
 ## 3. Confidentiality: who reaches what

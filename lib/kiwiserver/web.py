@@ -26,7 +26,7 @@ from . import addflow, addone
 from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import VERSION, access as accessmod, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
-from . import store as storemod
+from . import store as storemod, titles as titlesmod
 from .control import ACTIONS, HOST, MODULE, Control
 
 controlmod_job = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")      # a job's id, as Control.start makes it
@@ -646,7 +646,7 @@ title="Show only these"><b>{{ c.n }}</b> {{ c.words }}</a>{% endfor %}</div>
 placeholder="Filter: a name, state:unreachable, site:{{ t.sites[0]|slug }}, app:dns, role:node"{% if t.q %} autofocus{% endif %}>
 <button>Filter</button>{% if t.q %}<a class="btn" href="/machines">Show all</a>{% endif %}</form>
 {% if t.filtered %}<p class="muted small" style="margin:0 0 8px">{{ t.shown }} of {{ t.all }} shown. This view has its own address: bookmark it.</p>{% endif %}
-{% if ordered %}<p class="banner ok">Kiwi Agent on each takes the job with its next report, within a minute: {{ ordered }}.</p>{% endif %}
+{% if ordered %}<p class="banner ok">The machine agent on each takes the job with its next report, within a minute: {{ ordered }}.</p>{% endif %}
 {% if not t.shown and not t.desks %}<p class="muted">No machine matches. A filter is words like <code>state:unreachable</code>, <code>site:NAME</code>,
 <code>app:NAME</code>, <code>role:node</code>, or a piece of a machine's name; several narrow it down.</p>{% endif %}
 <form method="post" action="/run-many" id="mt">{{ tok }}
@@ -791,7 +791,7 @@ document.querySelectorAll(".lookup-m").forEach(function (box) {
 {% elif w.form == "desktop" %}{% from "addbits.html" import group_field, traffic_field with context %}<form method="post" action="/devices/computer-add" class="card">{{ tok }}<input type="hidden" name="back" value="desktop">
 <p class="muted small" style="margin-top:0">The same as <a href="/add?kind=pc">Add device, PC or laptop</a>, which also has a managed desktop and a PC with only its VPN.</p>
 <label for="cn">Name</label><input id="cn" name="name" placeholder="annas-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
-<label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>On the network's VPN{{ info("Its VPN connection is set up on it by Kiwi Agent, and kept.") }}</span></label>
+<label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>On the VPN{{ info("Its machine agent sets up its VPN connection, and keeps it.") }}</span></label>
 {{ group_field(group_rows, default_group, "cg") }}{% if group_rows %}<p class="muted small" style="margin:2px 0 0">A pentest system: a group of its own, out to the Internet and nothing at home.</p>{% endif %}
 {{ traffic_field("network") }}
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
@@ -894,10 +894,10 @@ and is enrolled at its first start, once, within 14 days.</p>
 <dt>Site</dt><dd>{{ d.site }}</dd><dt>Operating system</dt><dd>{{ f.os or "-" }}</dd>
 <dt>VM host</dt><dd>{{ box_of or ("bare metal" if f.box else "-") }}</dd>
 <dt>VPN</dt><dd>{% if f.vpn %}{{ f.vpn | map(attribute="link") | join(", ") }}{% else %}none{% endif %}</dd>
-{% if exit_master %}<dt>Exit{{ info("Full tunnel: all its traffic goes through the VPN and out through the master its group exits by (the first master, unless the group names another), and through the other while that one is unreachable. Kiwi Agent switches it.") }}</dt><dd>through {{ exit_master }}</dd>{% endif %}
+{% if exit_master %}<dt>Exit{{ info("Full tunnel: all its traffic goes through the VPN and out through the master its group exits by (the first master, unless the group names another), and through the other while that one is unreachable. Its machine agent moves it.") }}</dt><dd>through {{ exit_master }}</dd>{% endif %}
 <dt>Disk</dt><dd>{% if f.crypt %}encrypted{% if f.clevis %}, NBDE: bound to the network's Tang servers{% else %}, LUKS password only{% endif %}{% elif f.crypt == 0 %}not encrypted{% else %}-{% endif %}</dd>
 {% set u = f.updates %}<dt>OS updates</dt><dd>{{ "-" if not u else "one staged, applied at the next reboot" if u == "staged" else "none waiting" if u in ("none-staged", "0") else u ~ " waiting" }}</dd>
-<dt>Kiwi Agent</dt><dd>{% if f.agent %}version {{ f.agent }}{% if not takes %} (takes no jobs: a new enrolment code renews it){% endif %}{% else %}-{% endif %}</dd>
+<dt>Machine agent</dt><dd>{% if f.agent %}version {{ f.agent }}{% if not takes %} (takes no jobs: a new enrolment code renews it){% endif %}{% else %}-{% endif %}</dd>
 <dt>Profile</dt><dd>{{ f.profile or "-" }}</dd></dl></div>
 {% elif tab == "settings" %}<div class="card"><h2 style="margin-top:0">This desktop</h2>
 <form method="post" action="/desktops/{{ d.name }}/managed">{{ tok }}<label><input type="checkbox" name="managed" value="yes"{% if managed %} checked{% endif %}
@@ -1282,7 +1282,7 @@ item("Change to full tunnel…", "Everything, the Internet too, goes through the
 {% if removed %}<p class="banner ok">{{ removed }} is off the VPN. Its connection no longer works.</p>{% endif %}
 <span id="add-computer"></span>{% if join %}{{ join_card(joining, join) }}{% endif %}
 {% if clients %}<h2 id="computers">Desktops</h2>
-<p class="muted small">Desktops with Kiwi Agent on them: it reports to the control page every minute. A desktop is its
+<p class="muted small">Desktops with Kiwi Agent on them: their machine agent reports to the control node every minute. A desktop is its
 installed operating system: one on a portable disk shows the hardware it runs on now.</p>
 {% if ordered %}<p class="banner ok">{{ ordered }}</p>{% endif %}
 <div class="scroll"><table class="tbl"><thead><tr><th>Desktop</th><th>State</th><th>VM host</th><th>Operating system</th><th>VPN</th><th>Disk</th><th>OS updates</th><th></th></tr></thead><tbody>
@@ -1991,7 +1991,7 @@ A computer that is on your VPN already and should manage the network too: <a hre
 <input type="hidden" name="managed" value="{{ "yes" if way == "managed" else "" }}"><input type="hidden" name="way" value="{{ way }}">
 <p class="muted small" style="margin-top:0">{{ way_text }}</p>
 <label for="cn">Name</label><input id="cn" name="name" value="{{ name }}" placeholder="annas-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
-<label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>On the network's VPN{{ info("Its VPN connection is set up on it by Kiwi Agent, and kept.") }}</span></label>
+<label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>On the VPN{{ info("Its machine agent sets up its VPN connection, and keeps it.") }}</span></label>
 {{ group_field(groups, pick, "cg") }}{% if groups %}<p class="muted small" style="margin:2px 0 0">A pentest system: a group of its own, out to the Internet and nothing at home.</p>{% endif %}
 {{ traffic_field(aw.traffic_default(way)) }}
 {% if way == "desktop" %}{{ manage_field(false, aw.MANAGE_INFO_PC) }}{% endif %}
@@ -2150,7 +2150,6 @@ WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable"
 JOBWORD = {"waiting": "waiting", "running": "running", "ok": "done", "failed": "failed"}
 FRESH = ("enroll", "build", "install", "invalid", "bare")      # a machine's phases before it is set up
 VERB = timeline.DOING        # what a task does, while it runs (timeline: also what it did)
-SERVICES = healthmod.SERVICES        # a service by the first part of its name, in plain words
 HINTS = (
     ("unreachable", "Is it powered on and online? After a reboot, give it a minute, then Check now."),
     ("disk is locked", "Its LUKS disk is waiting for unlock after a reboot. \"Unlock disk\" on its page "
@@ -2382,13 +2381,8 @@ function off(){s.classList.remove('focus');xs.forEach(function(o){o.classList.re
 s.querySelectorAll('g.x:not([data-k=zone])').forEach(function(g){g.addEventListener('mouseenter',function(){on(g)});g.addEventListener('mouseleave',off);
 g.addEventListener('focusin',function(){on(g)});g.addEventListener('focusout',off)})})})()</script>"""
 
-# a service by the first part of its name: the module whose settings it has, and the page in the
-# app where its admin changes what is inside it (users, rooms, repositories)
-SITE_MODULE = {"cloud": "cloud", "vault": "vault", "immich": "immich", "photos": "immich", "paperless": "paperless", "git": "git",
-               "jabber": "xmpp", "xmpp": "xmpp", "paste": "paste", "id": "accounts", "pay": "btcpay", "ffsync": "firefox-sync",
-               "auth": "authenticator", "opencloud": "opencloud", "dl": "downloader", "jd": "downloader", "portainer": "portainer",
-               "pihole": "dns", "wg": "vpn-server", "control": "control", "status": "control", "hub": "hub", "relay": "nostr-relay",
-               "backup": "backup-server", "cache": "cache"}
+# a service by the first part of its name: the page in the app where its admin changes what is
+# inside it (users, rooms, repositories). The module whose settings it has is health.module_of.
 ADMIN_PATH = {"cloud": "/settings/admin", "vault": "/admin", "immich": "/admin", "photos": "/admin", "paperless": "/admin/",
               "git": "/-/admin", "jabber": "/admin/", "xmpp": "/admin/", "pay": "/server/users", "auth": "/admin", "pihole": "/admin/",
               "portainer": "/", "wg": "/", "opencloud": "/admin-settings"}
@@ -2430,7 +2424,7 @@ def shared_with_us(linked, hosts, state, now, cas=None):
             rows[site] = {"site": site, "label": healthmod.label(site), "about": healthmod.about(site), "ok": s.get("ok"),
                           "since": s.get("since"), "bars": bars, "uptime": uptime,
                           "ms": next((b["ms"] for b in reversed(bars) if b["ms"] is not None), None),
-                          "android": ANDROID_APPS.get(SITE_MODULE.get(e.split(".")[0], ""), "")}
+                          "android": ANDROID_APPS.get(healthmod.module_of(e), "")}
         out.append({"network": n["name"], "domain": dom, "ca": ((cas or {}).get(n["name"]) or {}).get("pem") or None,
                     "services": sorted(rows.values(), key=lambda r: (r["label"], r["site"]))})
     return out
@@ -2448,7 +2442,7 @@ def tiles(machines):
         for site in m["sites"]:
             first = site.split(".", 1)[0]
             out.append({"site": site, "label": healthmod.label(site), "machine": m["name"],
-                        "module": SITE_MODULE.get(first, ""), "admin": ADMIN_PATH.get(first)})
+                        "module": healthmod.module_of(site), "admin": ADMIN_PATH.get(first)})
     return out
 
 
@@ -2552,25 +2546,6 @@ def make_app(control: Control):
             return name
     env.globals.update(ptitle=ptitle)
 
-    named = []
-
-    def name_services():
-        """Once: a service whose module serves one page is named by its module's title (module.yaml: the
-        word list of 8 Dec 2026 keeps the names there, not in a table here); a module's own `pages:` come
-        first (health.label), and the control node's own page is the control page."""
-        if named:
-            return
-        named.append(1)
-        try:
-            titles = {m["name"]: m.get("title") for m in (control.schema() or {}).get("modules") or []}
-        except (KiwiError, OSError, ValueError, KeyError, TypeError, AttributeError):
-            return
-        pages = [v for v in SITE_MODULE.values()]
-        own = {k: {"label": titles[v]} for k, v in SITE_MODULE.items()
-               if pages.count(v) == 1 and titles.get(v) and not (healthmod.PAGES.get(k) or {}).get("label")}
-        if not (healthmod.PAGES.get("control") or {}).get("label"):
-            own["control"] = {"label": "Control page"}
-        healthmod.register(own)
     env.filters["slug"] = machtable.slug
     env.globals.update(toggled=machtable.toggled, stword=lambda k: machtable.WORDS.get(k, k), level=lambda k: machtable.LEVEL.get(k, "plain"),
                        deskword=lambda w: machtable.DESKTOP_WORDS.get(w, w))
@@ -2582,12 +2557,6 @@ def make_app(control: Control):
     app = FastAPI(title="Kiwi control node", version=VERSION, docs_url=None, redoc_url=None)
     PASSIVE = ("/setup/hoster/", "/machines/hoster/", "/static/", "/favicon", "/api/v1/events")
     V1_OWN = ("state", "ack", "events")      # /api/v1/ routes with no older name
-
-    @app.middleware("http")
-    async def services_named(request: Request, call_next):
-        if request.method == "GET" and not named:
-            await run_in_threadpool(name_services)
-        return await call_next(request)
 
     @app.middleware("http")
     async def api_v1(request: Request, call_next):
@@ -2722,7 +2691,7 @@ def make_app(control: Control):
             m["engine"] = engine.get(m["name"])         # keeps itself current (docs/design/engine.md), or None
             m["master_ready"] = ready
             m["bars"], m["tags"] = bars(m["facts"]), tags(m["modules"], m["facts"])
-            m["chips"] = [SERVICES.get(x.split(".", 1)[0], x.split(".", 1)[0].capitalize()) for x in m["sites"]]
+            m["chips"] = [healthmod.label(x) for x in m["sites"]]
         for name, s in said.items():            # a look at a machine the fleet file no longer names
             if name not in [m["name"] for m in out]:
                 out.append({"name": name, "hostname": name, "role": "", "standby_of": "", "modules": [], "sites": [], "vpn_ip": "",
@@ -2802,7 +2771,7 @@ def make_app(control: Control):
                 "ca_mark": "" if strangers else ca_mark(control.ca_pem() or ""),
                 "services": [{"label": x["label"], "about": x.get("about") or "", "url": "https://%s/" % x["site"], "ok": bool(x["ok"]),
                               "uptime": x.get("uptime"), "onion": x.get("onion") or "",
-                              "android": ANDROID_APPS.get(SITE_MODULE.get(x["site"].split(".", 1)[0], ""), "")}
+                              "android": ANDROID_APPS.get(healthmod.module_of(x["site"]), "")}
                              for x in h["services"] if not x["site"].startswith("status.")],
                 "games": [{"name": g["name"], "title": g["title"], "address": g["address"], "state": g["state"]} for g in found],
                 # what each linked network shares with this one, its services in the same fields
@@ -4463,7 +4432,7 @@ def make_app(control: Control):
         try:
             if what in ("update", "profile"):
                 control.order(name, what, user=u)
-                return desktop_page(request, name, said="Kiwi Agent takes the job with its next report, within a minute: %s." % (
+                return desktop_page(request, name, said="Its machine agent takes the job with its next report, within a minute: %s." % (
                     "the OS update starts" if what == "update" else "its profile is applied again"))
             if what == "join":
                 _command, _link, code = control.client_invite(name, u, both=True)
@@ -5517,12 +5486,13 @@ def make_app(control: Control):
         error = kw.pop("error", None) or v["error"]
         info = control.fleet_info() or {}
         holder = next((h for h in info.get("hosts") or [] if "accounts" in (h.get("modules") or [])), None) or {}
-        id_host = next((s for s, label in (holder.get("site_labels") or {}).items() if label == "Accounts"),
+        id_host = next((s for s in (holder.get("site_labels") or {}) if healthmod.module_of(s) == "accounts"),
                        "id.%s" % holder.get("hostname", ""))
         now = time.time()
-        connectable = [{"host": h["name"], "module": m, "label": label,
+        # each named by its module's title, as Kiwi Server names them; the control node's is its game page
+        connectable = [{"host": h["name"], "module": m, "label": "Game page (play)" if m == "control" else titlesmod.title(m),
                         "connected": os.path.isfile(os.path.join(control.fleet_dir, "secrets", "accounts", "%s-%s.json" % (h["name"], m)))}
-                       for h in info.get("hosts") or [] for m, label in (("git", "Forgejo (git)"), ("cloud", "Nextcloud (files)"), ("paperless", "Paperless (documents)"), ("vault", "Vaultwarden (passwords)"), ("immich", "Immich (photos)"), ("control", "Game page (play)"))
+                       for h in info.get("hosts") or [] for m in ("git", "cloud", "paperless", "vault", "immich", "control")
                        if m in (h.get("modules") or [])]
         return page("accounts.html", request, "/accounts", available=v["available"], connectable=connectable, jabber=v["jabber"],
                     people=v["people"], play_group=PLAY_GROUP if PLAY_HOST else "",
@@ -5728,7 +5698,7 @@ def make_app(control: Control):
                 return devices_page(request, join=code, joining=name)
             if what in ("computer-update", "computer-profile"):     # an order for a person's computer's agent
                 control.order(name, what.split("-", 1)[1], user=u)
-                return devices_page(request, ordered="%s's agent takes it with its next report, within a minute: %s." % (
+                return devices_page(request, ordered="%s's machine agent takes it with its next report, within a minute: %s." % (
                     name, "the system's update starts" if what.endswith("update") else "its profile is applied again"))
             if what == "remove":
                 control.remove_device(name, u)

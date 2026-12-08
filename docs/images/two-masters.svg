@@ -37,7 +37,7 @@
   <g stroke="#13805c" stroke-width="1.6" fill="none" stroke-dasharray="6 4">
     <line x1="130" y1="260" x2="500" y2="166"/><line x1="360" y1="260" x2="540" y2="166"/><line x1="590" y1="260" x2="580" y2="166"/>
   </g>
-  <text x="360" y="346" text-anchor="middle" fill="#555">every VPN peer has a tunnel to each master (solid: A, dashed: B)</text>
+  <text x="360" y="346" text-anchor="middle" fill="#555">every machine and device has a tunnel to each master (solid: A, dashed: B)</text>
   <text x="360" y="364" text-anchor="middle" fill="#555">A down: its resolver asks B, the answers lead through B</text>
   <text x="360" y="390" text-anchor="middle" fill="#888" font-size="11">design, 7 December 2026</text>
 </svg>

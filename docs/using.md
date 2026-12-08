@@ -18,7 +18,7 @@ In a terminal:
 kiwi-server connect ~/kiwi/fleet.yaml
 ```
 
-The controller gets its own VPN peer (its entry on the VPN) and a connection
+The controller is put on the VPN as a device of its own, with a connection
 that carries only your network. Everything else on it stays as it is.
 [This controller on the VPN](network.md#this-controller-on-the-vpn) says
 what it changes.

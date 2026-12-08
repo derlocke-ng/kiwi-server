@@ -76,7 +76,7 @@ this one stands under it in a violet zone: its master's DNS says so over the
 link, and the status check asks it. Pointing at a machine or a linked network
 shows its lines and dims the rest; a click on a machine opens it, on a linked
 network *Linked networks*. The control page draws the same map. Home also lists
-the Setup steps of every machine not installed yet: getting its VPN peer,
+the Setup steps of every machine not installed yet: putting it on the VPN,
 building its install media, installing, applying.
 
 With two masters in use, *Masters* lists both, each with its VPN subnet and
@@ -85,7 +85,7 @@ is Unreachable. A click on one opens it. In the Machines table each master's
 VPN subnet stands beside its name; a machine's *Address* shows its VPN address
 on each master (*VPN addresses*); *Devices* shows each device's VPN address on
 each master and the master that carries its Internet, and for a desktop (a
-person's computer with Kiwi Agent) the master that Kiwi Agent on it says
+person's computer with Kiwi Agent) the master that its machine agent says
 carries its Internet now. The control page
 shows the same ([Two masters](control.md#two-masters)). With one master none of
 this shows.
@@ -132,7 +132,7 @@ Reporting, Away or Not enrolled, with its operating system; one at a place no
 machine stands at is under *elsewhere*. A desktop is ticked like a machine: the
 ticked ones get *Update OS* and *Apply profile*. A click opens its own page:
 *Overview* (state, site, operating system, the hardware it runs on, VPN, disk,
-updates, Kiwi Agent), *Settings* (*Managed desktop*), *Audit log* (its
+updates, machine agent), *Settings* (*Managed desktop*), *Audit log* (its
 updates and profiles), and its menu: *Install media…* (Bluefin, Bluefin-DX,
 Silverblue or Phoenix, made from Fedora's installer), *Enrolment code…*,
 *Remove…*. *Add desktop* adds a new one. `role:desktop` shows the desktops
@@ -287,7 +287,7 @@ is, then only what that kind needs, as the control page does
   (`kiwi-server control add <fleet> phone <name> --manage`): in Kiwi on the phone,
   *Join as controller*, scan it. Without it, *Traffic through the VPN* and then the
   device's QR code and its WireGuard config.
-- *PC or laptop*: *Desktop* and *Managed desktop* ask for a name, a VPN peer, a group and
+- *PC or laptop*: *Desktop* and *Managed desktop* ask for a name, *On the VPN*, a group and
   *Traffic through the VPN* (*Split tunnel* first, as before), then show its enrolment
   code; *Only its VPN* asks the same as a phone and shows its QR code and WireGuard config.
   As a *Controller* it is made by the control node (`kiwi-server control add`), which checks

@@ -36,7 +36,7 @@ address, and the master's Pi-hole answers for them.
 - `kiwi-server add FLEET node` in such a network writes `vpn: false` and asks for the
   static IP address. `kiwi-server add FLEET master --address A` puts every machine at home
   back onto the VPN (`vpn: true`, its VPN client back, first in its list of apps), comments
-  kept; then: build and install the master, add each machine as a VPN peer and apply it.
+  kept; then: build and install the master, put each machine on the VPN and apply it.
 - A drill: `tests/drills/starter-vm.sh alone` (the starter stick in a local VM, "No master
   yet", "Set it up", the names and the control page from the home network, a hard reset).
   Run on 16 November 2026 with the released 2.150.0: the machine became the node in 45 s with
@@ -68,7 +68,7 @@ then listens on the home network. Nothing else in the modules changes.
 
 1. The master is added and installed as today (the hosting provider's login, or install
    media).
-2. Each node gets its VPN peer; `vpn-client` comes back into its apps; `vpn_ip` becomes its
+2. Each node is put on the VPN; `vpn-client` comes back into its apps; `vpn_ip` becomes its
    VPN address.
 3. The names move to the master's Pi-hole. The node's own `dns` stays for the home
    network, and now forwards `.home` to the master as other nodes do.

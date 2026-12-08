@@ -184,8 +184,11 @@ def _decrypt(identity, path):
 
 
 def _listed(recipients_file):
-    with open(recipients_file) as f:
-        return [line.strip() for line in f if line.startswith("age1")]
+    try:
+        with open(recipients_file) as f:
+            return [line.strip() for line in f if line.startswith("age1")]
+    except OSError:
+        return []           # age says what is wrong with it
 
 
 def kind_error(public, store_pq):

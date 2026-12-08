@@ -4768,6 +4768,91 @@ def make_app(control: Control):
             out["module_sources"] = [{k: v for k, v in x.items() if k != "path"} for x in out["module_sources"] or []]
         return out
 
+    def step_json(m):
+        """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
+        has them: its sentences as plain text (one line per paragraph), each button as the job POST /api/jobs
+        takes for what the card's form posts to /run, or as a page to open. None: a machine with no card."""
+        name, ph, p = m["name"], m["phase"], m["provider"]
+
+        def job(action, **more):
+            return dict({"action": action, "hosts": [name]}, **more)
+        settings = {"label": "Open its settings", "href": "/hosts/%s/settings" % name}
+        setup = {"label": "Set it up", "job": job("setup", only=True)}
+        if m["address"] == "dhcp" and m["role"] != "master":       # the card's field "Its address right now"
+            setup.update(needs=["at"], ask={"at": {"label": "Its address right now", "help": "Your router gave it one; "
+                                                   "the router's page lists it under the name %s." % name}})
+        more = {}
+        if ph == "invalid":
+            title, text, acts = "Its settings are not complete", m["next"], [settings]
+        elif ph == "bare":
+            title, text, acts = "It has no job yet.", "Give it one in its settings, under Role.", [settings]
+        elif ph == "enroll" and not m["master_ready"]:
+            title, text, acts = "Its turn comes when the master is set up.", "", []
+        elif ph == "enroll":
+            title, text = "First it gets its place on your VPN.", ""
+            acts = [{"label": "Give it its place on the VPN", "job": job("setup")}]
+        elif ph == "build" and p:
+            title = "It is a rented server at %s: Kiwi Server makes its install media and installs it there by itself." % p
+            text = "Everything on that server is erased. The first time, the task shows a page of %s to sign in at." % p
+            acts = [{"label": "Install it at %s" % p, "job": job("setup"),
+                     "confirm": "Install %s at %s now? EVERYTHING ON THAT SERVER IS ERASED." % (name, p)}]
+        elif ph == "build":
+            title, text = "Next: its install media, a file of about 1 GB.", "Making it takes a few minutes."
+            acts = [{"label": "Make its install media", "job": job("build")}]
+        elif ph == "install" and m["here"]:
+            more["moves_to"] = to = "https://control.%s" % m["hostname"]
+            title = "It is the machine this page runs on: nothing is installed again."
+            text = ("Setting it up takes a few minutes; it downloads what it runs.\nThis page moves then. Like every service of "
+                    "your network it opens on your VPN only, at %s: put the phone or computer you hold on the VPN first "
+                    "(Devices), and log in there again when the machine is set up." % to)
+            acts = [{"label": "Set it up", "job": job("setup", only=True),
+                     "confirm": "Set up %s now? This page moves to %s, on your VPN." % (name, to)},
+                    {"label": "Devices", "href": "/devices"}]
+        elif ph == "install" and m["media"]:
+            more["media_mb"] = mb = int(round(m["media"] / 1048576))
+            master = m["role"] == "master"
+            title = "1. Fetch its install media (%d MB) %s" % (mb, "and upload them as an ISO at your hoster (a master at "
+                                                              "home: write them to a USB stick)." if master
+                                                              else "and write them to a USB stick.")
+            text = "\n".join([
+                "Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's keys: delete it from your "
+                "computer afterwards.",
+                "2. Start the machine from %s. It erases its disk, installs itself and %s." % (
+                    "them" if master else "the stick",
+                    "turns itself off: take the stick out and switch it on again" if m["on_done"] != "reboot" else "restarts"),
+                "3. When it is on again:"])
+            # Remove them from here: no route of the API drops them, so the machine's page, where the card has the button
+            acts = [{"label": "Fetch the install media", "href": "/hosts/%s/media" % name},
+                    {"label": "Remove them from here", "href": "/hosts/%s" % name}, setup]
+        elif ph == "install":
+            title = "Its install media are not here any more (they are kept in memory only)."
+            text = "When the machine is installed and on:"
+            acts = [setup, {"label": "Make the install media again", "job": job("build")}]     # /hosts/NAME/media/make: a build
+        else:
+            return None                             # set up, or a machine the fleet file no longer names
+        return dict({"machine": name, "role": m["role"], "standby_of": m["standby_of"], "phase": ph, "title": title,
+                     "text": text, "actions": acts, "here": m["here"]}, **({"provider": p} if p else {}), **more)
+
+    @app.get("/api/steps")
+    def api_steps(request: Request, machine: str = ""):
+        """Home's "Still to set up" (step_json, one per card), for the Kiwi app after its own first run. With
+        ?machine=NAME that machine's card as its page shows it; on one that is set up, the first install's steps
+        again ("This machine is lost or was replaced", rebuild.html), marked `rebuild`. Only reads, as /api/machines."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        ms = machines()[0]
+        if not machine:
+            return {"steps": [s for s in map(step_json, ms) if s]}
+        name = machine.strip().lower()
+        m = next((x for x in ms if x["name"] == name), None)
+        if m is None:
+            return JSONResponse({"error": "there is no machine called %s" % name}, status_code=404)
+        if m["phase"] == "applied":
+            again = dict(m, phase="build" if m["provider"] or not m["media"] else "install")
+            return {"steps": [dict(step_json(again), rebuild=True)]}
+        s = step_json(m)
+        return {"steps": [s] if s else []}
+
     @app.get("/api/hosts/{name}/firmware")
     @app.get("/api/v1/hosts/{name}/firmware")
     def api_host_firmware(request: Request, name: str):

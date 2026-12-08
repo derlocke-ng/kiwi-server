@@ -6506,7 +6506,7 @@ def make_app(control: Control):
             listed = {k: m.get(k) for k in ("role", "standby_of", "hostname", "modules", "phase", "site", "vpn_ip", "applied", "wol", "engine")}
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
             x["firmware"], x["page"], x["waiting"] = m.get("firmware"), m, bool(m.get("waiting"))
-            x["sites"] = {site: SERVICES.get(site.split(".", 1)[0], site.split(".", 1)[0].capitalize()) for site in m.get("sites") or []}
+            x["sites"] = {site: healthmod.label(site) for site in m.get("sites") or []}
             out.append(x)
         net = {"machines": out, "info": info or {}, "locked": locked, "checked": st.get("time") or 0, "polling": control.looking,
                "store": {"kind": "age", "open": not locked}, "here": {}, "emergencies": control.emergencies() or [],

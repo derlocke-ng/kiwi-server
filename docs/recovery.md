@@ -30,6 +30,7 @@ what to do, a grey line is something the report cannot tell from there.
 | Each machine's restore test | the last test of one of its parts failed, its newest test is older than 14 days, or it was applied more than 14 days ago and has not tested a restore yet. A question mark: `backup.restore_test` is off, the machine was not applied since it was turned on, or a part had no room to be tested ([Restore tests](backups.md#restore-tests)). |
 | An encrypted disk | all its rings are on one other machine. If that machine is lost, the disk waits at its next start until someone types its key. |
 | The master | the fleet has no copy of its VPN state, or it runs in memory and nothing sends it its role after a restart. The report also says whether it can be installed again from here. |
+| The control node | two masters are in use and it has a place on one of them only (vpn-client without the mesh part). When that master is gone, desktops, phones and people's browsers lose the control page. With the mesh part it has a place on both. |
 | The network's keys | besides the recovery key, only one computer or control node can open them. |
 | The recovery key | never checked: a reminder to keep it where you can find it. |
 

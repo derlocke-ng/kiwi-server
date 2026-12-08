@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Two masters: a warning for a control node on one of them only** (docs/design/two-masters.md). In the lab the
+  control node ran vpn-client, so it had a place on the first master only; a desktop whose tunnel to that master
+  did not start could not reach it for a corrected profile. With two masters in use, a machine with the control
+  part and vpn-client but no mesh part now gets a warning that names it and the master, says that desktops,
+  phones and people's browsers lose the control page when that master is gone, and says to give it the mesh
+  part instead of vpn-client. It is read from the parts as resolved (a part that needs vpn-client brings it).
+  Shown by `validate`, in the listing (the app shows it on the machine's Settings) and as a gap on Recovery
+  (page, app, `kiwi-server recovery`); with the mesh part, Recovery says it has a place on both. Nothing is
+  refused.
 - **New secret stores are post-quantum** (step 6 of docs/design/engine.md). A store made with age 1.3 or
   later (`secrets init`, `init`, the control node's first run) uses age's combined keys, ML-KEM-768 with
   X25519, for every way to open it: the recovery key, each computer's key, and the control node's password,

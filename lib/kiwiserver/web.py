@@ -2557,9 +2557,7 @@ g.addEventListener('focusin',function(){on(g)});g.addEventListener('focusout',of
 
 # a service by the first part of its name: the page in the app where its admin changes what is
 # inside it (users, rooms, repositories). The module whose settings it has is health.module_of.
-ADMIN_PATH = {"cloud": "/settings/admin", "vault": "/admin", "immich": "/admin", "photos": "/admin", "paperless": "/admin/",
-              "git": "/-/admin", "jabber": "/admin/", "xmpp": "/admin/", "pay": "/server/users", "auth": "/admin", "pihole": "/admin/",
-              "portainer": "/", "wg": "/", "opencloud": "/admin-settings"}
+ADMIN_PATH = uimod.ADMIN_PATH      # a service's own admin page (kiwiserver.ui: Kiwi Server shows them too)
 
 
 # the Android app that belongs to a service, where there is one (free software, on F-Droid where it
@@ -3820,6 +3818,8 @@ def make_app(control: Control):
         """Every service, under its machine: to open, with its login and whether it answered."""
         if not user(request):
             return login_page()
+        if not classic(request):
+            return shared_services(request)
         ms, _st, info = machines()
         domain = "." + str((control.fleet_info() or {}).get("domain") or "home")
         state = control.health()
@@ -5172,7 +5172,7 @@ def make_app(control: Control):
         except KiwiError as e:
             if action == "backup":              # said where the button is
                 ms, _st, _info = machines()
-                return page("backups.html", request, "/backups", machines=ms, error="No backup was made: %s" % e)
+                return shared_backups(request, error="No backup was made: %s" % e) if not classic(request) else page("backups.html", request, "/backups", machines=ms, error="No backup was made: %s" % e)
             return JSONResponse({"error": str(e)}, status_code=400)
         return RedirectResponse("/jobs/" + jid, status_code=303)
 
@@ -6129,7 +6129,7 @@ def make_app(control: Control):
             name, data = control.network_copy(u)
         except KiwiError as e:
             ms, _st, _info = machines()
-            return page("backups.html", request, "/backups", machines=ms, error="No network backup was made: %s" % e)
+            return shared_backups(request, error="No network backup was made: %s" % e) if not classic(request) else page("backups.html", request, "/backups", machines=ms, error="No network backup was made: %s" % e)
         name = "".join(c if c.isalnum() or c in "._-" else "_" for c in name)
         return Response(data, media_type="application/x-tar", headers={
             "Content-Disposition": 'attachment; filename="%s"' % name, "Cache-Control": "no-store"})
@@ -6138,6 +6138,8 @@ def make_app(control: Control):
     def backups(request: Request):
         if not user(request):
             return login_page()
+        if not classic(request):
+            return shared_backups(request)
         ms, _st, _info = machines()
         return page("backups.html", request, "/backups", live=True, machines=ms)
 
@@ -6507,6 +6509,7 @@ def make_app(control: Control):
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
             x["firmware"], x["page"], x["waiting"] = m.get("firmware"), m, bool(m.get("waiting"))
             x["sites"] = {site: healthmod.label(site) for site in m.get("sites") or []}
+            x["logins"] = logins_of(info, m["name"])
             out.append(x)
         net = {"machines": out, "info": info or {}, "locked": locked, "checked": st.get("time") or 0, "polling": control.looking,
                "store": {"kind": "age", "open": not locked}, "here": {}, "emergencies": control.emergencies() or [],
@@ -6541,6 +6544,8 @@ def make_app(control: Control):
                     return {"href": "/settings"}
                 return {"href": do}
             verb, _c, rest = do.partition(":")
+            if verb == "copy":
+                return {"copy": rest}
             host = rest.split(":")[-1] if rest else ""
             run = lambda action, h=host, **more: {"post": "/run", "fields": dict({"action": action, "host": h}, **more)}  # noqa: E731
             if verb == "run":
@@ -6574,6 +6579,8 @@ def make_app(control: Control):
                 "backup-now": run("save") if host else {"post": "/run", "fields": {"action": "backup"}},
                 "logins": {"href": "/hosts/%s?tab=services#logins" % host}, "move": {"href": "/hosts/%s?tab=services#move" % host},
                 "snapshots": {"href": "/backups/%s" % host}, "logout": {"post": "/logout"},
+                "backup-file": {"href": "/backups/network.tar"}, "restore-all": {"href": "/backups/%s" % host},
+                "start-new": run("start-new"), "prune": run("prune"),
                 "revoke-invite": {"post": "/controllers/withdraw", "fields": {"name": rest}}, "rekey": {"href": "/controllers/move"},
                 "delete-old-store": {"post": "/controllers/delete-old"}, "lost": {"href": "/controllers/lost"},
                 "ticked": {"post": "/run-many", "fields": {"action": rest}}}
@@ -6637,6 +6644,36 @@ def make_app(control: Control):
         return page("ui.html", request, "/machines", live=True, adw=True, place=place, body=body, said=markupsafe.Markup(
             '<p class="banner ok">The machine agent on each takes the job with its next report, within a minute: %s.</p>'
             % markupsafe.escape(ordered)) if ordered else "")
+
+    def shared_services(request):
+        """Services from kiwiserver.ui: Kiwi Server's groups by machine, with what the control node knows of each service
+        (up or down, its 90 days, its availability and response time)."""
+        net, _ms, _st, _info = page_net()
+        state, now = control.health(), time.time()
+        rows = {x["site"]: x for x in state.get("services") or []}
+        known = {}
+        for m in net["machines"]:
+            for site in m["sites"]:
+                bars, uptime = healthmod.history(state, site, now)
+                known[site] = {"asked": site in rows, "down": (rows.get(site) or {}).get("ok") is False, "bars": bars, "uptime": uptime,
+                               "ms": next((b["ms"] for b in reversed(bars) if b["ms"] is not None), None),
+                               "since": (rows.get(site) or {}).get("since")}
+        net["health"] = known
+        try:
+            net["onion"] = control.onion()
+        except KiwiError:               # the services are listed all the same
+            net["onion"] = {}
+        place = uimod.services(net, now)
+        body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/services"))
+        return page("ui.html", request, "/services", live=True, adw=True, place=place, body=body, said="")
+
+    def shared_backups(request, **kw):
+        """Backups from kiwiserver.ui: the network backup, then each machine's, as Kiwi Server has them."""
+        net, _ms, _st, _info = page_net()
+        place = uimod.backups(net)
+        body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/backups"))
+        return page("ui.html", request, "/backups", live=True, adw=True, place=place, body=body,
+                    said=markupsafe.Markup('<p class="banner bad">%s</p>' % markupsafe.escape(kw["error"])) if kw.get("error") else "")
 
     def shared_controllers(request, **kw):
         net, _ms, _st, _info = page_net(full=True)

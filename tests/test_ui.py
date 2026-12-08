@@ -17,8 +17,9 @@ def made_up_net(**more):
     listed, status = madeup.answers()
     said = {h["host"]: h for h in status["hosts"]}
     ms = [ui.machine(h["name"], h, said.get(h["name"]), changed=["papaya"], last_seen=1) for h in listed["hosts"]]
+    sites = {h["name"]: h.get("sites") or [] for h in listed["hosts"]}
     for m in ms:
-        m["sites"] = {}
+        m["sites"] = {x: "" for x in sites.get(m["name"]) or []}
     return dict({"machines": ms, "info": listed, "store": {"kind": "age", "open": True}, "locked": False, "checked": 0,
                  "here": {"on_vpn": False}, "emergencies": [{"key": "x", "text": "sorbet is gone"}],
                  "controllers": [{"name": "desktop", "words": "", "kind": "computer", "me": True, "removable": False},
@@ -56,6 +57,8 @@ def places():
         yield ui.controllers(made_up_net(locked=True, side=side)), (side,)
     for m in net["machines"]:
         yield ui.machine_place(net, m["name"]), ("app", "page")
+    yield ui.backups(net), ("app", "page")
+    yield ui.services(dict(net, onion={"cloud.papaya": {"address": "abc.onion", "clients": []}})), ("app", "page")
     yield ui.machines(dict(net, desktops=[{"name": "anna-pc", "kind": "Desktop", "state": "on", "level": "ok", "system": "Fedora",
                                            "line": "", "place": ""}])), ("app", "page")
 
@@ -126,6 +129,33 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(ui.machines(net, "state:down")["parts"][-1]["where"], "page")    # "N of M shown": its address
         self.assertIn("No machine matches", ui.machines(net, "nothing-like-it")["parts"][0]["empty"])
 
+    def test_services_by_machine_as_kiwi_server(self):
+        net = made_up_net()
+        place = ui.services(net)
+        groups = [p for p in place["parts"] if p["kind"] == "group"]
+        self.assertTrue(groups)
+        self.assertEqual([t["label"] for t in place["parts"][0]["tiles"]], ["on the Internet", "onion services"])
+        first = next(r for g in groups for r in g["rows"] if r.get("link"))
+        self.assertTrue(first["go"].startswith("https://"))
+        # where the control node watches them: up or down, and the up and down tiles
+        site = first["sub"].split(" ")[0]
+        watched = ui.services(dict(net, health={site: {"asked": True, "down": True, "bars": [], "uptime": 99.5}}))
+        row_ = next(r for g in watched["parts"] if g["kind"] == "group" for r in g["rows"] if r.get("go") == "https://" + site)
+        self.assertIn(("Down", "bad"), row_["pills"])
+        self.assertEqual(row_["value"], "99.50 %")
+        self.assertEqual(watched["parts"][0]["tiles"][1]["value"], "1")
+        self.assertEqual(ui.services(dict(net, machines=[]))["parts"][0]["kind"], "status")
+
+    def test_backups_as_kiwi_server(self):
+        place = ui.backups(made_up_net())
+        groups = [p["title"] for p in place["parts"] if p["kind"] == "group"]
+        self.assertEqual(groups[0], "Network backup")
+        self.assertIn("quince", groups)
+        rows = [r for p in place["parts"] if p.get("title") == "quince" for r in p["rows"]]
+        self.assertEqual([b["label"] for b in rows[0]["buttons"]], ["Back up now", "Restore…"])
+        page = [r["title"] for r in ui.for_side(place["parts"], "page")[0]["rows"]]
+        self.assertEqual(page, ["Back up the network now", "Back up to a file", "Restore network"])
+
     def test_every_do_has_a_way_on_each_side_or_is_the_others(self):
         """What a button, a row, a tile or a menu entry does is looked up by each side in its own table: a `do` neither
         knows would be a dead button. Kiwi Server's table is in gui/kiwi-server-gui (ui_action), the page's in web.py
@@ -137,7 +167,7 @@ class PlacesTest(unittest.TestCase):
             page = fh.read()
         page = page[page.index("    def page_act(net"):page.index("    class PageCtx")]
         app_only = {"protect", "connect", "folder", "control-setup", "sync", "diff", "store-dialog", "sshca-trust", "apply-at",
-                    "kept-on", "render-all", "build-all"}
+                    "kept-on", "render-all", "build-all", "restore"}
         seen = set()
         for place, sides in places():
             for do in dos(dict(place, parts=[dict(p, rows=[r for r in p.get("rows") or [] if r.get("where") in (None,) + sides])
@@ -245,6 +275,14 @@ class SharedPageTest(unittest.TestCase):
                       'name="host" value="quince"', '<span class="c-name">'):
             self.assertIn(words, body)
         self.assertIn('class="tbl mt"', case.ask("/machines?look=classic")[1])
+        status, body = case.ask("/services")             # Kiwi Server's groups by machine
+        self.assertEqual(status, 200)
+        self.assertIn('<h2 class="heading">papaya</h2>', body)
+        self.assertIn('data-go="https://cloud.papaya.example"', body)
+        status, body = case.ask("/backups")
+        self.assertEqual(status, 200)
+        self.assertIn('<h2 class="heading">Network backup</h2>', body)
+        self.assertIn('href="/backups/network.tar"', body)
         status, body = case.ask("/controllers")
         self.assertEqual(status, 200)
         for title in ("Controllers", "Network data", "This controller", "Lost controller", "SSH CA"):

@@ -19,7 +19,8 @@ A place is plain data (dicts and lists, JSON as it is: the Kiwi app could draw i
     menu   [{label, line, do, ask}]
     tile   {value, label, level, go, tip}
            {kind: "table", counts, filter, buttons, menu, bar, cols, groups, empty}  the Machines table (machines())
-           {kind: "note", text}  a dimmed line under the rest
+           {kind: "note", text, links: [(label, go)]}  a dimmed line under the rest
+           {kind: "status", icon, title, desc}  AdwStatusPage: a place with nothing in it yet
 
 `do` and `go` say what happens, never how: a place ("/machines", "/hosts/quince?tab=settings") or something to do
 ("run:apply:quince", "sync"); each side looks it up in its own table. `where` keeps a row to one side: "app" for what
@@ -32,7 +33,7 @@ page from the control node's state): see `machine()` for a machine's fields.
 import time
 import urllib.parse
 
-from . import areas, machtable
+from . import areas, health, machtable
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended"}
@@ -536,6 +537,149 @@ def machines(net, q="", now=None):
         parts.append({"kind": "note", "text": "%d of %d shown. This view has its own address: bookmark it." % (t["shown"], t["all"]),
                       "where": "page"})
     return {"key": "machines", "title": "Machines", "sub": checked_line(net), "parts": parts}
+
+
+# ---- Services ----
+# a service's own admin page, by the first part of its name (the program's, for what is inside it: users, rooms)
+ADMIN_PATH = {"cloud": "/settings/admin", "vault": "/admin", "immich": "/admin", "photos": "/admin", "paperless": "/admin/",
+              "git": "/-/admin", "jabber": "/admin/", "xmpp": "/admin/", "pay": "/server/users", "auth": "/admin", "pihole": "/admin/",
+              "portainer": "/", "wg": "/", "opencloud": "/admin-settings"}
+
+
+def services(net, now=None):
+    """Services: each machine's services in a group of its own (Kiwi Server's), each a row that opens it, with what is
+    known of it: up or down and its availability where the control node watches it (`health`: the page), the
+    Internet or Tor where it is open there; its settings, its admin page and its logins under ⋮."""
+    now = now or time.time()
+    domain = "." + str((net.get("info") or {}).get("domain") or "home")
+    known, onion = net.get("health"), net.get("onion") or {}
+    groups, n = [], {"up": 0, "down": 0, "public": 0, "tor": 0}
+    for m in net["machines"]:
+        if m["phase"] in machtable.FRESH or m["standby_of"]:
+            continue
+        sites, logins = m.get("sites") or {}, m.get("logins") or []
+        if not sites and not logins:
+            continue
+        with_login = {(x.get("address") or "").split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0] for x in logins}
+        checks = {o.get("address"): o for o in (m["facts"].get("onion") or [])}
+        rows = []
+        for site, label in sites.items():
+            label = label or health.label(site)
+            first, module = site.split(".", 1)[0], health.module_of(site)
+            h = (known or {}).get(site) or {}
+            tor = onion.get("%s.%s" % (first, m["name"]))
+            pills = []
+            if known is not None:
+                pills.append(("Down", "bad") if h.get("down") else ("Up", "ok") if h.get("asked") else ("Pending", "dim"))
+                n["down" if h.get("down") else "up"] += 1 if h.get("asked") else 0
+            if not site.endswith(domain):
+                pills.append(("Internet", "warn"))
+                n["public"] += 1
+            if tor:
+                pills.append(("Tor", "dim"))
+                n["tor"] += 1
+            menu = []
+            if module:
+                menu.append({"label": "Settings", "line": "What kiwi-server sets: web addresses, registration, sizes, switches",
+                             "do": "/hosts/%s?tab=settings&section=mod:%s" % (m["name"], module)})
+            if ADMIN_PATH.get(first):
+                menu.append({"label": "Admin page", "line": "%s's own: users, rooms, repositories" % label,
+                             "do": "https://%s%s" % (site, ADMIN_PATH[first])})
+            if site in with_login:
+                menu.append({"label": "Logins…", "line": "What to type when it asks you to log in", "do": "logins:%s" % m["name"]})
+            uptime = h.get("uptime")
+            rows.append(row(label, site + (" · for %s" % short(now - h["since"]) if h.get("since") and h.get("asked") else ""),
+                            go="https://" + site, link=True, pills=pills, spark=h.get("bars"), gap=True,
+                            value=("%s %%" % ("%.2f" % uptime if uptime < 100 else "100")) if uptime is not None else None,
+                            tip="%s: %s ms" % (label, h["ms"]) if h.get("ms") is not None else "", menu=menu))
+            if tor:
+                address = "http://" + tor["address"]
+                who = "only " + ", ".join(tor["clients"]) if tor.get("clients") else "anyone with the address"
+                check = checks.get(tor["address"])
+                rows.append(row("%s as an onion service (Tor Browser, %s)" % (label, who), address, copy=True, gap=True,
+                                pills=[("answers" if check["ok"] else "no answer", "dim" if check["ok"] else "bad")] if check else [],
+                                buttons=[dict(button("Copy the address", "copy:" + address, "flat", icon="edit-copy-symbolic"),
+                                              only_icon=True)]))
+        if logins:
+            rows.append(go_row("Logins", "What to type when a service asks you to log in", "Logins…", "logins:%s" % m["name"],
+                               "suggested"))
+        groups.append(group(m["name"], rows, desc=" · ".join(x for x in (machtable.kind(m["role"], m["standby_of"]), m["hostname"]) if x)))
+    if not groups:
+        return {"key": "services", "title": "Services", "sub": "", "parts": [{
+            "kind": "status", "icon": "view-app-grid-symbolic", "title": "No services yet",
+            "desc": "What runs on your machines for people shows here: files, photos, passwords. A machine gets them as "
+                    "apps, in its settings."}]}
+    tiles = ([{"value": str(n["up"]), "label": "up", "level": "ok" if n["up"] else None},
+              {"value": str(n["down"]), "label": "down", "level": "bad" if n["down"] else None}] if known is not None else [])
+    tiles += [{"value": str(n["public"]), "label": "on the Internet"}, {"value": str(n["tor"]), "label": "onion services"}]
+    parts = [{"kind": "tiles", "tiles": tiles, "most": 4}] + groups
+    parts.append({"kind": "note", "text": "Settings is what kiwi-server sets for a service; its admin page is the program's "
+                                          "own, for what is inside it (its admin login is under the machine's Logins)."
+                                          + (" The bars: 90 days, today on the right." if known is not None else ""),
+                  "links": [("Onion services and client authorization", "/access#tor"), ("Status page", "/status")]})
+    return {"key": "services", "title": "Services", "sub": "", "parts": parts}
+
+
+# ---- Backups ----
+def size_kib(kib):
+    for unit in ("KiB", "MiB", "GiB", "TiB"):
+        if kib < 1024 or unit == "TiB":
+            return "%.0f %s" % (kib, unit) if unit == "KiB" else "%.1f %s" % (kib, unit)
+        kib /= 1024
+
+
+def backups(net):
+    """Backups as Kiwi Server has them: the network backup first, then each machine's backups in a group of its own
+    (its last backup and where its copies are, a rebuilt machine that waits, a backup server's repository), then the
+    machines nothing is backed up on."""
+    rows = [go_row("Back up the network now", "to the network's backup servers", "Back up now", "backup-now"),
+            go_row("Back up to a file", "one encrypted file, for a USB stick or another place", "Back up…", "backup-file"),
+            dict(go_row("Restore network", "on this controller, from such a file", "Restore…", "restore"), where="app"),
+            row("Restore network", "on a new control node's first page, or in Kiwi Server", where="page")]
+    parts = [group("Network backup", rows, info="The network's own settings and keys. A network backup and your recovery "
+                                                "key are the whole network: keep one somewhere else than on this machine. "
+                                                "Only the recovery key opens a network backup.")]
+    plain, waiting = [], net.get("locked")
+    for m in net["machines"]:
+        if m["standby_of"] or m["phase"] in machtable.FRESH:
+            continue
+        f, name = m["facts"], m["name"]
+        b, store = f.get("backup"), f.get("backup_store")
+        if not b and not store:
+            if m["answered"] and "backup" not in m["modules"]:
+                plain.append(name)
+            continue
+        rows = []
+        if b:
+            last = "%s ago" % duration(b["age"]) if b.get("last") and b.get("age") is not None else "never"
+            copies = ", ".join("%s %s ago" % (c["server"].split(".")[1] if c["server"].startswith("backup.") else c["server"],
+                                              duration(c["age"])) for c in b.get("copies") or [] if c.get("age") is not None)
+            rows.append(row("Last backup: %s" % last, copies, dot="bad" if last == "never" or (b.get("age") or 0) > 129600 else None,
+                            buttons=[button("Back up now", "backup-now:%s" % name), button("Restore…", "snapshots:%s" % name, "flat")]))
+            if b.get("held"):
+                rows.append(row("Rebuilt: waiting", b["held"], lines=3, buttons=[
+                    button("Restore all", "restore-all:%s" % name, "", ["Restore everything?", "Every app of %s comes back from "
+                                                                                              "its newest snapshot." % name, "Restore"]),
+                    button("Back up without restoring", "start-new:%s" % name, "", [
+                        "Back up without restoring?", "%s keeps what it has now and backs that up; the old snapshots stay until "
+                                                      "pruned." % name, "Back up without restoring"])]))
+        if store:
+            repos = store.get("repos") or []
+            rows.append(row("Repository", "%s free on %s · %d machine%s" % (size_kib(store.get("free_kib") or 0), store.get("mount", ""),
+                                                                          len(repos), "" if len(repos) == 1 else "s"),
+                            buttons=[button("Prune now", "prune:%s" % name, "", [
+                                "Remove the old snapshots on %s?" % name, "It keeps what its retention policy says.", "Prune"])]))
+        parts.append(group(name, rows, info="Every night each app is backed up to the backup servers. Restore… lists the "
+                                            "snapshots and brings an app back as it was then.", link="modules/backup/module.yaml"))
+    if plain:
+        parts.append(group("Not backed up", [row(n, "nothing on it is backed up", go="/hosts/%s?tab=settings" % n) for n in plain],
+                           info="Machines with your data should have the app backup, and another machine the app backup-server."))
+    if len(parts) == 1 and net["machines"] and not waiting:
+        parts.append({"kind": "note", "text": "No machine is backed up yet: a machine backs up when it has the app backup and another "
+                                              "one has the app backup-server."})
+    parts.append({"kind": "note", "text": "Restoring a file: open the service (Nextcloud, Immich…) and use its own trash or "
+                                          "versions first. A lost machine: rebuild it; it fetches its data by itself."})
+    return {"key": "backups", "title": "Backups", "sub": "", "parts": parts}
 
 
 # ---- Controllers ----

@@ -19,7 +19,8 @@ out = sys.argv[1] if len(sys.argv) > 1 else "/out"
 tag = sys.argv[2] if len(sys.argv) > 2 else "page"
 tour = runpy.run_path(os.path.join(HERE, "page-tour.py"), run_name="page_tour")
 PLACES = (("home", "/"), ("controllers", "/controllers"), ("machine", "/hosts/quince"), ("find", "/find?q=back"),
-          ("lost", "/controllers/lost"), ("help", "/help"), ("machines", "/machines"))
+          ("lost", "/controllers/lost"), ("help", "/help"), ("machines", "/machines"),
+          ("services", "/services"), ("backups", "/backups"))
 tour["main"].__globals__["PAGES"] = PLACES
 # the made-up control node's controllers and open invites, the same as Kiwi Server's stand-in answers (madeup.py)
 madeup = sys.modules["madeup"]

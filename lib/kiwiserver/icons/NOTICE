@@ -10,3 +10,6 @@ repository).
 Only the icons Kiwi Server asks its icon theme for, by the same names, so that the control page shows the same
 pictures as Kiwi Server on a desktop with Papirus (kiwiserver.uihtml draws them in the text's colour, as GTK draws a
 symbolic icon; Papirus-Dark's symbolic icons are the same shapes in the dark style's colour).
+
+Except adw-external-link-symbolic.svg: libadwaita draws that one itself (it is not in Papirus); this drawing of a
+box with an arrow out of it was made for kiwi-server, under kiwi-server's licence.

@@ -57,9 +57,15 @@ def control(b, ctx, cls="adw-btn"):
     if a is None:
         return ""
     style = {"suggested": " suggested", "destructive": " destructive", "flat": " flat"}.get(b.get("style") or "", "")
-    label = (theme_icon(b["icon"]) if b.get("icon") else "") + esc(b["label"])
+    label = (theme_icon(b["icon"]) if b.get("icon") else "") + ("" if b.get("only_icon") else esc(b["label"]))
+    if b.get("only_icon"):
+        style += " circular"
+    if "copy" in a:                 # (copied here, in the browser: nothing goes to the control node)
+        return ('<button type="button" class="%s%s" title="%s" aria-label="%s" onclick="navigator.clipboard.writeText(%s)">%s</button>' % (
+            cls, style, esc(b["label"]), esc(b["label"]), esc(_js(a["copy"])), label))
     if "href" in a:
-        return '<a class="%s%s" href="%s">%s</a>' % (cls, style, esc(a["href"]), label)
+        return '<a class="%s%s" href="%s"%s>%s</a>' % (cls, style, esc(a["href"]),
+                                                     ' target="_blank" rel="noopener"' if a["href"].startswith("http") else "", label)
     ask = a.get("confirm") or (" ".join(b["ask"][:2]) if b.get("ask") else "")
     return ('<form class="adw-f" method="post" action="%s"%s>%s%s<button class="%s%s">%s</button></form>' % (
         esc(a["post"]), (' onsubmit="return confirm(%s)"' % esc(_js(ask))) if ask else "", ctx.tok,
@@ -88,7 +94,8 @@ def menu(entries, ctx, title):
             continue
         inner = '<span><b>%s</b>%s</span>' % (esc(e["label"]), ('<small>%s</small>' % esc(e["line"])) if e.get("line") else "")
         if "href" in a:
-            items.append('<a class="mi" role="menuitem" href="%s">%s</a>' % (esc(a["href"]), inner))
+            items.append('<a class="mi" role="menuitem" href="%s"%s>%s</a>' % (
+                esc(a["href"]), ' target="_blank" rel="noopener"' if a["href"].startswith("http") else "", inner))
         else:
             ask = a.get("confirm") or (" ".join(e["ask"][:2]) if e.get("ask") else "")
             items.append('<form method="post" action="%s"%s>%s%s<button class="mi" role="menuitem">%s</button></form>' % (
@@ -129,7 +136,8 @@ def row(r, ctx):
     buttons = [control(b, ctx) for b in r.get("buttons") or []]
     go = ctx.act(r["go"], r["title"]) if r.get("go") else None
     chevron = go is not None and r["go"].startswith("/") and not any(b["do"] == r["go"] for b in r.get("buttons") or [])
-    tail = "".join(pill(t, k) for t, k in r.get("pills") or []) + (pill(r["tag"], "acc") if r.get("tag") else "")
+    tail = spark(r["spark"]) if r.get("spark") else ""
+    tail += "".join(pill(t, k) for t, k in r.get("pills") or []) + (pill(r["tag"], "acc") if r.get("tag") else "")
     if r.get("value") is not None:
         tail += '<span class="adw-value dim%s">%s</span>' % (" sel" if r.get("copy") else "", esc(r["value"]))
     tail += "".join(buttons)
@@ -137,13 +145,31 @@ def row(r, ctx):
     tail += more or ('<span class="adw-gap"></span>' if r.get("gap") else "")
     if chevron:
         tail += icon("go-next-symbolic")
+    elif r.get("link") and go is not None:
+        tail += icon("adw-external-link-symbolic")
     attrs = ""
     if go is not None:
         attrs = ' data-go="%s"' % esc(go["href"]) if "href" in go else ' data-go="button"'
     sub = esc(r.get("sub") or "").replace("\n", "<br>")
+    if r.get("tip"):
+        attrs += ' title="%s"' % esc(r["tip"])
+    if r.get("copy") and r.get("value") is None:
+        sub = '<span class="sel">%s</span>' % sub
     return ('<div class="adw-row%s%s"%s>%s<span class="adw-rt"><span class="title">%s</span>%s</span>%s</div>' % (
         " activatable" if go is not None else "", " even" if r.get("gap") or r.get("menu") else "", attrs, dot(r["dot"]) if r.get("dot") else "", esc(r["title"]),
         ('<span class="subtitle">%s</span>' % sub) if sub else "", ('<span class="adw-rs">%s</span>' % tail) if tail else ""))
+
+
+def spark(bars):
+    """The last 90 days of a service, a bar a day (the status page's): full where it answered, lower where it did not."""
+    out = []
+    for b in bars:
+        pct = b.get("pct")
+        level = "none" if pct is None else "up" if pct >= 99.9 else "dip" if pct >= 99 else "part" if pct >= 90 else "down"
+        out.append('<span class="%s" style="height:%d%%" title="%s: %s"></span>' % (
+            level, 100 if pct is None or pct >= 99.9 else max(pct, 25), esc(b.get("day") or ""),
+            "not checked" if pct is None else "%.1f %% available" % pct))
+    return '<span class="ks-spark">%s</span>' % "".join(out)
 
 
 def group(p, ctx):
@@ -266,7 +292,12 @@ def draw(parts, ctx):
         elif p["kind"] == "table":
             out.append(table(p, ctx))
         elif p["kind"] == "note":
-            out.append('<p class="caption dim adw-note">%s</p>' % esc(p["text"]))
+            links = [(label, ctx.act(go, label)) for label, go in p.get("links") or []]
+            out.append('<p class="caption adw-note"><span class="dim">%s</span>%s</p>' % (esc(p["text"]), "".join(
+                ' <a href="%s">%s</a>' % (esc(a["href"]), esc(label)) for label, a in links if a and "href" in a)))
+        elif p["kind"] == "status":
+            out.append('<div class="adw-status">%s<h2 class="title-1">%s</h2><p class="dim">%s</p></div>' % (
+                theme_icon(p["icon"], "ico sym big"), esc(p["title"]), esc(p["desc"])))
         elif p["kind"] == "group":
             out.append(group(p, ctx))
         elif p["kind"] == "fold":
@@ -392,7 +423,13 @@ a.adw-tile:hover{background-image:linear-gradient(color-mix(in srgb,currentColor
 .c-tick input{margin:0 0 0 6px;width:18px;height:18px}details.adw-fold{margin:0}.ok-t{color:var(--adw-success)}.warn-t,.caption.warning{color:var(--adw-warning)}.bad-t,.caption.error{color:var(--adw-error)}
 @media (max-width:1150px){.adw-tr{grid-template-columns:28px minmax(0,1fr) 112px 96px 72px}.hide-medium-parts .c-parts,.hide-medium-applied .c-applied{display:none}}
 @media (max-width:760px){.adw-tr{grid-template-columns:28px minmax(0,1fr) 112px 72px}.hide-narrow-use .c-use{display:none}}
-.adw-note,.adw-empty{margin:0}
+.adw-note,.adw-empty{margin:0}.adw-note a{color:var(--adw-accent);margin-left:8px}.adw-rt .sel{user-select:text;cursor:text}
+.adw-status{display:flex;flex-direction:column;align-items:center;text-align:center;gap:12px;padding:48px 12px}.adw-status .big{width:128px;height:128px;opacity:.55}
+.adw-status p{margin:0;max-width:60ch}
+.ks-spark{display:inline-flex;align-items:flex-end;gap:1px;height:22px;margin-right:6px}.ks-spark>span{width:2px;border-radius:1px;background:var(--adw-success-bg)}
+.ks-spark>.none{background:color-mix(in srgb,currentColor 15%,transparent)}.ks-spark>.dip{background:var(--adw-warning-bg)}
+.ks-spark>.part,.ks-spark>.down{background:var(--adw-error-bg)}
+@media (max-width:1150px){.ks-spark{display:none}}
 /* a fold: GtkExpander with its heading */
 details.adw-fold>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:6px;color:inherit}
 details.adw-fold>summary::-webkit-details-marker{display:none}
@@ -470,7 +507,7 @@ document.addEventListener('keydown',function(e){if((e.ctrlKey||e.metaKey)&&!e.al
 # a column as wide as Kiwi Server's AdwClamp gives it (1040 px at most, tightening from 760 px)
 ROW_JS = """<script>(function(){document.addEventListener('click',function(e){var r=e.target.closest&&e.target.closest('.adw-row[data-go],.adw-tr[data-go]');
 if(!r||e.target.closest('a,button,summary,form,details,input,select,textarea'))return;var g=r.dataset.go;
-if(g=='button'){var b=r.querySelector('.adw-rs button,.adw-rs a');if(b)b.click()}else location.href=g});
+if(g=='button'){var b=r.querySelector('.adw-rs button,.adw-rs a');if(b)b.click()}else if(/^https?:/.test(g))window.open(g,'_blank','noopener');else location.href=g});
 function clamp(){var m=document.querySelector('main.adw-main');if(!m)return;var w=m.clientWidth,lo=760,hi=1040,up=lo+3*(hi-lo),c;
 if(w<=lo)c=w;else if(w>=up)c=hi;else{var p=(w-lo)/(up-lo);c=lo+(hi-lo)*(1-Math.pow(1-p,3))}m.style.setProperty('--clamp',Math.round(c-28)+'px')}
 clamp();addEventListener('resize',clamp)})()</script>"""

@@ -46,16 +46,16 @@ for tag in ("page", "page-classic"):
     found = json.load(open(os.path.join(d, "04-%s-find.json" % tag))).get("found") or []
     def write(n, name, text):
         open(os.path.join(d, "%02d-%s-%s.html" % (n, tag, name)), "w").write(text)
-    write(8, "machine-menu", mach.replace('<details class="pm flat" data-menu="machine">', '<details open class="pm flat" data-menu="machine">', 1))
-    write(9, "add-menu", home.replace('<details class="pm start add" data-menu="add">', '<details open class="pm start add" data-menu="add">', 1))
-    write(10, "main-menu", home.replace('<details class="pm start" data-menu="main">', '<details open class="pm start" data-menu="main">', 1))
+    write(10, "machine-menu", mach.replace('<details class="pm flat" data-menu="machine">', '<details open class="pm flat" data-menu="machine">', 1))
+    write(11, "add-menu", home.replace('<details class="pm start add" data-menu="add">', '<details open class="pm start add" data-menu="add">', 1))
+    write(12, "main-menu", home.replace('<details class="pm start" data-menu="main">', '<details open class="pm start" data-menu="main">', 1))
     rows = "".join('<a href="#"%s><span>%s</span><small>%s</small></a>' % (' class="first"' if not i else "", html.escape(h["title"]),
                                                                            html.escape(" · ".join(x for x in (h["kind"], h["where"]) if x)))
                    for i, h in enumerate(found))
     f = home.replace('<aside class="side adw-side">', '<aside class="side adw-side finding">', 1).replace(
         '<div class="adw-found" role="listbox" aria-label="Found"></div>', '<div class="adw-found" role="listbox" aria-label="Found">%s</div>' % rows, 1).replace(
         'placeholder="Find…  (Ctrl+K)"', 'placeholder="Find…  (Ctrl+K)" value="back"', 1)
-    write(11, "find", f)
+    write(13, "find", f)
 PY
 mkdir -p "$work/page" "$work/page-classic"
 mv "$work/html/"*-page-classic-*.html "$work/page-classic/"
@@ -65,7 +65,7 @@ KIWI_SHOTS_MIN=860 "$here/add-shots.sh" "$work/page" "$out/page" $size >/dev/nul
 KIWI_SHOTS_MIN=860 "$here/add-shots.sh" "$work/page-classic" "$out/page-classic" $size >/dev/null
 # the long places whole, to lie beside Kiwi Server's whole pictures (*-whole.png)
 mkdir -p "$work/whole"
-cp "$work/page/02-page-controllers.html" "$work/page/07-page-machines.html" "$work/whole/"
+cp "$work/page/02-page-controllers.html" "$work/page/07-page-machines.html" "$work/page/08-page-services.html" "$work/whole/"
 "$here/add-shots.sh" "$work/whole" "$out/page-whole" 1280x2600 >/dev/null
 python3 - "$out" <<'PY'
 import glob, os, sys
@@ -77,9 +77,10 @@ except OSError:
     font = ImageFont.load_default()
 # Kiwi Server's picture -> the page's: (app name, page name)
 PAIRS = (("01-home", "01-page-home"), ("02-controllers", "02-page-controllers"), ("03-machine", "03-page-machine"),
-         ("04-machine-menu", "08-page-machine-menu"), ("05-add-menu", "09-page-add-menu"), ("06-main-menu", "10-page-main-menu"),
-         ("07-find", "11-page-find"), ("08-help", "06-page-help"), ("09-machines", "07-page-machines"),
-         ("02-controllers-whole", "02-page-controllers"), ("09-machines-whole", "07-page-machines"))
+         ("04-machine-menu", "10-page-machine-menu"), ("05-add-menu", "11-page-add-menu"), ("06-main-menu", "12-page-main-menu"),
+         ("07-find", "13-page-find"), ("11-backups", "09-page-backups"), ("08-help", "06-page-help"), ("09-machines", "07-page-machines"), ("10-services", "08-page-services"),
+         ("02-controllers-whole", "02-page-controllers"), ("09-machines-whole", "07-page-machines"),
+         ("10-services-whole", "08-page-services"))
 for n, (a, b) in enumerate(PAIRS, 1):
     pa, pb = os.path.join(out, "app", a + ".png"), os.path.join(out, "page-whole" if a.endswith("-whole") else "page", b + ".png")
     if not (os.path.exists(pa) and os.path.exists(pb)):

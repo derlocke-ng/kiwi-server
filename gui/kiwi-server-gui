@@ -9254,6 +9254,13 @@ class Window(Adw.ApplicationWindow):
         return row
 
     def services_parts(self):
+        if CLASSIC_UI:
+            return self.services_parts_classic()
+        net = self.ui_net()
+        net["onion"] = self.hidden_services() or {}
+        return self.ui_draw(uimod.services(net)["parts"])
+
+    def services_parts_classic(self):
         parts = []
         for h in self.sorted_hosts():
             st = self.status.get(h) or {}
@@ -9270,6 +9277,11 @@ class Window(Adw.ApplicationWindow):
         return parts
 
     def backups_parts(self):
+        if CLASSIC_UI:
+            return self.backups_parts_classic()
+        return self.ui_draw(uimod.backups(self.ui_net())["parts"])
+
+    def backups_parts_classic(self):
         g = Adw.PreferencesGroup(title="Network backup",
                                  description="Its settings and its keys: what sets every machine up again.")
         self.go_row(g, "Back up the network now", "to the network's backup servers", "Back up now",
@@ -9696,7 +9708,8 @@ class Window(Adw.ApplicationWindow):
                           locked=self.locked() or not self.doc.path)
         m["firmware"] = self.firmware_of(h)
         m["wol"] = own and bool(self.doc.get(h, ("network", "wol")) or self.doc.get("defaults", ("network", "wol")))
-        m["sites"] = site_labels(st)
+        m["sites"] = {site: site_labels(st).get(site) or "" for site in st.get("sites") or []}
+        m["logins"] = st.get("logins") or []
         return m
 
     def ui_net(self):
@@ -9737,7 +9750,7 @@ class Window(Adw.ApplicationWindow):
         if do.startswith("https://"):
             return lambda: Gtk.UriLauncher.new(do).launch(self, None, None)
         if do.startswith("/"):
-            where, _q, query = do.partition("?")
+            where, _q, query = do.split("#", 1)[0].partition("?")
             q = dict(x.partition("=")[::2] for x in query.split("&") if x)
             bits = where.strip("/").split("/")
             if bits == [""]:
@@ -9799,6 +9812,11 @@ class Window(Adw.ApplicationWindow):
             "logins": lambda: LoginsDialog(self, host).present(self), "move": lambda: MoveDialog(self, host).present(self),
             "snapshots": lambda: SnapshotsDialog(self, host).present(self),
             "render-all": lambda: self.render(None), "build-all": lambda: self.confirm_build(None),
+            "copy": lambda: (self.get_clipboard().set(rest), self.toast("Address copied")),
+            "restore": lambda: CopyDialog(self, restore=True).present(self),
+            "restore-all": lambda: self.spawn(["backups", path, host, "--restore"], "Restoring %s…" % host),
+            "start-new": lambda: self.spawn(["backups", path, host, "--new"], "Backing up %s…" % host),
+            "prune": lambda: self.spawn(["prune", path, host], "Pruning %s…" % host),
             "ticked": lambda: {"status": self.poll, "plan": self.preview_ticked, "apply": self.apply_ticked,
                                "desk-update": lambda: self.desk_order(sorted(self.ticked_desks), "update"),
                                "desk-profile": lambda: self.desk_order(sorted(self.ticked_desks), "profile")}[rest]()}
@@ -9838,6 +9856,10 @@ class Window(Adw.ApplicationWindow):
         if then is None:
             return None
         style = {"suggested": "suggested-action", "destructive": "destructive-action", "flat": "flat"}.get(b.get("style") or "")
+        if b.get("only_icon"):
+            w = Gtk.Button(icon_name=b["icon"], valign=Gtk.Align.CENTER, css_classes=[style] if style else [], tooltip_text=b["label"])
+            w.connect("clicked", lambda *_: then())
+            return w
         w = Gtk.Button(label=b["label"], valign=Gtk.Align.CENTER, css_classes=[style] if style else [])
         w.connect("clicked", lambda *_: then())
         return w
@@ -9856,6 +9878,10 @@ class Window(Adw.ApplicationWindow):
             row = plain_row(r["title"], r.get("sub") or "")
         if r.get("dot"):
             row.add_prefix(dot(r["dot"]))
+        if r.get("tip"):
+            row.set_tooltip_text(r["tip"])
+        if r.get("copy") and r.get("value") is None:
+            row.set_subtitle_selectable(True)
         for text, kind in r.get("pills") or []:
             row.add_suffix(pill(text, kind))
         if r.get("value") is not None:
@@ -9890,6 +9916,8 @@ class Window(Adw.ApplicationWindow):
             row.connect("activated", lambda *_: then())
             if go.startswith("/") and not any(b["do"] == go for b in buttons):
                 row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+            elif r.get("link"):
+                row.add_suffix(Gtk.Image(icon_name="adw-external-link-symbolic"))
         return row
 
     def ui_draw(self, parts, slots=None):
@@ -9919,6 +9947,21 @@ class Window(Adw.ApplicationWindow):
                 fold.set_child(box)
                 fold.connect("notify::expanded", lambda e, _p: setattr(self, "details_open", e.get_expanded()))
                 out.append(fold)
+            elif p["kind"] == "note":
+                box = Gtk.Box(spacing=8)
+                text = caption(p["text"])
+                text.set_wrap(True)
+                text.set_ellipsize(0)
+                box.append(text)
+                for label, go in p.get("links") or []:
+                    then = self.ui_action(go)
+                    if then is not None:
+                        b = Gtk.Button(label=label, css_classes=["flat", "caption"], valign=Gtk.Align.CENTER)
+                        b.connect("clicked", lambda _b, t=then: t())
+                        box.append(b)
+                out.append(box)
+            elif p["kind"] == "status":
+                out.append(Adw.StatusPage(icon_name=p["icon"], title=p["title"], description=p["desc"]))
             elif p["kind"] == "slot":
                 made = (slots or {}).get(p["name"], lambda _p: None)(p)
                 out += [w for w in (made if isinstance(made, list) else [made]) if w is not None]

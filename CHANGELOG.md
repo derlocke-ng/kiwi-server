@@ -11,6 +11,55 @@
   Shown by `validate`, in the listing (the app shows it on the machine's Settings) and as a gap on Recovery
   (page, app, `kiwi-server recovery`); with the mesh part, Recovery says it has a place on both. Nothing is
   refused.
+- **New secret stores are post-quantum** (step 6 of docs/design/engine.md). A store made with age 1.3 or
+  later (`secrets init`, `init`, the control node's first run) uses age's combined keys, ML-KEM-768 with
+  X25519, for every way to open it: the recovery key, each computer's key, and the control node's password,
+  which makes a combined key from the same scrypt output. With an older age the store's keys stay classic,
+  and `secrets init` says so once. A store keeps its kind: a key added later (join, a new recovery key, a new
+  password) is made of the store's kind, and a key of the other kind is refused before anything changes. A
+  computer whose own age is older (Ubuntu 26.04 ships 1.2.1) runs age 1.3 from kiwi-server's toolchain
+  image, or from the control node's image, when podman or docker has one: no network, no log, nothing
+  pulled, the keys only on its stdin and stdout. Without either it says so and names `kiwi-server toolchain
+  build` (the app: the button in Help); the toolchain image now carries age. A copy brought back on such a
+  computer says the same instead of "that key does not open this copy". Existing classic stores work
+  unchanged; moving one is not built (engine.md says what it would take). The app and the copies take
+  post-quantum recovery keys and key lists; `secrets status` names the keys' kind. **Update every computer
+  and the control node's image before you make a new store**: an older release makes classic keys for a
+  post-quantum store, and age refuses them. A new recovery key there leaves a wrong copy-signing key
+  behind, a new control password removes the old one and fails to add the new one, and an older node
+  image answers "wrong password". A store carries no minimum version that older releases check, so this
+  note is the only guard. The tests run once more in the control image in CI (age 1.3.1), where a
+  skipped post-quantum test fails.
+- **A desktop's agent no longer logs "agent.want: No such file or directory" every minute** (the shell's
+  message for a file that is only there while a newer agent waits). It reaches desktops with the next agent.
+- **Every node stays every node when Access rules are saved.** A new network's guests reach `nodes`
+  (every node, also ones added later). Saving Access rules on the page or in the app wrote today's node
+  names in its place, so a node added later was out of the guests' reach (lab, 8 Dec 2026). The word now
+  stays in the field for what the ticks do not show, and stays in the fleet while every node is ticked;
+  with one unticked, the ticked ones are saved by name.
+- **A job waits to take a copy pushed over SSH, and never runs on the old one.** The first fix (#524) took the pushed
+  copy at a job's start only when nothing held the control node; right after a login its look did, and the
+  lab's apply rendered the machine from the old copy again. The job now waits for the lock (5 minutes at
+  most) and takes the copy first; if it cannot, it does nothing and says so.
+- **Erase a person everywhere** (GDPR Art. 17; proposal 8 of docs/design/compliance.md). *Erase
+  everywhere…* at an account, on the Accounts page and in the app: each part on each machine is asked
+  what it keeps of the account's name (Nextcloud, Paperless, Immich, Forgejo, Jabber, the sign-up
+  pages), the list shows it with a tick each, says that it cannot be undone and how long the backups
+  keep it, and a task erases the ticked parts and then the account. Paperless, and Nextcloud with a
+  company setting, are kept unless ticked (a duty to keep documents, Art. 17(3)(b)); so is a part's own
+  user of the same name, a request at Jabber's sign-up page, and each Jabber name on its own row; a
+  Forgejo user who owns organisations alone is kept, the organisations named (erasing purges them). A
+  part that fails or does not answer keeps the account; two users that fit are said, never guessed. The
+  audit log names the account and the parts, nothing more. *Erase someone deleted before* finds what
+  *Delete* left. `kiwi-server accounts FLEET where NAME`, `accounts FLEET erase NAME --yes [--only
+  PART@MACHINE,…]`, `POST /api/accounts/where`, `POST /api/accounts {op: erase}`. Not tried on a real machine yet;
+  *Download their data* (Art. 15/20) is not built. *Delete* stays as it was.
+
+- **A TLS profile after BSI TR-02102-2** (kiwi-modules, with its next release; `docs/security.md`, TLS):
+  `reverse-proxy.tls_profile: bsi` takes AES-GCM only, the curves the guideline lists after P-256 and P-384
+  combined with ML-KEM, and RSA-PSS or ECDSA signatures, for every site of the machine. The default
+  `standard` stays as it was. The TLS servers that keep their own settings (Jabber, Kanidm, Portainer's
+  own port, the starter's page) are listed there.
 - **Two masters: the exit per group** (docs/design/two-masters.md). A VPN group names the master its
   Internet goes through (`vpn-server.groups.NAME.exit`, `kiwi-server access FLEET GROUP --exit MASTER`);
   without it, the network's first master. A phone's one config lists that master first (its address
@@ -68,6 +117,20 @@
   master's VPN address in the listing is its own now (it was the first master's). The app no longer lists a
   device's second-master config (`NAME@MASTER.conf`) as a device of its own. The made-up network of the
   previews has a second master with `KIWI_PREVIEW_TWO=1` (or `failover`: the first does not answer).
+- **How long logs that name people are kept: `privacy:`** (proposal 1 of `docs/design/compliance.md`;
+  docs/security.md, How long logs are kept). Three keys in the defaults, the first two also per machine:
+  `logs_days` (each machine's journal, through a journald drop-in written by the role, which also starts
+  a new journal file every day; nginx's log files; what fail2ban remembers of banned addresses),
+  `dns_days` (Pi-hole's query log and its list of devices) and `audit_days` (the control node's audit
+  log: older lines dropped when a line is written; the fleet is read for it at most once an hour, set or
+  not; a full disk leaves the line written and no temporary file). Not set, every log is kept as before;
+  days taken away again leave no copies behind (kiwi-modules deletes them). The docs say what fail2ban's
+  purge keeps: the days plus three times an address's last ban. A new network from `init` or the first
+  run gets 7, 7 and 365; the commented example too. The
+  page and the app show them under Settings → Privacy. The parts' days need kiwi-modules with
+  `dns.query_days`, `reverse-proxy.logs_days` and `fail2ban.logs_days` (kiwi-modules#236);
+  kiwi-server fills them in where the module has them and the machine does not set them itself.
+  Days are 1 to 3650; `audit_days` on one machine is refused.
 - **Recovery says when each machine last tested a restore** (proposal 4 of docs/design/compliance.md;
   GDPR Art. 32(1)(d), BSI CON.3). With the backup part's new `restore_test: weekly` (kiwi-modules, next
   release; the default `off` changes nothing) a machine restores one part's newest backup a week into a

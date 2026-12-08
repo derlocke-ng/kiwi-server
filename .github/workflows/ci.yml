@@ -34,6 +34,18 @@ jobs:
       - name: cli smoke test
         run: bash tests/cli.sh
 
+  post-quantum:
+    # the unit tests with age 1.3 or later, so that every store in them is post-quantum: ubuntu-latest's
+    # age (1.2.1) makes classic stores only, and the post-quantum tests skip there. The control image has
+    # age 1.3.1; a post-quantum test that skips here is a failure (KIWI_TEST_PQ=must)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: unit tests in the control image, cut off from every network
+        run: |
+          docker run --rm --network none -v "$PWD:/src" -w /src -e KIWI_TEST_PQ=must \
+            --entrypoint python3 ghcr.io/derlocke-ng/kiwi-server-control:2 tests/run-parallel.py
+
   app:
     # the app is started and walked through (tests/drills/app-walk.py). It needs libadwaita 1.6
     # or later (its button rows and spinners), which ubuntu-latest does not have: a Fedora container

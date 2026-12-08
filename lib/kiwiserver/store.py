@@ -60,16 +60,161 @@ def recovery_public(recipients_text):
     return ""
 
 
-def keygen():
-    """(secret key, public key) of a new age identity: a classic one (X25519). age 1.4 makes post-quantum
-    keys unless told otherwise, and age refuses to encrypt for both kinds at once. A store whose first
-    keys were post-quantum took no control node's password (its key is made from the password and is
-    classic) and no key of a computer with an older age (found 7 December 2026 on age 1.4.0). So one
-    kind everywhere, until every way to open a store can be post-quantum."""
-    tool = _tool("age-keygen")
-    r = subprocess.run([tool, "-pq=false"], capture_output=True, text=True)
-    if r.returncode != 0:       # an age before 1.3 knows no -pq: its keys are classic
-        r = subprocess.run([tool], capture_output=True, text=True, check=True)
+# ---- the two kinds of key -------------------------------------------------------------------
+# age 1.3 and later make post-quantum keys too: ML-KEM-768 and X25519 together, so that the store
+# stays shut while either one holds (docs/design/engine.md, Cryptography). age encrypts for one
+# kind at a time, so a store's keys are all of one kind: a new store is post-quantum when this
+# computer's age makes such keys, and every key added later is made of the store's kind.
+_PUBLIC = re.compile(r"age1[0-9a-z]{58}|age1pq1[0-9a-z]{1952}")
+_IDENTITY = re.compile(r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+")
+
+
+def is_public(key):
+    """An age public key of either kind: age1… (classic) or age1pq1… (post-quantum)."""
+    return bool(_PUBLIC.fullmatch(str(key or "")))
+
+
+def is_identity(key):
+    return bool(_IDENTITY.fullmatch(str(key or "")))
+
+
+def is_pq(key):
+    """A post-quantum key: age1pq1… as a public key, AGE-SECRET-KEY-PQ-1… as a secret one."""
+    k = str(key or "").strip()
+    return k.startswith("age1pq1") or k.upper().startswith("AGE-SECRET-KEY-PQ-1")
+
+
+def kind(pq):
+    return "post-quantum" if pq else "classic"
+
+
+class AgeTooOld(KiwiError):
+    """Post-quantum keys, and no age here that knows them: neither this computer's nor one in a container image."""
+
+
+class KindError(KiwiError):
+    """A key of the other kind than the store's."""
+
+
+TOOLCHAIN_BUILD = "run kiwi-server toolchain build once"      # the app shows its button in place of it
+
+
+def age_version():
+    try:
+        r = subprocess.run([_tool("age"), "--version"], capture_output=True, text=True)
+    except (OSError, KiwiError):
+        return "?"
+    return r.stdout.strip() or "?"
+
+
+def makes_pq():
+    """Whether this computer's own age makes and opens post-quantum keys (age 1.3 or later)."""
+    try:
+        r = subprocess.run([_tool("age-keygen"), "-pq"], capture_output=True, text=True)
+    except (OSError, KiwiError):
+        return False
+    return r.returncode == 0 and "AGE-SECRET-KEY-PQ-1" in r.stdout
+
+
+def too_old():
+    return ("these keys are post-quantum, and this computer's age (%s) knows only classic ones: %s (a container image "
+            "with a newer age, used by itself from then on; it needs podman or docker), or install age 1.3 or later"
+            % (age_version(), TOOLCHAIN_BUILD))
+
+
+# ---- an age before 1.3 on this computer: the age of a container image ----------------------
+# Ubuntu 26.04, for one, ships age 1.2.1. Such a computer works with a post-quantum store (one
+# the control node made, say) through the age in kiwi-server's toolchain image, or in the control
+# node's image, whichever is here already: nothing is pulled, the container has no network and
+# keeps no log, and a secret goes only through its stdin and stdout, never onto a disk.
+CONTROL_IMAGE = "ghcr.io/derlocke-ng/kiwi-server-control:2"
+_IMAGE_AGE = {}         # (runtime, image) -> whether its age makes post-quantum keys
+
+
+def _box(program, rt, image):
+    return [rt, "run", "--rm", "-i", "--pull=never", "--network", "none", "--log-driver", "none",
+            "--entrypoint", program, image]
+
+
+def _container():
+    """(runtime, image) whose age makes post-quantum keys, or None."""
+    from . import toolchain
+    tc = toolchain.Toolchain()
+    rt = tc.runtime()
+    if not rt:
+        return None
+    for image in (tc.image, CONTROL_IMAGE):
+        if (rt, image) not in _IMAGE_AGE:
+            probe = toolchain.Toolchain(image=image, runtime=rt)
+            ok = False
+            if probe.image_present():
+                try:
+                    r = subprocess.run(_box("age-keygen", rt, image) + ["-pq"], capture_output=True, text=True,
+                                       stdin=subprocess.DEVNULL, timeout=120)
+                    ok = r.returncode == 0 and "AGE-SECRET-KEY-PQ-1" in r.stdout
+                except (OSError, subprocess.TimeoutExpired):
+                    ok = False
+            _IMAGE_AGE[(rt, image)] = ok
+        if _IMAGE_AGE[(rt, image)]:
+            return rt, image
+    return None
+
+
+def _age(argv, pq, data=None, text=False):
+    """age or age-keygen (argv[0]): this computer's own; for post-quantum keys with an age before 1.3, the
+    one in a container image (above). AgeTooOld when neither is here."""
+    if pq and not makes_pq():
+        box = _container()
+        if box is None:
+            raise AgeTooOld(too_old())
+        cmd = _box(argv[0], *box) + list(argv[1:])
+    else:
+        cmd = [_tool(argv[0])] + list(argv[1:])
+    return subprocess.run(cmd, input=data, capture_output=True, text=text)
+
+
+def _decrypt(identity, path):
+    """age's answer for a file and a key: the key on stdin, never on a command line or a disk. In a
+    container the file follows the key on stdin, and bash hands the key to age through a pipe."""
+    if is_pq(identity) and not makes_pq():
+        with open(path, "rb") as f:
+            data = identity.encode() + b"\n" + f.read()
+        return _age(["bash", "-c", 'IFS= read -r k && age -d -i <(printf "%s\\n" "$k")'], True, data)
+    return subprocess.run([_tool("age"), "-d", "-i", "-", path], input=identity.encode() + b"\n", capture_output=True)
+
+
+def _listed(recipients_file):
+    try:
+        with open(recipients_file) as f:
+            return [line.strip() for line in f if line.startswith("age1")]
+    except OSError:
+        return []           # age says what is wrong with it
+
+
+def kind_error(public, store_pq):
+    """Why a key cannot open a store of the other kind, or None."""
+    if is_pq(public) == bool(store_pq):
+        return None
+    if store_pq:
+        return ("that key is classic and this store's keys are post-quantum (age encrypts for one kind only): "
+                "on that computer, update kiwi-server, then join again")
+    return ("that key is post-quantum and this store's keys are classic (age encrypts for one kind only): join again "
+            "from that computer with this kiwi-server, which makes a key of the store's kind")
+
+
+def keygen(pq=False):
+    """(secret key, public key) of a new age identity: post-quantum (ML-KEM-768 with X25519) or classic
+    (X25519). The kind is always asked for: age 1.4 makes post-quantum keys unless told otherwise,
+    and a store takes keys of its own kind only (found 7 December 2026 on age 1.4.0)."""
+    if pq:
+        r = _age(["age-keygen", "-pq"], True, text=True)
+        if r.returncode != 0 or "AGE-SECRET-KEY-PQ-1" not in r.stdout:
+            raise AgeTooOld(too_old())
+    else:
+        tool = _tool("age-keygen")
+        r = subprocess.run([tool, "-pq=false"], capture_output=True, text=True)
+        if r.returncode != 0:       # an age before 1.3 knows no -pq: its keys are classic
+            r = subprocess.run([tool], capture_output=True, text=True, check=True)
     out = r.stdout
     secret = next(line for line in out.splitlines() if line.startswith("AGE-SECRET-KEY-"))
     public = next(line.split(": ", 1)[1] for line in out.splitlines() if line.startswith("# public key:"))
@@ -107,37 +252,44 @@ def _bech32(hrp, data):
     return hrp + "1" + "".join(_BECH32[d] for d in five + check)
 
 
-def password_identity(password, salt_hex):
-    """The age secret key a password and a salt make."""
+def password_identity(password, salt_hex, pq=False):
+    """The age secret key a password and a salt make: post-quantum for a store whose keys are.
+    Both kinds are 32 bytes under their own prefix; age makes the ML-KEM-768 and the X25519 key
+    of a post-quantum one from them (checked with age 1.3.1 and 1.4.0, 8 December 2026)."""
     raw = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt_hex), dklen=32, maxmem=2 ** 28, **SCRYPT)
-    return _bech32("age-secret-key-", raw).upper()
+    return _bech32("age-secret-key-pq-" if pq else "age-secret-key-", raw).upper()
 
 
 def public_of(identity):
-    r = subprocess.run([_tool("age-keygen"), "-y"], input=identity + "\n", capture_output=True, text=True)
+    r = _age(["age-keygen", "-y"], is_pq(identity), identity + "\n", text=True)
     if r.returncode != 0 or not r.stdout.startswith("age1"):
         raise KiwiError("age-keygen did not take the key")
     return r.stdout.strip()
 
 
-def encrypt_bytes(recipients_file, data):
+def encrypt_bytes(recipients_file, data, what=""):
     """Data for the keys listed in a recipients file; needs no secret key."""
-    r = subprocess.run([_tool("age"), "-e", "-R", recipients_file], input=data, capture_output=True)
+    keys = _listed(recipients_file)
+    pq = any(is_pq(k) for k in keys)
+    if pq and not makes_pq():               # in a container: the keys on its command line (they are public)
+        r = _age(["age", "-e"] + [x for k in keys for x in ("-r", k)], True, data)
+    else:
+        r = subprocess.run([_tool("age"), "-e", "-R", recipients_file], input=data, capture_output=True)
     if r.returncode != 0:
-        raise KiwiError("age could not encrypt: %s" % r.stderr.decode(errors="replace").strip()[:200])
+        raise KiwiError("age could not encrypt%s: %s" % (what, r.stderr.decode(errors="replace").strip()[:200]))
     return r.stdout
 
 
 def encrypt_to(public, data):
     """Data for one public key."""
-    r = subprocess.run([_tool("age"), "-e", "-r", public], input=data, capture_output=True)
+    r = _age(["age", "-e", "-r", public], is_pq(public), data)
     if r.returncode != 0:
         raise KiwiError("age could not encrypt: %s" % r.stderr.decode(errors="replace").strip()[:200])
     return r.stdout
 
 
 def decrypt_file(identity, path):
-    r = subprocess.run([_tool("age"), "-d", "-i", "-", path], input=identity.encode() + b"\n", capture_output=True)
+    r = _decrypt(identity, path)
     if r.returncode != 0:
         raise KiwiError("that key does not open %s" % os.path.basename(path))
     return r.stdout
@@ -253,6 +405,13 @@ class Store:
                     name = ""
         return out
 
+    def pq(self):
+        """Whether its keys are post-quantum. One kind per store: a key added is made of its kind."""
+        try:
+            return any(is_pq(k) for _n, k in self.ways())
+        except OSError:
+            return False
+
     def _set_ways(self, ways, store_id):
         """Who can open the store, written, and the store encrypted for them. When age refuses them, the
         list is as it was before: a list the store is not encrypted for locked the next save out too."""
@@ -272,9 +431,7 @@ class Store:
                 util.settle(tmp, self.recipients)
             if "incompatible recipients" in str(e):
                 raise KiwiError("this store's keys and the new one are of two kinds (post-quantum and classic), and age "
-                                "does not encrypt for both at once: nothing was changed. Its keys were made by age 1.4 or "
-                                "later before kiwi-server made classic ones: make the store anew (kiwi-server secrets init "
-                                "in a copy of the network's folder without secrets.age), or ask for help")
+                                "does not encrypt for both at once: nothing was changed")
             raise
 
     def _write_ways(self, ways, store_id):
@@ -307,7 +464,7 @@ class Store:
         if keyring_get(self.store_id()):
             raise KiwiError("this computer's keyring already holds a key for this store: it can open it, or joined before "
                             "and waits for `kiwi-server secrets add` on another computer")
-        secret, public = keygen()
+        secret, public = keygen(self.pq())
         if not keyring_put(self.store_id(), secret):
             raise KiwiError("no keyring took the key (secret-tool): a computer without one opens the store with its recovery key")
         return public
@@ -315,8 +472,11 @@ class Store:
     def add(self, name, public):
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", name or ""):
             raise KiwiError("a name for the computer: lowercase letters, digits and dashes, e.g. laptop")
-        if not re.fullmatch(r"age1[0-9a-z]{58}", public or ""):
-            raise KiwiError("%r is not an age public key (age1…, as `kiwi-server secrets join` prints it)" % public)
+        if not is_public(public):
+            raise KiwiError("%r is not an age public key (age1…, as `kiwi-server secrets join` prints it)" % str(public)[:30])
+        other = kind_error(public, self.pq())
+        if other:
+            raise KindError(other)
         ways = self.ways()
         if any(n == name for n, _k in ways):
             raise KiwiError("%s can open the store already" % name)
@@ -333,26 +493,44 @@ class Store:
         if not self.is_open():
             raise KiwiError("the store is locked: kiwi-server secrets unlock first (this computer's key opens it)")
         if secret:                  # made before and kept already (the app shows it, then hands it back)
-            if not str(secret).startswith("AGE-SECRET-KEY-1"):
+            if not is_identity(secret):
                 raise KiwiError("that is not an age secret key")
+            if is_pq(secret) != self.pq():
+                raise KiwiError("this store's keys are %s, and its recovery key must be too: nothing changed" % kind(self.pq()))
             public = public_of(secret)
             if public == recovery_public(util.read_text(self.recipients)):
                 raise KiwiError("that is the recovery key already")
         else:
-            secret, public = keygen()
+            secret, public = keygen(self.pq())
         if keep is not None and not keep(secret):
             raise KiwiError("nothing changed: the old recovery key is still the one")
         path = os.path.join(self._tree(), COPY_KEY)
-        fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(copy_key_from(secret) + "\n")
-        os.replace(path + ".new", path)
+        try:
+            before = util.read_bytes(path)
+        except OSError:
+            before = None
+        self._write_copy_key(path, (copy_key_from(secret) + "\n").encode())
         ways = [(n, k) for n, k in self.ways() if n != "recovery"] + [("recovery", public)]
-        self._set_ways(ways, self.store_id())
+        try:
+            self._set_ways(ways, self.store_id())
+        except Exception:
+            # not put in place: the tree keeps the old copy key, so no copy is signed for a key nobody holds
+            if before is None:
+                os.remove(path)
+            else:
+                self._write_copy_key(path, before)
+            raise
         data = snapshot(self._tree())
         if self._decrypt(secret) != data:
             raise KiwiError("the store did not open with the new recovery key: keep the old one, and say so")
         return secret
+
+    @staticmethod
+    def _write_copy_key(path, data):
+        fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(path + ".new", path)
 
     def remove(self, name):
         ways = self.ways()
@@ -438,17 +616,17 @@ class Store:
         return self.exists() and not self.is_open()
 
     def _encrypt(self, data):
+        blob = encrypt_bytes(self.recipients, data, " the store")
         tmp = util.tmp_name(self.file)
-        r = subprocess.run([_tool("age"), "-e", "-R", self.recipients, "-o", tmp], input=data, capture_output=True)
-        if r.returncode != 0:
-            raise KiwiError("age could not encrypt the store: %s" % r.stderr.decode(errors="replace").strip()[:200])
-        os.chmod(tmp, 0o600)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(blob)
         util.settle(tmp, self.file)
         if os.path.isdir(self.runtime()):
             self._remember_file()
 
     def _decrypt(self, identity):
-        r = subprocess.run([_tool("age"), "-d", "-i", "-", self.file], input=identity.encode() + b"\n", capture_output=True)
+        r = _decrypt(identity, self.file)
         if r.returncode != 0:
             raise KiwiError("that key does not open this store")
         return r.stdout
@@ -498,12 +676,17 @@ class Store:
 
     def init(self):
         """secrets/ into the store. Returns (recovery key, whether the keyring took the desktop key).
-        The plaintext goes only after both keys have been seen to open the file."""
+        The plaintext goes only after both keys have been seen to open the file. Its keys are
+        post-quantum when this computer's age makes such keys, else classic, and it says so."""
         if self.exists():
             raise KiwiError("%s already exists" % self.file)
         if os.path.islink(self.link) or not os.path.isdir(self.link):
             raise KiwiError("there is no secrets/ directory in %s" % self.dir)
-        desktop, recovery = keygen(), keygen()
+        pq = makes_pq()
+        if not pq:
+            util.note("this computer's age (%s) makes no post-quantum keys, so this store's keys are classic "
+                      "(X25519). A store made with age 1.3 or later gets post-quantum ones" % age_version())
+        desktop, recovery = keygen(pq), keygen(pq)
         fd = os.open(self.recipients, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         with os.fdopen(fd, "w") as f:
             f.write("# who can open secrets.age: one public key per way of unlocking it\n"

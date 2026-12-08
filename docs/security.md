@@ -23,6 +23,22 @@ The store keeps `secrets/` encrypted when you are not using it.
 - A command run while it is locked refuses and says so.
 - It needs `age` (`brew install age`); `age` and `tar` alone can open it by
   hand.
+- A store made with age 1.3 or later uses post-quantum keys: each way to
+  open it is a combined key of ML-KEM-768 and X25519, so the store stays
+  protected as long as one of the two algorithms is not broken. With an older
+  age its keys are classic (X25519 only), and `secrets init` says so.
+- A store keeps its kind: a key added later is of the same kind, because age
+  encrypts for one kind at a time.
+- A computer whose own age is older than 1.3 (Ubuntu 26.04 ships 1.2.1) still
+  works with a post-quantum store: kiwi-server then runs age from its
+  toolchain image, or from the control node's image, if podman or docker has
+  one of them. That container has no network and keeps no log, and the keys
+  pass only through its input and output. Without either image it says so:
+  `kiwi-server toolchain build` makes the toolchain image (in the app: Help,
+  the check for the build tools).
+- Update every computer and the control node's image before you make a new
+  store. An older kiwi-server makes classic keys and cannot add them to a
+  post-quantum store.
 - While it is open, anything running as you can read it.
 
 ### It locks by itself
@@ -222,6 +238,49 @@ A disk can open itself at boot. The `tang` module on one node serves a
   machine can open.
 - Back up the rings' keys: the `backup` module keeps them.
 
+## How long logs are kept
+
+Some logs name people: the addresses of devices and visitors, the names a device asked
+for, who logged in to the control page. The data protection rules of the EU (the GDPR)
+ask that such data is kept only as long as it is needed. The `privacy:` setting says how
+many days the network keeps these logs. You find it on the page and in the app under
+**Settings → Privacy**. In the fleet file it looks like this:
+
+```yaml
+defaults:
+  privacy:
+    logs_days: 7        # each machine: its journal, nginx's log files, fail2ban's banned addresses
+    dns_days: 7         # Pi-hole's query log: which device asked for which name
+    audit_days: 365     # the control page's audit log: who did what, and from which address
+```
+
+| Key | What is kept that many days | Not set |
+|---|---|---|
+| `logs_days` | The system journal of each machine. With podman the parts' output is in it too, nginx's requests among them; a machine with docker keeps that output in files limited by size, not by days. nginx's log files on a machine with public sites. What fail2ban remembers of the addresses it banned, and its own log. | The journal has no limit of its own; nginx keeps today's file and yesterday's; fail2ban remembers a day and keeps its log up to eight weeks. |
+| `dns_days` | Pi-hole's query log, and its list of devices: address, MAC address and host name. Under 6 days, Pi-hole also stops writing its text log, neither the queries nor, when it is the DHCP server, the leases, because it keeps that file about six days by itself. | 91 days, Pi-hole's own default. |
+| `audit_days` | The control node's audit log, which the page shows under *Activity*. Older lines are dropped when a new one is written, at most once an hour. | Kept for good. |
+
+fail2ban keeps an address it banned longer than `logs_days` when its ban was long: its database
+keeps an address for these days plus three times the address's last ban. An address that comes
+back again and again therefore stays up to three times the longest ban (*Longest ban*, one week
+unless set) plus these days. An address banned for good (a ban of `-1`) stays for good.
+
+`logs_days` and `dns_days` can be set for one machine as well, in its own settings; a
+machine's value replaces the network's. `audit_days` is for the whole network only. When you
+take the days away again, the copies of the log files they kept are deleted, so nothing stays
+longer than before: fail2ban's when it starts after the next apply, nginx's at its next daily
+turn.
+
+A network that `kiwi-server init` or the first run on the page makes gets 7, 7 and 365. A
+network made before keeps every log as it was until you set these. The days reach a machine
+with its next apply: the journal's limit with the role, the parts' limits with its parts.
+The parts' limits need kiwi-modules with these settings (`dns.query_days`,
+`reverse-proxy.logs_days`, `fail2ban.logs_days`); with an older one only the journal and the
+audit log follow the setting.
+
+This is one part of what the GDPR asks. Which retention fits your organisation, and what else
+it needs, is for your data protection officer to decide.
+
 ## The agents' reports
 
 Each machine's agent signs its report to the control node with a key of its own,
@@ -294,6 +353,58 @@ them on the machine that runs them.
     to the key. In the app: SSH certificates… in the menu.
   - `admin.ssh_keys` keep working beside it; the unlock at boot keeps its own
     key.
+
+## TLS
+
+Every site of a machine goes through its reverse proxy (nginx). The proxy holds the
+certificate and decides how browsers and apps may connect. The setting
+`reverse-proxy.tls_profile` chooses these rules:
+
+- **`standard`** (the default): TLS 1.2 and 1.3 with OpenSSL's own choice of ciphers and key
+  exchange. A browser that supports it gets X25519 combined with ML-KEM, which also protects
+  against decryption by a later quantum computer.
+- **`bsi`**: what the BSI's technical guideline TR-02102-2 (version 2026-01) recommends. Public
+  bodies in Germany follow it; others may have it in a contract.
+  - TLS 1.2 and 1.3 with AES-GCM only. ChaCha20, CBC and RSA key exchange are refused.
+  - Key exchange on the curves the guideline lists: P-256, P-384, P-521, Brainpool, and
+    ffdhe3072 and ffdhe4096. P-256 and P-384 combined with ML-KEM come first; the BSI intends
+    to recommend these two.
+  - Signatures with RSA-PSS or ECDSA, not with PKCS#1 v1.5.
+  - The server's order of ciphers and curves decides, not the client's.
+
+The guideline does not list X25519. A browser that combines ML-KEM only with X25519 therefore
+uses a classical curve alone under `bsi`, usually P-256. The guideline accepts that until the end of 2031. A client
+without AES-GCM or one of these curves cannot connect at all.
+
+For one machine:
+
+```yaml
+hosts:
+  papaya:
+    node:
+      reverse-proxy: { tls_profile: bsi }
+```
+
+For every machine of the network, in the defaults of both roles:
+
+```yaml
+defaults:
+  master: { reverse-proxy: { tls_profile: bsi } }
+  node: { reverse-proxy: { tls_profile: bsi } }
+```
+
+The control page and the app show it among the reverse proxy's settings as *TLS profile*.
+
+**Known gaps.** These TLS servers keep their own settings and do not follow the profile:
+
+- Jabber (the `xmpp` module, ejabberd) on ports 5222, 5223 and 5269.
+- Kanidm (the `accounts` module): its own TLS behind the proxy, and LDAPS on the stack network
+  when `accounts.ldap` is on. People reach Kanidm through the proxy.
+- Portainer's own port, `127.0.0.1:9443` on the machine.
+- The starter's page (`kiwi-server serve --https`), which runs before the network exists.
+
+The network's CA also signs its certificates with RSA and PKCS#1 v1.5. TR-02102-2 lists that
+for certificates in TLS only until 2025.
 
 ## Documents for audits
 

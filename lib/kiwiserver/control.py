@@ -490,7 +490,7 @@ class Control:
                     os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
                     util.write_bytes(keep, util.read_bytes(login), 0o600)
                 st = storemod.Store(tmp)
-                recovery, _saved = st.init()
+                recovery, _saved = st.init(combined=answers.get("store_keys") == "combined")
                 made = Control(os.path.join(tmp, "fleet.yaml"), run_dir=os.path.join(tmp, "run"))
                 made.set_password(password)
                 st.remove("desktop")            # a keyring's way: there is no keyring on a node

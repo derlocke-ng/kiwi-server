@@ -134,14 +134,15 @@ and linked networks when the master's address changes; a named master together w
 
 The owner, 7 December: encryption and key exchange combine an algorithm that works today with
 one meant to resist quantum computers, so that when one fails the other still holds. Step 6
-does that wherever a combined form exists:
+does that wherever a combined form exists. The owner, 8 December: as an option, never forced;
+classic stays the default wherever a combined form is a choice:
 
 | Where | Today | Combined |
 |---|---|---|
 | The VPN | WireGuard: Curve25519, with a pre-shared key per device | a pre-shared key on every tunnel, and Rosenpass on top: its post-quantum exchange renews that key every few minutes |
-| HTTPS inside the network | whatever OpenSSL offers by default | the key exchange X25519 with ML-KEM-768 (`X25519MLKEM768`) first |
-| SSH | OpenSSH's default | its combined exchanges (`mlkem768x25519`, `sntrup761x25519`) only |
-| The secrets store | age keys of one kind: classical since 2.335, because age does not encrypt for both kinds at once and the control node's password made a classical key | built: a new store made with age 1.3 or later uses age's combined keys (ML-KEM-768 with X25519) for every way to open it. The control node's password makes a combined key from the same 32 bytes. A key added later is of the store's kind. With an older age a new store stays classical, and `secrets init` says so. A computer whose age is older uses the age in kiwi-server's toolchain image or the control image |
+| HTTPS inside the network | whatever OpenSSL offers by default | as it is: OpenSSL 3.5's default puts `X25519MLKEM768` first and still takes classic X25519 (deb2's nginx, 8 Dec 2026); nothing forced |
+| SSH | OpenSSH's default | as it is: OpenSSH 9.9 and later offer `mlkem768x25519-sha256` first and still take classic ones (the lab's Debian 13 and CoreOS machines, 8 Dec 2026); nothing forced |
+| The secrets store | age keys of one kind: classical since 2.335, because age does not encrypt for both kinds at once and the control node's password made a classical key | built, as an option (2.337.2): a store made with combined keys (first run, advanced; `secrets init --combined-keys`) uses age's combined keys (ML-KEM-768 with X25519) for every way to open it; classic stays the default. The control node's password makes a combined key from the same 32 bytes. A key added later is of the store's kind. With an older age a new store stays classical, and `secrets init` says so. A computer whose age is older uses the age in kiwi-server's toolchain image or the control image |
 | The secrets bundle | AES-256 with a key from the seed, inside HTTPS | as it is: a 256-bit key is not what a quantum computer breaks |
 
 A store that is classical today stays classical and keeps working. Moving it to combined

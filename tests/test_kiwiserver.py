@@ -15359,6 +15359,14 @@ class TestWeb(WebBase):
             body = self.ask("/unlock")[1]
         self.assertIn('value="ring-on">', body)
         self.assertIn('value="ring-window"', body)
+        # pressed: the ring's name reaches the job (until 2.338.0 /run dropped it: "which ring?")
+        tok = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+        started = []
+        with mock.patch.object(self.c, "start", lambda action, hosts=(), **kw: started.append((action, kw.get("module"))) or "j1"):
+            for action in ("ring-on", "ring-off", "ring-window"):
+                self.assertEqual(self.ask("/run", {"action": action, "module": "a-own", "csrf": tok})[0], 303)
+        self.assertEqual(started, [("ring-on", "a-own"), ("ring-off", "a-own"), ("ring-window", "a-own")])
+        self.assertEqual(self.c.argv("ring-window", [], "", "a-own")[-2:], ["a-own", "window"])     # kiwi-server ring FLEET a-own window
 
     def test_module_sources_are_added_updated_and_removed_on_the_page(self):
         self.assertEqual(self.ask("/modules")[0], 303)                              # a login first
@@ -15720,6 +15728,11 @@ class TestWeb(WebBase):
             self.assertEqual(ask("POST", "/api/jobs", "tok", {"action": "apply", "hosts": ["papaya"]}), (200, {"job": "j1"}))
             self.assertEqual(started, [("apply", ["papaya"], "laptop")])               # in its name, in the History
             self.assertEqual(ask("POST", "/api/jobs", "tok", {"action": "rm -rf", "hosts": []})[0], 400)
+            rings = []
+            with mock.patch.object(self.c, "start", lambda action, hosts=(), **kw: rings.append((action, kw.get("module"))) or "j1"):
+                for action in ("ring-on", "ring-off", "ring-window"):      # the app's Who opens whom: the ring's name reaches the job
+                    self.assertEqual(ask("POST", "/api/jobs", "tok", {"action": action, "hosts": [], "module": "a-own"})[0], 200)
+            self.assertEqual(rings, [("ring-on", "a-own"), ("ring-off", "a-own"), ("ring-window", "a-own")])
             self.assertEqual(ask("POST", "/api/jobs", "tok", ["apply"])[0], 400)
             code, out = ask("GET", "/api/jobs/j1/log?offset=0", "tok")
             self.assertEqual((code, out["text"], out["state"]), (200, "applied\n", "ok"))

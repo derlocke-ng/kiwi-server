@@ -3930,7 +3930,7 @@ def make_app(control: Control):
         try:
             jid = control.start(action, [host] if host else [], user=u,
                                 at=at if action in ("setup", "restore", "service", "firmware", "firmware-now") else "",
-                                module=module if action in ("restore", "service", "rotate-ring", "switch") else "",
+                                module=module if action in ("restore", "service", "rotate-ring", "switch", "ring-on", "ring-off", "ring-window") else "",
                                 only=bool(only) and action == "setup")
         except KiwiError as e:
             if action == "backup":              # said where the button is
@@ -4041,7 +4041,7 @@ def make_app(control: Control):
         at, module = str(body.get("at") or ""), str(body.get("module") or "")
         try:
             jid = control.start(action, hosts, user=who, at=at if action in ("setup", "restore", "service") else "",
-                                module=module if action in ("restore", "service", "rotate-ring", "move", "move-gone", "switch") else "",
+                                module=module if action in ("restore", "service", "rotate-ring", "move", "move-gone", "switch", "ring-on", "ring-off", "ring-window") else "",
                                 only=bool(body.get("only")) and action == "setup")      # {"only": true}: set up, never install
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)

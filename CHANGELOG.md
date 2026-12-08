@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`GET /api/controllers` also gives `rotation`**, as the Computers page shows it (machines still on the old keys or
+  secrets, when each was last replaced, the unlock rings): the app's "A computer was lost or stolen" says what is
+  under way and offers *Leave out*.
 - **Firmware updates from the Android app**: `GET /api/hosts/{name}/firmware` gives the page's offer (the updates,
   what restarts the machine, the two questions), and `POST /api/jobs` passes `at` for `firmware` and `firmware-now`,
   so the app installs exactly the updates it showed.

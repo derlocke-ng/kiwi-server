@@ -4526,11 +4526,11 @@ def cmd_control(args):
     h = controlsync.control_host(fleet, args.to)
     tgt = remote.reach(h, args.ssh)
     if args.action == "push":
-        n = controlsync.push(fleet, h, tgt, args.force)
+        n = controlsync.push(fleet, h, tgt, args.force, identity=key, keep=getattr(args, "keep", None))
         controlsync.remember(fleet_dir, h, key)
         util.say("%s holds the fleet now (%d files): https://control.%s" % (h.name, n, h.hostname))
     else:
-        n = controlsync.pull(fleet, h, tgt, args.force, key)
+        n = controlsync.pull(fleet, h, tgt, args.force, key, keep=getattr(args, "keep", None))
         util.say("nothing new there: this copy is newer, kiwi-server control push %s sends it" % fleet_name if n is None else "%d files from %s: this copy is the control node's" % (n, h.name))
 
 

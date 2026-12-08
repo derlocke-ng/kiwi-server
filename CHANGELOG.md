@@ -14,6 +14,12 @@
   not resolve stops them. A network without a secret store, an OpenVPN exit, no master and people's
   computers are each described as they are. On the control page: Settings for every machine, *Documents for audits*,
   *Download* (a zip, made on the control node); in the app the same place, *Save the documents…*.
+- **A job works with the copy just pushed.** A copy pushed to the control node over SSH was taken only at
+  its next minute's look: an apply started in between rendered the machine from the old one (lab: a part
+  just added was missing). A job's start takes it first, when nothing else holds the control node.
+- **A copy kept over SSH can settle a file changed on both sides.** `control pull` said "push --keep …" and
+  `push` said "pull first", and on this path neither took `--keep` (nor `push` the `--identity` key): the two
+  messages sent a person in a circle. Both take them now.
 - **A security policy, an SBOM with every release, and a weekly image scan** (proposal 10 of
   docs/design/compliance.md, the basics of the EU Cyber Resilience Act). `SECURITY.md` says how to report a
   vulnerability privately, how fast the answer and the fix come, that only the newest release gets fixes, and

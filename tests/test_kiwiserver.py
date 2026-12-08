@@ -1490,7 +1490,7 @@ class TestAdopt(Base):
         with mock.patch.object(controlsync, "remote_of", lambda d: {"url": "https://control.x"}), \
                 mock.patch.object(controlsync, "push_api", refuses), \
                 mock.patch.object(controlsync, "control_host", lambda fleet, to=None: fleet.hosts["a"]), \
-                mock.patch.object(controlsync, "push", lambda fleet, h, tgt, force: sent.append((h.name, tgt, force)) or 3), \
+                mock.patch.object(controlsync, "push", lambda fleet, h, tgt, force, **k: sent.append((h.name, tgt, force)) or 3), \
                 mock.patch.object(controlsync, "remember", lambda *a: None), \
                 mock.patch.object(remote, "reach", lambda h, o=None: "admin@" + h.name):
             rc, out, err = run_cli("control", "push", f.path)
@@ -12848,6 +12848,16 @@ class TestControl(StoreBase):
                        input=store.snapshot(tree), check=True)
         self.assertEqual(c.reload_if_pushed(), "reloaded")
         self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed")
+        # a job takes a copy pushed a moment ago, before the minute's loop does (lab, 8 Dec 2026)
+        write(os.path.join(tree, "new.conf"), "pushed again")
+        subprocess.run([store._tool("age"), "-e", "-R", st.recipients, "-o", st.file],
+                       input=store.snapshot(tree), check=True)
+        with c.lock:                                    # something holds the lock: a job's start does not wait for it
+            self.assertIsNone(c.reload_if_pushed(wait=False))
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed")
+        c.kiwi = [sys.executable, "-c", "pass"]
+        c.start("apply", [], user="admin", wait=True)
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed again")
         # ... and one whose control password is another: the old key no longer opens it
         keys = [k for n, k in st.ways() if n != "control"]
         r2 = os.path.join(self.tmp, "r2")
@@ -13085,7 +13095,12 @@ class TestControlSync(StoreBase):
         write(os.path.join(self.secrets, "new.conf"), "this computer's word")
         with self.assertRaisesRegex(KiwiError, "changed on both sides since the last sync: secrets/new.conf"):
             controlsync.push(self.f, self.h, "t")
-        controlsync.push(self.f, self.h, "t", force=True)
+        # over SSH too, the person's word decides it (lab, 8 Dec 2026: pull said "push --keep", push said "pull
+        # first", and neither took --keep on this path)
+        with self.assertRaisesRegex(KiwiError, "changed on both sides"):
+            controlsync.pull(self.f, self.h, "t")
+        controlsync.pull(self.f, self.h, "t", keep="there")
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "the node's word")
 
     def test_the_differences_are_shown_with_every_secret_hidden(self):
         from kiwiserver import merge

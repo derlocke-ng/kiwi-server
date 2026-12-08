@@ -4339,6 +4339,7 @@ def cmd_apply(args):
                 unlock.unbind_rings(h, tgt)     # rings taken out of the fleet: their bindings go too
             if backupmod.carries_wireguard(h):
                 backupmod.keep_wireguard(h, tgt)
+                one_time_places(fleet, h, tgt)
             wakemod.after_apply(h, tgt)     # its card's MAC for `wake`, and Wake-on-LAN on or off (network.wol)
             if "tang" in (h.modules or []):
                 from . import rings as ringsmod
@@ -4704,6 +4705,38 @@ def cmd_control(args):
             n = controlsync.pull_dir(fleet_dir, fleet_name, folder, args.force, key, keep=getattr(args, "keep", None))
             util.say("nothing new there: this copy is newer, kiwi-server control push %s sends it" % fleet_name if n is None else "%d files from %s: this copy is the folder's" % (n, folder) if n else "in step with %s" % folder)
         return
+    if args.action == "invites":        # the invites that are out on the control node; --withdraw ID voids one
+        out = controlsync.invites_api(fleet_dir, args.withdraw, key)
+        if args.porcelain:
+            print(json.dumps({"invites": out}))
+            return
+        for i in out:
+            print("%s  %-24s made by %-12s until %s" % (i["id"], i.get("for") or "a computer", i.get("by") or "?",
+                                                        time.strftime("%H:%M", time.localtime(i["expires"]))))
+        if not out:
+            util.say("no invite is out")
+        return
+    if args.action == "add":            # Add a phone or computer, made by the control node (addone.py)
+        kind, name = args.link, (args.more or [""])[0]
+        if kind not in ("phone", "vpn", "desktop", "managed") or not name:
+            raise KiwiError("control add FLEET phone|vpn|desktop|managed NAME [--group G] [--manage] [--traffic network]")
+        out = controlsync.add_api(fleet_dir, kind, name, args.group or "", args.manage, args.traffic, key)
+        if args.porcelain:
+            print(json.dumps(out))
+            return
+        if out.get("link"):
+            util.say("%s: in Kiwi on the phone, Run a network, and scan this. It works once, for fifteen minutes" % out["name"])
+            print(out["link"])
+        elif out.get("config"):
+            util.say("%s: its VPN config (its private key inside: keep it to yourself)" % out["name"])
+            print(out["config"])
+        if out.get("join_code"):
+            util.say("%s: its join code, for Kiwi Agent on it" % out["name"])
+            print(out["join_code"])
+        if out.get("invite"):
+            util.say("%s: its invite, for Kiwi Server on it (Join a network). It works once, for fifteen minutes" % out["name"])
+            print(out["invite"])
+        return
     if args.action == "invite":
         from . import qr
         link = controlsync.invite_api(fleet_dir, key)
@@ -4724,7 +4757,7 @@ def cmd_control(args):
                 pass
         return
     if args.action == "join":
-        link = args.link or (getpass.getpass("invite link (the control page: Computers, Add a computer): ")
+        link = args.link or (getpass.getpass("invite link (the control page: Controllers, Add controller): ")
                              if sys.stdin.isatty() else sys.stdin.readline().strip())
         name = controlsync.join(fleet_dir, link, me, args.address, args.identity)
         util.say("joined as %s: the fleet is in %s and stays in step with kiwi-server control pull / push"
@@ -5507,6 +5540,29 @@ def _master_of(fleet, roles, ms, name=None):
     raise KiwiError("no master in the fleet%s" % (" named %s" % name if name else ""))
 
 
+def one_time_places(fleet, h, tgt, now=None):
+    """After the apply of a machine that carries a VPN server (a master, a standby): each phone's one-time place the
+    fleet still has (NAME-join, its end in secrets/devices/NAME-join.ends) ends there by itself. Its timer is set
+    again (a RAM master started anew, a standby that got the master's peers), or, its end passed, it ends now."""
+    d = fleet.resolve_path("secrets/devices")
+    now = time.time() if now is None else now
+    for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if not f.endswith("-join.ends"):
+            continue
+        name = f[:-len(".ends")]
+        try:
+            ends = int(util.read_text(os.path.join(d, f)).strip())
+            public = wgeasy.public_key(wgeasy.private_key(util.read_text(os.path.join(d, name + ".conf"))))
+        except (OSError, ValueError, KiwiError):
+            continue                    # its config is gone: nothing of it to end
+        try:
+            backupmod.end_key_at(h, tgt, name, public, ends, now=ends <= now)
+            util.say("%s: the one-time place %s %s" % (h.name, name, "ends now" if ends <= now else "ends by itself at %s"
+                                                       % time.strftime("%H:%M UTC", time.gmtime(ends))))
+        except KiwiError as e:
+            util.warn("%s: the end of the one-time place %s is not set (%s)" % (h.name, name, e))
+
+
 def keep_identity(fleet, master, ssh=None):
     """The master's WireGuard state into the fleet's copy, and on to its standbys: a device added
     or removed there is added or removed on them too (a removed key must not keep working)."""
@@ -5545,6 +5601,25 @@ def cmd_enroll(args):
         from . import clientagent
         device = args.name not in fleet.hosts and args.name not in clientagent.names(fleet) and not args.remove
         key, placed = None, None
+        if args.remove:         # off every master: one that has it no longer is passed, one that does not answer said
+            gone, still = [], []
+            for m in every:
+                one = copy.copy(args)
+                one.master = m.name
+                if apis:
+                    one.api = apis.get(m.name)
+                try:
+                    cmd_enroll(one)
+                    gone.append(m.name)
+                except KiwiError as e:
+                    if "there is no device called" not in str(e):
+                        still.append("%s (%s)" % (m.name, e))
+            if still:
+                raise util.NamedError("vpn-place-kept", "%s is still on %s: kiwi-server enroll %s %s --remove again takes it "
+                                                        "off there" % (args.name, ", ".join(still), typed_path(fleet.path), args.name))
+            if not gone:
+                raise KiwiError("there is no device called %s" % args.name)
+            return
         for m in every:
             util.say("%s: on %s (mesh %s)" % (args.name, m.name, fleet.mesh_of(m)))
             one = copy.copy(args)
@@ -5583,6 +5658,9 @@ def cmd_enroll(args):
     host = fleet.hosts.get(name)
     if host is None and not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", name):
         raise KiwiError("%r is neither a fleet host nor a device name (lowercase letters, digits and dashes)" % name)
+    if host is None and name.endswith("-join") and not (args.remove or args.existing or getattr(args, "ends", None)):
+        raise KiwiError("a name ending in -join is a phone's one-time place on the VPN (docs/design/phone-vpn.md): "
+                        "give the device another name")
     client_name = host.hostname if host else name
     groups = vs.get("groups") or {}
     if args.group and args.group not in groups:
@@ -5690,6 +5768,16 @@ def cmd_enroll(args):
             os.remove(pubfile)
         if not was and not had:
             raise KiwiError("there is no device called %s" % name)
+        ends = fleet.resolve_path("secrets/devices/%s.ends" % name)
+        left = [f for f in os.listdir(os.path.dirname(dest)) if f == name + ".conf" or (f.startswith(name + "@") and f.endswith(".conf"))] \
+            if os.path.isdir(os.path.dirname(dest)) else []
+        if os.path.isfile(ends) and not left:      # off every master: its end goes too
+            os.remove(ends)
+        if name.endswith("-join"):      # a one-time place: the master's own timer for it goes too
+            try:
+                backupmod.drop_end(master, remote.reach(master, args.ssh), client_name)
+            except KiwiError as e:
+                util.warn("%s: its timer for %s stays; it ends a place that is gone (%s)" % (master.name, name, e))
         try:
             keep_identity(fleet, master, args.ssh)
         except KiwiError as e:
@@ -5766,10 +5854,25 @@ def cmd_enroll(args):
         util.say("on a computer with NetworkManager, after importing it: nmcli connection modify %s ipv4.dns-search %s "
                  "ipv4.never-default yes, so that only the network's names are asked through it (kiwi-server connect "
                  "does that for this computer by itself)" % (name, ",".join(dict.fromkeys(domains))))
+    if getattr(args, "ends", None) and not host:
+        # a one-time place (a phone's way in, docs/design/phone-vpn.md): the master ends it by itself at that time,
+        # whoever is unlocked then. Not set, the place is not handed out: the caller takes it off again. Its end is
+        # kept beside its config: an apply sets it again where it got lost (a RAM master started anew, a standby)
+        util.write_text(fleet.resolve_path("secrets/devices/%s.ends" % name), "%d\n" % args.ends, 0o600)
+        backupmod.end_key_at(master, remote.reach(master, args.ssh), client_name,
+                             wgeasy.public_key(wgeasy.private_key(text)), args.ends)
+        util.say("%s: %s ends by itself on %s at %s" % (master.name, name, master.name,
+                                                        time.strftime("%H:%M UTC", time.gmtime(args.ends))))
     try:                                 # the new peer is part of what a rebuilt master needs
         keep_identity(fleet, master, args.ssh)
     except KiwiError as e:
         util.warn("%s: the fleet's copy of its WireGuard state was not refreshed: %s" % (master.name, e))
+    if getattr(args, "ends", None) and not host:
+        for s in fleet.standbys(master.name):       # a standby carries the master's peers: it ends it too
+            try:
+                backupmod.end_key_at(s, remote.reach(s), client_name, wgeasy.public_key(wgeasy.private_key(text)), args.ends)
+            except KiwiError as e:
+                util.warn("%s (standby): the end of %s is not set there yet; its next apply sets it (%s)" % (s.name, name, e))
     if host:
         util.say("%s's vpn-client picks it up by itself (wireguard_config falls back to secrets/<hostname>.conf) — "
                  "kiwi-server render %s" % (host.name, typed_path(fleet.path)))
@@ -8282,10 +8385,15 @@ USAGE = """kiwi-server — scripts, configs and unattended ISOs for Kiwi Network
   kiwi-server accounts <fleet> invite|requests|accept|deny|create|link|list|delete …
                                                 the network's accounts: invite codes, requests, accounts, password links
   kiwi-server signup serve|invite|requests|…    the accounts' sign-up page, in the accounts module's container
-  kiwi-server qr <file> [--png|--svg]           a device's config as a QR code for the WireGuard app
+  kiwi-server qr <file> [--png|--svg]           a device's config as a QR code for Kiwi's VPN or the WireGuard app
   kiwi-server control push|pull <fleet>         the fleet to the control node, or back (encrypted)
   kiwi-server control join <fleet> <link>       this computer joins a fleet with an invite link from the control page
   kiwi-server control invite <fleet>            makes that link here, for one more computer
+  kiwi-server control invites <fleet> [--withdraw ID]
+                                                the invites that are out; --withdraw voids one
+  kiwi-server control add <fleet> phone|vpn|desktop|managed <name> [--group G] [--manage] [--traffic network]
+                                                add a phone or computer through the control node (a phone that may
+                                                manage the network: one QR code for the Kiwi app)
   kiwi-server control push|pull|join <fleet> --dir FOLDER
                                                 the same through a synced folder (Nextcloud, …);
                                                 then control requests|accept|deny <fleet> [name]
@@ -8559,12 +8667,19 @@ def build_parser():
     s.add_argument("--svg", action="store_true", help="an SVG image on standard output")
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
-                                      "watch", "ack", "order", "orders"])
+                                      "watch", "ack", "order", "orders", "add", "invites"])
     s.add_argument("fleet")
     s.add_argument("link", nargs="?", help="join: the invite link from the control page; accept, deny: the computer's name; "
                                            "run: the action (apply, update, status, plan, check, backup …); ack: the emergency; "
                                            "order, orders: the machine")
-    s.add_argument("more", nargs="*", help="run: the machines; order: restart|start|stop SERVICE, or update")
+    s.add_argument("more", nargs="*", help="run: the machines; order: restart|start|stop SERVICE, or update; add: the name")
+    s.add_argument("--group", help="add: the VPN group of the phone or computer")
+    s.add_argument("--manage", action="store_true", help="add: it is a controller too, it may manage the network (a phone: "
+                                                         "one QR code for the Kiwi app; a computer: an invite for Kiwi Server)")
+    s.add_argument("--traffic", choices=["everything", "network"],
+                   help="add: what goes through its VPN (default: everything for a phone or only its VPN, only the network "
+                        "for a desktop; a controller phone: the Kiwi app sets it)")
+    s.add_argument("--withdraw", metavar="ID", help="invites: void this invite (its id, as the list shows it)")
     s.add_argument("--part", metavar="NAME", help="run: the part (move, switch), the container (service) or the ring the action is for")
     s.add_argument("--at", metavar="WHAT", help="run: what to do with it (service: restart, stop, start) or a snapshot's time (restore)")
     s.add_argument("--dir", metavar="FOLDER", help="a synced folder (Nextcloud, …) instead of a control node: push, pull, join")
@@ -8662,12 +8777,13 @@ def build_parser():
     s.add_argument("--mtu", type=int, metavar="N",
                    help="the tunnel's packet size in this config (a device gets 1280, which fits mobile networks; a machine the master's wg_mtu)")
     s.add_argument("--remove", action="store_true", help="take a device off the VPN: its key stops working")
+    s.add_argument("--ends", type=int, metavar="EPOCH", help=argparse.SUPPRESS)   # a one-time place: the master ends it then
     s.add_argument("--public-key", metavar="KEY",
                    help="the WireGuard public key the device made itself: no master keeps a private key for it, its config has an empty PrivateKey line")
     s.add_argument("--master", help="which master, when the fleet has more than one")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the master")
     s.add_argument("--api", metavar="URL", help=argparse.SUPPRESS)   # wg-easy reachable directly (tests)
-    s.add_argument("--qr", action="store_true", help="print the config as a QR code for the WireGuard app")
+    s.add_argument("--qr", action="store_true", help="print the config as a QR code for Kiwi's VPN or the WireGuard app")
     s = sub("backup", cmd_backup); s.add_argument("fleet"); s.add_argument("hosts", nargs="*")
     s.add_argument("--local", metavar="DIR", help="also (or only) write the archive here")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the one host given, instead of admin@hostname")

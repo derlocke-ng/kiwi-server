@@ -376,11 +376,40 @@ def invite_api(fleet_dir, key=None):
     status, out = api.call("POST", "/api/invite", {})
     if status in (404, 405):
         raise KiwiError("the control node is older than this: bring it up to date, or make the link on its "
-                        "page (Computers, Add a computer)")
+                        "page (Controllers, Add controller)")
     if status != 200 or "link" not in out:
         raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
     # under the address this computer knows the control node by, whatever the node heard itself called
     return "%s/#join=%s" % (remote_of(fleet_dir)["url"].rstrip("/"), parse_invite(out["link"])[1])
+
+
+def invites_api(fleet_dir, withdraw=None, key=None):
+    """The invites that are out on the control node, [{id, for, by, made, expires, phone}]; with `withdraw` that one
+    is void first (DELETE /api/invites/ID)."""
+    api, _key = api_for(fleet_dir, key)
+    if withdraw:
+        status, out = api.call("DELETE", "/api/invites/%s" % urllib.parse.quote(str(withdraw), safe=""))
+    else:
+        status, out = api.call("GET", "/api/invites")
+    if status in (404, 405) and "error" not in out:
+        raise KiwiError("the control node is older than this: bring it up to date, or use its page (Controllers)")
+    if status != 200:
+        raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    return out.get("invites") or []
+
+
+def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=None):
+    """Add a phone or computer through the control node (POST /api/add, addone.py): what the page's flow
+    makes, for the desktop app. A phone that may manage the network gets its one QR code there: the
+    invite is the control node's, and so is its one-time place on the VPN, which it takes off by itself."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("POST", "/api/add", dict({"kind": kind, "name": name, "group": group, "manage": bool(manage)},
+                                                    **({"traffic": traffic} if traffic else {})))
+    if status in (404, 405):
+        raise KiwiError("the control node is older than this: bring it up to date, or use its page (Add a phone or computer)")
+    if status != 200 or not out.get("name"):
+        raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    return out
 
 
 def parse_invite(link):
@@ -388,7 +417,7 @@ def parse_invite(link):
     link = (link or "").strip()
     url, sep, frag = link.partition("#join=")
     if not sep or "." not in frag or not url.startswith(("https://", "http://")):
-        raise KiwiError("that is not an invite link (the control page makes one: Computers, Add a computer)")
+        raise KiwiError("that is not an invite link (the control page makes one: Controllers, Add controller)")
     return url.rstrip("/"), frag.strip()
 
 

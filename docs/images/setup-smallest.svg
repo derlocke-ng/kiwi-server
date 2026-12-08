@@ -68,7 +68,7 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Ca
 <!-- anywhere -->
 <rect class="dv" x="42" y="392" width="252" height="80" rx="18"/>
 <text class="b" x="62" y="418">phone</text>
-<text class="d" x="62" y="438">WireGuard app, group devices.</text>
+<text class="d" x="62" y="438">Kiwi app, group devices.</text>
 <text class="d" x="62" y="456">All its traffic goes through the VPN.</text>
 <rect class="dv" x="42" y="480" width="252" height="74" rx="18"/>
 <text class="b" x="62" y="504">laptop</text>

@@ -128,7 +128,7 @@ class TestDocuments(Base):
             self.assertIn(who, rec)
         self.assertNotIn("smtp.example.org", rec)                      # the registrable domain only
         for title in ("Files (Nextcloud)", "Documents (Paperless)", "Photos (Immich)", "Accounts (Kanidm)",
-                      "VPN and name lookups", "Control page"):
+                      "VPN and name lookups", "Control node (kiwi-server)"):
             self.assertRegex(rec, r"### \d\. %s\n" % re.escape(title))
         self.assertIn("Faces recognised by machine learning", rec)
         self.assertIn("Deleted data stays in the backups until they are pruned; pruned, for up to 12 months.", rec)

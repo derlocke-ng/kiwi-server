@@ -9,9 +9,9 @@ exit) rides the same link since 2.91.0 (The exit, below).
 ## The link
 
 One WireGuard tunnel between the two masters, its own interface beside wg-easy (wg-easy routes
-only a VPN peer's own address to it; the link carries the other network's VPN subnet, a /16). A
-small `federation` module: per linked network a WireGuard key pair, the linked network's master
-as endpoint, `AllowedIPs` its VPN subnet. VPN subnets never overlap: every network has its own
+only the own address of each machine and device on the VPN to it; the link carries the other
+network's VPN subnet, a /16). A small `federation` module: per linked network a WireGuard key
+pair, the linked network's master as endpoint, `AllowedIPs` its VPN subnet. VPN subnets never overlap: every network has its own
 /16 (10.9, 10.10, 10.11 …), and its own domain, since each side's DNS sends the other's domain
 to the other (`federate` refuses both).
 
@@ -76,7 +76,7 @@ comes back after a reboot of either master (crumble is a RAM master).
 ## The exit
 
 Decided on 14 November 2026, after the owner called the first plan weird: it had the entry
-master's VPN client log in to the exit master's VPN server as one of its VPN peers (a group
+master's VPN client log in to the exit master's VPN server like one of its devices (a group
 with no reach, `vpn_provider: custom`). That needed a second tunnel, a VPN client container
 on the entry master, and an enrolment across networks.
 
@@ -95,16 +95,16 @@ kiwi:
 Entry master: the linked network's peer on `wg-fed` also takes `0.0.0.0/0`; what comes in on
 `wg0` looks in a table of its own (default over `wg-fed`, the VPN subnets and the machine itself
 thrown back to the main table); it is sent on as the master's own address, so the exit sees one
-address; a rule drops what the VPN peers send towards the master's own uplink, which is the
-kill switch. Exit master: what arrives from the linked network's master may go on to any address
-that is not private, masqueraded like its own VPN peers. Both settings have to be set for a
+address; a rule drops what the machines and devices on the VPN send towards the master's own
+uplink, which is the kill switch. Exit master: what arrives from the linked network's master may go on to any address
+that is not private, masqueraded like what its own VPN sends. Both settings have to be set for a
 packet to pass: `exit` alone leaves the first network without Internet, `internet` alone
 does nothing.
 
 One exit per network; two networks cannot go out through each other. Since 2.302.0 the exit can
 be the way out of some groups only (`exit: [family, phones]`): a rule per group's VPN subnet
-instead of one for all of `wg0`, and a kill switch per group; the other VPN peers go out by the
-master's own uplink. The older way stays for an exit that is not a Kiwi network (any WireGuard
+instead of one for all of `wg0`, and a kill switch per group; the other machines and devices go out by
+the master's own uplink. The older way stays for an exit that is not a Kiwi network (any WireGuard
 VPN provider, `vpn_provider: custom`).
 Not done: the entry network's DNS lookups still leave from its own master.
 
@@ -133,7 +133,8 @@ collision there is no `seen_as`, and everything stays as it is today.
 
 **Addresses.** A master translates only the connections it starts towards a linked network, into
 that network's real addresses: the wire carries the linked network's real address as destination
-and the alias the linked network gave this network as source. On A, for a VPN peer opening `10.209.0.5`:
+and the alias the linked network gave this network as source. On A, for a device on its VPN
+opening `10.209.0.5`:
 PREROUTING maps `10.209.0.0/16` 1:1 onto `10.9.0.0/16` (iptables `NETMAP`) and marks the
 packet; the mark routes it into `wg-fed` (a table of its own: A's own 10.9 stays on `wg0`);
 POSTROUTING on `wg-fed` maps A's source onto the /16 B sees A as. B receives a packet from an
@@ -182,7 +183,7 @@ now; the TXT records, the Network map and Access rules show the alias names.
 
 **Tests.** `tests/drills/translate-netns.py` runs the linked-network rules of each master's
 rendered start.sh in throwaway network namespaces on the kernel of the computer it runs on (no
-root), with a real WireGuard link: a VPN peer of A reaches B's web service at 10.209.0.5 while
+root), with a real WireGuard link: a device on A's VPN reaches B's web service at 10.209.0.5 while
 A's own node keeps 10.9.0.5, the web service sees B's address for A, a port B does not share
 stays shut, and A's link DNS gives `web.gate-b.home` at 10.209.0.5. Two details it found: B
 answers DNS from 10.9.0.1, which is A's own address (`accept_local` on `wg-fed`), and A's own
@@ -200,7 +201,7 @@ work. It changes nothing. The apply is not built yet. What it has to carry:
 
 - **VPN subnet:** every node's and device's VPN address in it, the groups' VPN subnets, the
   access rules written as addresses. While it moves, the master's VPN server serves both VPN
-  subnets (each VPN peer allowed its old and its new address), so a node is never cut off;
+  subnets (each machine and device allowed its old and its new address), so a node is never cut off;
   devices need their new WireGuard config (a new QR code) once.
 - **Domain:** every host name changes, and with it everything derived from a host name: each
   generated password and each data disk's LUKS key (`derive_secret(hostname, …)`). Before
@@ -209,8 +210,8 @@ work. It changes nothing. The apply is not built yet. What it has to carry:
   certificates, the DNS records, `known_hosts`, the backup repositories named after a machine,
   the pins already kept, the linked networks' link files.
 
-## Later: multihop per VPN peer
+## Later: multihop per device
 
 Like Mullvad's multihop: a device or desktop picks its entry and its exit (its own master, a
-linked network's, or a VPN provider's location), instead of the master deciding for every VPN
-peer.
+linked network's, or a VPN provider's location), instead of the master deciding for everything
+on the VPN.

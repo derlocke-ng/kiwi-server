@@ -327,6 +327,7 @@ class Control:
         self._joined = ""                     # a starter: the network whose control node took it in
         self._joining = ""                    # ... and the one taking it in right now (its slow SSH step)
         self._hoster = {}                     # the first run: a sign-in at a hoster, by its handle (hoster_start)
+        self._sums = {}                       # install media's SHA-256 by path, with the size and time they were taken at
         self._tokens = {}                     # token -> (controller, expires): who may sync
         self._accounts_kept = {}              # the Accounts page's reads: argv -> (until, answer); "down" -> (until, error)
         self._play_last = {}                  # the game page: (machine, container) -> when it was last clicked
@@ -1366,7 +1367,27 @@ class Control:
 
     JOIN_BACKOFF = 900      # the longest a source of wrong codes waits before its next try is looked at
 
-    def join(self, code, name, key, address="?"):
+    def _kinds_file(self):
+        return os.path.join(self.dir, "controller-kinds.json")
+
+    def controller_kinds(self):
+        """{name: "computer" or "phone"}: what each controller joined as (names and kinds only), for the list of
+        controllers. A controller that joined before this was noted is not in it."""
+        try:
+            kinds = json.loads(util.read_text(self._kinds_file()))
+        except (OSError, ValueError):
+            return {}
+        return kinds if isinstance(kinds, dict) else {}
+
+    def note_kind(self, name, kind=""):
+        """What a controller is ("computer", "phone"), noted for the list of controllers; "" forgets it."""
+        kinds = {n: k for n, k in self.controller_kinds().items() if n != name}
+        if kind:
+            kinds[name] = kind
+        os.makedirs(self.dir, exist_ok=True)
+        util.write_text(self._kinds_file(), json.dumps(kinds, sort_keys=True) + "\n", 0o600)
+
+    def join(self, code, name, key, address="?", client=""):
         """A computer joins with an invite. The invite is the owner's yes: it was made on the
         page by someone logged in, works once and for fifteen minutes. Returns the name it got
         (a taken one gets a number), or None. A wrong code costs its source a wait before its next try is looked
@@ -1406,6 +1427,9 @@ class Control:
         with self.lock:
             self.store.add(name, key)
             self._for_the_keys_now()
+            # what it is, where that is known: a phone's QR code or the Kiwi app says so, Kiwi Server says so
+            self.note_kind(name, "phone" if meta.get("bootstrap") or client == "kiwi-app" else
+                           "computer" if client == "kiwi-server" else "")
         self.audit(name, "joined as controller with a controller invite", address=address)
         if meta.get("bootstrap"):               # a phone: its one-time VPN key goes an hour from now
             self._phone_code_put(meta["bootstrap"], until=self.clock() + 3600, joined=name)
@@ -1421,6 +1445,8 @@ class Control:
         with self.lock:
             self.store.remove(name)
             self._for_the_keys_now()
+            if name in self.controller_kinds():
+                self.note_kind(name)
         self._tokens = {t: v for t, v in self._tokens.items() if v[0] != name}
         self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Controllers: "
                          "Lost controller…)" % name)
@@ -1681,6 +1707,18 @@ class Control:
             if len(hosts) != 1 or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}@[0-9.]+", at):
                 raise KiwiError("its login looks like root@192.168.1.30")
             return list(self.kiwi) + ["adopt", self.fleet_path, hosts[0], "--as", at, "--password-stdin", "--new-host-key"]
+        if action == "apply" and at:        # over its IP address, where its name does not resolve: `apply --ssh`, as Kiwi Server
+            import ipaddress
+            if len(hosts) != 1:
+                raise KiwiError("which machine?")
+            try:
+                ipaddress.ip_address(at)
+            except ValueError:
+                raise KiwiError("An IP address looks like 192.168.1.30.")
+            h = next((x for x in (self.fleet_info() or {}).get("hosts") or [] if x.get("name") == hosts[0]), None)
+            if h is None:
+                raise KiwiError("no such machine: %s" % hosts[0])
+            return list(self.kiwi) + ["apply", self.fleet_path, hosts[0], "--ssh", "%s@%s" % (h.get("admin_user") or "core", at)]
         if action == "setup":               # a machine's next step, as `kiwi-server next` takes it
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -1899,6 +1937,13 @@ class Control:
             row = next((h for h in (self.fleet_info() or {}).get("hosts") or [] if h["name"] in meta["hosts"]), None)
             if row and row.get("phase") == "applied" and self.media(row["name"]):
                 os.remove(self.media(row["name"])[0])
+        if meta["action"] in ("build", "desk-build") and rc == 0:       # made: its SHA-256 now, so no download waits for it
+            made = self.media(meta["hosts"][0]) if meta["hosts"] else None
+            if made:
+                try:
+                    self.media_sum(made[0])
+                except OSError as e:
+                    util.warn("control: the install media of %s could not be read: %s" % (meta["hosts"][0], e))
         if meta["action"] in ("status", "apply", "save", "update", "setup", "restore", "unlock", "firmware"):
             self.look()                         # what the pages show is what is true now
 
@@ -2528,6 +2573,59 @@ class Control:
                 return path, os.path.getsize(path)
         return None
 
+    # what each kind of install media is, by the file's ending: an ISO, or a board's disk image
+    MEDIA_KINDS = ((".iso", "iso"), (".img.xz", "img.xz"), (".img", "img"))
+
+    def building(self):
+        """The machines and desktops whose install media a job makes right now: a build or desk-build that waits or runs."""
+        out = set()
+        try:
+            jobs = self.jobs(40)
+        except (OSError, ValueError):
+            return out
+        for j in jobs:
+            if j.get("action") in ("build", "desk-build") and j.get("state") in ("waiting", "running"):
+                out.update(j.get("hosts") or [])
+        return out
+
+    def media_sum(self, path):
+        """The file's SHA-256 (hex): taken once and kept in memory for as long as its size and time stay the same
+        (install media are made anew, never changed in place)."""
+        st = os.stat(path)
+        have = self._sums.get(path)
+        if have and have[:2] == (st.st_size, st.st_mtime_ns):
+            return have[2]
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        self._sums = {k: v for k, v in self._sums.items() if os.path.exists(k)}     # media dropped meanwhile: forgotten
+        self._sums[path] = (st.st_size, st.st_mtime_ns, h.hexdigest())
+        return h.hexdigest()
+
+    def media_state(self, name, sha=False, building=None):
+        """A machine's or desktop's install media as the API gives them: {state, size, kind, file, sha256}. `state`:
+        none, building (a job makes them; a file there may be half written) or ready. `sha256`: with `sha`, else
+        only when it was taken already (None then). `building`: building(), when asked for many at once."""
+        busy = name in (self.building() if building is None else building)
+        m = self.media(name)
+        if m is None or busy:
+            return {"state": "building" if busy else "none", "size": 0, "kind": None, "file": None, "sha256": None}
+        path, size = m
+        kind = next(k for end, k in self.MEDIA_KINDS if path.endswith(end))
+        have = self._sums.get(path)
+        try:
+            if sha:
+                digest = self.media_sum(path)
+            elif have:
+                st = os.stat(path)
+                digest = have[2] if have[:2] == (st.st_size, st.st_mtime_ns) else None
+            else:
+                digest = None
+        except OSError:                 # dropped this moment
+            return {"state": "none", "size": 0, "kind": None, "file": None, "sha256": None}
+        return {"state": "ready", "size": size, "kind": kind, "file": os.path.basename(path), "sha256": digest}
+
     def desk_media(self, name, user="admin"):
         """Install media for a person's computer, made here: a job; its id. Fedora's installer (fetched once,
         into this node's cache) with what its settings say (its system, disk, network, keys) and a join
@@ -3037,9 +3135,12 @@ class Control:
 
     def _note_applied(self, meta):
         """After an apply: the machines its log says were applied leave the book; the others of
-        the job are in it. A try this node made by itself counts; the last one gives up."""
+        the job are in it. A try this node made by itself counts; the last one gives up. The control
+        node's own machine applies itself detached (cli.cmd_apply): it has its role then, and says
+        so instead of "applied" (8 Dec 2026: each Apply of it from the page started three more)."""
         with open(os.path.join(self.jobs_dir, meta["id"] + ".log"), errors="replace") as fh:
-            done = set(re.findall(r"^:: (\S+): applied\s*$", fh.read(), re.M))
+            done = set(re.findall(r"^:: (\S+): (?:applied\s*$|applying itself, detached\b|it is applying itself already\b)",
+                                  fh.read(), re.M))
         names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
         wanted = [h for h in (meta.get("hosts") or names) if h in names]
         data = self.waiting()
@@ -4006,7 +4107,7 @@ class Control:
             try:
                 data = json.loads(r.stdout)
                 from . import health as healthmod
-                healthmod.register(data.get("pages"))      # the modules' own names of their pages
+                healthmod.register(data.get("pages"))      # what each site is called, from its module
             except ValueError:
                 return None
             self._put(path, r.stdout)

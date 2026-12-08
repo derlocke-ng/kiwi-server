@@ -3,14 +3,14 @@
 The machines and your devices share one VPN. It runs on WireGuard: every machine and every
 device connects to the master, and the master passes the traffic on between them
 (hub-and-spoke, not a mesh). A **device** is a phone, tablet, laptop or router that is on
-the VPN with a WireGuard config only. Each machine and device has one entry on the VPN, its
-**VPN peer**, with a **VPN address** in the network's **VPN subnet**. The words are
-explained in [words.md](words.md).
+the VPN with a WireGuard config only. Each machine and device is on the VPN once, with its
+own WireGuard key and a **VPN address** in the network's **VPN subnet** (WireGuard calls each
+of them a peer). The words are explained in [words.md](words.md).
 
 ## Joining the VPN
 
-One command per VPN peer, through the API of the master's VPN server (wg-easy) over an SSH
-tunnel to the master:
+One command per machine or device, through the API of the master's VPN server (wg-easy) over
+an SSH tunnel to the master:
 
 ```bash
 kiwi-server enroll fleet.yaml sh3                     # a fleet host: secrets/sh3.home.conf, picked up at the next render
@@ -20,7 +20,7 @@ kiwi-server enroll fleet.yaml fritzbox --group routers        # for a router —
 kiwi-server enroll fleet.yaml sh3 --existing          # the config of a client that exists, again
 ```
 
-- `--group` moves the VPN peer into that group's VPN subnet (`vpn-server.groups`). Without it a
+- `--group` puts it into that group's VPN subnet (`vpn-server.groups`). Without it a
   new device goes into `family`, or the first group without the admin services: a device outside
   every group reaches everything, admin services included. The control page and Kiwi Server
   (the desktop app) preselect the same group.
@@ -28,7 +28,7 @@ kiwi-server enroll fleet.yaml sh3 --existing          # the config of a client t
   10.X.3.0/24 devices, 10.X.4.0/24 routers, 10.X.5.0/24 family. The master's
   firewall rules go by these.
 - `--address` sets the VPN address by hand.
-- A machine's VPN peer is named after its host name, so the VPN server's admin page (wg-easy)
+- On the VPN a machine is named after its host name, so the VPN server's admin page (wg-easy)
   and the fleet file agree.
 - Nodes send everything through the VPN (full tunnel); `--split` is for devices that should
   reach the network but keep their own Internet connection (split tunnel). Such a config carries
@@ -108,7 +108,7 @@ own exit. A linked network can be the exit too
 
 DNS is one chain for the whole network:
 
-- The VPN peers ask the master's Pi-hole.
+- The machines and devices on the VPN ask the master's Pi-hole.
 - A gateway node's Pi-hole serves its LAN and asks the master's Pi-hole. While
   the master does not answer (its tunnel or the master down), a small resolver in
   front of the node's Pi-hole (CoreDNS) asks Cloudflare instead, over TLS, so the
@@ -220,8 +220,8 @@ kiwi-server connect ~/kiwi/fleet.yaml
 ```
 
 puts the controller you sit at on your network's VPN. A **controller** is a computer that
-may manage the network, with its own controller key. It gets a VPN peer of its own (a
-device named after the controller), and where NetworkManager runs, a VPN connection called
+may manage the network, with its own controller key. It is on the VPN as a device of its
+own, named after the controller, and where NetworkManager runs it gets a VPN connection called
 `kiwi-<name ending>` that:
 
 - carries only your network: its machines and services, nothing else;
@@ -287,11 +287,11 @@ hosts:
     install: { over_vpn: true }      # or "Install over VPN" in its settings
 ```
 
-`kiwi-server build` then makes a one-time VPN peer on the master (its own WireGuard key
-and VPN address, not the machine's) and puts its WireGuard config on the install media. The
+`kiwi-server build` then puts a one-time VPN key on the master (a WireGuard key and VPN
+address of its own, not the machine's) and puts its WireGuard config on the install media. The
 installed machine comes onto the VPN with it at first boot; `kiwi-server next` (or the
 control node) finds it there and sets it up over the VPN. As soon as it answers at its
-own VPN address, the one-time tunnel is switched off on the machine and that VPN peer is
+own VPN address, the one-time tunnel is switched off on the machine and the one-time key is
 removed from the master. Until then the install media carry that WireGuard key: keep them
 safe. Nothing more is opened on the master than the VPN it has anyway.
 
@@ -386,8 +386,8 @@ reaches of the master only
 
 SSH on the master, too, is closed to a group that is not given it.
 
-A phone's one-time VPN peer is in a group of its own, `kiwi-join`, made when the first
-phone code needs it ([phone-vpn.md](design/phone-vpn.md#the-one-time-vpn-peer)).
+A phone's one-time VPN key is in a group of its own, `kiwi-join`, made when the first
+phone code needs it ([phone-vpn.md](design/phone-vpn.md#the-one-time-vpn-key)).
 
 ```bash
 kiwi-server access ~/kiwi/fleet.yaml
@@ -435,7 +435,7 @@ and the admin services when it has not the switch.
 On the control page and in Kiwi Server this is the area *Access rules*: a tick per
 machine and service.
 
-To see that the rules hold, with one real VPN peer per group:
+To see that the rules hold, with one real device per group:
 
 ```bash
 python3 tests/drills/access.py ~/kiwi/fleet.yaml sorbet
@@ -462,8 +462,8 @@ name that is not a master in use is refused.
   Scan the device's QR code again. A phone does not move to the other master by
   itself.
 - A desktop of the group (a person's computer with Kiwi Agent) makes its first
-  connection to that master. When that master does not answer, Kiwi Agent moves the
-  desktop's Internet to the other master, and back when it answers again.
+  connection to that master. When that master does not answer, its machine agent moves
+  the desktop's Internet to the other master, and back when it answers again.
 - Nodes keep their own way to the Internet.
 
 With two masters, the groups belong in the fleet file's defaults, so both masters
@@ -693,8 +693,8 @@ linked network into the first network's `federation.yaml` and `internet: true` i
 second's, which is what lets the first one out. Apply the second network's master, then
 the first's.
 
-- It rides the link that is there. The first master is not a VPN peer of the second's
-  VPN server, and needs no VPN client and no second tunnel for it.
+- It rides the link that is there. The first master is not on the second network's VPN,
+  and needs no VPN client and no second tunnel for it.
 - The second network sees the first one's master, not which of its devices asks.
 - The first network gets out to the Internet only: never to a private address of the
   second network. What it may reach there is still `share`.

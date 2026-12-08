@@ -113,11 +113,16 @@ def held_pq(value):
 
 def key_in_file(path, pq=None):
     """The age secret key in a file of keys: the first of the kind asked for (a file a move to combined
-    keys added the new key to holds the classic one of before too), else the first."""
-    with open(path) as f:
-        keys = [line.strip() for line in f if line.strip().upper().startswith("AGE-SECRET-KEY-")]
+    keys added the new key to holds the classic one of before too), else the first. "-": from stdin (Kiwi
+    Server's Open with recovery key: the key is never written to a file)."""
+    if path == "-":
+        lines = sys.stdin.read().splitlines()
+    else:
+        with open(path) as f:
+            lines = f.read().splitlines()
+    keys = [line.strip() for line in lines if line.strip().upper().startswith("AGE-SECRET-KEY-")]
     if not keys:
-        raise KiwiError("%s holds no age secret key" % path)
+        raise KiwiError("%s holds no age secret key" % ("stdin" if path == "-" else path))
     return next((k for k in keys if pq is None or is_pq(k) == bool(pq)), keys[0])
 
 

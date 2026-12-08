@@ -35,6 +35,7 @@ LogDriver=journald
 Restart=always
 RestartSec=15
 TimeoutStartSec=900
+ExecStartPost=-/usr/local/bin/kiwi-stack mesh-route
 
 [Install]
 WantedBy=kiwi-stack.target

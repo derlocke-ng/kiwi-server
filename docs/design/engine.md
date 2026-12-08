@@ -82,7 +82,7 @@ starts its apps from what is on its disk, so it starts without the control node.
 
 ## A new machine
 
-Install media stay as they are: the OS, the machine's VPN peer (its entry on the VPN), the
+Install media stay as they are: the OS, the machine's WireGuard config for the VPN, the
 machine agent with the control node's name and the network's CA, no secret of an app. At its
 first start the machine reports, the control node knows it by its name and its machine agent's
 key, and the machine fetches its bundles and sets itself up. No address on the Internet is

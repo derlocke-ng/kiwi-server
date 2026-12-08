@@ -1564,7 +1564,8 @@ def cmd_list(args):
     rows = []
     r = Renderer(fleet, roles, out_dir, None, ms)
     domain, master_ip, mesh, _mtu = fleet_facts(fleet, roles, ms, r)
-    healthmod.register({k: v for m in r.ms.modules.values() for k, v in (getattr(m, "pages", None) or {}).items()})
+    pages = healthmod.sites_of(r.ms)       # what each site is called, from its module (and a source's modules)
+    healthmod.register(pages)
     r.scan()                        # the fleet-wide facts the rows below read
     masters = masters_seen(fleet)   # two masters in use: each with its range (docs/design/two-masters.md)
     own_ip = {x["name"]: x["address"] for x in masters} if len(masters) > 1 else {}
@@ -1644,9 +1645,10 @@ def cmd_list(args):
                           # machines with changes not applied yet (what the network says for them is another now),
                           # and the ones this release has only newer steps for (Update everything brings them)
                           "changed": changed, "newer_release": newer,
-                          # the modules' own names of their pages, and the modules that sign people in
-                          # with the network's accounts beyond the built-in ones (module.yaml)
-                          "pages": {k: v for m in r.ms.modules.values() for k, v in (getattr(m, "pages", None) or {}).items()},
+                          # what each site is called (its module's title, or its module's own `pages:`),
+                          # and the modules that sign people in with the network's accounts beyond the
+                          # built-in ones (module.yaml)
+                          "pages": pages,
                           "connectable": sorted({(m.name, m.accounts["label"]) for m in r.ms.modules.values()
                                                  if getattr(m, "accounts", None) and m.name not in CONNECTABLE}),
                           # modules beyond the built-in ones, and which source each came from
@@ -4780,6 +4782,17 @@ def cmd_control(args):
                                                         time.strftime("%H:%M", time.localtime(i["expires"]))))
         if not out:
             util.say("no controller invite is out")
+        return
+    if args.action == "controllers":    # the controllers the control node knows; --remove NAME removes one there
+        out = controlsync.controllers_api(fleet_dir, args.remove, key)
+        if args.porcelain:
+            print(json.dumps({"controllers": out}))
+            return
+        if args.remove:
+            util.say("%s is removed: it gets nothing new. If it was lost or stolen, it still knows the secrets it saw: "
+                     "rotate them (kiwi-server rotate)" % args.remove)
+        for c in out:
+            print("%-20s %s%s" % (c["name"], c.get("words") or "", "  (this controller)" if c.get("me") else ""))
         return
     if args.action == "add":            # Add a phone or computer, made by the control node (addone.py)
         kind, name = args.link, (args.more or [""])[0]
@@ -8723,7 +8736,7 @@ def build_parser():
     s.add_argument("--screen", metavar="on|off", help="autolock: close with the screen lock")
     s.add_argument("--password-stdin", action="store_true", help="open, password: the password(s) on stdin, one per line")
     s.add_argument("--off", action="store_true", help="password: the keyring alone opens the secret store again")
-    s.add_argument("--identity", metavar="FILE", help="open: a file with the controller key (an age secret key), instead of the keyring")
+    s.add_argument("--identity", metavar="FILE", help="open: a file with the controller key or the recovery key (an age secret key), instead of the keyring; - reads it from stdin")
     s.add_argument("--out", metavar="FILE", help="recovery: the new recovery key into this new file (0600), not on the screen")
     s.add_argument("--make", action="store_true", help=argparse.SUPPRESS)        # recovery, move-pq, for the app: a key, nothing else
     s.add_argument("--delete-old", action="store_true", help="rekey: delete the secret store as it was before the rekey to hybrid keys")
@@ -8811,10 +8824,11 @@ def build_parser():
     s.add_argument("--svg", action="store_true", help="an SVG image on standard output")
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
-                                      "events", "watch", "ack", "order", "orders", "add", "invites"],
+                                      "events", "watch", "ack", "order", "orders", "add", "invites", "controllers"],
                    help="events: the control node's events as they come (old name: watch); activity: the audit log; "
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
-                        "desktop through the control node; invites: the controller invites that are out")
+                        "desktop through the control node; invites: the controller invites that are out; controllers: the "
+                        "controllers the control node knows")
     s.add_argument("fleet", metavar="network")
     s.add_argument("link", nargs="?", help="join: the controller invite from the control page; accept, deny: the controller's name; "
                                            "run: the job (apply, update, status, plan, check, backup …); ack: the incident; "
@@ -8827,6 +8841,8 @@ def build_parser():
                    help="add: what goes through its VPN: everything (full tunnel) or network (split tunnel); default: full "
                         "tunnel for a phone or a device, split tunnel for a desktop; a controller phone: the Kiwi app sets it")
     s.add_argument("--withdraw", metavar="ID", help="invites: void this controller invite (its id, as the list shows it)")
+    s.add_argument("--remove", metavar="NAME", help="controllers: remove this controller there (never the one asking, the "
+                                                    "control node's own key or the recovery key)")
     s.add_argument("--part", metavar="NAME", help="run: the app (move, switch), the container or the Tang server the job is for")
     s.add_argument("--action", "--at", dest="at", metavar="WHAT",
                    help="run: what to do with it (container: restart, stop, start) or a snapshot's time (restore); "

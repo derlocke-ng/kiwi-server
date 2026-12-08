@@ -11362,6 +11362,38 @@ class TestModulePages(unittest.TestCase):
                          ("Grow lights", "Light schedules for the plugs"))
         self.assertEqual(health.label("cloud.papaya.home"), "Files (Nextcloud)")   # the built-in names stay
 
+    def test_every_service_is_called_by_its_modules_title(self):
+        """The word list of 8 Dec 2026: a service is called what its module is called. A table kept
+        here said "Ad blocker (Pi-hole)" and "This page" long after the modules said otherwise; the
+        names now come from module.yaml, and only the sites of a module with more than one are named here."""
+        from kiwiserver import health, modules as modmod, titles
+        health.PAGES.clear()
+        self.addCleanup(health.PAGES.clear)
+        ms = modmod.discover()
+        sites = health.sites_of(ms)
+        self.assertTrue(sites)
+        for key, site in sites.items():
+            m = ms.get(site["module"])
+            own = (m.pages.get(key) or {}).get("label")
+            keys = [s["key"] for s in m.sites()]
+            if own:
+                self.assertEqual(site["label"], own, key)              # the module's own `pages:` say it
+            elif key in health.NAMED:
+                self.assertGreater(len(keys), 1, "%s: %s has one site, so its title names it" % (key, m.name))
+            elif key in health.ALSO:                                   # as the module's own site is called
+                self.assertEqual(site["label"], next((sites[k]["label"] for k in keys if sites[k]["label"]), m.title), key)
+            elif keys == [key]:
+                self.assertEqual(site["label"], m.title, key)
+            self.assertEqual(health.label(key + ".papaya.home"), site["label"] or key.capitalize(), key)
+            self.assertEqual(health.module_of(key + ".papaya.home"), m.name, key)
+        for key, name in health.ALSO.items():
+            self.assertIn(name, ms.modules, key)
+        for name in health.ABOUT:
+            self.assertIn(name, ms.modules, name)
+        self.assertEqual(health.label("control.papaya.home"), "Control page")         # the control node's web page
+        self.assertEqual(health.label("pihole.lime.home"), titles.title("dns"))
+        self.assertEqual(titles.title("someones-own"), "someones-own")
+
 
 class TestNetcupDropped(unittest.TestCase):
     def test_a_dropped_connection_is_said_not_a_traceback(self):
@@ -15324,7 +15356,8 @@ class TestWeb(WebBase):
         self.assertEqual([(h["name"], h["site"], h["where"], h["moved"]) for h in out["hosts"]],
                          [("sorbet", "hoster", "hoster", False), ("papaya", "home", "home", False), ("lime", "home", "home", False),
                           ("kumquat", "friend", "friend", False), ("lychee", "home", "friend", True)])
-        self.assertEqual([{k: v for k, v in h.items() if k not in ("where", "moved")} for h in out["hosts"]], hosts)   # as they were
+        self.assertEqual([{k: v for k, v in h.items() if k not in ("where", "moved", "media")} for h in out["hosts"]], hosts)   # as they were
+        self.assertEqual({h["name"]: h["media"] for h in out["hosts"]}, {h["name"]: {"state": "none", "size": 0} for h in hosts})
         # desktops: their site, "elsewhere" where no machine of the network stands
         out = said["/api/clients"][1]
         self.assertEqual([(r["name"], r["state"], r["where"]) for r in out["clients"]],
@@ -15900,7 +15933,7 @@ class TestWeb(WebBase):
         os.makedirs(self.c.dir, exist_ok=True)
         util.write_text(self.c.health_file, json.dumps({"checked": 1, "machines": {"on": 2, "of": 2}, "services": [
             {"site": "chat.example.org", "label": "Chat", "host": "papaya", "admin": False, "ok": True, "public": True, "since": 1},
-            {"site": "control.papaya.home", "label": "This page", "host": "papaya", "admin": True, "ok": True, "since": 1}]}))
+            {"site": "control.papaya.home", "label": "Control page", "host": "papaya", "admin": True, "ok": True, "since": 1}]}))
         self.assertFalse(self.c.write_public())                                   # no folder named: nothing written
         with mock.patch.dict(os.environ, {"KIWI_PUBLIC_DIR": folder}):
             self.assertTrue(self.c.write_public())
@@ -15926,7 +15959,7 @@ class TestWeb(WebBase):
                           "since": now - 90000},
                          {"site": "chat.example.org", "label": "Chat", "host": "papaya", "admin": False, "ok": True,
                           "public": True, "since": now - 500},
-                         {"site": "control.papaya.home", "label": "This page", "host": "papaya", "admin": True, "ok": True, "since": 1}],
+                         {"site": "control.papaya.home", "label": "Control page", "host": "papaya", "admin": True, "ok": True, "since": 1}],
             "incidents": [{"key": "service:cloud.papaya.home", "text": "Files (Nextcloud) does not answer (cloud.papaya.home)",
                            "from": now - 2400, "to": None},
                           {"key": "service:chat.example.org", "text": "Chat does not answer (chat.example.org)",
@@ -15985,7 +16018,7 @@ class TestWeb(WebBase):
         self.assertEqual(labels["Files (Nextcloud)"]["android"], "com.nextcloud.client")
         self.assertIn("ca_mark", reg)
         self.assertFalse(labels["Files (Nextcloud)"]["ok"])
-        self.assertNotIn("This page", labels)                                   # no admin page
+        self.assertNotIn("Control page", labels)                                  # no admin page
         self.assertTrue(reg["ca"].endswith("/api/ca"))
         one = json.loads(self.ask("/api/registry?machine=papaya")[1])
         self.assertEqual(one["machine"]["name"], "papaya")
@@ -16203,13 +16236,15 @@ class TestWeb(WebBase):
         link = re.search(r'<pre id="inv">(http://127\.0\.0\.1:\d+/#join=[a-z0-9]+\.[0-9a-f]{8})</pre>', body).group(1)
         self.assertIn('<div class="qr"><svg', body)                               # the link as a QR code too
         key = store.keygen(self.c.store.pq())[1]                                  # of the store's kind
-        self.assertEqual(self.c.join(controlsync.parse_invite(link)[1], "laptop", key, "10.9.3.2"), "laptop")
-        self.assertIn("<strong>laptop</strong>", self.ask("/controllers")[1])
+        self.assertEqual(self.c.join(controlsync.parse_invite(link)[1], "laptop", key, "10.9.3.2", "kiwi-server"), "laptop")
+        self.assertEqual(self.c.controller_kinds(), {"laptop": "computer"})      # Kiwi Server said what it is
+        self.assertIn("<b>laptop</b><small>Kiwi Server on a computer</small>", self.ask("/controllers")[1])
         self.ask("/controllers/remove", {"name": "laptop"})                       # forged: nothing
         self.assertIn("laptop", [n for n, _k in self.c.controllers()])
         self.assertEqual(self.ask("/controllers/remove", {"name": "laptop", "csrf": tok}), (303, "/controllers?removed=laptop"))
         self.assertIn("laptop is removed: it gets nothing new", self.ask("/controllers?removed=laptop")[1])
         self.assertNotIn("laptop", [n for n, _k in self.c.controllers()])
+        self.assertEqual(self.c.controller_kinds(), {})                          # forgotten with it
         code, body = self.ask("/controllers/remove", {"name": "control", "csrf": tok})
         self.assertIn("own key", body)                                            # said on the page, not a crash
         self.assertEqual(self.ask("/api/fleet")[0], 401)                          # the sync API wants a controller
@@ -16255,6 +16290,28 @@ class TestWeb(WebBase):
             self.assertEqual((status, got["removed"]), (200, "laptop"))
             self.assertEqual(removed, [("laptop", "phone")])                                # audited under the asking phone
             self.assertNotIn("laptop", [r["name"] for r in got["controllers"]])
+
+    def test_kiwi_server_lists_and_removes_controllers_through_the_control_node(self):
+        """`control controllers` (Kiwi Server's Controllers list): GET /api/controllers, and DELETE for --remove, whose
+        refusals (the controller asking, the control node's own key, the recovery key) come back as they are."""
+        from kiwiserver import controlsync
+        calls = []
+        rows = [{"name": "phone", "words": "", "me": True, "removable": False},
+                {"name": "laptop", "words": "", "me": False, "removable": True}]
+
+        class Api:
+            def call(self, method, path, body=None):
+                calls.append((method, path))
+                if method == "DELETE" and path.endswith("/phone"):
+                    return 409, {"error": "that is the computer asking: remove it from another one"}
+                return 200, {"controllers": rows[:1] if method == "DELETE" else rows, "rotation": {}}
+        with mock.patch.object(controlsync, "api_for", lambda fleet_dir, key=None: (Api(), "key")):
+            self.assertEqual([r["name"] for r in controlsync.controllers_api("/n")], ["phone", "laptop"])
+            self.assertEqual([r["name"] for r in controlsync.controllers_api("/n", "laptop")], ["phone"])
+            with self.assertRaisesRegex(KiwiError, "the computer asking"):
+                controlsync.controllers_api("/n", "phone")
+        self.assertEqual(calls, [("GET", "/api/controllers"), ("DELETE", "/api/controllers/laptop"),
+                                 ("DELETE", "/api/controllers/phone")])
 
     def test_a_controller_reads_a_machines_firmware_offer_and_installs_it(self):
         """The app's firmware buttons: the page's offer as JSON, and the job with the updates it names (`at`)."""
@@ -20871,7 +20928,7 @@ class TestFirstRunPage(StoreBase):
         # its own page, as a machine has one: Overview, Settings, History, and what is done with it
         self.assertIn('<a href="/desktops/pentest-1"><b>pentest-1</b></a>', there)
         mine = self.ask("/desktops/pentest-1", cookie=cookie)[1]
-        for words in ("Kali GNU/Linux Rolling", "the VM host %s" % machine, "Enrolment code", "Install media", "Remove pentest-1…",
+        for words in ("Kali GNU/Linux Rolling", "the VM host %s" % machine, "Enrolment code", "Make install media", "Install settings", "Remove pentest-1?", "Remove…", "data-menu=\"desktop-page\"",
                       'href="/desktops/pentest-1?tab=settings"', 'href="/desktops/pentest-1?tab=history"'):
             self.assertIn(words, mine)
         self.assertNotIn("Update OS", mine)                                 # an agent of 2.329.0 takes no orders
@@ -21326,6 +21383,32 @@ class TestFirstRunPage(StoreBase):
         with open(os.path.join(self.c.dir, "audit.jsonl")) as fh:
             self.assertIn("gave up applying %s by itself" % b, fh.read())
 
+    def test_the_control_nodes_own_machine_applying_itself_is_not_tried_again(self):
+        # 8 Dec 2026, lab: Apply of the control node's own machine (it applies itself, detached, and says so
+        # instead of "applied") left it in the book of waiting applies: the next looks applied it three more
+        # times, each restarting its proxy, and the audit log said "gave up applying ctl by itself"
+        self.made()
+        a, b = sorted(self.data()["hosts"])[:2]
+        script = ("import sys\n"
+                  "names = [x for x in sys.argv[2:] if x in %r]\n"
+                  "if sys.argv[1] == 'apply':\n"
+                  "    for h in names:\n"
+                  "        print(':: %%s: sending the role script to core@192.0.2.1' %% h)\n"
+                  "        if h == %r:\n"
+                  "            print(':: %%s: applying itself, detached (this page may drop for a moment); on the machine: '\n"
+                  "                  'journalctl -u kiwi-self-apply -f' %% h)\n"
+                  "        else:\n"
+                  "            print(':: %%s: it is applying itself already: nothing started a second time; on the machine: '\n"
+                  "                  'journalctl -u kiwi-self-apply -f' %% h)\n"
+                  % ([a, b], a))
+        self.c.kiwi = [sys.executable, "-c", script]
+        self.c.look = lambda: None
+        jid = self.c.start("apply", [a, b], user="admin", wait=True)
+        self.assertEqual(self.c.job(jid)["state"], "ok")
+        self.assertEqual(self.c.waiting(), {})
+        self.assertIsNone(self.c._apply_who_is_back({a: {"state": "ok"}, b: {"state": "ok"}}))
+        self.assertEqual([j["user"] for j in self.c.jobs()], ["admin"])
+
     def test_a_look_does_not_wait_for_a_job_on_another_machine(self):
         cookie, _csrf = self.made()
         a, b = sorted(self.data()["hosts"])[:2]
@@ -21437,6 +21520,80 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(self.c.argv("reboot", [node])[-3:], [node, "restart", "--yes"])
         with self.assertRaises(KiwiError):
             self.c.argv("reboot", [])
+
+    def test_the_plus_and_a_machines_menu_are_popup_menus(self):
+        """The + in the corner is one menu of what to add (areas.ADD, the same in Kiwi Server), each to the flow that was
+        there; a machine's rarer actions are under its ⋮, each asking first as before; Check now, Preview and Settings stay
+        in sight (the owner, 8 Dec 2026). A machine whose name does not resolve is applied over its IP address."""
+        from kiwiserver import areas
+        cookie, _csrf = self.made()
+        node = self.node()
+        fleet = os.path.join(self.dir, "fleet.yaml")
+        home = self.ask("/", cookie=cookie)[1]
+        menu = home[home.index('data-menu="add"'):home.index('<a class="nav')]       # the sidebar's +, before the menu
+        self.assertEqual(re.findall(r"<b>([^<]+)</b>", menu)[:2], ["Smartphone or PC", "Machine"])
+        at = [menu.index("<b>%s</b>" % name) for _k, name, _l, _p in areas.ADD]
+        self.assertEqual(at, sorted(at))                                     # the list's order
+        for href in ("/add", "/machines/add", "/accounts#acc-name", "/federation#link", "/controllers#add"):
+            self.assertIn('href="%s"' % href, menu)
+        self.assertIn('href="/hosts/%s/settings#s-role"' % node, menu)        # App: which machine, then its apps
+        self.assertEqual(home.count('data-menu="add"'), 2)                   # the sidebar's, and a phone's header
+        body = self.ask("/hosts/%s" % node, cookie=cookie)[1]
+        top, actions = body.split("<h2>Actions</h2>", 1)
+        mine = top[top.index('data-menu="machine"'):]
+        for word in ('value="reboot"', 'value="poweroff"', 'value="mtu"', "Reboot…", "Power off…", "Measure the MTU",
+                     "Apply again…", 'href="#remove"', "Remove…"):
+            self.assertIn(word, mine)
+            self.assertNotIn(word, actions[:actions.index("under ⋮ at the top")])
+        self.assertIn("return confirm('Reboot %s?" % node, mine)                # every confirm stays
+        self.assertIn("return confirm('Apply %s again?" % node, mine)
+        for word in ('value="status"', 'value="plan"', 'href="/hosts/%s/settings">Settings' % node):
+            self.assertIn(word, actions)
+        self.assertIn('<details id="remove" class="later"', body)             # opened by its entry under ⋮
+        self.assertNotIn("does not resolve", body)
+        # its name does not resolve from the control node: applied over an IP address (apply --ssh, as Kiwi Server)
+        util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time(), "hosts": [
+            {"host": node, "ok": False, "state": "down", "notes": [], "facts": {}, "problems": [],
+             "output": "ssh: Could not resolve hostname %s.home: Name or service not known" % node}]}))
+        info = dict(self.c.fleet_info(), hosts=[dict(h, phase="applied") for h in self.c.fleet_info()["hosts"]])
+        with mock.patch.object(self.c, "fleet_info", lambda fresh=False: info):
+            body = self.ask("/hosts/%s" % node, cookie=cookie)[1]
+            self.assertIn("Its name\ndoes not resolve from here", body)
+            self.assertIn('name="at" required', body)
+            user = next(h for h in info["hosts"] if h["name"] == node)["admin_user"]
+            self.assertEqual(self.c.argv("apply", [node], "192.168.1.30")[-5:], ["apply", fleet, node, "--ssh", "%s@192.168.1.30" % user])
+            self.assertEqual(self.c.argv("apply", [node])[-3:], ["apply", fleet, node])
+            for bad in ("192.168.1.30; reboot", "-oProxyCommand=x", "papaya.home"):
+                with self.assertRaises(KiwiError):
+                    self.c.argv("apply", [node], bad)
+            with self.assertRaises(KiwiError):
+                self.c.argv("apply", [node, "sorbet"], "192.168.1.30")
+
+    def test_controllers_is_one_list_with_add_controller_in_its_heading(self):
+        """Controllers (the owner, 8 Dec 2026: "Add Controllers looks ass"): one list of the controllers, each with its note
+        and a ⋮ where it can be removed, Add controller… in the heading line, the invites not used yet under Invites with
+        ⋮ Revoke…, the kind of the keys under it; Lost controller's steps folded, a step under way open."""
+        cookie, _csrf = self.made()
+        now = time.time()
+        out = [{"id": "a1b2c3d4e5f6", "for": "annas-pixel", "by": "admin", "made": now - 60, "expires": now + 800, "phone": True}]
+        rot = {"pending": ["fig"], "last": None, "seed_pending": [], "seed_last": None, "rings": []}
+        with mock.patch.object(self.c, "invites_out", lambda: out), mock.patch.object(self.c, "rotation", lambda: rot):
+            body = self.ask("/controllers", cookie=cookie)[1]
+        head = body[body.index('<div class="gh" id="add"'):body.index('<div class="card list">')]
+        self.assertIn('action="/controllers/invite"', head)
+        self.assertIn("Add controller…</button>", head)
+        self.assertNotIn("<h2 id=\"add\"", body)
+        rows = body[body.index('<div class="card list">'):body.index("<b>Controller keys</b>")]
+        self.assertIn("<b>recovery</b><small>your recovery key, on paper</small>", rows)
+        self.assertIn("<b>control</b><small>the control node: your password</small>", rows)
+        self.assertNotIn('value="recovery"', rows)                         # never removed here
+        self.assertIn('<a class="btn sb" href="/controllers/move">Rekey to hybrid…</a>', body)     # a row's button, not a link
+        invites = body[body.index('<div class="gh" id="invites"><h2>Controller invites</h2>'):body.index('id="lost"')]
+        self.assertIn('action="/controllers/withdraw"', invites)
+        self.assertIn("return confirm('Revoke the controller invite for annas-pixel?", invites)
+        self.assertIn("<b>SSH CA</b><small>None yet</small>", body)
+        self.assertRegex(body, r'<details class="lf" open><summary class="li"><span><b>1\. SSH keys</b><small>Under way: fig')
+        self.assertIn('<details class="lf"><summary class="li"><span><b>2. Service secrets</b>', body)
 
     def test_firmware_updates_are_offered_only_while_fwupd_has_one(self):
         """The owner, 8 Dec 2026: a button that installs firmware updates, with a question, only when fwupd

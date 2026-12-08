@@ -31,7 +31,7 @@ import zipfile
 
 import jinja2
 
-from . import VERSION, atrest, config, providers, recovery, riseup, util
+from . import VERSION, atrest, config, providers, recovery, riseup, titles as titlesmod, util
 from .util import KiwiError
 
 LANGS = ("de", "en")
@@ -500,6 +500,7 @@ def _env(lang):
                              autoescape=False, trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
     env.filters["cell"] = lambda v: str(v if v is not None else "").replace("|", "/").replace("\n", " ")
     env.filters["names"] = lambda items, word=",": _join(items, word)
+    env.filters["module_title"] = titlesmod.title         # "onion"|module_title: its title, from module.yaml
     return env
 
 

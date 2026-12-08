@@ -398,6 +398,22 @@ def invites_api(fleet_dir, withdraw=None, key=None):
     return out.get("invites") or []
 
 
+def controllers_api(fleet_dir, remove=None, key=None):
+    """The controllers the control node knows, [{name, words, me, removable}] (GET /api/controllers, as its page lists
+    them); with `remove` that one is removed first (DELETE /api/controllers/NAME: never the controller asking, the
+    control node's own key or the recovery key)."""
+    api, _key = api_for(fleet_dir, key)
+    if remove:
+        status, out = api.call("DELETE", "/api/controllers/%s" % urllib.parse.quote(str(remove), safe=""))
+    else:
+        status, out = api.call("GET", "/api/controllers")
+    if status in (404, 405) and "error" not in out:
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or use its control page (Controllers)")
+    if status != 200:
+        raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    return out.get("controllers") or []
+
+
 def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=None):
     """Add a phone or computer through the control node (POST /api/add, addone.py): what the page's flow
     makes, for the desktop app. A phone that may manage the network gets its one QR code there: the
@@ -446,7 +462,7 @@ def join(fleet_dir, link, name, address=None, key_file=None):
     os.makedirs(os.path.join(fleet_dir, "control"), mode=0o700, exist_ok=True)
     util.write_text(os.path.join(fleet_dir, CA), out["ca"], 0o644)
     api = Api(url, os.path.join(fleet_dir, CA), address)
-    status, got = api.call("POST", "/api/join", {"code": code, "name": name, "key": public})
+    status, got = api.call("POST", "/api/join", {"code": code, "name": name, "key": public, "client": "kiwi-server"})
     if status != 200 or not got.get("name"):
         raise KiwiError(got.get("error") if isinstance(got, dict) and got.get("error") not in (None, "refused") else
                         "the controller invite did not work: it is used, or older than fifteen minutes. Make a new one on the control page (Controllers, Add controller)")

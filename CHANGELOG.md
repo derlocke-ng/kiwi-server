@@ -24,6 +24,76 @@
 - The control page's *Services* says plainly what *Settings* and *Admin page* are; a yes/no setting's "As for
   every machine" says *yes* or *no*, not *True* or *False*.
 
+- **A service is called by its module's title, read from the module** (the word list of 8 Dec 2026). The status
+  page, the start pages, the Machines table, Kiwi Server's lists, the messages, `kiwi-server status`, the list
+  of where a person's data is (Erase) and the English compliance documents no longer keep their own copy of the
+  titles: they read module.yaml, so they cannot drift again. Kept here, by module name, is only what module.yaml
+  does not hold: what a service is for in a few words, the two sites of the downloads app, the control page, and
+  a short name for Kiwi Server's narrow list of settings. Words that change: *Accounts* → *Accounts (Kanidm)*,
+  *Hub* → *Hub (kiwi-framework)*, *Nostr relay* → *Nostr relay (strfry)*, *Backup server* → *Backup server
+  (restic)*, *Photos* → *Photos (Immich)*, *XMPP (public)* → *XMPP*, *Ai* → *Local AI (llama.cpp)*; in Erase
+  *Nextcloud* → *Files (Nextcloud)* and the like; in the compliance documents *Control page* → *Control node
+  (kiwi-server)*. Kiwi Server's list of settings: *VPN client*, *Control node*, *Onion services*, *Local AI*,
+  *Game servers*, *Package and image cache*, *Tor SOCKS proxy*, and *Backup* / *Backup server* / *Tang server* /
+  *Virtual IP* where the new titles gave *restic* twice, *NBDE* and *VRRP*.
+- **The background service on a desktop is the machine agent** (word list, row 13): the desktop's page and Kiwi
+  Server say *Machine agent: version N* and "the machine agent takes the job with its next report"; *Kiwi Agent*
+  is only the app on the desktop. The page's checkbox for a desktop's VPN says *On the VPN*, as Kiwi Server does.
+- **The docs say plainly what happens on the VPN** (the owner, 8 Dec 2026: "VPN peer" in a sentence is
+  "complete non sense"): "puts it on the VPN", "is on the VPN already", "a one-time VPN key", "its WireGuard
+  key". "Peer" stays only where a page explains WireGuard's own config and in the word list.
+
+- **Popup menus on the control page and in the Kiwi Server app** (the owner, 8 Dec 2026: "maybe use a nice popup
+  menu and then ppl can choose what to add"). The + beside the network's name opens one menu of what to add, each
+  entry a drawing, a name and one line, the same list in the same order on both: *Smartphone or PC*, *Machine*,
+  *App* (which machine, then the apps in its settings), *Account*, *Linked network*, *Controller*; each opens the
+  flow that was there. A machine's rarer actions (*Reboot…*, *Power off…*, *Measure the MTU*, *Apply again…*,
+  *Rebuild…*, *Remove…*) moved under its ⋮; *Check now*, *Preview*, *Settings*, and *Apply* while something waits
+  stay in sight. Device, desktop and controller rows have one ⋮ instead of a row of buttons, and so has a desktop's
+  own page. Nothing was taken away and every question before an action stays.
+- **Controllers is one list, on the page and in Kiwi Server** (the owner, 8 Dec 2026: "Add Controllers looks ass,
+  same for In sync"): the controllers, each with its note and a ⋮ with *Remove…* (never this controller, the control
+  node's own key or the recovery key), *Add controller…* in the heading line, the controller invites not used yet
+  under *Invites* with ⋮ *Revoke…*, and the kind of the keys under it. Kiwi Server lists them through the control node
+  (`kiwi-server control controllers NETWORK [--remove NAME]`, GET and DELETE `/api/controllers`); its *Network data*
+  says where the network data is kept (*Change…*) and has *Sync now* and *Compare…* in its header, in place of the
+  groups *Add controller* and *In sync*. The page folds the steps of *Lost controller*; a step under way stays open.
+  Then in libadwaita's way, on both: each group's header holds its title, its ⓘ and its buttons; each controller row
+  says what it is (Kiwi Server on a computer, the Kiwi app on a phone, the control node, the recovery key; the control
+  node notes it at the join, `client` in `POST /api/controller/join`), *this controller* is a tag; *Controller
+  invites*, *Controller keys* (*Rekey to hybrid…*), *Kept on*, *Sync* and *SSH CA* (*Create…*) are rows.
+- **No "from the command line" in the Kiwi Server app**: a machine whose name does not resolve gets *Apply over IP
+  address…* (`apply --ssh`), and a secret store that does not open offers *Open with recovery key…*
+  (`secrets unlock --identity -`, a new form of `--identity` that reads the key from stdin, so it is never written
+  to a file). The control page offers *Apply over IP address* too; it had the recovery key already (*A new password
+  with the recovery key*).
+
+- **A master keeps its route of the mesh when its VPN server restarts** (kiwi-stack 0.9.50, kiwi-modules 0.159.0).
+  On a master the proxy and DNS live in the VPN server's network namespace; a restart of the VPN server alone (by
+  an apply, by hand, after a crash, by an update of its image) took the host's route of the mesh with it, and the
+  master reached no machine of the mesh and could not report to the control node until the next start of the whole
+  stack (lab, 8 Dec 2026: three hours on gate). The route is set again after an apply's restarts, after held
+  restarts, and by the VPN server's own unit after each of its starts (`kiwi-stack mesh-route`; on a node the VPN
+  client's unit). Also: a restart noted for a part taken off the machine since is dropped; before, the control
+  node's proxy restarted at every apply. Tried in the lab on gate: the VPN server restarted by hand and killed, the
+  route stayed and its reports to the control node went on.
+- **Apply of the control node's own machine is not done three more times.** It applies itself detached and says
+  so instead of *applied*, so the control node kept it among the applies that wait and applied it again after
+  the next three looks (each restarting its proxy), then wrote "gave up applying … by itself" into the audit log.
+  Found in the lab on 8 Dec 2026.
+- **Add machine and install media from Kiwi** (the Android app): the control page's *Add machine* as JSON, on the
+  page's own functions. `GET /api/machines/add` gives every kind and install method with the fields of its form;
+  `POST /api/machines/add` does what that form does (a node with install media, the starter stick with its setup
+  code, a running Debian machine or board with its login's password, a bare machine, a board's disk image, a master
+  at netcup or elsewhere, a standby master, a desktop, a router), with `{error, wrong: {field: why}}` and 409 for a
+  taken name. Beside it `POST /api/machines/take-in`, `POST /api/machines/adopt` and `POST /api/routers`; a password
+  goes only to its job's input. A login at the hosting provider for a running network: `POST
+  /api/hosters/{provider}/login` and its state with the account's servers. Install media for a controller: `GET
+  /api/machines/{name}/media` and `/api/desktops/{name}/media` stream the file with its SHA-256 and `Range` (a phone
+  goes on where a download broke off), each download in the audit log; `?info=1` says whether they are there or
+  being made; `POST` makes or removes them. A desktop's install settings: `GET` and `PUT
+  /api/desktops/{name}/install`. `/api/steps` and `/api/machines` say each machine's install media; a `desk-build`
+  sent to `POST /api/jobs` is made with its enrolment code, as the desktop's page makes it.
 - **"Changes not applied yet" names only what is.** A machine is listed when what the network says for it
   (its settings and files, its data disks, its post script, what other machines give it) is another than at its
   last apply. A newer kiwi-server alone (its library, kiwi-stack, the role's steps, the control page's image of this

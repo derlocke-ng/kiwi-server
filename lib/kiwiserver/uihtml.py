@@ -436,9 +436,12 @@ def setting(r, ctx):
             ' inputmode="numeric"' if f["type"] == "int" else "")
         clear = ('<label class="adw-check"><input type="checkbox" name="clear:%s" value="1"> Remove it</label>' % esc(f["name"])
                  if f["kind"] == "password" and f.get("set") else "")
+        # (empty and not being typed in: the title in the row and the inherited value as a dim hint at its end, as
+        # Kiwi Server's AdwEntryRow with its hint label; typed in: the title small above the text)
+        hint = ('<span class="adw-ehint caption dim">%s</span>' % esc(f["hint"])) if f["hint"] else ""
         return ('<div class="adw-row adw-entry adw-set"%s><label class="adw-rt"><span class="adw-elabel">%s</span>'
-                '<input name="%s" value="%s" placeholder="%s"%s>%s</label><span class="adw-rs">%s%s</span></div>' % (
-                    mark, esc(r["title"]), esc(name), esc(f["value"]), esc(f["hint"]), extra, error, clear, tail))
+                '<input name="%s" value="%s" placeholder="%s"%s>%s</label><span class="adw-rs">%s%s%s</span></div>' % (
+                    mark, esc(r["title"]), esc(name), esc(f["value"]), esc(f["hint"]) or " ", extra, error, hint, clear, tail))
     if f["kind"] == "switch":
         return ('<label class="adw-row adw-set"%s><span class="adw-rt"><span class="title">%s</span>%s</span><span class="adw-rs">%s'
                 '<input type="hidden" name="%s" value="%s"><input class="adw-sw" type="checkbox" role="switch" name="%s" '
@@ -796,9 +799,13 @@ header.hb h1{font-size:1em;font-weight:700}.hb-t small{font-size:smaller;opacity
 .adw-spages{min-width:0}.adw-spage[hidden]{display:none}.adw-spage .boxed-list>*+*{border-top:1px solid var(--adw-shade)}
 .adw-sbar{grid-column:1/-1;position:sticky;bottom:0;display:flex;gap:12px;align-items:center;justify-content:flex-end;padding:12px 0;margin-top:18px;
 background:var(--adw-bg);border-top:1px solid var(--adw-shade)}.adw-sbar>span{flex:1}
-.adw-set .adw-rs{gap:6px}.adw-set select.adw-combo{max-width:260px;width:auto;margin:0}
+label.adw-set,label.adw-set .title,.adw-set summary .title{font-weight:400}.adw-set .adw-rs{gap:6px}.adw-set select.adw-combo{max-width:260px;width:auto;margin:0}
 .adw-set textarea{width:100%;box-sizing:border-box;font-family:monospace;margin:6px 0}
 .adw-entry.adw-set{flex-direction:row;align-items:center}.adw-entry.adw-set>.adw-rt{display:flex;flex-direction:column;flex:1;min-width:0;cursor:text}
+.adw-entry.adw-set>.adw-rt{position:relative}.adw-ehint{max-width:28ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.adw-entry.adw-set:not(:focus-within):has(input:placeholder-shown) .adw-elabel{font-size:inherit;opacity:.55;margin:0}
+.adw-entry.adw-set:not(:focus-within):has(input:placeholder-shown) input{position:absolute;opacity:0;height:1px;min-height:0;margin:0}
+.adw-entry.adw-set:focus-within .adw-ehint,.adw-entry.adw-set:has(input:not(:placeholder-shown)) .adw-ehint{display:none}
 .adw-entry.adw-set input{width:100%;border:0;color:inherit;font:inherit;font-weight:400}.adw-entry.adw-set .adw-elabel{font-weight:400}.adw-set .subtitle.error{color:var(--adw-error)}
 input.adw-sw{appearance:none;-webkit-appearance:none;width:48px;min-width:48px;height:26px;margin:0;border-radius:14px;position:relative;cursor:pointer;
 background:color-mix(in srgb,currentColor 15%,transparent);transition:background .2s}

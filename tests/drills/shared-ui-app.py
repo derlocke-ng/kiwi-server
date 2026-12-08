@@ -98,6 +98,10 @@ def script(win):
         name = "%s-%s" % (n, {"unlock": "nbde", "activity": "audit-log", "modules": "sources"}.get(key, key))
         yield from shot(name, win)
         whole(name, win.pages.get_visible_child())
+    for name, scope in (("17-settings", "defaults"), ("18-machine-settings", "quince")):     # Settings: its sections, Machine
+        win.open_settings(scope, "base:Machine")
+        yield from settled(1500)
+        yield from shot(name, win)
 
 
 shots["script"] = script

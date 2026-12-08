@@ -21,7 +21,7 @@ tour = runpy.run_path(os.path.join(HERE, "page-tour.py"), run_name="page_tour")
 PLACES = (("home", "/"), ("controllers", "/controllers"), ("machine", "/hosts/quince"), ("find", "/find?q=back"),
           ("lost", "/controllers/lost"), ("help", "/help"), ("machines", "/machines"),
           ("services", "/services"), ("backups", "/backups"), ("recovery", "/recovery"), ("nbde", "/unlock"), ("devices", "/devices"),
-          ("audit-log", "/activity"), ("sources", "/modules"))
+          ("audit-log", "/activity"), ("sources", "/modules"), ("settings", "/settings"), ("machine-settings", "/hosts/quince/settings"))
 tour["main"].__globals__["PAGES"] = PLACES
 # the made-up control node's controllers and open invites, the same as Kiwi Server's stand-in answers (madeup.py)
 madeup = sys.modules["madeup"]
@@ -29,6 +29,18 @@ from kiwiserver import control as controlmod  # noqa: E402
 controlmod.Control.controllers = lambda self: [(n, "") for n in madeup.CONTROLLERS]
 controlmod.Control.controller_kinds = lambda self: dict(madeup.CONTROLLER_KINDS)
 controlmod.Control.invites_out = lambda self: madeup.open_invites()
+
+
+def made_up_settings(self, host=None):
+    """Settings of the made-up network's fleet file (madeup.fleet_yaml), as Kiwi Server's stand-in opens it."""
+    from kiwiserver import form as formmod
+    schema = self.schema()
+    doc = formmod.Doc.parse(madeup.fleet_yaml())
+    doc.block(host)
+    return {"host": host, "groups": formmod.groups(schema, schema.get("targets") or {}, doc, host)}
+
+
+controlmod.Control.settings = made_up_settings
 raw = os.path.join(out, "raw-" + tag)
 tour["main"].__globals__["sys"].argv = [sys.argv[0], raw]
 tour["main"]()

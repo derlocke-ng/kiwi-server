@@ -1394,3 +1394,218 @@ def find(index, text, most=40):
                           order.index(kind) if kind in order else 9, name), kind, title, where, do))
     hits.sort(key=lambda h: h[0])
     return [h[1:] for h in hits[:most]]
+
+
+# ---- Settings: a machine's, and those for every machine (form.groups) ----
+# Kiwi Server's settings: a list of sections beside the section one looks at (GtkListBox and GtkStack): the machine
+# itself (Machine, Role, LAN, OS updates, … Advanced), then its apps (Add or remove…, one section per app it runs).
+INSTALL_PATHS = (["target"], ["disk"], ["mounts"], ["install", "on_done"], ["locale"], ["keyboard"])
+APP_CATEGORIES = (("productivity", "Productivity"), ("storage", "Storage"), ("network", "Network"),
+                  ("security", "Security"), ("gaming", "Gaming"), ("core", "Core"), ("system", "System"))
+EXPOSURE_DESC = ("On the VPN always. Over Tor: an onion service. From the Internet: a public name whose DNS record points "
+                 "at the master; Apply the master, then this machine.")
+
+
+def setting(f, host=None, typed=None, wrong=None):
+    """A field of form.groups as a row of Settings: `field` says what is typed or chosen in it, and what counts when
+    nothing is (the inherited value, as a hint)."""
+    from . import form as formmod
+    typed, wrong, t = typed or {}, wrong or {}, f["type"]
+    here = host is not None
+    inh = formmod.to_text(t, f.get("inherited")) if not f.get("secret") else ""
+    if f.get("open") == "tor":                                  # (an onion service: on or off, nothing inherited)
+        kind, value = "switch", bool(f["value"]) if f["name"] not in typed else typed[f["name"]] == "yes"
+    elif f.get("secret"):
+        kind, value = "password", ""
+    elif t == "bool" and not here:
+        kind = "switch"
+        value = (typed[f["name"]] == "yes") if f["name"] in typed else bool(f["value"] if f["value"] is not None else f.get("inherited"))
+    elif t in ("bool", "enum"):
+        kind = "choice"
+        value = typed.get(f["name"], ("yes" if f["value"] else "no") if t == "bool" and f["value"] is not None
+                          else "" if f["value"] is None and here else str(f["value"] if f["value"] is not None else f.get("inherited") or ""))
+    elif t in ("text", "lines", "map", "object"):
+        kind, value = "text", typed.get(f["name"], formmod.to_text(t, f["value"]))
+    else:
+        kind, value = "entry", typed.get(f["name"], formmod.to_text(t, f["value"]))
+    options = [{"value": o["value"], "label": o["label"]} for o in f.get("options") or []]
+    if t == "bool" and kind == "choice":
+        options = [{"value": "yes", "label": "On"}, {"value": "no", "label": "Off"}]
+    if kind == "choice" and not here and value == "":     # (nothing set and nothing built in: sent back as it is)
+        options = [{"value": "", "label": "Not set"}] + options
+    if kind == "choice" and here:       # (Kiwi Server's ComboRow: the first choice is what every machine has)
+        usual = ("on" if f.get("inherited") else "off") if t == "bool" else inh
+        options = [{"value": "", "label": "Every machine: %s" % usual if usual else "Every machine"}] + options
+    hint = ""
+    if f.get("secret"):
+        hint = "set; empty keeps it" if f.get("set") else "set for every machine; empty keeps it" if f.get("inherited_set") else ""
+    elif kind in ("entry", "text") and here and inh:
+        hint = "every machine: %s" % inh.replace("\n", " · ")
+    elif kind in ("entry", "text") and f.get("placeholder"):
+        hint = "e.g. %s" % f["placeholder"]
+    elif kind in ("entry", "text") and inh:
+        hint = inh.replace("\n", " · ")
+    more = [button("Disks it has…", "disks:" + host, "flat")] if host and f["name"] == "mounts" else []
+    return row(f["label"], mark=("setting", f["name"]), buttons=more, field={
+        "name": f["name"], "kind": kind, "type": t, "value": value, "hint": hint, "help": f.get("help") or "",
+        "options": options, "choices": [o["value"] for o in f.get("options") or []], "set": bool(f.get("set")), "secret": bool(f.get("secret")), "error": wrong.get(f["name"], ""),
+        "path": list(f["path"]), "default": f.get("default"), "placeholder": f.get("placeholder") or "",
+        "doc": f.get("doc") or "", "open": f.get("open") or "",
+        # a switch turned off sends "no"; one that is off because nothing sets it sends nothing, and stays so
+        "off": "no" if kind == "switch" and (value or f.get("value") is not None) else ""})
+
+
+def _sets(r):
+    return r.get("field", {}).get("set") or any(_sets(x) for x in r.get("expand") or [])
+
+
+def settings(found, host=None, only=False, typed=None, wrong=None, extras=None):
+    """Settings of one machine (`host`) or for every machine (None), from form.groups: Kiwi Server's sections, each with
+    its groups of setting rows. `only`: only what the machine sets itself (the others hidden, as Kiwi Server's tick at
+    the list's foot). `extras`: {"status": address of the status page, "games": of the game page} for Notifications."""
+    from . import machtable as mt
+    extras, here = extras or {}, host is not None
+    by_id = {g["id"]: g for g in found}
+    fields = {f["name"]: f for g in found for f in g["fields"]}
+    role_f = fields.get("role") or {}
+    role_name = str(role_f.get("value") or role_f.get("inherited") or "bare")
+    rows_of = lambda fs: [setting(f, host, typed, wrong) for f in fs]       # noqa: E731
+    items, advanced = [{"heading": "This machine" if here else "Every machine"}], []
+
+    def base(g):
+        title = g["title"]
+        key = g["fields"][0]["path"][0] if g["fields"] else ""
+        if title == "Machine":
+            later = [f for f in g["fields"] if list(f["path"]) in INSTALL_PATHS]
+            rows = rows_of([f for f in g["fields"] if f not in later])
+            if later:
+                rows.append(row("For its next install", "Operating system, disks, keyboard and language", expand=rows_of(later)))
+        else:
+            rows = rows_of(g["fields"])
+        if key == "notify" and not here:
+            rows.append(row("Send test notification", button_row=True, go="tell-test", icon=["mail-send-symbolic", "", ""]))
+            for label, k in (("Open the status page", "status"), ("Open the game page", "games")):
+                if extras.get(k):
+                    rows.append(row(label, button_row=True, go=extras[k], link=True))
+        return key, group(SECTION_LABELS.get(key, title) if key in ADVANCED_SECTIONS else title, rows)
+
+    role_groups = [g for g in found if g["kind"] == "role" and g["id"] != "role"]
+    what = by_id.get("role") or {"fields": []}
+    preset = [f for f in what["fields"] if f["name"].endswith(".preset")]
+    modules = next((f for f in what["fields"] if f["type"] == "modules"), None)
+    for g in found:
+        if g["kind"] != "base":
+            continue
+        key, part = base(g)
+        if key in ADVANCED_SECTIONS:
+            advanced.append(part)
+            continue
+        items.append({"key": g["id"], "title": g["title"], "parts": [part]})
+        if g["title"] == "Machine" and (role_groups or preset):     # the role right after Machine, as in Kiwi Server
+            parts = []
+            for i, rg in enumerate(role_groups or [{"title": "", "help": "", "fields": []}]):
+                rows = rows_of((preset if i == 0 else []) + [f for f in rg["fields"] if not f["name"].endswith(".preset")])
+                if i == 0:
+                    parts.append(group(mt.kind(role_name) if role_name in mt.KIND else rg["title"], rows, info=rg.get("help") or "",
+                                       link="roles/%s/role.yaml" % role_name))
+                else:
+                    parts.append(group(rg["title"], rows))
+            items.append({"key": "role", "title": "Role", "parts": parts})
+    if advanced:
+        items.append({"key": "base:Advanced", "title": "Advanced", "parts": advanced})
+    if not here:                    # what the control page's Settings for every machine has under them
+        items.append({"key": "base:Documents", "title": "Documents for audits", "parts": [{"kind": "slot", "name": "documents",
+                                                                                         "title": "Documents for audits"}]})
+    if modules:
+        items.append({"heading": "Its apps"})
+        kinds, by = dict(APP_CATEGORIES), {}
+        for o in sorted(modules["options"], key=lambda o: (o["label"] or o["value"]).lower()):
+            by.setdefault(o.get("category") if o.get("category") in kinds else "", []).append(o)
+        cats = [{"title": kinds.get(k, "Others"), "apps": by[k]} for k in [k for k, _w in APP_CATEGORIES] + [""] if by.get(k)]
+        picked = typed.get(modules["name"]) if typed and modules["name"] in typed else None
+        items.append({"key": "parts", "title": "Add or remove…", "parts": [{
+            "kind": "apps", "name": modules["name"], "set": bool(modules.get("set")), "categories": cats,
+            "on": picked if picked is not None else [o["value"] for o in modules["options"] if o["on"]],
+            "title": "Add or remove apps", "desc": "What runs on %s. An app that is on has its own entry in the list on the "
+                                                  "left; one that another app needs comes along by itself. Save, then Apply "
+                                                  "brings the change to the machine." % ("it" if here else "every machine that "
+                                                                                       "does not choose its own")}]})
+        for g in found:
+            if g.get("kind") != "module":
+                continue
+            m = g["module"]
+            opened = [f for f in g["fields"] if f.get("open")]
+            shown = [f for f in g["fields"] if not f.get("open")]
+            usual = [f for f in shown if not f.get("more")]
+            more = [f for f in shown if f.get("more")]
+            rows = rows_of(usual)
+            if more:
+                rows.append(row("More", "Container images, versions and what is seldom changed", expand=rows_of(more)))
+            if not shown:
+                rows.append(row("No settings", "On or off, nothing else."))
+            parts = [group(g["title"], rows, info=g.get("help") or "", link="modules/%s/module.yaml" % m)]
+            if opened:
+                parts.append(group("Exposure", rows_of(opened), desc=EXPOSURE_DESC, key="open:" + m))
+            product = mt.product_name(m, g["title"])
+            items.append({"key": "mod:" + m, "title": product, "tip": g["title"] if product != g["title"] else "",
+                          "module": m, "off": bool(g.get("off")), "parts": parts})
+    said = ""
+    if only:                        # only what it sets itself: the rest, and what is then empty, hidden
+        kept = []
+        for it in items:
+            if it.get("heading") or it.get("key") == "parts":
+                kept.append(it if it.get("heading") or (it["parts"][0]["set"]) else None)
+                continue
+            parts = []
+            for p in it["parts"]:
+                if p["kind"] == "group":
+                    rows = [dict(r, expand=[x for x in r["expand"] if _sets(x)]) if r.get("expand") else r
+                            for r in p["rows"] if _sets(r)]
+                    if rows:
+                        parts.append(dict(p, rows=rows))
+            if parts and not it.get("off"):
+                kept.append(dict(it, parts=parts))
+        kept = [it for it in kept if it is not None]
+        out = []
+        for i, it in enumerate(kept):       # a heading with nothing left under it goes too
+            if it.get("heading") and (i + 1 == len(kept) or kept[i + 1].get("heading")):
+                continue
+            out.append(it)
+        if any(not it.get("heading") for it in out):
+            items = out
+        else:
+            only, said = False, "%s sets nothing itself: all of it is as for every machine." % host
+    at = ""
+    for it in items if wrong else ():      # what was wrong is shown: its section open
+        if any((r.get("field") or {}).get("name") in wrong or any((x.get("field") or {}).get("name") in wrong for x in r.get("expand") or [])
+               for p in it.get("parts") or [] for r in p.get("rows") or []):
+            at = it["key"]
+            break
+    pages = {"kind": "pages", "items": items, "said": said, "at": at,
+             "only": {"label": "Only what %s sets itself" % host, "on": bool(only),
+                      "do": "/hosts/%s?tab=settings%s" % (host, "" if only else "&only=set")} if here else None,
+             "buttons": [button("Save", "settings-save:" + (host or ""), "suggested"),
+                         button("Save and apply", "settings-apply:" + (host or ""))]}
+    return {"key": "settings", "title": "Settings of %s" % host if here else "Settings", "sub": "", "parts": [pages]}
+
+
+def settings_saved(host, saved, running, error=""):
+    """What the page says after Save: saved, and what brings it to the machines; Apply is the call to action only then,
+    and only where a machine is set up (owner, 8 Dec 2026: Apply only when something waits)."""
+    if error:
+        return [group("", [row(error, icon=["dialog-warning-symbolic", "bad", ""], lines=0)], where="page")]
+    if saved == "0":
+        return [group("", [row("Nothing was changed.", icon=["dialog-information-symbolic", "dim", ""])], where="page")]
+    if saved != "1":
+        return []
+    ok = ["emblem-ok-symbolic", "ok", ""]
+    if host and running:
+        r = row("Saved. Apply brings it to %s." % host, icon=ok, buttons=[button("Apply", "apply:" + host, "suggested")])
+    elif host:
+        r = row("Saved. The machine gets it when it is set up.", icon=ok)
+    elif running:
+        r = row("Saved. Update network brings it to every machine.", icon=ok,
+                buttons=[button("Update network", "update-all", "suggested")])
+    else:
+        r = row("Saved. Every machine gets it when it is set up.", icon=ok)
+    return [group("", [r], where="page")]

@@ -4920,11 +4920,53 @@ def make_app(control: Control):
             groups, error = [], error or str(e)
         # Apply reaches a machine that is set up; one that is not gets its settings with its first step
         running = [n for n, h in rows.items() if (h.get("phase") or "") not in FRESH and host in (None, n)]
+        if not classic(request):
+            return shared_settings(request, host, groups, typed, wrong, error, running, documents_error)
         return page("settings.html", request, "/machines" if host else "/settings", host=host, groups=groups, typed=typed or {}, wrong=wrong or {},
                     error=error, touched=list(touched), running=running, saved=request.query_params.get("saved"),
                     only=bool(host) and request.query_params.get("only") == "set",
                     open=[g["id"] for g in groups if any(f["name"] in touched for f in g["fields"])],
                     same="as inherited" if host else "the usual", documents_error=documents_error)
+
+    DOCUMENTS = ("Drafts of what an audit asks for, written from what the network knows: the technical and organisational "
+                 "measures, the record of processing, the crypto and backup concepts, an outline of a Verfahrensdokumentation "
+                 "(GoBD), and the machines with their apps. Your data protection officer, tax advisor or security officer "
+                 "checks them and fills in the blanks. They hold no password, key or address.")
+
+    def shared_settings(request, host, groups, typed, wrong, error, running, documents_error):
+        """Settings from kiwiserver.ui: Kiwi Server's sections beside the one looked at, in one form whose Save and Save
+        and apply post to the same handler as before (settings_save); a machine's with its hero and view switcher."""
+        net = page_net()[0]
+        if host is not None and not any(x["name"] == host for x in net["machines"]):
+            return RedirectResponse("/machines", status_code=303)
+        play = ((control.fleet_info() or {}).get("play") or {}).get("site")
+        place = uimod.settings(groups, host, only=bool(host) and request.query_params.get("only") == "set", typed=typed,
+                               wrong=wrong, extras={"status": "/status", "games": "https://%s/play/" % play if play else ""})
+        place["parts"][0]["at"] = place["parts"][0].get("at") or request.query_params.get("section") or ""
+        tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
+
+        def documents(_p):
+            bad = ('<div class="adw-row"><span class="adw-ricon bad">%s</span><span class="adw-rt"><span class="title">%s</span></span></div>'
+                   % (uihtml.theme_icon("dialog-warning-symbolic"), markupsafe.escape(documents_error))) if documents_error else ""
+            return slot_group({"title": "Documents for audits"}, (
+                '<div class="boxed-list">%s<div class="adw-row"><span class="adw-rt"><span class="subtitle">%s</span></span></div>'
+                '<label class="adw-row adw-set"><span class="adw-rt"><span class="title">Language</span></span><span class="adw-rs">'
+                '<select class="adw-combo" name="lang" form="ksdocs"><option value="de" selected>Deutsch</option><option value="en">English'
+                '</option></select></span></label></div><div><button class="adw-btn pill" form="ksdocs">Download…</button></div>'
+                % (bad, markupsafe.escape(DOCUMENTS))))
+        said = uimod.settings_saved(host, request.query_params.get("saved"), bool(running), error or "")
+        if not groups:                      # (nothing could be read: what went wrong, and no empty form)
+            place = dict(place, parts=[])
+        ctx = PageCtx(request, net, {"documents": documents}, "/hosts/%s/settings" % host if host else "/settings")
+        body = uihtml.draw(said + place["parts"], ctx) + markupsafe.Markup(
+            '<form id="ksdocs" method="get" action="/settings/documents.zip"></form>' if host is None else "")
+        if host:
+            m = uimod.machine_place(net, host, "settings")
+            to = {"overview": "/hosts/%s" % host, "settings": "/hosts/%s/settings" % host}
+            body = uihtml.hero(m["hero"]) + uihtml.view_switcher(
+                m["tabs"], "settings", lambda t: to.get(t["key"]) or "/hosts/%s?tab=%s" % (host, t["key"])) + body
+            place = dict(place, title=host, sub=m["sub"], back=m["back"])
+        return page("ui.html", request, "/machines" if host else "/settings", adw=True, place=place, body=body, said="")
 
     def settings_change(host, groups, typed, secrets, u, apply=False):
         """Values against the form's fields (form.changes): only what changed is written; with `apply`,
@@ -6684,14 +6726,17 @@ def make_app(control: Control):
                 where, _q, query = do.partition("?")
                 q = dict(x.partition("=")[::2] for x in query.split("&") if x)
                 bits = where.strip("/").split("/")
+                keep = "&".join("%s=%s" % (k, v) for k, v in q.items() if k in ("section", "only"))
                 if bits[0] == "hosts" and len(bits) == 2 and q.get("tab") == "settings":
-                    return {"href": "/hosts/%s/settings" % bits[1]}
+                    return {"href": "/hosts/%s/settings%s" % (bits[1], "?" + keep if keep else "")}
                 if bits == ["settings"]:
-                    return {"href": "/settings"}
+                    return {"href": "/settings%s" % ("?" + keep if keep else "")}
                 return {"href": do}
             verb, _c, rest = do.partition(":")
             if verb == "copy":
                 return {"copy": rest}
+            if verb in ("settings-save", "settings-apply"):     # (one form, its two buttons: then= says which)
+                return {"post": "/hosts/%s/settings" % rest if rest else "/settings"}
             host = rest.split(":")[-1] if rest else ""
             run = lambda action, h=host, **more: {"post": "/run", "fields": dict({"action": action, "host": h}, **more)}  # noqa: E731
             if verb == "run":
@@ -6743,7 +6788,8 @@ def make_app(control: Control):
                 "desk-code": {"post": "/devices/computer-join", "fields": {"name": host}},
                 "desk-remove": {"post": "/desktops/%s/remove" % host}, "move-gone": {"href": "/hosts/%s?tab=services#move" % host},
                 "ring": {"post": "/run", "fields": {"action": "ring-" + rest.split(":")[0], "module": host}},
-                "ticked": {"post": "/run-many", "fields": {"action": rest}}}
+                "ticked": {"post": "/run-many", "fields": {"action": rest}},
+                "tell-test": {"post": "/run", "fields": {"action": "tell-test"}}, "disks": {"href": "/hosts/%s/disks" % host}}
             return table.get(verb)
         return act
 

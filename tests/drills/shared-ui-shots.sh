@@ -86,7 +86,8 @@ PAIRS = (("01-home", "01-page-home"), ("02-controllers", "02-page-controllers"),
          ("02-controllers-whole", "02-page-controllers"), ("09-machines-whole", "07-page-machines"),
          ("10-services-whole", "08-page-services"), ("12-recovery", "10-page-recovery"), ("13-nbde", "11-page-nbde"),
          ("14-devices", "12-page-devices"), ("12-recovery-whole", "10-page-recovery"), ("13-nbde-whole", "11-page-nbde"),
-         ("14-devices-whole", "12-page-devices"), ("15-audit-log", "13-page-audit-log"), ("16-sources", "14-page-sources"))
+         ("14-devices-whole", "12-page-devices"), ("15-audit-log", "13-page-audit-log"), ("16-sources", "14-page-sources"),
+         ("17-settings", "15-page-settings"), ("18-machine-settings", "16-page-machine-settings"))
 for n, (a, b) in enumerate(PAIRS, 1):
     pa, pb = os.path.join(out, "app", a + ".png"), os.path.join(out, "page-whole" if a.endswith("-whole") else "page", b + ".png")
     if not (os.path.exists(pa) and os.path.exists(pb)):

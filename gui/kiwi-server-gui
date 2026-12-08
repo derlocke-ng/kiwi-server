@@ -574,9 +574,7 @@ class Form:
             return
         self.doc.set(self.scope, field["path"], value)
         self.win.mark_dirty()
-        if field["path"] == ("target",):
-            GLib.idle_add(self.rebuild)
-        elif field["path"] == ("role",) or (len(field["path"]) == 2 and field["path"][1] in ("modules", "preset")):
+        if tuple(field["path"]) in (("target",), ("role",)) or (len(field["path"]) == 2 and field["path"][1] in ("modules", "preset")):
             self.rebuild_role_group()
 
     def role_name(self):
@@ -946,55 +944,89 @@ class Form:
 
     # ---- assembly ----
     def build(self):
+        """The sections and their groups as kiwiserver.ui says them (ui.settings, from form.groups: the control page's
+        Settings draws the same place); each setting with this window's own row (row_for: it writes into the document
+        as it is typed), Add or remove…, Exposure and Documents for audits with theirs."""
         self.loading = True
-        target = self.effective_target()
-        advanced = []
-        # two lists: the machine itself (Machine, its role, LAN, Updates, NBDE, Advanced: the page's groups),
-        # then its parts with the way to add one (rebuild_role_group)
-        self.heading("This machine" if self.scope != "defaults" else "Every machine")
-        for title, fields in BASE_GROUPS:
-            key = base_key(fields)
-            if self.scope != "defaults" and target not in SECTION_TARGETS.get(title, (target,)):
+        from kiwiserver import form as formmod
+        host = None if self.scope == "defaults" else self.scope
+        schema = {"roles": self.roles, "modules": list(self.win.module_schemas.values())}
+        data = self.doc.data
+        if host is not None and host not in (data.get("hosts") or {}):     # (a standby master: listed, not in the file)
+            data = dict(data, hosts=dict(data.get("hosts") or {}, **{host: {}}))
+        try:
+            found = formmod.groups(schema, list(self.targets), data, host)
+        except Exception as e:              # (a fleet file the form cannot read: said, the rest of the window works)
+            found = []
+            self.win.toast("Settings could not be read: %s" % e)
+        control = self.win.control_host()
+        status = "https://control.%s/status" % ((self.win.status.get(control) or {}).get("hostname") or control) if control else ""
+        play = ((getattr(self.win, "fleet_info", None) or {}).get("play") or {}).get("site")
+        place = uimod.settings(found, host, extras={"status": status, "games": "https://%s/play/" % play if play else ""})
+        for it in place["parts"][0]["items"]:
+            if it.get("heading"):
+                self.heading(it["heading"])
                 continue
-            shown = [f for f in fields if self.visible(f)]
-            if not shown:
+            if it.get("off"):               # (an app that is not on: its section comes when it is switched on)
                 continue
-            g = Adw.PreferencesGroup(title=SECTION_LABELS.get(key, title) if key in ADVANCED_SECTIONS else title)
-            later = [f for f in shown if key == "hostname" and tuple(f["path"]) in INSTALL_FIELDS]
-            for f in shown:
-                if f not in later:
-                    g.add(self.row_for(f))
-            if later:
-                g.add(self.folded("For its next install", "Operating system, disks, keyboard and language", later))
-            if key == "notify" and self.scope == "defaults":
-                test = Adw.ButtonRow(title="Send test notification", start_icon_name="mail-send-symbolic")
-                test.connect("activated", lambda *_: self.test_message())
-                g.add(test)
-                control = self.win.control_host()
-                if control:     # what everyone on the network sees without a login, as the page says there
-                    host = (self.win.status.get(control) or {}).get("hostname") or control
-                    status = Adw.ButtonRow(title="Open the status page", end_icon_name="adw-external-link-symbolic")
-                    status.connect("activated", lambda *_, h=host: Gtk.UriLauncher.new(
-                        "https://control.%s/status" % h).launch(self.win, None, None))
-                    g.add(status)
-                    play = (getattr(self.win, "fleet_info", None) or {}).get("play") or {}
-                    if play.get("site"):    # where the people of its group start and stop the game servers
-                        games = Adw.ButtonRow(title="Open the game page", end_icon_name="adw-external-link-symbolic")
-                        games.connect("activated", lambda *_, site=play["site"]: Gtk.UriLauncher.new(
-                            "https://%s/play/" % site).launch(self.win, None, None))
-                        g.add(games)
-            if key in ADVANCED_SECTIONS:
-                advanced.append(g)
-                continue
-            self.section("base:" + title, title, [g])
-        if advanced:
-            self.section("base:Advanced", "Advanced", advanced)
-        if self.scope == "defaults":        # what the control page's Settings for every machine has below them
-            self.section("base:Documents", "Documents for audits", [self.documents_group()])
-        self.rebuild_role_group()
+            row, _page = self.section(it["key"], it["title"], self.model_groups(it["parts"], it.get("module")))
+            if it.get("tip"):
+                row.set_tooltip_text(it["tip"])
         self.loading = False
         self.select(getattr(self.win, "settings_section", None))
         self.show_only()
+
+    def model_groups(self, parts, module=None):
+        """The widgets of a section's parts (ui.settings)."""
+        name = self.role_name()
+        role = next((r for r in self.roles if r["name"] == name), None)
+        out = []
+        for p in parts:
+            if p["kind"] == "apps":
+                if role:
+                    out += self.parts_groups(role, name)
+            elif p["kind"] == "slot" and p["name"] == "documents":
+                out.append(self.documents_group())
+            elif p["kind"] == "group" and (p.get("key") or "").startswith("open:"):
+                g = self.open_group(role, name, module, self.win.module_schemas.get(module) or {}) if role and module else None
+                if g is not None:
+                    out.append(g)
+            elif p["kind"] == "group":
+                g = Adw.PreferencesGroup(title=p.get("title") or "", description=p.get("desc") or None)
+                if p.get("info"):
+                    g.set_header_suffix(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
+                for r in p["rows"]:
+                    w = self.model_row(r)
+                    if w is not None:
+                        g.add(w)
+                out.append(g)
+        return out
+
+    def model_row(self, r):
+        f = r.get("field")
+        if f:
+            path = tuple(f["path"])
+            doc = f.get("doc") or ("modules/%s/module.yaml" % path[1] if len(path) == 3 and path[0] == self.role_name()
+                                   else "roles/%s/role.yaml" % path[0] if len(path) == 2 and path[0] == self.role_name()
+                                   else "docs/fleet.md")
+            return self.row_for(dict(path=path, type=f["type"], label=r["title"], help=f.get("help") or "",
+                                     options=list(f.get("choices") or []), default=f.get("default"),
+                                     placeholder=f.get("placeholder") or "", doc=doc))
+        if r.get("expand"):
+            return self.folded(r["title"], r.get("sub") or "", [w for w in (self.model_row(x) for x in r["expand"]) if w is not None],
+                               settings=True)
+        if r.get("button_row"):
+            go = r.get("go") or ""
+            if go == "tell-test":
+                b = Adw.ButtonRow(title=r["title"], start_icon_name="mail-send-symbolic")
+                b.connect("activated", lambda *_: self.test_message())
+                return b
+            if go.startswith("https://"):
+                b = Adw.ButtonRow(title=r["title"], end_icon_name="adw-external-link-symbolic")
+                b.connect("activated", lambda *_, u=go: Gtk.UriLauncher.new(u).launch(self.win, None, None))
+                return b
+            return None
+        return Adw.ActionRow(title=r["title"], subtitle=r.get("sub") or "")
 
     def test_message(self):
         """One message on every channel that is set, as the control page's button does (saved first:
@@ -1265,86 +1297,16 @@ class Form:
         return f
 
     def rebuild_role_group(self):
-        """The role's page and one page per module, after Machine in the sidebar."""
-        current = self.stack.get_visible_child_name()
-        for row, page in self.role_parts:
-            self.side.remove(row)
-            if page is not None:
-                self.stack.remove(page)
-        self.role_parts = []
-        name = self.role_name()
-        role = next((r for r in self.roles if r["name"] == name), None)
-        if not role:
-            return
-        was = self.loading
-        self.loading = True
-        at = [2]                            # right after the heading and Machine
+        """After the role, its preset, its apps or its operating system changed: every section again from the model,
+        once the signal that wrote it is done (the section looked at stays)."""
+        if not getattr(self, "_again", False):
+            self._again = True
 
-        def add(*part, end=False):          # `end`: under everything else (the parts come last)
-            row = part[0] if len(part) == 1 else self.section(*part, at=None if end else at[0])[0]
-            self.role_parts.append((row, self.stack.get_child_by_name(part[0]) if len(part) > 1 else None))
-            if not end:
-                at[0] += 1
-        stack = bool(role.get("stack"))
-        groups = []
-        # what kind of machine it is, in words (the page's): "kiwi-node" was the entry's name, and it held the parts too
-        words = machtable.kind(name) if name in machtable.KIND else role["title"]
-        by_group = {}
-        for st in role["settings"]:
-            if st.get("group") == "Generated":         # kiwi-server fills these in: nothing to type
-                continue
-            by_group.setdefault(st.get("group") or "Settings", []).append(st)
-        for gname, items in by_group.items():
-            g = Adw.PreferencesGroup(title=gname if groups else words)
-            for st in items:
-                g.add(self.row_for(self._field((name, st["key"]), st, st.get("default"))))
-            groups.append(g)
-        if groups:
-            groups[0].set_header_suffix(info_button(role["description"] + (
-                "" if role.get("status") == "stable" else " [%s]" % role.get("status")), DOCS + "roles/%s/role.yaml" % name))
-            add("role", "Role", groups)
-        if stack:
-            mdefaults = dict(role.get("module_defaults") or {})
-            if role.get("presets"):
-                pr = self.doc.get(self.scope, (role["name"], "preset")) or self.doc.get("defaults", (role["name"], "preset"))
-                pr = pr if pr in role["presets"] else next(iter(role["presets"]))
-                for m, d in (role["presets"][pr].get("module_defaults") or {}).items():
-                    mdefaults[m] = {**(mdefaults.get(m) or {}), **d}
-            mods = [m for m in self.effective_modules(role) if self.win.module_schemas.get(m)]
-            add(self.heading("Its apps"), end=True)
-            # the way to add one comes first: under eleven parts nobody finds it
-            add("parts", "Add or remove…", self.parts_groups(role, name), end=True)
-            for m in mods:
-                schema = self.win.module_schemas[m]
-                g = Adw.PreferencesGroup(title=schema["title"])
-                if schema.get("description"):
-                    g.set_header_suffix(info_button(schema["description"], DOCS + "modules/%s/module.yaml" % m))
-                # what kiwi-server fills in is not shown; what is seldom changed is folded away under "More"
-                shown = [st for st in schema["settings"] if st.get("group") != "Generated"]
-                more = []
-                for st in shown:
-                    default = (mdefaults.get(m) or {}).get(st["key"], st.get("default"))
-                    row = self.row_for(self._field((name, m, st["key"]), st, default))
-                    if st.get("group") == "Advanced":
-                        more.append(row)
-                    else:
-                        g.add(row)
-                if more:
-                    g.add(self.folded("More", "Container images, versions and what is seldom changed", more, settings=True))
-                if not shown:
-                    g.add(Adw.ActionRow(title="No settings", subtitle="On or off, nothing else."))
-                groups_here = [g]
-                opened = self.open_group(role, name, m, schema)
-                if opened is not None:
-                    groups_here.append(opened)
-                add("mod:" + m, machtable.product_name(m, schema["title"]), groups_here, end=True)     # (the list is narrow; its page says it in full)
-                if machtable.product_name(m, schema["title"]) != schema["title"]:
-                    self.role_parts[-1][0].set_tooltip_text(schema["title"])
-        self.loading = was
-        if current and self.stack.get_child_by_name(current):
-            self.select(current)
-        if not was:                         # (called by itself, after a part was switched on or off: the filter holds)
-            self.show_only()
+            def again():
+                self._again = False
+                self.rebuild()
+                return False
+            GLib.idle_add(again)
 
 
 # ---------------------------------------------------------------------------
@@ -9922,7 +9884,9 @@ class Window(Adw.ApplicationWindow):
             "remove-controller": lambda: self.ask_remove_controller(rest),
             "sshca-init": lambda: sshca(["init"], "Making the SSH certificate authority…"),
             "sshca-trust": lambda: sshca(["trust"], "Trusting the SSH certificate authority…"),
-            "update-all": self.update_all, "add": lambda: {"machine": self.add_machine_flow, "device": self.add_one_flow,
+            "update-all": self.update_all, "settings-save": self.save,
+            "settings-apply": lambda: self.save() and (self.confirm_apply(host) if host else self.update_all()),
+            "add": lambda: {"machine": self.add_machine_flow, "device": self.add_one_flow,
                                                            "desktop": lambda: self.add_one_flow("pc")}[rest](),
             "adopt": self.take_in_dialog, "backup-now": (lambda: self.spawn(["backups", path, host, "--now"], "Backing up %s…" % host))
             if host else (lambda: self.activate_action("win.backup-now", None)),

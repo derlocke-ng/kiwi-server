@@ -18,7 +18,11 @@
   and **Devices** (the devices on the VPN and the desktops as tables: group, VPN address, traffic; state, OS, VPN,
   disk, OS updates; under ⋮ what to do; Kiwi Server gains the page's columns, counts per group and filter, the page
   Kiwi Server's Add desktop…), the **Audit log** (its filters as linked buttons, a group a day) and **Module sources**
-  (each source with Update, its repository and Remove under ⋮; the form to add one). Home keeps the page's first
+  (each source with Update, its repository and Remove under ⋮; the form to add one), and **Settings**, for every
+  machine and a machine's Settings tab (Kiwi Server's sections beside the one looked at: Machine with its next
+  install folded, Role, LAN, OS updates … Advanced, then Add or remove… and a section per app; on the page all of
+  them in one form whose Save and Save and apply stay at the foot, Enter is Save, and Apply is offered after a save
+  that changed something; *Only what it sets itself* on both; a setting sent back unchanged changes nothing). Home keeps the page's first
   line (how the network is), its Devices tile and its Shortcuts on both sides, and Kiwi Server now lists the services
   that do not answer (Services down; `/api/status` carries them as `silent`). Without `KIWI_UI=shared` the page is
   as it was. The page draws Kiwi Server's icons by the names Kiwi Server asks its icon theme for, from Papirus (bundled in

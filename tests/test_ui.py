@@ -33,6 +33,32 @@ def every(parts):
         yield p
         if p["kind"] == "fold":
             yield from every(p["parts"])
+        if p["kind"] == "pages":            # (Settings: each section's parts)
+            yield from every([x for it in p["items"] for x in it.get("parts") or []])
+
+
+# a role and two modules as `roles --porcelain` says them, for Settings
+SCHEMA = {"roles": [{"name": "bare", "title": "Bare system", "description": "A clean machine.", "settings": []},
+                    {"name": "node", "title": "Node", "description": "A machine at home.", "stack": True,
+                     "presets": {"cloud": {"title": "Files and passwords", "modules": ["cloud", "vault"]}, "none": {"modules": []}},
+                     "settings": [{"key": "preset", "type": "enum", "label": "Preset", "options": ["cloud", "none"]},
+                                  {"key": "swap", "type": "int", "label": "Swap (GB)", "default": 0}]}],
+          "modules": [{"name": "cloud", "title": "Files (Nextcloud)", "description": "Files and calendars.", "category": "productivity",
+                       "node_types": ["node"], "sites": [{"key": "cloud", "tor": True, "setting": "hostname"}],
+                       "settings": [{"key": "hostname", "type": "string", "label": "Host name"},
+                                    {"key": "image", "type": "string", "label": "Image", "group": "Advanced"}]},
+                      {"name": "vault", "title": "Passwords (Vaultwarden)", "description": "Passwords.", "category": "security",
+                       "node_types": ["node"], "settings": [{"key": "signups", "type": "bool", "label": "Sign-ups"}]},
+                      {"name": "games", "title": "Game servers", "description": "Games.", "category": "gaming",
+                       "node_types": ["node"], "settings": []}]}
+FLEET = {"defaults": {"domain": "example", "timezone": "Europe/Berlin", "notify": {"ntfy": {"topic": "x"}}},
+         "hosts": {"quince": {"role": "node", "node": {"preset": "cloud", "cloud": {"image": "nextcloud:30"}},
+                              "network": {"dhcp": False}}}}
+
+
+def made_up_settings(host, **kw):
+    import copy
+    return ui.settings(form.groups(SCHEMA, ["ucore", "debian"], copy.deepcopy(FLEET), host), host, **kw)
 
 
 def dos(place):
@@ -50,6 +76,7 @@ def dos(place):
         out += [go for _label, go in p.get("links") or []]
     out += [e["do"] for e in place.get("menu") or []]
     out += [p["do"] for p in every(place["parts"]) if p["kind"] == "form"]
+    out += [b["do"] for p in every(place["parts"]) if p["kind"] == "pages" for b in p["buttons"]]
     out += [i["do"] for p in every(place["parts"]) if p["kind"] == "filters" for i in p["items"]]
     return [d for d in out if d]
 
@@ -126,6 +153,8 @@ def places():
         yield ui.machine_place(net, m["name"]), ("app", "page")
     yield ui.backups(net), ("app", "page")
     yield ui.services(dict(net, onion={"cloud.papaya": {"address": "abc.onion", "clients": []}})), ("app", "page")
+    yield made_up_settings(None, extras={"status": "/status", "games": "https://games.example/play/"}), ("app", "page")
+    yield made_up_settings("quince"), ("app", "page")
     yield ui.machines(dict(net, desktops=[{"name": "anna-pc", "kind": "Desktop", "state": "on", "level": "ok", "system": "Fedora",
                                            "line": "", "place": ""}])), ("app", "page")
 
@@ -344,6 +373,105 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(ui.module_sources([])["parts"][0]["rows"][0]["title"], "None yet: only the built-in modules.")
         self.assertEqual(ui.module_sources(None, error="no")["parts"][-1]["kind"], "status")
 
+    def test_settings_as_kiwi_server(self):
+        """Kiwi Server's sections: the machine (Machine with its next install folded, Role right after it, LAN, …,
+        Advanced), then its apps (Add or remove…, a section per app it runs); one set here shows where it is set."""
+        pages = made_up_settings("quince")["parts"][0]
+        keys = [it.get("heading") or it["key"] for it in pages["items"] if not it.get("off")]
+        self.assertEqual(keys[:3], ["This machine", "base:Machine", "role"])
+        self.assertEqual(keys[keys.index("Its apps"):], ["Its apps", "parts", "mod:cloud", "mod:vault"])
+        self.assertIn("base:Advanced", keys)
+        self.assertTrue(next(it for it in pages["items"] if it.get("key") == "mod:games")["off"])     # (the page shows it when ticked)
+        machine = next(it for it in pages["items"] if it.get("key") == "base:Machine")["parts"][0]["rows"]
+        fold = next(r for r in machine if r.get("expand"))
+        self.assertEqual(fold["title"], "For its next install")
+        self.assertIn("target", [x["field"]["name"] for x in fold["expand"]])
+        cloud = next(it for it in pages["items"] if it.get("key") == "mod:cloud")
+        self.assertEqual([p.get("key") for p in cloud["parts"]], [None, "open:cloud"])          # its settings, then Exposure
+        more = next(r for r in cloud["parts"][0]["rows"] if r.get("expand"))
+        self.assertEqual((more["title"], more["expand"][0]["field"]["value"]), ("More", "nextcloud:30"))
+        # a choice on a machine starts with what every machine has (Kiwi Server's ComboRow)
+        dhcp = next(r for it in pages["items"] for p in it.get("parts") or [] for r in p.get("rows") or []
+                    if (r.get("field") or {}).get("name") == "network.dhcp")
+        self.assertEqual((dhcp["field"]["kind"], dhcp["field"]["value"], dhcp["field"]["options"][0]["label"]),
+                         ("choice", "no", "Every machine: on"))
+        self.assertEqual([(b["label"], b["style"]) for b in pages["buttons"]], [("Save", "suggested"), ("Save and apply", "")])
+        # only what it sets itself: the rest hidden, and the sections left empty
+        only = made_up_settings("quince", only=True)["parts"][0]
+        self.assertEqual([it.get("heading") or it["key"] for it in only["items"]],
+                         ["This machine", "base:Machine", "role", "base:LAN", "Its apps", "mod:cloud"])
+        # what was typed wrong: its section is the one shown
+        self.assertEqual(made_up_settings("quince", wrong={"network.dhcp": "yes or no"})["parts"][0]["at"], "base:LAN")
+        # for every machine: Notifications with its test and the status page; Documents for audits
+        every_ = made_up_settings(None, extras={"status": "/status"})["parts"][0]
+        notify = next(it for it in every_["items"] if it.get("key") == "base:Notifications")["parts"][0]["rows"]
+        self.assertEqual([r["go"] for r in notify if r.get("button_row")], ["tell-test", "/status"])
+        self.assertEqual(every_["items"][-1]["key"], "base:Documents")
+        self.assertIsNone(every_["only"])
+        self.assertEqual(ui.settings_saved("quince", "1", True)[0]["rows"][0]["buttons"][0]["do"], "apply:quince")
+        self.assertEqual(ui.settings_saved("quince", "", True), [])         # (Apply only when something waits)
+
+    def test_the_page_draws_settings_as_one_form(self):
+        class Ctx:
+            tok = "<!--tok-->"
+            open_details = False
+
+            @staticmethod
+            def act(do, label=""):
+                return {"post": "/hosts/quince/settings"} if do.startswith("settings-") else {"href": do} if do.startswith("/") \
+                    else {"post": "/run", "fields": {"action": do}}
+
+            @staticmethod
+            def slot(name, part):
+                return "<!--%s-->" % name
+        html = str(uihtml.draw(made_up_settings("quince")["parts"], Ctx()))
+        # (no form in the form: a button that posts elsewhere names its own form, after the settings' one)
+        self.assertEqual((html.count("<form") - html.count('<form id="xf'), html.count('class="adw-settings"')), (1, 1))
+        self.assertLess(html.index("</form>"), html.index('<form id="xf'))
+        self.assertLess(html.index('value="">Save</button>'), html.index('value="apply">Save and apply</button>'))  # Enter = Save
+        self.assertIn('name="f:network.dhcp"', html)
+        self.assertIn('<input type="hidden" name="shown:node.modules" value="1">', html)
+        self.assertIn('data-sec="mod:games" hidden', html)
+        everyone = str(uihtml.draw(made_up_settings(None, extras={"status": "/status"})["parts"], Ctx()))
+        self.assertIn('<button form="xf0" class="adw-row button-row">', everyone)            # the test message, posted by its own form
+        self.assertEqual(everyone.count("<form") - everyone.count('<form id="xf'), 1)
+
+    def test_the_page_sends_back_nothing_it_did_not_change(self):
+        """Every field of the page's Settings, sent back as drawn, is no change (form.changes): a switch that is off
+        because nothing sets it, a choice with nothing set and nothing built in, an app's hidden settings."""
+        import copy
+        import html as htmlmod
+
+        class Ctx:
+            tok, open_details = "", False
+
+            @staticmethod
+            def act(do, label=""):
+                return {"post": "/s"} if do.startswith("settings-") else {"href": "/x"}
+
+            @staticmethod
+            def slot(name, part):
+                return ""
+        for host in (None, "quince"):
+            found = form.groups(SCHEMA, ["ucore", "debian"], copy.deepcopy(FLEET), host)
+            page = str(uihtml.draw(ui.settings(found, host)["parts"], Ctx())).split("</form>")[0]
+            sent = {}
+            for m in re.finditer(r'<input([^>]*)>|<select[^>]*name="([^"]+)"[^>]*>(.*?)</select>|<textarea[^>]*name="([^"]+)"[^>]*>(.*?)'
+                                 r'</textarea>', page, re.S):
+                if m.group(1) is not None:
+                    a = dict(re.findall(r'(\w[\w-]*)="([^"]*)"', m.group(1)))
+                    if "name" in a and a.get("type") != "search" and (a.get("type") != "checkbox" or " checked" in m.group(1)):
+                        sent.setdefault(htmlmod.unescape(a["name"]), []).append(htmlmod.unescape(a.get("value", "")))
+                elif m.group(2):
+                    opts = re.findall(r'<option value="([^"]*)"( selected)?', m.group(3))
+                    sent.setdefault(m.group(2), []).append(next((o for o, sel in opts if sel), opts[0][0]))
+                else:
+                    sent.setdefault(m.group(4), []).append(htmlmod.unescape(m.group(5)))
+            typed = {f["name"]: (sent.get("f:" + f["name"], []) if f["type"] == "modules" else sent["f:" + f["name"]][-1])
+                     for g in found for f in g["fields"] if not f["secret"] and ("f:" + f["name"] in sent or f["type"] == "modules")}
+            self.assertGreater(len(typed), 20)
+            self.assertEqual(form.changes(found, typed), ({}, {}), host)
+
     def test_every_do_has_a_way_on_each_side_or_is_the_others(self):
         """What a button, a row, a tile or a menu entry does is looked up by each side in its own table: a `do` neither
         knows would be a dead button. Kiwi Server's table is in gui/kiwi-server-gui (ui_action), the page's in web.py
@@ -359,6 +487,8 @@ class PlacesTest(unittest.TestCase):
         page = page[page.index("    def page_act(net"):page.index("    class PageCtx")]
         app_only = {"protect", "connect", "folder", "control-setup", "sync", "diff", "store-dialog", "sshca-trust", "apply-at",
                     "kept-on", "render-all", "build-all", "restore"}
+        # (Settings' rows Kiwi Server's form draws with its own: the test message, Disks it has… beside Data disks)
+        app += '"tell-test": "disks":' if "def model_row(self, r)" in whole_app and "DisksDialog(self.win, self.scope" in whole_app else ""
         seen = set()
         for place, sides in places():
             for do in dos(dict(place, parts=[dict(p, rows=[r for r in p.get("rows") or [] if r.get("where") in (None,) + sides])
@@ -520,6 +650,31 @@ class SharedPageTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn('<h2 class="heading">Readiness</h2>', body)
         self.assertIn('<details class="adw-exp" id="case-machine">', body)
+        status, body = case.ask("/settings")             # Settings: Kiwi Server's sections beside the one looked at, one form
+        self.assertEqual(status, 200)
+        self.assertIn('<form class="adw-settings" method="post" action="/settings"', body)
+        self.assertIn('data-sec="base:Notifications"', body)
+        self.assertIn('<form id="ksdocs" method="get" action="/settings/documents.zip">', body)
+        import yaml                         # (papaya in the fleet file too, as the made-up listing has it)
+        with open(case.f.path) as fh:
+            fleet = yaml.safe_load(fh)
+        fleet["hosts"]["papaya"] = {}
+        with open(case.f.path, "w") as fh:
+            yaml.safe_dump(fleet, fh)
+        status, body = case.ask("/hosts/papaya/settings?section=base:LAN")
+        self.assertEqual(status, 200)
+        self.assertIn('class="adw-vs"', body)
+        self.assertIn('<a href="/hosts/papaya/settings" class="on" aria-current="page">', body)
+        self.assertIn('<div class="adw-spage adw-col" id="s-base-LAN" data-sec="base:LAN">', body)       # (the one asked for)
+        csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+        from unittest import mock
+        saved = []                          # (the same handler as the page's own form: only what changed is written)
+        with mock.patch.object(case.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes)) or ["x"]):
+            code, where = case.ask("/hosts/papaya/settings", {"csrf": csrf, "then": "", "f:timezone": "Europe/Paris"})[:2]
+        self.assertEqual((code, where), (303, "/hosts/papaya/settings?saved=1"))
+        self.assertEqual(saved, [("papaya", {("timezone",): "Europe/Paris"})])
+        self.assertIn("Saved.", case.ask(where)[1])
+        self.assertIn('<div class="settings', case.ask("/hosts/papaya/settings?look=classic")[1] + '<div class="settings')
         status, body = case.ask("/find?q=controllers")
         self.assertEqual(status, 200)
         self.assertIn('"href": "/controllers"'.replace(" ", ""), body.replace(" ", ""))

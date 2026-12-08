@@ -140,11 +140,18 @@ def wait_for_ucore(name, tgt, say=util.say, run=None, sleep=None, tries=120, pau
 
 STAGED_REBOOT_SCRIPT = ROLE_DIR + "/staged-reboot.sh"
 STAGED_REBOOT_SH = """#!/usr/bin/env bash
-# kiwi-server: reboot into a staged rpm-ostree deployment, if there is one.
+# kiwi-server: reboot into a staged rpm-ostree deployment, if there is one, or for an update that
+# waits for a restart (/run/reboot-required: firmware fwupd installed, kiwi-server firmware).
 # Run by kiwi-staged-reboot.timer inside the fleet's update window.
 set -euo pipefail
+why=""
 if rpm-ostree status --json | grep -Eq '"staged" *: *true'; then
-    echo "staged update found, rebooting"
+    why="staged update found"
+elif [ -e /run/reboot-required ]; then
+    why="an update waits for a restart (/run/reboot-required)"
+fi
+if [ -n "$why" ]; then
+    echo "$why, rebooting"
     mkdir -p /run/kiwi-server && echo "an update (its update window)" > /run/kiwi-server/going-down
     systemctl reboot
 else

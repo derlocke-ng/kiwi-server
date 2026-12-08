@@ -150,7 +150,8 @@ tabs, the same as on the control page:
   long it has been on, processor, memory, the fullest disk); *What you can do*,
   each with a sentence that says what it does: *Check now*, *Preview* (shows
   what Apply would change in the output at the window's foot, changes
-  nothing), *Apply*, *Restart*, *Switch off*;
+  nothing), *Apply*, *Install firmware updates* while fwupd offers one
+  ([Firmware updates](machines.md#firmware-updates)), *Restart*, *Switch off*;
   and, folded, the details: its system, its addresses, what is installed, what
   happens to its parts when it stops.
 - **Services**: every service to open with a click, hidden-service addresses,

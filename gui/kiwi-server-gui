@@ -3022,6 +3022,7 @@ class ActivityDialog(Area):
              "start-new": "Started a new backup history of", "prune": "Removed old snapshots on",
              "doctor": "Checked the tools of the control node", "adopt": "Took in",
              "service": "Looked after a container on", "reboot": "Restarted", "poweroff": "Switched off", "wake": "Woke",
+             "firmware": "Installed firmware updates on", "firmware-now": "Installed firmware updates and restarted",
              "move": "Moved a part between", "switch": "Gave a part to its standby, from", "mtu": "Measured the MTU of",
              "rotate-ring": "Replaced the keys of an unlock ring"}
     STATE = {"waiting": "waiting", "running": "running", "ok": "done", "failed": "did not work"}
@@ -3864,7 +3865,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
         break
 # the network's areas (the sidebar) and the Machines table: the same list and the same table as the
 # control page's, from kiwiserver's plain modules
-from kiwiserver import access as accessmod, addflow, areas as areasmod, machtable  # noqa: E402
+from kiwiserver import access as accessmod, addflow, areas as areasmod, firmware as firmwaremod, machtable  # noqa: E402
 from kiwiserver.util import KiwiError, NAMES_ASKED, NAME_LINES, said as split_names, told  # noqa: E402
 # The job strip with the filling kiwi, and the output pane: kiwi-template's kit (gui/kit/, a copy
 # pinned in VENDORED, never edited here). Without it the app keeps its plain progress bar.
@@ -7802,7 +7803,11 @@ class Window(Adw.ApplicationWindow):
                                 subtitle="\n".join(x for x in ((text if with_host else ""), ("→ " + hint) if hint else "") if x))
             row.add_prefix(dot(level))
             for a in p.get("actions") or []:        # what to do about it, as buttons (facts.ACTIONS; one table with the page)
-                if a.get("run") and self.doc.path:
+                if a.get("run") == "firmware" and self.doc.path:     # (asks first, with the updates: firmware_ask)
+                    b = Gtk.Button(label=a["label"] + "…", valign=Gtk.Align.CENTER, css_classes=["flat"])
+                    b.connect("clicked", lambda _b, h=host: self.firmware_ask(h))
+                    row.add_suffix(b)
+                elif a.get("run") and self.doc.path:
                     msg = "%s: %s…" % (host, a["label"])
                     ask = (("Apply to %s now?" % host, "Services that changed restart for a moment.", "Apply")
                            if a["run"] == "apply" else None)
@@ -9014,6 +9019,10 @@ class Window(Adw.ApplicationWindow):
         self.go_row(g, "Preview", "Shows what Apply would change. Changes nothing.", "Preview", self.preview_host)
         self.go_row(g, "Apply", "Sets it up the way its settings say now. Services that changed restart for a moment.",
                     "Apply", lambda: self.confirm_apply(name))
+        fw = self.firmware_of(name)
+        if live and live.get("ok") and fw:  # fwupd offers firmware updates there (firmware.py): asks first, with them
+            self.go_row(g, "Install firmware updates", "fwupd, the firmware updater, offers %s. %s" % (fw["list"], fw["restart"]),
+                        "Install…", lambda: self.firmware_ask(name))
         if live and live.get("ok"):         # (asks first, with what that means for this machine: kiwi-server power)
             self.go_row(g, "Restart", "Gone for a few minutes, then back by itself.", "Restart…",
                         lambda: self.power_ask(name, "restart", "Restart"))
@@ -9139,6 +9148,32 @@ class Window(Adw.ApplicationWindow):
             row.add_suffix(b)
             g.add(row)
         return g
+
+    def firmware_of(self, name):
+        """The firmware updates fwupd offers on the machine, with what restarts it (firmware.offer), or None."""
+        st, live = self.status.get(name) or {}, self.live.get(name) or {}
+        return firmwaremod.offer(live.get("facts") or {}, name, st.get("target") or "", st.get("updates"),
+                                 st.get("role") or "", st.get("modules") or [])
+
+    def firmware_ask(self, name):
+        """Install the firmware updates fwupd offers (kiwi-server firmware), after a question that lists them
+        and says what restarts it: Install (its update window finishes them), or Install and restart now."""
+        fw = self.firmware_of(name)
+        if not fw:
+            self.toast("fwupd offers no firmware update on %s now" % name)
+            return
+        dlg = Adw.AlertDialog(heading="Install firmware updates on %s?" % name,
+                              body="fwupd, the firmware updater, offers %s.\n\n%s\n\nInstall and restart now: %s"
+                                   % (fw["list"], fw["restart"], fw["now"]))
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("now", "Install and restart now")
+        dlg.add_response("go", "Install")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: r in ("go", "now") and self.spawn(
+            ["firmware", self.doc.path, name, "--yes"] + (["--now"] if r == "now" else []),
+            "Installing firmware updates on %s…" % name))
+        dlg.present(self)
 
     def power_ask(self, name, act, label):
         def work():

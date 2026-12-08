@@ -63,6 +63,8 @@ ACTIONS = {
     "service": ("service", True),       # one container of a machine's stack: restart, stop, start, logs
     "reboot": ("power", True),          # a machine restarted, or switched off (power.py)
     "poweroff": ("power", True),
+    "firmware": ("firmware", True),     # the firmware updates fwupd offers, installed; its update window restarts it
+    "firmware-now": ("firmware", True), # ...and it restarts at once (firmware.py)
     "move": ("move", True),             # a part to another machine (partmove.py): hosts [from, to], module: the part
     "move-gone": ("move", True),        # the same from a machine that is dead: the part from its newest backup
     "switch": ("switch", True),         # a part to the machine that keeps it ready: hosts [where it runs], module: the part
@@ -71,7 +73,7 @@ ACTIONS = {
 }
 CHANGES = {"apply", "backup", "update", "save", "rotate", "rotate-seed", "rotate-ring", "setup", "build", "desk-build", "restore", "unlock", "window",
            "ring-off", "ring-on", "ring-window", "remove",
-           "start-new", "prune", "service", "reboot", "poweroff", "move", "move-gone", "switch", "erase"}
+           "start-new", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase"}
 MODULE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?$")      # a snapshot's time, as `backups --porcelain` gives it     # these change machines or the fleet: the audit log says who
 
@@ -1337,6 +1339,10 @@ class Control:
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
             return list(self.kiwi) + ["power", self.fleet_path, hosts[0], "off" if action == "poweroff" else "restart", "--yes"]
+        if action in ("firmware", "firmware-now"):  # the page listed the updates and asked first
+            if len(hosts) != 1:
+                raise KiwiError("which machine?")
+            return list(self.kiwi) + ["firmware", self.fleet_path, hosts[0], "--yes"] + (["--now"] if action == "firmware-now" else [])
         if action == "wake":                # Wake-on-LAN, from a machine of its LAN
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -1430,7 +1436,7 @@ class Control:
             self._busy = union()
 
     # the jobs that work on the machines they name and on nothing the others share: they run side by side
-    SIDE_BY_SIDE = ("apply", "status", "plan", "reboot", "poweroff", "service", "desk-build")
+    SIDE_BY_SIDE = ("apply", "status", "plan", "reboot", "poweroff", "firmware", "firmware-now", "service", "desk-build")
 
     def _machines_of(self, meta):
         """The machines a job works on, or EVERY: a job without names, or one that changes more
@@ -1511,7 +1517,7 @@ class Control:
             row = next((h for h in (self.fleet_info() or {}).get("hosts") or [] if h["name"] in meta["hosts"]), None)
             if row and row.get("phase") == "applied" and self.media(row["name"]):
                 os.remove(self.media(row["name"])[0])
-        if meta["action"] in ("status", "apply", "save", "update", "setup", "restore", "unlock"):
+        if meta["action"] in ("status", "apply", "save", "update", "setup", "restore", "unlock", "firmware"):
             self.look()                         # what the pages show is what is true now
 
     def _erase_said(self, meta):

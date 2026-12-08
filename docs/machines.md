@@ -144,6 +144,35 @@ Two things keep a restart from taking a machine away:
   reset after a minute, one that hangs in the middle of a restart after ten.
   `watchdog: false` in the machine's settings switches it off.
 
+### Firmware updates
+
+fwupd is the firmware updater of most Linux systems. It updates a machine's
+BIOS, its Secure Boot key databases and some devices, from the Linux Vendor
+Firmware Service (LVFS). When a machine has fwupd, it says which updates fwupd
+offers. It asks fwupd at most every six hours, from the list of updates that
+fwupd has already downloaded. The look downloads nothing and changes nothing.
+Whether that list is fetched by itself is the system's own setting
+(`fwupd-refresh.timer`), and kiwi-server leaves it as it is. A machine without
+fwupd says nothing about firmware.
+
+While fwupd offers an update, the machine's page and the app show it under
+*What you can do*, with two buttons:
+
+- **Install firmware updates** names the updates and asks first. Once they are
+  installed, the machine restarts in its update window to finish them, as it
+  does for a system update. This works on Debian, Armbian and uCore. A Fedora
+  CoreOS machine (`target: coreos`) restarts in its window for a new system
+  only, so its firmware is finished at its next restart.
+- **Install and restart now** does the same and restarts the machine at once,
+  as *Restart* does.
+
+The Secure Boot warning about Microsoft's 2023 certificate carries the same
+button while fwupd offers the update of the Secure Boot Signature Database.
+Some firmware takes changes signed by its maker only. fwupd's write is then
+refused with "Permission denied", and the task says so and what to do in the
+firmware's setup. In a terminal, `kiwi-server firmware <fleet> <host>` lists
+the updates; `--yes` installs them and `--now` restarts at once.
+
 ## A master in RAM
 
 `target: coreos-ram` ([design](design/ram-master.md)) is the CoreOS live ISO

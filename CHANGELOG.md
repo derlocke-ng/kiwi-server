@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **Install firmware updates from a machine's page and the app** (the owner, 8 Dec 2026). A machine with
+  fwupd, the firmware updater, now says which updates fwupd offers. It asks fwupd at most every six hours, in
+  a unit of its own, from what fwupd has already fetched: nothing is downloaded for the look, and the system's
+  own `fwupd-refresh.timer` stays as it is. While an update is offered, *What you can do* has **Install
+  firmware updates** and **Install and restart now**, each asking first with the updates and what restarts the
+  machine. The install runs as a job (`kiwi-server firmware FLEET MACHINE --yes`, `fwupdmgr update -y
+  --no-reboot-check`); then the machine restarts in its update window, as for a system update, or at once.
+  The Secure Boot warning about Microsoft's 2023 certificate carries the same button while fwupd offers it,
+  and its hint names the button. A firmware that refuses the write (Permission denied) is said in words, with
+  what to do in its setup. A machine without fwupd says nothing and gets no button
+  ([Firmware updates](docs/machines.md#firmware-updates)).
+- uCore's restart in the update window also restarts for `/run/reboot-required`, as Debian's and Armbian's
+  do; a uCore machine installed before gets this with its first firmware install.
+
 ## 2.337.1 — a control node moves to the mesh part as the warning says
 
 - **kiwi-modules 0.156.0 vendored**: a machine moved from vpn-client to the mesh part loses the old route

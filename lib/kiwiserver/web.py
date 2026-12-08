@@ -24,7 +24,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 
 from . import addflow
 from .areas import ICONS, NAV
-from . import VERSION, access as accessmod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util
+from . import VERSION, access as accessmod, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util
 from . import store as storemod
 from .control import ACTIONS, HOST, Control
 
@@ -941,6 +941,12 @@ no admins on it. Its next profile brings it.</p></form>
 <p>What this machine does and how: its parts, its address, its updates. <span class="muted">Apply brings a change to it.</span></p>
 {% set big = (" It is the master: the VPN and everything reached through it stop until it is back." if m.role == "master" else "")
    ~ (" It runs this page: the page goes away until it is back." if "control" in (m.modules or []) else "") %}
+{% if m.firmware %}<form method="post" action="/run" onsubmit="return confirm({{ m.firmware.ask|tojson|forceescape }})">{{ tok }}
+<input type="hidden" name="action" value="firmware"><input type="hidden" name="host" value="{{ m.name }}"><button>Install firmware updates</button></form>
+<p>fwupd, the firmware updater, offers {{ m.firmware.list }}. <span class="muted">{{ m.firmware.restart }}</span></p>
+<form method="post" action="/run" onsubmit="return confirm({{ m.firmware.ask_now|tojson|forceescape }})">{{ tok }}
+<input type="hidden" name="action" value="firmware-now"><input type="hidden" name="host" value="{{ m.name }}"><button>Install and restart now</button></form>
+<p>The same, and it restarts at once to finish them. <span class="muted">{{ m.firmware.now }}</span></p>{% endif %}
 <form method="post" action="/run" onsubmit="return confirm('Restart {{ m.name }}? It is gone for a few minutes, then back by itself.{{ big }}')">{{ tok }}
 <input type="hidden" name="action" value="reboot"><input type="hidden" name="host" value="{{ m.name }}"><button>Restart</button></form>
 <p>Shuts it down and starts it again. <span class="muted">Its disk opens again the way it always does.</span></p>
@@ -1943,7 +1949,8 @@ TEMPLATES["acts.html"] = """{% macro acts(m, p, tok) %}{% set list = p.actions i
 ([{"label": "Unlock it", "run": "unlock"}] if "disk is locked" in p.text|lower else []) %}{% if list %}<div class="actions">
 {% for a in list %}{% if a.run %}<form class="inline" method="post" action="/run"{% if a.run == "apply" %}
 onsubmit="return confirm('Apply to {{ m.name }} now? Services that changed restart for a moment.')"{% elif a.run == "switch" %}
-onsubmit="return confirm('{{ a.label }} now? It goes on with the copy there; when {{ m.name }} is back it gives the part up.')"{% endif %}>{{ tok }}
+onsubmit="return confirm('{{ a.label }} now? It goes on with the copy there; when {{ m.name }} is back it gives the part up.')"{% elif a.run == "firmware" and m.firmware %}
+onsubmit="return confirm({{ m.firmware.ask|tojson|forceescape }})"{% endif %}>{{ tok }}
 <input type="hidden" name="action" value="{{ a.run }}"><input type="hidden" name="host" value="{{ m.name }}">
 {% if a.part %}<input type="hidden" name="module" value="{{ a.part }}">{% endif %}
 <button{% if loop.first %} class="primary"{% endif %}>{{ a.label }}</button></form>
@@ -2444,6 +2451,9 @@ def make_app(control: Control):
                         "known": bool(s), "state": (s or {}).get("state") or "unknown",
                         "problems": (s or {}).get("problems") or [], "notes": (s or {}).get("notes") or [],
                         "facts": (s or {}).get("facts") or {}, "output": (s or {}).get("output") or ""})
+            # the firmware updates fwupd offers there, with what restarts it (firmware.py): its button and question
+            out[-1]["firmware"] = firmwaremod.offer(out[-1]["facts"], h["name"], h.get("target") or "", h.get("updates"),
+                                                    h["role"], out[-1]["modules"]) if s and s.get("ok", True) else None
         ready = all(m["phase"] == "applied" for m in out if m["role"] == "master")
         engine = control.engine()
         for m in out:
@@ -3916,7 +3926,7 @@ def make_app(control: Control):
         if not j:
             return RedirectResponse("/activity", status_code=303)
         what = " ".join(j["hosts"]) or "all machines"
-        title = "%s %s" % (VERB.get(j["action"], j["action"]), what if j["action"] in ("status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "start-new", "prune", "service", "reboot", "poweroff") else "")
+        title = "%s %s" % (VERB.get(j["action"], j["action"]), what if j["action"] in ("status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "start-new", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now") else "")
         say = {"waiting": "Waiting for another task to finish…", "running": "Working… this can take a few minutes.",
                "ok": "Done.", "failed": "That did not work. The lines below say why."}
         if j["action"] == "plan":

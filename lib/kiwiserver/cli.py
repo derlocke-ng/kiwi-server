@@ -7466,6 +7466,48 @@ def cmd_power(args):
     powermod.run(host, args.action, args.ssh)
 
 
+def cmd_firmware(args):
+    """The firmware updates fwupd offers on a machine (firmware.py): listed (asked at once, nothing
+    downloaded), or with --yes installed, then finished by a restart in its update window, or now (--now)."""
+    from . import firmware as firmwaremod, power as powermod
+    fleet, roles, ms = load(args)
+    host = fleet.select([args.host])[0]
+    if host.role in roles:
+        rolesmod.resolve_settings(roles[host.role], host, ms)       # its modules: the control page, say
+    tgt = remote.reach(host, args.ssh)
+    then, _window = firmwaremod.restart(host.target, host.updates())
+    if not args.yes:
+        said = remote.run(tgt, firmwaremod.LIST, timeout=180).decode(errors="replace")
+        if "kiwi-firmware: none" in said:
+            raise KiwiError("fwupd, the firmware updater, is not on %s" % host.name)
+        found = firmwaremod.found_in(said)
+        if args.porcelain:
+            print(firmwaremod.porcelain(host.name, found, host.target, host.updates()))
+            return
+        firmwaremod.say_found(host.name, found, host.target, host.updates())
+        if found:
+            util.say("nothing installed: add --yes to install them (--now: and restart it at once)")
+        return
+    util.say("%s: installing the firmware updates fwupd offers" % host.name)
+    said = remote.run(tgt, firmwaremod.INSTALL).decode(errors="replace")
+    for line in said.splitlines():          # fwupd's own words, in the job's log
+        if line.strip() and not line.startswith("kiwi-firmware:"):
+            print("  " + line.rstrip())
+    sys.stdout.flush()
+    state, words = firmwaremod.said(said, host.name)
+    if state == "nothing":
+        util.say(words)
+        return
+    if state != "installed":
+        raise KiwiError(words)
+    util.say(words)
+    if args.now:
+        powermod.run(host, "restart", args.ssh, why="firmware updates installed (kiwi-server firmware)")
+        return
+    remote.run(tgt, firmwaremod.mark_script())      # its update window restarts it, as for a system update
+    util.say("%s: %s" % (host.name, then))
+
+
 def cmd_unlock(args):
     """A machine waiting at boot for a ring it cannot reach by itself: forward the ring in."""
     fleet, roles, ms = load(args)
@@ -7872,6 +7914,8 @@ USAGE = """kiwi-server — scripts, configs and unattended ISOs for Kiwi Network
                                                 new keys: what is due, or one kind
   kiwi-server wake <fleet> <host>               Wake-on-LAN: another machine of its LAN starts it
   kiwi-server power <fleet> <host> off|restart  switch it off or restart it (says first what that means)
+  kiwi-server firmware <fleet> <host>           the firmware updates fwupd offers (--yes: install them, a restart
+                                                in its update window finishes them; --now: restart at once)
   kiwi-server move <fleet> <part> <from> <to>   a part to another machine, with its data, secrets and name (--yes: do it)
   kiwi-server standby <fleet>                   the parts another machine keeps ready (keep_ready), and how old each copy is
   kiwi-server parts <fleet> [host...]           for every part, what happens to it when its machine stops (defaults.parts)
@@ -8290,6 +8334,10 @@ def build_parser():
     s.add_argument("action", choices=["off", "restart"])
     s.add_argument("--yes", action="store_true", help="do it (without: only say what it means)")
     s.add_argument("--dry-run", action="store_true", help="only say what it means")
+    s.add_argument("--ssh", metavar="USER@ADDR")
+    s = sub("firmware", cmd_firmware); s.add_argument("fleet"); s.add_argument("host")
+    s.add_argument("--yes", action="store_true", help="install them (without: only say which fwupd offers)")
+    s.add_argument("--now", action="store_true", help="with --yes: restart it at once (without: in its update window)")
     s.add_argument("--ssh", metavar="USER@ADDR")
     s = sub("ring", cmd_ring); s.add_argument("fleet"); s.add_argument("ring")
     s.add_argument("state", choices=["off", "on", "window"], help="off: stopped; on: running; window: running for a while")

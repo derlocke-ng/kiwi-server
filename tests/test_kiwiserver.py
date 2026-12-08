@@ -19452,10 +19452,10 @@ class TestFirstRunPage(StoreBase):
         made = []
 
         def build(meta, argv, secret=None):
-            made.append((list(argv), secret))
             out = argv[argv.index("--output") + 1]
             os.makedirs(os.path.dirname(out), exist_ok=True)
             write(out, "an iso")
+            made.append((list(argv), secret))           # after the file: the test waits for this, then looks
         self.enterContext(mock.patch.object(self.c, "_run", build))
         # how it is installed: its settings (the owner, 7 Dec 2026: "what about others? disk? network?")
         status, where, _c = self.ask("/desktops/pentest-1/install", {

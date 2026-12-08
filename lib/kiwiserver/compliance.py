@@ -16,9 +16,9 @@ against the fleet's and the store's secret values (leaks) and for addresses; a d
 shows one is not written at all. Nor is anything written while a machine's parts cannot be
 worked out (unresolved): the documents would say it holds nothing.
 
-It reads what is on this computer (the fleet file, its state file, the store) and contacts no
-machine. (Resolving a machine whose exit is Riseup renews that exit's certificate when it is
-due, as every command that resolves the fleet does: riseup.settle.)
+It reads what is on this computer (the fleet file, its state file, the store) and changes nothing:
+it opens no connection (no machine, no provider, no Riseup: riseup.offline; module sources only as
+they are cached here: load) and makes no seed (Fleet.make_seed).
 """
 import datetime
 import io
@@ -31,7 +31,7 @@ import zipfile
 
 import jinja2
 
-from . import VERSION, atrest, config, providers, recovery, util
+from . import VERSION, atrest, config, providers, recovery, riseup, util
 from .util import KiwiError
 
 LANGS = ("de", "en")
@@ -219,13 +219,43 @@ def unresolved(fleet, roles, ms, hosts):
     return out
 
 
+def load(path):
+    """(fleet, roles, modules) as cli.load gives them, without the network and without changing
+    anything: module sources only as this computer has them already, the store not touched."""
+    from kiwimodules import modules as modmod
+    from . import names as namesmod, roles as rolesmod, sources as sourcesmod, store as storemod
+    st = storemod.Store.for_fleet(path)
+    if st.locked() and not os.environ.get("KIWI_SECRETS_DIR"):
+        raise KiwiError("the secret store is locked: open it first")
+    fleet = config.Fleet.load(path)
+    fleet.make_seed = False
+    extra = []
+    for src in getattr(fleet, "module_sources", None) or []:
+        folder = sourcesmod.cached(src)
+        if folder is None:
+            raise KiwiError("the module source %s is not on this computer yet, and the documents are written "
+                            "without the network: set up or render the network once, then write them again" % src["name"])
+        extra.append((src["name"], folder))
+    ms = modmod.discover(extra=extra)
+    namesmod.assign(fleet, ms)
+    return fleet, rolesmod.discover(), ms
+
+
+def _resolve(fleet, roles, ms):
+    """The machines with their parts and settings (recovery._resolved), offline: Riseup is not asked,
+    no seed is made."""
+    fleet.make_seed = False
+    with riseup.offline():
+        return recovery._resolved(fleet, roles, ms)
+
+
 def gather(fleet, roles, ms, now=None, hosts=None):
     """What the documents say, from the fleet alone: names, kinds, numbers and switches. `hosts`:
     the machines with their parts and settings resolved (recovery._resolved), when made already."""
     from . import backup as backupmod, cli, clientagent, control as controlmod, federation, partstandby, sshca, \
         store as storemod
     now = now if now is not None else datetime.datetime.now()
-    hosts = hosts if hosts is not None else recovery._resolved(fleet, roles, ms)
+    hosts = hosts if hosts is not None else _resolve(fleet, roles, ms)
     titles = {}
     for h in hosts.values():
         for m in h.modules:
@@ -588,8 +618,9 @@ def leaks(docs, secrets):
 def make(fleet, roles, ms, lang, now=None):
     """{file name: Markdown}, checked: never made with a machine whose parts are not known, nor with
     a document that would show a secret or an address."""
-    hosts = recovery._resolved(fleet, roles, ms)
-    broken = unresolved(fleet, roles, ms, hosts)
+    hosts = _resolve(fleet, roles, ms)
+    with riseup.offline():
+        broken = unresolved(fleet, roles, ms, hosts)
     if broken:
         name, why = broken[0]
         raise KiwiError("the parts of %s could not be worked out (%s). The documents would leave them out: "
@@ -626,8 +657,7 @@ def archive_name(lang, now=None):
 def cmd(args):
     """`kiwi-server compliance <fleet> [--lang de|en] [--out DIR | --zip FILE]`."""
     import sys
-    from . import cli
-    fleet, roles, ms = cli.load(args)
+    fleet, roles, ms = load(args.fleet)
     lang = args.lang or "de"
     docs = make(fleet, roles, ms, lang)
     if args.zip:

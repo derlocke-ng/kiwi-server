@@ -326,7 +326,9 @@ kiwi-server compliance ~/kiwi/fleet.yaml --lang de --zip ~/pruefunterlagen.zip
   Each blank is marked `_[to be filled in]_` (in German `_[auszufüllen]_`). Nothing in them is
   legal advice.
 - **They are written from the fleet file.** A machine whose settings changed and that was not
-  applied since is described as the file says. kiwi-server asks no machine for them.
+  applied since is described as the file says. Writing them opens no connection and changes
+  nothing: no machine, hoster or VPN provider is asked, a Riseup certificate is not renewed,
+  and a module source that this computer has not fetched yet stops them.
 - **They hold no secret:** no password, key, token, e-mail address or IP address. Of a place
   at another provider they name the company or its domain only, since some services put a
   token in the host name. Before anything is written, each document is compared with every

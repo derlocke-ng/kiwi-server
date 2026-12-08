@@ -371,6 +371,74 @@ class TestReview(Base):
         self.assertNotIn("Cloudflare and Cloudflare", rec)
 
 
+class TestOffline(Base):
+    """Writing the documents touches no network and changes nothing: no socket, no subprocess (no
+    SSH, no git), Riseup only ever settled offline (no certificate fetched or renewed), no seed made,
+    no file of the fleet's folder written."""
+
+    def snapshot(self):
+        found = {}
+        for root, _dirs, files in os.walk(self.tmp):
+            for name in files:
+                path = os.path.join(root, name)
+                with open(path, "rb") as fh:
+                    found[os.path.relpath(path, self.tmp)] = (os.stat(path).st_mtime_ns, fh.read())
+        return found
+
+    def run_offline(self, data):
+        from kiwiserver import riseup
+        import socket
+        import subprocess
+        import urllib.request
+        path = os.path.join(self.tmp, "fleet.yaml")
+        with open(path, "w") as f:
+            yaml.safe_dump(data, f, sort_keys=False)
+        before = self.snapshot()
+        outdir = tempfile.mkdtemp(prefix="kiwi-compliance-out-")
+        self.addCleanup(shutil.rmtree, outdir, True)
+        target = os.path.join(outdir, "docs.zip")
+
+        def refuse(*a, **kw):
+            raise AssertionError("the documents touched the network or ran a program: %r" % (a[:1],))
+        settle = riseup.settle
+
+        def settle_offline(host):           # settled only ever in its offline way
+            if not riseup._offline:
+                raise AssertionError("riseup.settle outside riseup.offline()")
+            return settle(host)
+        err = io.StringIO()
+        with mock.patch.object(socket, "socket", refuse), mock.patch.object(socket, "create_connection", refuse), \
+                mock.patch.object(urllib.request, "urlopen", refuse), mock.patch.object(subprocess, "run", refuse), \
+                mock.patch.object(subprocess, "Popen", refuse), mock.patch.object(riseup, "ensure", refuse), \
+                mock.patch.object(riseup, "settle", settle_offline), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = cli.main(["compliance", path, "--lang", "en", "--zip", target])
+        self.assertEqual(self.snapshot(), before, "the fleet's folder changed")
+        return rc, err.getvalue(), target
+
+    def test_a_riseup_exit_without_a_seed_is_described_without_the_network(self):
+        data = copy.deepcopy(FLEET)
+        data["hosts"]["sorbet"]["master"]["vpn-client"] = {"vpn_provider": "riseup", "server_countries": "Germany"}
+        os.remove(os.path.join(self.tmp, "secrets", "seed"))
+        rc, err, target = self.run_offline(data)
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "secrets", "seed")))       # no seed made
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "secrets", "riseup")))     # no certificate fetched
+        with zipfile.ZipFile(target) as z:
+            text = "\n".join(z.read(n).decode() for n in z.namelist())
+        self.assertIn("| Riseup |", text)
+        self.assertIn("| The exit (OpenVPN) | sorbet |", text)
+
+    def test_a_module_source_not_fetched_here_stops_them_instead_of_fetching(self):
+        data = copy.deepcopy(FLEET)
+        data["module_sources"] = [{"name": "community", "url": "https://example.org/modules.git", "commit": "0" * 40}]
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": os.path.join(self.tmp, "cache")}):
+            rc, err, target = self.run_offline(data)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("the module source community is not on this computer yet", err)
+        self.assertFalse(os.path.exists(target))
+
+
 class TestCommand(Base):
     def run_cli(self, *args):
         out, err = io.StringIO(), io.StringIO()

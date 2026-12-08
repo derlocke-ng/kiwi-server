@@ -226,6 +226,13 @@ one.
 A locked secret store shows a banner with *Unlock*, and the corner of the
 sidebar locks it again.
 
+The app tells one failure of a command from another by its name, not by its
+sentence, so a message can be reworded without breaking a button. It starts
+kiwi-server with `KIWI_NAMES=1`; kiwi-server then adds a line
+`kiwi-error: NAME` after an error that has a name (`kiwi-note: NAME` before a
+line the app acts on), which the app does not show. In a terminal nothing
+changes.
+
 ## Actions
 
 *Apply*, *Make install media* and *Render* run the CLI and stream its output.

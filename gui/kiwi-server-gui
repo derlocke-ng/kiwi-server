@@ -986,6 +986,8 @@ class Form:
                 bits += [w for k, w in (("peers", "no peers"), ("internet", "no internet")) if g.get(k) is False]
                 if g.get("admin"):
                     bits.append("admin")
+                if g.get("exit"):
+                    bits.append("Internet through %s" % g["exit"])
                 row = plain_row(name, " · ".join(bits))
                 edit = Gtk.Button(icon_name="document-edit-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
                                   tooltip_text="Edit")
@@ -1040,7 +1042,9 @@ class Form:
             if new != name and new in groups:
                 self.win.toast("There is already a group called %s" % new)
                 return
+            # what this editor does not show (a group's exit, with two masters) stays as it is
             out = {"subnet": subnet.get_text().strip(), "reach": reach.get_text().split()}
+            out.update({k: v for k, v in g.items() if k not in out and k not in switches})
             for key, (sw, default) in switches.items():
                 if sw.get_active() != default:
                     out[key] = sw.get_active()
@@ -1171,6 +1175,8 @@ class Form:
             self.section("base:" + title, SECTION_LABELS.get(title, title), [g])
         if advanced:
             self.section("base:Advanced", "Advanced", advanced)
+        if self.scope == "defaults":        # what the control page's Settings for every machine has below them
+            self.section("base:Documents", "Documents for audits", [self.documents_group()])
         self.rebuild_role_group()
         self.loading = False
         self.select(getattr(self.win, "settings_section", None))
@@ -1190,6 +1196,46 @@ class Form:
             GLib.idle_add(lambda: win.toast("Test message sent: look on your phone or in your mail" if rc == 0
                                             else "Not sent: %s" % (said or "no channel is set")) and False)
         threading.Thread(target=work, daemon=True).start()
+
+    def documents_group(self):
+        """Documents for audits, as on the control page's Settings for every machine: drafts written
+        from the network's file (kiwi-server compliance), saved as one zip where the person chooses."""
+        g = Adw.PreferencesGroup(
+            title="Documents for audits",
+            description="Drafts of what an audit asks for, written from what the network knows: the technical and "
+                        "organisational measures, the record of processing, the crypto and backup concepts, an outline "
+                        "of a Verfahrensdokumentation (GoBD), and the machines with their parts. Your data protection "
+                        "officer, tax advisor or security officer checks them and fills in the blanks. They hold no "
+                        "password, key or address.")
+        lang = Adw.ComboRow(title="Language", model=Gtk.StringList.new(["Deutsch", "English"]))
+        g.add(lang)
+        save = Adw.ButtonRow(title="Save the documents…", start_icon_name="document-save-symbolic")
+        save.connect("activated", lambda *_: self.save_documents(("de", "en")[min(1, lang.get_selected())]))
+        g.add(save)
+        return g
+
+    def save_documents(self, lang):
+        """The zip the page's Download gives, written here from the network's file (saved first)."""
+        win = self.win
+        if win.doc.dirty and not win.save():
+            return
+        name = "%s-%s-%s.zip" % ("pruefunterlagen" if lang == "de" else "audit-documents", time.strftime("%Y-%m-%d"), lang)
+        dlg = Gtk.FileDialog(title="Save the documents for audits", initial_name=name)
+
+        def chosen(d, res):
+            try:
+                dest = d.save_finish(res).get_path()
+            except GLib.Error:
+                return
+            win.toast("Writing the documents…")
+
+            def done(rc, out, err):
+                if rc == 0:
+                    win.toast("Saved: drafts for your data protection officer, tax advisor or security officer")
+                else:
+                    win.alert("Nothing was written", ((err or out).strip().replace("error: ", "").splitlines() or ["?"])[-1])
+            run_cli_then(win.cli, ["compliance", win.doc.path, "--lang", lang, "--zip", dest], done)
+        dlg.save(win, None, chosen)
 
     def folded(self, title, subtitle, fields, settings=False):
         """Rows that are rarely changed, folded away under one row that opens them."""
@@ -2280,6 +2326,7 @@ class AccessDialog(Area):
         except ValueError:
             data = {}
         self.who, self.machines = data.get("who") or [], [m for m in data.get("machines") or [] if not m["master"]]
+        self.masters = list(data.get("masters") or [])     # the masters in use, the network's first first
         page = Adw.PreferencesPage()
         intro = Adw.PreferencesGroup(description=(
             "A device on the VPN belongs to a group: you choose it when you add the device. A linked network is another "
@@ -2347,6 +2394,15 @@ class AccessDialog(Area):
                         continue
                     r["flags"][key] = Adw.SwitchRow(title=title, active=bool(w[key]))
                     g.add(r["flags"][key])
+            if w["kind"] == "group" and len(self.masters) > 1:
+                # two masters in use: the one the group's devices leave through to the Internet
+                r["exit"] = Adw.ComboRow(title="Internet through")
+                r["exit"].set_model(Gtk.StringList.new(self.masters))
+                r["exit"].set_selected(self.masters.index(w.get("exit")) if w.get("exit") in self.masters else 0)
+                r["exit"].add_suffix(help_button("The master its devices leave through to the Internet. When that master "
+                                                 "does not answer, a desktop moves to the other by itself. A phone gets a new "
+                                                 "config: scan its QR code again."))
+                g.add(r["exit"])
             self.rows[w["name"]] = r
             page.add(g)
             # With several groups the page ran to five windows of switches. Each group stands as its name and
@@ -2503,6 +2559,9 @@ class AccessDialog(Area):
             if sorted(reach) != sorted(w["reach"]):
                 args = [w["name"]] + (reach or ["nothing"])
             diff = [x for k, v in flags.items() if v != bool(w[k]) for x in ("--" + k, "yes" if v else "no")]
+            way = self.rows[w["name"]].get("exit")
+            if way is not None and self.masters[way.get_selected()] != (w.get("exit") or self.masters[0]):
+                diff += ["--exit", self.masters[way.get_selected()]]
             if diff:
                 args = (args or [w["name"], "--add"]) + diff
             if args:
@@ -5286,16 +5345,17 @@ class DeviceDialog(Area):
             row = Adw.ActionRow(use_markup=False, title=name,
                                 subtitle="Everything through the VPN" if whole else "Only the network through the VPN")
             if two:             # two masters in use: its address on each, and the one that carries its Internet
-                texts = []
-                for stem in [name] + ["%s@%s" % (name, x["name"]) for x in two[1:]]:
+                configs = {}
+                for x, stem in zip(two, [name] + ["%s@%s" % (name, x["name"]) for x in two[1:]]):
                     try:
                         with open(os.path.join(folder, stem + ".conf"), encoding="utf-8") as fh:
-                            texts.append(fh.read())
+                            configs[x["name"]] = fh.read()
                     except OSError:
                         pass
-                through = machtable.internet_master(texts[0] if texts else "", two)
+                # a computer's first connection goes to its group's exit, as the control page says it
+                through = machtable.internet_of(configs, two, self.win.fleet_info.get("groups"), self.win.fleet_info.get("exits"))
                 row.set_subtitle(" · ".join([row.get_subtitle()] + ["%s on %s" % (p["address"] or "none", p["master"])
-                                                                    for p in machtable.device_places(texts, two)]
+                                                                    for p in machtable.device_places(list(configs.values()), two)]
                                             + (["Internet through %s" % through] if through else [])))
             show = Gtk.Button(label="Show its code", valign=Gtk.Align.CENTER, css_classes=["flat"])
             show.connect("clicked", lambda _b, n=name: self.done(0, "", n))
@@ -7827,8 +7887,9 @@ class Window(Adw.ApplicationWindow):
         if through:         # two masters: the one that carries its Internet now, as its agent says
             r = Adw.ActionRow(title="Internet", subtitle="through %s" % through, use_markup=False, subtitle_selectable=True)
             r.add_css_class("property")
-            r.add_suffix(info_button("Everything of it goes through the VPN: through the first master, and through the second "
-                                     "while the first does not answer. Its agent moves it."))
+            r.add_suffix(info_button("Everything of it goes through the VPN: through the master its group leaves by (the first "
+                                     "master, unless the group names another), and through the other while that one does not "
+                                     "answer. Its agent moves it."))
             g.add(r)
         info(g, "Disk", ("encrypted" + (", opens by the network's rings" if f.get("clevis") else ", opens with its passphrase"))
              if f.get("crypt") else "not encrypted" if f.get("crypt") == 0 else "")

@@ -32,9 +32,19 @@ templates:
   db_start: db-start.sh.j2
   talk_script: cloud-talk.sh.j2
   talk_service: kn-cloud-talk.service.j2
+  retention_script: cloud-retention.sh.j2
+  retention_service: kn-cloud-retention.service.j2
 
 derived:
   has_folders: "{{ 'yes' if shared_folders or read_only_folders else '' }}"
+  # what Nextcloud keeps (company and the settings beside it): a setting of its own over the
+  # company's value; empty: Nextcloud's own value stays as it is
+  nc_audit: "{{ 'yes' if audit_log or company else '' }}"
+  nc_versions_days: "{{ versions_keep_days or (3650 if company else '') }}"
+  nc_trash_days: "{{ trash_keep_days or (3650 if company else '') }}"
+  nc_activity_days: "{{ activity_keep_days or (90 if company else '') }}"
+  nc_log_rotate_mb: "{{ log_rotate_mb or (100 if company else '') }}"
+  nc_retention: "{{ 'yes' if nc_audit or nc_versions_days or nc_trash_days or nc_activity_days or nc_log_rotate_mb else '' }}"
 
 outputs:
   kiwi_config: { path: "nextcloud-aio-nextcloud/kiwi.config.php", mode: 0644 }
@@ -44,6 +54,9 @@ outputs:
   # Talk's servers under a name the Nextcloud no longer has go (after a change of its name)
   talk_script: { path: "kiwi/cloud-talk.sh", mode: 0755, when: talk }
   talk_service: { kind: host_unit, name: kn-cloud-talk.service, when: talk }
+  # what Nextcloud keeps and for how long (company, audit_log, the *_keep_days, log_rotate_mb)
+  retention_script: { path: "kiwi/cloud-retention.sh", mode: 0755, when: nc_retention }
+  retention_service: { kind: host_unit, name: kn-cloud-retention.service, when: nc_retention }
   # the network's accounts sign people in here (kiwi-server accounts connect)
   accounts_script: { path: "kiwi/cloud-accounts.sh", mode: 0700, when: accounts_client }
   accounts_env: { path: "kiwi/cloud-accounts.env", mode: 0600, when: accounts_client }
@@ -66,6 +79,8 @@ validate:
     error: "a name in shared_folders is in read_only_folders too — Nextcloud shows one folder per name"
   - when: "nextcloud_datadir and nextcloud_datadir in shared_folders.values()"
     error: "shared_folders must not hold the data directory: Nextcloud's own files are not a shared folder"
+  - when: "versions_keep_days < 0 or trash_keep_days < 0 or activity_keep_days < 0 or log_rotate_mb < 0"
+    error: "cloud.versions_keep_days, cloud.trash_keep_days, cloud.activity_keep_days and cloud.log_rotate_mb: 0 or more (0: as Nextcloud has it)"
 
 urls:
   - "Nextcloud: https://{{ nc_hostname or 'cloud.' ~ hostname }} — user admin, the cloud.admin_password setting"
@@ -163,6 +178,36 @@ settings:
     default: {}
     key_pattern: '[A-Za-z0-9_-]+'
     pattern: '/[A-Za-z0-9._/-]+'
+  - key: company
+    type: bool
+    label: For a company (GoBD)
+    help: "For a company that keeps tax documents here (GoBD): the audit log on, deleted files and file versions kept ten years (versions only while a person's quota leaves room), the activity 90 days, logs rotated at 100 MB, and no end-to-end encryption, so the tax office can read every document. The settings below change single values. Off: nothing of this is changed."
+    default: false
+  - key: audit_log
+    type: bool
+    label: Audit log
+    help: "On: Nextcloud's audit log (the app admin_audit) stays on and records every sign-in and every file opened, changed, shared or deleted, by whom and from which address. It is the file audit.log beside nextcloud.log. Off: left as Nextcloud has it; a new Nextcloud has it on. On with company."
+    default: false
+  - key: versions_keep_days
+    type: int
+    label: Keep file versions (days)
+    help: "Every earlier version of a file is kept this many days, then deleted. For a person with a quota, Nextcloud still deletes the oldest versions when they take more than half of the free quota; no number of days stops that. 0: as Nextcloud has it (a new one keeps them 30 days at most, fewer when space runs low). 3650 with company."
+    default: 0
+  - key: trash_keep_days
+    type: int
+    label: Keep deleted files (days)
+    help: "Deleted files stay in the trash this many days, then they are gone; none goes sooner to make room. 0: as Nextcloud has it (30 days at most on a new one). 3650 with company."
+    default: 0
+  - key: activity_keep_days
+    type: int
+    label: Keep the activity (days)
+    help: "How many days the activity (who changed or shared what, as people see it in Nextcloud) is kept. 0: as Nextcloud has it (30 days on a new one). 90 with company."
+    default: 0
+  - key: log_rotate_mb
+    type: int
+    label: Rotate logs at (MB)
+    help: "nextcloud.log and audit.log start anew at this size. Nextcloud keeps only the one before (.1), older ones are only in the backups: what is rotated twice between two backups is lost, so take a size that a day does not fill twice. 0: as Nextcloud has it (10 MB on a new one). 100 with company."
+    default: 0
   - key: collabora
     type: bool
     group: Services
@@ -234,7 +279,7 @@ settings:
     default: 4096M
   - key: startup_apps
     label: Apps installed on first start
-    help: "App ids separated by spaces, installed when Nextcloud starts for the first time; a - in front disables one, e.g. -dashboard. Later, apps are added on Nextcloud's Apps page."
+    help: "App ids separated by spaces, installed when Nextcloud starts for the first time; a - in front disables one, e.g. -dashboard. Later, apps are added on Nextcloud's Apps page. With company, end_to_end_encryption is left out."
     default: deck twofactor_totp tasks calendar contacts notes end_to_end_encryption
   - key: additional_apks
     group: Advanced
@@ -287,7 +332,7 @@ settings:
     type: enum
     options: [debug, info, warn, error]
     group: Advanced
-    help: "How much the Nextcloud containers write to their logs, from debug (most) to error (least)."
+    help: "How much the Nextcloud containers write to their logs, and Nextcloud itself to nextcloud.log, from debug (most) to error (least). The audit log is written at every level."
     default: warn
   - key: database_password
     type: secret

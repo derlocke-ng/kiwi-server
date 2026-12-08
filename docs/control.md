@@ -35,6 +35,8 @@ for every machine" on Home for what all of them inherit. They are the fields the
 shows, from one shared list. A change is checked before it is kept; "Apply" then
 brings it to the machine. The app does the same from a computer and sends its changes
 here by itself.
+Below the settings for every machine, *Documents for audits* gives drafts of the documents an
+audit asks for, as one zip file: see [Documents for audits](security.md#documents-for-audits).
 
 ## Set it up
 

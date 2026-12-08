@@ -1,0 +1,25 @@
+[Unit]
+Description=Restore test of {{ hostname }}'s backups: one part's newest copy, restored into a scratch folder and checked
+Documentation=https://github.com/derlocke-ng/kiwi-server
+{% if runtime == 'docker' %}
+After=docker.service kiwi-stack.service network-online.target
+Requires=docker.service
+{% else %}
+After=kiwi-stack.service network-online.target
+{% endif %}
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# every apply and every stack start restart this unit: a test runs only when one is due
+ExecCondition=/usr/bin/bash {{ docker_dir }}/kiwi/backup.sh test-due
+ExecStart=/usr/bin/bash {{ docker_dir }}/kiwi/backup.sh restore-test
+# a test stopped half way (an apply, a backup that comes first) leaves its scratch folder: it goes
+# here, and the time allows a big one to be deleted
+ExecStopPost=/usr/bin/bash {{ docker_dir }}/kiwi/backup.sh test-clean
+TimeoutStopSec=30min
+# 2: the test ran and found a fault. That is its result (kiwi/backup/restore-test), which the
+# recovery report and the machine's status show; the unit itself did its work.
+SuccessExitStatus=2
+Nice=15
+IOSchedulingClass=idle

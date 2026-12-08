@@ -538,14 +538,14 @@ class Control:
             try:
                 fleet_name, plain, kept = backupmod.open_copy(archive, recovery, unsigned_ok=bool(unsigned))
             except KiwiError as e:
-                if "no signature" in str(e):       # a choice, made on purpose: the form has a tick for it
-                    raise KiwiError("this copy has no signature, so nobody can tell whether it was changed. Copies "
+                if util.named(e, "unsigned-copy", "no signature"):     # a choice, made on purpose: the form has a tick for it
+                    raise util.NamedError("unsigned-copy", "this copy has no signature, so nobody can tell whether it was changed. Copies "
                                     "carry one since 2.170.0. If it is an older copy of yours, tick \"Open it without a "
                                     "signature\" and send it again")
-                if "does not open" in str(e):       # guessed keys wait as guessed passwords do
+                if util.named(e, "copy-key-wrong", "does not open"):       # guessed keys wait as guessed passwords do
                     self.failures.setdefault(address, []).append(self.clock())
                     self.audit("admin", "a copy was not brought back: the recovery key does not open it", address=address)
-                    raise KiwiError("that recovery key does not open this copy")
+                    raise util.NamedError("copy-key-wrong", "that recovery key does not open this copy")
                 raise
             names = {fleet_name: "fleet.yaml", "federation.yaml": "federation.yaml"}     # what a node keeps
             left = sorted(n for n in plain if n not in names)
@@ -780,7 +780,7 @@ class Control:
             raise KiwiError("the control node takes the fleet's secrets only as the encrypted store: "
                             "kiwi-server secrets init %s first" % self.fleet_path)
         if not self.store.is_open():
-            raise KiwiError("the store is locked: kiwi-server secrets unlock %s first" % self.fleet_path)
+            raise util.NamedError("store-locked", "the store is locked: kiwi-server secrets unlock %s first" % self.fleet_path)
         salt = pysecrets.token_hex(16)
         public = storemod.public_of(storemod.password_identity(password, salt))
         if any(name == "control" for name, _key in self.store.ways()):
@@ -1942,7 +1942,7 @@ class Control:
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
         if not HOST.match(host or ""):
-            raise KiwiError("not a host name: %r" % host)
+            raise util.NamedError("no-such-machine", "not a host name: %r" % host)
         r = subprocess.run(list(self.kiwi) + ["backups", self.fleet_path, host, "--porcelain"], capture_output=True, text=True,
                            stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=180)
         try:
@@ -2024,7 +2024,9 @@ class Control:
         return os.path.join(self.fleet_dir, "output")
 
     def _env(self):
-        return dict(os.environ, PYTHONUNBUFFERED="1", KIWI_MEDIA_DIR=self.media_dir())
+        env = dict(os.environ, PYTHONUNBUFFERED="1", KIWI_MEDIA_DIR=self.media_dir())
+        env.pop(util.NAMES_ASKED, None)     # its jobs' output is read as it was said (a command asks for names itself)
+        return env
 
     # ---- the game page (play.py) --------------------------------------------------------
     def play_client(self):
@@ -2321,7 +2323,7 @@ class Control:
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
         if host is not None and not HOST.match(host):
-            raise KiwiError("not a host name: %r" % host)
+            raise util.NamedError("no-such-machine", "not a host name: %r" % host)
         schema = self.schema()
         doc = form.Doc.parse(util.read_text(os.path.realpath(self.fleet_path)))
         doc.block(host)             # says so when there is no such machine
@@ -2380,8 +2382,11 @@ class Control:
             raise KiwiError("module sources: add, update or remove")
         with self.lock:
             r = subprocess.run(list(self.kiwi) + ["sources", self.fleet_path] + [str(a) for a in args], capture_output=True,
-                               text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=600)
-            said = "\n".join(line[3:] if line.startswith(":: ") else line for line in (r.stdout + r.stderr).strip().splitlines())
+                               text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=dict(self._env(), **{util.NAMES_ASKED: "1"}),
+                               timeout=600)
+            err = util.said(r.stderr)       # its names apart (the page decides by them), the rest as it was said
+            said = util.said("\n".join(line[3:] if line.startswith(":: ") else line for line in (r.stdout + err).strip().splitlines()),
+                             err.names)
             if r.returncode:
                 return False, said.replace("error: ", "", 1)
             self.save_fleet()
@@ -3562,7 +3567,7 @@ class Control:
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
         if not HOST.match(host or ""):
-            raise KiwiError("not a host name: %r" % host)
+            raise util.NamedError("no-such-machine", "not a host name: %r" % host)
         try:
             r = subprocess.run(list(self.kiwi) + ["logins", self.fleet_path, host, "--porcelain"], capture_output=True,
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=120)
@@ -3581,7 +3586,7 @@ class Control:
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
         if not HOST.match(host or ""):
-            raise KiwiError("not a host name: %r" % host)
+            raise util.NamedError("no-such-machine", "not a host name: %r" % host)
         try:
             r = subprocess.run(list(self.kiwi) + ["script", self.fleet_path, host, "--offline"], capture_output=True,
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=180)
@@ -3681,7 +3686,7 @@ class Control:
         if not HOST.match(name or ""):
             raise KiwiError("a name for the device: lowercase letters, digits and dashes, like annas-phone")
         if name in self.devices():
-            raise KiwiError("a device called %s exists already" % name)
+            raise util.NamedError("device-exists", "a device called %s exists already" % name)
         argv = list(self.kiwi) + ["enroll", self.fleet_path, name] + (["--group", group] if group else []) + (["--split"] if split else [])
         with self.lock:
             r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir)
@@ -3710,7 +3715,7 @@ class Control:
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
         if name not in self.devices():
-            raise KiwiError("there is no device called %s" % name)
+            raise util.NamedError("no-such-device", "there is no device called %s" % name)
         argv = list(self.kiwi) + ["enroll", self.fleet_path, name, "--existing"] + (["--split"] if split else [])
         with self.lock:
             r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir)
@@ -3727,7 +3732,7 @@ class Control:
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
         if name not in self.devices():
-            raise KiwiError("there is no device called %s" % name)
+            raise util.NamedError("no-such-device", "there is no device called %s" % name)
         with self.lock:
             r = subprocess.run(list(self.kiwi) + ["enroll", self.fleet_path, name, "--remove"], capture_output=True,
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir)

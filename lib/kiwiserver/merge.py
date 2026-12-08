@@ -349,7 +349,7 @@ def local_tree(fleet_dir, fleet_name, plain, identity=None):
         if identity and os.path.isfile(store):
             out.update(store_tree(util.read_bytes(store), identity))
             return out
-        raise KiwiError("the secret store is locked: kiwi-server secrets unlock first")
+        raise util.NamedError("store-locked", "the secret store is locked: kiwi-server secrets unlock first")
     for rel, data in read_tree(secrets).items():
         out["secrets/" + rel] = data
     return out
@@ -368,7 +368,7 @@ def put_tree(fleet_dir, fleet_name, plain, tree, st=None):
     want = {p[len("secrets/"):]: d for p, d in tree.items() if p.startswith("secrets/")}
     if not os.path.isdir(secrets):
         if st is None or not st.exists():
-            raise KiwiError("the secret store is locked: kiwi-server secrets unlock first")
+            raise util.NamedError("store-locked", "the secret store is locked: kiwi-server secrets unlock first")
         util.write_bytes(st.file, storemod.encrypt_bytes(st.recipients, _pack(want)), 0o600)
         return
     for rel in read_tree(secrets):

@@ -253,7 +253,7 @@ class Api:
             r = conn.getresponse()
             raw = r.read()
         except (OSError, ssl.SSLError) as e:
-            raise KiwiError("the control node at %s does not answer: %s" % (self.u.netloc, e))
+            raise util.NamedError("control-node-silent", "the control node at %s does not answer: %s" % (self.u.netloc, e))
         finally:
             conn.close()
         try:
@@ -273,7 +273,7 @@ class Api:
             r = conn.getresponse()
         except (OSError, ssl.SSLError) as e:
             conn.close()
-            raise KiwiError("the control node at %s does not answer: %s" % (self.u.netloc, e))
+            raise util.NamedError("control-node-silent", "the control node at %s does not answer: %s" % (self.u.netloc, e))
         if r.status != 200:
             conn.close()
             raise KiwiError("the control node does not send its changes (%d)%s" % (
@@ -305,7 +305,8 @@ class Api:
         """Open the node's challenge with this controller's key; the token in it is the pass."""
         code, out = self.call("POST", "/api/controller/hello", {"name": name})
         if code != 200 or "challenge" not in out:
-            raise KiwiError("the control node does not know a controller called %s (not accepted yet, or removed)" % name)
+            raise util.NamedError("unknown-controller", "the control node does not know a controller called %s (not accepted yet, "
+                                  "or removed)" % name)
         tmp = os.path.join(scratch_dir, ".challenge.age")
         os.makedirs(scratch_dir, mode=0o700, exist_ok=True)
         try:
@@ -325,7 +326,7 @@ def api_for(fleet_dir, key=None):
     """(api logged in as this computer, its key) for the control node this copy belongs to."""
     r = remote_of(fleet_dir)
     if not r:
-        raise KiwiError("this fleet directory is joined to no control node: kiwi-server control join")
+        raise util.NamedError("not-joined", "this fleet directory is joined to no control node: kiwi-server control join")
     key = key or storemod.keyring_key(r["store"])
     if not key:
         raise KiwiError("this computer's key for the fleet is not in the keyring: --identity FILE")
@@ -336,7 +337,8 @@ def api_for(fleet_dir, key=None):
     except KiwiError as e:
         # a computer at home that is not on the VPN: the name does not open, the machine's address at
         # home does. Its certificate is still checked against the fleet's CA, for the same name
-        home = None if r.get("address") or "does not answer" not in str(e) else home_address(fleet_dir, r["url"])
+        home = None if r.get("address") or not util.named(e, "control-node-silent", "does not answer") \
+            else home_address(fleet_dir, r["url"])
         if not home:
             raise
         api = Api(r["url"], ca if os.path.isfile(ca) else None, home)
@@ -581,9 +583,9 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None):
                         "--force takes that one, push --force this one" % other)
     merged, theirs, both = merge.merge(base, here, there, keep=keep)
     if both:
-        raise KiwiError("changed on both sides since the last sync: %s. Which counts for that? kiwi-server control push "
-                        "--keep here keeps this computer's, --keep there %s; everything else is merged either way"
-                        % (", ".join(both), other))
+        raise util.NamedError("changed-both-sides", "changed on both sides since the last sync: %s. Which counts for that? "
+                              "kiwi-server control push --keep here keeps this computer's, --keep there %s; everything "
+                              "else is merged either way" % (", ".join(both), other))
     merge.put_tree(fleet_dir, fleet_name, PLAIN, merged, st=st)
     for name in ("secrets.recipients", "control/salt"):
         if name in merged:
@@ -1013,8 +1015,9 @@ def _pull_dir(fleet_dir, fleet_name, folder, force=False, key=None, keep=None):
     try:
         n = _take(fleet_dir, fleet_name, st, got, key)
     except KiwiError:
-        raise KiwiError("this computer's key does not open the fleet in %s: it is not accepted yet (on a computer "
-                        "that has the fleet: kiwi-server control accept), or it was removed" % folder)
+        raise util.NamedError("join-not-accepted", "this computer's key does not open the fleet in %s: it is not "
+                              "accepted yet (on a computer that has the fleet: kiwi-server control accept), or it was "
+                              "removed" % folder)
     _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), there, FOLDER_STAMP)
     _remember_folder(fleet_dir, folder)
     _save_base(fleet_dir, fleet_name, st, key)
@@ -1087,7 +1090,7 @@ def answer(fleet_dir, fleet_name, folder, name, accept):
         return
     st = _plain_store(fleet_dir)
     if not st.is_open():
-        raise KiwiError("the store is locked: kiwi-server secrets unlock first")
+        raise util.NamedError("store-locked", "the store is locked: kiwi-server secrets unlock first")
     there = folder_state(folder)
     _here, then = _stamp(fleet_dir, FOLDER_STAMP)
     if there and there != then:

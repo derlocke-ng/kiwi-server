@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Errors with names** (the review of 1 Dec 2026, item 7). The app and the control page told errors apart
+  by searching their sentences, and a reworded message broke a feature without a failing test. An error they
+  act on now has a name beside its sentence (`util.NamedError`, e.g. `store-locked`, `changed-both-sides`,
+  `host-key-changed`), and so do the few outcomes the app acts on (`set-up-in-a-minute`, `sign-in-page`).
+  With `KIWI_NAMES=1`, which the app sets, kiwi-server adds a line `kiwi-error: NAME` (or `kiwi-note: NAME`)
+  on stderr; the app decides by it and does not show it. In a terminal nothing changes. From a kiwi-server
+  that says no names the app judges by the sentence, as before. `tests/test_names.py` makes every name the
+  app and the page use happen.
 - **A TLS profile after BSI TR-02102-2** (kiwi-modules, with its next release; `docs/security.md`, TLS):
   `reverse-proxy.tls_profile: bsi` takes AES-GCM only, the curves the guideline lists after P-256 and P-384
   combined with ML-KEM, and RSA-PSS or ECDSA signatures, for every site of the machine. The default

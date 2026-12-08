@@ -2,7 +2,7 @@
     Entscheidung _[festzulegen]_: beides lässt sich leicht suchen. -#}
 {% set BLANK = "_[auszufüllen]_" %}
 {% set OPEN = "_[festzulegen]_" %}
-{% set KIND = {"master": "Master", "node": "Node", "bare": "Maschine ohne Teile"} %}
+{% set KIND = {"master": "Master", "node": "Node", "bare": "Maschine ohne Apps"} %}
 {% set SYSTEM = {"ucore": "uCore (Fedora CoreOS)", "coreos": "Fedora CoreOS", "debian": "Debian", "armbian": "Armbian",
                  "coreos-ram": "Fedora CoreOS, im Arbeitsspeicher"} %}
 {% set DISK = {"encrypted": "ja (LUKS2)", "ram": "nichts liegt auf einer Festplatte (läuft im Arbeitsspeicher)",
@@ -76,7 +76,7 @@
 {%- endmacro %}
 
 {% macro opens(m) -%}
-{% if m.disk == "ram" %}nichts zu öffnen{% elif m.disk != "encrypted" %}keine Verschlüsselung{% elif m.opens == "by-a-person" %}eine Person, mit dem LUKS-Passwort (automatisches Entsperren aus){% elif m.rings %}{{ m.rings }} Ring{{ "e" if m.rings > 1 }} (Tang) von selbst, sonst das LUKS-Passwort{% if m.leash %}; sperrt sich selbst, wenn die Maschine fortgetragen wird (Leine){% endif %}{% else %}das LUKS-Passwort{% endif %}
+{% if m.disk == "ram" %}nichts zu öffnen{% elif m.disk != "encrypted" %}keine Verschlüsselung{% elif m.opens == "by-a-person" %}eine Person, mit dem LUKS-Passwort (automatisches Entsperren aus){% elif m.rings %}{{ m.rings }} Tang-Server von selbst (NBDE), sonst das LUKS-Passwort{% if m.leash %}; sperrt sich selbst, wenn die Maschine fortgetragen wird (Leine){% endif %}{% else %}das LUKS-Passwort{% endif %}
 {%- endmacro %}
 
 {% macro disks(m) -%}

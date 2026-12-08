@@ -492,12 +492,12 @@ def script(win):
     yield from settled(700)
     if not win.form.only.get_active() and any(win.form.sets(x) for x in fields()):
         raise RuntimeError("only what it sets itself did not hold for the next machine")
-    win.open_settings(node, "base:Network")     # a jump to a section shows it: the filter is off for it
+    win.open_settings(node, "base:LAN")     # a jump to a section shows it: the filter is off for it
     yield from settled(700)
     picked = win.form.side.get_selected_row()
-    if win.form.only.get_active() or picked is None or picked.ks_name != "base:Network" or not picked.get_visible() \
+    if win.form.only.get_active() or picked is None or picked.ks_name != "base:LAN" or not picked.get_visible() \
             or [x for x in fields() if not x.get_visible()]:
-        raise RuntimeError("a jump to %s's Network with the filter on: filter %s, section %r, rows hidden: %d"
+        raise RuntimeError("a jump to %s's LAN with the filter on: filter %s, section %r, rows hidden: %d"
                            % (node, win.form.only.get_active(), getattr(picked, "ks_name", None),
                               len([x for x in fields() if not x.get_visible()])))
     win.discard_changes()                       # (the time zone set for the look)
@@ -507,7 +507,7 @@ def script(win):
     at("what the audit of 1 Dec found")         # each of these did nothing, or something else than it said
     from kiwiserver import facts as factsmod
     for name in sorted({a["app"] for todo in factsmod.ACTIONS.values() for a in todo if a.get("app")}):
-        if win.lookup_action(name) is None:     # a button under Needs attention (Recovery, Disk unlock, Backups)
+        if win.lookup_action(name) is None:     # a button under Problems (Recovery, NBDE, Backups)
             raise RuntimeError("Needs attention offers the action %r, which the window does not have" % name)
     for label, lands in () if FRESH else (("Recovery", ":recovery"), ("Backups", ":backups")):
         win.select_scope(gui.FLEET)             # Home ▸ Needs attention: the button leads to its area

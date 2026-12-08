@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **Settings say one name per thing** (page and Kiwi Server, the word list of 8 Dec 2026). The section *Disk
+  unlock* is *NBDE*: *Clevis binding*, *Switch Tang server*, *Automated unlocking*, *Unlock window (minutes)*,
+  *Threshold*, *Tang URLs*, *SSH in the initramfs*, *Tang servers for the secret store*, *Leash (minutes)*; *Open a
+  disk that waits at boot* is *Remote unlock*. Elsewhere *Host name*, *Operating system*, *Muted warnings*, *Suspend
+  from*, *Install over VPN*, *App naming*, *Warm standby*, *Preset*, *Its apps*; the sections *Local admin user*
+  (*Console password*), *LAN* (*Static IP address*, *Default gateway*, *Network interface*, *…its MAC address*,
+  *Static address pool*), *OS updates* (*Automatic OS updates*, *Maintenance window days*, *start*, *length*) and
+  *Notifications* (*Incidents also to*); *OS image*, Debian's *LUKS password*, *Units to enable*. No help text names
+  a command any more: each says which button does it (*Unlock disk*, *Power on*, *Unlock window*). Kiwi Server's
+  Wake-on-LAN button is *Power on*, as on the page. Only words changed: every setting and its key are as they were.
+- **The message of the day reaches the machine.** `motd` was written only by the install: a change was saved,
+  did not count as a change and never reached the machine. The role script now writes `/etc/motd` from it at
+  every apply, so a change counts and applies. Not set: the file is left as it is, unless it still holds the
+  message the network wrote last, which is then taken back. A machine with a message counts as changed once
+  after this release.
+- **Documents for audits: the machines and their apps.** The lists are `06-machines-and-apps.md` and
+  `06-maschinen-und-apps.md` (before: `…-and-parts`, `…-und-teile`); the German documents say *App* and
+  *Tang-Server*, both glossaries *App* and *Tang server*. A folder written before keeps its old file beside the
+  new one: nothing on disk is renamed.
+- The control page's *Services* says plainly what *Settings* and *Admin page* are; a yes/no setting's "As for
+  every machine" says *yes* or *no*, not *True* or *False*.
+
 - **"Changes not applied yet" names only what is.** A machine is listed when what the network says for it
   (its settings and files, its data disks, its post script, what other machines give it) is another than at its
   last apply. A newer kiwi-server alone (its library, kiwi-stack, the role's steps, the control page's image of this

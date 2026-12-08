@@ -244,6 +244,27 @@ def journal_lines():
             "}", ""]
 
 
+def motd_lines():
+    """The role script's part for the message of the day (fleet.yaml motd): /etc/motd, the file the install
+    writes, at every apply, so that a changed message reaches the machine. Not set: the file is left as it
+    is (the system's own), unless it still holds the message the network wrote last; that one is taken
+    back. KS_MOTD_FILE: another file, for the tests."""
+    return ["# ---- message of the day (fleet.yaml motd) ----------------------------------",
+            "ks_motd() {",
+            "    local f=${KS_MOTD_FILE:-/etc/motd} sum=$KS_STATE_DIR/motd.sum have",
+            "    if [[ -n ${KS_MOTD:-} ]]; then",
+            "        ks_write \"$f\" 0644 root:root <<< \"$KS_MOTD\"     # (in this shell: KS_WROTE says whether it changed)",
+            "        (( KS_WROTE == 0 )) || ks_say \"message of the day written\"",
+            "        have=$(sha256sum < \"$f\")",
+            "        ks_write \"$sum\" 0600 root:root <<< \"$have\"",
+            "    elif [[ -f $sum && -f $f && $(sha256sum < \"$f\") == \"$(<\"$sum\")\" ]]; then",
+            "        : > \"$f\"",
+            "        rm -f \"$sum\"",
+            "        ks_say \"message of the day taken back: none is set\"",
+            "    fi",
+            "}", ""]
+
+
 _DATA_PRINTS = collections.OrderedDict()      # sha256 of a role script -> its data print, the newest ones
 _DATA_KEPT = 4096
 _data_lock = threading.Lock()
@@ -304,6 +325,9 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
         _bash_var("KS_WATCHDOG", bool(host.cfg.get("watchdog", True))),
         _bash_var("KS_LOGS_DAYS", privacy.days(host.cfg, "logs_days") or ""),
     ]
+    motd = str(host.cfg.get("motd") or "").rstrip("\n")
+    if motd:        # (only when set: a machine without one keeps its data print)
+        settings.append(_bash_var("KS_MOTD", motd))
     data += settings
     lines += [
         "#",
@@ -366,12 +390,13 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
               body.rstrip("\n"), ""]
     lines += watchdog_lines()
     lines += journal_lines()
+    lines += motd_lines()
     if mounts:
         # each data disk's key, from the seed: the same after an install anew
         keys = {at: util.b64(host.secrets.derive_secret(host.hostname, "disk", at)) for _d, at, _f, _e in mounts}
         lines += mount_lines(mounts, keys)
         data += ["disk " + row for row in mount_rows(mounts, keys)]
-    lines += ["ks_role_apply() {", "    ks_watchdog", "    ks_journal_days"] + (["    ks_mounts"] if mounts else []) + [
+    lines += ["ks_role_apply() {", "    ks_watchdog", "    ks_journal_days", "    ks_motd"] + (["    ks_mounts"] if mounts else []) + [
         "    ks_role_apply_role", "}", ""]
     lines += [
               "# ---- post script (fleet.yaml post_script) -----------------------------",

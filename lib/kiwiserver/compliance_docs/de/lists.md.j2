@@ -1,5 +1,5 @@
 {% import "words.j2" as w %}
-# Maschinen und Teile
+# Maschinen und Apps
 
 {{ w.draft(f) }}
 
@@ -11,12 +11,12 @@
 | {{ m.name }} | {{ m.hostname }} | {{ w.kind(m) }} | {{ w.SYSTEM.get(m.system, m.system) }} | {{ w.where(m) }} | {{ w.DISK[m.disk] }} |
 {% endfor %}
 
-## Teile je Maschine
+## Apps je Maschine
 
-Ein Teil ist ein Dienst auf einer Maschine, benannt nach seinem Modul. In Klammern sein Titel,
+Eine App ist, was auf einer Maschine läuft, benannt nach ihrem Modul. In Klammern ihr Titel,
 wie kiwi-server ihn zeigt.
 
-| Maschine | Teile |
+| Maschine | Apps |
 |---|---|
 {% for m in f.machines %}
 | {{ m.name }} | {% for p in m.parts %}`{{ p }}` ({{ f.titles.get(p, p)|cell }}){{ ", " if not loop.last }}{% else %}keine{% endfor %} |

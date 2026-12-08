@@ -1699,9 +1699,9 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 <button title="An admin of Forgejo, Nextcloud and Immich, from the next sign-in there">{{ "Admin · take back" if p.admin else "Make admin" }}</button></form></td>
 <td style="white-space:nowrap"><form class="inline" method="post" action="/accounts/link">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>New password link</button></form>
 <form class="inline" method="post" action="/accounts/delete" onsubmit="return confirm('Delete the account {{ p.name }}? Its person can no longer sign in anywhere.')">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Delete</button></form>
-<a class="btn" href="/accounts/erase?name={{ p.name|urlencode }}">Erase everywhere…</a></td></tr>{% endfor %}</tbody></table></div>
+<form class="inline" method="post" action="/accounts/erase/list">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Erase everywhere…</button></form></td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p class="muted">No accounts yet.</p>{% endif %}
-<form class="row" method="get" action="/accounts/erase" style="justify-content:flex-start;align-items:flex-end">
+<form class="row" method="post" action="/accounts/erase/list" style="justify-content:flex-start;align-items:flex-end">{{ tok }}
 <div><label for="erase-name">Erase someone deleted before{{ info("Delete takes the account only: their files, documents and photos stay in the parts. This finds them by the account's name.") }}</label>
 <input id="erase-name" name="name" pattern="[a-z][a-z0-9_-]{1,31}" placeholder="their account's name" required></div>
 <button>Find their data</button></form>
@@ -1741,7 +1741,8 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 <td><b>{{ r.label }}</b></td><td>{{ r.machine }}</td>
 <td>{% if r.error %}<span class="badge bad">did not answer</span>{% elif r.found is none %}<span class="muted">{{ r.what }}</span>{% elif not r.found %}<span class="muted">nothing</span>
 {% else %}{{ r.what }}{% if r.why == "retention" %} <span class="badge warn">kept: retention duty</span>{{ info("A legal duty to keep these documents comes first (GDPR Art. 17(3)(b)). Tick it to erase them anyway.") }}
-{% elif r.why == "own" %} <span class="badge plain">kept: its own user</span>{{ info("Not made by the accounts, only the same name: it may be someone else. Tick it if it is them.") }}{% endif %}{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+{% elif r.why == "own" %} <span class="badge plain">kept: its own user</span>{{ info("Not made by the accounts, only the same name: it may be someone else. Tick it if it is them.") }}
+{% elif r.why == "orgs" %} <span class="badge warn">kept: owns organisations</span>{{ info("Erasing them in Forgejo deletes the organisations they own alone, with all their repositories. Hand them over to someone else in Forgejo first, or tick it to delete them too.") }}{% endif %}{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 <div class="card"><p>It deletes what the ticked parts keep of {{ name }}, and the account. This cannot be undone.</p>
 <p>{% if backups.text %}The backups keep it until they age out: {{ backups.text }} (the backup settings).{% else %}No backup holds it.{% endif %}
 The audit log keeps the account's name and what was done.</p>
@@ -4238,24 +4239,28 @@ def make_app(control: Control):
                 "backups": got.get("backups") or {}, "error": None, "anything": any(r.get("found") or r.get("error") for r in rows),
                 "failing": ["%s on %s" % (r["label"], r["machine"]) for r in rows if r.get("error") and r.get("blocks")]}
 
-    @app.get("/accounts/erase")
-    def accounts_erase_get(request: Request, name: str = ""):
-        """Erase everywhere: the list first, with what each part keeps, then the button."""
-        if not user(request):
+    @app.post("/accounts/erase/list")
+    def accounts_erase_list(request: Request, name: str = Form(""), csrf: str = Form("")):
+        """Erase everywhere: the list first, with what each part keeps, then the button. Posted, so the
+        name stays out of the proxy's log and the browser's history; asking takes a while (a thread)."""
+        if not posted(request, csrf):
             return login_page()
         return page("erase.html", request, "/accounts", **erase_view(name))
 
     @app.post("/accounts/erase")
     async def accounts_erase_do(request: Request, name: str = Form(""), csrf: str = Form("")):
         """The ticked parts and the account, as a job; its page says what was done."""
+        from . import erase as erasemod
         u = posted(request, csrf)
         if not u:
             return login_page()
         parts = [str(k) for k in (await request.form()).getlist("part")][:100]
+        name = name.strip().lower()
         try:
-            jid = control.start("erase", user=u, at=name.strip().lower(), module=",".join(parts))
-        except KiwiError as e:
-            return page("erase.html", request, "/accounts", **dict(erase_view(name), error=str(e)))
+            jid = await run_in_threadpool(control.start, "erase", user=u, at=name, module=",".join(parts))
+        except KiwiError as e:     # said as it is: the machines are not asked again for it
+            return page("erase.html", request, "/accounts", name=name if erasemod.NAME.match(name) else "", rows=[],
+                        backups={}, failing=[], anything=True, error=str(e))
         return RedirectResponse("/jobs/%s" % jid, status_code=303)
 
     def accounts_act(what, u, hint="", name="", note="", uses=1, days=14):
@@ -4330,12 +4335,19 @@ def make_app(control: Control):
             return JSONResponse({"error": "who?"}, status_code=401)
         return accounts_view()
 
-    @app.get("/api/accounts/where")
-    def api_accounts_where(request: Request, name: str = ""):
-        """Where a person has data, as Erase everywhere lists it: rows, backups, failing, error."""
-        if not bearer(request) and not user(request):
+    @app.post("/api/accounts/where")
+    async def api_accounts_where(request: Request):
+        """{name} -> where a person has data, as Erase everywhere lists it: rows, backups, failing, error.
+        Posted: the name is in no address."""
+        if not bearer(request):
             return JSONResponse({"error": "who?"}, status_code=401)
-        return JSONResponse(erase_view(name), headers={"Cache-Control": "no-store"})
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "a JSON object: {name}"}, status_code=400)
+        return JSONResponse(await run_in_threadpool(erase_view, str(body.get("name") or "")), headers={"Cache-Control": "no-store"})
 
     @app.post("/api/accounts")
     async def api_accounts_do(request: Request):

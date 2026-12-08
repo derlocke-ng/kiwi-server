@@ -3266,7 +3266,10 @@ class EraseDialog(Adw.Dialog):
     WHY = {"retention": ("kept: retention duty", "A legal duty to keep these documents comes first (GDPR Art. 17(3)(b)). "
                                                  "Tick it to erase them anyway."),
            "own": ("kept: its own user", "Not made by the accounts, only the same name: it may be someone else. "
-                                         "Tick it if it is them.")}
+                                         "Tick it if it is them."),
+           "orgs": ("kept: owns organisations", "Erasing them in Forgejo deletes the organisations they own alone, with all "
+                                                "their repositories. Hand them over to someone else in Forgejo first, or "
+                                                "tick it to delete them too.")}
 
     def __init__(self, area, name):
         super().__init__(title="Erase %s everywhere" % name, content_width=640, content_height=680)

@@ -10369,7 +10369,8 @@ class TestEraseCommand(Base):
     """`kiwi-server accounts FLEET where|erase NAME`: each machine asked once for all its parts,
     erased only with --yes, the account last. The machines are stand-ins; the person is made up."""
 
-    ANSWER = (b"KIWI-PART accounts\nKIWI-LIST [{\"name\": [\"dora\"]}]\nKIWI-SIGNUP 0\nKIWI-END\nKIWI-RC 0\n"
+    ANSWER = (b"KIWI-PART accounts\nKIWI-LIST [{\"name\": [\"dora\"]}]\nKIWI-END\nKIWI-RC 0\n"
+              b"KIWI-PART signup\nKIWI-NONE\nKIWI-RC 0\n"
               b"KIWI-PART cloud\nKIWI {\"user_id\": \"dora\", \"backend\": \"user_oidc\"}\nKIWI-RC 0\n"
               b"KIWI-PART paperless\nKIWI {\"id\": 4, \"theirs\": true, \"documents\": 2}\nKIWI-RC 0\n"
               b"KIWI-PART git\nKIWI-USER dora dora@id.lychee.kiwi\nKIWI-END\nKIWI-RC 0\n")
@@ -14612,7 +14613,8 @@ class TestWeb(WebBase):
             self.assertIn("not a thing to do here", self.ask("/accounts/rm", {"csrf": tok})[1])
 
     def test_erase_everywhere_lists_first_then_starts_a_job(self):
-        """The list with a tick each, what it means, then the job; the same for a controller."""
+        """The list with a tick each, what it means, then the job; the same for a controller. Posted
+        throughout: the person's name is in no address, so in no proxy log and no browser history."""
         import urllib.request
         import urllib.error
         asked, started = [], []
@@ -14623,11 +14625,14 @@ class TestWeb(WebBase):
              "what": "their user, files, calendars and contacts (3.0 GB)", "tick": True, "why": "", "ref": "dora"},
             {"part": "paperless", "label": "Paperless", "machine": "lychee", "key": "paperless@lychee", "found": True,
              "what": "their user and 3 documents", "tick": False, "why": "retention", "ref": "7"},
+            {"part": "git", "label": "Forgejo", "machine": "lychee", "key": "git:1a2b3c4d@lychee", "found": True, "orgs": ["acme"],
+             "what": "their user and their repositories; the organisation acme, which they own alone, with all its repositories",
+             "tick": False, "why": "orgs", "ref": "dora"},
             {"part": "immich", "label": "Immich", "machine": "quince", "key": "immich@quince", "found": None,
              "error": "core@quince: ssh failed", "tick": False, "blocks": True},
             {"part": "xmpp", "label": "Jabber", "machine": "quince", "key": "xmpp@quince", "found": None,
              "error": "core@quince: ssh failed", "tick": False, "blocks": False},
-            {"part": "git", "label": "Forgejo", "machine": "lychee", "key": "git@lychee", "found": False, "tick": False, "why": ""}]}
+            {"part": "signup", "label": "Sign-up page", "machine": "lychee", "key": "signup@lychee", "found": False, "tick": False, "why": ""}]}
 
         def accounts(*argv, user="admin"):
             asked.append(tuple(str(a) for a in argv))
@@ -14640,46 +14645,59 @@ class TestWeb(WebBase):
             if not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", at):
                 raise KiwiError("whose data, in which parts?")
             return "20261208-101010-abcdef"
+
+        class Stay(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **kw):
+                return None
+
+        def post(path, pairs):
+            req = urllib.request.Request(self.url + path, data=urllib.parse.urlencode(pairs).encode(),
+                                         headers={"Cookie": self.cookie, "Origin": "null"})
+            try:
+                with urllib.request.build_opener(Stay).open(req) as r:
+                    return r.status, r.read().decode()
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, e.headers.get("location") or e.read().decode()
         with mock.patch.object(self.c, "accounts", accounts), mock.patch.object(self.c, "has_accounts", lambda: True), \
                 mock.patch.object(self.c, "has_jabber_join", lambda: False), mock.patch.object(self.c, "start", start), \
                 mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None):
             self.ask("/login", {"password": self.PW})
             code, body = self.ask("/accounts")
-            self.assertIn('href="/accounts/erase?name=dora"', body)
+            self.assertIn('action="/accounts/erase/list"', body)
+            self.assertNotIn("erase?name=", body)
             self.assertIn("Erase someone deleted before", body)
-            code, body = self.ask("/accounts/erase?name=dora")
+            tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', body).group(1)
+            self.assertEqual(post("/accounts/erase/list", [("name", "dora")])[0], 303)    # without the session's token: nothing
+            self.assertEqual(self.ask("/accounts/erase?name=dora")[0], 405)               # no address carries the name
+            code, body = post("/accounts/erase/list", [("csrf", tok), ("name", "dora")])
             self.assertEqual(code, 200)
             self.assertIn('value="cloud@lychee" checked', body)
             self.assertRegex(body, r'value="paperless@lychee" aria-label')        # kept: not ticked
             self.assertIn("kept: retention duty", body)
+            self.assertRegex(body, r'value="git:1a2b3c4d@lychee" aria-label')     # owns organisations: not ticked
+            self.assertIn("kept: owns organisations", body)
+            self.assertIn("the organisation acme, which they own alone", body)
             self.assertIn("up to 6 months", body)
             self.assertIn("cannot be undone", body)
             self.assertIn("Immich on quince did not answer", body)
             self.assertNotIn("Jabber on quince did not answer", body)           # its own addresses: the account does not wait
             self.assertNotIn("ssh failed", body)                               # the reason is in the task's log
-            self.assertNotIn('value="git@lychee"', body)                        # nothing there: nothing to tick
+            self.assertNotIn('value="signup@lychee"', body)                     # nothing there: nothing to tick
             self.assertIn(("where", "dora"), asked)
             n = len(asked)
-            code, body = self.ask("/accounts/erase?name=" + urllib.parse.quote("x');alert(1);('"))
+            code, body = post("/accounts/erase/list", [("csrf", tok), ("name", "x');alert(1);('")])
             self.assertIn("An account&#39;s name is", body)
             self.assertEqual(len(asked), n)                                     # not even asked
-            tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', self.ask("/")[1]).group(1)
-            data = urllib.parse.urlencode([("csrf", tok), ("name", "dora"), ("part", "cloud@lychee"), ("part", "paperless@lychee")])
-            req = urllib.request.Request(self.url + "/accounts/erase", data=data.encode(),
-                                         headers={"Cookie": self.cookie, "Origin": "null"})
-
-            class Stay(urllib.request.HTTPRedirectHandler):
-                def redirect_request(self, *a, **kw):
-                    return None
-            try:
-                urllib.request.build_opener(Stay).open(req)
-                self.fail("no redirect")
-            except urllib.error.HTTPError as e:
-                with e:
-                    self.assertEqual((e.code, e.headers.get("location")), (303, "/jobs/20261208-101010-abcdef"))
+            code, where_to = post("/accounts/erase", [("csrf", tok), ("name", "dora"), ("part", "cloud@lychee"), ("part", "paperless@lychee")])
+            self.assertEqual((code, where_to), (303, "/jobs/20261208-101010-abcdef"))
             self.assertEqual(started[-1], ("erase", "dora", "cloud@lychee,paperless@lychee", "admin"))
+            # refused: said at once, the machines not asked again (that would hold the page for minutes)
+            code, body = post("/accounts/erase", [("csrf", tok), ("name", "Dora!"), ("part", "cloud@lychee")])
+            self.assertIn("whose data, in which parts?", body)
+            self.assertEqual(len(asked), n)
             self.assertEqual(self.ask("/accounts/erase", {"name": "dora", "part": "cloud@lychee"})[0], 303)    # no token: no erase
-            self.assertEqual(len(started), 1)
+            self.assertEqual(len(started), 2)
 
             def api(method, path, token=None, body=None):
                 headers = {"Authorization": "Bearer " + token} if token else {}
@@ -14693,10 +14711,11 @@ class TestWeb(WebBase):
                 except urllib.error.HTTPError as e:
                     with e:
                         return e.code, json.loads(e.read() or b"{}")
-            self.assertEqual(api("GET", "/api/accounts/where?name=dora")[0], 401)
-            code, out = api("GET", "/api/accounts/where?name=dora", "tok")
+            self.assertEqual(api("POST", "/api/accounts/where", body={"name": "dora"})[0], 401)
+            code, out = api("POST", "/api/accounts/where", "tok", {"name": "dora"})
             self.assertEqual((code, out["backups"]["text"], out["failing"]), (200, "up to 6 months", ["Immich on quince"]))
-            self.assertNotIn("ref", out["rows"][1])                              # the parts' own ids stay inside
+            self.assertFalse([r for r in out["rows"] if "ref" in r])            # the parts' own ids stay inside
+            self.assertEqual(api("POST", "/api/accounts/where", "tok", ["dora"])[0], 400)
             code, out = api("POST", "/api/accounts", "tok", {"op": "erase", "name": "dora", "parts": ["cloud@lychee"]})
             self.assertEqual((code, out), (200, {"done": "erase", "job": "20261208-101010-abcdef"}))
             self.assertEqual(started[-1], ("erase", "dora", "cloud@lychee", "phone"))

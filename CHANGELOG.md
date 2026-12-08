@@ -8,10 +8,12 @@
   pages), the list shows it with a tick each, says that it cannot be undone and how long the backups
   keep it, and a task erases the ticked parts and then the account. Paperless, and Nextcloud with a
   company setting, are kept unless ticked (a duty to keep documents, Art. 17(3)(b)); so is a part's own
-  user of the same name. A part that fails or does not answer keeps the account. The audit log names
-  the account and the parts, nothing more. *Erase someone deleted before* finds what *Delete* left.
-  `kiwi-server accounts FLEET where NAME`, `accounts FLEET erase NAME --yes [--only PART@MACHINE,…]`,
-  `GET /api/accounts/where`, `POST /api/accounts {op: erase}`. Not tried on a real machine yet;
+  user of the same name, a request at Jabber's sign-up page, and each Jabber name on its own row; a
+  Forgejo user who owns organisations alone is kept, the organisations named (erasing purges them). A
+  part that fails or does not answer keeps the account; two users that fit are said, never guessed. The
+  audit log names the account and the parts, nothing more. *Erase someone deleted before* finds what
+  *Delete* left. `kiwi-server accounts FLEET where NAME`, `accounts FLEET erase NAME --yes [--only
+  PART@MACHINE,…]`, `POST /api/accounts/where`, `POST /api/accounts {op: erase}`. Not tried on a real machine yet;
   *Download their data* (Art. 15/20) is not built. *Delete* stays as it was.
 
 - **fail2ban sees wrong Nextcloud logins** (kiwi-modules 0.152.2): the cloud part's jail read a log that

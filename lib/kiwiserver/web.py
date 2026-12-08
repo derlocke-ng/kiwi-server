@@ -1328,7 +1328,9 @@ time: <strong>what it has now is replaced.</strong> The part stops for a moment.
 link key, the network's addresses and the ending of its names.</p>
 <ol><li>Give the other network this network's card: <a class="btn" href="/federation/card.yaml" download>Download this network's card</a></li>
 <li>Take theirs: paste the text of their card here.</li>
-<li>They take yours the same way, on their control page.</li></ol>
+<li>They take yours the same way, on their control page.</li>
+<li>When the page says so after you took their card, give them this network's card once more: it then carries the
+link's pre-shared key for them, encrypted so that only their network can open it.</li></ol>
 <form method="post" action="/federation/card">{{ tok }}
 <label for="card">The other network's card</label>
 <textarea id="card" name="card" rows="8" spellcheck="false" required placeholder="federation-card: 1 ..."></textarea>

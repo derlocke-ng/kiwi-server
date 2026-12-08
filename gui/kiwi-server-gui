@@ -2273,7 +2273,7 @@ class FederationDialog(Area):
 
     def take_card(self):
         """Another operator's card (federate --accept): that network becomes a partner, and this network's
-        card is written beside it for them when there is none yet."""
+        card is written beside it for them when there is none yet, or when it carries a new pre-shared key for them."""
         dlg = Gtk.FileDialog(title="The other network's card")
 
         def done(d, res):

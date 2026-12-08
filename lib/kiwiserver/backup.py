@@ -672,6 +672,14 @@ def give_key(host, tgt, client, private, public, runner=subprocess.run):
     return True
 
 
+def without_psk(state):
+    """The names of a wg-easy state's clients without a pre-shared key. wg-easy makes one for every
+    client it creates; one made before it did would be the only tunnel of the VPN without."""
+    clients = (state or {}).get("clients") or {}
+    return sorted(str(c.get("name") or i) for i, c in clients.items()
+                  if isinstance(c, dict) and c.get("enabled", True) and not c.get("preSharedKey"))
+
+
 def keep_wireguard(host, tgt, runner=subprocess.run):
     """The machine's state into the fleet's secrets, when there is one worth keeping. Never a
     standby's: the master's peers are the ones it carries."""
@@ -680,10 +688,15 @@ def keep_wireguard(host, tgt, runner=subprocess.run):
     f = shlex.quote(_wireguard_file(host))
     out = remote.run(tgt, "[ -s %s ] && cat %s || true" % (f, f), runner=runner)
     try:
-        if not json.loads(out)["server"]["privateKey"]:
+        state = json.loads(out)
+        if not state["server"]["privateKey"]:
             return False
     except (ValueError, KeyError, TypeError):
         return False                        # not started yet, or not wg-easy's
+    bare = without_psk(state)
+    if bare:
+        util.warn("%s: %s on its VPN server ha%s no pre-shared key (a client older than wg-easy's own): remove and enroll "
+                  "%s again" % (host.name, ", ".join(bare), "s" if len(bare) == 1 else "ve", "it" if len(bare) == 1 else "them"))
     path = _wireguard_copy(host)
     if os.path.isfile(path) and util.read_bytes(path) == out:
         return False

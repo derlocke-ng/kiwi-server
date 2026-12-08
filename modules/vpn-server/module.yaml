@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: vpn-server
   title: VPN server (WireGuard)
-  version: 1.2.1
+  version: 1.3.0
   description: "wg-easy — the entry point for every client and node; its default route points at the VPN client for the double hop"
   category: core
   node_types: [master]
@@ -38,6 +38,7 @@ outputs:
   fed_dns: { path: "{{ container_prefix }}-vpn-server/fed-dns/fed-dns.py", mode: 0644, when: translated }
   fed_dns_conf: { path: "{{ container_prefix }}-vpn-server/fed-dns/fed-dns.json", mode: 0644, when: translated }
   wg_conntrack_service: { kind: host_unit, name: kn-wg-conntrack.service }
+  federation_psk: { path: "{{ container_prefix }}-vpn-server/fed.psk", mode: 0600, when: federation }
 
 storage:
   bind_mounts:
@@ -146,6 +147,12 @@ settings:
     label: Federation key
     help: "The link's private key derives from it. Empty: generated from the fleet's seed."
     generate: true
+  - key: federation_psk
+    type: file
+    group: Generated
+    label: The links' pre-shared keys
+    help: "A pre-shared key per partner network (its name and the key, a line each), mixed into each link's handshake besides Curve25519: a recorded link stays safe against a future quantum computer. kiwi-server federate makes them. Empty: secrets/federation/psk, when it exists."
+    fallback_file: "secrets/federation/psk"
   - key: groups
     type: object
     label: Client groups

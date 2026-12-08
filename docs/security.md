@@ -247,6 +247,17 @@ which an apply puts on record.
 A standby machine that was broken into can read the parts it keeps ready. It cannot change
 them on the machine that runs them.
 
+## The VPN's tunnels
+
+Every WireGuard tunnel of the network has a pre-shared key besides its Curve25519 keys. That
+covers the master's tunnels to nodes, phones, laptops, desktops and routers (wg-easy makes one
+for each client) and the link to a federated network (`federate` makes it, see
+[Federation](network.md#federation)). A recording of such a tunnel cannot be decrypted later by
+a quantum computer, as long as the pre-shared key itself never travelled over a connection with
+only classical encryption. The tunnel to a VPN provider has one only when the provider gives
+one: AirVPN and Windscribe do, Mullvad and most others do not. At each apply the master names
+any client of its VPN server that has no pre-shared key.
+
 ## SSH
 
 - **The machines' SSH host keys** are kept in `secrets/known_hosts`. The first

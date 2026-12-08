@@ -4,6 +4,7 @@ Anything that needs a tool (shellcheck, butane, xorriso, cpio) uses it when it
 is on $PATH and is skipped otherwise, so the suite runs anywhere; CI installs
 all of them. No test touches the network.
 """
+import base64
 import calendar
 import contextlib
 import http.server
@@ -6593,6 +6594,174 @@ class TestFederation(Base):
         self.assertIn("not a network's card", err)
 
 
+    def other_seed(self, other):
+        """The second fleet with a seed of its own: its own link key, as a network of another operator."""
+        with open(os.path.join(other, "secrets", "seed"), "wb") as fh:
+            fh.write(b"another network's seed, made up!")
+
+    def master_files(self, path):
+        fleet, roles, ms = cli.load(argparse.Namespace(fleet=path, roles_dir=None))
+        h = fleet.hosts["gate"]
+        r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out-psk"), None, ms)
+        return h, ms, r.bundle(h, r.prepare(h)).files
+
+    def test_federate_gives_both_ends_of_the_link_one_pre_shared_key(self):
+        """Step 6 of docs/design/engine.md: a pre-shared key on every tunnel. One operator holds both
+        fleets: the key goes into both secret stores and never travels; it stays across renders and
+        links made again; the master reads it from a file of its own, never from start.sh."""
+        from kiwiserver import pieces
+        a, b, other = self.two_fleets()
+        self.other_seed(other)
+        mine = os.path.basename(self.tmp)
+        before = self.master_files(a)[2]
+        self.assertNotIn("km-vpn-server/fed.psk", before)
+        rc, out, err = TestManage.run_cli(self, "federate", a, b)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("pre-shared key on their link now", out)
+        key = fedmod.psks(config.Fleet.load(a).resolve_path)["other"]
+        self.assertEqual(fedmod.psks(config.Fleet.load(b).resolve_path), {mine: key})
+        self.assertEqual(len(base64.b64decode(key)), 32)
+        psk_file = os.path.join(self.tmp, "secrets", "federation", "psk")
+        self.assertEqual(stat.S_IMODE(os.stat(psk_file).st_mode), 0o600)
+        rc, out, err = TestManage.run_cli(self, "federate", a, b)                  # linked again: the same key
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("pre-shared key", out)
+        self.assertEqual(fedmod.psks(config.Fleet.load(b).resolve_path), {mine: key})
+        h, ms, files = self.master_files(a)
+        data, mode = files["km-vpn-server/fed.psk"]
+        self.assertEqual((data.decode().splitlines()[-1], mode), ("other %s" % key, 0o600))
+        start = files["km-vpn-server/start.sh"][0]
+        start = start.decode() if isinstance(start, bytes) else start
+        self.assertIn("awk -v n=other '$1 == n {printf \"%s\", $2; exit}' /etc/wireguard/fed.psk > /run/wg-fed.psk", start)
+        self.assertIn(" preshared-key /run/wg-fed.psk endpoint 198.51.100.9:51822 ", start)
+        self.assertNotIn(key, start)
+        # the start script holds the link's private key (wg_key of the federation secret): the secrets piece
+        secrets = pieces.secret_values(h, ms)
+        self.assertTrue(pieces.is_secret("km-vpn-server/start.sh", start.encode(), 0o755, secrets))
+        self.assertTrue(pieces.is_secret("km-vpn-server/fed.psk", data, 0o600, secrets))
+        # a key that changes in one store only (lost, made anew): linking again gives both a new one
+        fedmod.set_psk(config.Fleet.load(b).resolve_path, mine, fedmod.new_psk())
+        self.assertEqual(TestManage.run_cli(self, "federate", a, b)[0], 0)
+        again = fedmod.psks(config.Fleet.load(a).resolve_path)["other"]
+        self.assertNotEqual(again, key)
+        self.assertEqual(fedmod.psks(config.Fleet.load(b).resolve_path), {mine: again})
+
+    def test_the_master_gives_the_link_its_key_and_keeps_no_copy_of_it(self):
+        """start.sh's link part, run with stand-ins for wg, ip and iptables: the peer is set with the
+        partner's line of fed.psk, and the key's file in /run is gone afterwards."""
+        a, b, other = self.two_fleets()
+        self.other_seed(other)
+        self.assertEqual(TestManage.run_cli(self, "federate", a, b)[0], 0)
+        key = fedmod.psks(config.Fleet.load(a).resolve_path)["other"]
+        h, ms, files = self.master_files(a)
+        start = files["km-vpn-server/start.sh"][0]
+        start = start.decode() if isinstance(start, bytes) else start
+        link = start[start.index("# federation (docs/design/federation.md"):]
+        box = os.path.join(self.tmp, "box")
+        for d in ("bin", "run", "etc"):
+            os.makedirs(os.path.join(box, d))
+        write(os.path.join(box, "etc", "fed.psk"), files["km-vpn-server/fed.psk"][0].decode())
+        log = os.path.join(box, "wg.log")
+        write(os.path.join(box, "bin", "wg"), '#!/bin/sh\necho "wg $*" >> %s\nwhile [ $# -gt 1 ]; do [ "$1" = preshared-key ] && '
+              'echo "key [$(cat "$2")]" >> %s; shift; done\n' % (log, log))
+        for stub in ("ip", "iptables"):
+            write(os.path.join(box, "bin", stub), "#!/bin/sh\nexit 0\n")
+        for f in os.listdir(os.path.join(box, "bin")):
+            os.chmod(os.path.join(box, "bin", f), 0o755)
+        link = link.replace("/run/", box + "/run/").replace("/etc/wireguard/", box + "/etc/")
+        r = subprocess.run(["bash", "-c", link], env=dict(os.environ, PATH=os.path.join(box, "bin") + ":" + os.environ["PATH"]),
+                           capture_output=True, text=True)
+        said = util.read_text(log)
+        self.assertIn("wg set wg-fed peer %s preshared-key %s/run/wg-fed.psk endpoint 198.51.100.9:51822" % (
+            yaml.safe_load(util.read_text(os.path.join(self.tmp, fedmod.FILE)))["other"]["public_key"], box), said)
+        self.assertIn("key [%s]" % key, said)
+        self.assertEqual(os.listdir(os.path.join(box, "run")), [], r.stderr)       # neither the link's key nor its pre-shared key
+        # a partner without a line: an empty file, which WireGuard reads as no pre-shared key
+        write(os.path.join(box, "etc", "fed.psk"), "# none\n")
+        os.remove(log)
+        subprocess.run(["bash", "-c", link], env=dict(os.environ, PATH=os.path.join(box, "bin") + ":" + os.environ["PATH"]),
+                       capture_output=True, text=True)
+        self.assertIn("key []", util.read_text(log))
+
+    def test_a_link_without_a_pre_shared_key_is_rendered_as_before(self):
+        a, b, other = self.two_fleets()
+        self.assertEqual(TestManage.run_cli(self, "federate", a, b)[0], 0)
+        os.remove(os.path.join(self.tmp, "secrets", "federation", "psk"))        # linked before 6: none
+        h, ms, files = self.master_files(a)
+        self.assertNotIn("km-vpn-server/fed.psk", files)
+        start = files["km-vpn-server/start.sh"][0]
+        start = start.decode() if isinstance(start, bytes) else start
+        self.assertIn("wg set wg-fed peer", start)
+        self.assertNotIn("preshared-key", start)
+
+    def kem_or_skip(self, fleet_path):
+        if not fedmod.kem_public(config.Fleet.load(fleet_path).resolve_path):
+            self.skipTest("this OpenSSL has no ML-KEM")
+
+    def test_two_operators_agree_on_a_pre_shared_key_without_sending_it(self):
+        """Between two operators the key never travels: a card carries the network's ML-KEM-768 public
+        key, the side that takes it encapsulates a key, and the ciphertext rides its card back. The
+        cards stay without a secret."""
+        a, b, other = self.two_fleets()
+        self.other_seed(other)
+        self.kem_or_skip(a)
+        mine = os.path.basename(self.tmp)
+        card = os.path.join(self.tmp, "mine.card.yaml")
+        self.assertEqual(TestManage.run_cli(self, "federate", a, "--invite", card)[0], 0)
+        invite = yaml.safe_load(util.read_text(card))
+        self.assertEqual(len(base64.b64decode(invite["kem"])), 1206)
+        self.assertNotIn("psk", invite)
+        rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", card)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("card now carries the link's pre-shared key for %s" % mine, out)
+        key = fedmod.psks(config.Fleet.load(b).resolve_path)[mine]
+        answer = os.path.join(self.tmp, "other.card.yaml")
+        theirs = yaml.safe_load(util.read_text(answer))
+        self.assertEqual(list(theirs["psk"]), [invite["public_key"]])
+        self.assertNotIn(key, util.read_text(answer))
+        self.assertNotIn("kem", util.read_text(os.path.join(other, fedmod.FILE)))      # federation.yaml keeps no card keys
+        rc, out, err = TestManage.run_cli(self, "federate", a, "--accept", answer)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("card brought the link's pre-shared key", out)
+        self.assertEqual(fedmod.psks(config.Fleet.load(a).resolve_path), {"other": key})
+        for path in (card, answer):
+            self.assertNotIn(key, util.read_text(path))
+        # taken again, nothing changes
+        self.assertEqual(TestManage.run_cli(self, "federate", a, "--accept", answer)[0], 0)
+        self.assertEqual(TestManage.run_cli(self, "federate", b, "--accept", card)[0], 0)
+        self.assertEqual((fedmod.psks(config.Fleet.load(a).resolve_path)["other"],
+                          fedmod.psks(config.Fleet.load(b).resolve_path)[mine]), (key, key))
+        # a card of an older kiwi-server has no ML-KEM key: the partner cannot hold one, the link has none
+        old = os.path.join(self.tmp, "old.card.yaml")
+        write(old, yaml.safe_dump({k: v for k, v in invite.items() if k not in ("kem", "psk")}))
+        rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", old)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("the link has none", out)
+        self.assertNotIn(mine, fedmod.psks(config.Fleet.load(b).resolve_path))
+
+    def test_two_operators_who_both_made_a_key_end_with_one(self):
+        """Both invited and both took the other's invite: each made a key. The one of the network
+        whose link key sorts first holds on both sides once each has the other's card."""
+        a, b, other = self.two_fleets()
+        self.other_seed(other)
+        self.kem_or_skip(a)
+        mine = os.path.basename(self.tmp)
+        card_a, card_b = os.path.join(self.tmp, "a.card.yaml"), os.path.join(self.tmp, "b.card.yaml")
+        self.assertEqual(TestManage.run_cli(self, "federate", a, "--invite", card_a)[0], 0)
+        self.assertEqual(TestManage.run_cli(self, "federate", b, "--invite", card_b)[0], 0)
+        self.assertEqual(TestManage.run_cli(self, "federate", a, "--accept", card_b)[0], 0)
+        self.assertEqual(TestManage.run_cli(self, "federate", b, "--accept", card_a)[0], 0)
+        ka = fedmod.psks(config.Fleet.load(a).resolve_path)["other"]
+        kb = fedmod.psks(config.Fleet.load(b).resolve_path)[mine]
+        self.assertNotEqual(ka, kb)
+        self.assertEqual(TestManage.run_cli(self, "federate", a, "--invite", card_a)[0], 0)
+        self.assertEqual(TestManage.run_cli(self, "federate", b, "--invite", card_b)[0], 0)
+        self.assertEqual(TestManage.run_cli(self, "federate", a, "--accept", card_b)[0], 0)
+        self.assertEqual(TestManage.run_cli(self, "federate", b, "--accept", card_a)[0], 0)
+        first = ka if yaml.safe_load(util.read_text(card_a))["public_key"] < yaml.safe_load(util.read_text(card_b))["public_key"] else kb
+        self.assertEqual((fedmod.psks(config.Fleet.load(a).resolve_path)["other"],
+                          fedmod.psks(config.Fleet.load(b).resolve_path)[mine]), (first, first))
+
     def test_a_card_is_taken_only_when_each_field_is_what_its_name_says(self):
         """2 Dec 2026: a card comes from someone else, and what it says goes into the master's VPN
         server and into the network's DNS as it is written. Nothing looked at its fields: an
@@ -6614,6 +6783,8 @@ class TestFederation(Base):
             "dns": ["8.8.8.8", "10.9.0.1;server=/#/203.0.113.9", "10.9.0.1 x", "nope", ["x"]],
             "groups": ["x", 5, ["x"], {"devices": "8.8.8.0/24"}, {"a b": "10.9.3.0/24"}, {"devices": "nope"}, {"devices": "10.9.3.0/24;x"}],
             "ca": ["nope", "-----BEGIN CERTIFICATE-----\n$(id)\n", 5],
+            "kem": ["nope", "QUJD", "$(id)", ["x"], 5],                                   # ML-KEM-768's 1206 bytes, base64
+            "psk": ["x", ["x"], {"x": "QUJD"}, {key: "QUJD"}, {key: 5}, {key: "$(id)"}],    # {link key: a 1088-byte ciphertext}
         }
         for field in ("name", "endpoint", "public_key", "mesh", "domain", "dns"):      # and each with a line break at its end
             wrong[field].append(str(honest[field]) + "\n")                              # (`$` in a pattern let it through, 2.333.0)
@@ -8627,6 +8798,27 @@ class TestKeepWireguard(Base):
         self.assertEqual(util.read_bytes(path), self.STATE)
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
         self.assertFalse(backup.keep_wireguard(h, "core@m", runner=runner))
+
+    def test_a_client_without_a_pre_shared_key_is_named(self):
+        """wg-easy makes a pre-shared key for every client; one without would be the VPN's only tunnel
+        without (step 6, docs/design/engine.md). The master's apply names it."""
+        f, h = self.host()
+        state = json.dumps({"server": {"privateKey": "K", "publicKey": "P"}, "clients": {
+            "1": {"name": "phone", "preSharedKey": "made-up", "enabled": True},
+            "2": {"name": "old-laptop", "enabled": True},
+            "3": {"name": "switched-off", "enabled": False}}}).encode()
+        _s, runner = self.run_with(state)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertTrue(backup.keep_wireguard(h, "core@m", runner=runner))
+        self.assertIn("m: old-laptop on its VPN server has no pre-shared key", err.getvalue())
+        self.assertNotIn("phone", err.getvalue())
+        self.assertNotIn("switched-off", err.getvalue())
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            _s, runner = self.run_with(self.STATE)
+            backup.keep_wireguard(h, "core@m", runner=runner)
+        self.assertEqual(err.getvalue(), "")
 
     def test_what_is_not_a_server_state_is_not_kept(self):
         f, h = self.host()

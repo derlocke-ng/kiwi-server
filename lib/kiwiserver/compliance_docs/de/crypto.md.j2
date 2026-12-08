@@ -20,7 +20,7 @@ Zeile gegen den für Sie geltenden Stand der TR-02102: {{ w.BLANK }}
 
 | Zweck | Wo | Verfahren | TR-02102 |
 |---|---|---|---|
-| Das VPN: Maschinen, Geräte{{ ", der Ausgang" if exits|length > ovpn|length }}{{ ", verbundene Netzwerke" if f.partners }} | jede Maschine und jedes Gerät | WireGuard: Noise-IK-Handshake, Curve25519 (X25519), ChaCha20-Poly1305, BLAKE2s | X25519 und ChaCha20-Poly1305 sind nicht aufgeführt. WireGuard bietet keine anderen Verfahren zur Wahl. |
+| Das VPN: Maschinen, Geräte{{ ", der Ausgang" if exits|length > ovpn|length }}{{ ", verbundene Netzwerke" if f.partners }} | jede Maschine und jedes Gerät | WireGuard: Noise-IK-Handshake, Curve25519 (X25519), ChaCha20-Poly1305, BLAKE2s; ein Pre-Shared Key von 256 Bit auf jedem Tunnel des Netzwerks{{ ", zwischen den Netzwerken zweier Betreiber über ML-KEM-768 vereinbart" if f.partners }} | X25519 und ChaCha20-Poly1305 sind nicht aufgeführt. WireGuard bietet keine anderen Verfahren zur Wahl. |
 {% if ovpn %}
 | Der Ausgang (OpenVPN) | {{ ovpn|names("und") }} | OpenVPN, wie die Konfiguration des Anbieters es setzt: TLS für den Handshake, eine Datenverschlüsselung wie AES-256-GCM | Die Verschlüsselung und der Schlüsselaustausch im Einsatz: {{ w.BLANK }} |
 {% endif %}
@@ -86,14 +86,15 @@ Schlüssel der Ringe. Wie oft sie ersetzt werden: {{ w.OPEN }}
 
 ## Post-Quanten-Kryptografie
 
-Keines der Verfahren oben ist post-quanten-sicher. Die TR-02102 erwartet bis 2032 einen
-Schlüsselaustausch, der ein klassisches Verfahren mit ML-KEM verbindet (hybrid). Hybrides TLS
-ist geplant, mit einem strengen TLS-Modus; WireGuard könnte einen
-post-quanten-sicheren Schlüssel über seinen Pre-Shared Key aufnehmen, den kiwi-server nicht
-nutzt.
+Die TR-02102 erwartet bis 2032 einen Schlüsselaustausch, der ein klassisches Verfahren mit
+ML-KEM verbindet (hybrid). Die Tunnel des VPN mischen einen Pre-Shared Key in WireGuards
+X25519-Austausch: Ein aufgezeichneter Tunnel bleibt gegen einen Quantencomputer sicher, solange
+dieser Schlüssel nicht über eine nur klassisch verschlüsselte Verbindung gegangen ist. Der
+Ausgang eines Anbieters hat einen nur, wenn der Anbieter ihn gibt. Hybrides TLS ist geplant, mit
+einem strengen TLS-Modus.
 
 ## Bekannte Lücken
 
 - TLS nutzt die Vorgaben von OpenSSL. Ein strenger Modus mit nur aufgeführten Suites und
   Kurven ist geplant.
-- Noch nichts ist post-quanten-sicher.
+- Außer den Pre-Shared Keys des VPN ist noch nichts post-quanten-sicher.

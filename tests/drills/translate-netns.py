@@ -9,7 +9,7 @@ start.sh kiwi-modules renders for it, over a real WireGuard link.
 
 Checks, one PASS or FAIL line each: the client reaches web at its alias address and web sees b's
 address for a (`as`); what b does not share is refused; a's own mesh is still a's; the link's DNS
-answers web.b.home with web's alias address.
+answers web.b.home with web's alias address; the link carries its pre-shared key.
 
     python3 tests/drills/translate-netns.py --home KIWI-MODULES-CHECKOUT      (or a kiwi-server checkout)
 """
@@ -80,11 +80,16 @@ def master(name, me, other, seen_mesh, seen_domain, share):
                                                       "dns": seen_mesh.replace(".0.0/16", ".0.1"), "link": "10.9.255.254"}}}}}}
 
 
+PSK = base64.b64encode(b"drill pre-shared key, made up!!!").decode()      # the link's, the same on both sides
+
+
 def render(m):
     d = os.path.join(work, m["name"])
-    os.makedirs(os.path.join(d, "secrets"))
+    os.makedirs(os.path.join(d, "secrets", "federation"))
     with open(os.path.join(d, "secrets", "seed"), "wb") as fh:
         fh.write(b"S" * 32)
+    with open(os.path.join(d, "secrets", "federation", "psk"), "w") as fh:       # what kiwi-server federate writes
+        fh.write("".join("%s %s\n" % (n, PSK) for n in m["master"]["vpn-server"]["federation"]))
     path = os.path.join(d, "machine.json")
     with open(path, "w") as fh:
         json.dump(m, fh)
@@ -98,7 +103,7 @@ def render(m):
     with open(os.path.join(out, "km-vpn-server", "start.sh")) as fh:
         start = fh.read()
     link = start[start.index("# federation (docs/design/federation.md"):]
-    return link, out
+    return link.replace("/etc/wireguard/fed.psk", os.path.join(out, "km-vpn-server", "fed.psk")), out
 
 
 a = {"name": "gate-a", "ip": "192.0.2.1", "secret": "drill-secret-a"}
@@ -184,6 +189,8 @@ if got != "b-web:10.9.255.1" and os.environ.get("KIWI_DRILL_DEBUG"):
     print(sh("ss -ltn", "web", check_rc=False).stdout)
 up = sh("wg show wg-fed latest-handshakes", "A", check_rc=False).stdout.split()
 check(len(up) == 2 and up[1] != "0", "the WireGuard link between the masters is up")
+keys = sh("wg show wg-fed preshared-keys", "A", check_rc=False).stdout.split()
+check(keys[1:] == [PSK], "the link carries its pre-shared key")
 own = sh("ip netns exec client ping -c1 -W2 10.9.0.1", check_rc=False).returncode
 check(own == 0, "a's own 10.9.0.1 is still a's (the client pings its master)")
 # a port b does not share: the share is the whole node web here, so ask for a node b does not have

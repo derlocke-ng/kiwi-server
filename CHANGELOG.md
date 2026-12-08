@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **A pre-shared key on the federation link** (step 6 of docs/design/engine.md; kiwi-modules: vpn-server
+  1.3.0). Every other WireGuard tunnel of the network had one already (wg-easy makes one per client; nodes,
+  the mesh part, desktops, routers, phones and the join peer take it from their config); the link between
+  two masters had none. `federate A B` now writes one key per partner into both secret stores
+  (`secrets/federation/psk`), and the master hands it to the link from a file of its own (`fed.psk`, never
+  in `start.sh`). Between two operators the key does not travel: each card carries the network's ML-KEM-768
+  public key, the side that takes a card encapsulates a key to it, and its card carries the ciphertext
+  back; `--accept` writes that card again and says to give it. A card from an older kiwi-server has no such
+  key, and the link stays without one. A link made before has none until it is linked again; then apply
+  both masters (the link is down between the two applies). The master's apply names a client of its VPN
+  server without a pre-shared key. The link's private key in `start.sh` now sends that file into the
+  secrets piece (it was counted as plain). docs/design/engine.md lists every tunnel and its key.
+
 - **Documents for audits** (proposal 3 of docs/design/compliance.md; waits for the owner's word).
   `kiwi-server compliance FLEET [--lang de|en] [--out DIR | --zip FILE]` writes drafts from the fleet
   file, in German (the default) or English: the technical and organisational measures (GDPR Art. 32),

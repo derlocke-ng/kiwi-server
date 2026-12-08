@@ -556,6 +556,12 @@ kiwi2:
   from: [devices, 10.10.0.3]                 # their group devices and one device; empty: all of them
 ```
 
+The link has a pre-shared key, as every tunnel of the network has. WireGuard mixes it into each
+handshake besides its Curve25519 keys, so a recording of the link cannot be decrypted later by a
+quantum computer. `federate` writes it into both secret stores (`secrets/federation/psk`), and
+the master reads it at its next apply. A link made with an older kiwi-server has none until you
+run `federate` again. Then apply both masters: the link is down between the two applies.
+
 When the two networks have two operators, each gives the other a card instead
 (nothing secret on it: the link key's public half, the master's address, the
 mesh, the domain, the groups, the CA's certificate and a certificate request per
@@ -566,6 +572,14 @@ kiwi-server federate ~/kiwi/fleet.yaml --invite kiwi.card.yaml   # send this fil
 kiwi-server federate ~/theirs/fleet.yaml --accept kiwi.card.yaml # they take it; it writes their card beside it
 kiwi-server federate ~/kiwi/fleet.yaml --accept theirs.card.yaml # and you take theirs
 ```
+
+The pre-shared key does not travel between two operators. Each card also carries the
+network's ML-KEM-768 public key (a post-quantum key exchange). The side that takes a card makes
+the link's key and puts it on its own card, encrypted so that only the other network can open
+it. That is why the answer goes back: `--accept` says so when the card it writes carries a key.
+A partner whose kiwi-server is older sends a card without that key, and the link then has no
+pre-shared key. On the control page and in the app, *Download this network's card* gives the
+card with the key on it.
 
 ### A partner's certificates on your devices
 

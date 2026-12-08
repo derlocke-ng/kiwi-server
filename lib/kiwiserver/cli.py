@@ -6832,6 +6832,25 @@ def _alias_certs(signer, owner, seen, signer_name):
         util.say("%s: no certificate of their own yet; after their first apply, link again for theirs" % ", ".join(later))
 
 
+def _take_psk(fleet, entry, them, theirs, kem, cts):
+    """The link's pre-shared key from a partner's card (federation.take), said in words. True when
+    this network's card carries one for the partner: the card is written again."""
+    try:
+        how = fedmod.take(fleet.resolve_path, entry["public_key"], them, theirs["public_key"], kem, cts)
+    except KiwiError as e:
+        util.warn("the link with %s has no pre-shared key: %s" % (them, e))
+        return False
+    if how == "taken":
+        util.say("%s's card brought the link's pre-shared key: it holds once both masters are applied" % them)
+    elif how == "made":
+        util.say("this network's card now carries the link's pre-shared key for %s, encrypted so that only %s can open it "
+                 "(ML-KEM-768): give %s this network's card again, and apply both masters once %s has taken it"
+                 % (them, them, them, them))
+    elif how is None:
+        util.say("%s's card has no key for a pre-shared key (an older kiwi-server): the link has none" % them)
+    return how == "made"
+
+
 def cmd_federate(args):
     """Link two networks this computer holds both fleets of: each master's link key, address,
     mesh and DNS into the other's federation.yaml. What each shares stays empty until written.
@@ -6844,6 +6863,7 @@ def cmd_federate(args):
             raise KiwiError("--invite and --accept take one fleet file: the other network is the card")
         import yaml
         fleet, name, entry = _federation_side(args, args.fleet)
+        made = False
         if args.accept:
             try:
                 raw = yaml.safe_load(util.read_text(args.accept)) or {}
@@ -6855,6 +6875,7 @@ def cmd_federate(args):
             if them == name:
                 raise KiwiError("%s: the card is of a network called %s, as this one: one of them renames its folder" % (args.accept, them))
             requests = theirs.pop("requests", None) or {}
+            kem, cts = theirs.pop("kem", ""), theirs.pop("psk", None) or {}
             seen = _seen_as(fleet, entry, them, theirs)
             them = fedmod.write(fleet.dir, them, dict(theirs, seen_as=seen))
             _say_seen(them, seen)
@@ -6863,9 +6884,14 @@ def cmd_federate(args):
                      % (them, name, os.path.join(fleet.dir, fedmod.FILE)))
             if requests and (seen or {}).get("domain"):
                 _sign_requests(fleet, name, them, seen["domain"], requests, os.path.dirname(os.path.abspath(args.accept)))
+            made = _take_psk(fleet, entry, them, theirs, kem, cts)
         out = args.invite or os.path.join(os.path.dirname(os.path.abspath(args.accept)), "%s.card.yaml" % name)
-        if args.invite or not os.path.isfile(out):
-            util.write_text(out, fedmod.card_text(name, entry, _alias_requests(fleet)), 0o644)
+        if args.invite or made or not os.path.isfile(out):
+            keys = fedmod.card_keys(fleet.resolve_path, fedmod.partners(fleet.dir))
+            if not keys.get("kem"):
+                util.warn("this computer's OpenSSL has no ML-KEM (3.5 or newer has it): the card carries no key for the "
+                          "links' pre-shared keys")
+            util.write_text(out, fedmod.card_text(name, entry, _alias_requests(fleet), keys), 0o644)
             util.say("%s's card: %s. The other network's operator takes it with: kiwi-server federate THEIR-FLEET --accept %s"
                      % (name, out, os.path.basename(out)))
         return
@@ -6884,6 +6910,13 @@ def cmd_federate(args):
     _say_seen(na, seen_a)
     _alias_certs(fa, fb, seen_b, na)        # a translated partner's names, signed by the CA of the side that uses them
     _alias_certs(fb, fa, seen_a, nb)
+    if fedmod.pair(fa.resolve_path, na, fb.resolve_path, nb):
+        util.say("%s and %s have a pre-shared key on their link now, in both secret stores: it holds once both masters are "
+                 "applied (the link is down between the two applies)" % (na, nb))
+    try:
+        store.Store.for_fleet(fb.path).sync()       # the other fleet's store: this command saves only its own
+    except (KiwiError, OSError) as e:
+        util.warn("changes in %s's secrets were not saved to %s: %s" % (nb, store.FILE, e))
     if args.exit or args.no_exit:
         # the first network leaves to the internet through the second, over the link: the
         # first says so (exit), the second allows it (internet)

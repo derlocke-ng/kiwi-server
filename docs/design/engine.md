@@ -138,11 +138,37 @@ does that wherever a combined form exists:
 
 | Where | Today | Combined |
 |---|---|---|
-| The VPN | WireGuard: Curve25519, with a pre-shared key per device | a pre-shared key on every tunnel, and Rosenpass on top: its post-quantum exchange renews that key every few minutes |
+| The VPN | WireGuard: Curve25519, with a pre-shared key on every tunnel of the network (below) | Rosenpass on top: its post-quantum exchange renews that key every few minutes |
 | HTTPS inside the network | whatever OpenSSL offers by default | the key exchange X25519 with ML-KEM-768 (`X25519MLKEM768`) first |
 | SSH | OpenSSH's default | its combined exchanges (`mlkem768x25519`, `sntrup761x25519`) only |
 | The secrets store | age keys of one kind: classical since 2.335, because age does not encrypt for both kinds at once and the control node's password makes a classical key | age's combined keys (ML-KEM-768 with X25519) for every way to open it; the control node's password then opens a combined key instead of making a classical one |
 | The secrets bundle | AES-256 with a key from the seed, inside HTTPS | as it is: a 256-bit key is not what a quantum computer breaks |
+
+### Every tunnel and its pre-shared key (8 December 2026)
+
+A pre-shared key is mixed into every WireGuard handshake besides Curve25519. A recorded tunnel
+stays safe against a quantum computer as long as that key never travelled a classic-only way.
+
+| Tunnel | Its pre-shared key |
+|---|---|
+| A node to its master (gluetun, with the config wg-easy issued) | yes: wg-easy makes one per client, gluetun reads `PresharedKey` from the config |
+| A node on two masters (the mesh part, kernel WireGuard) | yes: `mesh.sh` writes each master's into a `PresharedKeyFile` |
+| Phones and laptops, joined configs for two masters included | yes: each master's peer keeps its own |
+| Desktops (the agent's NetworkManager connections) and `connect` | yes: imported with the config. The agent brings a connection up again, because `device reapply` drops the key |
+| Routers (OpenWrt) | yes: `preshared_key` from the config |
+| The join peer (`install.over_vpn`) | yes: the config wg-easy issued |
+| A second master (`backup.give_key` copies the device's key pair to B) | yes: B's wg-easy keeps its own pre-shared key for the client |
+| A standby | yes: it carries the master's wg-easy state, the keys included |
+| The federation link between two masters (`wg-fed`) | none before 8 December 2026; now one per partner (below) |
+| An exit to a VPN provider | the provider's: AirVPN and Windscribe give one (`wireguard_preshared_key`), Mullvad, Proton VPN and the others none. That is out of kiwi-server's hands |
+
+The link's key lives in the secret store, `secrets/federation/psk`, and the master's vpn-server
+reads it from there (`federation_psk`, the file `fed.psk` beside `start.sh`). `federate A B`
+writes one key into both stores. Between two operators the key does not travel at all: each card
+carries the network's ML-KEM-768 public key, the side that takes a card encapsulates a key to it,
+and the ciphertext rides its own card back. A link made before has none until it is linked again;
+then both masters are applied, and the link is down between the two applies. A wg-easy client
+without a key (made before wg-easy made them) is named at every apply of its master.
 
 Not combined, and said here so nobody assumes otherwise: certificates and their signatures (no
 browser accepts a combined certificate yet; the CA's key type becomes a setting that can be

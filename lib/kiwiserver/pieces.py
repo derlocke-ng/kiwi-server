@@ -30,8 +30,10 @@ WHOLE_AGENT = 2         # the agent that runs the whole role from its pieces (ma
 
 
 def secret_values(host, ms):
-    """Every secret this machine's stack was rendered with: the values of its secret settings, and the
-    contents of the files its settings name (keys, VPN configs)."""
+    """Every secret this machine's stack was rendered with: the values of its secret settings, the
+    WireGuard keys a template makes of them (`wg_key`: the federation link's), and the contents of the
+    files its settings name (keys, VPN configs)."""
+    from kiwimodules.modules import wg_key
     out = set()
     for name, cfg in (getattr(host, "module_settings", None) or {}).items():
         try:
@@ -41,6 +43,7 @@ def secret_values(host, ms):
         for s in mod.settings:
             if s.type == "secret" and (cfg or {}).get(s.key):
                 out.add(str(cfg[s.key]).encode())
+                out.add(wg_key(cfg[s.key]).encode())
     for data in (getattr(host, "module_files", None) or {}).values():
         if data:
             out.add(data if isinstance(data, bytes) else str(data).encode())

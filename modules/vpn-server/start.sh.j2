@@ -233,7 +233,14 @@ iptables -I INPUT 1 -i wg0 -p tcp --dport 5353 -j DROP
 {% set mark = 300 + loop.index %}
 {# a partner's values come from its card: quoted wherever they stand in a command, and never a line of their own #}
 # {{ (pname ~ ': ' ~ p.mesh ~ ' at ' ~ ep ~ (', seen here as ' ~ seen if seen else '')) | replace('\n', ' ') | replace('\r', ' ') }}
+{% if federation_psk_present %}
+# its pre-shared key (kiwi-server federate), mixed into every handshake; none when fed.psk has no line for it
+awk -v n={{ pname | shquote }} '$1 == n {printf "%s", $2; exit}' /etc/wireguard/fed.psk > /run/wg-fed.psk 2>/dev/null || : > /run/wg-fed.psk
+wg set wg-fed peer {{ p.public_key | shquote }} preshared-key /run/wg-fed.psk endpoint {{ ep | shquote }} allowed-ips {{ (p.mesh ~ (',0.0.0.0/0' if p.exit else '')) | shquote }} persistent-keepalive 25
+rm -f /run/wg-fed.psk
+{% else %}
 wg set wg-fed peer {{ p.public_key | shquote }} endpoint {{ ep | shquote }} allowed-ips {{ (p.mesh ~ (',0.0.0.0/0' if p.exit else '')) | shquote }} persistent-keepalive 25
+{% endif %}
 {% if seen %}
 # Its mesh is this network's own, so it is seen here under another one (docs/design/federation.md,
 # "translated at the link"): what is sent there is mapped 1:1 onto its real mesh and

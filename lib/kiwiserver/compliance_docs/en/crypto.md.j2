@@ -20,7 +20,7 @@ applies to you: {{ w.BLANK }}
 
 | Use | Where | Algorithms | TR-02102 |
 |---|---|---|---|
-| The VPN: machines, devices{{ ", the exit" if exits|length > ovpn|length }}{{ ", linked networks" if f.partners }} | every machine and device | WireGuard: Noise IK handshake, Curve25519 (X25519), ChaCha20-Poly1305, BLAKE2s | X25519 and ChaCha20-Poly1305 are not listed. WireGuard has no other algorithms to choose. |
+| The VPN: machines, devices{{ ", the exit" if exits|length > ovpn|length }}{{ ", linked networks" if f.partners }} | every machine and device | WireGuard: Noise IK handshake, Curve25519 (X25519), ChaCha20-Poly1305, BLAKE2s; a pre-shared key of 256 bits on every tunnel of the network{{ ", made through ML-KEM-768 between two operators' networks" if f.partners }} | X25519 and ChaCha20-Poly1305 are not listed. WireGuard has no other algorithms to choose. |
 {% if ovpn %}
 | The exit (OpenVPN) | {{ ovpn|names("and") }} | OpenVPN as the provider's configuration sets it: TLS for the handshake, a data cipher such as AES-256-GCM | The cipher and the key exchange in use: {{ w.BLANK }} |
 {% endif %}
@@ -86,12 +86,13 @@ often they are replaced: {{ w.OPEN }}
 
 ## Post-quantum
 
-None of the methods above is post-quantum. TR-02102 expects key exchange that combines a
-classic method with ML-KEM (hybrid) by 2032. Hybrid TLS is planned, with a strict TLS
-mode; WireGuard could take a post-quantum key through its pre-shared key,
-which kiwi-server does not use.
+TR-02102 expects key exchange that combines a classic method with ML-KEM (hybrid) by 2032.
+The VPN's tunnels mix a pre-shared key into WireGuard's X25519 exchange: a recorded tunnel stays
+safe against a quantum computer while that key has not travelled over a classic-only
+connection. A provider's exit has one only when the provider gives one. Hybrid TLS is planned,
+with a strict TLS mode.
 
 ## Known gaps
 
 - TLS uses OpenSSL's defaults. A strict mode with only listed suites and curves is planned.
-- Nothing is post-quantum yet.
+- Apart from the VPN's pre-shared keys, nothing is post-quantum yet.

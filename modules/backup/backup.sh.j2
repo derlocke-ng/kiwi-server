@@ -18,6 +18,9 @@
 #                                   RESTIC_PASSWORD=, RESTIC_REST_USERNAME=, RESTIC_REST_PASSWORD=, and
 #                                   KIWI_TARGETS= with that machine's servers. From then on the module
 #                                   is backed up here, among this machine's own.
+#   kiwi/backup.sh restore-test [MODULE]    a restore test now: that module's newest copy, or the one
+#                                   whose turn it is, restored into a scratch folder, checked, deleted
+#                                   (kn-backup-test.timer does it once a week with restore_test: weekly)
 set -uo pipefail
 
 DIR={{ docker_dir }}/kiwi/backup
@@ -470,11 +473,280 @@ snapshots() { # [--json] MODULE...      --json: a line "server<TAB>restic's JSON
     done
 }
 
+# ---- the restore test (the setting restore_test) ---------------------------------------------
+# A backup is worth what a restore from it brings back. With restore_test: weekly, kn-backup-test.timer
+# asks every day whether a test is due, and once a week one module's newest copy is restored into a
+# scratch folder of its own under /var/tmp, checked, and deleted. It never goes over the module's own
+# data and stops nothing. The module tested longest ago goes first. One that failed is tried again the
+# next day; after a second failure it waits for its turn. What each module's last test found is a line
+# in restore-test, without a secret or a file's name, for kiwi-server's recovery report:
+#   TESTED MODULE ok|failed|untested FAILS SNAPSHOT-TIME IDS SERVER FILES BYTES restored|read whole|- [WHY]
+# A test holds the backup's lock for its whole run: it waits for a backup or a restore that runs (at
+# most TEST_WAIT), and a backup or a restore that starts stops a test the timer started (test_yield).
+# A test that could not run for that is noted in restore-test.missed ("TIME waited|stopped").
+TEST_RESULT=$DIR/restore-test
+TEST_MISSED=$DIR/restore-test.missed
+TEST_PLACE=/var/tmp             # where the scratch folder is made
+TEST_LIMIT=20h                  # a test that takes longer has failed
+TEST_WAIT=$(( 6 * 3600 ))       # seconds a test waits for a backup or a restore that runs
+TEST_EVERY=$(( 13 * 43200 ))    # six and a half days: the daily timer makes that a week
+TEST_AGAIN=$(( 20 * 3600 ))     # a module that failed once: the next day
+TEST_WORK=''                    # the scratch folder, deleted when the script ends (test_clean)
+TESTING=''                      # set while this run holds the lock for a test
+
+test_clean() {
+    [[ -z $TEST_WORK ]] || rm -rf -- "$TEST_WORK"
+    TEST_WORK=''
+    [[ -z $TESTING ]] || rm -f "$DIR/test-running"
+}
+
+test_left() { # what a test cut short left (a power cut, a stop): only while no test runs, under lock 9
+    find "$TEST_PLACE" -maxdepth 1 -name 'kiwi-restore-test.*' -user "$(id -u)" -exec rm -rf -- {} + 2>/dev/null
+    rm -f "$DIR/test-running"
+}
+
+test_missed() { # waited|stopped: a test that a backup or a restore kept from running
+    echo "$(date +%s) $1" > "$TEST_MISSED"
+}
+
+testable() { # the modules a test takes, in their order: those restored from here, with folders to keep
+    local m
+    for m in "${MODULES[@]}"; do
+        if [[ -z ${NO_RESTORE[$m]} && -n ${FROZEN[$m]}${BULK[$m]} ]]; then echo "$m"; fi
+    done
+}
+
+test_lines() { # the lines of restore-test for modules this machine still has
+    local line at part
+    [[ -f $TEST_RESULT ]] || return 0
+    while read -r line; do
+        read -r at part _ <<<"$line"
+        [[ $at =~ ^[0-9]+$ && $part =~ ^[a-z0-9][a-z0-9_-]*$ ]] || continue
+        if [[ -v "BULK[$part]" ]]; then printf '%s\n' "$line"; fi
+    done < "$TEST_RESULT"
+}
+
+test_next() { # the modules in the order the next test takes them
+    local lines at='' part='' result='' fails='' m again=''
+    lines=$(test_lines)
+    read -r at part result fails _ < <(sort -n <<<"$lines" | tail -n 1)
+    if [[ $result == failed && $fails == 1 ]] && testable | grep -qx -- "$part"; then
+        again=$part
+        echo "$part"
+    fi
+    for m in $(testable); do
+        [[ $m != "$again" ]] || continue
+        at=$(awk -v p="$m" '$2 == p {print $1; exit}' <<<"$lines")
+        echo "${at:-0} $m"
+    done | sort -s -n -k1,1 | cut -d' ' -f2
+}
+
+test_due() { # true when a test is due: none yet, the last a week ago, or one that failed once a day ago
+    local at='' result='' fails='' limit=$TEST_EVERY
+    [[ -n $(testable) ]] || return 1
+    # only once this machine has made a backup of its own: a rebuilt one restores first, and a master
+    # in RAM starts without one at every boot
+    [[ -f $DIR/last-success ]] || return 1
+    read -r at _ result fails _ < <(test_lines | sort -n | tail -n 1)
+    [[ $at =~ ^[0-9]+$ ]] || return 0
+    [[ $result == failed && $fails == 1 ]] && limit=$TEST_AGAIN
+    (( $(date +%s) - at >= limit ))
+}
+
+test_note() { # MODULE ok|failed|untested SNAPSHOT-TIME IDS SERVER FILES BYTES HOW DUMP [WHY]: MODULE's line, the others kept
+    local m=$1 result=$2 fails=0 line
+    if [[ $result == failed ]]; then
+        fails=$(test_lines | awk -v p="$m" '$2 == p {print $4; exit}')
+        [[ $fails =~ ^[0-9]+$ ]] || fails=0
+        fails=$(( fails + 1 ))
+    fi
+    line="$(date +%s) $m $result $fails ${*:3}"
+    { test_lines | awk -v p="$m" '$2 != p'; printf '%s\n' "$line"; } > "$TEST_RESULT.new" && mv -f "$TEST_RESULT.new" "$TEST_RESULT"
+    rm -f "$TEST_MISSED"
+    if [[ $result == ok ]]; then
+        echo "restore test: $m: ok, $6 files, $7 bytes from $5 ($8)"
+    else
+        echo "restore test: $m: $result: ${*:10}" >&2
+    fi
+}
+
+test_size() { # SNAPSHOT on $TARGET: "ENTRIES BYTES" a restore of it gives, as restic counts them
+    local json n b
+    json=$(LIMIT=$TEST_LIMIT restic -- stats --mode restore-size --json "$1") || return 1
+    n=$(grep -o '"total_file_count": *[0-9]*' <<<"$json" | grep -o '[0-9]*$')
+    b=$(grep -o '"total_size": *[0-9]*' <<<"$json" | grep -o '[0-9]*$')
+    [[ -n $n && -n $b ]] || return 1
+    echo "$n $b"
+}
+
+test_time() { # SNAPSHOT on $TARGET: when it was made, in seconds
+    local t
+    t=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --json "$1" | grep -o '"time": *"[^"]*"' | head -n 1 | sed 's/^"time": *"//; s/"$//')
+    [[ -n $t ]] && date -d "$t" +%s 2>/dev/null
+}
+
+dump_whole() { # NAME: the dump on standard input is whole, as far as its kind tells
+    case $1 in
+        *.gz)   gzip -t 2>/dev/null ;;
+        # pg_dumpall names itself in its first lines and says it is complete in its last
+        *.sql)  awk 'NR <= 10 && /^-- PostgreSQL database cluster dump$/ {pg = 1}
+                     /^-- PostgreSQL database cluster dump complete$/ {done = NR}
+                     END {exit !(NR > 0 && (!pg || (done && NR - done <= 10)))}' ;;
+        *)      [[ $(head -c 1 | wc -c) -gt 0 ]] ;;
+    esac
+}
+
+restore_test() { # [MODULE]: one module's newest copy restored into a scratch folder, checked, deleted
+    local list=() m t kind snap found folders ids='' server='' at=0 when size free reserve left need dumped='' why=''
+    local how=restored dump=- files=0 bytes=0 n b got rc f
+    local -A SNAP=() WANT=()
+    if [[ -n ${1:-} ]]; then
+        [[ $1 =~ ^[a-z0-9][a-z0-9_-]*$ && -v "BULK[$1]" ]] || { echo "backup: no module $1 here (${MODULES[*]})" >&2; return 1; }
+        testable | grep -qx -- "$1" || { echo "backup: $1 is not restored from here, so it is not tested" >&2; return 1; }
+        list=("$1")
+    else
+        mapfile -t list < <(test_next)
+    fi
+    [[ -n ${list[*]:-} ]] || { echo "restore test: no module here keeps anything"; return 0; }
+    # a server must answer: else a module never stored and servers that are down look the same
+    found=''
+    for t in "${TARGETS[@]}"; do
+        TARGET=$t
+        if LIMIT=$ASK_LIMIT restic -- --no-lock cat config >/dev/null 2>&1; then found=1; break; fi
+    done
+    if [[ -z $found ]]; then
+        test_note "${list[0]}" failed 0 - - 0 0 - - "no backup server answered"
+        return 2
+    fi
+    when=$(date +%s%N)
+    for m in "${list[@]}"; do
+        SNAP=()
+        for kind in frozen bulk; do
+            [[ $kind == frozen ]] && folders=${FROZEN[$m]} || folders=${BULK[$m]}
+            [[ -n $folders ]] || continue
+            if found=$(freshest_of "$m" "$kind" "$when"); then SNAP[$kind]=$found; fi
+        done
+        [[ -z ${SNAP[*]:-} ]] || break
+        echo "restore test: $m: nothing stored yet"
+    done
+    [[ -n ${SNAP[*]:-} ]] || return 0
+    [[ " ${FROZEN[$m]} " == *" $DIR/dumps/$m:"* ]] && dumped=1
+    # what the copy holds, and when it was made: the older of its two snapshots
+    for kind in frozen bulk; do
+        [[ -v "SNAP[$kind]" ]] || continue
+        TARGET=${SNAP[$kind]%% *}
+        snap=${SNAP[$kind]#* }
+        server=${server:-$(name "$TARGET")}
+        ids+=${ids:+,}$snap
+        if ! WANT[$kind]=$(test_size "$snap") || ! t=$(test_time "$snap"); then
+            test_note "$m" failed "$at" "$ids" "$server" 0 0 - - "what the copy holds could not be read"
+            return 2
+        fi
+        if (( at == 0 || t < at )); then at=$t; fi
+    done
+    # a folder of its own, root's alone (what an earlier test left went before, test_run)
+    if ! TEST_WORK=$(mktemp -d "$TEST_PLACE/kiwi-restore-test.XXXXXX"); then
+        TEST_WORK=''
+        test_note "$m" failed "$at" "$ids" "$server" 0 0 - - "no scratch folder could be made in $TEST_PLACE"
+        return 2
+    fi
+    # Room: what is restored, a block for each entry, and the machine's own work keeps a twentieth of
+    # the disk, at least 1 GiB and at most 10 GiB. A part that does not fit is read through (restic
+    # dump) and not written; a database part that does not fit is not tested (untested, not failed).
+    read -r size free < <(df -Pk "$TEST_WORK" | awk 'NR == 2 {print $2 * 1024, $4 * 1024}')
+    reserve=$(( ${size:-0} / 20 ))
+    (( reserve >= 1 << 30 )) || reserve=$(( 1 << 30 ))
+    (( reserve <= 10 << 30 )) || reserve=$(( 10 << 30 ))
+    left=$(( ${free:-0} - reserve ))
+    for kind in frozen bulk; do
+        [[ -v "SNAP[$kind]" ]] || continue
+        TARGET=${SNAP[$kind]%% *}
+        snap=${SNAP[$kind]#* }
+        read -r n b <<<"${WANT[$kind]}"
+        need=$(( b + n * 4096 ))
+        if (( need <= left )); then
+            left=$(( left - need ))
+            mkdir "$TEST_WORK/$kind"
+            LIMIT=$TEST_LIMIT restic "$TEST_WORK/$kind:/restore" -- restore "$snap" --target /restore \
+                --exclude-xattr security.selinux
+            rc=$?
+            # regular files, each one once however many names it has
+            got=$(find "$TEST_WORK/$kind" -type f -printf '%D:%i %s\n' | sort -u | awk '{n++; s += $2} END {print n + 0, s + 0}')
+        elif [[ $kind == frozen && -n $dumped ]]; then
+            test_clean
+            test_note "$m" untested "$at" "$ids" "$server" 0 0 - - "no room in $TEST_PLACE to restore its database part" \
+                "($(( (need + (1 << 20) - 1) >> 20 )) MiB needed, $(( (left > 0 ? left : 0) >> 20 )) MiB to spare)"
+            return 0
+        else
+            how="read"
+            got=$( { LIMIT=$TEST_LIMIT restic -- dump --archive tar "$snap" /; echo $? > "$TEST_WORK/rc"; } \
+                   | tar --numeric-owner -tvf - 2>/dev/null | awk '$1 ~ /^-/ {n++; s += $3} END {print n + 0, s + 0}')
+            rc=$(cat "$TEST_WORK/rc" 2>/dev/null || echo 1)
+        fi
+        if (( rc == 124 || rc == 137 )); then why="it did not finish within $TEST_LIMIT"; break; fi
+        if (( rc != 0 )); then why="the copy could not be read back"; break; fi
+        read -r n got <<<"$got"
+        files=$(( files + n ))
+        bytes=$(( bytes + got ))
+        if (( got < b )); then why="fewer bytes came back than the copy holds ($got of $b)"; break; fi
+    done
+    if [[ -z $why && -n $dumped ]]; then
+        dump=whole
+        found=''
+        for f in "$TEST_WORK/frozen/source$DIR/dumps/$m"/*; do
+            [[ -f $f ]] || continue
+            found=1
+            dump_whole "${f##*/}" < "$f" || why="its database dump is not whole"
+        done
+        [[ -n $found || -n $why ]] || why="its database dump is missing"
+    fi
+    [[ -n $why ]] || (( files > 0 )) || why="its newest copy holds no files"
+    test_clean
+    if [[ -n $why ]]; then
+        test_note "$m" failed "$at" "$ids" "$server" "$files" "$bytes" "$how" - "$why"
+        return 2
+    fi
+    test_note "$m" ok "$at" "$ids" "$server" "$files" "$bytes" "$how" "$dump"
+}
+
+test_run() { # [MODULE]: a restore test, holding lock 9 from start to end
+    trap 'test_missed stopped; exit 143' TERM INT
+    if ! flock -n 9; then
+        echo "restore test: a backup or a restore is running: waiting for it, at most $(( TEST_WAIT / 3600 )) hours"
+        if ! flock -w "$TEST_WAIT" 9; then
+            test_missed waited
+            echo "restore test: the backup or the restore still runs: the test waits for the next day" >&2
+            return 0
+        fi
+    fi
+    test_left
+    TESTING=1
+    touch "$DIR/test-running"
+    restore_test "$@"
+}
+
+# A backup or a restore comes before a restore test: a test the timer started is stopped (it runs again
+# the next day); one started by hand is not. Takes lock 9, or says why not.
+test_yield() {
+    flock -n 9 && return 0
+    if [[ -f $DIR/test-running ]] && systemctl is-active -q kn-backup-test.service 2>/dev/null; then
+        echo "backup: a restore test is running: it is stopped, the backup or the restore comes first"
+        systemctl stop kn-backup-test.service
+        flock -w 900 9 && return 0
+    fi
+    if [[ -f $DIR/test-running ]]; then
+        echo "backup: a restore test is running on this machine: try again when it is done" >&2
+    else
+        echo "backup: a backup or a restore is running on this machine: try again when it is done" >&2
+    fi
+    return 1
+}
+
 exec 9>"$DIR/lock"
 case "${1:-}" in
     due)        due ;;
     thaw)       flock -w 120 9 || exit 0; thaw_left ;;
-    backup)     flock -n 9 || { echo "backup: a backup or a restore is running on this machine: try again when it is done" >&2; exit 1; }
+    backup)     test_yield || exit 1
                 if [[ ${2:-} == --new ]]; then rm -f "$DIR/held"; touch "$DIR/new-history"; fi
                 if held; then
                     [[ $AUTO_RESTORE == yes ]] || exit 1
@@ -483,7 +755,12 @@ case "${1:-}" in
                 fi
                 backup ;;
     snapshots)  shift; snapshots "$@" ;;
-    restore)    shift; flock -n 9 || { echo "backup: a backup or a restore is running on this machine: try again when it is done" >&2; exit 1; }
+    test-due)   test_due ;;
+    restore-test) shift
+                trap 'test_clean; thaw' EXIT
+                test_run "$@" ;;
+    test-clean) flock -w 60 9 || exit 0; test_left ;;
+    restore)    shift; test_yield || exit 1
                 if [[ ${1:-} == --from ]]; then shift; restore_from "$@"; else restore "$@"; fi ;;
-    *)          echo "usage: kiwi-stack backup [--new] | snapshots [--json] [MODULE...] | restore [--from MACHINE] [--at TIME] MODULE..." >&2; exit 1 ;;
+    *)          echo "usage: kiwi-stack backup [--new] | snapshots [--json] [MODULE...] | restore [--from MACHINE] [--at TIME] MODULE...; backup.sh restore-test [MODULE]" >&2; exit 1 ;;
 esac

@@ -137,7 +137,7 @@ PY
       cat "$file"; } > "$L/walk.py"
     on "$CTL" 'cat > /tmp/walk.py && sudo podman cp /tmp/walk.py kn-control:/tmp/walk.py; rm -f /tmp/walk.py' < "$L/walk.py"
     rm -f "$L/walk.py"
-    printf '%s\n' "${LAB_CONTROL_PASSWORD:-kiwilab-control1}" | on "$CTL" "sudo podman exec -i kn-control python3 /tmp/walk.py $*" ;;
+    printf '%s\n' "${LAB_CONTROL_PASSWORD:-kiwilab-control1}" | on "$CTL" "sudo podman exec -i kn-control python3 /tmp/walk.py $(printf "%q " "$@")" ;;
 check2)
     m=${2:-10.79.0.21}
     say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }

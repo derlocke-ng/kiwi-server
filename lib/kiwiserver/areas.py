@@ -17,6 +17,36 @@ NAV = (("/", "Home", "home", ""), ("/machines", "Machines", "server", ""), ("/se
        ("/controllers", "Controllers", "screen", "Safety"),
        ("/activity", "Audit log", "pulse", "More"), ("/settings", "Settings", "sliders", "More"),
        ("/modules", "Module sources", "stack", "More"), ("/help", "Help", "help", "More"))
+# what the + in the corner adds (the owner, 8 Dec 2026: "maybe use a nice popup menu and then ppl can choose what to
+# add"): one popup menu on the control page and in Kiwi Server, in this order and these words, each entry opening the
+# flow that was there already: (key, name, one line, picture)
+ADD = (("device", "Smartphone or PC", "Its VPN, a desktop, or a controller", "phone"),
+       ("machine", "Machine", "A server, a board or a router", "server"),
+       ("app", "App", "Something that runs on a machine", "grid"),
+       ("account", "Account", "A person's login for the apps", "people"),
+       ("link", "Linked network", "Another Kiwi network, linked to this one", "link"),
+       ("controller", "Controller", "A computer or phone that manages this network", "screen"))
+ADD_APP = "To which machine?"           # the App entry's own list: the machines, each to its apps in its Settings
+# a machine's rarer actions, under its ⋮; in sight stay Check now, Preview, Settings, and Apply when something waits:
+# (key, name, one line)
+MACHINE_MENU = (("reboot", "Reboot…", "Gone for a few minutes, then back by itself"),
+                ("poweroff", "Power off…", "It stays off until someone powers it on"),
+                ("mtu", "Measure the MTU", "How big a packet gets through its tunnel. Changes nothing"),
+                ("apply", "Apply again…", "Sets it up again the way the settings say"),
+                ("rebuild", "Rebuild…", "For a machine that is lost or was replaced"),
+                ("remove", "Remove…", "It leaves the network for good"))
+# what the list of controllers (Controllers, on the page and in Kiwi Server) says each one is: the keys that are not a
+# controller of their own, the first controller, and the others by what they joined as
+CONTROLLER_WORDS = {"control": "the control node: your password", "recovery": "your recovery key, on paper",
+                    "desktop": "Kiwi Server on a computer: the network was set up with it"}
+CONTROLLER_KINDS = {"computer": "Kiwi Server on a computer", "phone": "the Kiwi app on a phone"}
+
+
+def controller_words(name, kind=None):
+    """What the list of controllers says a controller is (a subtitle that is always there)."""
+    return CONTROLLER_WORDS.get(name) or CONTROLLER_KINDS.get(kind or "") or "Kiwi Server or the Kiwi app"
+
+NOT_REMOVED = ("control", "recovery")   # removed nowhere: the control node's own key, the recovery key
 # line drawings, 24 by 24, drawn here: nothing is fetched from anywhere
 ICONS = {
     "home": '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>',
@@ -38,6 +68,8 @@ ICONS = {
     "moon": '<path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/>',
     "server": '<rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/>',
     "stack": '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 16l9 5 9-5"/>',
+    "plus": '<path d="M12 5v14M5 12h14"/>',
+    "dots": '<path stroke-width="3" d="M12 5h.01M12 12h.01M12 19h.01"/>',
 }
 
 

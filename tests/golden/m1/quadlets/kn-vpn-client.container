@@ -37,6 +37,7 @@ Restart=always
 RestartSec=15
 TimeoutStartSec=900
 ExecStartPre=-/usr/bin/podman rm -f -i --depend kn-vpn-client
+ExecStartPost=-/usr/local/bin/kiwi-stack mesh-route
 
 [Install]
 WantedBy=kiwi-stack.target

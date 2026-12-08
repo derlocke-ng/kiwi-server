@@ -1097,11 +1097,27 @@ ks_stack_hold() { # SERVICE...
     KS_HELD=1
     return 0
 }
+# A master's VPN server restarted on its own (above, after `kiwi-stack up`): its stack network is torn
+# down with it (the proxy and DNS live in its network namespace) and made anew, and the host's route of the
+# mesh into it goes too. kiwi-stack sets it at start, up and update only, so the master could reach no
+# machine of the mesh (its own reports to the control node failed) until the next start (lab, 8 Dec 2026:
+# three hours on gate after an apply). Set again here.
+ks_mesh_route_again() {
+    [[ $KS_STACK_RUNTIME == podman && -n ${KS_STACK_MESH_SUBNET:-} && -n ${KS_STACK_MESH_VIA:-} ]] || return 0
+    ip route replace "$KS_STACK_MESH_SUBNET" via "$KS_STACK_MESH_VIA" 2>/dev/null || true
+    return 0
+}
 ks_stack_restart_due() {        # what changed now, and what an earlier run did not get to
-    # (no file is the usual case: under the role's ERR trap and pipefail nothing here may fail)
-    local due
+    # (no file is the usual case: under the role's ERR trap and pipefail nothing here may fail). Only
+    # what is still in the stack: a part taken off the machine since (its unit is gone) cannot restart,
+    # and kept in the list it failed every apply after, which kept the whole list (8 Dec 2026, lab: a
+    # VPN client replaced by the mesh part, the proxy restarted at every apply)
+    local due svc
     due=$(ks_stack_changed_services; if [[ -f $KS_PENDING ]]; then cat -- "$KS_PENDING"; fi)
-    [[ -n $due ]] && printf '%s\n' "$due" | sort -u | grep -v '^$'
+    [[ -n $due ]] || return 0
+    while IFS= read -r svc; do
+        if [[ -n $svc && " ${KS_STACK_SERVICES[*]} " == *" $svc "* ]]; then echo "$svc"; fi
+    done < <(printf '%s\n' "$due" | sort -u)
     return 0
 }
 
@@ -1756,6 +1772,7 @@ ks_stack_apply() {
             fi
             systemctl restart "$svc.service" || { ks_warn "$svc did not restart — kiwi-stack logs $svc"; failed=1; }
         done
+        if (( ${#changed[@]} )); then ks_mesh_route_again; fi
         (( failed )) || rm -f "$KS_PENDING"
     else
         # the first apply, a stopped stack or a recreated network: everything from the start
@@ -1802,6 +1819,7 @@ ks_stack_parts() {
             fi
             systemctl restart "$svc.service" || { ks_warn "$svc did not restart — kiwi-stack logs $svc"; failed=1; }
         done
+        if (( ${#changed[@]} )); then ks_mesh_route_again; fi
         (( failed )) || rm -f "$KS_PENDING"
     else
         systemctl restart kiwi-stack.service || ks_die "kiwi-stack.service did not start — journalctl -u kiwi-stack"

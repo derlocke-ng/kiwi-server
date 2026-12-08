@@ -690,11 +690,19 @@ class Renderer:
         more = [n for n in self._names.get(host.hostname, []) + self.ready_names(host)
                 if own and n.endswith(own) and n != host.hostname and not (n.endswith(under) and "." not in n[:-len(under)])]
         more = list(dict.fromkeys(more))
+        crt = os.path.join(self.ca_dir(host), "hosts", host.hostname, "cert.pem")
+        due = util.read_bytes(crt) if os.path.isfile(crt) and not certs.kept(crt) else None
         key, full = certs.ensure_host_cert(self.ca_dir(host), host.hostname,
                                            days=int(tls.get("cert_days") or certs.CERT_DAYS),
                                            ca_days=int(tls.get("days") or certs.DAYS),
                                            name_constraints=tls.get("name_constraints") or [],
                                            aliases=host_aliases(host), names=more)
+        if due is not None and util.read_bytes(crt) != due:
+            # renewed by this render: the control node applies the machine (certificates_due)
+            try:
+                statemod.note_renewed(self.fleet.dir, host.name, time.time())
+            except OSError as e:
+                util.warn("%s: its renewed certificate was not noted: %s" % (host.name, e))
         mf["reverse-proxy/tls_fullchain"] = util.read_bytes(full)
         mf["reverse-proxy/tls_privkey"] = util.read_bytes(key)
         host.module_settings["reverse-proxy"]["tls_fullchain"] = "fullchain.pem"
@@ -784,6 +792,7 @@ class Renderer:
         if role.node_type != "master" and "hub" in host.modules and self._turn and not host.module_settings["hub"].get("ice"):
             # a hub on a node: its calls go through the master's turn server, as a hub on the master's would
             host.module_settings["hub"].update(self._turn)
+        host.release_image = None
         if "control" in host.modules and host.module_settings["control"].get("image") == CONTROL_IMAGE_MAJOR:
             # the control part of this very kiwi-server: its exact image, so that an apply brings the
             # page of the release that applies it (an image already there is not pulled again).
@@ -793,6 +802,8 @@ class Renderer:
             own_update = getattr(self, "updating", False) and host.name == os.environ.get("KIWI_CONTROL_HOST")
             if not own_update:
                 host.module_settings["control"]["image"] = CONTROL_IMAGE_MAJOR.rsplit(":", 1)[0] + ":" + VERSION
+                # the same image as the settings name it: the data print names it so (roles.render_script)
+                host.release_image = (host.module_settings["control"]["image"], CONTROL_IMAGE_MAJOR)
         if role.node_type != "master" and "dns" in host.modules and self._partners:
             # a node's Pi-hole asks its master for the linked networks' names (the master asks the partner)
             host.module_settings["dns"]["partner_domains"] = sorted({fedmod.seen(p)[1] for p in self._partners.values() if fedmod.seen(p)[1]})
@@ -973,7 +984,7 @@ class Renderer:
                                      key=machineagent.key(self.fleet, host))
         made = piecesmod.make(host, role, b, VERSION, self.ms, whole)
         made["parts"] = dict(b.service_modules)     # container -> the part it is of: what the page names
-        made["print"], made["system"] = _fingerprint(full), _system_print(full)
+        made["print"], made["system"], made["data"] = _fingerprint(full), _system_print(full), _data_note(full)
         return made
 
     def write_stack(self, o, bundle, host, role):
@@ -1498,7 +1509,7 @@ def cmd_remove(args):
     if aside:
         store.Store.for_fleet(fleet.path).sync()                # into secrets.age at once
     def forget(state):
-        for key in ("applied", "backup_clients", "rendered", "rendered_system", "hold", "hold_parts", "off", "installed_media"):
+        for key in ("applied", "backup_clients", "rendered", "rendered_system", "rendered_data", "renewed", "hold", "hold_parts", "off", "installed_media"):
             (state.get(key) or {}).pop(name, None)
     try:
         change_state(fleet, forget)
@@ -1628,10 +1639,12 @@ def cmd_list(args):
             c = (h.module_settings or {}).get("control") or {}
             if "control" in (h.modules or []) and c.get("play_page") and not play:
                 play = {"host": h.name, "site": c.get("play_hostname") or "play." + h.hostname, "group": c.get("play_group") or "games"}
+        changed, newer = since_apply(fleet, roles, r)
         print(json.dumps({"fleet": fleet.path, "output_dir": out_dir, "domain": domain, "mesh": mesh,
                           "default_group": default_group, "play": play,
-                          # machines with changes not applied yet (their role script is another now)
-                          "changed": changed_since_apply(fleet, roles, r),
+                          # machines with changes not applied yet (what the network says for them is another now),
+                          # and the ones this release has only newer steps for (Update everything brings them)
+                          "changed": changed, "newer_release": newer,
                           # what each site is called (its module's title, or its module's own `pages:`),
                           # and the modules that sign people in with the network's accounts beyond the
                           # built-in ones (module.yaml)
@@ -1982,6 +1995,31 @@ def _fingerprint(script):
                                                      text).encode()).hexdigest()
 
 
+def _data_print(script):
+    """What the network says for a machine in its role script, without what kiwi-server brings itself
+    (roles.data_print_of: taken from the parts of the render, never from the text). A script this run
+    did not render counts whole, without its version."""
+    got = rolesmod.data_print_of(script)
+    if got:
+        return got
+    text = script.decode(errors="replace") if isinstance(script, bytes) else script
+    return "d1:" + hashlib.sha256(_VERSION_LINES.sub(lambda m: (m.group(1) or "") + (m.group(2) or "") + (m.group(3) or ""),
+                                                     text).encode()).hexdigest()
+
+
+def _data_note(script):
+    """The data print as the network remembers it after an apply: with the start of the script's own
+    fingerprint, so that it counts only beside the fingerprint it was taken with (an older release that
+    applies notes the one and not the other)."""
+    return "%s/%s" % (_data_print(script), _fingerprint(script)[3:19])
+
+
+def _told_data(told, note):
+    """The data print of a note (_data_note) taken with this fingerprint, else ""."""
+    data, _sl, of = str(note or "").partition("/")
+    return data if of and str(told or "").startswith("v2:") and told[3:19] == of else ""
+
+
 def _same_as_told(script, told):
     """The fingerprint told after the last apply, and the one of this script: the same? One told
     before "v2:" holds the version that made it: the script with that version in its place."""
@@ -2023,14 +2061,19 @@ def stack_only(fleet, name, script):
 
 def record_rendered(fleet, name, script):
     """What a machine got with its last apply, as a fingerprint of its role script (the same
-    settings render the same script, byte for byte), and of the script without the stack's lines."""
+    settings render the same script, byte for byte), of the script without the stack's lines, and
+    of what the network says in it (_data_print)."""
     def note(state):
         state.setdefault("rendered", {})[name] = _fingerprint(script)
         state.setdefault("rendered_system", {})[name] = _system_print(script)
+        state.setdefault("rendered_data", {})[name] = _data_note(script)
     try:
         change_state(fleet, note)
     except OSError:
         pass
+
+
+RENDERED_NOTES = ("applied", "rendered", "rendered_system", "rendered_data", "renewed")     # notes of applies and renders: no input of one
 
 
 def inputs_key(fleet, ms, hosts=True):
@@ -2061,7 +2104,7 @@ def inputs_key(fleet, ms, hosts=True):
                 continue
             with open(os.path.join(folder, f), "rb") as fh:
                 put("file", f, hashlib.sha256(fh.read()).hexdigest())
-    put("state", json.dumps({k: v for k, v in fleet_state(fleet).items() if k not in ("applied", "rendered", "rendered_system")}, sort_keys=True))
+    put("state", json.dumps({k: v for k, v in fleet_state(fleet).items() if k not in RENDERED_NOTES}, sort_keys=True))
     tree("secrets", os.environ.get("KIWI_SECRETS_DIR") or fleet.resolve_path("secrets"))
     tree("roles", rolesmod.roles_dir())
     for name, path in sorted({(m.name, m.dir) for m in ms.modules.values()}):
@@ -2146,10 +2189,22 @@ def refuse_names_left_out(fleet, r, hosts):
 
 
 def changed_since_apply(fleet, roles, r, skip=()):
-    """Machines whose role script is another now than the one their last apply sent: a setting of
-    theirs changed, or one elsewhere that reaches them (a new name the DNS machines must know, a
-    public name the master hands on, a new client of a backup server). A machine this computer
-    never applied with this release is not judged.
+    """Machines whose role script is another now than the one their last apply sent, in what the
+    network says for them: a setting of theirs changed, or one elsewhere that reaches them (a new name
+    the DNS machines must know, a public name the master hands on, a new client of a backup server).
+    A newer release alone is not such a change (since_apply). A machine this computer never applied
+    is not judged."""
+    return since_apply(fleet, roles, r, skip)[0]
+
+
+def since_apply(fleet, roles, r, skip=()):
+    """(changed, newer) since each machine's last apply. `changed`: what the network says for it is
+    another now (changed_since_apply). `newer`: only kiwi-server's own part is another (its library,
+    kiwi-stack, the role's steps, the control page's image of this release): this release has newer
+    steps for it, which an apply brings and Update everything brings to every machine. Both were one
+    list until 8 Dec 2026, and every release listed every machine as having changes not applied yet
+    (the owner: "IS THERE STH TO APPLY?"). A machine last applied by an older release has no
+    fingerprint of its data: any difference counts as a change until its next apply.
 
     A machine is rendered again only when what its script is made from changed (the owner, 20 Nov
     2026: "why all machines, and not just what changed?!"): its fingerprint (host_print) holds what
@@ -2157,7 +2212,8 @@ def changed_since_apply(fleet, roles, r, skip=()):
     parts (reach.py). Kept beside the output for an hour at most (rendering also renews what runs
     out). A render that changed what scripts are made from (a new certificate) has every machine
     judged once more. KIWI_RENDER_ALWAYS=1 renders every time, as before."""
-    told = fleet_state(fleet).get("rendered") or {}
+    st = fleet_state(fleet)
+    told, told_data = st.get("rendered") or {}, st.get("rendered_data") or {}
     always = os.environ.get("KIWI_RENDER_ALWAYS") == "1"
     state = None
     if not always:
@@ -2170,52 +2226,61 @@ def changed_since_apply(fleet, roles, r, skip=()):
     if not always:
         try:
             got = json.loads(util.read_text(_judged_path(r)))
-            memo = (got.get("hosts") or {}) if got.get("v") == 2 else {}
+            memo = (got.get("hosts") or {}) if got.get("v") == 3 else {}
         except (OSError, ValueError, AttributeError):
             memo = {}
 
+    def verdict(name, same, data):
+        """None: as applied; "newer": kiwi-server's own part only; "changed"."""
+        if same:
+            return None
+        was = _told_data(told[name], told_data.get(name))
+        return "newer" if was and was == data else "changed"
+
     def judge(state, memo):
-        out, kept, dirty = [], {}, False
+        out, newer, kept, dirty = [], [], {}, False
         shared, pre = state if state else (None, {})
         for h in fleet.hosts.values():
             if h.name in skip or h.name not in told or h.role not in roles or h.validate(roles):
                 continue
             m = memo.get(h.name) or {}
             reads = {tuple(x) for x in m.get("reads") or []}
-            if (shared and told[h.name].startswith("v2:") and m.get("print")
+            if (shared and told[h.name].startswith("v2:") and m.get("print") and m.get("data")
                     and 0 <= time.time() - (m.get("time") or 0) < KEPT_FOR       # each rendered within the hour
                     and m.get("key") == host_print(pre, h.name, shared, reads)):
                 kept[h.name] = m
-                if m["print"] != told[h.name]:
-                    out.append(h.name)
-                continue
-            try:
-                script, _b = r.script(h)
-            except KiwiError:
-                continue
-            reads = r.reads.get(h.name) or set()
-            kept[h.name], dirty = {"print": _fingerprint(script), "reads": sorted(reads), "time": int(time.time()),
-                                   "key": host_print(pre, h.name, shared, reads) if shared else ""}, True
-            if not _same_as_told(script, told[h.name]):
+                said = verdict(h.name, m["print"] == told[h.name], m["data"])
+            else:
+                try:
+                    script, _b = r.script(h)
+                except KiwiError:
+                    continue
+                reads = r.reads.get(h.name) or set()
+                kept[h.name], dirty = {"print": _fingerprint(script), "data": _data_print(script), "reads": sorted(reads),
+                                       "time": int(time.time()), "key": host_print(pre, h.name, shared, reads) if shared else ""}, True
+                said = verdict(h.name, _same_as_told(script, told[h.name]), kept[h.name]["data"])
+            if said == "changed":
                 out.append(h.name)
-        return out, kept, dirty
+            elif said == "newer":
+                newer.append(h.name)
+        return out, newer, kept, dirty
 
-    out, kept, dirty = judge(state, memo)
+    out, newer, kept, dirty = judge(state, memo)
     if dirty and state:
         try:
             after = _inputs_now(fleet, roles, r)
         except (KiwiError, OSError, ValueError, TypeError):
             after = None
         if after != state:          # a render changed what the scripts are made from: once more, on that
-            out, kept, dirty = judge(after, kept) if after else (out, {}, False)
+            out, newer, kept, dirty = judge(after, kept) if after else (out, newer, {}, False)
             state = after
         if state and kept:
             try:
                 os.makedirs(r.out_dir, exist_ok=True)
-                util.write_text(_judged_path(r), json.dumps({"v": 2, "hosts": kept}, sort_keys=True), 0o600)
+                util.write_text(_judged_path(r), json.dumps({"v": 3, "hosts": kept}, sort_keys=True), 0o600)
             except OSError:
                 pass
-    return out
+    return out, newer
 
 
 shown_path, typed_path = util.shown_path, util.typed_path     # what most of kiwi-server calls them by
@@ -4717,6 +4782,17 @@ def cmd_control(args):
                                                         time.strftime("%H:%M", time.localtime(i["expires"]))))
         if not out:
             util.say("no controller invite is out")
+        return
+    if args.action == "controllers":    # the controllers the control node knows; --remove NAME removes one there
+        out = controlsync.controllers_api(fleet_dir, args.remove, key)
+        if args.porcelain:
+            print(json.dumps({"controllers": out}))
+            return
+        if args.remove:
+            util.say("%s is removed: it gets nothing new. If it was lost or stolen, it still knows the secrets it saw: "
+                     "rotate them (kiwi-server rotate)" % args.remove)
+        for c in out:
+            print("%-20s %s%s" % (c["name"], c.get("words") or "", "  (this controller)" if c.get("me") else ""))
         return
     if args.action == "add":            # Add a phone or computer, made by the control node (addone.py)
         kind, name = args.link, (args.more or [""])[0]
@@ -8660,7 +8736,7 @@ def build_parser():
     s.add_argument("--screen", metavar="on|off", help="autolock: close with the screen lock")
     s.add_argument("--password-stdin", action="store_true", help="open, password: the password(s) on stdin, one per line")
     s.add_argument("--off", action="store_true", help="password: the keyring alone opens the secret store again")
-    s.add_argument("--identity", metavar="FILE", help="open: a file with the controller key (an age secret key), instead of the keyring")
+    s.add_argument("--identity", metavar="FILE", help="open: a file with the controller key or the recovery key (an age secret key), instead of the keyring; - reads it from stdin")
     s.add_argument("--out", metavar="FILE", help="recovery: the new recovery key into this new file (0600), not on the screen")
     s.add_argument("--make", action="store_true", help=argparse.SUPPRESS)        # recovery, move-pq, for the app: a key, nothing else
     s.add_argument("--delete-old", action="store_true", help="rekey: delete the secret store as it was before the rekey to hybrid keys")
@@ -8748,10 +8824,11 @@ def build_parser():
     s.add_argument("--svg", action="store_true", help="an SVG image on standard output")
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
-                                      "events", "watch", "ack", "order", "orders", "add", "invites"],
+                                      "events", "watch", "ack", "order", "orders", "add", "invites", "controllers"],
                    help="events: the control node's events as they come (old name: watch); activity: the audit log; "
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
-                        "desktop through the control node; invites: the controller invites that are out")
+                        "desktop through the control node; invites: the controller invites that are out; controllers: the "
+                        "controllers the control node knows")
     s.add_argument("fleet", metavar="network")
     s.add_argument("link", nargs="?", help="join: the controller invite from the control page; accept, deny: the controller's name; "
                                            "run: the job (apply, update, status, plan, check, backup …); ack: the incident; "
@@ -8764,6 +8841,8 @@ def build_parser():
                    help="add: what goes through its VPN: everything (full tunnel) or network (split tunnel); default: full "
                         "tunnel for a phone or a device, split tunnel for a desktop; a controller phone: the Kiwi app sets it")
     s.add_argument("--withdraw", metavar="ID", help="invites: void this controller invite (its id, as the list shows it)")
+    s.add_argument("--remove", metavar="NAME", help="controllers: remove this controller there (never the one asking, the "
+                                                    "control node's own key or the recovery key)")
     s.add_argument("--part", metavar="NAME", help="run: the app (move, switch), the container or the Tang server the job is for")
     s.add_argument("--action", "--at", dest="at", metavar="WHAT",
                    help="run: what to do with it (container: restart, stop, start) or a snapshot's time (restore); "

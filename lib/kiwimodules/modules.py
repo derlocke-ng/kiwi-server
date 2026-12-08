@@ -1173,7 +1173,8 @@ class Renderer:
             secrets = self.secret_values(spec, ordered)
             bundle.quadlets, envs = quadlet.from_compose_with_env(
                 bundle.compose, "Kiwi Server stack on %s (%s)" % (spec.hostname, ", ".join(ordered)),
-                secrets, spec.docker_dir + "/kiwi/env", auto_update=(spec.auto_update == "registry"))
+                secrets, spec.docker_dir + "/kiwi/env", auto_update=(spec.auto_update == "registry"),
+                mesh_via=base["mesh_via"] if spec.mesh_subnet else "")
             for rel, text in envs.items():
                 bundle.add_file(rel, text, 0o600)
 

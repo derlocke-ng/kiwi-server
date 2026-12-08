@@ -25,6 +25,12 @@ foot the machines are counted by their state (a click on a count shows those
 machines), and a padlock opens and closes the secret store (the encrypted file
 that holds the network's secrets).
 
+**The +** beside the network's name opens one menu of what to add, the same as
+the control page's: *Smartphone or PC* (*Add a phone or computer*), *Machine*
+(*Add machine*), *App* (which machine, then the apps in its Settings), *Account*,
+*Linked network* and *Controller* (*Add controller*). Each opens the flow its
+area has.
+
 **Changes** stand in a bar at the window's foot, from any place: what is
 changed and not saved yet, with *Save* and *Discard*, and which
 machines have changes that are saved and not applied yet, with *Apply*.
@@ -152,19 +158,24 @@ Ticking machines shows *Check now*, *Preview* and *Apply* for the ticked ones.
 A machine opens from the table; the arrow at the top left leads back. On top
 stands who it is and how it is: its state in a word, what kind of machine it is
 and what it does for the others, and a line that tells its story (when it was
-last applied, its last backup, how many of its containers run). *Apply* is in
-the header; the dots beside it hold *Install media* (make it, open the output
-folder), *Inspect* (the role script, the Compose file, the full status,
-render), *Rebuild…* (the machine is lost or was replaced) and *Remove…*. Under
-that, five tabs, the same as on the control page:
+last applied, its last backup, how many of its containers run). The ⋮ in the
+header holds the rarer actions, the same as on the control page: *Reboot…*,
+*Power off…* (both while it answers), *Measure the MTU* (a node), *Apply
+again…*, *Rebuild…* (the machine is lost or was replaced) and *Remove…*; then
+*Install media* (make it, open the output folder) and *Inspect* (the role
+script, the Compose file, the full status, render). Under that, five tabs, the
+same as on the control page:
 
 - **Overview**: its problems and its Setup steps; four numbers (how long it has
   been on, processor, memory, the fullest disk); *Actions*, each with a
   sentence that says what it does: *Check now*, *Preview* (shows what Apply
-  would change in the output at the window's foot, changes nothing), *Apply*,
-  *Install firmware updates* while fwupd offers one
-  ([Firmware updates](machines.md#firmware-updates)), *Reboot*, *Power off*;
-  and, folded, *Details*: its operating system, its addresses, what is
+  would change in the output at the window's foot, changes nothing), *Apply*
+  only while something waits to be applied, *Settings*, and *Install firmware
+  updates* while fwupd offers one
+  ([Firmware updates](machines.md#firmware-updates)). A machine whose name does
+  not resolve on this controller gets *Apply over IP address…* (`apply --ssh`):
+  Kiwi Server remembers an address once an apply has reached the machine there.
+  Folded, *Details*: its operating system, its addresses, what is
   installed, and its *Runbook* (what happens to its apps when it is
   Unreachable).
 - **Services**: every service to open with a click, onion addresses (for
@@ -192,14 +203,14 @@ that, five tabs, the same as on the control page:
 | Area | What it holds |
 |---|---|
 | Services | every machine's services, each opened with a click; onion addresses; *Logins…* |
-| Devices | *Add a phone or computer…*; the devices (phones and laptops) on your VPN, each with its QR code again, *Change* and *Remove*; *Desktops*: the state of each, and in its row *Update OS*, *Apply profile*, *Enrolment code* and *Remove*; *Add desktop*; *This controller* |
+| Devices | *Add a phone or computer…*; the devices (phones and laptops) on your VPN, each with a ⋮: *Show QR code*, *Change to split tunnel…* or *Change to full tunnel…*, *Remove…*; *Desktops*: the state of each, and in its ⋮ *Update OS*, *Apply profile*, *Enrolment code…* and *Remove…*; *Add desktop*; *This controller* |
 | Accounts | the accounts of the people who use the network's services |
 | Access rules | which group of devices and which linked network may reach what: each with what it reaches now, opening to its switches |
 | Linked networks | other networks linked to this one, and what each side opens |
 | Backups | the network backup (the network's settings and keys in one encrypted file: *Back up the network now*, *Download network backup*, *Restore network…*), then each machine's last backup with *Back up now* and *Restore…* |
 | Recovery | what would be lost if something broke today, and what to do about each gap |
 | NBDE | the Clevis policy (which machine's Tang servers unlock whose disk), and what happens after a power cut |
-| Controllers | the controllers that manage the network: *Add controller*, a synced folder, the control node; *Sync now* and *Compare…* (this controller's network data with the control node's); this controller's *Idle timeout*; *Lost controller…*; *SSH CA* (short-lived SSH certificates) |
+| Controllers | as the control page has it: *Controllers*, each with what it is (Kiwi Server on a computer, the Kiwi app on a phone, the control node, your recovery key), *this controller* marked, a ⋮ with *Remove…* (not this controller, the control node's own key or the recovery key), *Add controller…* in its header and *Controller keys* (*Rekey to hybrid…*); *Controller invites* not used yet, each with ⋮ *Revoke…*; *Network data*: *Kept on* (the control node, a synced folder or only here; *Change…*) and *Sync* (*Sync now*, ⋮ *Compare…*); this controller's *Secret store*; *Lost controller*; *SSH CA* (*Create…*, then short-lived SSH certificates) |
 | Audit log | what was done, by whom |
 | Settings | what every machine takes unless it sets its own; *Documents for audits* (see [Security](security.md#documents-for-audits)) |
 | Module sources | where modules come from besides kiwi-server's own |
@@ -240,7 +251,10 @@ names need not resolve on this controller; `apply --ssh` once introduces a new
 one.
 
 A closed secret store shows a banner with *Open*, and the corner of the
-sidebar closes it again.
+sidebar closes it again. When it does not open with this controller's key,
+*Open with recovery key…* opens it with the recovery key (`secrets unlock
+--identity -`: the key goes to kiwi-server on stdin and is never written to a
+file).
 
 Kiwi Server tells one failure of a command from another by its name, not by
 its sentence, so a message can be reworded without breaking a button. It starts
@@ -258,9 +272,9 @@ starts.
 *Desktops* (on *Devices*) lists the desktops, the people's computers with Kiwi Agent that
 the network looks after ([machines.md](machines.md#desktops)), each with what the
 control node last heard of it: Reporting or Away, its operating system, its VPN, its disk,
-its updates. A desktop's row opens to what one can do with it: *Update OS* and
-*Apply profile* (jobs its machine agent takes within a minute), *Enrolment code* (a new
-one-time code that Kiwi Agent on it takes to enrol) and *Remove*. *Add desktop* opens
+its updates. A desktop's ⋮ holds what one can do with it: *Update OS* and
+*Apply profile* (jobs its machine agent takes within a minute), *Enrolment code…* (a new
+one-time code that Kiwi Agent on it takes to enrol) and *Remove…*. *Add desktop* opens
 *Add a phone or computer* at *PC or laptop*. The code, the jobs and the reports go through
 the control node: without one, the desktops are listed by name.
 

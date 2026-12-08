@@ -15703,6 +15703,85 @@ class TestWeb(WebBase):
         self.assertIn("own key", body)                                            # said on the page, not a crash
         self.assertEqual(self.ask("/api/fleet")[0], 401)                          # the sync API wants a controller
 
+    def test_a_controller_lists_and_removes_the_computers(self):
+        """The app's "A computer was lost or stolen": the Computers page's list as JSON, and its Remove; never the
+        computer asking, this node's key or the recovery key; no key in any answer."""
+        import urllib.request
+        import urllib.error
+
+        def ask(method, path, token=None):
+            req = urllib.request.Request(self.url + path, headers={"Authorization": "Bearer " + token} if token else {},
+                                         method=method)
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status, json.loads(r.read() or b"{}")
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read() or b"{}")
+        ways = [("control", "age1control"), ("recovery", "age1recovery"), ("phone", "age1phone"), ("laptop", "age1laptop")]
+        removed = []
+        self.assertEqual(ask("GET", "/api/controllers")[0], 401)
+        self.assertEqual(ask("DELETE", "/api/controllers/laptop")[0], 401)
+        with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None), \
+                mock.patch.object(self.c, "controllers", lambda: list(ways)), \
+                mock.patch.object(self.c, "remove", lambda name, user="admin": removed.append((name, user)) or ways.remove(
+                    next(w for w in ways if w[0] == name))):
+            status, got = ask("GET", "/api/controllers", "tok")
+            self.assertEqual(status, 200)
+            self.assertNotIn("age1", json.dumps(got))                                     # names, no keys
+            rows = {r["name"]: r for r in got["controllers"]}
+            self.assertEqual((rows["phone"]["me"], rows["phone"]["removable"]), (True, False))
+            self.assertEqual((rows["laptop"]["me"], rows["laptop"]["removable"]), (False, True))
+            self.assertFalse(rows["control"]["removable"] or rows["recovery"]["removable"])
+            self.assertEqual(ask("DELETE", "/api/controllers/phone", "tok")[0], 409)        # not the one asking
+            self.assertEqual(ask("DELETE", "/api/controllers/recovery", "tok")[0], 400)
+            self.assertEqual(ask("DELETE", "/api/controllers/control", "tok")[0], 400)
+            self.assertEqual(ask("DELETE", "/api/controllers/nobody", "tok")[0], 404)
+            status, got = ask("DELETE", "/api/controllers/laptop", "tok")
+            self.assertEqual((status, got["removed"]), (200, "laptop"))
+            self.assertEqual(removed, [("laptop", "phone")])                                # audited under the asking phone
+            self.assertNotIn("laptop", [r["name"] for r in got["controllers"]])
+
+    def test_a_controller_reads_a_machines_firmware_offer_and_installs_it(self):
+        """The app's firmware buttons: the page's offer as JSON, and the job with the updates it names (`at`)."""
+        import urllib.request
+        import urllib.error
+
+        def ask(method, path, token=None, body=None):
+            headers = {"Authorization": "Bearer " + token} if token else {}
+            data = None
+            if body is not None:
+                data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
+            req = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status, json.loads(r.read() or b"{}")
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read() or b"{}")
+        name = "papaya"
+        fleet = {"hosts": [{"name": name, "hostname": name + ".home", "role": "node", "target": "debian", "modules": []}]}
+        facts = {"firmware": [{"id": "dev1", "name": "System Firmware", "version": "0.1.2", "to": "0.1.4", "restart": True}],
+                 "firmware_restart": "window"}
+        status = {"hosts": [{"host": name, "ok": True, "facts": facts, "problems": [], "notes": []}]}
+        self.assertEqual(ask("GET", "/api/hosts/%s/firmware" % name)[0], 401)
+        started = []
+        with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None), \
+                mock.patch.object(self.c, "fleet_info", lambda *a, **kw: fleet), \
+                mock.patch.object(self.c, "status", lambda: status), \
+                mock.patch.object(self.c, "start", lambda action, hosts=(), **kw: started.append((action, list(hosts), kw.get("at"))) or "j1"):
+            got = ask("GET", "/api/hosts/%s/firmware" % name, "tok")
+            self.assertEqual(got[0], 200, got)
+            fw = got[1]["firmware"]
+            self.assertIn("0.1.4", fw["list"])
+            self.assertTrue(fw["ask"] and fw["ask_now"] and fw["only"])
+            self.assertEqual(ask("GET", "/api/hosts/nobody/firmware", "tok")[0], 404)
+            for action in ("firmware", "firmware-now"):
+                self.assertEqual(ask("POST", "/api/jobs", "tok", {"action": action, "hosts": [name], "at": fw["only"]})[0], 200)
+        self.assertEqual(started, [("firmware", [name], fw["only"]), ("firmware-now", [name], fw["only"])])
+        with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None), \
+                mock.patch.object(self.c, "fleet_info", lambda *a, **kw: fleet), \
+                mock.patch.object(self.c, "status", lambda: {"hosts": [{"host": name, "ok": True, "facts": {}}]}):
+            self.assertIsNone(ask("GET", "/api/hosts/%s/firmware" % name, "tok")[1]["firmware"])      # nothing offered
+
     def test_a_controller_starts_a_job_and_reads_its_log(self):
         """The app on a computer sends its applies to the control node: a job, its log by the token."""
         import urllib.request

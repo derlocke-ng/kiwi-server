@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Reinstall over the network** (`kiwi-server netboot`, docs/design/local-first.md, 2): the `netboot` app of a
+  node (kiwi-modules) installs a machine of its site at its next network boot (PXE), with the installer its
+  install media carry, made by the same functions: Fedora CoreOS's live PXE system with the options of `iso
+  customize` (`iso.customize_args`, shared now), Debian's netboot installer with its preseed and files. Only the
+  machine's own file goes to the netboot node, into RAM, once, for a day at most; the node fetches the shared
+  files once. `--out FILE` writes it for a node by hand, `--cancel` takes it off, without a machine it lists
+  what waits. Tried on virtual machines (`tests/drills/netboot-vm.sh`): CoreOS with BIOS, Debian with UEFI.
+  Needs the kiwi-modules release with `netboot` vendored.
 - **The Kiwi Server app asks for Apply only when something is not applied** (the owner, 8 Dec 2026: "why always
   apply?"). A machine's view has one Apply, in its Actions: suggested, with the line *Changes not applied yet* under
   its name, only when it is in the listing's changed machines, its own settings were saved after its last apply, or it runs

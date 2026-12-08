@@ -45,6 +45,15 @@ images with the machine's Ignition, Debian's netboot installer with its preseed)
 into the cache. A machine whose disk failed reinstalls itself, unlocks its disk, applies and
 restores, with nobody carrying install media to it.
 
+Built as a first slice (8 December 2026, tried on virtual machines only): kiwi-modules' `netboot` (dnsmasq
+in proxy mode with TFTP for iPXE, an HTTP server on the LAN address; what waits is in RAM, the machine's own
+file goes once and only to the address of its MAC), `kiwi-server netboot` (the installer made by the functions
+of the install media: `coreos-installer pxe customize` with the ISO's options, of which only the appended part
+goes to the node; Debian's preseed and files in a second initrd at `/cdrom/kiwi-server`). The flag is no key in
+the fleet file: a machine waits for its reinstall while the netboot node holds its installer, at most a day.
+Not built: Secure Boot (iPXE is not signed), a button on the page and in the app, the files through the LAN's
+cache, ARM machines.
+
 Raspberry Pis do not PXE boot like PCs (their firmware netboots from TFTP on its own terms);
 a Pi starts from a disk image on an SD card.
 

@@ -21,7 +21,7 @@ import time
 
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy
-from . import machineagent as agentmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod
+from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod
 from .config import TARGETS
 from .targets import armbian as armbian_t, armbian_build, coreos as coreos_t, debian as debian_t, ram as ram_t
 from .util import KiwiError
@@ -7945,6 +7945,72 @@ def cmd_wake(args):
     util.say("%s: it takes a minute or two to start; kiwi-server status %s shows when it answers" % (host.name, typed_path(args.fleet)))
 
 
+def cmd_netboot(args):
+    """Reinstall over the network (docs/design/local-first.md, 2): the netboot app of the machine's site
+    answers its next network boot (PXE) with its installer, the one its install media carry, made the same
+    way; once fetched, the machine waits no more and starts from its disk. Without a machine: what waits."""
+    fleet, roles, ms = load(args)
+
+    def modules_of(h):
+        if h.role in roles:
+            rolesmod.resolve_settings(roles[h.role], h, ms)
+        return list(h.modules or [])
+
+    if not args.host:
+        found = [h for h in fleet.hosts.values() if not h.standby_of and "netboot" in modules_of(h)]
+        if args.via:
+            found = [fleet.select([args.via])[0]]
+        if not found:
+            raise KiwiError("no machine runs the netboot app: add netboot to a node of the site whose machines it installs")
+        for n in found:
+            data = netbootmod.listing(remote.reach(n))
+            names = ", ".join("%s (%s)" % (w["name"] or w["mac"], w["mac"]) for w in data.get("waiting") or []) or "nobody"
+            util.say("%s: waiting for a reinstall: %s" % (n.name, names))
+            for e in (data.get("events") or [])[-5:]:
+                util.say("  %s %s %s %s" % (time.strftime("%d %b %H:%M", time.localtime(e.get("t", 0))), e.get("name") or e.get("mac"),
+                                            e.get("what"), e.get("detail") or ""))
+        return
+    host = fleet.select([args.host])[0]
+    if host.target not in ("coreos", "ucore", "debian"):
+        raise KiwiError("%s: netboot installs CoreOS, uCore and Debian machines; %s is not one" % (host.name, host.target))
+    mac = netbootmod.mac_of(fleet, host, args.mac)
+    if args.out and args.cancel:
+        raise KiwiError("--cancel goes to the netboot app, --out to a file: one of them")
+    via = None if args.out else netbootmod.nodes(fleet, host, modules_of, args.via)[0]
+    if args.cancel:
+        netbootmod.drop(remote.reach(via), mac)
+        util.say("%s (%s): waits for no reinstall on %s" % (host.name, mac, via.name))
+        return
+    if not host.cfg.get("disk"):
+        raise KiwiError("%s: disk: is required (auto, or the disk its installer wipes)" % host.name)
+    if not args.yes and not args.out:
+        util.say("%s (%s): at its next network boot (PXE) %s installs it again: its disk is wiped. Nothing done: add --yes"
+                 % (host.name, mac, via.name))
+        return
+    make_bare(fleet, [host], util.say)          # as its install media: the role and its secrets come with apply
+    check(fleet, roles, ms, [host])
+    tc = make_tc(args)
+    r = Renderer(fleet, roles, out_dir_for(args, fleet), tc, ms, media_dir_for(args, fleet))
+    cache = cache_dir_for(args)
+    isomod.LAN_CACHE = lan_cache(fleet, roles, ms, cache)
+    o, _ = r.render(host)
+    if host.target == "debian":
+        piece = netbootmod.debian_piece(tc, host, debian_t.preseed(host, VERSION, poweroff=False), o.files, cache, mac)
+    else:
+        if not os.path.isfile(o.ign):
+            raise KiwiError("%s: no Ignition config: butane is needed (see kiwi-server doctor)" % host.name)
+        piece = netbootmod.coreos_piece(tc, host, o.ign, cache, mac)
+    data = netbootmod.tar(host, piece, args.hours)
+    if args.out:
+        util.write_bytes(args.out, data, 0o600)
+        util.say("%s (%s): its installer in %s (it holds its secrets: hand it on, then delete it)" % (host.name, mac, args.out))
+        return
+    util.say("%s: its installer to the netboot app on %s (it fetches the installer's own files once)" % (host.name, via.name))
+    netbootmod.put(remote.reach(via), mac, data)
+    util.say("%s (%s) waits for its reinstall on %s for %g hours: start it from the network (Wake it, or its firmware's "
+             "network boot); its disk is wiped then" % (host.name, mac, via.name, args.hours))
+
+
 def cmd_power(args):
     """Switch a machine off or restart it, after saying what that means for it (power.py)."""
     from . import power as powermod
@@ -8517,6 +8583,8 @@ USAGE = """kiwi-server — scripts, configs and install media for the machines o
   kiwi-server rotate <network> [ssh|seed|ring NAME|ring all]
                                                 rotate keys: what is due, or one kind
   kiwi-server wake <network> <machine>          Wake-on-LAN: another machine of its LAN starts it
+  kiwi-server netboot <network> [machine]       reinstall over the network: the netboot app of its site installs it
+                                                at its next network boot (PXE; --yes: hand it its installer)
   kiwi-server power <network> <machine> off|restart
                                                 power off or reboot it (says first what that means)
   kiwi-server firmware <network> <machine>      the firmware updates fwupd offers (--yes: install them, a reboot
@@ -8958,6 +9026,13 @@ def build_parser():
     s.add_argument("--mac", help="its network interface's MAC address, where no apply learned it (aa:bb:cc:dd:ee:ff)")
     s.add_argument("--address", help="its static IP address on the LAN, where the fleet file has none")
     s.add_argument("--via", metavar="MACHINE", help="the machine of its LAN that sends the packet")
+    s = sub("netboot", cmd_netboot); s.add_argument("fleet", metavar="network"); s.add_argument("host", nargs="?", metavar="machine")
+    s.add_argument("--mac", help="its network interface's MAC address, where the fleet file has none and no apply learned it")
+    s.add_argument("--via", metavar="MACHINE", help="the machine whose netboot app installs it (default: the one at its site)")
+    s.add_argument("--yes", action="store_true", help="hand the netboot app its installer: its disk is wiped at its next network boot")
+    s.add_argument("--cancel", action="store_true", help="it waits for no reinstall any more")
+    s.add_argument("--hours", type=float, default=netbootmod.HOURS, help="how long it waits for its reinstall (default %(default)s)")
+    s.add_argument("--out", metavar="FILE", help="its installer as the netboot app takes it, into FILE (a tar), handed to nobody")
     s = sub("container", cmd_service, aliases=["service"]); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("name", help="the container, e.g. kn-nginx")
     s.add_argument("action", choices=["restart", "stop", "start", "logs"])

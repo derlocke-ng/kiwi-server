@@ -432,6 +432,33 @@ Tried on 20 November 2026: an ODROID-N2+ with Armbian (kernel 6.18) takes the se
 off. Its kernel says why at boot (`eth_wake_irq not found`): on this board the boot loader has
 to arm the wake-up, and Armbian's does not. Such a machine needs its power button.
 
+## Reinstall over the network
+
+A machine at home can install itself again from the network (PXE, the network boot of PCs), with nobody
+carrying install media to it. One node of its site runs the `netboot` app. It answers the network boot of a
+machine only while that machine waits for a reinstall, and it hands out no addresses: the router keeps doing
+that. Every other device on the LAN never hears from it.
+
+```bash
+kiwi-server netboot fleet.yaml papaya --yes
+```
+
+- kiwi-server makes the machine's installer as its install media get it: Fedora CoreOS's live system with its
+  Ignition config, or Debian's netboot installer with its preseed. Its MAC address comes from `network.mac`, or
+  from what an apply learned (see above).
+- Only the machine's own file goes to the netboot node. It stays in memory there, is given only to the address
+  whose MAC address it is, and only once, for 24 hours at most (`--hours`). The installers' other files (the
+  kernel, the initrd, the root file system) the node fetches once, checked against the checksums Fedora and
+  Debian publish.
+- At its next network boot the machine installs itself: its disk is wiped. Afterwards it starts from its disk,
+  as the netboot node answers it no more. The first apply brings its role, as after install media.
+- `kiwi-server netboot fleet.yaml` lists what waits on each netboot node and what happened lately;
+  `--cancel` takes a machine off again.
+
+Status: *to try out*. Tested on virtual machines (`tests/drills/netboot-vm.sh`): a CoreOS machine with BIOS and
+a Debian machine with UEFI installed themselves. Not tested on real hardware. Secure Boot is not supported yet:
+iPXE is not signed for it.
+
 ## Suspended by day, awake for the backups
 
 A machine that is only needed at night, a backup server for instance, can be suspended the

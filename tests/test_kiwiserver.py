@@ -2574,6 +2574,30 @@ class TestNetboot(Base):
                          ("bound", "plain /dev/vda2"))
         self.assertEqual(netboot.measured("t", run=nope), ("", ""))
 
+    @unittest.skipUnless(have("openssl"), "openssl not installed")
+    def test_the_netboot_app_renders_with_its_address_its_certificate_and_noswap(self):
+        """kiwi-server fills in the vendored netboot app: its LAN address, a certificate of the network's CA for it,
+        and noswap for its RAM where the system takes it (Fedora CoreOS, Debian 13; not an older Debian)."""
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "gate": {"role": "master", "target": "debian", "master": self.master()},
+            "nb": {"role": "node", "target": "coreos", "network": {"dhcp": False, "address": "10.81.0.10/24", "gateway": "10.81.0.1"},
+                   "unlock": {"rings": ["home"], "threshold": 1},
+                   "node": {"vpn_ip": "10.8.0.30", "vpn-client": {"wireguard_config": "secrets/wg.conf"}, "modules": ["vpn-client", "netboot"]}},
+            "old": {"role": "node", "target": "debian", "debian": {"encrypt": True, "release": "bookworm"},
+                    "network": {"dhcp": False, "address": "10.81.0.11/24", "gateway": "10.81.0.1"},
+                    "node": {"vpn_ip": "10.8.0.31", "vpn-client": {"wireguard_config": "secrets/wg.conf"}, "modules": ["vpn-client", "netboot"]}}}})
+        out = os.path.join(self.tmp, "out")
+        for name, tmpfs, at in (("nb", "/run/netboot:mode=0700,noswap", "10.81.0.10"), ("old", "/run/netboot:mode=0700", "10.81.0.11")):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main(["render", f.path, name, "--no-backup", "-o", out]), 0)
+            script = util.read_text(os.path.join(out, name, "%s.role.sh" % name))
+            m = re.search(r"KS_FILES\[stack/docker-compose.yml\]='?([A-Za-z0-9+/=]+)", script)
+            svc = yaml.safe_load(base64.b64decode(m.group(1)))["services"]["kn-netboot"]
+            self.assertEqual(svc["tmpfs"], [tmpfs], name)
+            m = re.search(r"KS_FILES\[stack/kn-netboot/tls/fullchain.pem\]='?([A-Za-z0-9+/=]+)", script)
+            self.assertIn(at, certs.cert_names(base64.b64decode(m.group(1)).decode()), name)
+            self.assertIn("NETBOOT_HTTPS_PORT", svc["environment"])
+
     def test_the_facts_read_the_disk_that_holds_var_lib(self):
         """A re-review: the facts took the first LUKS device of the machine, so a plain system disk beside an encrypted
         data disk said `bound`, and the secrets bundle (pieces) and the netboot node's installers went to it. Now the
@@ -2703,13 +2727,8 @@ class TestNetboot(Base):
 
     def test_the_netboot_app_on_a_plain_disk_is_a_validate_error(self):
         """A netboot node holds other machines' installers (their passwords and keys) for up to a day: on a machine
-        the network writes without encryption validate says why, also when its plain disk is accepted for itself.
-        (The netboot app comes from kiwi-modules; a scaffold of that name stands in for it here.)"""
-        from kiwiserver import sources
-        mods = os.path.join(self.tmp, "nbmods")
-        sources.scaffold(os.path.join(mods, "netboot"), name="netboot")
+        the network writes without encryption validate says why, also when its plain disk is accepted for itself."""
         f = self.fleet({"defaults": self.base_defaults(target="debian"),
-                        "module_sources": [{"name": "nb", "path": os.path.join(mods, "netboot")}],
                         "hosts": {"nb": {"role": "node", "quiet": ["disk-plain"], "node": {"modules": ["netboot"]}},
                                   "enc": {"role": "node", "debian": {"encrypt": True}, "node": {"modules": ["netboot"]}}}})
         out, err = io.StringIO(), io.StringIO()
@@ -2764,7 +2783,7 @@ class TestModules(Base):
 
     def test_loader_and_resolution(self):
         ms = self.ms
-        self.assertEqual(len(ms.names()), 36)
+        self.assertEqual(len(ms.names()), 37)
         self.assertEqual(ms.resolve(["cloud"]), ["vpn-client", "reverse-proxy", "cloud"])
         self.assertEqual(ms.resolve(["dhcp-relay"]), ["dns", "dhcp-relay"])
         with self.assertRaises(KiwiError):
@@ -13749,7 +13768,7 @@ class TestCli(Base):
         self.assertEqual(data["base"], json.loads(json.dumps(formmod.BASE_GROUPS)))
         self.assertEqual(data["base"][0][1][0]["path"], ["hostname"])
         rc, out, _ = self.run_cli("modules", "--porcelain")
-        self.assertEqual(len(json.loads(out)["modules"]), 36)
+        self.assertEqual(len(json.loads(out)["modules"]), 37)
         rc, out, _ = self.run_cli("targets", "--porcelain")
         self.assertEqual(set(json.loads(out)["targets"]), {"coreos", "ucore", "debian", "armbian", "coreos-ram"})
 

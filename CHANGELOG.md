@@ -25,7 +25,7 @@
   `--out FILE` writes it for a node by hand, `--cancel` takes it off, without a machine it lists what waits. Tried on
   virtual machines (`tests/drills/netboot-vm.sh`, `netboot-pull.sh`, `netboot-pihole.sh`): CoreOS and an encrypted
   Debian with Secure Boot on, CoreOS with BIOS through the control node, a CoreOS reinstall by BootNext with its
-  disk first, CoreOS through Pi-hole's DHCP. Needs the kiwi-modules release with `netboot` vendored.
+  disk first, CoreOS through Pi-hole's DHCP. kiwi-modules 0.160.0 (the `netboot` app) is vendored.
   After a review (8 Dec):
   - A netboot node needs an encrypted disk bound to Tang servers (the owner's rules: secrets enforced, encryption
     for all): the control node hands installers only to such a machine that runs the `netboot` app, by the network

@@ -66,6 +66,31 @@
 {# the devices that get their address here get the time here too (option 42; 0.0.0.0 is this server) #}
 {% set _ = lines.append('dhcp-option=option:ntp-server,0.0.0.0') %}
 {% endif %}
+{# netboot on this machine with Pi-hole as the LAN's DHCP server: Pi-hole answers the network boot (PXE) of the
+   machines the netboot app writes into kiwi-netboot (dhcp-host lines with their tags, read again on each change),
+   and nobody else's: iPXE for BIOS, the operating system's signed shim for UEFI, iPXE's script over HTTP #}
+{% set nb = module_config.get('netboot') or {} %}
+{% set nb_at = (nb.get('address') or '') | string %}
+{% if dhcp_enabled and 'netboot' in modules and nb_at %}
+{% set nb_at = nb_at.split('/')[0] %}
+{% set nb_http = nb_at ~ ':' ~ (nb.get('http_port') or 8067) %}
+{# dhcp-no-override: the boot file in its own field, not as option 67: shim reads only the field (lab, 8 Dec 2026).
+   dnsmasq has no form of it for a tag, so it holds for every answer; for everybody else it only means dnsmasq
+   does not borrow the boot file and server name fields as room for more options, which Pi-hole's few options
+   (router, DNS, domain, time, lease) never need: they get the same answer as before #}
+{% set _ = lines.extend(['dhcp-hostsdir=/etc/kiwi-netboot', 'dhcp-no-override',
+    'dhcp-userclass=set:kiwi-ipxe,iPXE',
+    'dhcp-match=set:kiwi-efi,option:client-arch,7', 'dhcp-match=set:kiwi-efi,option:client-arch,9',
+    'tag-if=set:kiwi-script,tag:kiwi-install,tag:kiwi-ipxe',
+    'tag-if=set:kiwi-firmware,tag:kiwi-install,tag:!kiwi-ipxe',
+    'tag-if=set:kiwi-bios,tag:kiwi-firmware,tag:!kiwi-efi',
+    'tag-if=set:kiwi-efi-fedora,tag:kiwi-firmware,tag:kiwi-efi,tag:kiwi-fedora',
+    'tag-if=set:kiwi-efi-debian,tag:kiwi-firmware,tag:kiwi-efi,tag:kiwi-debian',
+    'dhcp-boot=tag:kiwi-script,http://' ~ nb_http ~ '/boot.ipxe',
+    'dhcp-boot=tag:kiwi-bios,undionly.kpxe,,' ~ nb_at,
+    'dhcp-boot=tag:kiwi-efi-fedora,fedora/shimx64.efi,,' ~ nb_at,
+    'dhcp-boot=tag:kiwi-efi-debian,debian-installer/amd64/bootnetx64.efi,,' ~ nb_at]) %}
+{% endif %}
 {# the fleet's names (fleet.hosts.j2): an apply rewrites that file, dnsmasq reloads it, nothing restarts #}
 {% set _ = lines.append('hostsdir=/etc/kiwi-names') %}
 {% if mullvad_socks %}
@@ -179,6 +204,10 @@ services:
 {% endif %}
       # the fleet's names, root's, written by an apply: read-only in here
       - {{ docker_dir }}/{{ container_prefix }}-pihole/names:/etc/kiwi-names:ro,z
+{% if dhcp_enabled and 'netboot' in modules and nb_at %}
+      # the machines that wait for a reinstall, written by the netboot app: read-only in here
+      - {{ docker_dir }}/{{ container_prefix }}-netboot/dhcp:/etc/kiwi-netboot:ro,z
+{% endif %}
 {% if moving %}
       # root's, written by an apply or a switch: read-only in here
       - {{ docker_dir }}/{{ container_prefix }}-pihole/moving:/etc/kiwi-moving:ro,z

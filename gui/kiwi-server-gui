@@ -2171,8 +2171,15 @@ def card_for(win, name, partner, written):
                 dest = d.save_finish(res).get_path()
             except GLib.Error:
                 return
-            win.spawn(["federate", win.doc.path, "--invite", dest, "--for", partner],
-                      "Writing the card for %s… give it to its operator" % partner)
+            def go():
+                if win.busy:            # another job runs: this one waits for it, it is not dropped
+                    return True
+                win.spawn(["federate", win.doc.path, "--invite", dest, "--for", partner],
+                          "Writing the card for %s… give it to its operator" % partner)
+                return False
+            if go():
+                win.toast("The card for %s is written when the job that runs now is done" % partner)
+                GLib.timeout_add_seconds(2, go)
         dlg.save(win, None, chosen)
     toast.connect("button-clicked", save)
     win.toasts.add_toast(toast)

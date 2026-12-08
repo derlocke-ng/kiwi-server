@@ -21,7 +21,9 @@
   to save it); a plain card shows nobody who a network is linked with and changes nothing about the key. The
   side that takes a key uses it from its next apply: the link is down until the answer is taken and the other
   master applied (for a first link, a third card). When no new key can be made and the partner holds none or
-  another one, the key is dropped, so both go without one and the link comes up.
+  another one, the key is dropped, so both go without one and the link comes up; a card older than the key
+  (its `written` time) never takes it away, and one older than a key both have confirmed says nothing changed.
+  Keys made in the same second by the two sides never have the same age (even and odd seconds).
   Without ML-KEM (an older kiwi-server, or OpenSSL older than 3.5, as on Debian 12 and Ubuntu 24.04) the cards
   work as before and the link has no key. A link made before has none until it is linked again. **Update the
   control node's image first**: a control node of an older release renders the master without `fed.psk`

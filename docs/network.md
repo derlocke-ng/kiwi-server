@@ -628,7 +628,7 @@ app offers to save it.
 A partner whose kiwi-server is older, or whose OpenSSL is older than 3.5, sends a card without
 the ML-KEM key, and the link then has no pre-shared key. When one side can no longer make a key
 and the other holds none or another one, the key is dropped on both sides, so the link works
-without one.
+without one. A card says when it was written: one older than the key never takes it away.
 
 ### A partner's certificates on your devices
 

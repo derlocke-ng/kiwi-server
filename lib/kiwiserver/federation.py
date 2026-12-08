@@ -278,6 +278,8 @@ def field_problems(name, spec, card=True):
         bad.append("ca is not a certificate")
     if not unset(spec.get("for")) and not _KEY.fullmatch(spec["for"] if isinstance(spec["for"], str) else ""):
         bad.append("for is not a link key")
+    if spec.get("written") is not None and (type(spec["written"]) is not int or spec["written"] < 0):
+        bad.append("written is a time in seconds")
     if not unset(spec.get("kem")) and _decoded(spec["kem"]) != 1206:
         bad.append("kem is not an ML-KEM-768 public key")
     psk = spec.get("psk")
@@ -330,7 +332,7 @@ def read_card(path):
     bad = field_problems(data["name"], data)
     if bad:
         raise KiwiError("%s: not taken: %s" % (path, "; ".join(bad)))
-    out = {k: data[k] for k in CARD + ("kem", "psk", "for") if data.get(k)}
+    out = {k: data[k] for k in CARD + ("kem", "psk", "for", "written") if data.get(k)}
     req = data.get("requests") or {}
     if not isinstance(req, dict) or any(not LABEL.fullmatch(str(k)) or "BEGIN CERTIFICATE REQUEST" not in str(v) for k, v in req.items()):
         raise KiwiError("%s: its requests are not {machine: certificate request}" % path)
@@ -552,9 +554,10 @@ def set_flag(fleet_dir, partner, key, on):
 # back (`offer`), only on the card for that partner. Both sides derive the key and a check value from
 # the secret with HKDF; a card says the check of the key its network holds (`holds`). A newer key
 # replaces an older one, never the reverse.
-PSK_FILE = "secrets/federation/psk"         # "<partner> <key> <made> <check>": what the master reads
+PSK_FILE = "secrets/federation/psk"         # "<partner> <key> <made> <check> <confirmed>": what the master reads
 OFFER_FILE = "secrets/federation/offer"     # "<partner> <key> <made> <check> <its kem's fingerprint> <ciphertext>"
-_HEADS = {PSK_FILE: "the pre-shared key both sides of each link hold: <partner> <key> <made> <check> (kiwi-server federate)",
+_HEADS = {PSK_FILE: "the pre-shared key both sides of each link hold: <partner> <key> <made> <check> <confirmed> "
+                    "(kiwi-server federate)",
           OFFER_FILE: "pre-shared keys made here that a partner has not taken yet: <partner> <key> <made> <check> "
                       "<its kem's fingerprint> <ciphertext>"}
 _KEM_LABEL = b"kiwi-server federation ML-KEM-768 1"
@@ -645,7 +648,7 @@ def pair(resolve_a, name_a, link_a, resolve_b, name_b, link_b):
     made = max(int(time.time()), _newest((resolve_a, resolve_b), (name_b, name_a)) + 1)
     key, chk = derive(os.urandom(32), link_a, link_b)
     for resolve, partner in ((resolve_a, name_b), (resolve_b, name_a)):
-        _put(resolve, PSK_FILE, partner, (key, made, chk))
+        _put(resolve, PSK_FILE, partner, (key, made, chk, 1))
         _put(resolve, OFFER_FILE, partner, None)
     return True
 
@@ -749,6 +752,7 @@ def card_keys(resolve, seed, partner=None, their_key=None):
         out["kem"] = kem
     if partner and their_key:
         out["for"] = their_key
+        out["written"] = int(time.time())        # a card older than a key never takes it away
         e = {}
         held, offer = _key(_lines(resolve, PSK_FILE).get(partner)), _lines(resolve, OFFER_FILE).get(partner)
         if held:
@@ -767,34 +771,59 @@ def _drop(resolve, partner):
     return had
 
 
-def take(resolve, seed, own_key, partner, their_key, kem, entry, for_us=True):
+def _confirm(resolve, partner, held):
+    if held and len(held) < 4 or held and held[3] != "1":
+        _put(resolve, PSK_FILE, partner, (held[0], held[1], held[2], 1))
+
+
+def _parity(made, own_key, their_key):
+    """A made time this side alone can have: even for the side whose link key sorts first, odd for the
+    other, so that two keys made in the same second are never of the same age."""
+    return made + 1 if made % 2 != (0 if own_key < their_key else 1) else made
+
+
+def _older(written, made):
+    """Was a card written before a key was made? With two seconds to spare: a key's made time can lie
+    one second ahead (_parity), and no card is taken and given back that fast."""
+    return written + 2 < made
+
+
+def take(resolve, seed, own_key, partner, their_key, kem, entry, for_us=True, written=0):
     """The link's pre-shared key after a partner's card. `entry`: what the card says for this network
     (card_keys' psk[own link key]), `kem`: the partner's ML-KEM key, `for_us`: the card was written for
-    this network (a plain one says nothing of the partner's keys). Returns (what, why):
+    this network (a plain one says nothing of the partner's keys), `written`: when (its `written`; 0
+    for none). Returns (what, why):
       "confirmed"   the card shows the partner holds the key made here: the master renders it from now on
       "taken"       the card brought a newer key that checks out: both hold it, the master renders it
       "unconfirmed" this network took the partner's key before; the partner has not seen its card yet
       "made"        a new key waits for the partner (this network's card carries it); the master keeps
                     what it has
       "same"        both masters render the same key, as the card's check says
+      "unchanged"   the card is older than the key both masters hold: nothing changes
       "waiting"     a key made here waits for the partner
-      "kept"        the card shows no key or an older one (a card from before it?): the master keeps its key
+      "kept"        the card shows no key or an older one: the master keeps its key
       "dropped"     the partner holds none or another key, and no new one can be made: neither here now
-      "plain"       a plain card from a partner this network holds a key with: nothing is concluded
+      "plain"       a plain card: nothing about the partner's keys is concluded (`why`: no key could be
+                    made, when this network has none)
+      "plain-made"  a plain card from a partner this network has no key with: a new one waits for it
       "none"        no key on this link, and `why` says why
-    `why`, besides: why a key on the card was not taken, or no new one made. Never fails."""
+    `why`, besides: why a key on the card was not taken, or no new one made. A card older than the key
+    this network holds never takes it away. Never fails."""
     entry = entry if isinstance(entry, dict) and for_us else {}
-    held = _key(_lines(resolve, PSK_FILE).get(partner))      # what the master renders
+    hrow = _lines(resolve, PSK_FILE).get(partner)
+    held = _key(hrow)                                         # what the master renders
+    confirmed = bool(hrow and len(hrow) > 3 and hrow[3] == "1")
     offer = _key(_lines(resolve, OFFER_FILE).get(partner))   # made here, not taken yet
     if not for_us and (held or offer):
         return "plain", ""
     holds = entry.get("holds") if isinstance(entry.get("holds"), dict) else {}
     theirs = entry.get("offer") if isinstance(entry.get("offer"), dict) else {}
     their_made = int(holds.get("made") or 0)
+    written = int(written or 0) if for_us else 0
     no_kem = "its card carries no ML-KEM key (an older kiwi-server, or an OpenSSL older than 3.5)"
     why = ""
     if offer and holds.get("check") == offer[2]:              # they took the key made here
-        _put(resolve, PSK_FILE, partner, offer)
+        _put(resolve, PSK_FILE, partner, (offer[0], offer[1], offer[2], 1))
         _put(resolve, OFFER_FILE, partner, None)
         return "confirmed", ""
     newest = max([k[1] for k in (held, offer) if k] or [0])
@@ -815,31 +844,36 @@ def take(resolve, seed, own_key, partner, their_key, kem, entry, for_us=True):
                 got, why = None, "the key on its card does not check out (made for another key of this network)"
         made = int(theirs.get("made") or 0)
         if got and held and held[0] == got[0] and holds.get("check") != held[2]:
-            return "unconfirmed", ""                          # taken before: it has not seen this network's card yet
+            # taken before: it has not seen this network's card yet, or the card is from before it did
+            return ("unchanged" if confirmed else "unconfirmed"), ""
         if got and not (held and held[0] == got[0]) and (made, their_key) > (newest, own_key):
-            _put(resolve, PSK_FILE, partner, (got[0], made, got[1]))
+            _put(resolve, PSK_FILE, partner, (got[0], made, got[1], 0))
             _put(resolve, OFFER_FILE, partner, None)
             return "taken", ""
     if held and holds.get("check") == held[2]:
+        _confirm(resolve, partner, hrow)
         return "same", why
+    if held and _older(written, held[1]):                     # a card from before this network's key
+        return ("unchanged" if confirmed else "kept"), why
     cannot = (why or no_kem) if not kem else ("" if kem_public(seed, resolve) else NO_MLKEM)
     if offer and not kem:
+        if _older(written, offer[1]):
+            return "waiting", why                             # a card from before the key made here
         _put(resolve, OFFER_FILE, partner, None)              # it can never take the key made here
         offer = None
     if offer and their_made <= offer[1]:
         return "waiting", why                                 # it holds none, or an older one: it takes this one
     if held and not offer and their_made <= held[1] and not cannot:
-        return "kept", why                                    # a card from before the key, or one that lost it
+        return "kept", why                                    # it lost the key (a store from before it): it takes this card
     if cannot:
-        # no new key can be made, and the partner holds none or another one: none here either, so that
-        # both masters go without one and the link comes up (a key on one side only holds it down)
-        return ("dropped" if _drop(resolve, partner) else "none"), cannot
-    # none here, or it holds a newer key that this network could not take: a new one, newer than all
+        # no new key can be made, and the partner's card (no older than this network's key) shows none or
+        # another one: none here either, so that both go without one and the link comes up
+        return ("dropped" if _drop(resolve, partner) else ("plain" if not for_us else "none")), cannot
     try:
         secret, ciphertext = encapsulate(resolve, kem)
     except (KiwiError, OSError) as e:
-        return ("dropped" if _drop(resolve, partner) else "none"), "no key could be made: %s" % e
+        return ("dropped" if _drop(resolve, partner) else ("plain" if not for_us else "none")), "no key could be made: %s" % e
     key, chk = derive(secret, own_key, their_key, base64.b64decode(ciphertext))
-    made = max(int(time.time()), their_made + 1, int(theirs.get("made") or 0) + 1, newest + 1)
+    made = _parity(max(int(time.time()), their_made + 1, int(theirs.get("made") or 0) + 1, newest + 1), own_key, their_key)
     _put(resolve, OFFER_FILE, partner, (key, made, chk, fingerprint(kem), ciphertext))
-    return "made", why
+    return ("made" if for_us else "plain-made"), why

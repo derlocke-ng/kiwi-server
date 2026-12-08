@@ -4268,15 +4268,11 @@ class TestSetup(Base):
     def test_what_the_network_says_is_a_change_however_the_script_looks(self):
         """Review of #572: a post script, a data disk and a secret are changes; a setting whose text holds a
         line that looks like one of the script's own marks hides nothing after it (a cut at the first mark
-        hid every later change); the control image's tags are the same only for the control page's own
-        image on the control node: the same tags elsewhere are a person's settings."""
+        hid every later change)."""
         dest = self.made_up()
         roles = rolesmod.discover()
-        first = config.Fleet.load(dest)
-        cli.Renderer(first, roles, os.path.join(self.tmp, "out0"), None, cli.modset(first)).script(first.hosts["quince"])
         data = yaml.safe_load(util.read_text(dest))
         data["defaults"]["timezone"] = "Europe/Berlin\n# ---- common library (roles/common/lib.sh) ---"
-        data["hosts"]["quince"].setdefault("node", {})["modules"] = list(first.hosts["quince"].modules) + ["accounts"]
         write(dest, yaml.safe_dump(data, sort_keys=False))
         self.applied(dest, roles)
         self.assertEqual(self.since(dest, roles), ([], []))
@@ -4291,12 +4287,26 @@ class TestSetup(Base):
         self.assertEqual(change(lambda d: d["hosts"]["quince"].update(mounts=["LABEL=data /mnt/data"])), (["quince"], []))
         self.assertEqual(change(lambda d: d["hosts"]["quince"]["node"].setdefault("portainer", {}).update(     # after the mark
             image="portainer/portainer-ce:2.0")), (["quince"], []))
-        self.assertEqual(change(lambda d: d["hosts"]["quince"]["node"].setdefault("accounts", {}).update(
-            signup_image="ghcr.io/derlocke-ng/kiwi-server-control:" + VERSION)), (["quince"], []))
         conf = os.path.join(self.tmp, "secrets", "quince.home.conf")
         write(conf, util.read_text(conf).replace("dGVzdC1wcml2YXRlLWtleS1ub3QtcmVhbC0wMDAwMDAwMDAwMDA=",
                                                  "YW5vdGhlci1wcml2YXRlLWtleS1ub3QtcmVhbC0wMDAwMDAwMDA="))
         self.assertEqual(self.since(dest, roles), (["quince"], []))                # its VPN key: a secret
+
+    @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
+    def test_the_control_images_two_tags_are_one_only_for_the_control_page(self):
+        """Review of #572: the sign-up pages of accounts and XMPP run in the control image too, set by a
+        person: their image named by this release instead of the major tag is a change, on any machine."""
+        dest = self.made_up()
+        roles = rolesmod.discover()
+        first = config.Fleet.load(dest)
+        cli.Renderer(first, roles, os.path.join(self.tmp, "out0"), None, cli.modset(first)).script(first.hosts["quince"])
+        data = yaml.safe_load(util.read_text(dest))
+        data["hosts"]["quince"].setdefault("node", {})["modules"] = list(first.hosts["quince"].modules) + ["accounts"]
+        write(dest, yaml.safe_dump(data, sort_keys=False))
+        self.applied(dest, roles)
+        data["hosts"]["quince"]["node"].setdefault("accounts", {})["signup_image"] = "ghcr.io/derlocke-ng/kiwi-server-control:" + VERSION
+        write(dest, yaml.safe_dump(data, sort_keys=False))
+        self.assertEqual(self.since(dest, roles), (["quince"], []))
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_a_note_of_an_older_release_is_never_paired_with_another_fingerprint(self):

@@ -1995,9 +1995,9 @@ def _fingerprint(script):
 
 def _data_print(script):
     """What the network says for a machine in its role script, without what kiwi-server brings itself
-    (roles.RoleScript.data_print: taken from the parts of the render, never from the text). A script
-    without it counts whole, without its version."""
-    got = getattr(script, "data_print", "")
+    (roles.data_print_of: taken from the parts of the render, never from the text). A script this run
+    did not render counts whole, without its version."""
+    got = rolesmod.data_print_of(script)
     if got:
         return got
     text = script.decode(errors="replace") if isinstance(script, bytes) else script

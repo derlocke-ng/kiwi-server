@@ -22,10 +22,12 @@ embedded files (the rendered stack among them), the common library
 (roles/common/lib.sh), the role body, and a footer that runs it. Secrets are
 inside it, so it is written mode 0600.
 """
+import collections
 import hashlib
 import json
 import os
 import re
+import threading
 
 import yaml
 
@@ -242,18 +244,26 @@ def journal_lines():
             "}", ""]
 
 
-class RoleScript(str):
-    """A role script, and `data_print`: a fingerprint of what the network says in it, taken from the
-    parts render_script put in (its settings, files, data disks and post script), never from its text:
-    without the version, kiwi-stack and its library, the role's steps and the steps kiwi-server adds.
-    The same, and the script is another: a newer release alone made it so (cli.since_apply)."""
-    data_print = ""
+_DATA_PRINTS = collections.OrderedDict()      # sha256 of a role script -> its data print, the newest ones
+_DATA_KEPT = 4096
+_data_lock = threading.Lock()
+
+
+def data_print_of(script):
+    """The data print of a role script render_script made in this run, "" for another: a fingerprint of
+    what the network says in it, taken from the parts it was made of (its settings, files, data disks and
+    post script), never from its text: without the version, kiwi-stack and its library, the role's steps
+    and the steps kiwi-server adds. The same, and the script is another: a newer release alone made it
+    so (cli.since_apply)."""
+    text = script if isinstance(script, bytes) else str(script).encode()
+    with _data_lock:
+        return _DATA_PRINTS.get(hashlib.sha256(text).hexdigest(), "")
 
 
 def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None, folder=False):
-    """A machine's role script (RoleScript). `folder`: the script as its pieces carry it (pieces.py): no
-    file inside, every file read from the folder the script lies in (kiwi-stack and its library under
-    role/ there)."""
+    """A machine's role script (and its data print, data_print_of). `folder`: the script as its pieces
+    carry it (pieces.py): no file inside, every file read from the folder the script lies in (kiwi-stack
+    and its library under role/ there)."""
     lib_text = lib_text if lib_text is not None else common_lib()
     # the control page's image as this render names it, and as its settings do (Renderer.bundle): the
     # same image, so in the data print it is the settings' name, on the control node only
@@ -371,7 +381,10 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     lines += (post.splitlines() if post.strip() else ["    :"])
     lines += ["}", "", "ks_main \"$@\"", ""]
     data.append("post %s" % post)
-    out = RoleScript("\n".join(lines))
+    out = "\n".join(lines)
     # each part as one JSON string: a value with a line break in it stays one part
-    out.data_print = "d1:" + hashlib.sha256(json.dumps(data).encode()).hexdigest()
+    with _data_lock:
+        _DATA_PRINTS[hashlib.sha256(out.encode()).hexdigest()] = "d1:" + hashlib.sha256(json.dumps(data).encode()).hexdigest()
+        while len(_DATA_PRINTS) > _DATA_KEPT:
+            _DATA_PRINTS.popitem(last=False)
     return out

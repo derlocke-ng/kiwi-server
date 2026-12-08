@@ -21,6 +21,11 @@ tour = runpy.run_path(os.path.join(HERE, "page-tour.py"), run_name="page_tour")
 PLACES = (("home", "/"), ("controllers", "/controllers"), ("machine", "/hosts/quince"), ("find", "/find?q=back"),
           ("lost", "/controllers/lost"), ("help", "/help"))
 tour["main"].__globals__["PAGES"] = PLACES
+# the made-up control node's controllers and open invites, the same as Kiwi Server's stand-in answers (madeup.py)
+madeup = sys.modules["madeup"]
+from kiwiserver import control as controlmod  # noqa: E402
+controlmod.Control.controllers = lambda self: [(n, "") for n in madeup.CONTROLLERS]
+controlmod.Control.invites_out = lambda self: madeup.open_invites()
 raw = os.path.join(out, "raw-" + tag)
 tour["main"].__globals__["sys"].argv = [sys.argv[0], raw]
 tour["main"]()

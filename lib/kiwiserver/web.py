@@ -369,22 +369,22 @@ details.list[open]>summary::after{transform:rotate(225deg);margin-top:4px}
 <div class="shell">{% if not open_frame and sh.side %}{% set sd = sh.side %}<aside class="side adw-side">
 {#- Kiwi Server's sidebar (kiwiserver.ui.sidebar): its header bar (the main menu, +, the network, Preferences), Find,
     the areas, the machines by their state and the secret store at its foot -#}
-<div class="adw-shb"><details class="pm start" data-menu="main"><summary class="adw-btn flat" title="Menu" aria-label="Menu">{{ icon("menu") }}</summary>
+<div class="adw-shb"><details class="pm start" data-menu="main"><summary class="adw-btn flat" title="Menu" aria-label="Menu">{{ icon("open-menu-symbolic") }}</summary>
 <div class="pop" role="menu">{% for e in main_menu %}{% if e is none %}<hr>{% elif e[1] == "logout" %}<form method="post" action="/logout">{{ tok }}<button class="mi adw-mi" role="menuitem"><span>{{ e[0] }}</span></button></form>
 {% elif e[1] == "preferences" %}<a class="mi adw-mi" role="menuitem" href="#adw-prefs" onclick="document.getElementById('adw-prefs').open=true;event.preventDefault()"><span>{{ e[0] }}</span></a>
 {% else %}<a class="mi adw-mi" role="menuitem" href="{{ "/help#about" if e[1] == "about" else e[1] }}"><span>{{ e[0] }}</span></a>{% endif %}{% endfor %}</div></details>
-{{ addmenu() }}<div class="adw-wt"><b>{{ brand_name or "Kiwi" }}</b><small>{{ sh.domain or "control page" }}</small></div>
-<details class="pm" id="adw-prefs" data-menu="prefs"><summary class="adw-btn flat" title="Preferences" aria-label="Preferences">{{ icon("gear") }}</summary>
+{{ addmenu("list-add-symbolic") }}<div class="adw-wt"><b>{{ brand_name or "Kiwi" }}</b><small>{{ sh.domain or "control page" }}</small></div>
+<details class="pm" id="adw-prefs" data-menu="prefs"><summary class="adw-btn flat" title="Preferences" aria-label="Preferences">{{ icon("emblem-system-symbolic") }}</summary>
 <div class="pop" role="menu"><p class="mh">Style</p>{% for t, w in (("", "Follow the system"), ("light", "Light"), ("dark", "Dark")) %}<button class="mi" role="menuitem" type="button"
 onclick="var d=document.documentElement;{% if t %}d.dataset.theme='{{ t }}';document.cookie='kiwi_theme={{ t }};path=/;max-age=31536000;samesite=strict'{% else %}delete d.dataset.theme;document.cookie='kiwi_theme=;path=/;max-age=0;samesite=strict'{% endif %}"><span><b>{{ w }}</b></span></button>{% endfor %}</div></details></div>
-<label class="adw-find">{{ icon("find") }}<input type="search" placeholder="Find…  (Ctrl+K)" aria-label="Find" autocomplete="off"
+<label class="adw-find">{{ icon("system-search-symbolic") }}<input type="search" placeholder="Find…  (Ctrl+K)" aria-label="Find" autocomplete="off"
 title="A machine, an area, an app, a service, a setting, or something to do"></label>
 <nav class="adw-nav">{% set seen = namespace(group="") %}{% for key, label, pic, group in sd.areas %}{% set href = "/" if key == "home" else "/" ~ key %}
 {% if group and group != seen.group %}{% set seen.group = group %}<span class="grp">{{ group|upper }}</span>{% endif %}
 <a class="nav{% if nav == href %} on{% endif %}" href="{{ href }}">{{ icon(pic) }}<span>{{ label }}</span>{% set c = sd.counts.get(key) %}{% if c %}{% if c[0] == "pill" %}<span class="ks-pill warn">{{ c[1] }}</span>{% else %}<span class="count">{{ c[1] }}</span>{% endif %}{% endif %}</a>{% endfor %}</nav>
 <div class="adw-found" role="listbox" aria-label="Found"></div>
 <div class="adw-foot">{% if sd.states %}<div class="adw-states">{% for c in sd.states %}<a href="{{ c.go }}" title="Show {{ "this machine" if c.n == 1 else "these " ~ c.n ~ " machines" }}"><span class="ks-dot {{ c.dot }}"></span><span>{{ c.words }}</span><b>{{ c.n }}</b></a>{% endfor %}</div>{% endif %}
-{% if sd.store %}<div class="adw-store"{% if sd.store.tip %} title="{{ sd.store.tip }}"{% endif %}>{{ icon("lock") }}<span>{{ sd.store.words }}</span>
+{% if sd.store %}<div class="adw-store"{% if sd.store.tip %} title="{{ sd.store.tip }}"{% endif %}>{{ icon({"open": "changes-allow-symbolic", "warn": "dialog-warning-symbolic"}.get(sd.store.icon, "changes-prevent-symbolic")) }}<span>{{ sd.store.words }}</span>
 {% if sd.store.icon == "open" %}<form method="post" action="/lock">{{ tok }}<button class="adw-btn flat">{{ sd.store.button.label }}</button></form>{% else %}<a class="adw-btn flat" href="/login">{{ sd.store.button.label }}</a>{% endif %}</div>{% endif %}</div>
 <form id="adw-findpost" method="post" hidden>{{ tok }}</form></aside>""" + uihtml.FIND_JS + """
 {% else %}<aside class="side">{% if not open_frame %}<div class="brandrow">{{ brand() }}{{ addmenu() }}</div>{% else %}{{ brand() }}{% endif %}
@@ -402,8 +402,8 @@ title="A machine, an area, an app, a service, a setting, or something to do"></l
     name and one line about it in the middle, its own actions (its ⋮) on the right. A page names it with `bar` (title, sub,
     tip, info, back, to) and its actions in the block `acts`; an area of the menu needs neither: its name comes from the menu -#}
 {% block hb %}{% if hb_on %}<header class="hb">
-<div class="hb-s">{% if hb.back %}<a class="ib" href="{{ hb.back }}" data-back title="{{ hb.to }}" aria-label="Back to {{ hb.to }}" aria-keyshortcuts="Alt+ArrowLeft">{{ icon("back") }}</a>{% endif %}
-{% if nav and not open_frame and tok %}<form method="post" action="/refresh">{{ tok }}<input type="hidden" name="back" value="{{ here or "/" }}"><button class="ib" title="Check now" aria-label="Check now">{{ icon("refresh") }}</button></form>{% endif %}</div>
+<div class="hb-s">{% if hb.back %}<a class="ib" href="{{ hb.back }}" data-back title="{{ hb.to }}" aria-label="Back to {{ hb.to }}" aria-keyshortcuts="Alt+ArrowLeft">{{ icon("go-previous-symbolic" if adw_look() else "back") }}</a>{% endif %}
+{% if nav and not open_frame and tok %}<form method="post" action="/refresh">{{ tok }}<input type="hidden" name="back" value="{{ here or "/" }}"><button class="ib" title="Check now" aria-label="Check now">{{ icon("view-refresh-symbolic" if adw_look() else "refresh") }}</button></form>{% endif %}</div>
 <div class="hb-t"><div class="hb-h"><h1>{{ hbn.title }}</h1>{% if hb.info %}{{ info(hb.info) }}{% endif %}</div>{% if hb.sub %}<small{% if hb.tip %} title="{{ hb.tip }}"{% endif %}>{{ hb.sub }}</small>{% endif %}</div>
 <div class="hb-e">{% block acts %}{% endblock %}</div></header>{% endif %}{% endblock %}
 <main{% if adw %} class="adw-main"{% endif %}>{% block main %}{% endblock %}</main></div>
@@ -459,7 +459,7 @@ router's page lists it under the name {{ m.name }}.</p><input id="at-{{ m.name }
 # a popup menu (the owner, 8 Dec 2026): the + in the corner (areas.ADD, the same in Kiwi Server); a machine's,
 # a device's, a desktop's and a controller's ⋮ use item() inside one
 MENUS = """{% macro item(name, line="", pic="") %}{% if pic %}{{ icon(pic) }}{% endif %}<span><b>{{ name }}</b>{% if line %}<small>{{ line }}</small>{% endif %}</span>{% endmacro %}
-{% macro addmenu() %}<details class="pm start add" data-menu="add"><summary title="Add" aria-label="Add">{{ icon("plus") }}</summary>
+{% macro addmenu(pic="plus") %}<details class="pm start add" data-menu="add"><summary title="Add" aria-label="Add">{{ icon(pic) }}</summary>
 <div class="pop" role="menu">{% for key, name, line, pic in add_menu %}{% if key == "app" %}{% set names = shell.machines if shell and shell.machines else [] %}
 {% if names %}<details class="sub" data-menu="add-app"><summary class="mi" role="menuitem">{{ item(name, line, pic) }}<span class="go">›</span></summary>
 <div class="sublist"><p class="mh">{{ add_app }}</p>{% for n, kind in names %}<a class="mi" role="menuitem" href="/hosts/{{ n }}/settings#s-role">{{ item(n, kind) }}</a>{% endfor %}</div></details>
@@ -1042,7 +1042,7 @@ no admins on it. The next Apply profile brings it.</p></form>
     "host.html": """{% extends "base.html" %}{% set bar = {"title": m.name, "sub": m.hostname, "back": "/machines", "to": "Machines"} %}
 {% set big = (" It is the master: the VPN and everything reached through it stop until it is back." if m.role == "master" else "")
    ~ (" It runs the control page: the page goes away until it is back." if "control" in (m.modules or []) else "") %}
-{% block acts %}{% from "menus.html" import item %}<details class="pm flat" data-menu="machine"><summary title="More for this machine" aria-label="More for this machine">{{ icon("dots") }}</summary>
+{% block acts %}{% from "menus.html" import item %}<details class="pm flat" data-menu="machine"><summary title="More for this machine" aria-label="More for this machine">{{ icon("view-more-symbolic" if adw_look() else "dots") }}</summary>
 <div class="pop" role="menu">
 <form method="post" action="/run" onsubmit="return confirm('Reboot {{ m.name }}? It is gone for a few minutes, then back by itself.{{ big }}')">{{ tok }}
 <input type="hidden" name="action" value="reboot"><input type="hidden" name="host" value="{{ m.name }}"><button class="mi" role="menuitem">{{ item(*machine_menu.reboot) }}</button></form>
@@ -2255,12 +2255,11 @@ TEMPLATES["notices.html"] = ("{% if looking or not looked %}" + _cut("index.html
                                                       _cut("index.html", "{% set heed = ", "{% set todo = "), flags=re.S))
 TEMPLATES["steps.html"] = _cut("index.html", '{% from "step.html" import step with context %}\n{% set fresh', "{% if wide %}")
 TEMPLATES["ctl-said.html"] = (_cut("controllers.html", "{% if changed %}", '<p class="muted">The computers')
-                              + _cut("controllers.html", "{% if old_store %}", '<h2 id="add"')
                               + _cut("controllers.html", "{% if invite %}", "{% else %}") + "{% endif %}"
-                              + '{% if show == "invites" %}' + _cut("controllers.html", "{% if invites %}", '{% if error %}')
-                              + '{% if not invites %}<p class="muted" id="invites">No controller invite is open.</p>{% endif %}{% endif %}'
                               + _cut("controllers.html", "{% if error %}", '<h2 id="lost">')
                               + _cut("controllers.html", "{% if ca_made %}", '<p class="muted small">The network'))
+TEMPLATES["ctl-password.html"] = _cut("controllers.html", '<form class="row" method="post" action="/controllers/password">',
+                                      "</form></div>").replace('<form class="row"', '<form class="adw-row adw-pwd"', 1) + "</form>"
 TEMPLATES["ctl-sign.html"] = '<div class="card" style="padding:14px 16px">' + _cut("controllers.html", "{% if cert %}", "</form></div>{% endif %}") + "</form></div>"
 TEMPLATES["ctl-lost.html"] = ('{% extends "base.html" %}{% set bar = {"title": "Lost controller", "back": "/controllers", "to": "Controllers"} %}'
                               '{% block main %}' + _cut("controllers.html", '<h2 id="lost">', '<h2 id="ssh">').replace('<h2 id="lost">Lost controller</h2>', "", 1)
@@ -2357,6 +2356,8 @@ KIWI = ('<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="
 def icon(name):
     if name == "kiwi":
         return markupsafe.Markup(KIWI)
+    if name.endswith("-symbolic"):          # Kiwi Server's icon by its name (Papirus, bundled: uihtml.theme_icon)
+        return markupsafe.Markup(uihtml.theme_icon(name))
     return markupsafe.Markup('<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">%s</svg>' % ICONS.get(name, ""))
 
 
@@ -2696,7 +2697,7 @@ def make_app(control: Control):
     env.globals.update(info=info)
     # the + in the corner: what to add, and where each entry leads (the flow that was there already)
     env.globals.update(controller_words=areasmod.CONTROLLER_WORDS)
-    env.globals.update(main_menu=uimod.main_menu("page"))
+    env.globals.update(main_menu=uimod.main_menu("page"), adw_look=lambda: os.environ.get("KIWI_UI") == "shared")
     env.globals.update(add_menu=areasmod.ADD, add_app=areasmod.ADD_APP, machine_menu={k: (n, ln) for k, n, ln in areasmod.MACHINE_MENU},
                        add_links={"device": "/add", "machine": "/machines/add", "account": "/accounts#acc-name",
                                   "link": "/federation#link", "controller": "/controllers#add"})
@@ -6049,11 +6050,14 @@ def make_app(control: Control):
         net = {"machines": out, "info": info or {}, "locked": locked, "checked": st.get("time") or 0, "polling": control.looking,
                "store": {"kind": "age", "open": not locked}, "here": {}, "emergencies": control.emergencies() or [],
                "devices": len(control.devices())}
+        net["side"] = "page"
         if full:
             net["controllers"] = [{"name": n, "words": areasmod.CONTROLLER_WORDS.get(n, ""), "me": False,
                                    "removable": n not in areasmod.NOT_REMOVED} for n, _key in control.controllers()]
             net["sshca"] = control.sshca()
             net["keys"] = "hybrid" if control.store.exists() and control.store.pq() else "classic"
+            net["invites"], net["rotation"] = control.invites_out(), control.rotation()
+            net["old_store"], net["control"] = bool(control.store.old_files()), "this node"
         return net, ms, st, info
 
     def page_act(net, here="/"):
@@ -6101,13 +6105,24 @@ def make_app(control: Control):
                 "ack": {"post": "/ack", "fields": {"key": rest}},
                 "store": {"post": "/lock"} if not net.get("locked") else {"href": "/login"},
                 "add-controller": {"post": "/controllers/invite"}, "invites": {"href": "/controllers?show=invites#invites"},
-                "rotate": {"href": "/controllers/lost"}, "remove-controller": {"post": "/controllers/remove", "fields": {"name": rest}},
+                "remove-controller": {"post": "/controllers/remove", "fields": {"name": rest}},
                 "sshca-init": {"post": "/controllers/sshca-init"}, "update-all": {"post": "/run", "fields": {"action": "update"},
                                                                                    "confirm": "Update every machine now?"},
                 "add": {"href": "/machines/add" if rest == "machine" else "/add"}, "adopt": {"href": "/machines/add"},
                 "backup-now": run("save") if host else {"post": "/run", "fields": {"action": "backup"}},
                 "logins": {"href": "/hosts/%s?tab=services#logins" % host}, "move": {"href": "/hosts/%s?tab=services#move" % host},
-                "snapshots": {"href": "/backups/%s" % host}, "logout": {"post": "/logout"}}
+                "snapshots": {"href": "/backups/%s" % host}, "logout": {"post": "/logout"},
+                "revoke-invite": {"post": "/controllers/withdraw", "fields": {"name": rest}}, "rekey": {"href": "/controllers/move"},
+                "delete-old-store": {"post": "/controllers/delete-old"}}
+            if verb in ("rotate", "skip"):          # Lost controller: the page's /run, as its old rows had it
+                bits = rest.split(":")
+                action = {"ssh": "rotate", "seed": "rotate-seed", "ring": "rotate-ring"}[bits[0]]
+                fields = {"action": action}
+                if bits[0] == "ring" and len(bits) > 1:
+                    fields["module"] = bits[1]
+                if verb == "skip":
+                    fields["host"] = bits[-1]
+                return {"post": "/run", "fields": fields}
             return table.get(verb)
         return act
 
@@ -6156,7 +6171,8 @@ def make_app(control: Control):
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
         common = dict(kw, tok=tok, ca=control.sshca(), old_store=bool(control.store.old_files()), invites=control.invites_out(),
                       show=request.query_params.get("show", ""), hhmm=lambda t: time.strftime("%H:%M", time.localtime(int(t or 0))))
-        slots = {"sshca-sign": lambda p: slot_group(p, env.get_template("ctl-sign.html").render(**common))}
+        slots = {"sshca-sign": lambda p: slot_group(p, env.get_template("ctl-sign.html").render(**common)),
+                 "password": lambda p: markupsafe.Markup(env.get_template("ctl-password.html").render(rot=net["rotation"], **common))}
         body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/controllers"))
         resp = page("ui.html", request, "/controllers", adw=True, place=place, body=body,
                     said=markupsafe.Markup(env.get_template("ctl-said.html").render(**common)))

@@ -62,6 +62,12 @@ python3 -c "import sys; sys.path.insert(0, '$here'); import madeup; print(madeup
 # no animations: under Broadway a page's cross-fade can stop half-way and stay so (1 Dec 2026)
 # and GNOME's font (a private session has no settings daemon: GTK fell back to its own 10 pt, smaller than on a desktop)
 mkdir -p "$r/home/.config/gtk-4.0" && printf '[Settings]\ngtk-enable-animations=false\ngtk-font-name=%s\n' "${KIWI_PREVIEW_FONT:-Adwaita Sans 11}" > "$r/home/.config/gtk-4.0/settings.ini"
+# the icon theme of the desktop it runs on (KIWI_PREVIEW_ICONS: a theme's folder, e.g. ~/.local/share/icons/Papirus), read
+# where it is: the owner's desktop has Papirus-Dark, and the page draws Papirus's icons too
+if [ -n "${KIWI_PREVIEW_ICONS:-}" ] && [ -d "$KIWI_PREVIEW_ICONS" ]; then
+    mkdir -p "$r/home/.local/share/icons" && ln -s "$KIWI_PREVIEW_ICONS" "$r/home/.local/share/icons/$(basename "$KIWI_PREVIEW_ICONS")"
+    printf 'gtk-icon-theme-name=%s\n' "$(basename "$KIWI_PREVIEW_ICONS")" >> "$r/home/.config/gtk-4.0/settings.ini"
+fi
 # two devices on its VPN, by name only (Devices lists the files; these are empty)
 mkdir -p "$r/fleet/secrets/devices" && : > "$r/fleet/secrets/devices/annas-phone.conf" && : > "$r/fleet/secrets/devices/laptop.conf"
 fi

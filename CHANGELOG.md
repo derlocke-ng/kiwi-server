@@ -11,6 +11,10 @@
   groups, the sidebar, the header bar), with Kiwi Server's sidebar, Find in the same place under the same shortcut
   with the same results, and Help in the main menu. Without `KIWI_UI=shared` the page is as it was. Found on the way:
   the app's pictures were taken at GTK's own 10 pt instead of GNOME's 11 pt (the preview now sets Adwaita Sans 11).
+  Controllers has the same seven groups in the same order on both sides (Controllers, Controller invites, Controller
+  keys, Lost controller, SSH CA, Network data, This controller); where a row makes sense on one side only, the other
+  says how it is there. The page draws Kiwi Server's icons by the names Kiwi Server asks its icon theme for, from
+  Papirus (bundled in lib/kiwiserver/icons, GPL-3.0, its notice there), as on a desktop with Papirus.
 
 - **The inside of the control page looks like Kiwi Server's** (the owner, 8 Dec 2026: the page as an app, not a
   website). Lists are libadwaita's boxed lists: rows of the same height with a line between them, what a row is or

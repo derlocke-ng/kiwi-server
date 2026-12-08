@@ -7987,6 +7987,7 @@ class Window(Adw.ApplicationWindow):
             if key == "controllers":
                 self._sshca_asked = False       # each visit asks for its SSH certificates again
                 self._controllers_asked = False     # ...and for the controllers the control node knows
+                self._invites_asked = False         # ...and for its open controller invites
             self.render_area(key)
             self.pages.set_visible_child_name(key)
         elif key in self.area_bins:
@@ -9464,7 +9465,19 @@ class Window(Adw.ApplicationWindow):
         ca = getattr(self, "_sshca", None)
         ca = None if ca is None or ca[0] != self.doc.path else {
             "made": ca[1] == 0, "fingerprint": (ca[2].splitlines()[0].split()[-1] if ca[2] else "") if ca[1] == 0 else ""}
-        return {"machines": ms, "info": self.fleet_info or {}, "store": store, "locked": self.locked(), "checked": self.checked,
+        try:
+            with open(os.path.join(self.doc.dir, "secrets", "rotation.json")) as fh:
+                rotation = json.load(fh)
+        except (OSError, ValueError):
+            rotation = {}
+        inv = getattr(self, "_invites", None)
+        inv = None if inv is None or inv[0] != self.doc.path else inv[1]
+        control = self.control_host()
+        return {"side": "app", "invites": inv, "keys": s.get("keys"), "old_store": bool(s.get("old")),
+                "rotation": uimod.rotation_state(rotation, hosts, self.rings_named()) if self.doc.path else {},
+                "control": ((self.status.get(control) or {}).get("hostname") or control) if control else None,
+                "joined": self.joined() if self.doc.path else False,
+                "machines": ms, "info": self.fleet_info or {}, "store": store, "locked": self.locked(), "checked": self.checked,
                 "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
                 "controllers": ctl, "sshca": ca, "titles": self.part_titles()}
 
@@ -9521,7 +9534,7 @@ class Window(Adw.ApplicationWindow):
             "add-controller": self.move_dialog, "invites": lambda: InvitesDialog(self).present(self),
             "folder": lambda: FolderDialog(self).present(self), "control-setup": lambda: ControlSetupDialog(self).present(self),
             "sync": lambda: self.sync(True), "diff": lambda: self.activate_action("win.diff", None),
-            "store-dialog": lambda: LockDialog(self).present(self), "rotate": self.rotate_dialog,
+            "store-dialog": lambda: LockDialog(self).present(self),
             "remove-controller": lambda: self.ask_remove_controller(rest),
             "sshca-init": lambda: sshca(["init"], "Making the SSH certificate authority…"),
             "sshca-trust": lambda: sshca(["trust"], "Trusting the SSH certificate authority…"),
@@ -9531,12 +9544,28 @@ class Window(Adw.ApplicationWindow):
             if host else (lambda: self.activate_action("win.backup-now", None)),
             "backup-file": lambda: CopyDialog(self).present(self), "preferences": lambda: PreferencesDialog(self).present(self),
             "new": self.new_dialog, "open": self.open_dialog, "join": lambda: JoinDialog(self).present(self),
+            "revoke-invite": lambda: self.invites_list(withdraw=rest), "rekey": lambda: LockDialog(self).present(self),
+            "delete-old-store": lambda: LockDialog(self).present(self), "control-page": self.open_control_page,
+            "rotate": lambda: self.rotate_now(rest), "skip": lambda: self.confirm_waive(rest.split(":")[0], host),
             "logins": lambda: LoginsDialog(self, host).present(self), "move": lambda: MoveDialog(self, host).present(self),
             "snapshots": lambda: SnapshotsDialog(self, host).present(self)}
         return table.get(verb)
 
     # (what asks by itself before it does anything: the model's question is that one)
-    UI_ASKS_ITSELF = ("apply", "firmware", "machine", "remove-controller")
+    UI_ASKS_ITSELF = ("apply", "firmware", "machine", "remove-controller", "skip")
+
+    def rotate_now(self, what):
+        """Lost controller's rotations, as the dialog ran them: ssh, seed, or ring:NAME; the others get the result."""
+        kind, _c, ring = what.partition(":")
+        self._after_spawn = lambda: self.sync(False, True)
+        self.spawn(["rotate", self.doc.path, kind] + ([ring] if kind == "ring" and ring else []),
+                   {"ssh": "Rotating SSH keys…", "seed": "Rotating service secrets…"}.get(kind, "Rotating Tang keys…"))
+
+    def open_control_page(self):
+        control = self.control_host()
+        if control:
+            name = (self.status.get(control) or {}).get("hostname") or control
+            Gtk.UriLauncher.new("https://control.%s/controllers" % name).launch(self, None, None)
 
     def ui_then(self, do, label="", ask=None):
         then = self.ui_action(do, label)
@@ -9701,10 +9730,38 @@ class Window(Adw.ApplicationWindow):
             return self.render_fleet_classic()
         self.fleet_column.show(self.ui_draw(uimod.home(self.ui_net())["parts"], self.ui_slots()))
 
+    def invites_list(self, withdraw=None):
+        """The controller invites out on the control node (`control invites --porcelain`), asked beside the window
+        once per visit of Controllers; with `withdraw`, that one revoked first. Drawn again when the answer is in."""
+        path = self.doc.path
+        if not path or (withdraw is None and getattr(self, "_invites_asked", False)):
+            return
+        self._invites_asked = True
+        args = ["control", "invites", path, "--porcelain"] + (["--withdraw", withdraw] if withdraw else [])
+
+        def work():
+            rc, out, err = run_cli(self.cli, args, timeout=120)
+            try:
+                got = json.loads(out).get("invites") if rc == 0 else None
+            except (ValueError, AttributeError):
+                got = None
+            why = (err.strip().replace("error: ", "").splitlines() or ["the control node did not answer"])[-1]
+            if got is None and told(err, why, "not-joined", "join it first"):
+                why = "The controller invites are the control node's, and this controller belongs to none."
+
+            def done():
+                self._invites = (path, got if got is not None else why)
+                if self.doc.path == path and self.area_of(self.current_scope) == "controllers":
+                    self.render_area("controllers")
+                return False
+            GLib.idle_add(done)
+        threading.Thread(target=work, daemon=True).start()
+
     def controllers_parts(self):
         if CLASSIC_UI:
             return self.controllers_parts_classic()
         self.controller_list(Adw.PreferencesGroup())        # (asks the control node, once per visit, as before)
+        self.invites_list()
         sign = self.sshca_groups()                           # (asks for the SSH CA, once per visit)
         slots = dict(self.ui_slots(), **{"sshca-sign": lambda _p: sign[1] if len(sign) > 1 else None})
         return self.ui_draw(uimod.controllers(self.ui_net())["parts"], slots)

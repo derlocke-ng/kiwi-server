@@ -1,0 +1,12 @@
+These icons are from the Papirus icon theme, unchanged:
+
+  https://github.com/PapirusDevelopmentTeam/papirus-icon-theme
+  tag 20260801 (commit 5f8b701d7521e27b4859d7e4f9b0da4c423c036c), Papirus/16x16/symbolic/
+
+Copyright: the Papirus Development Team (see AUTHORS in this folder).
+Licence: GNU General Public License version 3 (GPL-3.0), the same as kiwi-server's (LICENSE at the top of this
+repository).
+
+Only the icons Kiwi Server asks its icon theme for, by the same names, so that the control page shows the same
+pictures as Kiwi Server on a desktop with Papirus (kiwiserver.uihtml draws them in the text's colour, as GTK draws a
+symbolic icon; Papirus-Dark's symbolic icons are the same shapes in the dark style's colour).

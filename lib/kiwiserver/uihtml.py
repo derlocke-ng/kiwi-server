@@ -9,6 +9,8 @@ for something only Kiwi Server does), ctx.slot(name, part) draws what is not mov
 form's hidden token.
 """
 import html
+import os
+import re
 
 import markupsafe
 
@@ -22,7 +24,29 @@ def esc(text):
 DOTS = '<circle cx="12" cy="5.5" r="1.9" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.9" fill="currentColor" stroke="none"/><circle cx="12" cy="18.5" r="1.9" fill="currentColor" stroke="none"/>'
 
 
+ICONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
+_THEME = {}
+
+
+def theme_icon(name, cls="ico sym"):
+    """An icon by the name Kiwi Server asks its icon theme for ("view-more-symbolic"): Papirus's, bundled in icons/
+    (NOTICE there), drawn in the text's colour as GTK draws a symbolic icon."""
+    if name not in _THEME:
+        body = ""
+        path = os.path.join(ICONS_DIR, os.path.basename(name) + ".svg")
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+            text = re.sub(r"<defs>.*?</defs>", "", text, flags=re.S)      # (its colour scheme: the text's colour instead)
+            m = re.search(r"<svg[^>]*>(.*)</svg>", text, flags=re.S)
+            body = re.sub(r'\s+class="ColorScheme-[A-Za-z]+"', "", m.group(1)).strip() if m else ""
+        _THEME[name] = body
+    return ('<svg class="%s" viewBox="0 0 16 16" aria-hidden="true">%s</svg>' % (cls, _THEME[name])) if _THEME[name] else ""
+
+
 def icon(name, cls="ico"):
+    if name.endswith("-symbolic"):
+        return theme_icon(name)
     body = DOTS if name == "dots" else areas.ICONS.get(name)
     return ('<svg class="%s" viewBox="0 0 24 24" aria-hidden="true">%s</svg>' % (cls, body)) if body else ""
 
@@ -73,14 +97,15 @@ def menu(entries, ctx, title):
     if not items:
         return ""
     return ('<details class="pm adw-menu" data-menu="row"><summary class="adw-btn flat circular" title="%s" aria-label="%s">%s</summary>'
-            '<div class="pop" role="menu">%s</div></details>' % (esc(title), esc(title), icon("dots"), "".join(items)))
+            '<div class="pop" role="menu">%s</div></details>' % (esc(title), esc(title), icon("view-more-symbolic"), "".join(items)))
 
 
 def help_mark(text, link=""):
     """Kiwi Server's "?" beside a group's title: a flat round button, its popover the text and the docs one click away."""
     more = ('<a class="adw-btn flat" href="%s" target="_blank" rel="noopener">More in the docs</a>' % esc(ui_docs(link))) if link else ""
     return ('<details class="pm adw-help"><summary class="adw-btn flat circular" title="What is this?" aria-label="More about this">'
-            '%s</summary><div class="pop adw-pop">%s%s</div></details>' % ("?" if link else "i", "<p>%s</p>" % esc(text), more))
+            '%s</summary><div class="pop adw-pop">%s%s</div></details>' % ("?" if link else theme_icon("help-about-symbolic"),
+                                                                            "<p>%s</p>" % esc(text), more))
 
 
 def ui_docs(link):
@@ -88,6 +113,8 @@ def ui_docs(link):
 
 
 def row(r, ctx):
+    if r.get("kind") == "slot-row":         # a row the page draws itself (a form): kiwiserver.ui leaves it to the side
+        return str(ctx.slot(r["name"], r) or "")
     if r.get("button_row"):                 # AdwButtonRow: the whole row one button, its words in the middle
         a = ctx.act(r.get("go"), r["title"])
         if a is None:
@@ -108,7 +135,7 @@ def row(r, ctx):
     if r.get("menu"):
         tail += menu(r["menu"], ctx, "More for %s" % r["title"])
     if chevron:
-        tail += icon("go", "ico adw-chev")
+        tail += icon("go-next-symbolic")
     attrs = ""
     if go is not None:
         attrs = ' data-go="%s"' % esc(go["href"]) if "href" in go else ' data-go="button"'
@@ -223,8 +250,9 @@ textarea{padding:6px 9px}
 .adw-row>.ks-dot{margin:0 6px 0 4px}
 .adw-rowform{margin:0}.boxed-list>.adw-rowform+.adw-row,.boxed-list>.adw-row+.adw-rowform,.boxed-list>.adw-rowform+.adw-rowform{border-top:1px solid var(--adw-shade)}
 .adw-row.button-row{width:100%;box-sizing:border-box;min-height:54px;justify-content:center;font-weight:700;background:none;border-radius:12px;color:inherit;text-decoration:none}
-.adw-row.button-row:hover{background-color:color-mix(in srgb,currentColor 3%,transparent)}
-.adw-chev{width:16px;height:16px;opacity:1}
+.adw-pwd{flex-wrap:wrap;padding-top:8px;padding-bottom:8px}.adw-pwd .rt{flex:1 1 100%}.adw-pwd .full{flex:1 1 100%;display:grid;gap:6px}
+.adw-pwd .ra{margin-left:auto}.adw-row.button-row:hover{background-color:color-mix(in srgb,currentColor 3%,transparent)}
+svg.ico.sym{width:16px;height:16px;flex:none;fill:currentColor;stroke:none}
 /* dots and pills as Kiwi Server's (its own CSS: ks-dot, ks-pill) */
 .ks-dot{display:inline-block;flex:none;width:10px;height:10px;border-radius:999px;background:color-mix(in srgb,currentColor 25%,transparent)}
 .ks-dot.ks-big{width:16px;height:16px}.ks-dot.ok{background:var(--adw-success-bg)}.ks-dot.warn{background:var(--adw-warning-bg)}

@@ -21,6 +21,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$out/app" "$out/app-classic" "$out/page" "$out/page-classic" "$out/side" "$out/crops" "$work/html"
 size=1280x860
+# Kiwi Server with the owner's icon theme where this computer has it (Papirus; the page bundles the same icons)
+for t in "$HOME/.local/share/icons/Papirus" /usr/share/icons/Papirus; do [ -d "$t" ] && export KIWI_PREVIEW_ICONS=${KIWI_PREVIEW_ICONS:-$t}; done
 if [ -z "${KIWI_SHOTS_NO_APP:-}" ]; then
     KIWI_SHOTS="$out/app" KIWI_SHOTS_SIZE=$size "$here/app-preview.sh" "$here/shared-ui-app.py" >"$work/app.log" 2>&1 \
         || { tail -n 20 "$work/app.log" >&2; exit 1; }

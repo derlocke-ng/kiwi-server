@@ -45,13 +45,16 @@ def dos(place):
 
 
 def places():
-    net = made_up_net()
-    yield ui.home(net)
-    yield ui.controllers(net)
-    yield ui.controllers(made_up_net(sshca={"made": True, "fingerprint": "SHA256:x"}))
-    yield ui.controllers(made_up_net(locked=True))
+    net = made_up_net(invites=madeup.open_invites(), old_store=True, control="papaya.example",
+                      rotation=ui.rotation_state({"ssh": {"done": []}, "rings": {"tang": {"pending": ["lime"]}}},
+                                                 ["sorbet", "lime"], ["tang"]))
+    yield ui.home(net), ("app", "page")
+    for side in ("app", "page"):            # (a place made for one side: what is in it is that side's)
+        yield ui.controllers(dict(net, side=side)), (side,)
+        yield ui.controllers(made_up_net(sshca={"made": True, "fingerprint": "SHA256:x"}, side=side)), (side,)
+        yield ui.controllers(made_up_net(locked=True, side=side)), (side,)
     for m in net["machines"]:
-        yield ui.machine_place(net, m["name"])
+        yield ui.machine_place(net, m["name"]), ("app", "page")
 
 
 class PlacesTest(unittest.TestCase):
@@ -76,11 +79,11 @@ class PlacesTest(unittest.TestCase):
         self.assertNotIn("This controller is not on your VPN yet", page)
         self.assertIn("notices", page)
         self.assertNotIn("notices", app)
-        ctl = ui.controllers(made_up_net())
-        self.assertEqual([p["title"] for p in ui.for_side(ctl["parts"], "app") if p["kind"] == "group"],
-                         ["Controllers", "Add controller", "In sync", "This controller", "Lost controller", "SSH CA"])
-        self.assertEqual([p["title"] for p in ui.for_side(ctl["parts"], "page") if p["kind"] == "group"],
-                         ["Controllers", "Add controller", "Lost controller", "SSH CA"])
+        # Controllers: the same groups in the same order on both sides (the owner, 8 Dec 2026)
+        groups = ["Controllers", "Controller invites", "Controller keys", "Lost controller", "SSH CA", "Network data", "This controller"]
+        for side in ("app", "page"):
+            ctl = ui.controllers(made_up_net(side=side))
+            self.assertEqual([p["title"] for p in ui.for_side(ctl["parts"], side) if p["kind"] == "group"], groups, side)
 
     def test_a_machines_overview_in_kiwi_servers_order(self):
         place = ui.machine_place(made_up_net(), "quince")
@@ -99,17 +102,20 @@ class PlacesTest(unittest.TestCase):
         with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py")) as fh:
             page = fh.read()
         page = page[page.index("    def page_act(net"):page.index("    class PageCtx")]
-        app_only = {"protect", "connect", "folder", "control-setup", "sync", "diff", "store-dialog", "sshca-trust", "apply-at"}
+        app_only = {"protect", "connect", "folder", "control-setup", "sync", "diff", "store-dialog", "sshca-trust", "apply-at",
+                    "control-page"}
         seen = set()
-        for place in places():
-            for do in dos(place):
+        for place, sides in places():
+            for do in dos(dict(place, parts=[dict(p, rows=[r for r in p.get("rows") or [] if r.get("where") in (None,) + sides])
+                                             for p in place["parts"] if p.get("where") in (None,) + sides])):
                 if do.startswith(("/", "https://")):
                     continue
                 verb = do.split(":")[0]
                 seen.add(verb)
-                self.assertTrue(verb in ("run", "machine") or '"%s":' % verb in app, "Kiwi Server has no way for %r" % do)
-                if verb not in app_only:
-                    self.assertTrue(verb in ("run", "machine") or '"%s":' % verb in page or 'verb == "%s"' % verb in page,
+                if "app" in sides:
+                    self.assertTrue(verb in ("run", "machine") or '"%s":' % verb in app, "Kiwi Server has no way for %r" % do)
+                if "page" in sides and verb not in app_only:
+                    self.assertTrue(verb in ("run", "machine") or '"%s"' % verb in page,
                                     "the page has no way for %r" % do)
         self.assertGreater(len(seen), 10)
 
@@ -201,9 +207,11 @@ class SharedPageTest(unittest.TestCase):
             self.assertIn('class="adw-vs"', body)
         status, body = case.ask("/controllers")
         self.assertEqual(status, 200)
-        for title in ("Controllers", "Add controller", "Lost controller", "SSH CA"):
+        for title in ("Controllers", "Controller invites", "Controller keys", "Lost controller", "SSH CA", "Network data",
+                      "This controller"):
             self.assertIn('<h2 class="heading">%s</h2>' % title, body)
-        self.assertNotIn("In sync", body)                       # Kiwi Server's own
+        self.assertNotIn("Sync now", body)                      # Kiwi Server's own
+        self.assertIn('action="/controllers/password"', body)   # the page's own row in Lost controller
         status, body = case.ask("/controllers/lost")
         self.assertEqual(status, 200)
         self.assertIn("Rotate SSH keys", body)

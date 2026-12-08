@@ -147,6 +147,16 @@ def invite():
     return {"link": link, "qr": qr.svg(link)}
 
 
+CONTROLLERS = ("desktop", "work-laptop", "annas-pixel", "control", "recovery")      # the store's names (control controllers)
+
+
+def open_invites():
+    """The controller invites out on the made-up control node (control invites --porcelain; the page's invites_out)."""
+    now = time.time()
+    return [{"id": "a1b2c3d4e5f6", "for": "annas-pixel", "by": "admin", "made": now - 120, "expires": now + 780, "phone": True},
+            {"id": "0f9e8d7c6b5a", "for": "work-laptop", "by": "admin", "made": now - 300, "expires": now + 600, "phone": False}]
+
+
 def page_clients(machine):
     """Three people's computers and what their agents said: a desktop on its own box, a pentest
     system on MACHINE's hardware, a laptop that is away. ({name: block}, {name: report}, MACHINE's box)."""
@@ -459,9 +469,7 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         print(json.dumps(phone_code(rest[1] if len(rest) > 1 else "phone", group)))
         sys.exit(0)
     if what == "control" and sys.argv[2:3] == ["invites"]:     # control invites FLEET [--withdraw ID] --porcelain
-        now = time.time()
-        out = [{"id": "a1b2c3d4e5f6", "for": "annas-pixel", "by": "admin", "made": now - 120, "expires": now + 780, "phone": True},
-               {"id": "0f9e8d7c6b5a", "for": "work-laptop", "by": "admin", "made": now - 300, "expires": now + 600, "phone": False}]
+        out = open_invites()
         if "--withdraw" in sys.argv:
             out = [i for i in out if i["id"] != sys.argv[sys.argv.index("--withdraw") + 1]]
         print(json.dumps({"invites": out}))
@@ -469,7 +477,7 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
     if what == "control" and sys.argv[2:3] == ["controllers"]:     # control controllers FLEET [--remove NAME] --porcelain
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
         from kiwiserver.areas import CONTROLLER_WORDS, NOT_REMOVED
-        names = ["desktop", "work-laptop", "annas-pixel", "control", "recovery"]
+        names = list(CONTROLLERS)
         if "--remove" in sys.argv:
             names.remove(sys.argv[sys.argv.index("--remove") + 1])
         print(json.dumps({"controllers": [{"name": n, "words": CONTROLLER_WORDS.get(n, ""), "me": n == "desktop",

@@ -1184,11 +1184,6 @@ class Control:
         except (OSError, ValueError):
             state = {}
         names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
-
-        def waits(what):
-            done = (state.get(what) or {}).get("done")
-            return [] if done is None else [n for n in names if n not in done]
-        last = state.get("last") or {}
         # the unlock rings: those the machines name, with what waits and when they were last replaced
         try:
             import yaml
@@ -1197,10 +1192,8 @@ class Control:
                             for r in ((h.get("unlock") or {}).get("rings") or [])} - {"operator"})
         except (OSError, ValueError):
             named = []
-        rings = [{"name": r, "pending": list(((state.get("rings") or {}).get(r) or {}).get("pending") or []),
-                  "under_way": bool((state.get("rings") or {}).get(r)), "last": last.get("ring:" + r)} for r in named]
-        return {"pending": waits("ssh"), "last": last.get("ssh"), "seed_pending": waits("seed"), "seed_last": last.get("seed"),
-                "rings": rings}
+        from . import ui                # (the same as Kiwi Server works it out from its copy: kiwiserver.ui)
+        return ui.rotation_state(state, names, named)
 
     def _control_key(self):
         return next((key for name, key in self.store.ways() if name == "control"), None)

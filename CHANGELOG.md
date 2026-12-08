@@ -7,7 +7,7 @@
   `where`, the site the page shows it at, and `moved`, whether it reports from another site than its
   settings say. `GET /api/clients` gives each desktop `where` (a site, or `elsewhere`). `GET /api/devices`
   gives `rows`, the Devices page's row of each device, without a key or a config. The new
-  `GET /api/machines/table?q=TEXT` is the Machines table itself, filtered as on the page. Every field
+  `GET /api/machine-table?q=TEXT` is the Machines table itself, filtered as on the page. Every field
   that was there stays as it was. A test checks that none of these answers holds a key or a config.
   The page and the desktop app take "moved here" from the same place as the API now.
 - **What a machine's backups hold, for the Android app**: `GET /api/hosts/{name}/snapshots` gives

@@ -428,7 +428,7 @@ def table(machines, q="", titles=None, desks=()):
                                                key=lambda s: s.lower())}
 
 
-# What a controller (the Android app) reads of the table (GET /api/machines/table): each row as the page
+# What a controller (the Android app) reads of the table (GET /api/machine-table): each row as the page
 # shows it, nothing more: no facts, no output, no address. A field the page adds later does not reach it.
 TABLE_MACHINE = ("name", "st", "role", "kind", "standby_of", "site", "moved")
 TABLE_DESKTOP = ("name", "state", "site")

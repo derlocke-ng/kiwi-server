@@ -4226,9 +4226,9 @@ def make_app(control: Control):
             out["module_sources"] = [{k: v for k, v in x.items() if k != "path"} for x in out["module_sources"] or []]
         return out
 
-    @app.get("/api/machines/table")
+    @app.get("/api/machine-table")
     def api_machines_table(request: Request, q: str = ""):
-        """The Machines table as the page shows it (/api/v1/machines/table?q=…): its counts, and the machines
+        """The Machines table as the page shows it (/api/v1/machine-table?q=…): its counts, and the machines
         and desktops by site, filtered by `q` as the page's filter (machtable.table_json). Only reads."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)

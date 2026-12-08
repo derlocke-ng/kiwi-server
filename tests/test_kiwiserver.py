@@ -14829,7 +14829,7 @@ class TestWeb(WebBase):
     def test_a_controller_sees_where_each_machine_desktop_and_device_stands(self):
         """The Android app shows a network of many machines at several sites as the page does: /api/machines
         says where each machine is shown and whether it was carried there, /api/clients each desktop's site,
-        /api/devices each device's row, /api/machines/table the Machines table itself. The page's own
+        /api/devices each device's row, /api/machine-table the Machines table itself. The page's own
         functions work them out (machtable.where and table, control.device_rows); what was there stays as it
         was, and no answer holds a key or a config."""
         import urllib.error
@@ -14873,7 +14873,7 @@ class TestWeb(WebBase):
         util.write_text(os.path.join(ddir, "laptop.conf"), "[Interface]\nPrivateKey = %s\nAddress = 10.8.4.7/32\n\n[Peer]\n"
                         "PresharedKey = %s\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = vpn.example:51820\n" % (private, preshared), 0o600)
         self.c._gen = getattr(self.c, "_gen", 0) + 1
-        routes = ("/api/machines", "/api/clients", "/api/devices", "/api/machines/table", "/api/v1/machines/table?q=site%3Afriend")
+        routes = ("/api/machines", "/api/clients", "/api/devices", "/api/machine-table", "/api/v1/machine-table?q=site%3Afriend")
         for route in routes:
             self.assertEqual(get(route, None)[0], 401, route)                       # neither a login nor a token
         with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None):
@@ -14902,7 +14902,7 @@ class TestWeb(WebBase):
             {"name": "laptop", "address": "10.8.4.7", "group": "guests", "master": "sorbet", "site": "hoster", "split": False,
              "places": [], "internet": "", "own_key": False}])
         # the Machines table, as the page shows it: the masters, each site's machines with its desktops under them
-        out = said["/api/machines/table"][1]
+        out = said["/api/machine-table"][1]
         self.assertEqual((out["all"], out["shown"], out["filtered"], out["q"]), (5, 5, False, ""))
         self.assertEqual(out["counts"], [{"key": "down", "words": "not reachable", "level": "bad", "n": 1},
                                          {"key": "ok", "words": "fine", "level": "ok", "n": 4}])
@@ -14913,12 +14913,22 @@ class TestWeb(WebBase):
                           ("home", False, [("lime", "ok", "Node (gateway)", "home", False), ("papaya", "ok", "Node", "home", False)],
                            [("annas-laptop", "on")]),
                           ("elsewhere", False, [], [("on-the-road", "on"), ("spare", "not joined")])])
-        out = said["/api/v1/machines/table?q=site%3Afriend"][1]
+        out = said["/api/v1/machine-table?q=site%3Afriend"][1]
         self.assertEqual((out["shown"], out["filtered"], out["q"], [g["site"] for g in out["groups"]]), (2, True, "site:friend", ["friend"]))
         # the page says the same: lychee, and only lychee, moved here
         page = self.ask("/machines")[1]
         self.assertEqual(page.count(">moved here</span>"), 1)
         self.assertRegex(page, r'<b>lychee</b></a> <span class="sm" title="lychee reports from friend; its settings say home">moved here</span>')
+        # a machine called table is still reached under its name; the table has a route of its own
+        hosts.append({"name": "table", "hostname": "table.home", "role": "node", "site": "home", "phase": "applied", "modules": [],
+                      "sites": [], "vpn_ip": "10.8.0.9"})
+        util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"domain": "home", "hosts": hosts}))
+        self.c._gen += 1
+        with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None):
+            for route in ("/api/machines/table", "/api/v1/machines/table"):
+                code, out, _text = get(route)
+                self.assertEqual((code, out["machine"]["name"], out["machine"]["hostname"]), (200, "table", "table.home"), route)
+            self.assertEqual(get("/api/machine-table")[1]["all"], 6)
 
     def test_a_machine_with_wake_on_lan_that_does_not_answer_can_be_woken(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)

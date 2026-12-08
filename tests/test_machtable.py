@@ -104,7 +104,7 @@ class TestMachineTable(unittest.TestCase):
                          ("Node", "Master", "Node (gateway)", "Standby of sorbet"))
 
     def test_the_table_for_a_controller_is_the_pages_rows_and_nothing_more(self):
-        """GET /api/machines/table (kiwi-app): table()'s answer with each row as the page shows it: a
+        """GET /api/machine-table (kiwi-app): table()'s answer with each row as the page shows it: a
         machine's name, state, role in words, standby, site and whether it was carried there; a desktop's
         name, state and site. No facts, no output, no address."""
         def mach(name, site, place, here, role="node", state="ok", standby_of=""):

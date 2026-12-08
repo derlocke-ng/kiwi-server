@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **No command in a problem's hint.** Three hints the page and the app show named commands to type: the
+  Secure Boot certificate (`sudo fwupdmgr …`, seen on core1's page in the lab, 8 Dec 2026), failed units and a
+  service that keeps stopping (`kiwi-server service FLEET MACHINE NAME logs`). They name the place instead;
+  a test keeps every hint free of commands.
 - **Two masters: a warning for a control node on one of them only** (docs/design/two-masters.md). In the lab the
   control node ran vpn-client, so it had a place on the first master only; a desktop whose tunnel to that master
   did not start could not reach it for a corrected profile. With two masters in use, a machine with the control

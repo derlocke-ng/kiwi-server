@@ -185,11 +185,13 @@ def script(win):
                 if key == "devices":                            # people's computers and how the control node sees them
                     said += [x.get_subtitle() or "" for x in walk(area) if isinstance(x, (Adw.ActionRow, Adw.ExpanderRow))]
                     said += [x.get_title() or "" for x in walk(area) if isinstance(x, Adw.ActionRow)]
+                    said += [x.get_label() or "" for x in walk(area) if isinstance(x, Gtk.Button)]   # a device's Change
                 for word in {"accounts": ("The accounts", "anna", "Asked for an account", "emil"),
                              "access": ("family", "guests", "kiwi2", "annas-phone"),
                              "devices": ("People's computers", "annas-laptop", "on · Bluefin 43 · VPN kiwi-home · encrypted, opens by rings",
                                          "runs on annas-laptop's hardware", "a company's computer · has not joined yet",
-                                         "Add a computer…", "Update now", "Apply its profile", "Join code", "Remove")}[key]:
+                                         "Add a computer…", "Update now", "Apply its profile", "Join code", "Remove",
+                                         "through the VPN", "Change")}[key]:
                     if not any(word in s for s in said):
                         raise RuntimeError("the area %s does not show %r: %s" % (title, word, [s for s in said if s][:16]))
                 if key == "devices":

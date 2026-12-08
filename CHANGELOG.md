@@ -11,6 +11,17 @@
   lychee: …)", a gap when a part's last test failed or the newest is older than two weeks, a question
   mark when the test is off. A failed test is a warning in the machine's status, with Recovery and
   Backups as its buttons. The control page and the app show the report's lines as they are.
+
+## 2.336.0 — two masters in use; desktops installed from the page; buttons instead of commands
+
+- **A board's encrypted image is built by the network itself** (the owner, 7 Dec 2026: every image built
+  in). `armbian.builder: control` builds on the control node's machine, a machine's name on that
+  machine, as root and with Docker or Podman; an SSH name as before. The framework's checkout is made
+  inside the build container, as the folder's owner (CoreOS has no git). Tried: the preparation on the
+  existing sh3 builder; a whole build on a machine of the fleet not yet.
+- **The app's devices: Change, and no command.** Each phone or laptop under Devices says what goes through
+  its VPN and has *Change*, as on the control page; a split config's hint names *Add a computer* instead of
+  an `nmcli` line.
 - **A desktop's Internet goes through the master that answers** (agent 16; docs/design/two-masters.md).
   A desktop that sends everything through the VPN, with two masters: its second connection can carry the
   Internet but does not; every minute the agent asks each master through its own connection, moves the

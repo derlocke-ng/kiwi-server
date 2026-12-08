@@ -2,9 +2,9 @@ schema_version: "1.0"
 
 module:
   name: fail2ban
-  title: Ban list (fail2ban)
+  title: fail2ban
   version: 1.0.1
-  description: "Bans addresses that keep failing to log in over SSH, and slows down any one address that opens SSH connections too fast; on a master with public sites also scanners and bad requests there. fail2ban runs on the host's network and reads sshd's log, which a small host unit copies out of the journal, and nginx's."
+  description: "Bans addresses that keep failing to log in over SSH, and slows down any one address that opens SSH connections too fast; on a master with public services also scanners and bad requests there. fail2ban runs on the machine's network and reads sshd's log, which a small systemd unit copies out of the journal, and nginx's."
   category: security
   node_types: [master, node]
 
@@ -89,25 +89,25 @@ settings:
     default: 22
   - key: maxretry
     type: int
-    label: Failures before a ban
+    label: Max retries
     help: "Failed logins from one address within findtime before it is banned."
     default: 5
   - key: findtime
-    label: Within
+    label: Find time
     help: "The window the failures are counted in, e.g. 10m or 1h."
     default: "10m"
   - key: bantime
-    label: Ban for
+    label: Ban time
     help: "How long a banned address stays out the first time, e.g. 10m or 1h; each time it comes back, longer (up to bantime_max). -1: for good."
     default: "10m"
   - key: bantime_max
-    label: Longest ban
+    label: Max ban time
     help: "The longest a ban grows to for an address that keeps coming back."
     default: "1w"
   - key: ignore_home
     type: bool
     label: Never ban home networks
-    help: "On a machine at home, private addresses (10.x, 172.16-31.x, 192.168.x, fc00::/7) are never banned: whoever is inside a home is one of its people. A master never needs it (nobody reaches it from a private address but the mesh). Off: only the mesh and the addresses below."
+    help: "On a machine at home, private addresses (10.x, 172.16-31.x, 192.168.x, fc00::/7) are never banned: whoever is inside a home is one of its people. A master never needs it (nobody reaches it from a private address but the VPN). Off: only the VPN and the addresses below."
     default: true
   - key: ratelimit
     type: int
@@ -116,16 +116,16 @@ settings:
     default: 20
   - key: ignore
     type: list
-    label: Never banned
-    help: "Addresses or networks that are never banned, e.g. your home's public address. The mesh is never banned."
+    label: Ignored IPs
+    help: "Addresses or networks that are never banned, e.g. your home's public address. The VPN is never banned."
     default: []
   - key: logs_days
     type: int
     group: Generated
     label: Banned addresses kept, in days
-    help: "How long fail2ban remembers the addresses it banned (its database) and keeps its own log, which names them. kiwi-server fills it in from the fleet's privacy.logs_days. A ban that grows each time an address comes back looks back as far. An address it banned stays in its database these days plus three times its last ban, so up to three times the longest ban (bantime_max) plus these days; an address banned for good (a ban of -1) stays for good. 0: as the image has it, a day in its database and up to eight weeks of its log."
+    help: "How long fail2ban remembers the addresses it banned (its database) and keeps its own log, which names them. kiwi-server fills it in from the fleet file's privacy.logs_days. A ban that grows each time an address comes back looks back as far. An address it banned stays in its database these days plus three times its last ban, so up to three times the longest ban (bantime_max) plus these days; an address banned for good (a ban of -1) stays for good. 0: as the image has it, a day in its database and up to eight weeks of its log."
     default: 0
   - key: image
     group: Advanced
-    help: "The container image this module runs, pinned by tag. Change it to try another version or to pin a newer one."
+    help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one."
     default: docker.io/linuxserver/fail2ban:1.1.0

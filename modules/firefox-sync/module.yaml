@@ -60,20 +60,20 @@ backup:
 
 settings:
   - key: sync_hostname
-    label: Hostname
-    help: "Empty: ffsync.<hostname>. What Firefox is pointed at: identity.sync.tokenserver.uri = https://<this>/1.0/sync/1.5 in about:config. Firefox must trust the certificate: the fleet's CA goes into Firefox's own list (Settings, Certificates), or onto the device with security.enterprise_roots.enabled."
+    label: Host name
+    help: "Empty: ffsync.<hostname>. What Firefox is pointed at: identity.sync.tokenserver.uri = https://<this>/1.0/sync/1.5 in about:config. Firefox must trust the certificate: the network's CA goes into Firefox's own list (Settings, Certificates), or onto the device with security.enterprise_roots.enabled."
     default: ""
     pattern: '[a-z0-9.-]*'
   - key: master_secret
     type: secret
     generate: true
     label: Server secret
-    help: "What the server signs its tokens with. Empty: generated from the fleet's seed. A change signs every browser out of sync once."
+    help: "What the server signs its tokens with. Empty: generated from the network's seed. A change logs every browser out of sync once."
   - key: db_password
     type: secret
     generate: true
     label: Database password
-    help: "Empty: generated from the fleet's seed."
+    help: "Empty: generated from the network's seed."
   - key: image
     group: Advanced
     label: Image

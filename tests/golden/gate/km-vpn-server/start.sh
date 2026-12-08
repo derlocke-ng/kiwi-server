@@ -29,6 +29,13 @@ iptables -A FORWARD -s 10.8.1.0/24 -d 10.8.0.1 -j ACCEPT
 iptables -A INPUT -i wg0 -s 10.8.1.0/24 -p tcp --dport 51821 -j DROP
 iptables -A INPUT -i wg0 -s 10.8.1.0/24 -p tcp --dport 80 -j DROP
 iptables -A INPUT -i wg0 -s 10.8.1.0/24 -p tcp --dport 443 -j DROP
+# this master itself, at each of its own addresses: answers, the names (DNS) and ping, and 9050
+iptables -A INPUT -i wg0 -s 10.8.1.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+iptables -A INPUT -i wg0 -s 10.8.1.0/24 -p udp --dport 53 -j ACCEPT
+iptables -A INPUT -i wg0 -s 10.8.1.0/24 -p tcp --dport 53 -j ACCEPT
+iptables -A INPUT -i wg0 -s 10.8.1.0/24 -p icmp --icmp-type echo-request -j ACCEPT
+iptables -A INPUT -i wg0 -s 10.8.1.0/24 -p tcp --dport 9050 -j ACCEPT
+iptables -A INPUT -i wg0 -s 10.8.1.0/24 -j DROP
 iptables -A FORWARD -p icmp --icmp-type echo-request -s 10.8.1.0/24 -d 10.8.0.0/16 -j DROP
 iptables -A FORWARD -p icmp --icmp-type echo-reply -s 10.8.1.0/24 -d 10.8.0.0/16 -j DROP
 iptables -A FORWARD -s 10.8.1.0/24 -d 10.8.0.25 -j ACCEPT
@@ -43,6 +50,13 @@ iptables -A FORWARD -s 10.8.2.0/24 -d 10.8.0.1 -j ACCEPT
 iptables -A INPUT -i wg0 -s 10.8.2.0/24 -p tcp --dport 51821 -j DROP
 iptables -A INPUT -i wg0 -s 10.8.2.0/24 -p tcp --dport 80 -j DROP
 iptables -A INPUT -i wg0 -s 10.8.2.0/24 -p tcp --dport 443 -j DROP
+# this master itself, at each of its own addresses: answers, the names (DNS) and ping, and 9050
+iptables -A INPUT -i wg0 -s 10.8.2.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+iptables -A INPUT -i wg0 -s 10.8.2.0/24 -p udp --dport 53 -j ACCEPT
+iptables -A INPUT -i wg0 -s 10.8.2.0/24 -p tcp --dport 53 -j ACCEPT
+iptables -A INPUT -i wg0 -s 10.8.2.0/24 -p icmp --icmp-type echo-request -j ACCEPT
+iptables -A INPUT -i wg0 -s 10.8.2.0/24 -p tcp --dport 9050 -j ACCEPT
+iptables -A INPUT -i wg0 -s 10.8.2.0/24 -j DROP
 iptables -A FORWARD -p icmp --icmp-type echo-request -s 10.8.2.0/24 -d 10.8.0.0/16 -j DROP
 iptables -A FORWARD -p icmp --icmp-type echo-reply -s 10.8.2.0/24 -d 10.8.0.0/16 -j DROP
 iptables -A FORWARD -s 10.8.2.0/24 -d 10.8.0.0/16 -j DROP
@@ -67,6 +81,13 @@ iptables -A FORWARD -s 10.8.5.0/24 -d 10.8.0.1 -j ACCEPT
 iptables -A INPUT -i wg0 -s 10.8.5.0/24 -p tcp --dport 51821 -j DROP
 iptables -A INPUT -i wg0 -s 10.8.5.0/24 -p tcp --dport 80 -j DROP
 iptables -A INPUT -i wg0 -s 10.8.5.0/24 -p tcp --dport 443 -j DROP
+# this master itself, at each of its own addresses: answers, the names (DNS) and ping, and 9050
+iptables -A INPUT -i wg0 -s 10.8.5.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+iptables -A INPUT -i wg0 -s 10.8.5.0/24 -p udp --dport 53 -j ACCEPT
+iptables -A INPUT -i wg0 -s 10.8.5.0/24 -p tcp --dport 53 -j ACCEPT
+iptables -A INPUT -i wg0 -s 10.8.5.0/24 -p icmp --icmp-type echo-request -j ACCEPT
+iptables -A INPUT -i wg0 -s 10.8.5.0/24 -p tcp --dport 9050 -j ACCEPT
+iptables -A INPUT -i wg0 -s 10.8.5.0/24 -j DROP
 iptables -A FORWARD -s 10.8.5.0/24 -d 10.8.0.25 -p tcp --dport 80 -j ACCEPT
 iptables -A FORWARD -s 10.8.5.0/24 -d 10.8.0.25 -p tcp --dport 443 -j ACCEPT
 iptables -A FORWARD -s 10.8.5.0/24 -d 10.8.0.6 -p tcp --dport 80 -j ACCEPT

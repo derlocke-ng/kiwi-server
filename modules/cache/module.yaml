@@ -2,7 +2,7 @@ schema_version: "1.0"
 
 module:
   name: cache
-  title: Local cache
+  title: Package and image cache
   version: 1.0.1
   description: "Keeps what the machines on this LAN would each fetch from the internet: container images (a pull-through mirror per registry, at cache.<hostname> behind the reverse proxy) and Debian packages (a proxy on port 3142). The other nodes on the same LAN use it by themselves and go direct when it is off."
   category: storage
@@ -41,7 +41,7 @@ storage:
     - { host: "{{ data_path }}/files", type: dir, when: files }
 
 urls:
-  - "Cache: https://{{ cache_host }} (images of {{ registries | join(', ') }}){{ ', apt proxy on port 3142' if apt else '' }}{{ ', install images at /files/' if files else '' }}"
+  - "Cache: https://{{ cache_host }} (images of {{ registries | join(', ') }}){{ ', apt proxy on port 3142' if apt else '' }}{{ ', installer images at /files/' if files else '' }}"
 
 nginx:
   # /v2/<registry>/… goes to that registry's mirror; podman's mirror location is cache.<hostname>/<registry>
@@ -80,23 +80,23 @@ settings:
     help: "A caching proxy for Debian's package servers on port 3142; Debian nodes on this LAN use it by themselves."
     default: true
   - key: apt_size
-    label: Room for packages
+    label: Package cache size
     help: "The most the package cache keeps, e.g. 10g; the oldest go first."
     default: "10g"
     pattern: '[0-9]+[mg]'
   - key: files
     type: bool
-    label: Install images
-    help: "Keeps the install images kiwi-server build fetches (Fedora CoreOS, Debian's netinst) at cache.<hostname>/files/: one download for the LAN."
+    label: Installer images
+    help: "Keeps the installer images kiwi-server build fetches (Fedora CoreOS, Debian's netinst) at cache.<hostname>/files/: one download for the LAN."
     default: true
   - key: files_size
-    label: Room for install images
+    label: Image cache size
     help: "The most the image cache keeps, e.g. 20g; the oldest go first."
     default: "20g"
     pattern: '[0-9]+[mg]'
   - key: data_dir
-    label: Where the cache lives
-    help: "A disk with room. Empty: under the stack directory."
+    label: Data directory
+    help: "A disk with room. Empty: under the Compose project's directory."
     default: ""
     pattern: '(/[A-Za-z0-9._/-]+)?'
   - key: image

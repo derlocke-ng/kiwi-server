@@ -2,9 +2,9 @@ schema_version: "1.0"
 
 module:
   name: tang
-  title: Unlock ring (Tang)
+  title: Tang server (NBDE)
   version: 1.0.2
-  description: "Tang servers, which let the fleet's encrypted machines unlock at boot without anyone typing a key. A ring is one server with its own keys; the host's unlock: block says which rings may open its disk."
+  description: "Tang servers for NBDE (Network-Bound Disk Encryption), which let the network's encrypted machines unlock at boot without anyone typing a LUKS password. Each Tang server has Tang keys of its own; a machine's unlock: block says which Tang servers its Clevis binding uses."
   category: security
   node_types: [node, master]
 
@@ -42,17 +42,17 @@ validate:
 settings:
   - key: rings
     type: map
-    label: Rings
-    help: "Name=port: one Tang server each, with keys of its own. A machine bound to a ring can be opened by it and by no other. On a master (the ring `away`) it answers at the master's public address, to the home's addresses only."
+    label: Tang servers
+    help: "Name=port: one Tang server each, with Tang keys of its own. A machine bound to a Tang server is unlocked by it and by no other. On a master (the Tang server `away`) it answers at the master's public IP address, to the home's addresses only."
     default: { infra: "7500" }
     key_pattern: '[a-z0-9-]+'
     pattern: '[0-9]+'
   - key: stopped
     type: list
-    label: Stopped rings
-    help: "Rings that answer nobody now (switched rings, kiwi-server's Disk unlock): a machine whose own ring is stopped waits for a person at boot. kiwi-server switches them; written here so an apply keeps them stopped."
+    label: Stopped Tang servers
+    help: "Tang servers that answer nobody now (automated unlocking off, kiwi-server's NBDE): a machine whose own Tang server is stopped waits for its LUKS password at boot. kiwi-server switches them; written here so an apply keeps them stopped."
     default: []
   - key: image
     group: Advanced
-    help: "The container image this module runs, pinned by tag. Change it to try another version or to pin a newer one. The default is this repository's build (images/tang)."
+    help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one. The default is this repository's build (images/tang)."
     default: ghcr.io/derlocke-ng/tang:15-kiwi7

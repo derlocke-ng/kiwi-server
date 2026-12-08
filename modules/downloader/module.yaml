@@ -2,9 +2,9 @@ schema_version: "1.0"
 
 module:
   name: downloader
-  title: Downloads
+  title: Downloads (Transmission, JDownloader)
   version: 1.2.0
-  description: "Transmission and JDownloader inside the VPN client's network namespace — no tunnel, no traffic — with their web UIs behind the reverse proxy"
+  description: "Transmission and JDownloader inside the VPN client's network namespace — no tunnel, no traffic — with their admin pages behind the reverse proxy"
   category: storage
   node_types: [node]
 
@@ -80,54 +80,58 @@ nginx:
 settings:
   - key: download_dir
     required: true
-    label: Download directory
-    help: Absolute path on the host, e.g. /mnt/data/downloads.
+    label: Data directory
+    help: Absolute path on the machine, e.g. /mnt/data/downloads.
     placeholder: /mnt/data/downloads
   - key: backup_downloads
     type: bool
     label: Back up the downloads
-    help: "On: the download directory is in this machine's backup too, which can be a lot of data. What is still being downloaded stays out. Off: only Transmission's and JDownloader's own settings and lists are."
+    help: "On: the data directory is in this machine's backup too, which can be a lot of data. What is still being downloaded stays out. Off: only Transmission's and JDownloader's own settings and lists are."
     default: false
   - key: transmission_user
-    help: "The login of Transmission's web UI, and of JDownloader's unless jd_web_user is set."
+    label: Transmission user
+    help: "The user name of Transmission's admin page, and of JDownloader's unless jd_web_user is set."
     default: user
   - key: transmission_password
+    label: Transmission password
     type: secret
     generate: true
     rotate: restart
-    help: "Empty: generated from the fleet's seed."
+    help: "Empty: generated from the network's seed."
   - key: transmission_hostname
-    label: Transmission hostname
+    label: Transmission host name
     help: "Empty: dl.<hostname>."
     default: ""
   - key: jdownloader
     type: bool
     label: Run JDownloader
-    help: "JDownloader 2 next to Transmission, for downloads from file hosters, at jd.<hostname>. Off: Transmission only."
+    help: "JDownloader 2 next to Transmission, for downloads from file hosting services, at jd.<hostname>. Off: Transmission only."
     default: true
   - key: jd_hostname
-    label: JDownloader hostname
+    label: JDownloader host name
     help: "Empty: jd.<hostname>."
     default: ""
   - key: jd_web_user
-    label: JDownloader web login
+    label: JDownloader user
     help: "Empty: the Transmission user."
     default: ""
   - key: jd_web_password
     type: secret
-    label: JDownloader web password
-    help: "The web UI always asks for a login. Empty: the Transmission password."
+    label: JDownloader password
+    help: "The admin page always asks for a login. Empty: the Transmission password."
     default: ""
   - key: myjd_email
     label: MyJDownloader account
     help: Optional remote control through my.jdownloader.org.
     default: ""
   - key: myjd_password
+    label: MyJDownloader password
     type: secret
     help: "The password of the MyJDownloader account. Only used together with that account."
     default: ""
   - key: myjd_device_name
-    help: "The name this JDownloader appears under at my.jdownloader.org. Empty: the hostname."
+    label: MyJDownloader device name
+    help: "The name this JDownloader appears under at my.jdownloader.org. Empty: the machine's host name."
     default: ""
   - key: puid
     group: Advanced

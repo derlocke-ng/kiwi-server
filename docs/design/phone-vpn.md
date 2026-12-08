@@ -104,12 +104,11 @@ registers `kiwi://` and takes it straight into joining.
   that apply when nothing else waits on those machines, and otherwise asks you to apply
   them first. No code is made until every master and that machine are known to have
   its rules: that apply ended well for each, or each was applied since the group was
-  made. The group is never offered as a choice. Known gap: on the master itself the
-  group, like every group, reaches every port the master's VPN address listens on
-  (SSH, the Tor SOCKS proxy's port), not only DNS ([network.md](../network.md#access-rules)).
-- **Its name.** A device name ending in `-join` is a one-time VPN peer's: no device or
+  made. The group is never offered as a choice. Of the master itself it reaches only
+  the names (DNS) and ping ([network.md](../network.md#access-rules)).
+- **Its name.** A device name ending in `-join` is a one-time VPN key's: no device or
   desktop may have one.
-- **Its time.** It is noted before it is made, so that a VPN peer made only in part is
+- **Its time.** It is noted before it is made, so that a one-time VPN key made only in part is
   found and taken off, or used again by the next try. Its time is the invite's: it goes
   when the invite runs out unused or is revoked, two minutes after the phone made its
   own VPN peer (`POST /api/devices` from that phone), and an hour after the join at the

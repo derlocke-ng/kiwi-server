@@ -6,15 +6,22 @@
   (its settings and files, its data disks, its post script, what other machines give it) is another than at its
   last apply. A newer kiwi-server alone (its library, kiwi-stack, the role's steps, the control page's image of this
   release) is no longer a change: those machines are `newer_release` in `list --porcelain` and `/api/machines`, and
-  Home and Kiwi Server's overview say so in one quiet line with *Update network*, which brings it to them. Before, every release with a new library listed every machine, and the
-  control node's own machine was listed after every network update. A machine last applied by an older release
-  counts as before until its next apply.
+  Home and Kiwi Server's overview say so in one quiet line with *Update network*, which brings it to them. Before,
+  every release with a new library listed every machine, and the control node's own machine was listed after every
+  network update. A machine last applied by an older release counts as before until its next apply.
 - **Certificates are renewed in the last third of their life when that is shorter than the usual window.** A Riseup
   certificate (ten days before it runs out) or a host certificate (`tls.cert_days` of 30 or fewer) that lived fewer
   days than that was fetched or issued anew by every render, and its machine had changes not applied yet, always.
   A render that renews a certificate notes it (`renewed` in the network's state), and the control node applies a
   machine whose certificate was renewed after its last apply: before, the machine kept the old one until it ran
   out (the control node's six-hour check found the new one not due, and Riseup dates its certificates back).
+- **kiwi-modules 0.158.0 vendored** (with 0.157.0). The apps and their settings have the names of the word list:
+  *DNS server (Pi-hole)*, *VPN server (wg-easy)*, *Tang server (NBDE)*, *Control node (kiwi-server)*, *Host name*,
+  *Data directory* and so on; the logins carry the same names. Of the master itself a VPN group now reaches only
+  the names (DNS) and ping, Tor's SOCKS port when it may use the Internet, XMPP when it has every app or every
+  node, the admin pages with its admin switch, and what is named for it (`all`, the master's name, `gate:22`).
+  Before, it reached every port the master listens on at its VPN address, SSH and Tor too (docs/network.md, Who
+  may reach what).
 - **What a linked network shares, in the Kiwi app and on the status page**: `GET /api/registry` (and
   `/api/v1/registry`) has `linked`, one entry per linked network: `network`, `domain`, `ca` (its CA's certificate
   when your devices may import it, else `null`) and `services` with the fields of the network's own. The names are
@@ -69,8 +76,7 @@
   through wg-easy's API (keys given meanwhile given again), and tries again when that fails; an apply sets the
   timer again, or ends the place when its end has passed. Its note stays until every master took it off; one that
   is left over is a problem on Home and Devices. A device name ending in `-join` is reserved for these places. The
-  Kiwi app's side is not built yet. Known gap, for every group (docs/network.md): on the master itself a group
-  reaches every port its VPN address listens on, not only DNS.
+  Kiwi app's side is not built yet.
 - **Controller** is the checkbox's word (with an info mark: it may manage the network), and **Add controller**
   the Controllers page's button. It is ticked by itself only on a phone in a group that opens the admin pages,
   never without groups; only such a group may have it, and when the page cannot read what a group reaches it

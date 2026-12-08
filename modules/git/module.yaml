@@ -65,7 +65,7 @@ nginx:
   server_name: "{{ git_host }}"
   # its name on the VPN stays, and sends the browser on to the name it was given
   alias: "{{ 'git.' ~ hostname if git_hostname else '' }}"
-  # usable as a hidden service: its pages, its login form and a login by its API were tried through Tor
+  # usable as an onion service: its pages, its login form and a login by its API were tried through Tor
   onion: true
   proxy_pass: "http://forgejo"
   client_max_body_size: "0"
@@ -89,7 +89,7 @@ fail2ban:
 
 settings:
   - key: git_hostname
-    label: Name
+    label: Host name
     help: "Empty: git.<hostname>."
     default: ""
     pattern: '[a-z0-9.-]*'
@@ -111,24 +111,24 @@ settings:
     pattern: '([^@\s]+@[^@\s]+)?'
   - key: registration
     type: bool
-    label: Open registration
+    label: Registration
     help: "On: anyone who can open the page can make an account there, without a mail to confirm it. Off: only the admin makes accounts, under Site administration."
     default: false
   - key: private
     type: bool
-    label: Sign in to see anything
-    help: "On: someone who has not signed in sees only the sign-in page, not even public repositories. Off: public repositories and profiles can be seen without an account."
+    label: Require sign-in
+    help: "On: someone who has not logged in sees only the login page, not even public repositories. Off: public repositories and profiles can be seen without an account."
     default: true
   - key: ssh_port
     type: int
     label: SSH port
-    help: "The host port for git over SSH: git clone ssh://git@git.<hostname>:2223/<user>/<repository>.git. 0: no SSH, only HTTPS. Not 22, which the host's own ssh uses, and not 2224, sftp's."
+    help: "The machine's port for git over SSH: git clone ssh://git@git.<hostname>:2223/<user>/<repository>.git. 0: no SSH, only HTTPS. Not 22, which the machine's own SSH server uses, and not 2224, sftp's."
     default: 2223
   - key: secret_key
     type: secret
     generate: true
     group: Generated
-    help: "Encrypts what Forgejo keeps for its users, such as their two-factor keys. With a new one those stop working, so it keeps its value when the seed is replaced. Empty: generated from the fleet's seed."
+    help: "Encrypts what Forgejo keeps for its users, such as their two-factor keys. With a new one those stop working, so it keeps its value when the seed is replaced. Empty: generated from the network's seed."
   - key: extra_env
     type: map
     group: Advanced
@@ -137,16 +137,16 @@ settings:
     default: {}
   - key: accounts_client
     group: Generated
-    help: "Set by kiwi-server when the network's accounts sign people in here (kiwi-server accounts <fleet> connect <host> git): the client's name in Kanidm."
+    help: "Set by kiwi-server when the network's accounts log people in here (kiwi-server accounts <network> connect <machine> git): the client's name in Kanidm."
     default: ""
   - key: accounts_issuer
     group: Generated
-    help: "Set by kiwi-server with accounts_client: where Forgejo asks Kanidm about the person signing in."
+    help: "Set by kiwi-server with accounts_client: where Forgejo asks Kanidm about the person logging in."
     default: ""
   - key: accounts_secret
     type: secret
     group: Generated
-    help: "Set by kiwi-server with accounts_client: the client's secret, from the fleet's store."
+    help: "Set by kiwi-server with accounts_client: the client's secret, from the network's secret store."
     default: ""
   - key: image
     group: Advanced

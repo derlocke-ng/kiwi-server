@@ -35,6 +35,11 @@ MACHINE_MENU = (("reboot", "Reboot…", "Gone for a few minutes, then back by it
                 ("apply", "Apply again…", "Sets it up again the way the settings say"),
                 ("rebuild", "Rebuild…", "For a machine that is lost or was replaced"),
                 ("remove", "Remove…", "It leaves the network for good"))
+# what the list of controllers (Controllers, on the page and in Kiwi Server) says beside the keys that are not a
+# controller of their own, and the first controller
+CONTROLLER_WORDS = {"control": "the control node (your password)", "recovery": "your recovery key, on paper",
+                    "desktop": "the first controller: the network was set up with it"}
+NOT_REMOVED = ("control", "recovery")   # removed nowhere: the control node's own key, the recovery key
 # line drawings, 24 by 24, drawn here: nothing is fetched from anywhere
 ICONS = {
     "home": '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>',

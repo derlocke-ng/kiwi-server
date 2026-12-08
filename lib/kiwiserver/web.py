@@ -899,10 +899,10 @@ without your VPN. <a href="/access#tor">Onion services and client authorization<
 {% endblock %}""",
 
     "desktop.html": """{% extends "base.html" %}{% set bar = {"title": d.name, "sub": (d.kind or "desktop")|lower, "back": "/machines", "to": "Machines"} %}
-{% block acts %}{% from "menus.html" import item %}<details class="pm flat" data-menu="desktop-page"><summary title="Install media, enrolment code, remove it" aria-label="More for {{ d.name }}">{{ icon("dots") }}</summary>
+{% block acts %}{% from "menus.html" import item %}<details class="pm flat" data-menu="desktop-page"><summary title="More for {{ d.name }}" aria-label="More for {{ d.name }}">{{ icon("dots") }}</summary>
 <div class="pop" role="menu"><form method="post" action="/desktops/{{ d.name }}/join">{{ tok }}<button class="mi" role="menuitem">{{ item("Enrolment code…", "A new one-time code for Kiwi Agent on it") }}</button></form>
-<form method="post" action="/desktops/{{ d.name }}/media">{{ tok }}<button class="mi" role="menuitem">{{ item("Make install media…", "An encrypted install that enrols it at its first start, about 1.3 GB") }}</button></form>
-<a class="mi" role="menuitem" href="/desktops/{{ d.name }}?tab=settings#install">{{ item("Install settings", inst_words) }}</a>
+<form method="post" action="/desktops/{{ d.name }}/media">{{ tok }}<button class="mi" role="menuitem">{{ item("Make install media", inst_words ~ ": an encrypted install that enrols it, about 1.3 GB") }}</button></form>
+<a class="mi" role="menuitem" href="/desktops/{{ d.name }}?tab=settings#install">{{ item("Install settings", "What its install media install") }}</a>
 <form method="post" action="/desktops/{{ d.name }}/remove" onsubmit="return confirm('Remove {{ d.name }}? The network refuses its reports from now on, and it is taken off the VPN.')">{{ tok }}
 <button class="mi" role="menuitem">{{ item("Remove…", "Its reports are refused, and it goes off the VPN") }}</button></form></div></details>{% endblock %}{% block main %}
 <p class="lead"><span class="badge {{ d.level if d.level != 'dim' }}">{{ deskword(d.state) }}</span><span>{{ d.kind }}{% if f.os %} · {{ f.os }}{% endif %} · at {{ d.site }}{% if d.line %} · {{ d.line }}{% endif %}</span></p>
@@ -1548,9 +1548,7 @@ Then a machine takes its modules in its settings, like the built-in ones.</p>
 the secrets it saw: rotate them under <a href="#lost">Lost controller</a>.</p>{% endif %}
 <p class="muted">The computers and phones that manage this network with the Kiwi Server app or the Kiwi app. Each has its own controller key.</p>
 {% for name, key in ways %}<div class="card row"><span><strong>{{ name }}</strong>
-{% if name == "control" %}<span class="muted"> · the control node (your password)</span>
-{% elif name == "recovery" %}<span class="muted"> · your recovery key, on paper</span>
-{% elif name == "desktop" %}<span class="muted"> · the first controller: the network was set up with it</span>{% endif %}</span>
+{% if controller_words.get(name) %}<span class="muted"> · {{ controller_words[name] }}</span>{% endif %}</span>
 {% if name not in ("control", "recovery") %}<details class="pm flat" data-menu="controller"><summary title="More for {{ name }}" aria-label="More for {{ name }}">{{ icon("dots") }}</summary>
 <div class="pop" role="menu"><form method="post" action="/controllers/remove"
 onsubmit="return confirm('Remove {{ name }}? It can no longer open the secret store.')">{{ tok }}
@@ -2571,6 +2569,7 @@ def make_app(control: Control):
         return markupsafe.Markup('<span class="info" tabindex="0" role="note" aria-label="%s" data-tip="%s">i</span>' % (t, t))
     env.globals.update(info=info)
     # the + in the corner: what to add, and where each entry leads (the flow that was there already)
+    env.globals.update(controller_words=areasmod.CONTROLLER_WORDS)
     env.globals.update(add_menu=areasmod.ADD, add_app=areasmod.ADD_APP, machine_menu={k: (n, ln) for k, n, ln in areasmod.MACHINE_MENU},
                        add_links={"device": "/add", "machine": "/machines/add", "account": "/accounts#acc-name",
                                   "link": "/federation#link", "controller": "/controllers#add"})
@@ -5431,12 +5430,11 @@ def make_app(control: Control):
         return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
     # the computers that manage the network, as the Computers page lists them: names and the page's words, no keys
-    CONTROLLER_WORDS = {"control": "this machine (your password)", "recovery": "your recovery key, on paper",
-                        "desktop": "the computer the network was set up with"}
+    CONTROLLER_WORDS = areasmod.CONTROLLER_WORDS     # (the page's words, the same in Kiwi Server)
 
     def controller_rows(me=None):
         return [{"name": n, "words": CONTROLLER_WORDS.get(n, ""), "me": n == me,
-                 "removable": n not in ("control", "recovery") and n != me} for n, _key in control.controllers()]
+                 "removable": n not in areasmod.NOT_REMOVED and n != me} for n, _key in control.controllers()]
 
     @app.get("/api/controllers")
     def api_controllers(request: Request):

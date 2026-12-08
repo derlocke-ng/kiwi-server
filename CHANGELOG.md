@@ -9,18 +9,21 @@
   "← Home", "← Machines", "← Devices" … links and the headings that said the bar's name again are gone; each back
   link's place is the back button's, and an area of the menu needs none, as in Kiwi Server. Back goes the way one
   came when one came from the place above, Alt+Left goes back, Escape closes a menu and the arrow keys go through
-  it. A machine's page and its settings light up Machines in the menu, as in Kiwi Server. A desktop's page has a real
-  ⋮ menu instead of a fold (*Enrolment code…*, *Make install media…*, *Install settings*, *Remove…*). Pages change
-  without a flash where the browser can (view transitions), the menu keeps where it was scrolled to, and a long page
-  no longer shifts the content sideways. Without JavaScript every part works as a plain page.
+  it. A machine's page and its settings light up Machines in the menu, as in Kiwi Server. A machine's and a
+  desktop's ⋮ sit at the bar's right end. Pages change without a flash where the browser can (view transitions),
+  the menu keeps where it was scrolled to, and a long page no longer shifts the content sideways. Without JavaScript
+  every part works as a plain page.
 - **Popup menus on the control page and in the Kiwi Server app** (the owner, 8 Dec 2026: "maybe use a nice popup
   menu and then ppl can choose what to add"). The + beside the network's name opens one menu of what to add, each
   entry a drawing, a name and one line, the same list in the same order on both: *Smartphone or PC*, *Machine*,
   *App* (which machine, then the apps in its settings), *Account*, *Linked network*, *Controller*; each opens the
   flow that was there. A machine's rarer actions (*Reboot…*, *Power off…*, *Measure the MTU*, *Apply again…*,
   *Rebuild…*, *Remove…*) moved under its ⋮; *Check now*, *Preview*, *Settings*, and *Apply* while something waits
-  stay in sight. Device, desktop and controller rows have one ⋮ instead of a row of buttons. Nothing was taken away
-  and every question before an action stays.
+  stay in sight. Device, desktop and controller rows have one ⋮ instead of a row of buttons, and so has a desktop's
+  own page. Nothing was taken away and every question before an action stays.
+- **Kiwi Server lists the controllers**, as the control page does: each with its note, this controller marked, and
+  a ⋮ with *Remove…* (never this controller, the control node's own key or the recovery key), through the control
+  node (`kiwi-server control controllers NETWORK [--remove NAME]`, GET and DELETE `/api/controllers`).
 - **No "from the command line" in the Kiwi Server app**: a machine whose name does not resolve gets *Apply over IP
   address…* (`apply --ssh`), and a secret store that does not open offers *Open with recovery key…*
   (`secrets unlock --identity -`, a new form of `--identity` that reads the key from stdin, so it is never written

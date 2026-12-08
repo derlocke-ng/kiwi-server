@@ -15965,6 +15965,28 @@ class TestWeb(WebBase):
             self.assertEqual(removed, [("laptop", "phone")])                                # audited under the asking phone
             self.assertNotIn("laptop", [r["name"] for r in got["controllers"]])
 
+    def test_kiwi_server_lists_and_removes_controllers_through_the_control_node(self):
+        """`control controllers` (Kiwi Server's Controllers list): GET /api/controllers, and DELETE for --remove, whose
+        refusals (the controller asking, the control node's own key, the recovery key) come back as they are."""
+        from kiwiserver import controlsync
+        calls = []
+        rows = [{"name": "phone", "words": "", "me": True, "removable": False},
+                {"name": "laptop", "words": "", "me": False, "removable": True}]
+
+        class Api:
+            def call(self, method, path, body=None):
+                calls.append((method, path))
+                if method == "DELETE" and path.endswith("/phone"):
+                    return 409, {"error": "that is the computer asking: remove it from another one"}
+                return 200, {"controllers": rows[:1] if method == "DELETE" else rows, "rotation": {}}
+        with mock.patch.object(controlsync, "api_for", lambda fleet_dir, key=None: (Api(), "key")):
+            self.assertEqual([r["name"] for r in controlsync.controllers_api("/n")], ["phone", "laptop"])
+            self.assertEqual([r["name"] for r in controlsync.controllers_api("/n", "laptop")], ["phone"])
+            with self.assertRaisesRegex(KiwiError, "the computer asking"):
+                controlsync.controllers_api("/n", "phone")
+        self.assertEqual(calls, [("GET", "/api/controllers"), ("DELETE", "/api/controllers/laptop"),
+                                 ("DELETE", "/api/controllers/phone")])
+
     def test_a_controller_reads_a_machines_firmware_offer_and_installs_it(self):
         """The app's firmware buttons: the page's offer as JSON, and the job with the updates it names (`at`)."""
         import urllib.request
@@ -20581,7 +20603,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn('<a href="/desktops/pentest-1"><b>pentest-1</b></a>', there)
         mine = self.ask("/desktops/pentest-1", cookie=cookie)[1]
         for words in ("Kali GNU/Linux Rolling", "the VM host %s" % machine, "Enrolment code", "Make install media", "Install settings",
-                      'data-menu="desktop-page"', "<b>Remove…</b>", "Remove pentest-1? The network refuses its reports",     # its ⋮ in the header bar
+                      'data-menu="desktop-page"', "<b>Remove…</b>", "Remove pentest-1? The network refuses its reports",     # its ⋮, in the header bar
                       'href="/desktops/pentest-1?tab=settings"', 'href="/desktops/pentest-1?tab=history"'):
             self.assertIn(words, mine)
         self.assertNotIn("Update OS", mine)                                 # an agent of 2.329.0 takes no orders

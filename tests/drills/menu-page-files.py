@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The control page's popup menus with the made-up network (madeup.py), as HTML files for pictures: Home,
 a machine, Devices and Controllers as page-tour.py makes them, then each again with its menu opened (the
-+ in the corner, a machine's ⋮, a device's, a desktop's and a controller's ⋮). medlar's name does not
++ in the corner, a machine's ⋮, a device's, a desktop's and a controller's ⋮, a desktop page's ⋮). medlar's name does not
 resolve here, so its page shows how to apply it over its IP address. TAG (before/after) goes into the names.
 
     podman run --rm --network none -v "$PWD":/src:ro,z -v OUT:/out:z -w /src --entrypoint python3 \\
@@ -33,7 +33,7 @@ def answers():
 
 madeup.answers = answers
 tour["main"].__globals__["PAGES"] = (("home", "/"), ("machine", "/hosts/quince"), ("machine-unresolved", "/hosts/medlar"),
-                                     ("devices", "/devices"), ("controllers", "/controllers"))
+                                     ("devices", "/devices"), ("controllers", "/controllers"), ("desktop", "/desktops/laptop"))
 raw = os.path.join(out, "raw")
 tour["main"].__globals__["sys"].argv = [sys.argv[0], raw]
 tour["main"]()
@@ -44,7 +44,8 @@ OPEN = (("01-home", 'data-menu="add"', "home-plus-menu"),
         ("02-machine", 'data-menu="machine"', "machine-menu"),
         ("04-devices", 'data-menu="device"', "device-menu"),
         ("04-devices", 'data-menu="desktop"', "desktop-menu"),
-        ("05-controllers", 'data-menu="controller"', "controller-menu"))
+        ("05-controllers", 'data-menu="controller"', "controller-menu"),
+        ("06-desktop", 'data-menu="desktop-page"', "desktop-page-menu"))
 n = 60
 for f in sorted(os.listdir(raw)):
     n += 1

@@ -160,6 +160,13 @@ def script(win):
         want = {"home": "fleet", "settings": "defaults"}.get(key, key)
         if shown != want:
             raise RuntimeError("the area %s shows the page %r, not %r" % (title, shown, want))
+        if key == "controllers" and not FRESH:      # the controllers as the control page lists them, each removable one with ⋮
+            yield from settled(900)
+            rows = {x.ks_controller: x for x in walk(win.area_columns[key].widget) if getattr(x, "ks_controller", None)}
+            menus = {n for n, r in rows.items() if any(getattr(m, "ks_for", "") == "controller" for m in walk(r))}
+            if sorted(rows) != ["annas-pixel", "control", "desktop", "recovery", "work-laptop"] or menus != {"annas-pixel", "work-laptop"} \
+                    or "this controller" not in rows["desktop"].get_subtitle():
+                raise RuntimeError("Controllers lists %s, with ⋮ on %s" % (sorted(rows), sorted(menus)))
         if key in win.area_bins:
             area = win.area_bins[key].get_child()
             if not isinstance(area, gui.AREA_CLASSES[key]):
@@ -831,6 +838,16 @@ def script(win):
         if d is None or "Install media" not in (d.get_heading() or ""):
             raise RuntimeError("Install media… opens %r" % (d.get_heading() if d else None))
         close_dialogs(win)
+        at("Machines: a desktop's ⋮")             # the control page's desktop page has the same entries
+        more = next((x for x in walk(page) if getattr(x, "ks_for", "") == "desktop-page"), None)
+        entries = more.get_popover().fill() if more else []
+        if [e[1] for e in entries] != ["Enrolment code…", "Make install media…", "Install settings", "Remove…"]:
+            raise RuntimeError("a desktop's ⋮ offers %s" % [e[1] for e in entries])
+        entries[2][3]()
+        yield 300
+        if stack.get_visible_child_name() != "settings":
+            raise RuntimeError("Install settings under a desktop's ⋮ shows %s" % stack.get_visible_child_name())
+        stack.set_visible_child_name("overview")
         win.select_scope(":machines")
         yield from settled(300)
     at("Machines: Add machine, a desktop")

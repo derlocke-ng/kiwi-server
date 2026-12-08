@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The popup menus in the app, with the made-up network: the + in the corner, a machine's ⋮, a device's and a
-desktop's ⋮, and the two buttons that replaced "from the command line" (the owner, 8 Dec 2026: "maybe use popup
+desktop's ⋮, the list of controllers, a desktop page's ⋮, and the two buttons that replaced "from the command line" (the owner, 8 Dec 2026: "maybe use popup
 menu for stuff? … ppl can choose what to add in a fancy way"). Each into a PNG named with KIWI_SHOTS_TAG
 (before/after), so the same walk draws the code before the change and after it.
 
@@ -105,6 +105,23 @@ def script(win):
                                      for kind in ("device", "desktop")]):
         if button is not None:
             yield from popover_shot(number, what, win, button)
+
+    # Controllers: the controllers the control node knows, each removable one with its ⋮; a desktop's own page and its ⋮
+    win.select_scope(":controllers")
+    yield from settled(1500)
+    yield from shot(name("62", "controllers"), win)
+    whole(name("62", "controllers"), win.pages.get_visible_child())
+    button = next((x for x in walk(win.area_columns["controllers"].widget)
+                   if isinstance(x, Gtk.MenuButton) and getattr(x, "ks_for", "") == "controller" and x.get_mapped()), None)
+    if button is not None:
+        yield from popover_shot("63", "controller-menu", win, button)
+    desks = sorted(win.clients_of())
+    if desks:
+        win.show_computer(desks[0])
+        yield from settled(900)
+        button = next((x for x in walk(win.desk_bin.get_child()) if isinstance(x, Gtk.MenuButton)), None)
+        if button is not None:
+            yield from popover_shot("64", "desktop-page-menu", win, button)
 
     # a machine whose name does not resolve from here: before, a hint at the command line; now a button
     live = win.live.get(node)

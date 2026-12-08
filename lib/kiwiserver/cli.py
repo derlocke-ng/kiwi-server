@@ -4716,6 +4716,17 @@ def cmd_control(args):
         if not out:
             util.say("no controller invite is out")
         return
+    if args.action == "controllers":    # the controllers the control node knows; --remove NAME removes one there
+        out = controlsync.controllers_api(fleet_dir, args.remove, key)
+        if args.porcelain:
+            print(json.dumps({"controllers": out}))
+            return
+        if args.remove:
+            util.say("%s is removed: it gets nothing new. If it was lost or stolen, it still knows the secrets it saw: "
+                     "rotate them (kiwi-server rotate)" % args.remove)
+        for c in out:
+            print("%-20s %s%s" % (c["name"], c.get("words") or "", "  (this controller)" if c.get("me") else ""))
+        return
     if args.action == "add":            # Add a phone or computer, made by the control node (addone.py)
         kind, name = args.link, (args.more or [""])[0]
         if kind not in ("phone", "vpn", "desktop", "managed") or not name:
@@ -8746,10 +8757,11 @@ def build_parser():
     s.add_argument("--svg", action="store_true", help="an SVG image on standard output")
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
-                                      "events", "watch", "ack", "order", "orders", "add", "invites"],
+                                      "events", "watch", "ack", "order", "orders", "add", "invites", "controllers"],
                    help="events: the control node's events as they come (old name: watch); activity: the audit log; "
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
-                        "desktop through the control node; invites: the controller invites that are out")
+                        "desktop through the control node; invites: the controller invites that are out; controllers: the "
+                        "controllers the control node knows")
     s.add_argument("fleet", metavar="network")
     s.add_argument("link", nargs="?", help="join: the controller invite from the control page; accept, deny: the controller's name; "
                                            "run: the job (apply, update, status, plan, check, backup …); ack: the incident; "
@@ -8762,6 +8774,8 @@ def build_parser():
                    help="add: what goes through its VPN: everything (full tunnel) or network (split tunnel); default: full "
                         "tunnel for a phone or a device, split tunnel for a desktop; a controller phone: the Kiwi app sets it")
     s.add_argument("--withdraw", metavar="ID", help="invites: void this controller invite (its id, as the list shows it)")
+    s.add_argument("--remove", metavar="NAME", help="controllers: remove this controller there (never the one asking, the "
+                                                    "control node's own key or the recovery key)")
     s.add_argument("--part", metavar="NAME", help="run: the app (move, switch), the container or the Tang server the job is for")
     s.add_argument("--action", "--at", dest="at", metavar="WHAT",
                    help="run: what to do with it (container: restart, stop, start) or a snapshot's time (restore); "

@@ -20,6 +20,7 @@ defaults:                          # every host, unless it says otherwise
   network: { dhcp: true }          # or dhcp: false + address/gateway/dns, or an iprange
   updates: { days: [Sun], time: "03:30", length_minutes: 90 }
   tls: { auto: true, ca_dir: secrets/ca }   # the fleet CA; import kiwiCA.pem on your devices
+  privacy: { logs_days: 7, dns_days: 7, audit_days: 365 }   # how long logs that name people are kept (security.md)
   ucore: { image: ghcr.io/ublue-os/ucore:stable }
   debian: { release: trixie, partitioning: lvm }
 

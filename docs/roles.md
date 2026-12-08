@@ -350,6 +350,9 @@ strangers should sign up.
 - **On the control page, Accounts** shows the requests to accept or deny, makes
   invite codes, and makes accounts and new password links; `kiwi-server accounts
   <fleet> …` does the same from a terminal.
+- **Delete takes the account only**: the person's data in Nextcloud, Paperless, Immich
+  and Forgejo stays. *Erase everywhere* takes that too
+  ([control.md](control.md#erase-a-person-everywhere)).
 - On the machine, `sudo sh ~/docker/kiwi/accounts.sh` makes accounts and their
   links (`create`, `reset`, `list`, `delete`, `jabber NAME on|off`). The sign-up
   page does it with a token of its own, which may make people and nothing else.

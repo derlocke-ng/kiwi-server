@@ -1294,7 +1294,10 @@ class Renderer:
         bundle.ready = ready
         bundle.vpn_dependents = list(getattr(bundle, "vpn_dependents", []))
         bundle.mesh_via = base["mesh_via"]
-        bundle.mesh_subnet = spec.mesh_subnet if base["mesh_via"] else ""
+        # the mesh part (the machine's own WireGuard) routes the mesh itself: its range is still said, so
+        # kiwi-stack takes away a route into the VPN client the machine had before (lab, 8 Dec 2026: the
+        # control node moved to the mesh part kept "via 172.128.0.2 dev podman1" and was out of reach on A)
+        bundle.mesh_subnet = spec.mesh_subnet if base["mesh_via"] or "mesh" in own else ""
         # the host's own names point at itself: its services are published on the host
         bundle.hosts = [("127.0.0.1" if spec.vpn_ip and ip == spec.vpn_ip
                          else ip if n in spec.mesh_only else spec.lan_addresses.get(ip, ip), n)

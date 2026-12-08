@@ -30,6 +30,8 @@
   its VPN server without a pre-shared key. The link's private key in `start.sh` now sends that file into the
   secrets piece (it was counted as plain). docs/design/engine.md lists every tunnel and its key. CI runs the
   ML-KEM tests in the control image (OpenSSL 3.5), where they may not skip.
+- **A desktop's agent no longer logs "agent.want: No such file or directory" every minute** (the shell's
+  message for a file that is only there while a newer agent waits). It reaches desktops with the next agent.
 - **Every node stays every node when Access rules are saved.** A new network's guests reach `nodes`
   (every node, also ones added later). Saving Access rules on the page or in the app wrote today's node
   names in its place, so a node added later was out of the guests' reach (lab, 8 Dec 2026). The word now

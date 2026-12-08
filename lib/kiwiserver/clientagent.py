@@ -594,7 +594,7 @@ if [ "$out" = 200 ]; then
             && now_ip=$(getent ahostsv4 "$eph" 2>/dev/null | awk 'NR == 1 {print $1}') && [ -n "$now_ip" ] && [ "$now_ip" != "$epi" ]; then
         say "its master $eph is at $now_ip now (was $epi): its VPN connection is made anew"
         rm -f "$st/vpn.sum" "$st/profile.sum"; profile
-    elif [ "$(tr -cd '0-9' < "$st/agent.want" 2>/dev/null)" -gt "$VERSION" ] 2>/dev/null; then
+    elif [ -s "$st/agent.want" ] && [ "$(tr -cd '0-9' < "$st/agent.want")" -gt "$VERSION" ] 2>/dev/null; then
         renew "$(tr -cd '0-9' < "$st/agent.want")"
     elif [ -s "$st/disk.key" ] && [ -s "$st/unlock.json" ] && [ ! -s "$st/unlock.slot" ] \
             && [ "$(cat "$st/bind.boot" 2>/dev/null)" != "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ]; then

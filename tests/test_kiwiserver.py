@@ -1531,6 +1531,28 @@ class TestAdopt(Base):
         self.assertEqual((rc, out), (0, "kiwi-self-apply: running"))
         self.assertNotIn("systemd-run", did)
 
+    def test_the_self_apply_ends_with_a_report(self):
+        """The control node's machine applied itself, and its page showed the report from before, restarts that
+        no longer waited among it (9 Dec 2026, the lab). At its end, however the role ended, its agent reports at
+        once, as after any other apply; the unit still ends as the role did."""
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work, True)
+        os.makedirs(os.path.join(work, "bin"))
+        for name, text in (("systemctl", 'echo "systemctl $*" >> %s/did\n[ "$1" = is-active ] && exit 3\nexit 0\n' % work),
+                           ("systemd-run", 'shift 2\nexec "$@"\n')):     # the unit: its command, here and now
+            path = os.path.join(work, "bin", name)
+            write(path, "#!/bin/bash\n" + text)
+            os.chmod(path, 0o755)
+        env = dict(os.environ, PATH=os.path.join(work, "bin") + os.pathsep + os.environ["PATH"])
+        for role, rc in (("echo role >> %s/did" % work, 0), ("echo role >> %s/did; false" % work, 1)):
+            if os.path.exists(os.path.join(work, "did")):
+                os.unlink(os.path.join(work, "did"))
+            r = subprocess.run(["bash", "-c", cli.self_apply(role=role)], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, rc, r.stderr)
+            did = util.read_text(os.path.join(work, "did")).splitlines()
+            self.assertEqual(did[-2:], ["role", "systemctl start --no-block kiwi-agent.service"])
+        self.assertIn("bash /var/lib/kiwi-server/role.sh --force", cli.self_apply())
+
     def test_the_control_nodes_own_update_goes_back_when_the_new_page_does_not_answer(self):
         work = os.path.join(self.tmp, "guard")
         os.makedirs(os.path.join(work, "bin"))
@@ -21652,6 +21674,34 @@ class TestFirstRunPage(StoreBase):
             urllib.request.urlopen(req)
         self.assertEqual(e.exception.code, 403)
         e.exception.close()
+
+    def test_restarts_held_before_an_apply_are_not_shown_after_it(self):
+        """9 Dec 2026, the lab: the control node's machine applied itself (the page's Apply), which restarted what
+        waited for its window. Its page still named the restarts of its report from before ("reverse-proxy,
+        kn-vpn-client restart in its maintenance window"), until the agent's next report. A report older than the
+        machine's last apply says nothing of held restarts any more; a newer one does again."""
+        from kiwiserver import pieces
+        cookie, _csrf = self.made()
+        fleet = config.Fleet.load(self.c.fleet_path)
+        name = sorted(fleet.hosts)[0]
+        plain, secret = "a" * 64, "b" * 64
+        write(os.path.join(self.c.pieces_dir, name, "sums"), json.dumps({
+            "plain": plain, "secret": secret, "how": "hold", "window": "Sun@03:30+90", "parts": {"kn-nginx": "reverse-proxy"}}))
+        report = os.path.join(self.c.reports_dir, name + ".txt")
+        write(report, "kiwi-engine agent 2\nkiwi-engine runs %s %s\nkiwi-engine held kn-nginx kn-vpn-client \n" % (plain, secret))
+        before = time.time() - 60
+        os.utime(report, (before, before))                  # its last report, a minute ago
+        self.assertEqual((self.c.engine()[name]["state"], self.c.engine()[name]["held"]), ("held", ["reverse-proxy", "kn-vpn-client"]))
+        held = "reverse-proxy, kn-vpn-client restart in its maintenance window"
+        self.assertIn(held, self.ask("/hosts/" + name, cookie=cookie)[1])
+        cli.record_applied(fleet, name)                     # applied since (from the page, or it applied itself)
+        self.assertEqual((self.c.engine()[name]["state"], self.c.engine()[name]["held"]), ("current", []))
+        body = self.ask("/hosts/" + name, cookie=cookie)[1]
+        self.assertNotIn(held, body)
+        self.assertIn("Keeps itself current", body)
+        os.utime(report, None)                              # its next report: what it says waits, waits
+        self.assertEqual(self.c.engine()[name]["held"], ["reverse-proxy", "kn-vpn-client"])
+        self.assertIn(held, self.ask("/hosts/" + name, cookie=cookie)[1])
 
     def test_a_client_reports_and_is_listed(self):
         """A person's computer (docs/design/clients.md): its agent's signed report is taken without a

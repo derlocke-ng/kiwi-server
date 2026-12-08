@@ -3253,7 +3253,7 @@ class Control:
     def engine(self):
         """{machine: how it stands to its pieces} for the machines that keep themselves current
         (pieces.state): what the page says of each instead of "changes not applied yet"."""
-        from . import pieces
+        from . import fleetstate, pieces
         out = {}
         if self.locked():
             return out
@@ -3261,11 +3261,19 @@ class Control:
             names = list(self._agent_keys())
         except (KiwiError, OSError, ValueError):
             return out
+        applied = fleetstate.read(self.fleet_dir).get("applied") or {}
         for name in names:
+            path = os.path.join(self.reports_dir, name + ".txt")
             try:
-                told = pieces.said(util.read_text(os.path.join(self.reports_dir, name + ".txt")))
+                told = pieces.said(util.read_text(path))
+                came = os.path.getmtime(path)
             except OSError:
                 continue
+            # restarts held for its window, said before its last apply: an apply restarts what changed at once, so
+            # they wait no more (9 Dec 2026, the lab: ctl's page named two for a minute after it applied itself)
+            last = applied.get(name) if isinstance(applied, dict) else None
+            if told["held"] and isinstance(last, (int, float)) and came < last:
+                told = dict(told, held=[])
             st = pieces.state(pieces.read_sums(self.pieces_dir, name), told)
             if st:
                 out[name] = st

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Apply of the control node's own machine is not done three more times.** It applies itself detached and says
+  so instead of *applied*, so the control node kept it among the applies that wait and applied it again after
+  the next three looks (each restarting its proxy), then wrote "gave up applying … by itself" into the audit log.
+  Found in the lab on 8 Dec 2026.
 - **Add machine and install media from Kiwi** (the Android app): the control page's *Add machine* as JSON, on the
   page's own functions. `GET /api/machines/add` gives every kind and install method with the fields of its form;
   `POST /api/machines/add` does what that form does (a node with install media, the starter stick with its setup

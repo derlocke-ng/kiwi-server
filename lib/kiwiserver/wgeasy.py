@@ -164,6 +164,33 @@ def with_key(config_text, private):
     return re.sub(r"(?m)^(\s*PrivateKey\s*=\s*).*$", lambda m: m.group(1) + private, config_text, count=1)
 
 
+def is_public_key(text):
+    """A WireGuard public key as a phone sends the one it made: 44 letters and digits ending in =, the way
+    a linked network's key is checked (federation._KEY)."""
+    from .federation import _KEY
+    return isinstance(text, str) and bool(_KEY.fullmatch(text))
+
+
+def keyless(config_text):
+    """The config with an empty PrivateKey line (docs/design/phone-vpn.md): for a device whose key was
+    made on it, which puts its own key there. The line is added when the config has none."""
+    if re.search(r"(?m)^[ \t]*PrivateKey[ \t]*=", config_text):
+        return re.sub(r"(?m)^([ \t]*PrivateKey[ \t]*=).*$", lambda m: m.group(1) + " ", config_text, count=1)
+    if not re.search(r"(?m)^[ \t]*\[Interface\][ \t]*$", config_text):
+        raise KiwiError("the config has no [Interface] section")
+    return re.sub(r"(?m)^([ \t]*\[Interface\][ \t]*)$", lambda m: m.group(1) + "\nPrivateKey = ", config_text, count=1)
+
+
+def own_key(config_text):
+    """Was this device's key made on the device itself (docs/design/phone-vpn.md)? Its config's [Interface] has
+    an empty PrivateKey line (keyless): there is nothing here to scan or import, its config is on the phone."""
+    iface = next((p for n, p in _sections(config_text or "") if n == "Interface"), None)
+    return iface is not None and [v for k, v in iface if k == "PrivateKey"] == [""]
+
+
+OWN_KEY = "%s made its own key; its config is on the phone."
+
+
 def join_configs(parts):
     """One config for a device on several masters (docs/design/two-masters.md): [(config, mesh)]
     with the exit's master first, each config issued by its master with the same key. One

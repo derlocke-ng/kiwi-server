@@ -98,8 +98,9 @@ through B at once; B's stopped, through A after 8 s.
 ### Phones (7 December 2026)
 
 A phone has one WireGuard interface, so it has one key on both masters: `enroll` gives the second
-master's wg-easy the key the first one made (wg-easy has no call for it: its state file is changed
-and the VPN server started again). The phone's one config (`secrets/devices/NAME.conf`, the page's
+master's wg-easy the key the first one made. wg-easy has no call for it, so its state file is changed
+and the running VPN server takes the key the way wg-easy changes it itself (`wg syncconf`), with no
+restart (8 December 2026, see [The phone's VPN](phone-vpn.md)). The phone's one config (`secrets/devices/NAME.conf`, the page's
 QR code):
 
 ```ini

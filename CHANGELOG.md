@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **fail2ban sees wrong Nextcloud logins** (kiwi-modules 0.152.2): the cloud part's jail read a log that
+  Nextcloud AIO does not write; it follows `/var/www/html/data/nextcloud.log` now.
 - **Two masters on the control page and in the app** (docs/design/two-masters.md). With two masters in use:
   Home has a card *Masters*, each with its range and whether it answers now (from the last look), and who
   carries the network while one does not answer; the Machines table shows each master's range beside its

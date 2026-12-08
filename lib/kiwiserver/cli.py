@@ -3416,7 +3416,7 @@ def secrets_store(args):
         # a new recovery key, when the old one is lost. It replaces the old one only once it is
         # kept: typed back here, or written to a file of the person's (never printed then)
         if args.make:                   # a new key on stdout for the app to show; nothing changes yet
-            print(store.keygen()[0])
+            print(store.keygen(st.pq())[0])          # of the store's kind
             return
         if not st.is_open():
             st.unlock(st.identity(args.identity))
@@ -3507,9 +3507,10 @@ def secrets_store(args):
         names = [n for n, _k in st.ways()]
         if args.porcelain:
             print(json.dumps({"store": True, "open": st.is_open(), "locks_at": st.locks_at(), "opens_with": names,
+                              "keys": store.kind(st.pq()),
                               "password": store.is_wrapped(store.keyring_get(st.store_id())), "autolock": store.autolock()}))
             return
-        print("%s; opens with: %s" % ("open" if st.is_open() else "locked", ", ".join(names)))
+        print("%s; opens with: %s; %s keys" % ("open" if st.is_open() else "locked", ", ".join(names), store.kind(st.pq())))
 
 
 def cmd_secrets(args):
@@ -7563,7 +7564,7 @@ def keyring_way(st, name):
             mine = None
         if mine:
             return mine                     # it could open this store before
-    secret, public = store.keygen()
+    secret, public = store.keygen(st.pq())
     if not store.keyring_put(sid, secret):
         return None
     name = re.sub(r"[^a-z0-9-]", "-", name.lower()).strip("-")[:24] or "computer"

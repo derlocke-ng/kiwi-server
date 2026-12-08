@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from . import addflow
 from .areas import ICONS, NAV
 from . import VERSION, access as accessmod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util
+from . import store as storemod
 from .control import ACTIONS, HOST, Control
 
 controlmod_job = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")      # a job's id, as Control.start makes it
@@ -5028,11 +5029,11 @@ def make_app(control: Control):
 
     @app.get("/api/ca")
     def api_ca():
-        """Public: the fleet CA's certificate and the store's id, for a computer that joins."""
+        """Public: the fleet CA's certificate, the store's id and its keys' kind, for a computer that joins."""
         pem = control.ca_pem()
         if not pem:
             return JSONResponse({"error": "no CA yet"}, status_code=404)
-        return {"ca": pem, "store": control.store.store_id()}
+        return {"ca": pem, "store": control.store.store_id(), "pq": control.store.pq()}
 
     @app.post("/api/join")
     async def api_join(request: Request):
@@ -5040,8 +5041,11 @@ def make_app(control: Control):
             body = await request.json()
         except ValueError:
             body = {}
-        name = await run_in_threadpool(control.join, str(body.get("code") or ""), str(body.get("name") or ""),
-                                       str(body.get("key") or ""), address(request))
+        try:
+            name = await run_in_threadpool(control.join, str(body.get("code") or ""), str(body.get("name") or ""),
+                                           str(body.get("key") or ""), address(request))
+        except storemod.KindError as e:     # a key of the other kind than the store's: said, so it can be fixed
+            return JSONResponse({"error": str(e)}, status_code=403)
         if not name:
             await asyncio.sleep(1)
             return JSONResponse({"error": "refused"}, status_code=403)

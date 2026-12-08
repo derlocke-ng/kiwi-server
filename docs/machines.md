@@ -272,7 +272,10 @@ files that changed. This is how to see where an apply's time goes; a trace of th
 machines that answer for names (the master, a gateway node) must learn; a public
 name is one the master passes on by TLS passthrough; a new backup client is one its backup
 server must take. kiwi-server remembers what each apply sent and names every machine
-whose role script is another now. To find them it renders only the machines a change can
+whose role script is another now in what the network says for it. A newer kiwi-server
+alone (its library, kiwi-stack, the role's steps) is not such a change: a network update
+(*Update network*) brings it to every machine, and `list --porcelain` names those machines
+under `newer_release`. To find them it renders only the machines a change can
 reach: a machine's fingerprint holds its own settings, what every machine shares (names,
 addresses, apps, the masters) and what its last render read of the other machines' apps. An
 app's setting on one machine renders that machine alone; a comment in the fleet file renders
@@ -315,7 +318,8 @@ back within 15 minutes stops it; it may wait for its LUKS password (`kiwi-server
 
 Kiwi Server's **Apply** offers them along; the control page has **Save and apply** in the
 settings and **Apply all** on Home under "Changes not applied yet". Kiwi Server has the same
-two actions on the machine's page.
+two actions on the machine's page. Machines that a newer kiwi-server release has steps for, and
+nothing else, get one quiet line on Home and in Kiwi Server's overview, with **Update network**.
 
 **The reverse proxy is asked first.** Before an apply writes anything of a machine's apps,
 nginx tests the config it would get, in a throwaway container on the machine. If nginx refuses

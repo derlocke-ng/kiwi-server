@@ -147,7 +147,8 @@ def invite():
     return {"link": link, "qr": qr.svg(link)}
 
 
-CONTROLLERS = ("desktop", "work-laptop", "annas-pixel", "control", "recovery")      # the store's names (control controllers)
+CONTROLLERS = ("desktop", "office-laptop", "bens-pixel", "control", "recovery")      # the store's names (control controllers)
+CONTROLLER_KINDS = {"desktop": "computer", "office-laptop": "computer", "bens-pixel": "phone"}
 
 
 def open_invites():
@@ -279,6 +280,8 @@ def answers():
                          facts={})
     return ({"domain": "example", "mesh": "10.9.0.0/24", "master_ip": "10.9.0.1", "groups": dict(GROUPS), "exits": {}, "default_group": "family",
              "hosts": hosts, "module_sources": sources,
+             # a newer kiwi-server release has steps for these two, and nothing else changed (the overview's quiet line)
+             "changed": [], "newer_release": ["kumquat", "lime"],
              "linked": linked, "masters": masters},
             {"hosts": said})
 
@@ -476,11 +479,12 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         sys.exit(0)
     if what == "control" and sys.argv[2:3] == ["controllers"]:     # control controllers FLEET [--remove NAME] --porcelain
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
-        from kiwiserver.areas import CONTROLLER_WORDS, NOT_REMOVED
+        from kiwiserver.areas import NOT_REMOVED, controller_words
+        kinds = CONTROLLER_KINDS
         names = list(CONTROLLERS)
         if "--remove" in sys.argv:
             names.remove(sys.argv[sys.argv.index("--remove") + 1])
-        print(json.dumps({"controllers": [{"name": n, "words": CONTROLLER_WORDS.get(n, ""), "me": n == "desktop",
+        print(json.dumps({"controllers": [{"name": n, "words": controller_words(n, kinds.get(n)), "kind": kinds.get(n, ""), "me": n == "desktop",
                                            "removable": n not in NOT_REMOVED and n != "desktop"} for n in names]}))
         sys.exit(0)
     if what == "control" and sys.argv[2:3] == ["invite"]:  # control invite FLEET --porcelain

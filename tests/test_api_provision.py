@@ -1,0 +1,546 @@
+"""Add machine, install media and hosting providers for Kiwi (the Android app): the control page's flow as JSON,
+on the page's own functions. GET/POST /api/machines/add, /api/machines/take-in, /api/machines/adopt, /api/routers,
+/api/hosters/{provider}/login, the install media of machines and desktops (streamed, with Range and their SHA-256),
+a desktop's install settings. Each read against the page: the same fields, the same functions, the same audit."""
+import contextlib
+import hashlib
+import io
+import json
+import logging
+import os
+import re
+import sys
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+
+from test_kiwiserver import ROOT, FakeNetcup, StoreBase, _have_web, have, write  # noqa: E402
+from kiwiserver import addflow, control as controlmod, fleettext, remote, util  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
+
+PW = "a long enough password"
+WITH_MASTER = {"master_where": "vps", "master_address": "203.0.113.7", "exit": "direct", "lan_subnet": "192.168.1.0/24",
+               "lan_gateway": "192.168.1.1", "nodes.0.preset": "cloud", "nodes.0.address": "192.168.1.30"}
+NO_MASTER = {"master_where": "none", "lan_subnet": "192.168.1.0/24", "lan_gateway": "192.168.1.1",
+             "nodes.0.preset": "cloud", "nodes.0.address": "192.168.1.30", "nodes.0.name": "mango"}
+# the commands the control node runs: the ones that only read (the list, the catalogue) for real; every other
+# one, a job's above all, says what it was asked and does nothing (no machine is reached from a test)
+KIWI = ("import sys\nif sys.argv[1:2] in (['list'], ['roles'], ['targets']):\n"
+        "    sys.path.insert(0, %r)\n    from kiwiserver import cli\n    sys.exit(cli.main(sys.argv[1:]))\n"
+        "print('ran', *sys.argv[1:])\n" % os.path.join(ROOT, "lib"))
+SECRET = "Pw-once-7q2x"          # a machine's login password: used once, never kept, never logged
+
+
+def starter(code="abcd-1234"):
+    """A machine the starter stick runs, whose screen shows `code` (the code itself never comes over)."""
+    def ask(address, body):
+        if body["mac"] != controlmod.join_mac(code, "kiwi-join-1", body["nonce"], body["network"], body["key"]):
+            raise KiwiError("that is not the code on this machine's screen")      # (as a starter says it)
+        keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGs4vbpNsh2Aj9dKc6cTz1lMvqyhSTQh7aY0n8b2qJ3M"]
+        return {"host_keys": keys, "hostname": "kiwi",
+                "mac": controlmod.join_mac(code, "kiwi-join-2", body["nonce"], "\n".join(keys), "kiwi")}
+    return ask
+
+
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
+class TestProvisionApi(StoreBase):
+    def setUp(self):
+        super().setUp()
+        import uvicorn
+        from kiwiserver import web
+        self.dir = os.path.join(self.tmp, "node")
+        os.makedirs(self.dir)
+        self.c = controlmod.Control(os.path.join(self.dir, "fleet.yaml"), run_dir=os.path.join(self.tmp, "ram"),
+                                    kiwi_cmd=[sys.executable, "-c", KIWI])
+        port = remote.free_port()
+        self.server = uvicorn.Server(uvicorn.Config(web.make_app(self.c), host="127.0.0.1", port=port, log_level="error"))
+        t = threading.Thread(target=self.server.run, daemon=True)
+        t.start()
+        self.addCleanup(lambda: (setattr(self.server, "should_exit", True), t.join(5)))
+        self.url = "http://127.0.0.1:%d" % port
+        for _ in range(600):
+            if self.server.started:
+                break
+            time.sleep(0.05)
+        self.enterContext(mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None))
+        self.cookie = ""
+
+    # ---- asking ---------------------------------------------------------------------------------------------
+    def page(self, path, form=None):
+        """(status, body or Location) of a page, with the login of the network made."""
+        class Stay(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **kw):
+                return None
+        req = urllib.request.Request(self.url + path, data=urllib.parse.urlencode(form).encode() if form is not None else None,
+                                     headers={"Cookie": self.cookie} if self.cookie else {})
+        try:
+            with urllib.request.build_opener(Stay).open(req) as r:
+                set_cookie = (r.headers.get("set-cookie") or "").split(";")[0]
+                return r.status, r.read().decode(), set_cookie
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, e.headers.get("location") or e.read().decode(), (e.headers.get("set-cookie") or "").split(";")[0]
+
+    def call(self, method, path, body=None, token="tok", cookie=False, headers=None, raw=False):
+        """(status, the answer as JSON (or bytes with `raw`), its headers)."""
+        h = dict(headers or {})
+        if token:
+            h["Authorization"] = "Bearer " + token
+        if cookie:
+            h["Cookie"] = self.cookie
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            h["Content-Type"] = "application/json"
+        req = urllib.request.Request(self.url + path, data=data, method=method, headers=h)
+        try:
+            with urllib.request.urlopen(req) as r:
+                out = r.read()
+                return r.status, out if raw else json.loads(out or b"null"), r.headers
+        except urllib.error.HTTPError as e:
+            with e:
+                out = e.read()
+                return e.code, json.loads(out) if out[:1] == b"{" else out, e.headers
+
+    def network(self, form=WITH_MASTER):
+        """A network made on the page's first run, its login kept; the fleet file's machines."""
+        _s, _b, self.cookie = self.page("/setup", dict(form, password=PW, again=PW, code=self.c.setup_code()))
+        self.assertTrue(self.cookie)
+        self.c.fleet_info(fresh=True)
+        return self.hosts()
+
+    def hosts(self):
+        import yaml
+        return yaml.safe_load(util.read_text(os.path.realpath(self.c.fleet_path)))["hosts"]
+
+    def audit(self, n=10):
+        return self.c.audit_tail(n)
+
+    def caught(self):
+        """Everything a job, a log and the audit log hold, and the fleet file: where a password must never be."""
+        texts = [util.read_text(os.path.join(self.c.dir, "audit.jsonl")), util.read_text(os.path.realpath(self.c.fleet_path))]
+        for f in os.listdir(self.c.jobs_dir):
+            texts.append(util.read_text(os.path.join(self.c.jobs_dir, f)))
+        return "\n".join(texts)
+
+    # ---- the choices ------------------------------------------------------------------------------------------
+    def test_no_token_no_provisioning(self):
+        self.network()
+        for method, path in (("GET", "/api/machines/add"), ("POST", "/api/machines/add"), ("POST", "/api/machines/take-in"),
+                             ("POST", "/api/machines/adopt"), ("POST", "/api/routers"), ("POST", "/api/hosters/netcup/login"),
+                             ("GET", "/api/hosters/netcup/login/x"), ("GET", "/api/machines/x/media"),
+                             ("POST", "/api/machines/x/media"), ("GET", "/api/desktops/x/media"),
+                             ("POST", "/api/desktops/x/media"), ("GET", "/api/desktops/x/install"),
+                             ("PUT", "/api/desktops/x/install")):
+            for token in (None, "not-a-token"):
+                st, out, _h = self.call(method, path, {} if method != "GET" else None, token=token)
+                self.assertEqual(st, 401, (method, path, token, out))
+        # the page's login reads what Add machine offers, a media's state and a desktop's settings; it changes nothing here
+        self.assertEqual(self.call("GET", "/api/machines/add", token=None, cookie=True)[0], 200)
+        self.assertEqual(self.call("GET", "/api/v1/machines/add", token=None, cookie=True)[0], 200)
+        for path in ("/api/machines/add", "/api/routers", "/api/machines/adopt"):
+            self.assertEqual(self.call("POST", path, {}, token=None, cookie=True)[0], 401, path)
+        master = next(n for n, h in self.hosts().items() if h.get("role") == "master")
+        self.assertEqual(self.call("GET", "/api/machines/%s/media?info=1" % master, token=None, cookie=True)[0], 200)
+        self.assertEqual(self.call("GET", "/api/machines/%s/media" % master, token=None, cookie=True)[0], 401)   # the file: a controller
+
+    def test_the_choices_are_the_pages_forms(self):
+        """Every kind and way of the page, each with its form's fields: every input of the page's form is a field,
+        every field is on the page's form, with its label."""
+        self.network()
+        st, got, headers = self.call("GET", "/api/machines/add")
+        self.assertEqual(st, 200, got)
+        self.assertEqual(got["steps"], addflow.ASK)
+        self.assertEqual([k["kind"] for k in got["kinds"]], [k for k, _t, _x in addflow.KINDS])
+        master = next(n for n, h in self.hosts().items() if h.get("role") == "master")
+        self.assertEqual(got["master"], master)
+        self.assertEqual(got["default_gateway"], "192.168.1.1")
+        self.assertEqual(got["boards"], list(addflow.BOARDS))
+        self.assertEqual(got["providers"], [{"provider": "netcup", "name": "netcup", "login_kept": False}])
+        self.assertIn("cloud", [p["preset"] for p in got["presets"]])
+        self.assertIn("git", [a["name"] for c in got["apps"] for a in c["apps"]])
+        self.assertIn("ucore", [t["target"] for t in got["targets"]])
+        self.assertIn("home", got["sites"])
+        ways = {(k["kind"], w["way"]): w for k in got["kinds"] for w in k["ways"]}
+        self.assertEqual(sorted(ways), sorted([("home", "stick"), ("home", "media"), ("home", "debian"), ("home", "bare"),
+                                               ("rented", "standby"), ("board", "image"), ("board", "debian"),
+                                               ("desktop", "desktop"), ("router", "openwrt")]))
+        hidden = {"csrf", "parts_shown", "then", "kind", "way", "back"}
+        for (kind, way), w in ways.items():
+            body = self.page("/machines/add?kind=%s&way=%s" % (kind, way))[1]
+            form = body.split('<form method="post"', 1)[1].split("</form>", 1)[0]
+            on_page = set(re.findall(r'\sname="([a-z_]+)"', form)) - hidden
+            self.assertEqual({f["name"] for f in w["fields"]}, on_page, (kind, way))
+            for f in w["fields"]:
+                if f["type"] not in ("sign-in", "server", "apps"):
+                    self.assertIn(">%s" % f["label"], form, (kind, way, f["name"]))
+            self.assertEqual(addflow.ROUTES[w["form"]], re.search(r'action="([^"]+)"', body.split('<form method="post"', 1)[1]).group(1))
+        # the router's address is on record: no field asks for it where the page asks only without one
+        self.assertNotIn("gateway", [f["name"] for f in ways[("home", "media")]["fields"]])
+        self.assertEqual(next(f for f in ways[("home", "debian")]["fields"] if f["name"] == "gateway")["default"], "192.168.1.1")
+
+    def test_a_network_without_a_master_offers_netcup(self):
+        self.network(NO_MASTER)
+        got = self.call("GET", "/api/machines/add")[1]
+        rented = next(k for k in got["kinds"] if k["kind"] == "rented")
+        self.assertEqual([w["way"] for w in rented["ways"]], ["netcup", "elsewhere"])
+        netcup = rented["ways"][0]
+        self.assertEqual([(f["name"], f["type"]) for f in netcup["fields"]],
+                         [("hoster", "sign-in"), ("provider_server", "server"), ("address", "text"), ("name", "text")])
+        body = self.page("/machines/add?kind=rented&way=netcup")[1]
+        form = body.split('<form method="post"', 1)[1].split("</form>", 1)[0]
+        self.assertEqual(set(re.findall(r'\sname="([a-z_]+)"', form)) - {"csrf", "way"}, {f["name"] for f in netcup["fields"]})
+
+    # ---- adding ---------------------------------------------------------------------------------------------
+    def test_a_node_with_install_media(self):
+        self.network()
+        st, made, headers = self.call("POST", "/api/machines/add", {"kind": "home", "way": "media", "preset": "cloud",
+                                                                     "address": "192.168.1.31", "name": "lychee",
+                                                                     "modules": ["git", "backup"]})
+        self.assertEqual(st, 200, made)
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        self.assertEqual((made["kind"], made["name"], made["machine"], made["job"]), ("machine", "lychee", "lychee", None))
+        self.assertEqual(made["next"]["machine"], "lychee")                    # its card under Setup steps
+        self.assertEqual(made["next"]["media"]["state"], "none")
+        lychee = self.hosts()["lychee"]
+        self.assertEqual([m for m in lychee["node"]["modules"] if m != "vpn-client"], ["git", "backup"])
+        self.assertEqual(lychee["target"], "ucore")
+        self.assertEqual((self.audit(1)[0]["user"], self.audit(1)[0]["what"], self.audit(1)[0]["hosts"]),
+                         ("phone", "machine added", ["lychee"]))
+        # what the page would say on its step, by field
+        st, out, _h = self.call("POST", "/api/machines/add", {"kind": "home", "way": "media", "address": "no"})
+        self.assertEqual((st, list(out["wrong"])), (400, ["address"]), out)
+        self.assertIn("An address looks like", out["wrong"]["address"])
+        st, out, _h = self.call("POST", "/api/machines/add", {"kind": "home", "way": "media", "name": "lychee"})
+        self.assertEqual((st, list(out["wrong"])), (409, ["name"]), out)
+        st, out, _h = self.call("POST", "/api/machines/add", {"kind": "home", "way": "media", "colour": "red", "modules": ["nonsense"]})
+        self.assertEqual((st, sorted(out["wrong"])), (400, ["colour", "modules"]), out)
+        st, out, _h = self.call("POST", "/api/machines/add", {"kind": "home", "way": "media", "target": "windows"})
+        self.assertEqual((st, list(out["wrong"])), (400, ["target"]), out)
+        st, out, _h = self.call("POST", "/api/machines/add", {"kind": "spaceship", "way": "media"})
+        self.assertEqual((st, list(out["wrong"])), (400, ["kind"]), out)
+        st, out, _h = self.call("POST", "/api/machines/add", {"kind": "rented", "way": "netcup"})
+        self.assertEqual((st, list(out["wrong"])), (400, ["way"]), out)     # the network has its master: a standby master only
+        self.assertEqual(self.call("POST", "/api/machines/add", ["not", "an", "object"])[0], 400)
+
+    def test_bare_board_standby(self):
+        self.network()
+        st, made, _h = self.call("POST", "/api/machines/add", {"kind": "home", "way": "bare", "name": "guava", "target": "debian"})
+        self.assertEqual((st, made["name"]), (200, "guava"), made)
+        self.assertEqual((self.hosts()["guava"]["role"], self.hosts()["guava"]["target"]), ("bare", "debian"))
+        st, made, _h = self.call("POST", "/api/machines/add", {"kind": "board", "way": "image", "board": "OdroidM1",
+                                                                "address": "192.168.1.34", "name": "medlar", "preset": "minimal"})
+        self.assertEqual((st, made["name"]), (200, "medlar"), made)
+        self.assertEqual((self.hosts()["medlar"]["target"], self.hosts()["medlar"]["armbian"]["board"]), ("armbian", "odroidm1"))
+        st, out, _h = self.call("POST", "/api/machines/add", {"kind": "board", "way": "image"})
+        self.assertEqual((st, list(out["wrong"])), (400, ["board"]), out)
+        st, made, _h = self.call("POST", "/api/machines/add", {"kind": "rented", "way": "standby", "address": "203.0.113.8"})
+        self.assertEqual(st, 200, made)
+        master = next(n for n, h in self.hosts().items() if h.get("role") == "master")
+        self.assertEqual(made["name"], master + "-b")
+        self.assertEqual(self.audit(1)[0]["what"], "a standby master added")
+        st, out, _h = self.call("POST", "/api/machines/add", {"kind": "rented", "way": "standby", "address": "203.0.113.9"})
+        self.assertEqual((st, list(out["wrong"])), (409, ["name"]), out)       # the same name again
+        st, out, _h = self.call("POST", "/api/machines/add", {"kind": "rented", "way": "standby", "address": "a.b"})
+        self.assertEqual((st, list(out["wrong"])), (400, ["address"]), out)
+
+    def test_a_starter_stick_by_its_setup_code(self):
+        self.network()
+        with mock.patch.object(controlmod, "_ask_starter", starter()):
+            st, out, _h = self.call("POST", "/api/machines/take-in", {"address": "192.168.1.40", "code": "wxyz-0000",
+                                                                       "preset": "cloud", "name": "fig"})
+            self.assertEqual((st, list(out["wrong"])), (400, ["code"]), out)
+            self.assertNotIn("fig", self.hosts())
+            st, out, _h = self.call("POST", "/api/machines/take-in", {"address": "192.168.1.40"})
+            self.assertEqual((st, list(out["wrong"])), (400, ["code"]), out)        # needed
+            st, made, _h = self.call("POST", "/api/machines/take-in", {"address": "192.168.1.40", "code": "abcd-1234",
+                                                                        "preset": "cloud", "name": "fig"})
+        self.assertEqual(st, 200, made)
+        self.assertEqual((made["machine"], made["name"]), ("fig", "fig"))
+        self.assertEqual(self.c.job(made["job"])["action"], "adopt")
+        self.assertEqual(self.c.job(made["job"])["hosts"], ["fig"])
+        self.assertIn({"user": "phone", "what": "a waiting starter stick adopted", "hosts": ["fig"]},
+                      [{k: e.get(k) for k in ("user", "what", "hosts")} for e in self.audit()])
+        # the same through Add machine
+        with mock.patch.object(controlmod, "_ask_starter", starter("kkkk-2222")):
+            st, made, _h = self.call("POST", "/api/machines/add", {"kind": "home", "way": "stick", "address": "192.168.1.41",
+                                                                    "code": "kkkk-2222"})
+        self.assertEqual(st, 200, made)
+        # an adopt job again (the first one broke off): its address is taken; the ones with a password are not jobs here
+        st, out, _h = self.call("POST", "/api/jobs", {"action": "adopt", "hosts": ["fig"], "at": "192.168.1.40"})
+        self.assertEqual(st, 200, out)
+        self.assertIn("core@192.168.1.40", " ".join(self.c.argv("adopt", ["fig"], "192.168.1.40")))
+        for action, route in (("adopt-debian", "/api/machines/adopt"), ("router", "/api/routers")):
+            st, out, _h = self.call("POST", "/api/jobs", {"action": action, "hosts": ["fig"], "at": "root@192.168.1.40"})
+            self.assertEqual(st, 400)
+            self.assertIn(route, out["error"])
+
+    def test_a_running_machine_and_a_router_by_a_password_given_once(self):
+        """The password goes to the job's input, and nowhere else: not on its command line, not in a file, a log,
+        the audit log or the answer."""
+        self.network()
+        ran = []
+
+        def run(meta, argv, secret=None):
+            ran.append((meta["action"], list(argv), secret))
+        self.enterContext(mock.patch.object(self.c, "_run", run))
+        self.enterContext(mock.patch.object(controlmod.Control, "router_script", lambda _c, name, full=False, user="": (name, "script")))
+        said = logging.getLogger()
+        seen = io.StringIO()
+        catch = logging.StreamHandler(seen)
+        said.addHandler(catch)
+        self.addCleanup(said.removeHandler, catch)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            st, out, _h = self.call("POST", "/api/machines/adopt", {"kind": "home", "address": "192.168.1.32", "login": "odroid",
+                                                                     "name": "quince"})
+            self.assertEqual((st, list(out["wrong"])), (400, ["password"]), out)
+            st, made, _h = self.call("POST", "/api/machines/adopt", {"kind": "home", "address": "192.168.1.32", "login": "odroid",
+                                                                      "password": SECRET, "name": "quince", "plain": True})
+            self.assertEqual(st, 200, made)
+            st, board, _h = self.call("POST", "/api/machines/adopt", {"kind": "board", "address": "192.168.1.33", "login": "odroid",
+                                                                       "password": SECRET, "name": "sloe"})
+            self.assertEqual(st, 200, board)
+            st, routed, _h = self.call("POST", "/api/routers", {"name": "router", "address": "192.168.1.1", "password": SECRET,
+                                                                 "full": True})
+            self.assertEqual(st, 200, routed)
+            st, out, _h = self.call("POST", "/api/routers", {"name": "router", "address": "192.168.1.1"})
+            self.assertEqual((st, list(out["wrong"])), (400, ["password"]), out)
+            st, out, _h = self.call("POST", "/api/machines/adopt", {"kind": "router", "address": "router.lan", "password": SECRET})
+            self.assertEqual((st, list(out["wrong"])), (400, ["address"]), out)
+        self.assertEqual((made["machine"], board["machine"], routed["kind"], routed["name"]), ("quince", "sloe", "device", "router"))
+        self.assertEqual(self.hosts()["quince"]["target"], "debian")
+        self.assertEqual(self.hosts()["quince"]["quiet"], ["disk-plain"])     # ticked: its plain disk accepted, with the machine
+        self.assertNotIn("quiet", self.hosts()["sloe"])
+        for _ in range(100):
+            if len(ran) == 3:
+                break
+            time.sleep(0.05)
+        jobs = {a: (argv, secret) for a, argv, secret in ran}
+        self.assertEqual(sorted(a for a, _v, _s in ran), ["adopt-debian", "adopt-debian", "router"])
+        for action, (argv, secret) in jobs.items():
+            self.assertEqual(secret, SECRET, action)
+            self.assertNotIn(SECRET, " ".join(argv), action)
+            self.assertIn("--password-stdin", argv, action)
+        self.assertIn("--full", jobs["router"][0])
+        self.assertIn("odroid@192.168.1.3", " ".join(jobs["adopt-debian"][0]))
+        for where, text in (("files", self.caught()), ("answers", json.dumps([made, board, routed])),
+                            ("logs", seen.getvalue()), ("stderr", err.getvalue())):
+            self.assertNotIn(SECRET, text, where)
+        lines = [(e["user"], e["what"]) for e in self.audit(10)]
+        self.assertIn(("phone", "a running Debian machine adopted"), lines)
+
+    def test_a_desktop_from_add_machine(self):
+        self.network()
+
+        def added(control, name, **_k):          # as add_computer writes it, without Kiwi Agent's invite
+            path = os.path.realpath(control.fleet_path)
+            util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {name: {}}), 0o600)
+            control.audit(_k.get("user") or "", "added the desktop %s" % name)
+            return "curl join %s" % name, "link", "control.test.home/AAAAA-BBBBB-CCCCC-DDDDD-EEEEE"
+        with mock.patch.object(controlmod.Control, "add_computer", added):
+            st, made, headers = self.call("POST", "/api/machines/add", {"kind": "desktop", "way": "desktop", "name": "Desk"})
+        self.assertEqual(st, 200, made)
+        self.assertEqual(made, {"kind": "desktop", "name": "desk", "join_code": "control.test.home/AAAAA-BBBBB-CCCCC-DDDDD-EEEEE",
+                                "job": None, "next": None})
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        self.assertEqual(self.audit(1)[0]["user"], "phone")
+        st, out, _h = self.call("POST", "/api/machines/add", {"kind": "desktop", "way": "desktop"})
+        self.assertEqual((st, list(out["wrong"])), (400, ["name"]), out)
+        st, out, _h = self.call("POST", "/api/machines/add", {"kind": "desktop", "way": "desktop", "name": "x", "vpn": "yes"})
+        self.assertEqual((st, list(out["wrong"])), (400, ["vpn"]), out)
+
+    # ---- a hosting provider, for a network that runs ---------------------------------------------------------
+    def test_a_master_at_netcup_from_the_phone(self):
+        api = FakeNetcup()
+        self.addCleanup(api.close)
+        self.network(NO_MASTER)
+        self.assertEqual(self.call("POST", "/api/hosters/elsewhere/login", {})[0], 404)
+        with mock.patch.dict(os.environ, {"KIWI_NETCUP_API": api.url}):
+            st, out, headers = self.call("POST", "/api/hosters/netcup/login", {})
+            self.assertEqual(st, 200, out)
+            self.assertEqual(headers.get("Cache-Control"), "no-store")
+            self.assertEqual((out["url"], out["user_code"], out["state"]), ("https://login.example/x", "WDJB-MJHT", "signing-in"))
+            handle = out["handle"]
+            for _ in range(200):
+                st, s, _h = self.call("GET", "/api/hosters/netcup/login/" + handle)
+                if s["state"] in ("listed", "failed"):
+                    break
+                time.sleep(0.1)
+        self.assertEqual((s["state"], s["error"], s["provider"]), ("listed", "", "netcup"), s)
+        self.assertEqual(s["servers"], [{"id": 7, "name": "crumble", "address": "203.0.113.9"}])
+        self.assertNotIn("token", json.dumps(s))                        # the login stays on the control node
+        self.assertEqual(self.call("GET", "/api/hosters/netcup/login/made-up")[0], 404)
+        self.assertEqual(self.call("GET", "/api/hosters/other/login/" + handle)[0], 404)
+        self.assertEqual(self.call("GET", "/api/hosters/netcup/login/" + handle, token=None, cookie=True)[0], 200)
+        self.assertIn(("phone", "signing in at the hosting provider netcup"), [(e["user"], e["what"]) for e in self.audit()])
+        st, out, _h = self.call("POST", "/api/machines/add", {"kind": "rented", "way": "netcup", "hoster": "made-up",
+                                                               "provider_server": 7})
+        self.assertEqual((st, list(out["wrong"])), (400, ["hoster"]), out)
+        st, made, _h = self.call("POST", "/api/machines/add", {"kind": "rented", "way": "netcup", "hoster": handle,
+                                                                "provider_server": 7, "name": "trifle"})
+        self.assertEqual(st, 200, made)
+        trifle = self.hosts()["trifle"]
+        self.assertEqual(trifle["vps"], {"provider": "netcup", "server": 7})
+        self.assertEqual(trifle["master"]["vpn-server"]["wg_host"], "203.0.113.9")
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, "secrets", "netcup.token")))     # sealed with the others
+        self.assertEqual(self.audit(1)[0]["user"], "phone")
+        # its next step is the page's: installed there by a job, after the question that it erases the server
+        install = next(a for a in made["next"]["actions"] if a.get("job"))
+        self.assertEqual(install["job"], {"action": "setup", "hosts": ["trifle"]})
+        self.assertIn("EVERYTHING ON THAT SERVER IS ERASED", install["confirm"])
+        got = self.call("GET", "/api/machines/add")[1]
+        self.assertEqual(got["providers"], [{"provider": "netcup", "name": "netcup", "login_kept": True}])
+        st, out, _h = self.call("POST", "/api/machines/add", {"kind": "rented", "way": "netcup", "address": "203.0.113.8"})
+        self.assertEqual((st, list(out["wrong"])), (400, ["way"]), out)        # a master now: only a standby master
+
+    # ---- install media ----------------------------------------------------------------------------------------
+    def test_install_media_stream_with_range_and_sha256(self):
+        self.network()
+        master = next(n for n, h in self.hosts().items() if h.get("role") == "master")
+        data = os.urandom(300000)
+        iso = os.path.join(self.c.media_dir(), master, master + ".iso")
+        os.makedirs(os.path.dirname(iso), exist_ok=True)
+        with open(iso, "wb") as fh:
+            fh.write(data)
+        sha = hashlib.sha256(data).hexdigest()
+        st, info, headers = self.call("GET", "/api/machines/%s/media?info=1" % master)
+        self.assertEqual(st, 200, info)
+        self.assertEqual(info, {"state": "ready", "size": len(data), "kind": "iso", "file": master + ".iso", "sha256": sha,
+                                "url": "/api/machines/%s/media" % master})
+        before = len(self.audit(5000))
+        st, body, headers = self.call("GET", "/api/machines/%s/media" % master, raw=True)
+        self.assertEqual((st, body), (200, data))
+        self.assertEqual(headers["Content-Length"], str(len(data)))
+        self.assertEqual(headers["X-Content-SHA256"], sha)
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertEqual(headers.get("Accept-Ranges"), "bytes")
+        self.assertIn(master + ".iso", headers["Content-Disposition"])
+        # a phone goes on where its download broke off
+        st, part, headers = self.call("GET", "/api/machines/%s/media" % master, headers={"Range": "bytes=100000-"}, raw=True)
+        self.assertEqual((st, part), (206, data[100000:]))
+        self.assertEqual(headers["Content-Range"], "bytes 100000-%d/%d" % (len(data) - 1, len(data)))
+        st, part, _h = self.call("GET", "/api/machines/%s/media" % master, headers={"Range": "bytes=10-19"}, raw=True)
+        self.assertEqual((st, part), (206, data[10:20]))
+        st, part, headers = self.call("GET", "/api/machines/%s/media" % master, headers={"Range": "bytes=-5"}, raw=True)
+        self.assertEqual((st, part, headers["Content-Length"]), (206, data[-5:], "5"))
+        st, out, headers = self.call("GET", "/api/machines/%s/media" % master, headers={"Range": "bytes=999999-"}, raw=True)
+        self.assertEqual((st, headers["Content-Range"]), (416, "bytes */%d" % len(data)))
+        # made anew meanwhile (another ETag than the phone's part is of): the whole file again
+        st, body, _h = self.call("GET", "/api/machines/%s/media" % master, raw=True,
+                                 headers={"Range": "bytes=10-19", "If-Range": '"%s"' % ("0" * 64)})
+        self.assertEqual((st, body), (200, data))
+        st, part, _h = self.call("GET", "/api/machines/%s/media" % master, raw=True,
+                                 headers={"Range": "bytes=10-19", "If-Range": '"%s"' % sha})
+        self.assertEqual((st, part), (206, data[10:20]))
+        st, body, headers = self.call("HEAD", "/api/machines/%s/media" % master, raw=True)
+        self.assertEqual((st, body, headers["Content-Length"], headers["X-Content-SHA256"]), (200, b"", str(len(data)), sha))
+        fetched = [e for e in self.audit(5000)[::-1][before:] if e["what"] == "install media fetched"]
+        self.assertEqual([(e["user"], e["hosts"], e.get("range")) for e in fetched],
+                         [("phone", [master], None), ("phone", [master], "bytes=100000-"), ("phone", [master], "bytes=10-19"),
+                          ("phone", [master], "bytes=-5"), ("phone", [master], None), ("phone", [master], "bytes=10-19")])
+        # on /api/steps and /api/machines too
+        machine = next(h for h in self.call("GET", "/api/machines")[1]["hosts"] if h["name"] == master)
+        self.assertEqual(machine["media"], {"state": "ready", "size": len(data)})
+        # while a job makes them anew: not fetched half written
+        job = {"id": "20991231-000000-aaaaaa", "action": "build", "hosts": [master], "user": "phone", "state": "running",
+               "started": 1, "ended": None, "rc": None}
+        util.write_text(os.path.join(self.c.jobs_dir, job["id"] + ".json"), json.dumps(job))
+        self.assertEqual(self.call("GET", "/api/machines/%s/media?info=1" % master)[1]["state"], "building")
+        st, out, _h = self.call("GET", "/api/machines/%s/media" % master)
+        self.assertEqual((st, out["state"]), (409, "building"))
+        self.assertEqual(self.call("GET", "/api/machines/nobody/media?info=1")[0], 404)
+        os.remove(os.path.join(self.c.jobs_dir, job["id"] + ".json"))
+        # made by a job, removed from here, as the machine's page does
+        st, out, _h = self.call("POST", "/api/machines/%s/media" % master, {"what": "drop"})
+        self.assertEqual((st, out["media"]["state"]), (200, "none"), out)
+        self.assertFalse(os.path.exists(iso))
+        self.assertEqual((self.audit(1)[0]["user"], self.audit(1)[0]["what"]), ("phone", "install media removed"))
+        st, out, _h = self.call("GET", "/api/machines/%s/media" % master)
+        self.assertEqual((st, out["state"]), (404, "none"))
+        st, out, _h = self.call("POST", "/api/machines/%s/media" % master, {"what": "make"})
+        self.assertEqual(st, 200, out)
+        self.assertEqual(self.c.job(out["job"])["action"], "build")
+        for _ in range(200):                # (the job's end, before the test's folder goes)
+            if self.c.job(out["job"])["state"] in ("ok", "failed"):
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.call("POST", "/api/machines/%s/media" % master, {"what": "burn"})[0], 400)
+        self.assertEqual(self.call("POST", "/api/machines/nobody/media", {"what": "make"})[0], 404)
+
+    def test_a_desktops_install_media_and_settings(self):
+        self.network()
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {"pentest-1": {}}), 0o600)
+        self.c.save_fleet()
+        made = []
+
+        def build(meta, argv, secret=None):
+            out = argv[argv.index("--output") + 1]
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            write(out, "an iso")
+            meta.update(state="ok", rc=0)
+            self.c._write(meta)
+            made.append((list(argv), secret))
+        self.enterContext(mock.patch.object(self.c, "_run", build))
+        from kiwiserver import machineagent
+        self.enterContext(mock.patch.object(machineagent, "url", lambda fleet, ms: "https://control.test.home"))
+        st, inst, headers = self.call("GET", "/api/desktops/pentest-1/install")
+        self.assertEqual(st, 200, inst)
+        self.assertEqual(inst["install"]["system"], "bluefin")
+        self.assertIn({"value": "phoenix", "label": "Phoenix (Bluefin with clevis in its initramfs)"}, inst["systems"])
+        st, inst, _h = self.call("PUT", "/api/desktops/pentest-1/install", {
+            "system": "phoenix", "keymap": "de", "disk": "/dev/nvme0n1", "network": {"address": "192.168.1.40/24",
+                                                                                    "gateway": "192.168.1.1", "dns": "192.168.1.1"},
+            "wifi": {"ssid": "Home", "password": "wifi-pass-1"}})
+        self.assertEqual(st, 200, inst)
+        self.assertEqual(inst["install"]["wifi"], {"ssid": "Home", "password_set": True})
+        self.assertNotIn("wifi-pass-1", json.dumps(inst))
+        self.assertNotIn("wifi-pass-1", json.dumps(self.call("GET", "/api/desktops/pentest-1/install", token=None, cookie=True)[1]))
+        st, inst, _h = self.call("PUT", "/api/desktops/pentest-1/install", {"keymap": "fr", "wifi": {"ssid": "Home", "password": ""}})
+        block = __import__("yaml").safe_load(util.read_text(path))["clients"]["pentest-1"]["install"]
+        self.assertEqual((block["keymap"], block["system"], block["wifi"]), ("fr", "phoenix", {"ssid": "Home", "password": "wifi-pass-1"}))
+        st, out, _h = self.call("PUT", "/api/desktops/pentest-1/install", {"system": "windows"})
+        self.assertEqual((st, list(out["wrong"])), (400, ["system"]), out)
+        st, out, _h = self.call("PUT", "/api/desktops/pentest-1/install", {"colour": "red"})
+        self.assertEqual((st, list(out["wrong"])), (400, ["colour"]), out)
+        self.assertEqual(self.call("GET", "/api/desktops/nobody/install")[0], 404)
+        # its install media: a desk-build with its enrolment code on the job's input, then the file
+        st, out, _h = self.call("POST", "/api/desktops/pentest-1/media", {"what": "make"})
+        self.assertEqual(st, 200, out)
+        for _ in range(100):
+            if made:
+                break
+            time.sleep(0.05)
+        argv, secret = made[0]
+        self.assertIn("--join-stdin", argv)
+        self.assertIn("/api/client/join/", secret)
+        self.assertFalse(any("/api/client/join/" in a for a in argv))
+        st, info, _h = self.call("GET", "/api/desktops/pentest-1/media?info=1")
+        self.assertEqual((info["state"], info["kind"], info["sha256"]), ("ready", "iso", hashlib.sha256(b"an iso").hexdigest()))
+        self.assertEqual(info["url"], "/api/desktops/pentest-1/media")
+        st, body, headers = self.call("GET", "/api/desktops/pentest-1/media", raw=True)
+        self.assertEqual((st, body, headers["X-Content-SHA256"]), (200, b"an iso", hashlib.sha256(b"an iso").hexdigest()))
+        st, part, _h = self.call("GET", "/api/desktops/pentest-1/media", headers={"Range": "bytes=3-"}, raw=True)
+        self.assertEqual((st, part), (206, b"iso"))
+        # a desk-build through POST /api/jobs is made the same way, with its code
+        st, out, _h = self.call("POST", "/api/jobs", {"action": "desk-build", "hosts": ["pentest-1"]})
+        self.assertEqual(st, 200, out)
+        for _ in range(100):
+            if len(made) == 2:
+                break
+            time.sleep(0.05)
+        self.assertIn("/api/client/join/", made[1][1])
+        st, out, _h = self.call("POST", "/api/desktops/pentest-1/media", {"what": "drop"})
+        self.assertEqual((st, out["media"]["state"]), (200, "none"))
+        self.assertEqual(self.call("GET", "/api/desktops/nobody/media?info=1")[0], 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

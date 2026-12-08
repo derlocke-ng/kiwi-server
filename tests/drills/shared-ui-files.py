@@ -25,6 +25,7 @@ tour["main"].__globals__["PAGES"] = PLACES
 madeup = sys.modules["madeup"]
 from kiwiserver import control as controlmod  # noqa: E402
 controlmod.Control.controllers = lambda self: [(n, "") for n in madeup.CONTROLLERS]
+controlmod.Control.controller_kinds = lambda self: dict(madeup.CONTROLLER_KINDS)
 controlmod.Control.invites_out = lambda self: madeup.open_invites()
 raw = os.path.join(out, "raw-" + tag)
 tour["main"].__globals__["sys"].argv = [sys.argv[0], raw]

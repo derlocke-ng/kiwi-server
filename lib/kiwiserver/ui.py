@@ -10,9 +10,12 @@ A place is plain data (dicts and lists, JSON as it is: the Kiwi app could draw i
            {kind: "group", title, desc, info, link, rows, buttons}   AdwPreferencesGroup / a boxed list
            {kind: "fold", title, parts}  an expander with groups inside
            {kind: "slot", name, title, desc}   drawn by each side itself (the network map, forms): not moved yet
-    row    {title, sub, dot, pills, value, copy, buttons, menu, go, where, lines, button_row, mark}  (button_row:
-           AdwButtonRow, the whole row one button that does `go`; mark: (kind, name), what tests find the row by)
-    button {label, do, style ("", "suggested", "destructive", "flat"), ask: [heading, body, verb]}
+    row    {title, sub, dot, tag, pills, value, copy, buttons, menu, gap, go, where, lines, button_row, mark}  (tag: a
+           small pill after the words ("this controller"); gap: an empty place as wide as a ⋮ where the row has none, so
+           a list's buttons stay in one column; button_row: AdwButtonRow, the whole row one button that does `go`;
+           mark: (kind, name), what tests find the row by)
+    button {label, do, style ("", "suggested", "destructive", "flat"), ask: [heading, body, verb], icon}  (a group's
+           `buttons` stand in its heading, small and flat, after its ⓘ)
     menu   [{label, line, do, ask}]
     tile   {value, label, level, go, tip}
 
@@ -58,8 +61,8 @@ def row(title, sub="", **kw):
     return dict(kw, title=title, sub=sub)
 
 
-def button(label, do, style="", ask=None):
-    return {"label": label, "do": do, "style": style, "ask": list(ask) if ask else None}
+def button(label, do, style="", ask=None, icon=""):
+    return {"label": label, "do": do, "style": style, "ask": list(ask) if ask else None, "icon": icon}
 
 
 def group(title="", rows=(), desc="", info="", link="", **kw):
@@ -400,31 +403,21 @@ def machine_overview(m):
 
 
 # ---- Controllers ----
-def rotation_state(state, names, rings):
-    """What a lost controller's rotations stand at (secrets/rotation.json, in the network's folder on both sides):
-    {pending, last, seed_pending, seed_last, rings: [{name, pending, under_way, last}]}."""
-    state = state or {}
-
-    def waits(what):
-        done = (state.get(what) or {}).get("done")
-        return [] if done is None else [n for n in names if n not in done]
-    last = state.get("last") or {}
-    return {"pending": waits("ssh"), "last": last.get("ssh"), "seed_pending": waits("seed"), "seed_last": last.get("seed"),
-            "rings": [{"name": r, "pending": list(((state.get("rings") or {}).get(r) or {}).get("pending") or []),
-                       "under_way": bool((state.get("rings") or {}).get(r)), "last": last.get("ring:" + r)} for r in rings]}
-
-
-def _when(pending, last, word="rotated"):
-    if pending:
-        return "Under way: %s still on the old ones. Power them on, then press again." % ", ".join(pending)
-    return ("Last %s %s." % (word, str(last)[:10])) if last else "Never %s." % word
+CONTROLLERS_INFO = ("The computers and phones that manage this network with the Kiwi Server app or the Kiwi app; each has its own "
+                    "controller key. Add controller makes a controller invite: pasted into the Kiwi Server app on another computer, "
+                    "or scanned with the Kiwi app, it makes that computer or phone a controller. A new phone or PC: Add a phone or "
+                    "computer, with Controller ticked, does this and its VPN in one go.")
+SSHCA_INFO = ("With the network's SSH certificate authority (SSH CA), each machine shows a certificate for its SSH host key, and "
+              "an SSH key signed here opens every machine for as long as you said, then no more. Someone who helps you for a week "
+              "gets a certificate for a week.")
 
 
 def controllers(net):
-    """The controllers and what to do about them: the same groups in the same order on both sides (the owner, 8 Dec
-    2026: "still Controllers are very much different"). Controllers, Controller invites, Controller keys, Lost
-    controller, SSH CA, Network data, This controller. Where a row makes sense on one side only, the other says
-    plainly how it is there instead of leaving the group out."""
+    """The controllers and what to do about them, as the owner approved them (8 Dec 2026, PR 576): a group's heading has
+    its title, its ⓘ and small flat buttons; every row is a name and what it is. The same groups in the same order on
+    both sides (the owner: "still Controllers are very much different"): Controllers, Controller invites (while one is
+    open), Network data, This controller, Lost controller, SSH CA, Sign SSH key. Where one side cannot act, its row says
+    how it is there."""
     side_page = net.get("side") == "page"
     c = net.get("controllers")
     rows = []
@@ -432,119 +425,80 @@ def controllers(net):
         rows.append(row("Asking the control node…"))
     elif isinstance(c, str):
         rows.append(row("The control node did not answer", c))
-    else:
-        if not c:
-            rows.append(row("No list of controllers here", "The control node keeps it, and this network has none yet."))
-        for x in c:
-            rows.append(row(x["name"], " · ".join(w for w in (x.get("words") or areas.CONTROLLER_WORDS.get(x["name"], ""),
-                                                              "this controller" if x.get("me") else "") if w),
-                            mark=("controller", x["name"]),
-                            menu=[{"label": "Remove…", "line": "It can no longer open the secret store",
-                                   "do": "remove-controller:%s" % x["name"],
-                                   "ask": ["Remove %s?" % x["name"], "It can no longer open the secret store.", "Remove"]}]
-                            if x.get("removable") else []))
-    rows.append(go_row("Add controller", "a controller invite for a computer that should manage this network too", "Add…",
-                       "add-controller"))
-    parts = [group("Controllers", rows, desc="The computers and phones that manage this network with the Kiwi Server app or "
-                                            "the Kiwi app. Each has its own controller key.")]
-    inv = net.get("invites")
-    if inv is None:
-        rows = [row("Asking the control node…")]
-    elif isinstance(inv, str):
-        rows = [row("No controller invites here", inv)]
-    elif not inv:
-        rows = [row("No controller invite is open", "Add controller makes one; it works once, for fifteen minutes.")]
-    else:
-        rows = [row(i.get("for") or "a controller",
-                    " · ".join(x for x in ("a phone's QR code, which brings the VPN along" if i.get("phone") else "",
-                                            "made by %s" % (i.get("by") or "?"),
-                                            "until %s" % time.strftime("%H:%M", time.localtime(int(i.get("expires") or 0)))) if x),
-                    buttons=[button("Revoke", "revoke-invite:%s" % i["id"], "", ["Revoke this controller invite?",
-                                                                                  "It no longer works.", "Revoke"])])
-                for i in inv]
-    parts.append(group("Controller invites", rows, desc="The controller invites not used yet: who each is for, until when."))
+    elif not c:
+        rows.append(row("No list of controllers here", "The control node keeps it, and this network has none yet."))
+    for x in c if isinstance(c, list) else []:
+        rows.append(row(x["name"], x.get("words") or areas.controller_words(x["name"], x.get("kind")),
+                        tag="this controller" if x.get("me") else "", mark=("controller", x["name"]), gap=True,
+                        menu=[{"label": "Remove…", "line": "It can no longer open the secret store",
+                               "do": "remove-controller:%s" % x["name"],
+                               "ask": ["Remove %s?" % x["name"], "It can no longer open the secret store.", "Remove"]}]
+                        if x.get("removable") else []))
     keys = net.get("keys")
-    rows = [row("Controller keys", {"hybrid": "hybrid: classical and post-quantum combined", "classic": "classic"}.get(keys, keys or "–"),
-                buttons=[button("Rekey to hybrid…", "rekey", "flat")] if keys == "classic" else [])]
+    if keys:
+        rows.append(row("Controller keys", "Hybrid: classical and post-quantum combined" if keys == "hybrid" else "Classic",
+                        buttons=[button("Rekey to hybrid…", "rekey")] if keys == "classic" and not net.get("rekey_pending") else [],
+                        gap=True))
     if net.get("old_store"):
-        rows.append(row("The secret store as it was before the rekey", "Kept beside it; the old keys open it.",
-                        buttons=[button("Delete it", "delete-old-store", "destructive",
-                                        ["Delete the old secret store?", "The secret store as it was before the rekey to hybrid "
-                                                                         "keys; the old keys open it.", "Delete"])]))
-    parts.append(group("Controller keys", rows, info="Hybrid keys combine a classical and a post-quantum key: an option, "
-                                                     "never forced. A rekey gives every controller and the recovery key new ones."))
-    rot = net.get("rotation") or {}
-    rows = [row("1. SSH keys", _when(rot.get("pending"), rot.get("last"))
-                + " Every machine gets a new SSH key; the old one stops working when the last machine has changed. Nothing restarts.",
-                buttons=[button("Rotate SSH keys", "rotate:ssh", "suggested", ["Rotate the SSH keys on every machine now?", "", "Rotate"])]
-                + [button("Skip %s" % n, "skip:ssh:%s" % n, "", ["Skip %s?" % n, "Its old SSH key stops working when the others are "
-                                                                 "done. Only for a machine that is lost or will be rebuilt.", "Skip"])
-                   for n in rot.get("pending") or []], lines=4),
-            row("2. Service secrets", _when(rot.get("seed_pending"), rot.get("seed_last"))
-                + " The passwords your apps use among themselves, and the ones of Pi-hole's and wg-easy's admin pages.",
-                buttons=[button("Rotate service secrets", "rotate:seed", "suggested",
-                                ["Rotate the service secrets on every machine now?", "Some apps restart.", "Rotate"])]
-                + [button("Skip %s" % n, "skip:seed:%s" % n, "", ["Skip %s?" % n, "It takes the new service secrets at its next "
-                                                                  "update.", "Skip"]) for n in rot.get("seed_pending") or []], lines=4)]
-    for r in rot.get("rings") or []:
-        rows.append(row("3. Tang keys of %s" % r["name"], _when(r["pending"], r["last"]),
-                        buttons=[button("Rotate", "rotate:ring:%s" % r["name"], "",
-                                        ["Rotate the Tang keys of %s, and bind every disk bound to it again?" % r["name"], "", "Rotate"])]
-                        + [button("Skip %s" % n, "skip:ring:%s:%s" % (r["name"], n), "", ["Skip %s?" % n, "It unlocks with the old Tang keys until "
-                                                                          "they go, then only with its LUKS password.", "Skip"])
-                           for n in r["pending"]], lines=3))
-    if side_page:
-        rows.append({"kind": "slot-row", "name": "password", "title": "%d. Control page password" % (4 if rot.get("rings") else 3)})
-    else:
-        rows.append(row("%d. Control page password" % (4 if rot.get("rings") else 3),
-                        "Changed on the control page, under Controllers." if net.get("control") else
-                        "This network has no control node: no control page password.",
-                        buttons=[button("Open the control page", "control-page", "flat")] if net.get("control") else []))
-    parts.append(group("Lost controller", rows, desc="Removing it stops it from getting anything new. It still knows the "
-                                                     "secrets it saw. Rotate them here, one after the other."))
-    ca = net.get("sshca")
-    info = ("With the network's SSH certificate authority every apply gives a machine a certificate for its key, and a key "
-            "signed by it logs in on every machine for as long as it was signed.")
-    link = "docs/security.md#ssh"
-    if net.get("locked"):
-        parts.append(group("SSH CA", [row("Open the secret store", button_row=True, go="store")], info=info, link=link,
-                           desc="The certificate authority is kept in the secret store, and it is closed."))
-    elif ca is None:
-        parts.append(group("SSH CA", [], info=info, link=link, desc="Asking…"))
-    elif not ca.get("made"):
-        parts.append(group("SSH CA", [row("Create SSH CA", button_row=True, go="sshca-init")],
-                           info=info, link=link, desc="None yet. Made once; after that it signs SSH keys for a while."))
-    else:
-        parts.append(group("SSH CA", [row(ca.get("fingerprint") or "", "the certificate authority's fingerprint"),
-                                      row("Trust SSH CA", button_row=True, go="sshca-trust", where="app"),
-                                      row("Trust SSH CA", "On a controller: Kiwi Server's Trust SSH CA lets its SSH know the "
-                                                          "machines' certificates.", where="page")],
-                           info=info, link=link))
-        parts.append({"kind": "slot", "name": "sshca-sign", "title": "Sign SSH key"})
+        rows.append(row("Secret store before the rekey", "Kept beside it; the old keys open it",
+                        buttons=[button("Delete…", "delete-old-store", "", ["Delete the secret store as it was before the rekey?",
+                                                                            "The old keys open it.", "Delete"])], gap=True))
+    parts = [group("Controllers", rows, info=CONTROLLERS_INFO,
+                   buttons=[button("Add controller…", "add-controller", "flat", icon="list-add-symbolic")])]
+    inv = net.get("invites")
+    if inv:
+        parts.append(group("Controller invites", [
+            row(i.get("for") or "a controller",
+                " · ".join(x for x in ("until %s" % time.strftime("%H:%M", time.localtime(int(i.get("expires") or 0))),
+                                       "made by %s" % (i.get("by") or "?"), "a phone's QR code" if i.get("phone") else "") if x),
+                mark=("invite", i["id"]),
+                menu=[{"label": "Revoke…", "line": "It no longer works" + ("; the one-time VPN it brings goes with it" if i.get("phone") else ""),
+                       "do": "revoke-invite:%s" % i["id"],
+                       "ask": ["Revoke the controller invite for %s?" % (i.get("for") or "a controller"),
+                               "It no longer works." + (" The one-time VPN it brings goes with it." if i.get("phone") else ""), "Revoke"]}])
+            for i in inv], info="Controller invites not used yet. Each works once, for fifteen minutes. Revoked, it no longer "
+                                "works; a phone's one-time VPN goes with it."))
     # the network data: where it is kept and how the copies stay in step
     if side_page:
-        rows = [row("Kept on", value="this control node"),
-                row("The controllers' copies", "Each controller keeps a copy and syncs with this node by itself.")]
+        rows = [row("Kept on", "this control node", gap=True),
+                row("Sync", "each controller syncs with this node by itself", gap=True)]
     else:
-        kept = ("this controller and the control node %s" % net["control"]) if net.get("control") else \
-            "this controller and a synced folder" if net.get("joined") else "this controller"
-        rows = [row("Kept on", value=kept),
-                go_row("Sync now", "fetch what is newer there, send what was saved here", "Sync", "sync"),
-                go_row("Compare network data", "what differs, and who changed it", "Compare…", "diff"),
-                go_row("Without a control node: a synced folder", "Nextcloud, Syncthing, a stick: the encrypted network in a folder",
-                       "Open…", "folder"),
-                go_row("Control node", "one of your nodes looks after the network, with the control page", "Open…", "control-setup")]
-    parts.append(group("Network data", rows, desc="Each way keeps the network data in sync; Kiwi Server syncs by itself."))
+        rows = [row("Kept on", net.get("kept_on") or "only here", buttons=[button("Change…", "kept-on")], gap=True),
+                row("Sync", net.get("synced") or "not synced yet", buttons=[button("Sync now", "sync")],
+                    menu=[{"label": "Compare…", "line": "What differs, and who changed it", "do": "diff"}], mark=("for", "sync"))]
+    parts.append(group("Network data", rows, info="The network's settings and keys. Each controller keeps them in sync where "
+                                                  "they are kept, by itself: Sync now does it at once; Compare shows what "
+                                                  "differs, and who changed it."))
     if side_page:
-        rows = [row("This page", "You are logged in to the control page. It opens the control node's secret store with its "
-                                 "password; the store closes when nobody uses the page.",
-                    buttons=[button("Log out", "logout", "flat")])]
-        desc = "The control page has no controller key of its own: its password opens the control node's."
+        parts.append(group("This controller", [row("This page", "logged in with the control page password",
+                                                    buttons=[button("Log out", "logout")])],
+                           info="The control page has no controller key of its own: its password opens the control node's "
+                                "secret store, which closes when nobody uses the page."))
     else:
-        rows = [go_row("Secret store", "idle timeout, a password for the controller key, recovery key, hybrid keys", "Open…",
-                       "store-dialog")]
-        desc = "The secret store opens with this controller's key, in its keyring."
-    parts.append(group("This controller", rows, desc=desc))
+        parts.append(group("This controller", [go_row("Secret store", "idle timeout, a password for the controller key, "
+                                                                       "recovery key, hybrid keys", "Open…", "store-dialog")],
+                           info="The secret store opens with this controller's key, in its keyring."))
+    parts.append(group("Lost controller", [go_row("Rotate its keys", "every machine gets new ones; the lost controller's stop "
+                                                                     "working", "Open…", "lost")],
+                       info="Removing a controller stops it from getting anything new. It still knows the secrets it saw: "
+                            "rotate them here, one after the other."))
+    ca, link = net.get("sshca"), "docs/security.md#ssh"
+    if net.get("locked"):
+        parts.append(group("SSH CA", [row("Open the secret store", button_row=True, go="store")], info=SSHCA_INFO, link=link,
+                           desc="The certificate authority is kept in the secret store, and it is closed."))
+    elif ca is None:
+        parts.append(group("SSH CA", [], info=SSHCA_INFO, link=link, desc="Asking…"))
+    elif not ca.get("made"):
+        parts.append(group("SSH CA", [row("SSH CA", "None yet", gap=True, buttons=[button(
+            "Create…", "sshca-init", "", ["Create the network's SSH CA?", "Each machine takes it at its next apply.", "Create"])])],
+            info=SSHCA_INFO, link=link))
+    else:
+        parts.append(group("SSH CA", [row("SSH CA", "Fingerprint %s" % (ca.get("fingerprint") or ""), gap=True),
+                                      row("Trust SSH CA", button_row=True, go="sshca-trust", where="app"),
+                                      row("Trust SSH CA", "on a controller, in Kiwi Server: its SSH then knows the machines' "
+                                                          "certificates", where="page")],
+                           info=SSHCA_INFO, link=link))
+        parts.append({"kind": "slot", "name": "sshca-sign", "title": "Sign SSH key"})
     return {"key": "controllers", "title": "Controllers", "sub": "", "parts": parts}
 
 

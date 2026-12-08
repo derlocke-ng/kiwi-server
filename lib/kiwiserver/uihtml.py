@@ -57,13 +57,14 @@ def control(b, ctx, cls="adw-btn"):
     if a is None:
         return ""
     style = {"suggested": " suggested", "destructive": " destructive", "flat": " flat"}.get(b.get("style") or "", "")
+    label = (theme_icon(b["icon"]) if b.get("icon") else "") + esc(b["label"])
     if "href" in a:
-        return '<a class="%s%s" href="%s">%s</a>' % (cls, style, esc(a["href"]), esc(b["label"]))
+        return '<a class="%s%s" href="%s">%s</a>' % (cls, style, esc(a["href"]), label)
     ask = a.get("confirm") or (" ".join(b["ask"][:2]) if b.get("ask") else "")
     return ('<form class="adw-f" method="post" action="%s"%s>%s%s<button class="%s%s">%s</button></form>' % (
         esc(a["post"]), (' onsubmit="return confirm(%s)"' % esc(_js(ask))) if ask else "", ctx.tok,
         "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in a.get("fields", {}).items()),
-        cls, style, esc(b["label"])))
+        cls, style, label))
 
 
 def _js(text):
@@ -101,11 +102,11 @@ def menu(entries, ctx, title):
 
 
 def help_mark(text, link=""):
-    """Kiwi Server's "?" beside a group's title: a flat round button, its popover the text and the docs one click away."""
+    """Kiwi Server's ⓘ beside a group's title (info_button): a flat round button, its popover the text, and the docs
+    one click away where there is a link."""
     more = ('<a class="adw-btn flat" href="%s" target="_blank" rel="noopener">More in the docs</a>' % esc(ui_docs(link))) if link else ""
-    return ('<details class="pm adw-help"><summary class="adw-btn flat circular" title="What is this?" aria-label="More about this">'
-            '%s</summary><div class="pop adw-pop">%s%s</div></details>' % ("?" if link else theme_icon("help-about-symbolic"),
-                                                                            "<p>%s</p>" % esc(text), more))
+    return ('<details class="pm adw-help"><summary class="adw-btn flat circular" title="More" aria-label="More about this">'
+            '%s</summary><div class="pop adw-pop">%s%s</div></details>' % (theme_icon("help-about-symbolic"), "<p>%s</p>" % esc(text), more))
 
 
 def ui_docs(link):
@@ -128,30 +129,34 @@ def row(r, ctx):
     buttons = [control(b, ctx) for b in r.get("buttons") or []]
     go = ctx.act(r["go"], r["title"]) if r.get("go") else None
     chevron = go is not None and r["go"].startswith("/") and not any(b["do"] == r["go"] for b in r.get("buttons") or [])
-    tail = "".join(pill(t, k) for t, k in r.get("pills") or [])
+    tail = "".join(pill(t, k) for t, k in r.get("pills") or []) + (pill(r["tag"], "acc") if r.get("tag") else "")
     if r.get("value") is not None:
         tail += '<span class="adw-value dim%s">%s</span>' % (" sel" if r.get("copy") else "", esc(r["value"]))
     tail += "".join(buttons)
-    if r.get("menu"):
-        tail += menu(r["menu"], ctx, "More for %s" % r["title"])
+    more = menu(r["menu"], ctx, "More for %s" % r["title"]) if r.get("menu") else ""
+    tail += more or ('<span class="adw-gap"></span>' if r.get("gap") else "")
     if chevron:
         tail += icon("go-next-symbolic")
     attrs = ""
     if go is not None:
         attrs = ' data-go="%s"' % esc(go["href"]) if "href" in go else ' data-go="button"'
     sub = esc(r.get("sub") or "").replace("\n", "<br>")
-    return ('<div class="adw-row%s"%s>%s<span class="adw-rt"><span class="title">%s</span>%s</span>%s</div>' % (
-        " activatable" if go is not None else "", attrs, dot(r["dot"]) if r.get("dot") else "", esc(r["title"]),
+    return ('<div class="adw-row%s%s"%s>%s<span class="adw-rt"><span class="title">%s</span>%s</span>%s</div>' % (
+        " activatable" if go is not None else "", " even" if r.get("gap") or r.get("menu") else "", attrs, dot(r["dot"]) if r.get("dot") else "", esc(r["title"]),
         ('<span class="subtitle">%s</span>' % sub) if sub else "", ('<span class="adw-rs">%s</span>' % tail) if tail else ""))
 
 
 def group(p, ctx):
+    """AdwPreferencesGroup: its title, its description, and on the title's line its ⓘ and small flat buttons (Kiwi
+    Server's header); then its rows in a boxed list."""
     head = ""
-    if p.get("title") or p.get("desc") or p.get("info"):
+    heads = "".join(control(b, ctx, "adw-btn adw-hbtn") for b in p.get("buttons") or [])
+    if p.get("title") or p.get("desc") or p.get("info") or heads:
+        suffix = (help_mark(p["info"], p.get("link") or "") if p.get("info") else "") + heads
         head = '<div class="adw-gh"><div class="adw-gl">%s%s</div>%s</div>' % (
             ('<h2 class="heading">%s</h2>' % esc(p["title"])) if p.get("title") else "",
             ('<p class="adw-desc dim">%s</p>' % esc(p["desc"])) if p.get("desc") else "",
-            help_mark(p["info"], p.get("link") or "") if p.get("info") else "")
+            ('<div class="adw-hs">%s</div>' % suffix) if suffix else "")
     rows = "".join(row(r, ctx) for r in p["rows"])
     return '<section class="adw-group">%s%s</section>' % (head, ('<div class="boxed-list">%s</div>' % rows) if rows else "")
 
@@ -247,7 +252,8 @@ textarea{padding:6px 9px}
 .adw-rt .subtitle{font-size:smaller;opacity:.55}
 .adw-rs{display:flex;align-items:center;gap:6px;flex:none}.adw-rs form{display:inline-flex;margin:0}
 .adw-value{text-align:right;max-width:60ch}.adw-value.sel{user-select:text}
-.adw-row>.ks-dot{margin:0 6px 0 4px}
+.adw-row>.ks-dot{margin:0 6px 0 4px}.adw-gap{display:inline-block;width:34px;flex:none}.adw-row.even{min-height:58px}
+.adw-hs{display:flex;align-items:center;gap:4px}.adw-hbtn .ico{width:16px;height:16px}.adw-hs form{display:inline-flex;margin:0}
 .adw-rowform{margin:0}.boxed-list>.adw-rowform+.adw-row,.boxed-list>.adw-row+.adw-rowform,.boxed-list>.adw-rowform+.adw-rowform{border-top:1px solid var(--adw-shade)}
 .adw-row.button-row{width:100%;box-sizing:border-box;min-height:54px;justify-content:center;font-weight:700;background:none;border-radius:12px;color:inherit;text-decoration:none}
 .adw-pwd{flex-wrap:wrap;padding-top:8px;padding-bottom:8px}.adw-pwd .rt{flex:1 1 100%}.adw-pwd .full{flex:1 1 100%;display:grid;gap:6px}
@@ -262,7 +268,7 @@ svg.ico.sym{width:16px;height:16px;flex:none;fill:currentColor;stroke:none}
 .ks-pill.ok{background:color-mix(in srgb,var(--adw-success) 20%,transparent);color:var(--adw-success)}
 .ks-pill.warn{background:color-mix(in srgb,var(--adw-warning) 22%,transparent);color:var(--adw-warning)}
 .ks-pill.bad,.ks-pill.down{background:color-mix(in srgb,var(--adw-error) 20%,transparent);color:var(--adw-error)}
-.ks-pill.new{background:color-mix(in srgb,var(--adw-accent-bg) 24%,transparent);color:var(--adw-accent)}
+.ks-pill.new,.ks-pill.acc{background:color-mix(in srgb,var(--adw-accent-bg) 24%,transparent);color:var(--adw-accent)}
 .ks-pill.dim{background:color-mix(in srgb,var(--adw-fg) 10%,transparent);opacity:.75}
 /* tiles: Kiwi Server's: a card, 12 px 16 px inside, the number 1.7em bold; a homogeneous FlowBox, 12 px apart */
 .adw-tiles{display:grid;grid-template-columns:repeat(var(--most),minmax(0,1fr));gap:12px}.adw-tiles>*{margin:3px}
@@ -300,7 +306,7 @@ details.adw-help>summary::-webkit-details-marker,details.adw-menu>summary::-webk
 .adw-wt small{font-size:smaller;opacity:.55;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .adw-shb details.pm>summary{background:transparent;width:34px;height:34px;border-radius:9px}
 .adw-shb details.pm>summary:hover,.adw-shb details.pm[open]>summary{background:color-mix(in srgb,currentColor 7%,transparent)}
-.adw-shb .adw-btn{width:34px;padding:0}.adw-shb .ico,.hb .ib .ico{width:17px;height:17px;stroke-width:2.1}
+.adw-shb .adw-btn{width:34px;padding:0}.adw-shb .ico,header.hb .ib .ico{width:17px;height:17px;stroke-width:2.1}
 .adw-find{margin:0 8px 6px;position:relative}.adw-find input{width:100%;padding-left:32px;box-sizing:border-box}
 .adw-find .ico{position:absolute;left:9px;top:9px;width:16px;height:16px;opacity:.8}
 .adw-nav{display:flex;flex-direction:column;padding:6px 0 4px;flex:1}
@@ -321,8 +327,8 @@ details.adw-help>summary::-webkit-details-marker,details.adw-menu>summary::-webk
 .adw-store{display:flex;align-items:center;gap:8px;margin:4px 6px 4px 12px}.adw-store span{flex:1;font-size:82%}.adw-store form{margin:0}
 .adw-store .ico{width:16px;height:16px}
 /* the content's header bar: AdwHeaderBar, 47 px, its buttons flat */
-.hb{min-height:47px;padding:0 6px;background:var(--adw-bg)}.hb .ib{width:34px;height:34px;border-radius:9px}.hb .ib .ico{width:16px;height:16px}
-.hb h1{font-size:1em;font-weight:700}.hb-t small{font-size:smaller;opacity:.55;color:inherit}
+header.hb{min-height:47px;padding:0 6px;background:var(--adw-bg)}header.hb .ib{width:34px;height:34px;border-radius:9px}header.hb .ib .ico{width:16px;height:16px}
+header.hb h1{font-size:1em;font-weight:700}.hb-t small{font-size:smaller;opacity:.55;color:inherit}
 """
 
 # Find (Ctrl+K) in the sidebar as Kiwi Server's: what is typed is asked of /find (kiwiserver.ui.find, the same code

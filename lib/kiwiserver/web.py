@@ -357,6 +357,15 @@ details.list[open]>summary::after{transform:rotate(225deg);margin-top:4px}
 .list .q.wide{display:block}.list .q.wide>textarea{margin-top:6px}.list .q.wide>.check{margin:6px 0}
 .list .q~.q{border-top:1px solid var(--line)}.list>details>.q{border-top:1px solid var(--line)}
 @media (max-width:600px){.list .q{display:block}.list .q>input,.list .q>select{margin-top:6px}}
+.card.list{padding:0;overflow:visible}.li{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:58px;padding:6px 10px 6px 16px;border-top:1px solid var(--line)}
+.list>.li:first-child,.list>details:first-child>.li{border-top:0}.li>span{display:flex;flex-direction:column;min-width:0}.li small{color:var(--muted);font-size:.82rem}
+.lh{margin:0;padding:12px 16px 4px;font-size:.72rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border-top:1px solid var(--line)}
+details.lf{margin:0}details.lf>summary{list-style:none;cursor:pointer;color:var(--fg);font-weight:400}details.lf>summary:hover{background:var(--hover)}details.lf>summary::-webkit-details-marker{display:none}details.lf>summary .go{color:var(--muted);font-size:1.1rem;padding-right:8px}
+details.lf[open]>summary .go{transform:rotate(90deg)}.lb{padding:0 16px 14px}.lb p:first-child{margin-top:0}
+.gh{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:28px 0 8px}.gh h1,.gh h2{margin:0}.gh>span{display:inline-flex;align-items:center;gap:4px}
+.gh:first-child,main>.gh:first-of-type{margin-top:14px}.sb,button.sb{padding:5px 12px;font-size:.86rem;white-space:nowrap}.pmgap{display:inline-block;width:34px;flex:none}
+.li code{font-size:.78rem}.li>span.ra{display:inline-flex;flex-direction:row;align-items:center;gap:8px;flex:none}
+button.hb{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;font-size:.88rem;margin-left:4px;border-color:transparent;background:none;font-weight:600}button.hb:hover{background:var(--hover);border-color:transparent}button.hb .ico{width:16px;height:16px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 """ + uihtml.CSS + """
 </style></head><body>
@@ -686,7 +695,7 @@ nodes, then your phone{% endif %}.</p>{% endblock %}""",
 <span class="badge {{ x.level }}">{{ x.words }}</span></a>{% endfor %}</div>
 {% if carries %}<p class="small" style="margin:-8px 0 0">{{ carries }}.</p>{% endif %}{% endif %}
 {#- what wants a look, as Kiwi Server's: one boxed list, a row each with its dot, what it is, and the buttons on the right -#}
-{% set heed = (gone or []) or (leftover or []) or silent or emergencies or changed or machines|selectattr("engine")|rejectattr("engine.state", "equalto", "current")|list %}
+{% set heed = (gone or []) or (leftover or []) or silent or emergencies or changed or newer or machines|selectattr("engine")|rejectattr("engine.state", "equalto", "current")|list %}
 {% if emergencies %}<span id="emergencies"></span>{% endif %}{% if heed %}<div class="list">
 {% for e in gone %}<div class="row"><span class="dot {{ "warn" if e.kind in ["waiting", "restarted", "unlocked"] else "bad" }}"></span>
 <span class="rt">{{ e.host }}<small>{{ e.text }}.</small>
@@ -707,12 +716,16 @@ did not take it off ({{ x.said }}).{{ info("It is tried again by itself, later e
 <span class="ra">{% if e.by %}<span class="muted small">Acknowledged by {{ e.by }}</span>{% else %}<form class="inline" method="post" action="/ack">{{ tok }}
 <input type="hidden" name="key" value="{{ e.key }}"><button class="primary">Acknowledge</button></form>{% endif %}</span></div>{% endfor %}
 {% if changed %}<div class="row"><span class="dot warn"></span><span class="rt">Changes not applied yet
-<small>{{ changed|join(", ") }}: {{ "its" if changed|length == 1 else "their" }} settings changed, a new kiwi-server release changes what {{ "it gets" if changed|length == 1 else "they get" }}, or something elsewhere that reaches
+<small>{{ changed|join(", ") }}: {{ "its" if changed|length == 1 else "their" }} settings changed, or something elsewhere that reaches
 {{ "it" if changed|length == 1 else "them" }} (a new name the DNS must know, a public name the master hands on). Until applied,
 {{ "it keeps" if changed|length == 1 else "they keep" }} the old.</small></span>
 <form class="ra" method="post" action="/run-many" onsubmit="return confirm('Apply {{ changed|join(", ") }} now? Apps that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="apply">{% for h in changed %}<input type="hidden" name="host" value="{{ h }}">{% endfor %}
 <button class="primary">Apply {{ "it" if changed|length == 1 else "all " ~ changed|length }}</button></form></div>{% endif %}
+{% if newer %}<div class="row"><span class="dot warn"></span><span class="rt">A newer kiwi-server release has steps for {{ newer|length }} machine{{ "" if newer|length == 1 else "s" }}
+<small>{{ newer|join(", ") }}: a network update brings them.</small></span>
+<form class="ra" method="post" action="/run" onsubmit="return confirm('Update the network now? This takes a while; apps that changed restart for a moment.')">{{ tok }}
+<input type="hidden" name="action" value="update"><button>Update network</button></form></div>{% endif %}
 {% for m in machines if m.engine and m.engine.state != "current" %}<div class="row"><span class="dot {{ "bad" if m.engine.state == "failed" else "warn" }}"></span>
 <span class="rt">{{ m.name }}<small>{{ engine_words(m.engine) }}</small></span>
 <span class="ra">{% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now" onsubmit="return confirm('Restart {{ m.engine.held|join(", ") }} on {{ m.name }} now?')">{{ tok }}<button class="primary">Now</button></form>{% else %}{% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}<a class="btn" href="/hosts/{{ m.name }}">Open</a>{% endif %}</span></div>{% endfor %}
@@ -899,7 +912,7 @@ document.querySelectorAll(".lookup-m").forEach(function (box) {
 <div class="actions"><button class="primary">Add it</button></div></form>
 {% elif w.form == "board" %}<form method="post" action="/machines/board" class="card">{{ tok }}
 <label for="b_board">Board</label><p class="muted" style="margin:0 0 4px">Its name at dl.armbian.com.</p>
-<input id="b_board" name="board" list="boards" placeholder="odroidm1" required><datalist id="boards">{% for x in ("odroidm1", "odroidn2", "odroidc4", "odroidhc4", "rockpi-e", "rockpi-4b", "rock-5b", "orangepi5", "rpi4b") %}<option value="{{ x }}">{% endfor %}</datalist>
+<input id="b_board" name="board" list="boards" placeholder="odroidm1" required><datalist id="boards">{% for x in boards %}<option value="{{ x }}">{% endfor %}</datalist>
 {{ picker() }}
 <label for="b_address">Static IP address</label><p class="muted" style="margin:0 0 4px">An address in your LAN
 that nothing else uses, like 192.168.1.30. Empty: DHCP (your router gives it one).</p><input id="b_address" name="address">
@@ -1635,88 +1648,81 @@ Then a machine takes its modules in its settings, like the built-in ones.</p>
 {% if changed %}<p class="banner ok">The password is changed. Use the new one from now on.</p>{% endif %}
 {% if removed %}<p class="banner ok">{{ removed }} is removed: it gets nothing new. If it was lost or stolen, it still knows
 the secrets it saw: rotate them under <a href="#lost">Lost controller</a>.</p>{% endif %}
-<p class="muted">The computers and phones that manage this network with the Kiwi Server app or the Kiwi app. Each has its own controller key.</p>
-<div class="list">{% for name, key in ways %}<div class="row"><span class="rt"><strong>{{ name }}</strong>
-{% if controller_words.get(name) %}<small>{{ controller_words[name] }}</small>{% endif %}</span>
-{% if name not in ("control", "recovery") %}<span class="ra"><details class="pm flat" data-menu="controller"><summary title="More for {{ name }}" aria-label="More for {{ name }}">{{ icon("dots") }}</summary>
-<div class="pop" role="menu"><form method="post" action="/controllers/remove"
-onsubmit="return confirm('Remove {{ name }}? It can no longer open the secret store.')">{{ tok }}
-<input type="hidden" name="name" value="{{ name }}"><button class="mi" role="menuitem">{{ item("Remove…", "It can no longer open the secret store") }}</button></form></div></details></span>{% endif %}</div>{% endfor %}</div>
-<p class="muted small">Controller keys: {% if keys_pq %}hybrid{{ info("Classical and post-quantum combined.") }}{% else %}classic ·
-<a href="/controllers/move">Rekey to hybrid…</a>{% endif %}</p>
-{% if old_store %}<form method="post" action="/controllers/delete-old" class="muted small"
-onsubmit="return confirm('Delete the secret store as it was before the rekey? The old keys open it.')">{{ tok }}
-The secret store as it was before the rekey to hybrid keys is kept beside it. <button class="small">Delete it</button></form>{% endif %}
-<h2 id="add" style="scroll-margin-top:64px">Add controller</h2>
-<p class="muted small">A new phone or PC: <a href="/add">Add smartphone or PC</a> gives it its VPN and, with <em>Controller</em>
-ticked, this in one go.</p>
+{% macro dots(label, kind) %}<details class="pm flat" data-menu="{{ kind }}"><summary title="{{ label }}" aria-label="{{ label }}">{{ icon("dots") }}</summary><div class="pop" role="menu">{{ caller() }}</div></details>{% endmacro %}
+<div class="gh" id="add" style="scroll-margin-top:64px"><h2>Controllers</h2><span>{{ info("The computers and phones that manage this network with the Kiwi Server app or the Kiwi app; each has its own controller key. Add controller makes a controller invite: pasted into the Kiwi Server app on another computer, or scanned with the Kiwi app, it makes that computer or phone a controller. A new phone or PC: Add smartphone or PC, with Controller ticked, does this and its VPN in one go.") }}
+<form class="inline" method="post" action="/controllers/invite">{{ tok }}<button class="hb">{{ icon("plus") }}Add controller…</button></form></span></div>
 {% if invite %}<div class="card"><ol><li>On the new controller, open the <strong>Kiwi Server app</strong> (on a phone: the <strong>Kiwi app</strong>).</li>
 <li>Choose <strong>Join as controller</strong> and paste this controller invite, or scan its QR code.</li></ol>
 <pre id="inv">{{ invite }}</pre>
 {% if invite_qr %}<div class="qr">{{ invite_qr }}</div><p class="muted small">The same controller invite as a QR code.</p>{% endif %}
 <button class="primary" onclick="navigator.clipboard.writeText(document.getElementById('inv').textContent);this.textContent='Copied'">Copy controller invite</button>
-<p class="muted small">It works once, for fifteen minutes. The controller must be on your VPN.</p></div>
-{% else %}<form method="post" action="/controllers/invite" class="list"><div class="row"><span class="rt">Makes a controller invite.<small>Pasted into the Kiwi Server app on another computer (or scanned with the Kiwi app), it makes that computer a controller: it gets the whole network to manage.</small></span>
-<span class="ra">{{ tok }}<button class="primary">Add controller</button></span></div></form>{% endif %}
-{% if invites %}<h3 id="invites">Open controller invites</h3><div class="scroll"><table class="tbl"><tbody>{% for i in invites %}<tr>
-<td>{{ i.for or "a controller" }}{% if i.phone %} <span class="sm">a phone's QR code, which brings the VPN along</span>{% endif %}</td>
-<td class="sm">made by {{ i.by or "?" }}, until {{ hhmm(i.expires) }}</td>
-<td class="acts"><form class="inline" method="post" action="/controllers/withdraw">{{ tok }}<input type="hidden" name="name" value="{{ i.id }}">
-<button title="It no longer works{% if i.phone %}; the one-time VPN it brings goes with it{% endif %}">Revoke</button></form></td></tr>{% endfor %}</tbody></table></div>{% endif %}
+<p class="muted small">It works once, for fifteen minutes. The controller must be on your VPN.</p></div>{% endif %}
+<div class="card list">{% for name, key in ways %}<div class="li"><span><b>{{ name }}</b><small>{{ controller_words(name, kinds.get(name)) }}</small></span>
+{% if name not in ("control", "recovery") %}{% call dots("More for " ~ name, "controller") %}<form method="post" action="/controllers/remove"
+onsubmit="return confirm('Remove {{ name }}? It can no longer open the secret store.')">{{ tok }}
+<input type="hidden" name="name" value="{{ name }}"><button class="mi" role="menuitem">{{ item("Remove…", "It can no longer open the secret store") }}</button></form>{% endcall %}
+{% else %}<span class="pmgap"></span>{% endif %}</div>{% endfor %}
+<div class="li"><span><b>Controller keys</b><small>{{ "Hybrid: classical and post-quantum combined" if keys_pq else "Classic" }}</small></span>
+<span class="ra">{% if not keys_pq %}<a class="btn sb" href="/controllers/move">Rekey to hybrid…</a>{% endif %}<span class="pmgap"></span></span></div>
+{% if old_store %}<div class="li"><span><b>Secret store before the rekey</b><small>Kept beside it; the old keys open it</small></span>
+<span class="ra"><form class="inline" method="post" action="/controllers/delete-old" onsubmit="return confirm('Delete the secret store as it was before the rekey? The old keys open it.')">{{ tok }}<button class="sb">Delete…</button></form><span class="pmgap"></span></span></div>{% endif %}</div>
+{% if invites %}<div class="gh" id="invites"><h2>Controller invites</h2><span>{{ info("Controller invites not used yet. Each works once, for fifteen minutes. Revoked, it no longer works; a phone's one-time VPN goes with it.") }}</span></div>
+<div class="card list">{% for i in invites %}<div class="li"><span><b>{{ i.for or "a controller" }}</b>
+<small>until {{ hhmm(i.expires) }} · made by {{ i.by or "?" }}{% if i.phone %} · a phone's QR code{% endif %}</small></span>
+{% call dots("More for this controller invite", "invite") %}<form method="post" action="/controllers/withdraw" onsubmit="return confirm('Revoke the controller invite for {{ i.for or "a controller" }}? It no longer works.')">{{ tok }}<input type="hidden" name="name" value="{{ i.id }}">
+<button class="mi" role="menuitem">{{ item("Revoke…", "It no longer works" ~ ("; the one-time VPN it brings goes with it" if i.phone else "")) }}</button></form>{% endcall %}</div>{% endfor %}</div>{% endif %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
-<h2 id="lost">Lost controller</h2>
-<p class="muted">Removing it stops it from getting anything new. It still knows the secrets it saw.
-Rotate them here, one after the other.</p>
-<div class="list"><div class="row"><span class="rt">1. SSH keys<small>
-{% if rot.pending %}Under way: {{ rot.pending|join(", ") }} still on the old SSH keys. Power them on, then press again.
-{% elif rot.last %}Last rotated {{ rot.last[:10] }}.{% else %}Never rotated.{% endif %}
-Every machine gets a new SSH key; the old one stops working when the last machine has changed. Nothing restarts.
-{{- info("Something outside this network that you gave the network's SSH key by hand (a PC, a NAS) is not reached: it needs the new SSH key.") }}</small></span>
-<span class="ra"><form method="post" action="/run" onsubmit="return confirm('Rotate the SSH keys on every machine now?')">{{ tok }}
+<div class="gh" id="lost"><h2>Lost controller</h2><span>{{ info("Removing a controller stops it from getting anything new. It still knows the secrets it saw: rotate them here, one after the other.") }}</span></div>
+<div class="card list">
+<details class="lf"{% if rot.pending %} open{% endif %}><summary class="li"><span><b>1. SSH keys</b><small>{% if rot.pending %}Under way: {{ rot.pending|join(", ") }} still on the old SSH keys
+{%- elif rot.last %}Last rotated {{ rot.last[:10] }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
+<p class="muted small">{% if rot.pending %}Power them on, then press again. {% endif %}Every machine gets a new SSH key; the old one stops working when the last machine has changed. Nothing restarts.</p>
+<form method="post" action="/run" onsubmit="return confirm('Rotate the SSH keys on every machine now?')">{{ tok }}
 <input type="hidden" name="action" value="rotate"><button class="primary">Rotate SSH keys</button></form>
 {% for n in rot.pending %}<form class="inline" method="post" action="/run"
 onsubmit="return confirm('Skip {{ n }}? Its old SSH key stops working when the others are done. Only for a machine that is lost or will be rebuilt.')">{{ tok }}
 <input type="hidden" name="action" value="rotate"><input type="hidden" name="host" value="{{ n }}">
-<button>Skip {{ n }}</button></form>{% endfor %}</span></div>
-<div class="row"><span class="rt">2. Service secrets<small>
-{% if rot.seed_pending %}Under way: {{ rot.seed_pending|join(", ") }} still on the old ones. Power them on, then press again.
-{% elif rot.seed_last %}Last rotated {{ rot.seed_last[:10] }}.{% else %}Never rotated.{% endif %}
-The passwords your apps use among themselves, and the ones of Pi-hole's and wg-easy's admin pages.
-{{- info("Each machine is updated; some apps restart for a moment and may ask you to log in again. Database and admin passwords of Nextcloud, Immich and the like stay as they are for now.") }}</small></span>
-<span class="ra"><form method="post" action="/run" onsubmit="return confirm('Rotate the service secrets on every machine now? Some apps restart.')">{{ tok }}
+<button>Skip {{ n }}</button></form>{% endfor %}
+<p class="muted small">Something outside this network that you gave the network's SSH key by hand (a PC, a NAS) is not
+reached: it needs the new SSH key.</p></div></details>
+<details class="lf"{% if rot.seed_pending %} open{% endif %}><summary class="li"><span><b>2. Service secrets</b><small>{% if rot.seed_pending %}Under way: {{ rot.seed_pending|join(", ") }} still on the old ones
+{%- elif rot.seed_last %}Last rotated {{ rot.seed_last[:10] }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
+<p class="muted small">{% if rot.seed_pending %}Power them on, then press again. {% endif %}The passwords your apps use among themselves, and the ones of Pi-hole's and wg-easy's admin pages. Each
+machine is updated; some apps restart for a moment and may ask you to log in again. Database and
+admin passwords of Nextcloud, Immich and the like stay as they are for now.</p>
+<form method="post" action="/run" onsubmit="return confirm('Rotate the service secrets on every machine now? Some apps restart.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-seed"><button class="primary">Rotate service secrets</button></form>
 {% for n in rot.seed_pending %}<form class="inline" method="post" action="/run"
 onsubmit="return confirm('Skip {{ n }}? It takes the new service secrets at its next update.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-seed"><input type="hidden" name="host" value="{{ n }}">
-<button>Skip {{ n }}</button></form>{% endfor %}</span></div>
-{% if rot.rings %}<div class="row"><span class="rt">3. Tang keys (NBDE)<small>
-Each Tang server makes new Tang keys; every disk bound to it gets a new Clevis binding, in place, and the old keys go when the last
-machine has changed.{{ info("A machine that is off meanwhile still unlocks with the old ones: power it on, then press again. Nothing restarts.") }}</small></span></div>
-{% for r in rot.rings %}<div class="row"><span class="rt">{{ r.name }}<small>
-{% if r.pending %}under way: {{ r.pending|join(", ") }} still on the old Tang keys{% elif r.last %}last rotated {{ r.last[:10] }}{% else %}never rotated{% endif %}</small></span>
-<span class="ra"><form class="inline" method="post" action="/run" onsubmit="return confirm('Rotate the Tang keys of {{ r.name }}, and bind every disk bound to it again?')">{{ tok }}
-<input type="hidden" name="action" value="rotate-ring"><input type="hidden" name="module" value="{{ r.name }}"><button>Rotate</button></form>
+<button>Skip {{ n }}</button></form>{% endfor %}</div></details>
+{% if rot.rings %}<details class="lf"{% if rot.rings|selectattr("pending")|list %} open{% endif %}><summary class="li"><span><b>3. Tang keys (NBDE)</b><small>{{ rot.rings|map(attribute="name")|join(", ") }}</small></span><span class="go">›</span></summary><div class="lb">
+<p class="muted small">Each Tang server makes new Tang keys; every disk bound to it gets a new Clevis binding, in place, and the old keys go when the last
+machine has changed. A machine that is off meanwhile still unlocks with the old ones: power it on, then press again.
+Nothing restarts.</p>
+{% for r in rot.rings %}<div style="margin:6px 0"><strong>{{ r.name }}</strong> <span class="muted small">·
+{% if r.pending %}under way: {{ r.pending|join(", ") }} still on the old Tang keys{% elif r.last %}last rotated {{ r.last[:10] }}{% else %}never rotated{% endif %}</span>
+<form class="inline" method="post" action="/run" onsubmit="return confirm('Rotate the Tang keys of {{ r.name }}, and bind every disk bound to it again?')">{{ tok }}
+<input type="hidden" name="action" value="rotate-ring"><input type="hidden" name="module" value="{{ r.name }}"><button class="small">Rotate</button></form>
 {% for n in r.pending %}<form class="inline" method="post" action="/run"
 onsubmit="return confirm('Skip {{ n }}? It unlocks with the old Tang keys until they go, then only with its LUKS password.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-ring"><input type="hidden" name="module" value="{{ r.name }}"><input type="hidden" name="host" value="{{ n }}">
-<button>Skip {{ n }}</button></form>{% endfor %}</span></div>{% endfor %}{% endif %}
-<form class="row" method="post" action="/controllers/password"><span class="rt">{{ 4 if rot.rings else 3 }}. Control page password</span>
-<span class="full pwd">{{ tok }}
+<button class="small">Skip {{ n }}</button></form>{% endfor %}</div>{% endfor %}</div></details>{% endif %}
+<details class="lf"><summary class="li"><span><b>{{ 4 if rot.rings else 3 }}. Control page password</b><small>The password of this page</small></span><span class="go">›</span></summary><div class="lb">
+<form method="post" action="/controllers/password">{{ tok }}
 <input type="password" name="old" placeholder="Current password" autocomplete="current-password" required>
 <input type="password" name="new" placeholder="New password (12 characters or more)" autocomplete="new-password" minlength="12" required>
-<input type="password" name="again" placeholder="New password again" autocomplete="new-password" minlength="12" required></span>
-<span class="ra"><button>Change the password</button></span></form></div>
-<p class="muted small" style="margin:-8px 0 0">Not rotated yet by the control page: database and admin passwords of the
+<input type="password" name="again" placeholder="New password again" autocomplete="new-password" minlength="12" required>
+<button>Change the password</button></form></div></details></div>
+<p class="muted small">Not rotated yet by the control page: database and admin passwords of the
 apps, and the WireGuard keys of the machines. That comes in a later version.</p>
 <details><summary>Removing a controller</summary><p class="muted">It can no longer open the secret store or get
 anything new. It still knows what it saw before; if that controller was lost or stolen, rotate the keys above.</p></details>
-<h2 id="ssh">SSH CA</h2>
-{% if not ca.made %}<form class="list" method="post" action="/controllers/sshca-init"><div class="row"><span class="rt">With the network's SSH certificate authority (SSH CA), each machine shows a certificate for its
-SSH host key, and an SSH key you sign here opens every machine for as long as you said, then no more.<small>Someone who helps
-you for a week gets a certificate for a week.</small></span>
-<span class="ra">{{ tok }}<button class="primary">Create SSH CA</button></span></div></form>
-{% else %}<div class="card">{% if ca_made %}<p class="banner ok">Created. Apply each machine (Machines) so that it takes it.</p>{% endif %}<p class="muted small">The network's SSH CA, fingerprint: <code>{{ ca.fingerprint }}</code></p>
-{% if cert %}<p class="banner ok">This certificate lets the SSH key in on every machine for {{ cert_days }} days. Save it next to the key, with
+<div class="gh" id="ssh"><h2>SSH CA</h2><span>{{ info("With the network's SSH certificate authority (SSH CA), each machine shows a certificate for its SSH host key, and an SSH key you sign here opens every machine for as long as you said, then no more. Someone who helps you for a week gets a certificate for a week.") }}</span></div>
+{% if ca_made %}<p class="banner ok">Created. Apply each machine (Machines) so that it takes it.</p>{% endif %}
+<div class="card list"><div class="li"><span><b>SSH CA</b><small>{% if ca.made %}Fingerprint <code>{{ ca.fingerprint }}</code>{% else %}None yet{% endif %}</small></span>
+<span class="ra">{% if not ca.made %}<form class="inline" method="post" action="/controllers/sshca-init" onsubmit="return confirm('Create the network\'s SSH CA? Each machine takes it at its next apply.')">{{ tok }}<button class="sb">Create…</button></form>{% endif %}<span class="pmgap"></span></span></div></div>
+{% if ca.made %}<div class="card">{% if cert %}<p class="banner ok">This certificate lets the SSH key in on every machine for {{ cert_days }} days. Save it next to the key, with
 <code>-cert.pub</code> at the end of the key's name (<code>id_ed25519-cert.pub</code> beside <code>id_ed25519.pub</code>): ssh finds it there.</p>
 <pre class="mono" id="cert" style="white-space:pre-wrap;word-break:break-all">{{ cert }}</pre>
 <button class="primary" onclick="navigator.clipboard.writeText(document.getElementById('cert').textContent);this.textContent='Copied'">Copy it</button>
@@ -2071,7 +2077,7 @@ TEMPLATES["addone.html"] = """{% extends "base.html" %}{% set bar = {"title": "A
 <p>It puts {{ made.name }} on the VPN and makes it a controller, in one go.{% if not made.vpn %}
 The network has no VPN yet: the phone joins as controller on your LAN (Wi-Fi).{% endif %}</p>
 <p class="muted small">It works once, for fifteen minutes. Whoever scans it gets in as {{ made.name }}: do not send it around.
-A QR code you no longer need: Controllers, Open controller invites, Revoke.</p>
+A QR code you no longer need: Controllers, its row under Invites, Revoke…</p>
 <p class="muted small">{{ aw.ANDROID_VPN }}</p>
 <p><a class="btn primary" id="kiwi-open" href="{{ aw.app_link(made.link) }}">Open in Kiwi app</a>
 <span class="muted small">on the phone itself: the same QR code as a link, which the Kiwi app opens</span></p>
@@ -2254,15 +2260,13 @@ TEMPLATES["notices.html"] = ("{% if looking or not looked %}" + _cut("index.html
                              + "{% endif %}" + re.sub(r"\{% for e in emergencies or \[\] %\}.*?\{% endfor %\}", "",
                                                       _cut("index.html", "{% set heed = ", "{% set todo = "), flags=re.S))
 TEMPLATES["steps.html"] = _cut("index.html", '{% from "step.html" import step with context %}\n{% set fresh', "{% if wide %}")
-TEMPLATES["ctl-said.html"] = (_cut("controllers.html", "{% if changed %}", '<p class="muted">The computers')
-                              + _cut("controllers.html", "{% if invite %}", "{% else %}") + "{% endif %}"
-                              + _cut("controllers.html", "{% if error %}", '<h2 id="lost">')
-                              + _cut("controllers.html", "{% if ca_made %}", '<p class="muted small">The network'))
-TEMPLATES["ctl-password.html"] = _cut("controllers.html", '<form class="row" method="post" action="/controllers/password">',
-                                      "</form></div>").replace('<form class="row"', '<form class="adw-row adw-pwd"', 1) + "</form>"
+TEMPLATES["ctl-said.html"] = (_cut("controllers.html", "{% if changed %}", "{% macro dots").replace('href="#lost"', 'href="/controllers/lost"')
+                              + _cut("controllers.html", "{% if invite %}", '<div class="card list">')
+                              + _cut("controllers.html", "{% if error %}", '<div class="gh" id="lost">')
+                              + _cut("controllers.html", "{% if ca_made %}", '<div class="card list"><div class="li"><span><b>SSH CA'))
 TEMPLATES["ctl-sign.html"] = '<div class="card" style="padding:14px 16px">' + _cut("controllers.html", "{% if cert %}", "</form></div>{% endif %}") + "</form></div>"
 TEMPLATES["ctl-lost.html"] = ('{% extends "base.html" %}{% set bar = {"title": "Lost controller", "back": "/controllers", "to": "Controllers"} %}'
-                              '{% block main %}' + _cut("controllers.html", '<h2 id="lost">', '<h2 id="ssh">').replace('<h2 id="lost">Lost controller</h2>', "", 1)
+                              '{% block main %}' + _cut("controllers.html", '<div class="card list">\n<details class="lf"', '<div class="gh" id="ssh">')
                               + "{% endblock %}")
 
 
@@ -2696,7 +2700,7 @@ def make_app(control: Control):
         return markupsafe.Markup('<span class="info" tabindex="0" role="note" aria-label="%s" data-tip="%s">i</span>' % (t, t))
     env.globals.update(info=info)
     # the + in the corner: what to add, and where each entry leads (the flow that was there already)
-    env.globals.update(controller_words=areasmod.CONTROLLER_WORDS)
+    env.globals.update(controller_words=areasmod.controller_words)
     env.globals.update(main_menu=uimod.main_menu("page"), adw_look=lambda: os.environ.get("KIWI_UI") == "shared")
     env.globals.update(add_menu=areasmod.ADD, add_app=areasmod.ADD_APP, machine_menu={k: (n, ln) for k, n, ln in areasmod.MACHINE_MENU},
                        add_links={"device": "/add", "machine": "/machines/add", "account": "/accounts#acc-name",
@@ -2854,11 +2858,20 @@ def make_app(control: Control):
         return RedirectResponse("/login", status_code=303)
 
     def to_apply(ms, info):
-        """The machines whose changes a person still has to apply: `list`'s changed, without the machines
-        that keep themselves current (they fetch what changed by themselves, their whole role: a machine
-        whose agent is an older one applies its stack only, and stays in the list)."""
+        """The machines whose changes a person still has to apply: `list`'s changed (what the network says for
+        them is another than at their last apply; a newer kiwi-server alone is not, see to_update), without the
+        machines that keep themselves current (they fetch what changed by themselves, their whole role: a
+        machine whose agent is an older one applies its stack only, and stays in the list)."""
         own = {m["name"] for m in ms if (m.get("engine") or {}).get("whole")}
         return [n for n in (info or {}).get("changed") or [] if n not in own]
+
+    def to_update(ms, info):
+        """The machines a newer kiwi-server release has steps for, and nothing else (`list`'s newer_release):
+        a network update brings them, never Apply. Not the machines that keep themselves current: their
+        pieces bring every release. A fix that lies in the role's steps or kiwi-stack alone reaches the
+        others only so (a machine with an older agent or without parts, a network without a control node)."""
+        own = {m["name"] for m in ms if (m.get("engine") or {}).get("whole")}
+        return [n for n in (info or {}).get("newer_release") or [] if n not in own]
 
     def machines():
         """Every machine of the fleet file with what it last said: (machines, status, fleet)."""
@@ -3463,6 +3476,10 @@ def make_app(control: Control):
             token = control.controller_token(name)
         except Exception as e:      # noqa: BLE001
             util.warn("first-run setup: no token for the controller %s: %s" % (name, e))
+        try:
+            control.note_kind(name, "phone")        # the first run from the Kiwi app: the phone is the first controller
+        except OSError as e:
+            util.warn("first-run setup: what %s is could not be noted: %s" % (name, e))
         error = "" if network is not None and token is not None else (
             "The network is made. Write down the recovery key now: it is shown only this once. "
             "Then log in on the control page with the password.")
@@ -3746,7 +3763,7 @@ def make_app(control: Control):
                     masters=two, carries=carries,
                     changed=[n for n in to_apply(ms, _info) if n != os.environ.get("KIWI_CONTROL_HOST")]
                             + [n for n in to_apply(ms, _info) if n == os.environ.get("KIWI_CONTROL_HOST")],
-                    stats=stats(ms, devs), wide=picture(ms, len(devs), 4, (_info or {}).get("linked")),
+                    newer=to_update(ms, _info), stats=stats(ms, devs), wide=picture(ms, len(devs), 4, (_info or {}).get("linked")),
                     narrow=picture(ms, len(devs), 1, (_info or {}).get("linked")), silent=silent, now=time.time(),
                     error=st.get("error"), looking=control.looking, presets=setupmod.PRESETS, gone=control.gone(),
                     add_error=request.query_params.get("add_error"), emergencies=control.emergencies(),
@@ -3856,6 +3873,24 @@ def make_app(control: Control):
                     up=sum(1 for t in everything if t["asked"] and not t["down"]), down=sum(1 for t in everything if t["down"]),
                     public=sum(1 for t in everything if t["public"]), tor=sum(1 for t in everything if t["onion"]))
 
+    def add_context():
+        """What Add machine's steps depend on, for the page and the API alike: (fleet info, the master's name or "",
+        the catalogue of roles and modules, the default gateway a machine of the network names: "" for none, "?"
+        when the fleet file could not be read)."""
+        from . import setup as setupmod
+        info = control.fleet_info() or {}
+        master = next((h["name"] for h in info.get("hosts") or [] if h.get("role") == "master" and not h.get("standby_of")), "")
+        try:
+            schema = control.schema() or {}
+        except (KiwiError, OSError, ValueError):
+            schema = {}
+        try:
+            import yaml
+            router = setupmod.router_on_record(yaml.safe_load(util.read_text(os.path.realpath(control.fleet_path))) or {})
+        except (OSError, ValueError, yaml.YAMLError):
+            router = "?"
+        return info, master, schema, router
+
     @app.get("/machines/add")
     def machines_add_page(request: Request):
         """Add a machine: what it is, how it gets its system, what it does and its name (addflow:
@@ -3864,24 +3899,13 @@ def make_app(control: Control):
         if not user(request):
             return login_page()
         q = request.query_params
-        info = control.fleet_info() or {}
-        hosts = info.get("hosts") or []
-        master = next((h["name"] for h in hosts if h.get("role") == "master" and not h.get("standby_of")), "")
+        info, master, schema, router = add_context()
         lone = not master
-        try:
-            schema = control.schema() or {}
-        except (KiwiError, OSError, ValueError):
-            schema = {}
         kind = q.get("kind") if q.get("kind") in [k for k, _t, _x in addflow.KINDS] else ""
         w = addflow.way(kind, q.get("way") or "", lone, master) if kind else None
-        try:
-            import yaml
-            router = setupmod.router_on_record(yaml.safe_load(util.read_text(os.path.realpath(control.fleet_path))) or {})
-        except (OSError, ValueError, yaml.YAMLError):
-            router = "?"
         return page("add.html", request, "/machines", kinds=addflow.KINDS, ask=addflow.ASK, kind=kind,
                     kind_title=next((t for k, t, _x in addflow.KINDS if k == kind), ""), ways=addflow.ways(kind, lone, master),
-                    w=w, error=q.get("error"), router=router,
+                    w=w, error=q.get("error"), router=router, boards=addflow.BOARDS,
                     part_groups=addflow.parts(schema.get("modules")), starts=addflow.starts(schema.get("roles")),
                     presets=setupmod.PRESETS, hosters={p.id: p.name for p in providersmod.PROVIDERS.values()},
                     groups=sorted(info.get("groups") or {}), default_group=info.get("default_group"),
@@ -4108,6 +4132,460 @@ def make_app(control: Control):
         control.audit(user(request), "install media fetched", hosts=[name], address=address(request))
         return FileResponse(m[0], media_type="application/x-iso9660-image", filename=os.path.basename(m[0]))
 
+    # ---- Add machine, install media and hosting providers for Kiwi (the Android app) -----------------------
+    # The page's flow as JSON, on the page's own functions: the same steps (addflow), the same fields, the same
+    # Control functions behind each form. A controller's token for what changes anything (audited under that
+    # controller by those functions); the page's login reads too. Install media hold a machine's keys: only a
+    # controller fetches them here, never kept by a browser or a proxy, each fetch in the audit log.
+    def provider_of(w):
+        """(id, name) of the hosting provider a way signs in at (the master's `netcup` way), or None."""
+        if w.get("form") != "master" or w.get("key") == "elsewhere":
+            return None
+        p = providersmod.PROVIDERS.get(w["key"]) or next(iter(providersmod.PROVIDERS.values()), None)
+        return (p.id, p.name) if p else None
+
+    def way_fields(kind, w, router, presets, groups, default_group):
+        return addflow.fields(w["form"], router, presets, groups if kind == "desktop" else (), default_group, provider_of(w))
+
+    def media_json(name, busy=None, sha=False, desktop=False):
+        """{state, size, kind, file, sha256, url}: a machine's or desktop's install media for the API."""
+        return dict(control.media_state(name, sha=sha, building=busy),
+                    url="/api/%s/%s/media" % ("desktops" if desktop else "machines", urllib.parse.quote(name)))
+
+    def next_step(name, busy=None):
+        """The machine's card under Setup steps (step_json), or None: what Kiwi shows after adding it."""
+        m = next((x for x in machines()[0] if x["name"] == name), None)
+        return step_json(m, busy) if m else None
+
+    def checked(body, flds, catalogue):
+        """(values, wrong) of a JSON body against a way's fields (addflow.fields): each value as its form sends it,
+        a field left out its default; wrong: {field: why}."""
+        by = {f["name"]: f for f in flds}
+        values, wrong = {}, {}
+        for k, v in body.items():
+            if k in ("kind", "way"):
+                continue
+            f = by.get(k)
+            if f is None:
+                wrong[k] = "There is no such field here."
+                continue
+            if v is None:
+                continue
+            values_of = [c["value"] for c in f.get("choices") or []]
+            if f["type"] == "check":
+                if not isinstance(v, bool):
+                    wrong[k] = "true or false."
+                    continue
+            elif f["type"] == "apps":
+                if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+                    wrong[k] = "A list of apps, by their module names."
+                    continue
+            elif isinstance(v, bool) and values_of == ["yes", "no"]:
+                v = "yes" if v else "no"
+            elif isinstance(v, bool) or not isinstance(v, (str, int)):
+                wrong[k] = "A text."
+                continue
+            else:
+                v = str(v).strip()
+                if v and values_of and v not in values_of:
+                    wrong[k] = "One of: %s." % ", ".join(values_of)
+                    continue
+            values[k] = v
+        for f in flds:
+            if f["name"] not in values and f.get("default") is not None:
+                values[f["name"]] = f["default"]
+            if f["required"] and values.get(f["name"]) in (None, "") and f["name"] not in wrong:
+                wrong[f["name"]] = "%s is needed." % f["label"]
+        if values.get("modules") is not None and "modules" not in wrong:
+            ok = addflow.picked(values["modules"], catalogue)
+            bad = [m for m in values["modules"] if m not in ok]
+            if bad:
+                wrong["modules"] = "Not an app a node runs here: %s." % ", ".join(bad)
+            values["modules"] = ok or None
+        return values, wrong
+
+    def add_by_way(kind, form, v, who, base):
+        """What the page's form of this way does (addflow.ROUTES), with the values checked: {kind, name, job, next}
+        (and `machine` for a machine, `join_code` for a desktop). KiwiError says why not."""
+        def text(k):
+            return str(v.get(k) or "").strip()
+        jid = None
+        if form == "stick":
+            jid = control.take_in(text("address"), text("code"), text("preset") or "cloud", text("name"), user=who,
+                                  gateway=text("gateway"), modules=v.get("modules"))
+            name = ((control.job(jid) or {}).get("hosts") or [""])[0]
+        elif form == "media":
+            name = control.add_machine(text("preset") or "cloud", text("address"), text("name"), text("target") or "ucore",
+                                       user=who, gateway=text("gateway"), modules=v.get("modules"))
+        elif form == "debian":
+            name, jid = control.adopt_debian(text("address"), text("login") or "root", str(v.get("password") or ""),
+                                             text("preset") or "cloud", text("name"), user=who, gateway=text("gateway"),
+                                             modules=v.get("modules"), arch="arm64" if kind == "board" else "",
+                                             accept_plain=v.get("plain") is True)
+        elif form == "bare":
+            name = control.add_bare(text("name"), text("target") or "ucore", user=who)
+        elif form == "master":
+            name, _moved = control.add_master(text("address"), text("name"), user=who, hoster=text("hoster"),
+                                              server=text("provider_server"))
+        elif form == "standby":
+            name = control.add_standby(text("address"), text("name"), user=who)
+        elif form == "board":
+            name = control.add_machine(text("preset") or "cloud", text("address"), text("name"), "armbian", user=who,
+                                       gateway=text("gateway"), modules=v.get("modules"), board=text("board").lower(),
+                                       accept_plain=v.get("plain") is True)
+        elif form == "router":
+            name, jid = control.router_apply(text("name") or "router", text("address"), str(v.get("password") or ""),
+                                             full=text("full") == "yes", user=who)
+            return {"kind": "device", "name": name, "job": jid, "next": None}
+        elif form == "desktop":
+            made = control.add_one("desktop", text("name"), text("group"), False, text("traffic") or None, who, base,
+                                   vpn=v.get("vpn") is not False)
+            return {"kind": "desktop", "name": made["name"], "join_code": made["join_code"], "job": None, "next": None}
+        else:
+            raise KiwiError("no such way")
+        return {"kind": "machine", "name": name, "machine": name, "job": jid, "next": next_step(name)}
+
+    # what refuses an add as things are (409): a name that is taken, a master that is there already or not yet
+    TAKEN = ("already a machine called", "exists already", "has a master already", "manages the network already",
+             "no master yet")
+
+    async def add_answer(request, kind, way, body, who):
+        """POST /api/machines/add and the routes of one way each: the checks, the page's function, the answer."""
+        info, master, schema, router = await run_in_threadpool(add_context)
+        w = addflow.way(kind, way, not master, master)
+        if kind not in [k for k, _t, _x in addflow.KINDS]:
+            why = "Which kind: %s." % ", ".join(k for k, _t, _x in addflow.KINDS)
+            return JSONResponse({"error": why, "wrong": {"kind": why}}, status_code=400)
+        if w is None:
+            keys = [x["key"] for x in addflow.ways(kind, not master, master)]
+            why = "%s: the install methods here are %s." % (next(t for k, t, _x in addflow.KINDS if k == kind), ", ".join(keys))
+            return JSONResponse({"error": why, "wrong": {"way": why}}, status_code=400)
+        groups = await run_in_threadpool(control.group_choices) if kind == "desktop" else []
+        flds = way_fields(kind, w, router, addflow.starts(schema.get("roles")), groups, info.get("default_group") or "")
+        values, wrong = checked(body, flds, schema.get("modules"))
+        if wrong:
+            return JSONResponse({"error": next(iter(wrong.values())), "wrong": wrong}, status_code=400)
+        try:
+            made = await run_in_threadpool(add_by_way, kind, w["form"], values, who, base_url(request))
+        except KiwiError as e:
+            field = addflow.wrong_field(e, [f["name"] for f in flds])
+            return JSONResponse({"error": str(e), "wrong": {field: str(e)} if field else {}},
+                                status_code=409 if util.named(e, ("device-exists", "computer-exists"), *TAKEN) else 400)
+        return JSONResponse(made, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/machines/add")
+    def api_add_machine_choices(request: Request):
+        """What Add machine offers, as its page asks it (addflow): `steps` (the three steps' words), `kinds` with their
+        `ways`, each way with the `fields` of its form; `apps` (the picker's categories), `presets`, `boards`,
+        `targets`, `providers` (with `login_kept`), `sites`, `groups`, `default_group`, `default_gateway`, `master`.
+        Only reads, as /api/machines."""
+        if not (bearer(request) or user(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        from . import config as configmod
+        info, master, schema, router = add_context()
+        presets = addflow.starts(schema.get("roles"))
+        groups = control.group_choices()
+        default_group = info.get("default_group") or ""
+        kinds = [{"kind": k, "title": t, "text": x,
+                  "ways": [{"way": w["key"], "title": w["title"], "text": w["text"], "form": w["form"],
+                            "fields": way_fields(k, w, router, presets, groups, default_group)}
+                           for w in addflow.ways(k, not master, master)]} for k, t, x in addflow.KINDS]
+        sites = sorted({str(m.get("site") or "home") for m in placed([])[0] if m.get("role") and m["role"] != "master"})
+        return {"steps": addflow.ASK, "kinds": kinds,
+                "apps": [{"category": g, "apps": xs} for g, xs in addflow.parts(schema.get("modules"))],
+                "presets": [{"preset": k, "title": t, "apps": ms} for k, t, ms in presets],
+                "boards": list(addflow.BOARDS),
+                "targets": [{"target": k, "text": x} for k, x in (schema.get("targets") or configmod.TARGETS).items()],
+                "providers": [{"provider": p.id, "name": p.name,
+                               "login_kept": os.path.isfile(os.path.join(control.fleet_dir, p.token_file()))}
+                              for p in providersmod.PROVIDERS.values()],
+                "sites": sites, "groups": groups, "default_group": default_group,
+                "default_gateway": router if router != "?" else "", "master": master}
+
+    @app.post("/api/machines/add")
+    async def api_add_machine(request: Request):
+        """{kind, way, field: value…} -> {kind, name, machine, job, next}: what the page's form of that way does (a
+        desktop: {kind, name, join_code}; a router: {kind: device, name, job}). 400 {error, wrong: {field: why}};
+        409: the name is taken, or the network has a master already / none yet."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {kind, way, field: value…}", "wrong": {}}, status_code=400)
+        return await add_answer(request, str(body.get("kind") or ""), str(body.get("way") or ""), body, who)
+
+    @app.post("/api/machines/take-in")
+    async def api_take_in(request: Request):
+        """{address, code, preset, modules, name, gateway} -> {machine, job, ...}: a machine the starter stick runs,
+        adopted with the setup code on its screen (the page's "It runs the starter stick")."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {address, code, preset, name}", "wrong": {}}, status_code=400)
+        return await add_answer(request, "home", "stick", body, who)
+
+    @app.post("/api/machines/adopt")
+    async def api_adopt_machine(request: Request):
+        """{kind: home, board or router, address, login, password, …} -> {kind, name, job, …}: a running machine
+        adopted with its login's password, given once (the page's "It runs Debian already"), or an OpenWrt router
+        onto the VPN with its root password (`full`: full tunnel). The password goes to the job's input only:
+        never on a command line, in a file, a log or the audit log."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {kind, address, login, password}", "wrong": {}}, status_code=400)
+        kind = str(body.get("kind") or "home")
+        return await add_answer(request, kind, "openwrt" if kind == "router" else "debian", body, who)
+
+    @app.post("/api/routers")
+    async def api_router(request: Request):
+        """{name, address, password, full} -> {kind: device, name, job}: an OpenWrt router onto the VPN, its script run
+        on it by a job with its root password given once (the page's Router). `full`: true or yes for a full tunnel."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {name, address, password, full}", "wrong": {}}, status_code=400)
+        return await add_answer(request, "router", "openwrt", body, who)
+
+    # a sign-in at a hosting provider, for a running network (the page's "Log in at netcup and pick it")
+    @app.post("/api/hosters/{provider}/login")
+    async def api_hoster_login(request: Request, provider: str):
+        """-> {handle, url, user_code, state, error}: a sign-in at the hosting provider started on the control node;
+        Kiwi opens `url`. GET /api/hosters/{provider}/login/{handle} then lists the account's servers."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        if provider not in providersmod.PROVIDERS:
+            return JSONResponse({"error": "Kiwi Server signs in at %s." % " or ".join(providersmod.PROVIDERS)}, status_code=404)
+        try:
+            handle = await run_in_threadpool(control.hoster_start, provider, "", address(request), who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        control.audit(who, "signing in at the hosting provider %s" % provider, address=address(request))
+        s = control.hoster_state(handle)
+        for _ in range(150):            # the page to open comes from the hosting provider: a moment
+            if s is None or s["state"] != "starting":
+                break
+            await asyncio.sleep(0.1)
+            s = control.hoster_state(handle)
+        s = s or {}
+        return JSONResponse({"handle": handle, "url": s.get("url") or "", "user_code": s.get("user_code") or "",
+                             "state": s.get("state") or "failed", "error": s.get("error") or ""},
+                            headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/hosters/{provider}/login/{handle}")
+    def api_hoster_login_state(request: Request, provider: str, handle: str):
+        """{provider, state (starting, signing-in, listed, failed), url, user_code, error, servers: [{id, name, address}]}.
+        To use a server: POST /api/machines/add {kind: rented, way, hoster: handle, provider_server: its id}."""
+        if not (bearer(request) or user(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        s = control.hoster_state(handle)
+        if s is None or s["provider"] != provider:
+            return JSONResponse({"error": "no such sign-in"}, status_code=404)
+        return JSONResponse({"provider": s["provider"], "state": s["state"], "url": s["url"], "user_code": s["user_code"],
+                             "error": s["error"],
+                             "servers": [{"id": r["id"], "name": r.get("name") or r.get("label") or "", "address": r["address"]}
+                                         for r in s["rows"]]}, headers={"Cache-Control": "no-store"})
+
+    # install media: a machine's ISO or disk image, a desktop's ISO
+    def is_desktop(name):
+        import yaml
+        try:
+            raw = (yaml.safe_load(util.read_text(os.path.realpath(control.fleet_path))) or {}).get("clients") or {}
+        except (OSError, ValueError, yaml.YAMLError):
+            return False
+        return isinstance(raw, dict) and name in raw
+
+    def is_machine(name):
+        return any(h.get("name") == name for h in (control.fleet_info() or {}).get("hosts") or [])
+
+    MEDIA_TYPES = {"iso": "application/x-iso9660-image", "img": "application/octet-stream", "img.xz": "application/x-xz"}
+
+    async def media_get(request, name, desktop):
+        """GET (and HEAD) …/media: the file, or with ?info=1 what it is. The file: a controller only, `Range` for a
+        download that goes on where it broke off, its SHA-256 in X-Content-SHA256, no-store, audited."""
+        who, u = bearer(request), user(request)
+        info_only = request.query_params.get("info") not in (None, "", "0")
+        if not (who or (u and info_only)):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        name = name.strip().lower()
+        if not (is_desktop(name) if desktop else is_machine(name)):
+            return JSONResponse({"error": "there is no %s called %s" % ("desktop" if desktop else "machine", name)}, status_code=404)
+        state = await run_in_threadpool(media_json, name, None, True, desktop)
+        if info_only:
+            return JSONResponse(state, headers={"Cache-Control": "no-store"})
+        if state["state"] != "ready":
+            why = "its install media are being made" if state["state"] == "building" else "it has no install media here"
+            return JSONResponse(dict(state, error=why), status_code=409 if state["state"] == "building" else 404,
+                                headers={"Cache-Control": "no-store"})
+        path = os.path.join(control.media_dir(), name, state["file"])
+        try:
+            fh = open(path, "rb")           # held open: removed meanwhile, it is still sent whole
+        except OSError:
+            return JSONResponse({"error": "it has no install media here", "state": "none"}, status_code=404)
+        size = os.fstat(fh.fileno()).st_size
+        span = media_range(request, size, state["sha256"])
+        headers = {"Cache-Control": "no-store", "X-Content-SHA256": state["sha256"], "ETag": '"%s"' % state["sha256"],
+                   "Accept-Ranges": "bytes", "Content-Disposition": 'attachment; filename="%s"' % state["file"]}
+        if span is None:
+            fh.close()
+            return Response(status_code=416, headers=dict(headers, **{"Content-Range": "bytes */%d" % size}))
+        start, end = span
+        headers["Content-Length"] = str(end - start)
+        if (start, end) != (0, size):
+            headers["Content-Range"] = "bytes %d-%d/%d" % (start, end - 1, size)
+        if request.method == "HEAD":
+            fh.close()
+            return Response(status_code=200 if (start, end) == (0, size) else 206, headers=headers,
+                            media_type=MEDIA_TYPES[state["kind"]])
+        said = request.headers.get("range")
+        control.audit(who, "install media fetched", hosts=[name], address=address(request),
+                      **({"range": said[:60]} if said and (start, end) != (0, size) else {}))
+
+        def chunks():
+            with fh:
+                fh.seek(start)
+                left = end - start
+                while left > 0:
+                    data = fh.read(min(1 << 20, left))
+                    if not data:
+                        break
+                    left -= len(data)
+                    yield data
+        from fastapi.responses import StreamingResponse
+        return StreamingResponse(chunks(), status_code=200 if (start, end) == (0, size) else 206,
+                                 media_type=MEDIA_TYPES[state["kind"]], headers=headers)
+
+    def media_range(request, size, sha):
+        """(start, end) of the file to send: all of it, or the one byte range asked for (`Range: bytes=A-B`, `A-`,
+        `-N`), for a download that goes on where it broke off. None: a range outside the file (416). A range is
+        sent only while `If-Range` names these media (their ETag, the SHA-256): media made anew come whole.
+        Several ranges at once are not served: the whole file comes (RFC 9110 lets a server ignore Range)."""
+        asked = (request.headers.get("range") or "").strip()
+        if_range = (request.headers.get("if-range") or "").strip()
+        m = re.fullmatch(r"bytes=(\d*)-(\d*)", asked.replace(" ", ""))
+        if not m or (not m.group(1) and not m.group(2)) or (if_range and if_range.strip('"') != sha):
+            return 0, size
+        if m.group(1):
+            start = int(m.group(1))
+            end = min(int(m.group(2)) + 1, size) if m.group(2) else size
+            if start >= size or end <= start:
+                return None
+            return start, end
+        n = int(m.group(2))
+        return (max(0, size - n), size) if n else None
+
+    @app.api_route("/api/machines/{name}/media", methods=["GET", "HEAD"])
+    async def api_machine_media(request: Request, name: str):
+        """A machine's install media (an ISO; a board's disk image), as its page's *Fetch the install media*;
+        ?info=1: {state (none, building, ready), size, kind (iso, img, img.xz), file, sha256, url}."""
+        return await media_get(request, name, False)
+
+    @app.api_route("/api/desktops/{name}/media", methods=["GET", "HEAD"])
+    async def api_desktop_media(request: Request, name: str):
+        """A desktop's install media (an ISO), as its page's; ?info=1 as for a machine."""
+        return await media_get(request, name, True)
+
+    async def media_post(request, name, desktop):
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        what = str((body or {}).get("what") or "")
+        if what not in ("make", "drop"):
+            return JSONResponse({"error": "a JSON object: {what: make or drop}", "wrong": {"what": "make or drop"}}, status_code=400)
+        name = name.strip().lower()
+        if not (is_desktop(name) if desktop else is_machine(name)):
+            return JSONResponse({"error": "there is no %s called %s" % ("desktop" if desktop else "machine", name)}, status_code=404)
+        try:
+            if what == "drop":
+                await run_in_threadpool(control.drop_media, name, who)
+                return {"job": None, "media": media_json(name, desktop=desktop)}
+            jid = await run_in_threadpool(control.desk_media if desktop else (lambda n, user: control.start("build", [n], user=user)),
+                                          name, who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {"job": jid, "media": media_json(name, desktop=desktop)}
+
+    @app.post("/api/machines/{name}/media")
+    async def api_machine_media_do(request: Request, name: str):
+        """{what: make or drop} -> {job, media}: its install media made by a job (`build`), or removed from here."""
+        return await media_post(request, name, False)
+
+    @app.post("/api/desktops/{name}/media")
+    async def api_desktop_media_do(request: Request, name: str):
+        """{what: make or drop} -> {job, media}: a desktop's install media made by a job (`desk-build`, with an enrolment
+        code that works once within 14 days), or removed from here."""
+        return await media_post(request, name, True)
+
+    def install_json(name):
+        """How a desktop is installed, every setting filled in; of its Wi-Fi only the name and whether a password is set."""
+        from . import clientiso
+        inst = dict(control.desk_install_now(name))
+        wifi = inst.get("wifi") if isinstance(inst.get("wifi"), dict) else None
+        inst["wifi"] = {"ssid": wifi.get("ssid") or "", "password_set": bool(wifi.get("password"))} if wifi else None
+        return {"desktop": name, "install": inst, "systems": [{"value": k, "label": t} for k, t in clientiso.LABELS]}
+
+    @app.get("/api/desktops/{name}/install")
+    def api_desktop_install(request: Request, name: str):
+        """{desktop, install: {system, keymap, timezone, lang, disk, disk_key, network, wifi, admin_key}, systems}: how its
+        next install media install it, as its Settings' Installation shows it. A Wi-Fi's password is never in it."""
+        if not (bearer(request) or user(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        name = name.strip().lower()
+        if not is_desktop(name):
+            return JSONResponse({"error": "there is no desktop called %s" % name}, status_code=404)
+        return JSONResponse(install_json(name), headers={"Cache-Control": "no-store"})
+
+    INSTALL_KEYS = ("system", "keymap", "timezone", "lang", "disk", "disk_key", "network", "wifi", "admin_key")
+    # machtable.desk_install's refusals, by the setting they are about
+    INSTALL_WRONG = (("operating system", "system"), ("keyboard", "keymap"), ("time zone", "timezone"), ("language", "lang"),
+                     ("luks password", "disk_key"), ("its disk", "disk"), ("dns servers", "network"), ("its network", "network"),
+                     ("wi-fi", "wifi"), ("ssh key", "admin_key"))
+
+    @app.put("/api/desktops/{name}/install")
+    async def api_desktop_install_put(request: Request, name: str):
+        """{system, keymap, timezone, lang, disk, disk_key, network, wifi, admin_key} -> as GET: saved as its Settings'
+        Installation saves it. A key left out stays as it is, "" puts it back to its default; `network` is dhcp or
+        {address, gateway, dns}; `wifi` {ssid, password} (an empty password keeps the one it has) or null for none."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {system, keymap, …}", "wrong": {}}, status_code=400)
+        name = name.strip().lower()
+        if not is_desktop(name):
+            return JSONResponse({"error": "there is no desktop called %s" % name}, status_code=404)
+        wrong = {k: "There is no such setting." for k in body if k not in INSTALL_KEYS}
+        changes = {k: body[k] for k in INSTALL_KEYS if k in body}
+        if "wifi" in changes and changes["wifi"] is None:
+            changes["wifi"] = {}                # none: back to no Wi-Fi
+        if wrong:
+            return JSONResponse({"error": next(iter(wrong.values())), "wrong": wrong}, status_code=400)
+        try:
+            await run_in_threadpool(lambda: desk_install_put(name, who, **changes))
+        except KiwiError as e:
+            field = next((k for words, k in INSTALL_WRONG if words in str(e).lower()), None)
+            return JSONResponse({"error": str(e), "wrong": {field: str(e)} if field else {}}, status_code=400)
+        return JSONResponse(install_json(name), headers={"Cache-Control": "no-store"})
+
+    def desk_install_put(name, u, wifi=None, **changes):
+        """How a desktop is installed, saved as its Settings' Installation saves it (control.set_desk_install), for the
+        page and the API: a Wi-Fi given with its name and an empty password keeps the password it has."""
+        if wifi and wifi.get("ssid") and not wifi.get("password"):
+            have = control.desk_install_now(name).get("wifi") or {}
+            if have.get("ssid") == wifi["ssid"] and have.get("password"):
+                wifi = dict(wifi, password=have["password"])
+        control.set_desk_install(name, user=u, wifi=wifi, **changes)
+
     def desktop_page(request, name, **kw):
         """A person's computer, as a machine is shown: who it is and how it is, Overview, Settings,
         History, and its menu (Join code, Install media, Remove)."""
@@ -4187,12 +4665,8 @@ def make_app(control: Control):
                 f = {k: str(form.get(k) or "").strip() for k in ("system", "keymap", "timezone", "lang", "disk", "disk_key",
                                                                  "net", "address", "gateway", "dns", "ssid", "wifi_pw", "admin_key")}
                 wifi = {"ssid": f["ssid"], "password": f["wifi_pw"]} if f["ssid"] else {}
-                if f["ssid"] and not f["wifi_pw"]:      # an empty password field keeps the one it has
-                    have = (control.desk_install_now(name).get("wifi") or {})
-                    if have.get("ssid") == f["ssid"] and have.get("password"):
-                        wifi["password"] = have["password"]
-                control.set_desk_install(
-                    name, user=u, system=f["system"], keymap=f["keymap"], timezone=f["timezone"], lang=f["lang"],
+                desk_install_put(
+                    name, u, system=f["system"], keymap=f["keymap"], timezone=f["timezone"], lang=f["lang"],
                     disk=f["disk"] if f["disk"] != "one" else str(form.get("disk_path") or "").strip(), disk_key=f["disk_key"],
                     network="dhcp" if f["net"] != "fixed" else {"address": f["address"], "gateway": f["gateway"], "dns": f["dns"]},
                     wifi=wifi, admin_key=f["admin_key"])
@@ -4831,8 +5305,16 @@ def make_app(control: Control):
         if action not in ACTIONS:
             return JSONResponse({"error": "unknown action"}, status_code=400)
         at, module = str(body.get("at") or ""), str(body.get("module") or "")
+        if action in ("adopt-debian", "router"):        # each needs a password, which only these routes carry
+            route = "/api/routers" if action == "router" else "/api/machines/adopt"
+            return JSONResponse({"error": "%s needs its password: POST %s" % (action, route)}, status_code=400)
         try:
-            jid = control.start(action, hosts, user=who, at=at if action in ("setup", "restore", "service", "firmware", "firmware-now") else "",
+            if action == "desk-build":      # a desktop's install media need its enrolment code: made as its page makes them
+                if len(hosts) != 1:
+                    raise KiwiError("which desktop?")
+                return {"job": await run_in_threadpool(control.desk_media, hosts[0], who)}
+            jid = control.start(action, hosts, user=who,
+                                at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "adopt") else "",
                                 module=module if action in ("restore", "service", "rotate-ring", "move", "move-gone", "switch", "ring-on", "ring-off", "ring-window") else "",
                                 only=bool(body.get("only")) and action == "setup")      # {"only": true}: set up, never install
         except KiwiError as e:
@@ -5060,18 +5542,23 @@ def make_app(control: Control):
         # beside its written `site`: the site it is shown at (`where`) and whether it was carried there
         # (`moved`), as the Machines page works them out (machtable.where)
         at = {m["name"]: m for m in placed([])[0]}
+        busy = control.building()
         out["hosts"] = [dict({k: v for k, v in h.items() if k not in ("dir", "iso")},
                              where=str((at.get(h.get("name")) or {}).get("site") or h.get("site") or "home"),
-                             moved=bool((at.get(h.get("name")) or {}).get("moved")))
+                             moved=bool((at.get(h.get("name")) or {}).get("moved")),
+                             media={k: v for k, v in control.media_state(h.get("name") or "", building=busy).items()
+                                    if k in ("state", "size")})
                         for h in info.get("hosts") or []]
         if "module_sources" in out:
             out["module_sources"] = [{k: v for k, v in x.items() if k != "path"} for x in out["module_sources"] or []]
         return out
 
-    def step_json(m):
+    def step_json(m, busy=None):
         """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
         has them: its sentences as plain text (one line per paragraph), each button as the job POST /api/jobs
-        takes for what the card's form posts to /run, or as a page to open. None: a machine with no card."""
+        takes for what the card's form posts to /run, or as a page to open. None: a machine with no card.
+        `media`: its install media as GET /api/machines/{name}/media?info=1 gives them (the SHA-256 once it was
+        taken: a build takes it); `busy`: control.building(), when asked for many cards."""
         name, ph, p = m["name"], m["phase"], m["provider"]
 
         def job(action, **more):
@@ -5131,7 +5618,8 @@ def make_app(control: Control):
         else:
             return None                             # set up, or a machine the fleet file no longer names
         return dict({"machine": name, "role": m["role"], "standby_of": m["standby_of"], "phase": ph, "title": title,
-                     "text": text, "actions": acts, "here": m["here"]}, **({"provider": p} if p else {}), **more)
+                     "text": text, "actions": acts, "here": m["here"], "media": media_json(name, busy)},
+                    **({"provider": p} if p else {}), **more)
 
     @app.get("/api/steps")
     def api_steps(request: Request, machine: str = ""):
@@ -5140,17 +5628,17 @@ def make_app(control: Control):
         again ("This machine is lost or was replaced", rebuild.html), marked `rebuild`. Only reads, as /api/machines."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
-        ms = machines()[0]
+        ms, busy = machines()[0], control.building()
         if not machine:
-            return {"steps": [s for s in map(step_json, ms) if s]}
+            return {"steps": [s for s in (step_json(m, busy) for m in ms) if s]}
         name = machine.strip().lower()
         m = next((x for x in ms if x["name"] == name), None)
         if m is None:
             return JSONResponse({"error": "there is no machine called %s" % name}, status_code=404)
         if m["phase"] == "applied":
             again = dict(m, phase="build" if m["provider"] or not m["media"] else "install")
-            return {"steps": [dict(step_json(again), rebuild=True)]}
-        s = step_json(m)
+            return {"steps": [dict(step_json(again, busy), rebuild=True)]}
+        s = step_json(m, busy)
         return {"steps": [s] if s else []}
 
     @app.get("/api/hosts/{name}/firmware")
@@ -5576,7 +6064,8 @@ def make_app(control: Control):
     CONTROLLER_WORDS = areasmod.CONTROLLER_WORDS     # (the page's words, the same in Kiwi Server)
 
     def controller_rows(me=None):
-        return [{"name": n, "words": CONTROLLER_WORDS.get(n, ""), "me": n == me,
+        kinds = control.controller_kinds()
+        return [{"name": n, "words": areasmod.controller_words(n, kinds.get(n)), "kind": kinds.get(n) or "", "me": n == me,
                  "removable": n not in areasmod.NOT_REMOVED and n != me} for n, _key in control.controllers()]
 
     @app.get("/api/controllers")
@@ -6019,7 +6508,7 @@ def make_app(control: Control):
     def controllers_page(request, **kw):
         if not classic(request):
             return shared_controllers(request, **kw)
-        return page("controllers.html", request, "/controllers", ways=control.controllers(), rot=control.rotation(),
+        return page("controllers.html", request, "/controllers", ways=control.controllers(), kinds=control.controller_kinds(), rot=control.rotation(),
                     ca=control.sshca(), keys_pq=control.store.exists() and control.store.pq(),
                     old_store=bool(control.store.old_files()), invites=control.invites_out(),
                     hhmm=lambda t: time.strftime("%H:%M", time.localtime(int(t or 0))), **kw)
@@ -6052,12 +6541,13 @@ def make_app(control: Control):
                "devices": len(control.devices())}
         net["side"] = "page"
         if full:
-            net["controllers"] = [{"name": n, "words": areasmod.CONTROLLER_WORDS.get(n, ""), "me": False,
-                                   "removable": n not in areasmod.NOT_REMOVED} for n, _key in control.controllers()]
+            kinds = control.controller_kinds()
+            net["controllers"] = [{"name": n, "words": areasmod.controller_words(n, kinds.get(n)), "kind": kinds.get(n, ""),
+                                   "me": False, "removable": n not in areasmod.NOT_REMOVED} for n, _key in control.controllers()]
             net["sshca"] = control.sshca()
             net["keys"] = "hybrid" if control.store.exists() and control.store.pq() else "classic"
-            net["invites"], net["rotation"] = control.invites_out(), control.rotation()
-            net["old_store"], net["control"] = bool(control.store.old_files()), "this node"
+            net["invites"] = control.invites_out()
+            net["old_store"] = bool(control.store.old_files())
         return net, ms, st, info
 
     def page_act(net, here="/"):
@@ -6113,16 +6603,7 @@ def make_app(control: Control):
                 "logins": {"href": "/hosts/%s?tab=services#logins" % host}, "move": {"href": "/hosts/%s?tab=services#move" % host},
                 "snapshots": {"href": "/backups/%s" % host}, "logout": {"post": "/logout"},
                 "revoke-invite": {"post": "/controllers/withdraw", "fields": {"name": rest}}, "rekey": {"href": "/controllers/move"},
-                "delete-old-store": {"post": "/controllers/delete-old"}}
-            if verb in ("rotate", "skip"):          # Lost controller: the page's /run, as its old rows had it
-                bits = rest.split(":")
-                action = {"ssh": "rotate", "seed": "rotate-seed", "ring": "rotate-ring"}[bits[0]]
-                fields = {"action": action}
-                if bits[0] == "ring" and len(bits) > 1:
-                    fields["module"] = bits[1]
-                if verb == "skip":
-                    fields["host"] = bits[-1]
-                return {"post": "/run", "fields": fields}
+                "delete-old-store": {"post": "/controllers/delete-old"}, "lost": {"href": "/controllers/lost"}}
             return table.get(verb)
         return act
 
@@ -6171,8 +6652,7 @@ def make_app(control: Control):
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
         common = dict(kw, tok=tok, ca=control.sshca(), old_store=bool(control.store.old_files()), invites=control.invites_out(),
                       show=request.query_params.get("show", ""), hhmm=lambda t: time.strftime("%H:%M", time.localtime(int(t or 0))))
-        slots = {"sshca-sign": lambda p: slot_group(p, env.get_template("ctl-sign.html").render(**common)),
-                 "password": lambda p: markupsafe.Markup(env.get_template("ctl-password.html").render(rot=net["rotation"], **common))}
+        slots = {"sshca-sign": lambda p: slot_group(p, env.get_template("ctl-sign.html").render(**common))}
         body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/controllers"))
         resp = page("ui.html", request, "/controllers", adw=True, place=place, body=body,
                     said=markupsafe.Markup(env.get_template("ctl-said.html").render(**common)))
@@ -6451,7 +6931,7 @@ def make_app(control: Control):
             body = {}
         try:
             name = await run_in_threadpool(control.join, str(body.get("code") or ""), str(body.get("name") or ""),
-                                           str(body.get("key") or ""), address(request))
+                                           str(body.get("key") or ""), address(request), str(body.get("client") or ""))
         except storemod.KindError as e:     # a key of the other kind than the store's: said, so it can be fixed
             return JSONResponse({"error": str(e)}, status_code=403)
         if not name:

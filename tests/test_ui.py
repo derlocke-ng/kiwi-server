@@ -21,8 +21,8 @@ def made_up_net(**more):
         m["sites"] = {}
     return dict({"machines": ms, "info": listed, "store": {"kind": "age", "open": True}, "locked": False, "checked": 0,
                  "here": {"on_vpn": False}, "emergencies": [{"key": "x", "text": "sorbet is gone"}],
-                 "controllers": [{"name": "desktop", "words": "", "me": True, "removable": False},
-                                 {"name": "work-laptop", "words": "", "me": False, "removable": True}],
+                 "controllers": [{"name": "desktop", "words": "", "kind": "computer", "me": True, "removable": False},
+                                 {"name": "office-laptop", "words": "", "kind": "computer", "me": False, "removable": True}],
                  "sshca": {"made": False}, "keys": "classic"}, **more)
 
 
@@ -45,9 +45,7 @@ def dos(place):
 
 
 def places():
-    net = made_up_net(invites=madeup.open_invites(), old_store=True, control="papaya.example",
-                      rotation=ui.rotation_state({"ssh": {"done": []}, "rings": {"tang": {"pending": ["lime"]}}},
-                                                 ["sorbet", "lime"], ["tang"]))
+    net = made_up_net(invites=madeup.open_invites(), old_store=True, control="papaya.example")
     yield ui.home(net), ("app", "page")
     for side in ("app", "page"):            # (a place made for one side: what is in it is that side's)
         yield ui.controllers(dict(net, side=side)), (side,)
@@ -79,11 +77,20 @@ class PlacesTest(unittest.TestCase):
         self.assertNotIn("This controller is not on your VPN yet", page)
         self.assertIn("notices", page)
         self.assertNotIn("notices", app)
-        # Controllers: the same groups in the same order on both sides (the owner, 8 Dec 2026)
-        groups = ["Controllers", "Controller invites", "Controller keys", "Lost controller", "SSH CA", "Network data", "This controller"]
+        # Controllers: the same groups in the same order on both sides (the owner, 8 Dec 2026), as he approved them
+        # (PR 576): Add controller… in the heading, the controller keys a row of the list, descriptions behind the ⓘ
+        groups = ["Controllers", "Controller invites", "Network data", "This controller", "Lost controller", "SSH CA"]
         for side in ("app", "page"):
-            ctl = ui.controllers(made_up_net(side=side))
-            self.assertEqual([p["title"] for p in ui.for_side(ctl["parts"], side) if p["kind"] == "group"], groups, side)
+            ctl = ui.controllers(made_up_net(side=side, invites=madeup.open_invites()))
+            drawn = [p for p in ui.for_side(ctl["parts"], side) if p["kind"] == "group"]
+            self.assertEqual([p["title"] for p in drawn], groups, side)
+            self.assertEqual([p["title"] for p in drawn if p.get("desc")], [], side)
+            self.assertEqual([b["label"] for b in drawn[0]["buttons"]], ["Add controller…"])
+            first = drawn[0]["rows"]
+            self.assertEqual([(r["title"], r.get("tag")) for r in first[:2]], [("desktop", "this controller"), ("office-laptop", "")])
+            self.assertEqual(first[-1]["title"], "Controller keys")
+            self.assertEqual([e["label"] for r in drawn[1]["rows"] for e in r["menu"]], ["Revoke…", "Revoke…"])
+        self.assertNotIn("Controller invites", [p.get("title") for p in ui.controllers(made_up_net(side="app"))["parts"]])
 
     def test_a_machines_overview_in_kiwi_servers_order(self):
         place = ui.machine_place(made_up_net(), "quince")
@@ -103,7 +110,7 @@ class PlacesTest(unittest.TestCase):
             page = fh.read()
         page = page[page.index("    def page_act(net"):page.index("    class PageCtx")]
         app_only = {"protect", "connect", "folder", "control-setup", "sync", "diff", "store-dialog", "sshca-trust", "apply-at",
-                    "control-page"}
+                    "kept-on"}
         seen = set()
         for place, sides in places():
             for do in dos(dict(place, parts=[dict(p, rows=[r for r in p.get("rows") or [] if r.get("where") in (None,) + sides])
@@ -207,11 +214,11 @@ class SharedPageTest(unittest.TestCase):
             self.assertIn('class="adw-vs"', body)
         status, body = case.ask("/controllers")
         self.assertEqual(status, 200)
-        for title in ("Controllers", "Controller invites", "Controller keys", "Lost controller", "SSH CA", "Network data",
-                      "This controller"):
+        for title in ("Controllers", "Network data", "This controller", "Lost controller", "SSH CA"):
             self.assertIn('<h2 class="heading">%s</h2>' % title, body)
         self.assertNotIn("Sync now", body)                      # Kiwi Server's own
-        self.assertIn('action="/controllers/password"', body)   # the page's own row in Lost controller
+        self.assertIn('href="/controllers/lost"', body)         # Rotate its keys: Lost controller as a page
+        self.assertIn("Add controller…</button>", body.split('<div class="boxed-list">')[0])     # in the heading
         status, body = case.ask("/controllers/lost")
         self.assertEqual(status, 200)
         self.assertIn("Rotate SSH keys", body)
@@ -219,7 +226,7 @@ class SharedPageTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn('"href": "/controllers"'.replace(" ", ""), body.replace(" ", ""))
         status, body = case.ask("/controllers?look=classic")
-        self.assertIn('<h2 id="lost">Lost controller</h2>', body)
+        self.assertIn('<div class="gh" id="lost"><h2>Lost controller</h2>', body)
 
 
 if __name__ == "__main__":

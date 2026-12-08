@@ -164,9 +164,24 @@ def script(win):
             yield from settled(900)
             rows = {x.ks_controller: x for x in walk(win.area_columns[key].widget) if getattr(x, "ks_controller", None)}
             menus = {n for n, r in rows.items() if any(getattr(m, "ks_for", "") == "controller" for m in walk(r))}
-            if sorted(rows) != ["annas-pixel", "control", "desktop", "recovery", "work-laptop"] or menus != {"annas-pixel", "work-laptop"} \
-                    or "this controller" not in rows["desktop"].get_subtitle():
+            if sorted(rows) != ["bens-pixel", "control", "desktop", "office-laptop", "recovery"] or menus != {"bens-pixel", "office-laptop"} \
+                    or not any(isinstance(x, Gtk.Label) and x.get_label() == "this controller" for x in walk(rows["desktop"])) \
+                    or rows["control"].get_subtitle() != "the control node: your password":
                 raise RuntimeError("Controllers lists %s, with ⋮ on %s" % (sorted(rows), sorted(menus)))
+            # Add controller… in the header of Controllers, the invites not used yet a group of their own, each with
+            # ⋮ Revoke…; no "Add controller" or "In sync" group any more, and Network data says where it is kept
+            titles = [x.get_title() for x in walk(win.area_columns[key].widget) if isinstance(x, Adw.PreferencesGroup)]
+            if titles[:3] != ["Controllers", "Controller invites", "Network data"] or "Add controller" in titles or "In sync" in titles:
+                raise RuntimeError("Controllers has the groups %s" % titles)
+            invites = [x.ks_invite for x in walk(win.area_columns[key].widget) if getattr(x, "ks_invite", None)]
+            if invites != ["a1b2c3d4e5f6", "0f9e8d7c6b5a"]:
+                raise RuntimeError("Controllers lists the invites %s" % invites)
+            win.ask_revoke_invite({"id": "a1b2c3d4e5f6", "for": "annas-pixel"})
+            yield 300
+            d = win.get_visible_dialog()
+            if d is None or not d.get_heading().startswith("Revoke the controller invite for annas-pixel"):
+                raise RuntimeError("Revoke… asks %r" % (d.get_heading() if d else None))
+            close_dialogs(win)
         if key in win.area_bins:
             area = win.area_bins[key].get_child()
             if not isinstance(area, gui.AREA_CLASSES[key]):
@@ -293,20 +308,7 @@ def script(win):
                         raise RuntimeError("a managed desktop's form: %s" % [x.get_title() for x in walk(form) if isinstance(x, Adw.PreferencesRow)])
                     area.nav.pop_to_tag("devices")
                     yield 300
-                    at("Controllers: Controller invites")          # a new invite no longer voids the others: listed, withdrawn
-                    d = gui.InvitesDialog(win)
-                    d.present(win)
-                    yield from settled(700)
-                    titles = [x.get_title() for x in walk(d) if isinstance(x, Adw.ActionRow)]
-                    if titles != ["annas-pixel", "work-laptop"]:
-                        raise RuntimeError("Invites out lists %s" % titles)
-                    d.ask(withdraw="a1b2c3d4e5f6")
-                    yield from settled(700)
-                    titles = [x.get_title() for x in walk(d) if isinstance(x, Adw.ActionRow)]
-                    if titles != ["work-laptop"]:
-                        raise RuntimeError("Invites out after Withdraw lists %s" % titles)
-                    d.force_close()
-                    yield 300
+                    # (the controller invites not used yet: in Controllers, each with ⋮ Revoke…, walked there)
 
     for typed, lands in (("time zone", "defaults"), (node, node), ("recov", ":recovery"), ("%s audit" % node[:3], node)):
         at("Find: %r" % typed)                  # Ctrl+K: one field for a machine, an area, a part, a setting, something to do

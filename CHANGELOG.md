@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A job waits to take a copy pushed over SSH, and never runs on the old one.** The first fix (#524) took the pushed
+  copy at a job's start only when nothing held the control node; right after a login its look did, and the
+  lab's apply rendered the machine from the old copy again. The job now waits for the lock (5 minutes at
+  most) and takes the copy first; if it cannot, it does nothing and says so.
 - **Erase a person everywhere** (GDPR Art. 17; proposal 8 of docs/design/compliance.md). *Erase
   everywhere…* at an account, on the Accounts page and in the app: each part on each machine is asked
   what it keeps of the account's name (Nextcloud, Paperless, Immich, Forgejo, Jabber, the sign-up

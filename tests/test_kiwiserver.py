@@ -13371,8 +13371,37 @@ class TestControl(StoreBase):
             self.assertIsNone(c.reload_if_pushed(wait=False))
         self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed")
         c.kiwi = [sys.executable, "-c", "pass"]
-        c.start("apply", [], user="admin", wait=True)
+        held = threading.Event()
+
+        def hold(seconds):                              # the look after a login holds the node as the job starts
+            with c.lock:
+                held.set()
+                time.sleep(seconds)
+        t = threading.Thread(target=hold, args=(0.5,))
+        t.start()
+        held.wait(5)
+        jid = c.start("apply", ["deb"], user="admin", wait=True)    # it waits for the lock, takes the copy, then runs
+        t.join()
         self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed again")
+        self.assertEqual(c.job(jid)["state"], "ok")
+        # held longer than a job waits: the job does nothing on the old copy and says so
+        write(os.path.join(tree, "new.conf"), "pushed a third time")
+        subprocess.run([store._tool("age"), "-e", "-R", st.recipients, "-o", st.file],
+                       input=store.snapshot(tree), check=True)
+        c.PUSHED_WAIT = 0.2
+        ran = os.path.join(self.tmp, "ran")
+        c.kiwi = [sys.executable, "-c", "import sys\nif sys.argv[1:2] == ['apply']: open(%r, 'w').write('ran')" % ran]
+        held.clear()
+        t = threading.Thread(target=hold, args=(1.0,))
+        t.start()
+        held.wait(5)
+        jid = c.start("apply", ["deb"], user="admin", wait=True)
+        t.join()
+        self.assertEqual(c.job(jid)["state"], "failed")
+        self.assertIn("could not take it yet", c.log(jid)[0])
+        self.assertFalse(os.path.exists(ran))
+        self.assertEqual(c.reload_if_pushed(), "reloaded")              # the minute's loop takes it after
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed a third time")
         # ... and one whose control password is another: the old key no longer opens it
         keys = [k for n, k in st.ways() if n != "control"]
         r2 = os.path.join(self.tmp, "r2")

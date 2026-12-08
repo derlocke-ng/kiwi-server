@@ -16,7 +16,7 @@
   *Virtual IP* where the new titles gave *restic* twice, *NBDE* and *VRRP*.
 - **The background service on a desktop is the machine agent** (word list, row 13): the desktop's page and Kiwi
   Server say *Machine agent: version N* and "the machine agent takes the job with its next report"; *Kiwi Agent*
-  is only the app on the desktop.
+  is only the app on the desktop. The page's checkbox for a desktop's VPN says *On the VPN*, as Kiwi Server does.
 - **The docs say plainly what happens on the VPN** (the owner, 8 Dec 2026: "VPN peer" in a sentence is
   "complete non sense"): "puts it on the VPN", "is on the VPN already", "a one-time VPN key", "its WireGuard
   key". "Peer" stays only where a page explains WireGuard's own config and in the word list.

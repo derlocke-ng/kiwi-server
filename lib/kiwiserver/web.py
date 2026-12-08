@@ -739,7 +739,7 @@ document.querySelectorAll(".lookup-m").forEach(function (box) {
 {% elif w.form == "desktop" %}{% from "addbits.html" import group_field, traffic_field with context %}<form method="post" action="/devices/computer-add" class="card">{{ tok }}<input type="hidden" name="back" value="desktop">
 <p class="muted small" style="margin-top:0">The same as <a href="/add?kind=pc">Add device, PC or laptop</a>, which also has a managed desktop and a PC with only its VPN.</p>
 <label for="cn">Name</label><input id="cn" name="name" placeholder="annas-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
-<label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>On the network's VPN{{ info("Its machine agent sets up its VPN connection, and keeps it.") }}</span></label>
+<label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>On the VPN{{ info("Its machine agent sets up its VPN connection, and keeps it.") }}</span></label>
 {{ group_field(group_rows, default_group, "cg") }}{% if group_rows %}<p class="muted small" style="margin:2px 0 0">A pentest system: a group of its own, out to the Internet and nothing at home.</p>{% endif %}
 {{ traffic_field("network") }}
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
@@ -1940,7 +1940,7 @@ A computer that is on your VPN already and should manage the network too: <a hre
 <input type="hidden" name="managed" value="{{ "yes" if way == "managed" else "" }}"><input type="hidden" name="way" value="{{ way }}">
 <p class="muted small" style="margin-top:0">{{ way_text }}</p>
 <label for="cn">Name</label><input id="cn" name="name" value="{{ name }}" placeholder="annas-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
-<label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>On the network's VPN{{ info("Its machine agent sets up its VPN connection, and keeps it.") }}</span></label>
+<label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>On the VPN{{ info("Its machine agent sets up its VPN connection, and keeps it.") }}</span></label>
 {{ group_field(groups, pick, "cg") }}{% if groups %}<p class="muted small" style="margin:2px 0 0">A pentest system: a group of its own, out to the Internet and nothing at home.</p>{% endif %}
 {{ traffic_field(aw.traffic_default(way)) }}
 {% if way == "desktop" %}{{ manage_field(false, aw.MANAGE_INFO_PC) }}{% endif %}

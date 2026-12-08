@@ -15,7 +15,7 @@
 #   two-masters-lab.sh phone-back      A's VPN server started again: how long until A's range answers again
 #   two-masters-lab.sh phone-off       the namespace gone
 #   two-masters-lab.sh desk-exit [reset]  desk1 sending everything through the VPN: its exit's VPN server stopped, its
-#                                      Internet moves to B by itself; A started, it comes back (agent 16)
+#                                      Internet moves to the other master by itself; started again, it comes back (EXIT=, EXIT_VPN=: the exit)
 #   (master-b, node and desktop are the hand-made proof; since step 2 of the design, gateb is a master of the lab
 #   network, deb2 runs the mesh part and desk1's agent makes the second connection: only `check` is needed)
 #

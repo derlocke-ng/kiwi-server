@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A TLS profile after BSI TR-02102-2** (kiwi-modules, with its next release; `docs/security.md`, TLS):
+  `reverse-proxy.tls_profile: bsi` takes AES-GCM only, the curves the guideline lists after P-256 and P-384
+  combined with ML-KEM, and RSA-PSS or ECDSA signatures, for every site of the machine. The default
+  `standard` stays as it was. The TLS servers that keep their own settings (Jabber, Kanidm, Portainer's
+  own port, the starter's page) are listed there.
 - **Two masters: the exit per group** (docs/design/two-masters.md). A VPN group names the master its
   Internet goes through (`vpn-server.groups.NAME.exit`, `kiwi-server access FLEET GROUP --exit MASTER`);
   without it, the network's first master. A phone's one config lists that master first (its address

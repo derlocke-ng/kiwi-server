@@ -338,6 +338,58 @@ them on the machine that runs them.
   - `admin.ssh_keys` keep working beside it; the unlock at boot keeps its own
     key.
 
+## TLS
+
+Every site of a machine goes through its reverse proxy (nginx). The proxy holds the
+certificate and decides how browsers and apps may connect. The setting
+`reverse-proxy.tls_profile` chooses these rules:
+
+- **`standard`** (the default): TLS 1.2 and 1.3 with OpenSSL's own choice of ciphers and key
+  exchange. A browser that supports it gets X25519 combined with ML-KEM, which also protects
+  against decryption by a later quantum computer.
+- **`bsi`**: what the BSI's technical guideline TR-02102-2 (version 2026-01) recommends. Public
+  bodies in Germany follow it; others may have it in a contract.
+  - TLS 1.2 and 1.3 with AES-GCM only. ChaCha20, CBC and RSA key exchange are refused.
+  - Key exchange on the curves the guideline lists: P-256, P-384, P-521, Brainpool, and
+    ffdhe3072 and ffdhe4096. P-256 and P-384 combined with ML-KEM come first; the BSI intends
+    to recommend these two.
+  - Signatures with RSA-PSS or ECDSA, not with PKCS#1 v1.5.
+  - The server's order of ciphers and curves decides, not the client's.
+
+The guideline does not list X25519. A browser that combines ML-KEM only with X25519 therefore
+uses a classical curve alone under `bsi`, usually P-256. The guideline accepts that until the end of 2031. A client
+without AES-GCM or one of these curves cannot connect at all.
+
+For one machine:
+
+```yaml
+hosts:
+  papaya:
+    node:
+      reverse-proxy: { tls_profile: bsi }
+```
+
+For every machine of the network, in the defaults of both roles:
+
+```yaml
+defaults:
+  master: { reverse-proxy: { tls_profile: bsi } }
+  node: { reverse-proxy: { tls_profile: bsi } }
+```
+
+The control page and the app show it among the reverse proxy's settings as *TLS profile*.
+
+**Known gaps.** These TLS servers keep their own settings and do not follow the profile:
+
+- Jabber (the `xmpp` module, ejabberd) on ports 5222, 5223 and 5269.
+- Kanidm (the `accounts` module): its own TLS behind the proxy, and LDAPS on the stack network
+  when `accounts.ldap` is on. People reach Kanidm through the proxy.
+- Portainer's own port, `127.0.0.1:9443` on the machine.
+- The starter's page (`kiwi-server serve --https`), which runs before the network exists.
+
+The network's CA also signs its certificates with RSA and PKCS#1 v1.5. TR-02102-2 lists that
+for certificates in TLS only until 2025.
+
 ## Documents for audits
 
 An audit asks for documents that describe the network: how data is protected (the technical

@@ -226,7 +226,7 @@ def load(path):
     from . import names as namesmod, roles as rolesmod, sources as sourcesmod, store as storemod
     st = storemod.Store.for_fleet(path)
     if st.locked() and not os.environ.get("KIWI_SECRETS_DIR"):
-        raise util.NamedError("store-locked", "the secret store is locked: open it first")
+        raise util.NamedError("store-locked", "the secret store is closed: open it first")
     fleet = config.Fleet.load(path)
     fleet.make_seed = False
     extra = []
@@ -623,7 +623,7 @@ def make(fleet, roles, ms, lang, now=None):
         broken = unresolved(fleet, roles, ms, hosts)
     if broken:
         name, why = broken[0]
-        raise KiwiError("the parts of %s could not be worked out (%s). The documents would leave them out: "
+        raise KiwiError("the apps of %s could not be worked out (%s). The documents would leave them out: "
                         "nothing was written. Correct its settings first%s"
                         % (name, why, "" if len(broken) == 1 else "; also %s" % ", ".join(n for n, _w in broken[1:])))
     docs = write(gather(fleet, roles, ms, now, hosts), lang)

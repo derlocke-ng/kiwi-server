@@ -184,7 +184,7 @@ def guard_store_dir(d):
     d = os.path.abspath(d)
     while d and not os.path.lexists(d):
         if os.path.exists(d + ".age"):
-            raise NamedError("store-locked", "the secret store is locked: kiwi-server secrets unlock <fleet> "
+            raise NamedError("store-locked", "the secret store is closed: kiwi-server secrets open <network> "
                              "(nothing was written to %s)" % d)
         parent = os.path.dirname(d)
         if parent == d:

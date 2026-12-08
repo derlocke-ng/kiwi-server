@@ -131,17 +131,17 @@ class TestWhatAMachineSays(unittest.TestCase):
                       "Secure Boot Signature Database from 2011 to 2023", notes)
         fw = firmware.offer(f, "quince", "debian", WINDOW)
         self.assertEqual(fw["ask"], "Install the firmware updates on quince? ThinkPad P14s System Update from 0.1.2 to 0.1.4, "
-                                    "Secure Boot Signature Database from 2011 to 2023. It restarts in its update window "
+                                    "Secure Boot Signature Database from 2011 to 2023. It reboots in its maintenance window "
                                     "(Sunday from 03:30) to finish them.")
         self.assertTrue(fw["needs_restart"])
-        self.assertTrue(fw["ask_now"].startswith("Install the firmware updates on quince and restart it now?"))
+        self.assertTrue(fw["ask_now"].startswith("Install the firmware updates on quince and reboot it now?"))
         self.assertEqual(fw["only"].split(","), [firmware.token(u) for u in f["firmware"]])
         self.assertRegex(fw["only"], firmware.TOKENS)
         # a version that changed changes the token: the job installs nothing then
         self.assertNotEqual(firmware.token(dict(f["firmware"][0], to="0.1.5")), firmware.token(f["firmware"][0]))
         # none that needs a restart: no restart is said, and none is offered
         fw = firmware.offer(offered(FOUND[1]), "quince", "debian", WINDOW)
-        self.assertEqual((fw["needs_restart"], fw["restart"]), (False, "None of them needs a restart."))
+        self.assertEqual((fw["needs_restart"], fw["restart"]), (False, "None of them needs a reboot."))
         self.assertIn("It is the master", firmware.offer(f, "sorbet", "debian", WINDOW, "master")["now"])
         self.assertIn("control page", firmware.offer(f, "papaya", "ucore", WINDOW, "node", ["control"])["now"])
         # the look at fwupd itself is no unit of the machine's to show
@@ -156,7 +156,7 @@ class TestWhatAMachineSays(unittest.TestCase):
             return next(x for x in facts.assess(f, now=1000)[1] if x["key"] == "secureboot-ca")
         p = problem(*FOUND)
         self.assertEqual(p["actions"][0], {"label": "Install firmware updates", "run": "firmware"})
-        self.assertIn("Install firmware updates on its page, then a restart", p["hint"])
+        self.assertIn("Install firmware updates on its page, then a reboot", p["hint"])
         for lines in ((), (FOUND[0],), (DB + "|uefi_dbx|-|371|397|Secure Boot dbx",)):     # no db update: as it was
             p = problem(*lines)
             self.assertEqual([a for a in p["actions"] if a.get("run") == "firmware"], [], lines)
@@ -174,7 +174,7 @@ class TestWhatAMachineSays(unittest.TestCase):
         f = facts.parse(BASE + "reboot=yes\nrestart_held=900 fwupd (Updating System Firmware)\n", local_now=1000)
         self.assertEqual(f["restart_held"], {"age": 100, "who": "fwupd (Updating System Firmware)"})
         p = next(x for x in facts.assess(f, now=1000)[1] if x["key"] == "restart-held")
-        self.assertEqual(p["text"], "its restart in the update window was held back until the window's end by fwupd "
+        self.assertEqual(p["text"], "its reboot in the maintenance window was held back until the window's end by fwupd "
                                     "(Updating System Firmware): the update waits for the next window")
         self.assertEqual((p["level"], p["hint"]), ("warn", facts.HINTS["restart-held"]))
         # nothing waits for a restart any more: nothing to say
@@ -183,24 +183,24 @@ class TestWhatAMachineSays(unittest.TestCase):
 
     def test_the_restart_that_finishes_them_is_the_one_that_comes(self):
         self.assertEqual(firmware.restart("ucore", WINDOW, "window"),
-                         ("It restarts in its update window (Sunday from 03:30) to finish them.", True))
+                         ("It reboots in its maintenance window (Sunday from 03:30) to finish them.", True))
         self.assertEqual(firmware.restart("debian", dict(WINDOW, days=[]), "window")[0],
-                         "It restarts in its update window (every day from 03:30) to finish them.")
+                         "It reboots in its maintenance window (every day from 03:30) to finish them.")
         said, window = firmware.restart("debian", WINDOW, "window rings")
         self.assertTrue(window)
-        self.assertIn("Only when the rings that open its disk answer then; else in a later window.", said)
+        self.assertIn("Only when the Tang servers its disk is bound to answer then; else in a later window.", said)
         # its disk opens with its key only: no restart by itself, and it says so
         self.assertEqual(firmware.restart("ucore", WINDOW, "key"),
-                         ("It does not restart by itself, because its disk then waits for its key: they are finished "
-                          "at its next restart.", False))
-        self.assertIn("Its disk then waits for its key: Unlock it on its page.", firmware.now_words("node", [], "key"))
+                         ("It does not reboot automatically, because its disk then waits for its LUKS password: they are finished "
+                          "at its next reboot.", False))
+        self.assertIn("Its disk then waits for its LUKS password: Unlock disk on its page.", firmware.now_words("node", [], "key"))
         # no window restart there (rings forwarded by hand, updates off): the next restart
         self.assertEqual(firmware.restart("debian", WINDOW, "none"),
-                         ("It does not restart by itself for them: they are finished at its next restart.", False))
+                         ("It does not reboot automatically for them: they are finished at its next reboot.", False))
         self.assertEqual(firmware.restart("debian", dict(WINDOW, enabled=False), "window")[1], False)
         # Fedora CoreOS's window (Zincati) restarts for a new system only
         self.assertEqual(firmware.restart("coreos", WINDOW, "none"),
-                         ("They are finished at its next restart: its update window restarts it for a new system only.", False))
+                         ("They are finished at its next reboot: its maintenance window reboots it for a new OS image only.", False))
         self.assertEqual(firmware.restart("coreos-ram", WINDOW, "")[1], False)
         self.assertEqual((firmware.KEY_ONLY, firmware.RINGS_ANSWER), (unlock.KEY_ONLY_PATH, unlock.RINGS_ANSWER_PATH))
 
@@ -566,7 +566,7 @@ class TestTheJob(unittest.TestCase):
         self.assertEqual(sent, [firmware.LIST])                    # nothing prepared, nothing installed
         self.assertIn("quince: fwupd offers 2 firmware updates: ThinkPad P14s System Update from 0.1.2 to 0.1.4, "
                       "Secure Boot Signature Database from 2011 to 2023", out)
-        self.assertIn("It restarts in its update window (Sunday from 03:30) to finish them.", out)
+        self.assertIn("It reboots in its maintenance window (Sunday from 03:30) to finish them.", out)
         rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--porcelain")
         self.assertEqual([u["token"] for u in json.loads(out)["updates"]], self.only.split(","))
 
@@ -577,7 +577,7 @@ class TestTheJob(unittest.TestCase):
         self.assertTrue(sent[0].endswith(firmware.LIST))
         self.assertEqual(sent[1:], [firmware.install_script([BIOS, DB]), firmware.LIST, firmware.KEEP, firmware.MARK])
         self.assertEqual(self.kept, [""])                           # the page's list: nothing on offer any more
-        self.assertIn("quince: It restarts in its update window (Sunday from 03:30) to finish them.", out)
+        self.assertIn("quince: It reboots in its maintenance window (Sunday from 03:30) to finish them.", out)
         rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--now", "--only", self.only)
         self.assertEqual(rc, 0, err)
         self.assertTrue(sent[-1].endswith("systemctl reboot --no-block; echo ok"), sent)
@@ -588,12 +588,12 @@ class TestTheJob(unittest.TestCase):
             rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--only", only_db, *more)
             self.assertEqual(rc, 0, err)
             self.assertEqual(sent[1:], [firmware.install_script([DB]), firmware.LIST, firmware.KEEP])
-            self.assertIn("quince: none of them needs a restart", out)
+            self.assertIn("quince: none of them needs a reboot", out)
         # its disk opens with its key only: no window restart comes, and it says so
         rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--only", self.only, how="key")
-        self.assertIn("quince: It does not restart by itself, because its disk then waits for its key", out)
+        self.assertIn("quince: It does not reboot automatically, because its disk then waits for its LUKS password", out)
         rc, out, err, sent = self.run_cli("firmware", self.path, "core1", "--yes", "--only", self.only, how="none")
-        self.assertIn("core1: They are finished at its next restart: its update window restarts it for a new system only.", out)
+        self.assertIn("core1: They are finished at its next reboot: its maintenance window reboots it for a new OS image only.", out)
 
     def test_a_composite_devices_parts_count_as_installed_when_fwupd_no_longer_offers_them(self):
         """fwupd updates a composite device's parts together: the second's own install has nothing to do (2)."""
@@ -634,7 +634,7 @@ class TestTheJob(unittest.TestCase):
                                           after=FOUND[1:])
         self.assertEqual(rc, 1)
         self.assertIn("quince: installed ThinkPad P14s System Update from 0.1.2 to 0.1.4", out)
-        self.assertIn("quince: It restarts in its update window", out)                # the BIOS still needs its restart
+        self.assertIn("quince: It reboots in its maintenance window", out)                # the BIOS still needs its restart
         self.assertEqual(sent[-1], firmware.MARK)
         self.assertIn("quince's firmware refused the update of Secure Boot Signature Database (Permission denied): it takes "
                       "changes signed by its maker only.", err)
@@ -672,7 +672,7 @@ class TestTheApp(unittest.TestCase):
         f = next(h for h in status["hosts"] if h["host"] == "kumquat")["facts"]
         fw = firmware.offer(f, "kumquat", row["target"], row["updates"], row["role"], row["modules"])
         self.assertEqual(fw["list"], "System Firmware from 0.1.2 to 0.1.4")
-        self.assertEqual(fw["restart"], "It restarts in its update window (Sunday from 03:30) to finish them.")
+        self.assertEqual(fw["restart"], "It reboots in its maintenance window (Sunday from 03:30) to finish them.")
         self.assertEqual(f["firmware"], [firmware.parse_line("%s|uefi_capsule|restart|0.1.2|0.1.4|System Firmware"
                                                              % f["firmware"][0]["id"])])        # what the probe would say
 

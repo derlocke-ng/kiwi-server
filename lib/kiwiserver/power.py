@@ -23,23 +23,23 @@ def what(host, roles, action):
     if action == "off":
         out.append("%s shuts down and stays off." % host.name)
     else:
-        out.append("%s restarts: gone for a few minutes, then back by itself." % host.name)
+        out.append("%s reboots: unreachable for a few minutes, then back automatically." % host.name)
     if master:
         out.append("It is the master: the VPN and everything reached through it stop until it is back.")
     if control:
         out.append("It runs the control page: the page goes away until it is back.")
     way = unlock._way(host)
     if way == "by a person":
-        out.append("Its disk opens only with its key: at boot it waits (kiwi-server unlock … --manual, or Unlock on its page).")
+        out.append("Its disk unlocks only with its LUKS password: at boot it waits (kiwi-server unlock … --manual, or Unlock disk on its page).")
     elif way == "by itself" and action == "restart":
-        out.append("Its disk opens by itself at boot if enough of its rings answer.")
+        out.append("Its disk unlocks automatically at boot if enough of its Tang servers answer.")
     if action == "off":
         if (host.cfg.get("network") or {}).get("wol"):
             out.append("Wake-on-LAN starts it again (Wake it, or kiwi-server wake).")
         elif master or (host.cfg.get("vps") or {}).get("provider"):
-            out.append("Start it again at its provider.")
+            out.append("Start it again at its hosting provider.")
         else:
-            out.append("Only someone at the machine can switch it on again.")
+            out.append("Only someone at the machine can power it on again.")
     return out
 
 
@@ -47,8 +47,8 @@ def what(host, roles, action):
 # silence that follows was asked for
 GOING_DOWN = "mkdir -p /run/kiwi-server && echo %s > /run/kiwi-server/going-down; "
 DO = {"off": "systemctl poweroff --no-block", "restart": "systemctl reboot --no-block"}
-SCRIPT = {"off": GOING_DOWN % "'switched off by kiwi-server power'" + DO["off"],
-          "restart": GOING_DOWN % "'restarted by kiwi-server power'" + DO["restart"]}
+SCRIPT = {"off": GOING_DOWN % "'powered off by kiwi-server power'" + DO["off"],
+          "restart": GOING_DOWN % "'rebooted by kiwi-server power'" + DO["restart"]}
 
 
 def run(host, action, ssh=None, runner=None, why=None):

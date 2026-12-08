@@ -54,5 +54,5 @@ PROVIDERS = {p.id: p for p in (Netcup(),)}
 
 def get(name):
     if name not in PROVIDERS:
-        raise KiwiError("%r is no provider kiwi-server knows (it knows: %s)" % (name, ", ".join(PROVIDERS)))
+        raise KiwiError("%r is no hosting provider kiwi-server knows (it knows: %s)" % (name, ", ".join(PROVIDERS)))
     return PROVIDERS[name]

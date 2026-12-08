@@ -129,11 +129,11 @@ class Netcup:
         if self.access and time.time() < self.expires - 20:
             return self.access
         if not os.path.isfile(self.token_path):
-            raise KiwiError("not logged in to netcup: kiwi-server vps login <fleet>")
+            raise KiwiError("not logged in to netcup: kiwi-server vps login <network>")
         refresh = json.loads(util.read_bytes(self.token_path).decode())["refresh_token"]
         status, t = self._form("/token", grant_type="refresh_token", refresh_token=refresh, client_id=CLIENT_ID)
         if status != 200:
-            raise KiwiError("the netcup login has expired: kiwi-server vps login <fleet>")
+            raise KiwiError("the netcup login has expired: kiwi-server vps login <network>")
         self._keep(t)
         return self.access
 
@@ -308,12 +308,12 @@ def boot_live(client, server, iso_path, key, say):
         client.power(sid, False)
     client.attach_iso(sid, key)
     client.power(sid, True)
-    say("booting the image from RAM")
+    say("booting the OS image from RAM")
     if old and old != key:
         try:
             client.delete_iso(old)
         except KiwiError as e:
-            say("the image before (%s) stays in netcup's store: %s" % (old, e))
+            say("the OS image before (%s) stays in netcup's storage: %s" % (old, e))
 
 
 def install(client, server, iso_path, key, say):
@@ -337,7 +337,7 @@ def install(client, server, iso_path, key, say):
         if ran and state == "SHUTOFF":
             break
     else:
-        raise KiwiError("the installer did not power off within %d minutes; the ISO is still attached, as %s in netcup's store"
+        raise KiwiError("the installer did not power off within %d minutes; the ISO is still attached, as %s in netcup's storage"
                         % (INSTALL_TIMEOUT / 60, key))
     say("installed in %d minutes: detaching the ISO, booting from the disk" % ((time.time() - started) / 60))
     client.detach_iso(sid)

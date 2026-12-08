@@ -113,36 +113,36 @@ def plan(fleet, roles, ms, part, src_name, dst_name, applied=None, render=None, 
             stops.append("there is no machine %s" % n)
     m = ms.modules.get(part)
     if m is None:
-        stops.append("there is no part %s" % part)
+        stops.append("there is no app %s" % part)
     if stops:
         return out
     if src is dst:
         stops.append("%s is on %s already" % (part, src_name))
         return out
     if part not in _listed(src):
-        stops.append("%s is not among %s's parts (%s)" % (part, src_name, ", ".join(_listed(src)) or "none"))
+        stops.append("%s is not among %s's apps (%s)" % (part, src_name, ", ".join(_listed(src)) or "none"))
     if part in _listed(dst):
         stops.append("%s has %s already" % (dst_name, part))
     for h in (src, dst):
         if h.role not in roles:
-            stops.append("%s has no role a part runs under" % h.name)
+            stops.append("%s has no role an app runs under" % h.name)
     if stops:
         return out
     if roles[src.role].node_type != roles[dst.role].node_type:
-        stops.append("%s is a %s and %s a %s: their parts keep their data under different names, the copy "
-                     "would not land where the part looks for it" % (src_name, roles[src.role].node_type,
+        stops.append("%s is a %s and %s a %s: their apps keep their data under different names, the data "
+                     "would not land where the app looks for it" % (src_name, roles[src.role].node_type,
                                                                      dst_name, roles[dst.role].node_type))
     if _docker_dir(src) != _docker_dir(dst):
-        stops.append("the two machines keep their stacks in different folders (docker_dir): the copy would not "
-                     "land where the part looks for it")
+        stops.append("the two machines keep their Compose projects in different folders (docker_dir): the data would not "
+                     "land where the app looks for it")
     backup = getattr(m, "backup", None)
     out["carry"] = bool(backup)
     if backup and backup.get("no_restore"):
         stops.append("%s is not restored from a backup: %s" % (part, backup.get("no_restore")))
     if backup and "backup" not in _listed(src) and not standby:
-        stops.append("%s keeps no backups (the backup part): there is nothing to carry %s's data with" % (src_name, part))
+        stops.append("%s keeps no backups (the backup app): there is nothing to carry %s's data with" % (src_name, part))
     if backup and "backup" not in _listed(dst) and not standby:
-        stops.append("%s has no backup part: %s's data comes over through it, and is backed up there afterwards"
+        stops.append("%s has no backup app: %s's data comes over through it, and is backed up there afterwards"
                      % (dst_name, part))
     if applied is not None:
         for h in (src, dst):
@@ -207,16 +207,16 @@ def plan(fleet, roles, ms, part, src_name, dst_name, applied=None, render=None, 
         notes.append("%s's data is as %s's newest backup has it: what came after that backup is lost "
                      "(kiwi-server backups %s %s lists them)" % (part, src_name, fleet.path, src_name))
     if gone:
-        notes.append("should %s answer again, it still runs its old copy of %s until it is applied: apply it, or "
+        notes.append("should %s be reachable again, it still runs its old copy of %s until it is applied: apply it, or "
                      "install it anew" % (src_name, part))
     else:
-        notes.append("%s's data stays on %s's disk after the move, unused: delete it there when the part runs well on %s"
+        notes.append("%s's data stays on %s's disk after the move, unused: delete it there when the app runs well on %s"
                      % (part, src_name, dst_name))
     if nb and is_public(out["name"], src):
         notes.append("%s is a public name: it answers from %s once the master is applied too (the move does that) and "
                      "%s has its certificate from Let's Encrypt, a minute or two" % (out["name"], dst_name, dst_name))
     out["steps"] = [
-        ("%s does not answer: %s comes from its newest backup" % (src_name, part)) if gone else
+        ("%s is unreachable: %s comes from its newest backup" % (src_name, part)) if gone else
         "%s stops on %s%s" % (part, src_name, ", and %s makes one last backup" % src_name if backup else ""),
         (("its %d generated secret%s %s, pinned to %s" % (
             len(out["pins"]), "" if len(out["pins"]) == 1 else "s",
@@ -227,10 +227,10 @@ def plan(fleet, roles, ms, part, src_name, dst_name, applied=None, render=None, 
             part, src_name, dst_name, "; it stays %s" % out["name"] if out["name"] else "",
             "; %s's proxy opens to the Internet for that name, as %s's is" % (dst_name, src_name) if open_too else ""),
         "%s is applied%s" % (dst_name, ", and gets %s's data from %s's backups" % (part, src_name) if backup else ""),
-        ("every machine the change reaches; not %s, which is gone" % src_name) if gone else
-        "%s is applied (the part is gone there%s), then every machine the change reaches" % (
+        ("every machine the change reaches; not %s, which is unreachable" % src_name) if gone else
+        "%s is applied (the app is gone there%s), then every machine the change reaches" % (
             src_name, "; its proxy closes to the Internet, no public name is left there" if closes else ""),
-    ] + (["%s starts a backup: from then on %s is in its own store" % (dst_name, part)] if backup else [])
+    ] + (["%s starts a backup: from then on %s is in its own repository" % (dst_name, part)] if backup else [])
     return out
 
 
@@ -295,8 +295,8 @@ def kept_words(kept):
     """kept_of's list, said: "the password kept in the store (admin_token) and its sign-in with
     the network's accounts"."""
     keys = [k for k in kept if k != SIGN_IN]
-    words = (["the password%s kept in the store (%s)" % ("" if len(keys) == 1 else "s", ", ".join(keys))] if keys else [])
-    return " and ".join(words + (["its sign-in with the network's accounts"] if SIGN_IN in kept else []))
+    words = (["the password%s kept in the secret store (%s)" % ("" if len(keys) == 1 else "s", ", ".join(keys))] if keys else [])
+    return " and ".join(words + (["its single sign-on with the network's accounts"] if SIGN_IN in kept else []))
 
 
 def carry_kept(fleet, part, src, dst, kept):
@@ -322,7 +322,7 @@ def way_in(backup_settings, src):
     b = backup_settings or {}
     servers = list(dict.fromkeys(([b["server"]] if b.get("server") else []) + list(b.get("servers") or [])))
     if not servers or not b.get("repo_password") or not b.get("server_password"):
-        raise KiwiError("%s's backup part does not say where its backups go" % src.name)
+        raise KiwiError("%s's backup app does not say where its backups go" % src.name)
     return ("RESTIC_PASSWORD=%s\nRESTIC_REST_USERNAME=%s\nRESTIC_REST_PASSWORD=%s\nKIWI_TARGETS=%s\n"
             % (b["repo_password"], src.hostname, b["server_password"], " ".join(str(s) for s in servers)))
 

@@ -67,13 +67,13 @@ def openwrt_script(domain, master_ip, mesh_subnet, wg=None, via=None, full=False
     if not re.match(r"^[a-z][a-z0-9_]{0,14}$", name):
         raise KiwiError("the interface name must be a short lowercase word: %r" % name)
     if (wg is None) == (via is None):
-        raise KiwiError("give a WireGuard config or a gateway address, not both")
+        raise KiwiError("give a WireGuard config or a gateway node's address, not both")
     try:
         ipaddress.IPv4Network(mesh_subnet)
     except ValueError:
-        raise KiwiError("mesh_subnet %r is not an IPv4 network" % mesh_subnet)
+        raise KiwiError("the VPN subnet %r is not an IPv4 network" % mesh_subnet)
     L = ["#!/bin/sh",
-         "# kiwi-server: join the mesh from an OpenWrt router. Run as root on the router:",
+         "# kiwi-server: join the VPN from an OpenWrt router. Run as root on the router:",
          "#   scp this-file root@openwrt:/tmp/kiwi.sh && ssh root@openwrt sh /tmp/kiwi.sh",
          "# Re-running it is safe: the sections it writes are named and replaced.",
          "set -e", ""]
@@ -82,8 +82,8 @@ def openwrt_script(domain, master_ip, mesh_subnet, wg=None, via=None, full=False
         i, p = wg["interface"], wg["peers"][0]
         host, port = p["endpoint"].rsplit(":", 1)
         allowed = ["0.0.0.0/0"] if full else [mesh_subnet]
-        mode = "everything (full tunnel)" if full else "the mesh %s (split tunnel)" % mesh_subnet
-        L += ["# WireGuard: the router is a mesh client; LAN clients reach %s through it" % mode,
+        mode = "everything (full tunnel)" if full else "the VPN %s (split tunnel)" % mesh_subnet
+        L += ["# WireGuard: the router is a VPN peer; LAN devices reach %s through it" % mode,
               "command -v wg >/dev/null 2>&1 || opkg install wireguard-tools luci-proto-wireguard 2>/dev/null || apk add wireguard-tools luci-proto-wireguard",
               "uci -q delete network.%s || true" % name,
               "uci -q delete network.%s_peer || true" % name,
@@ -94,7 +94,7 @@ def openwrt_script(domain, master_ip, mesh_subnet, wg=None, via=None, full=False
             L.append("uci add_list network.%s.addresses=%s" % (name, _q(a)))
         mtu = str(wg_mtu or i.get("mtu") or DEFAULT_WG_MTU)
         if i.get("mtu") and str(i["mtu"]) != mtu:
-            L.append("# the config says MTU %s; the fleet's wg_mtu, the master's wg0, is %s" % (i["mtu"], mtu))
+            L.append("# the config says MTU %s; the fleet file's wg_mtu, the master's wg0, is %s" % (i["mtu"], mtu))
         L.append("uci set network.%s.mtu=%s" % (name, _q(mtu)))
         L += ["uci set network.%s_peer=wireguard_%s" % (name, name),
               "uci set network.%s_peer.description='kiwi master'" % name,
@@ -129,7 +129,7 @@ def openwrt_script(domain, master_ip, mesh_subnet, wg=None, via=None, full=False
             ipaddress.IPv4Address(via)
         except ValueError:
             raise KiwiError("the gateway node's LAN address must be an IPv4 address, got %r" % via)
-        L += ["# static route: LAN clients reach the mesh %s through the gateway node at %s" % (mesh_subnet, via),
+        L += ["# static route: LAN devices reach the VPN %s through the gateway node at %s" % (mesh_subnet, via),
               "uci -q delete network.%s_route || true" % name,
               "uci set network.%s_route=route" % name,
               "uci set network.%s_route.interface='lan'" % name,
@@ -143,7 +143,7 @@ def openwrt_script(domain, master_ip, mesh_subnet, wg=None, via=None, full=False
               "uci set dhcp.@dnsmasq[0].noresolv='1'"]
     elif domain and master_ip:
         fwd = "/%s/%s" % (domain, master_ip)
-        L += ["# DNS: the fleet's names (*.%s) come from the master's Pi-hole — no per-host overrides needed" % domain,
+        L += ["# DNS: the network's names (*.%s) come from the master's Pi-hole — no per-machine overrides needed" % domain,
               "uci -q del_list dhcp.@dnsmasq[0].server=%s || true" % _q(fwd),
               "uci add_list dhcp.@dnsmasq[0].server=%s" % _q(fwd)]
     if domain and master_ip:

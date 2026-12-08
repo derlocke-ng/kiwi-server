@@ -489,9 +489,9 @@ def message_kind(text):
     low = text.lower()
     if re.search(r"\b(fail\w*|could not|did not|cannot|can't|error|refused|not saved|wrong|lost)\b", low):
         return "bad"
-    if re.search(r"\b(first|needs?|waits?|locked|left out|newer)\b", low):
+    if re.search(r"\b(first|needs?|waits?|locked|closed|left out|muted|skipped|newer)\b", low):
         return "warn"
-    if re.search(r"\b(done|saved|holds|sent|added|removed|updated|copied|ready|fine again|in step|applied)\b", low):
+    if re.search(r"\b(done|saved|holds|sent|added|removed|updated|copied|ready|fine again|in step|in sync|applied)\b", low):
         return "ok"
     return "info"
 

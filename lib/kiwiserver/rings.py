@@ -83,7 +83,7 @@ def after_apply(server, tgt):
     lines = "".join("%s %s %s\n" % (r, "stopped" if r in off else "running", container(server, r)) for r in rings)
     remote.run(tgt, STATE_SCRIPT, lines.encode())
     if off:
-        util.say("%s: stopped ring%s: %s (switched off)" % (server.name, "s" if len(off) > 1 else "", ", ".join(sorted(off))))
+        util.say("%s: automated unlocking off, Tang server%s stopped: %s" % (server.name, "s" if len(off) > 1 else "", ", ".join(sorted(off))))
 
 
 def users(fleet, ring):

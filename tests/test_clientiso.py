@@ -87,7 +87,7 @@ class TestClientIso(unittest.TestCase):
                                                                     passphrase="kiwitest"))
 
     def test_what_does_not_belong_is_refused(self):
-        with self.assertRaisesRegex(KiwiError, "join address"):
+        with self.assertRaisesRegex(KiwiError, "enrolment address"):
             clientiso.kickstart("desk", "x", "https://evil.example/x", CA)
         with self.assertRaisesRegex(KiwiError, "CA is missing"):
             clientiso.kickstart("desk", "x", URL, "")

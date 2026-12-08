@@ -102,7 +102,7 @@ def root_partition(table):
     """(start, size) in sectors of the largest Linux partition in sfdisk's JSON."""
     parts = [p for p in table["partitions"] if str(p.get("type", "")).upper() in LINUX_TYPES]
     if not parts:
-        raise KiwiError("no Linux partition in the image")
+        raise KiwiError("no Linux partition in the disk image")
     p = max(parts, key=lambda p: p["size"])
     return p["start"], p["size"]
 
@@ -178,7 +178,7 @@ def _image(tc, host, role_script, base_xz, out_img, workdir):
     tc.run(["debugfs", "-w", "-f", cmds, root], mounts=mounts, capture=True)
     r = tc.run(["e2fsck", "-fn", root], mounts=mounts, capture=True, check=False)
     if r.returncode != 0:
-        raise KiwiError("the image's root filesystem does not check clean after writing:\n%s" % (r.stdout or "")[-800:])
+        raise KiwiError("the disk image's root filesystem does not check clean after writing:\n%s" % (r.stdout or "")[-800:])
     tc.run(["sh", "-c", "dd if=%s of=%s bs=512 seek=%d conv=notrunc status=none" % (
         shlex.quote(root), shlex.quote(part), start)], mounts=mounts)
     os.replace(part, out_img)

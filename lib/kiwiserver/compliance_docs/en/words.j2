@@ -25,7 +25,7 @@
                 "data": "Scanned documents and their text (OCR), correspondents, tags, document types, user accounts"},
   "immich": {"name": "Photos (Immich)", "purpose": "keeping and sharing photos and videos",
              "who": "Its users; people in the photos", "data": "Photos and videos with their time and place (GPS), albums, shares"},
-  "xmpp": {"name": "Jabber (XMPP)", "purpose": "chat", "who": "Its users and the people they chat with",
+  "xmpp": {"name": "XMPP (ejabberd)", "purpose": "chat", "who": "Its users and the people they chat with",
            "data": "Accounts, contacts, messages, group rooms, files sent, when people are online"},
   "vault": {"name": "Passwords (Vaultwarden)", "purpose": "keeping passwords", "who": "Its users",
             "data": "Accounts and e-mail addresses; the vaults (passwords, notes), encrypted on the person's device, so the server cannot read them"},
@@ -37,13 +37,13 @@
                     "data": "The secrets of their two-factor logins and the accounts they belong to"},
   "paste": {"name": "Pastebin (PrivateBin)", "purpose": "passing texts and files on by a link", "who": "People who paste",
             "data": "Texts and files, encrypted in the browser: the server keeps what it cannot read"},
-  "nostr-relay": {"name": "Relay (nostr)", "purpose": "the events of a hub", "who": "People who post",
+  "nostr-relay": {"name": "Nostr relay (strfry)", "purpose": "the events of a hub", "who": "People who post",
                   "data": "Signed events: public keys, posts, times"},
-  "btcpay": {"name": "Payments (BTCPay)", "purpose": "taking payments", "who": "Customers; the shop's staff",
+  "btcpay": {"name": "BTCPay Server", "purpose": "taking payments", "who": "Customers; the shop's staff",
              "data": "Invoices, payments, what a shop asks of its buyers, Bitcoin addresses and transactions"},
-  "vpn": {"name": "VPN and name lookups", "signin": "a key per device (WireGuard)", "purpose": "the VPN, through which devices reach the services and the Internet",
+  "vpn": {"name": "VPN and name lookups", "signin": "a WireGuard key per device", "purpose": "the VPN, through which devices reach the services and the Internet",
           "who": "People with a device on the VPN", "data": "Device names and keys, the address each device connects from, the names each device looks up (Pi-hole)"},
-  "control": {"name": "Control page", "signin": "the control page's password; each computer that manages the network has a key of its own", "purpose": "running the network", "who": "People who manage the network",
+  "control": {"name": "Control page", "signin": "the control page's password; each controller has a controller key of its own", "purpose": "running the network", "who": "People who manage the network",
               "data": "Logins, the audit log (what was done and when), the machines' reports, the list of devices"},
 } %}
 {% set PROCESSOR = {
@@ -52,7 +52,7 @@
   "resolver": "Answers the network's name lookups (DNS over TLS) for %s, through the exit.",
   "offsite": "Keeps a copy, at another place, of the backups %s holds. They are encrypted before they leave: it holds nothing it could read.",
   "acme": "Signs the certificates of the public names on %s, and so learns those names.",
-  "notify": "Gets the network's messages%s when something is wrong: names of machines and services.",
+  "notify": "Gets the network's notifications%s when something is wrong: names of machines and services.",
 } %}
 
 {% macro draft(f) -%}
@@ -62,19 +62,19 @@
 {%- endmacro %}
 
 {% macro kind(m) -%}
-{{ ("Standby of " ~ m.standby_of) if m.kind == "standby" else KIND.get(m.kind, m.kind) }}
+{{ ("Standby master of " ~ m.standby_of) if m.kind == "standby" else KIND.get(m.kind, m.kind) }}
 {%- endmacro %}
 
 {% macro site(s) -%}
-{{ "at a hoster" if s == "hoster" else s }}
+{{ "at a hosting provider" if s == "hoster" else s }}
 {%- endmacro %}
 
 {% macro where(m) -%}
-{{ "at a hoster" ~ (" (" ~ m.provider ~ ")" if m.provider else "") if m.site == "hoster" else "site " ~ m.site }}
+{{ "at a hosting provider" ~ (" (" ~ m.provider ~ ")" if m.provider else "") if m.site == "hoster" else "site " ~ m.site }}
 {%- endmacro %}
 
 {% macro opens(m) -%}
-{% if m.disk == "ram" %}nothing to open{% elif m.disk != "encrypted" %}no encryption{% elif m.opens == "by-a-person" %}a person, with its LUKS password (auto-unlock off){% elif m.rings %}{{ m.rings }} ring{{ "s" if m.rings > 1 }} (Tang) by itself, else its LUKS password{% if m.leash %}; it locks itself when carried off (leash){% endif %}{% else %}its LUKS password{% endif %}
+{% if m.disk == "ram" %}nothing to open{% elif m.disk != "encrypted" %}no encryption{% elif m.opens == "by-a-person" %}a person, with its LUKS password (automated unlocking off){% elif m.rings %}{{ m.rings }} Tang server{{ "s" if m.rings > 1 }} automatically (NBDE), else its LUKS password{% if m.leash %}; it locks itself when carried off (leash){% endif %}{% else %}its LUKS password{% endif %}
 {%- endmacro %}
 
 {% macro disks(m) -%}
@@ -82,11 +82,11 @@
 {%- endmacro %}
 
 {% macro reach(g) -%}
-{% for r in g.reach %}{{ {"all": "everything in the network", "nodes": "every node", "apps": "the web pages of every node", "@address": "an address", "@range": "an address range"}.get(r, r) }}{{ ", " if not loop.last }}{% else %}nothing{% endfor %}
+{% for r in g.reach %}{{ {"all": "everything in the network", "nodes": "every node", "apps": "every app", "@address": "an address", "@range": "an address range"}.get(r, r) }}{{ ", " if not loop.last }}{% else %}nothing{% endfor %}
 {%- endmacro %}
 
 {% macro window(m) -%}
-{% if not m.updates.enabled %}no automatic restarts{% else %}{{ m.updates.days|join(", ") }} at {{ m.updates.time }}, {{ m.updates.minutes }} minutes{% endif %}
+{% if not m.updates.enabled %}no automatic reboots{% else %}{{ m.updates.days|join(", ") }} at {{ m.updates.time }}, {{ m.updates.minutes }} minutes{% endif %}
 {%- endmacro %}
 
 {% macro kept(k, v) -%}

@@ -53,7 +53,7 @@ def _openssl(args, data, passphrase):
         r = subprocess.run(["openssl", "enc"] + args + ["-pass", "env:KIWI_BACKUP_PASS"],
                            input=data, capture_output=True, env=env)
     except FileNotFoundError:
-        raise KiwiError("openssl is required for fleet backups")
+        raise KiwiError("openssl is required for network backups")
     if r.returncode != 0:
         lines = (r.stderr or b"").decode(errors="replace").strip().splitlines() or ["failed"]
         raise KiwiError("openssl: %s" % lines[-1])
@@ -68,7 +68,7 @@ def decrypt(data, passphrase):
     try:
         return _openssl(["-d"] + ENC_ARGS, data, passphrase)
     except KiwiError:
-        raise KiwiError("the passphrase does not open this copy")
+        raise KiwiError("the backup passphrase does not open this network backup")
 
 
 def _walk(path):
@@ -133,7 +133,7 @@ def restore(data, passphrase, into):
         tar = tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz")
         members = tar.getmembers()
     except (tarfile.TarError, OSError, EOFError, zlib.error):
-        raise KiwiError("the passphrase does not open this copy, or it is not a kiwi-server fleet backup")
+        raise KiwiError("the backup passphrase does not open this network backup, or it is not a kiwi-server network backup")
     os.makedirs(into, mode=0o700, exist_ok=True)
     names = []
     kw = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
@@ -218,7 +218,7 @@ def _signature(key, manifest):
 def pack(fleet_name, files, when=None, key=None):
     """The copy from {name: bytes}, its list in front, signed with the copy key when there is one."""
     now = time.time() if when is None else when
-    manifest = {"format": FORMAT, "what": "a kiwi-server network: its secret store and its fleet file, for the store's keys",
+    manifest = {"format": FORMAT, "what": "a kiwi-server network: its secret store and its fleet file, for the secret store's keys",
                 "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "kiwi-server": VERSION, "fleet": fleet_name,
                 "files": [{"name": n, "size": len(b), "sha256": hashlib.sha256(b).hexdigest()} for n, b in files.items()]}
     if key:
@@ -236,7 +236,7 @@ def create_copy(fleet, when=None):
     """The copy of a fleet that has a store, as it is now. Needs the public keys only."""
     st = storemod.Store.for_fleet(fleet.path)
     if not st.exists():
-        raise KiwiError("this fleet has no secret store: its backup is locked with a passphrase")
+        raise KiwiError("this network has no secret store: its network backup is encrypted with a backup passphrase")
     st.sync()                   # what changed in the open store, into secrets.age first
     files = {storemod.FILE: util.read_bytes(st.file), storemod.RECIPIENTS: util.read_bytes(st.recipients)}
     for path, name in copy_files(fleet):
@@ -248,8 +248,8 @@ def create_copy(fleet, when=None):
     return pack(os.path.basename(fleet.path), files, when, key or None)
 
 
-UNSIGNED = ("this copy has no signature. Copies are signed since 2.170.0, once the store has its copy key "
-            "(kiwi-server secrets copy-key FLEET --identity RECOVERY-KEY-FILE); an older copy of yours has none, and "
+UNSIGNED = ("this network backup has no signature. Network backups are signed since 2.170.0, once the secret store has "
+            "its signing key (kiwi-server secrets copy-key NETWORK --identity RECOVERY-KEY-FILE); an older network backup of yours has none, and "
             "neither would one someone else made")
 
 
@@ -262,7 +262,7 @@ def check_signature(manifest, identity, unsigned_ok=False):
             return UNSIGNED
         raise util.NamedError("unsigned-copy", UNSIGNED + ": open it only when you know it is yours (--unsigned)")
     if not hmac.compare_digest(str(manifest["signature"]), _signature(storemod.copy_key_from(identity), manifest)):
-        raise KiwiError("this copy is not your network's: its signature does not match your recovery key. Someone "
+        raise KiwiError("this network backup is not your network's: its signature does not match your recovery key. Someone "
                         "may have put another network in its place; nothing was opened")
     return None
 
@@ -298,7 +298,7 @@ def _check_recipients(blob):
             keys = 0
             break
     if not keys:
-        raise KiwiError("the copy's list of keys (%s) is not one a store writes" % storemod.RECIPIENTS)
+        raise KiwiError("the network backup's list of keys (%s) is not one a secret store writes" % storemod.RECIPIENTS)
 
 
 def read_copy(data):
@@ -309,31 +309,31 @@ def read_copy(data):
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
             for m in tar.getmembers():
                 if not m.isreg() or not _safe(m.name) or m.name in files or m.size > len(data):
-                    raise KiwiError("the copy holds something that is not allowed: %r" % m.name[:80])
+                    raise KiwiError("the network backup holds something that is not allowed: %r" % m.name[:80])
                 files[m.name] = tar.extractfile(m).read()
     except (tarfile.TarError, EOFError):
-        raise KiwiError("this is not a copy of a network, or it is cut short")
+        raise KiwiError("this is not a network backup, or it is cut short")
     try:
         manifest = json.loads(files.pop(MANIFEST))
         fmt, fleet_name = manifest["format"], manifest["fleet"]
         listed = {f["name"]: f["sha256"] for f in manifest["files"]}
     except (KeyError, ValueError, TypeError):
-        raise KiwiError("this is not a copy of a network: it has no list of its files")
+        raise KiwiError("this is not a network backup: it has no list of its files")
     if fmt != FORMAT:
-        raise KiwiError("this copy is of a kind this version does not know (%r): a newer kiwi-server opens it" % (fmt,))
+        raise KiwiError("this network backup is of a kind this version does not know (%r): a newer kiwi-server opens it" % (fmt,))
     if set(listed) != set(files):
-        raise KiwiError("the copy is damaged: its files are not the ones its list names")
+        raise KiwiError("the network backup is damaged: its files are not the ones its list names")
     for name, blob in files.items():
         if hashlib.sha256(blob).hexdigest() != listed[name]:
-            raise KiwiError("the copy is damaged: %s is not what its list says" % name)
+            raise KiwiError("the network backup is damaged: %s is not what its list says" % name)
     needed = (storemod.FILE, storemod.RECIPIENTS)
     if not _safe(fleet_name) or "/" in fleet_name or not all(n in files for n in needed + (fleet_name + ".age",)):
-        raise KiwiError("this is not a copy of a network: the store or the fleet file is missing")
+        raise KiwiError("this is not a network backup: the secret store or the fleet file is missing")
     for name in files:
         plain = name[:-4]
         if name not in needed and (not name.endswith(".age") or not plain or plain in needed
                                    or plain.split("/")[0] == "secrets"):
-            raise KiwiError("the copy holds something that is not allowed: %r" % name[:80])
+            raise KiwiError("the network backup holds something that is not allowed: %r" % name[:80])
     _check_recipients(files[storemod.RECIPIENTS])
     return manifest, files
 
@@ -355,8 +355,8 @@ def open_copy(data, identity, unsigned_ok=False):
                 raise           # the key may be right: this computer's age is too old for it, and it says what helps
             except KiwiError:
                 if name == storemod.FILE:
-                    raise util.NamedError("copy-key-wrong", "that key does not open this copy")
-                raise KiwiError("the copy is damaged: the key opens its store but not %s" % name)
+                    raise util.NamedError("copy-key-wrong", "that key does not open this network backup")
+                raise KiwiError("the network backup is damaged: the key opens its secret store but not %s" % name)
             if name != storemod.FILE:
                 plain[name[:-4]] = opened
     finally:
@@ -397,12 +397,12 @@ def recovery_key(path=None, passphrase_path=None):
             raise KiwiError("recovery key file not found: %s" % p)
         key = next((ln for ln in util.read_text(p).splitlines() if ln.strip().upper().startswith("AGE-SECRET-KEY-")), "")
         if not key:
-            raise KiwiError("this copy opens with the network's recovery key (AGE-SECRET-KEY-…), not with a passphrase"
+            raise KiwiError("this network backup opens with the network's recovery key (AGE-SECRET-KEY-…), not with a backup passphrase"
                             if not path else "%s holds no recovery key (a line that starts with AGE-SECRET-KEY-)" % p)
     elif os.environ.get("KIWI_RECOVERY_KEY"):
         key = os.environ["KIWI_RECOVERY_KEY"]
     elif not sys.stdin.isatty():
-        raise KiwiError("this copy opens with the network's recovery key: give --recovery-file FILE, "
+        raise KiwiError("this network backup opens with the network's recovery key: give --recovery-file FILE, "
                         "or export KIWI_RECOVERY_KEY")
     else:
         import getpass
@@ -431,14 +431,14 @@ def passphrase(fleet=None, path=None, confirm=False):
     if os.environ.get("KIWI_BACKUP_PASS"):
         return os.environ["KIWI_BACKUP_PASS"]
     if not sys.stdin.isatty():
-        raise KiwiError("no passphrase: set backup.passphrase_file in the fleet, give --passphrase-file, "
+        raise KiwiError("no backup passphrase: set backup.passphrase_file in the fleet file, give --backup-passphrase-file, "
                         "or export KIWI_BACKUP_PASS")
     import getpass
     pw = getpass.getpass("backup passphrase: ")
     if not pw:
-        raise KiwiError("an empty passphrase protects nothing")
+        raise KiwiError("an empty backup passphrase protects nothing")
     if confirm and getpass.getpass("again: ") != pw:
-        raise KiwiError("the passphrases differ")
+        raise KiwiError("the backup passphrases differ")
     return pw
 
 
@@ -484,10 +484,10 @@ def fetch_remote(target, name=None, runner=subprocess.run):
     if not name:
         names = list_remote(target, runner)
         if not names:
-            raise KiwiError("%s keeps no fleet backups in %s" % (target, REMOTE_DIR))
+            raise KiwiError("%s keeps no network backups in %s" % (target, REMOTE_DIR))
         name = names[0]
     if not is_name(name):
-        raise KiwiError("not a fleet backup name: %r" % name)
+        raise KiwiError("not a network backup name: %r" % name)
     return name, _ssh(target, "cat %s/%s" % (REMOTE_DIR, shlex.quote(name)), None, runner)
 
 
@@ -562,10 +562,10 @@ def prune_timer(fleet_path, every, systemctl=_systemctl_user):
     cli = shutil.which("kiwi-server") or os.path.abspath(sys.argv[0])
     os.makedirs(d, exist_ok=True)
     util.write_bytes(os.path.join(d, unit + ".service"), (
-        "[Unit]\nDescription=Kiwi Network: old snapshots off the backup nodes of %s\n\n"
+        "[Unit]\nDescription=Kiwi Network: old snapshots off the backup servers of %s\n\n"
         "[Service]\nType=oneshot\nExecStart=%s prune %s\n" % (fleet_path, shlex.quote(cli), shlex.quote(fleet_path))).encode(), 0o644)
     util.write_bytes(os.path.join(d, unit + ".timer"), (
-        "[Unit]\nDescription=Kiwi Network: prune the backup nodes of %s every %s\n\n"
+        "[Unit]\nDescription=Kiwi Network: prune the backup servers of %s every %s\n\n"
         "[Timer]\nOnCalendar=%s\nRandomizedDelaySec=1h\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
         % (fleet_path, every, _EVERY[every])).encode(), 0o644)
     systemctl("daemon-reload")
@@ -699,7 +699,7 @@ def _put_keys(host, tgt, state, changes, runner):
                'echo restarted; fi\necho given' % live)
     done = remote.run(tgt, script, (json.dumps(state, indent=2) + "\n").encode(), runner=runner)
     if b"given" not in done:
-        raise KiwiError("%s: the key was not written" % host.name)
+        raise KiwiError("%s: the WireGuard key was not written" % host.name)
     return "live" if b"live" in done else "restarted"
 
 
@@ -714,12 +714,12 @@ def give_key(host, tgt, client, private, public, runner=subprocess.run):
     clients = state["clients"]
     mine = [(cid, c) for cid, c in clients.items() if c.get("name") == client]
     if not mine:
-        raise KiwiError("%s: its VPN server has no client called %s" % (host.name, client))
+        raise KiwiError("%s: its VPN server has no VPN peer called %s" % (host.name, client))
     cid, c = mine[0]
     if c.get("privateKey") == private and c.get("publicKey") == public:
         return False
     if any(x is not c and x.get("publicKey") == public for x in clients.values()):
-        raise KiwiError("%s: another client there has the key of %s" % (host.name, client))
+        raise KiwiError("%s: another VPN peer there has the WireGuard key of %s" % (host.name, client))
     return _put_keys(host, tgt, state, {cid: (private, public)}, runner)
 
 

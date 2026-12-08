@@ -131,7 +131,7 @@ def wait_for_ucore(name, tgt, say=util.say, run=None, sleep=None, tries=120, pau
         if "switching" not in out:
             return waited
         if not waited:
-            say("%s is still switching to uCore (after an install it restarts twice by itself): waiting for it" % name)
+            say("%s is still switching to uCore (after an install it reboots twice automatically): waiting for it" % name)
             waited = True
         sleep(pause)
     raise KiwiError("it is still switching to uCore after %d minutes: look at its screen, then try again"

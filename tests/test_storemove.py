@@ -123,6 +123,39 @@ class TestStoreMove(Moves, StoreBase):
         self.assertFalse(any(os.path.exists(os.path.join(self.tmp, p)) for p in status["old"]))
         self.assertFalse(os.path.exists(os.path.join(self.tmp, store.OLD_LIST)))
 
+    def test_a_control_node_moves_its_fleet_file_with_the_store(self):
+        """On a control node the fleet file rests encrypted for the store's keys too (fleet.yaml.age, a
+        link into RAM while it is open): it is encrypted anew in the same step."""
+        self.needs_pq()
+        old_recovery = self.init()
+        self.control().set_password(PW)
+        st = store.Store.for_fleet(self.f.path)
+        plain = util.read_bytes(self.f.path)
+        util.write_bytes(self.f.path + ".age", store.encrypt_bytes(st.recipients, plain), 0o600)
+        os.remove(self.f.path)
+        st.lock()
+        c = self.control()
+        self.assertTrue(c.login(PW))
+        self.assertTrue(os.path.islink(self.f.path))
+        rec = store.keygen(True)[0]
+        with self.assertRaisesRegex(KiwiError, "recovery key is missing"):       # one nobody would know
+            c.keys_move(PW)
+        got = c.keys_move(PW, recovery=rec)
+        self.assertEqual(got["dropped"], ["desktop"])
+        self.assertIn("fleet.yaml.age.classic", got["old"])
+        self.assertFalse(c._pushed())
+        for key in (rec, c._identity):
+            self.assertEqual(store.decrypt_file(key, self.f.path + ".age"), plain)
+        with self.assertRaisesRegex(KiwiError, "does not open"):
+            store.decrypt_file(old_recovery, self.f.path + ".age")
+        self.assertEqual(store.decrypt_file(old_recovery, self.f.path + ".age" + store.OLD), plain)
+        c.lock_store()
+        self.assertFalse(os.path.lexists(self.f.path))
+        c = self.control()
+        self.assertTrue(c.login(PW))
+        self.assertEqual(util.read_bytes(self.f.path), plain)
+        c.lock_store()
+
     def test_a_failure_in_the_middle_leaves_the_old_store_as_it_was(self):
         self.needs_pq()
         old_recovery = self.init()
@@ -294,7 +327,10 @@ class TestStoreMovePage(Moves, WebBase):
         self.assertIn("The keys are combined now", body)
         self.assertIn("<strong>desktop, laptop</strong>", body)
         self.assertNotIn(key, body)                                         # shown once, before
-        for page_body in (body, self.ask("/controllers/move")[1]):
+        after = self.ask("/controllers/move")[1]
+        self.assertIn("The store's keys are combined", after)
+        self.assertNotIn("Show the new recovery key", after)
+        for page_body in (body, after):
             self.assertNotIn("kiwi-server ", page_body)
         self.assertTrue(st.pq())
         self.assertEqual(sorted(n for n, _k in st.ways()), ["control", "recovery"])

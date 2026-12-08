@@ -1585,6 +1585,8 @@ you for a week gets a key for a week.</p>
 <label for="mv-typed">Its last 8 characters</label><input id="mv-typed" name="typed" required minlength="8" maxlength="8" autocomplete="off">
 <label for="mv-pw">The password of this page</label><input id="mv-pw" type="password" name="password" autocomplete="current-password" required>
 <button class="primary">Move to combined keys</button></form></div>
+{% elif plan["keys"] == "combined" %}<div class="card"><p>The store's keys are combined: classic and post-quantum together.</p>
+{% if plan.old %}<p class="muted">The store as it was before the move stays beside it until you delete it (Controllers).</p>{% endif %}</div>
 {% else %}<div class="card"><p>The store's keys are classic (X25519). Combined keys pair each with a post-quantum one
 (ML-KEM-768): the store stays shut while either holds.</p>
 <ul><li>You get a new recovery key to keep offline. The old one opens only the copies made before.</li>

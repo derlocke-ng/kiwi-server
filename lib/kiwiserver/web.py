@@ -4797,11 +4797,19 @@ def make_app(control: Control):
         """This network's card, to give to a network someone else runs."""
         if not user(request):
             return login_page()
+        import yaml
+        partner = request.query_params.get("for") or None
         try:
-            text = control.federation_card(request.query_params.get("for") or None)
+            text = control.federation_card(partner)
         except KiwiError as e:
             return federation_page(request, card_error=str(e))
-        return PlainTextResponse(text, headers={"Content-Disposition": 'attachment; filename="network.card.yaml"'})
+        try:
+            name = str((yaml.safe_load(text) or {}).get("name") or "network")
+        except (yaml.YAMLError, AttributeError):
+            name = "network"
+        file = "%s-for-%s.card.yaml" % (name, partner) if partner else "%s.card.yaml" % name
+        file = re.sub(r"[^A-Za-z0-9._-]", "-", file)
+        return PlainTextResponse(text, headers={"Content-Disposition": 'attachment; filename="%s"' % file})
 
     @app.post("/federation/card")
     def federation_take(request: Request, card: str = Form(""), csrf: str = Form("")):
@@ -4809,10 +4817,10 @@ def make_app(control: Control):
         if not u:
             return login_page()
         try:
-            said = control.take_card(card, user=u)
+            said, answer = control.take_card(card, user=u)
         except KiwiError as e:
             return federation_page(request, card_error=str(e))
-        return federation_page(request, said=said, answer=getattr(control, "answer_for", None))
+        return federation_page(request, said=said, answer=answer)
 
     @app.post("/federation")
     async def federation_do(request: Request):

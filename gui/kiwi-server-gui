@@ -2152,6 +2152,27 @@ class LoginsDialog(Adw.Dialog):
         return False
 
 
+def card_for(win, name, partner, written):
+    """After a partner's card was taken: this network's card for that partner is beside theirs; the
+    choice to save it elsewhere too (federate --invite --for), as the page offers its download."""
+    toast = Adw.Toast(title="This network's card for %s is beside theirs: %s" % (partner, os.path.basename(written)),
+                      button_label="Save as…", timeout=15)
+
+    def save(*_a):
+        dlg = Gtk.FileDialog(title="Save this network's card for %s" % partner, initial_name="%s-for-%s.card.yaml" % (name, partner))
+
+        def chosen(d, res):
+            try:
+                dest = d.save_finish(res).get_path()
+            except GLib.Error:
+                return
+            win.spawn(["federate", win.doc.path, "--invite", dest, "--for", partner],
+                      "Writing the card for %s… give it to its operator" % partner)
+        dlg.save(win, None, chosen)
+    toast.connect("button-clicked", save)
+    win.toasts.add_toast(toast)
+
+
 class FederationDialog(Area):
     staged = True
     """The partner networks in federation.yaml and what each may reach here."""
@@ -2277,7 +2298,8 @@ class FederationDialog(Area):
         threading.Thread(target=work, daemon=True).start()
 
     def write_card(self):
-        """This network's card for another operator (federate --invite): its name, mesh, DNS and key."""
+        """This network's card for another operator (federate --invite): its name, mesh, DNS and keys. A plain
+        card, for a network not linked yet: the card for a partner comes after taking its card (card_for)."""
         name = os.path.basename(os.path.dirname(os.path.abspath(self.win.doc.path)))
         dlg = Gtk.FileDialog(title="Save this network's card", initial_name="%s.card.yaml" % name)
 
@@ -2292,8 +2314,12 @@ class FederationDialog(Area):
 
     def take_card(self):
         """Another operator's card (federate --accept): that network becomes a partner, and this network's
-        card is written beside it for them when there is none yet, or when it carries a new pre-shared key for them."""
+        card for it is written beside it (<name>-for-<partner>.card.yaml). Afterwards the app offers to save
+        that card elsewhere too, as the page offers its download: the card for that partner, with its part
+        of the link's pre-shared key (a plain card has none)."""
         dlg = Gtk.FileDialog(title="The other network's card")
+        win = self.win
+        name = os.path.basename(os.path.dirname(os.path.abspath(win.doc.path)))
 
         def done(d, res):
             try:
@@ -2301,7 +2327,16 @@ class FederationDialog(Area):
             except GLib.Error:
                 return
             self.close()
-            self.win.spawn(["federate", self.win.doc.path, "--accept", card], "Taking the card…")
+            folder, since = os.path.dirname(os.path.abspath(card)), time.time() - 1
+
+            def after():
+                for f in sorted(os.listdir(folder)):
+                    path = os.path.join(folder, f)
+                    if f.startswith(name + "-for-") and f.endswith(".card.yaml") and os.path.getmtime(path) >= since:
+                        card_for(win, name, f[len(name) + 5:-len(".card.yaml")], path)
+                        return
+            win._after_spawn = after
+            win.spawn(["federate", win.doc.path, "--accept", card], "Taking the card…")
         dlg.open(self.win, None, done)
 
     def link(self):

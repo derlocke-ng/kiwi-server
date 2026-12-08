@@ -276,6 +276,8 @@ def field_problems(name, spec, card=True):
     ca = spec.get("ca")
     if not unset(ca) and (not only(r"A-Za-z0-9+/=\n -", ca) or (card and not ca.startswith("-----BEGIN CERTIFICATE-----"))):
         bad.append("ca is not a certificate")
+    if not unset(spec.get("for")) and not _KEY.fullmatch(spec["for"] if isinstance(spec["for"], str) else ""):
+        bad.append("for is not a link key")
     if not unset(spec.get("kem")) and _decoded(spec["kem"]) != 1206:
         bad.append("kem is not an ML-KEM-768 public key")
     psk = spec.get("psk")
@@ -328,7 +330,7 @@ def read_card(path):
     bad = field_problems(data["name"], data)
     if bad:
         raise KiwiError("%s: not taken: %s" % (path, "; ".join(bad)))
-    out = {k: data[k] for k in CARD + ("kem", "psk") if data.get(k)}
+    out = {k: data[k] for k in CARD + ("kem", "psk", "for") if data.get(k)}
     req = data.get("requests") or {}
     if not isinstance(req, dict) or any(not LABEL.fullmatch(str(k)) or "BEGIN CERTIFICATE REQUEST" not in str(v) for k, v in req.items()):
         raise KiwiError("%s: its requests are not {machine: certificate request}" % path)
@@ -737,15 +739,16 @@ def decapsulate(seed, resolve, ciphertext):
 
 
 def card_keys(resolve, seed, partner=None, their_key=None):
-    """What this network's card carries for the pre-shared keys: its ML-KEM key, and for the one partner
-    the card is for (none on a plain invitation: a card does not show who a network is linked with)
-    {their link key: {holds: {check, made} of the key the master renders, offer: {kem, ct, check, made}
-    of a key made here that they have not taken}}. Never fails."""
+    """What this network's card carries for the pre-shared keys: its ML-KEM key, and on a card for one
+    partner (`for`: its link key) {their link key: {holds: {check, made} of the key the master renders,
+    offer: {kem, ct, check, made} of a key made here that they have not taken}}. A plain card carries
+    no partner's: it does not show who a network is linked with. Never fails."""
     out = {}
     kem = kem_public(seed, resolve)
     if kem:
         out["kem"] = kem
     if partner and their_key:
+        out["for"] = their_key
         e = {}
         held, offer = _key(_lines(resolve, PSK_FILE).get(partner)), _lines(resolve, OFFER_FILE).get(partner)
         if held:
@@ -757,22 +760,34 @@ def card_keys(resolve, seed, partner=None, their_key=None):
     return out
 
 
-def take(resolve, seed, own_key, partner, their_key, kem, entry):
+def _drop(resolve, partner):
+    had = bool(_lines(resolve, PSK_FILE).get(partner) or _lines(resolve, OFFER_FILE).get(partner))
+    _put(resolve, PSK_FILE, partner, None)
+    _put(resolve, OFFER_FILE, partner, None)
+    return had
+
+
+def take(resolve, seed, own_key, partner, their_key, kem, entry, for_us=True):
     """The link's pre-shared key after a partner's card. `entry`: what the card says for this network
-    (card_keys' psk[own link key]), `kem`: the partner's ML-KEM key. Returns (what, why):
-      "confirmed" the card shows the partner holds the key made here: the master renders it from now on
-      "taken"     the card brought a newer key that checks out: both hold it, the master renders it
-      "made"      a new key waits for the partner (this network's card carries it); the master keeps
-                  what it has
-      "same"      both masters render the same key, as the card's check says
+    (card_keys' psk[own link key]), `kem`: the partner's ML-KEM key, `for_us`: the card was written for
+    this network (a plain one says nothing of the partner's keys). Returns (what, why):
+      "confirmed"   the card shows the partner holds the key made here: the master renders it from now on
+      "taken"       the card brought a newer key that checks out: both hold it, the master renders it
       "unconfirmed" this network took the partner's key before; the partner has not seen its card yet
-      "waiting"   a key made here waits for the partner; `why` says why, when it cannot take it
-      "kept"      the card shows no key or an older one (a card from before it?): the master keeps its key
-      "none"      no key on this link, and `why` says why
-    `why`, besides: why a key on the card was not taken. Never fails."""
-    entry = entry if isinstance(entry, dict) else {}
+      "made"        a new key waits for the partner (this network's card carries it); the master keeps
+                    what it has
+      "same"        both masters render the same key, as the card's check says
+      "waiting"     a key made here waits for the partner
+      "kept"        the card shows no key or an older one (a card from before it?): the master keeps its key
+      "dropped"     the partner holds none or another key, and no new one can be made: neither here now
+      "plain"       a plain card from a partner this network holds a key with: nothing is concluded
+      "none"        no key on this link, and `why` says why
+    `why`, besides: why a key on the card was not taken, or no new one made. Never fails."""
+    entry = entry if isinstance(entry, dict) and for_us else {}
     held = _key(_lines(resolve, PSK_FILE).get(partner))      # what the master renders
     offer = _key(_lines(resolve, OFFER_FILE).get(partner))   # made here, not taken yet
+    if not for_us and (held or offer):
+        return "plain", ""
     holds = entry.get("holds") if isinstance(entry.get("holds"), dict) else {}
     theirs = entry.get("offer") if isinstance(entry.get("offer"), dict) else {}
     their_made = int(holds.get("made") or 0)
@@ -807,21 +822,23 @@ def take(resolve, seed, own_key, partner, their_key, kem, entry):
             return "taken", ""
     if held and holds.get("check") == held[2]:
         return "same", why
+    cannot = (why or no_kem) if not kem else ("" if kem_public(seed, resolve) else NO_MLKEM)
     if offer and not kem:
-        return "waiting", no_kem                              # it cannot take the key made here
+        _put(resolve, OFFER_FILE, partner, None)              # it can never take the key made here
+        offer = None
     if offer and their_made <= offer[1]:
         return "waiting", why                                 # it holds none, or an older one: it takes this one
-    if held and not offer and their_made <= held[1]:
+    if held and not offer and their_made <= held[1] and not cannot:
         return "kept", why                                    # a card from before the key, or one that lost it
+    if cannot:
+        # no new key can be made, and the partner holds none or another one: none here either, so that
+        # both masters go without one and the link comes up (a key on one side only holds it down)
+        return ("dropped" if _drop(resolve, partner) else "none"), cannot
     # none here, or it holds a newer key that this network could not take: a new one, newer than all
-    if not kem:
-        return ("kept" if held else "none"), why or no_kem
-    if not kem_public(seed, resolve):
-        return ("kept" if held else "none"), NO_MLKEM
     try:
         secret, ciphertext = encapsulate(resolve, kem)
     except (KiwiError, OSError) as e:
-        return ("kept" if held else "none"), "no key could be made: %s" % e
+        return ("dropped" if _drop(resolve, partner) else "none"), "no key could be made: %s" % e
     key, chk = derive(secret, own_key, their_key, base64.b64decode(ciphertext))
     made = max(int(time.time()), their_made + 1, int(theirs.get("made") or 0) + 1, newest + 1)
     _put(resolve, OFFER_FILE, partner, (key, made, chk, fingerprint(kem), ciphertext))

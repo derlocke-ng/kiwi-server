@@ -174,14 +174,19 @@ not travel at all:
    `secrets/federation/offer`, and the master keeps what it had.
 3. The ciphertext rides that side's answer back, on the card for that partner only. A plain card
    shows nobody who a network is linked with.
-4. The partner takes the key, and its master has it from then on. Its answer shows the check of
-   the key its master has, and the first side moves the key to its master when it sees it.
+4. The partner takes the key, and its master uses it from its next apply. Its answer shows the
+   check of the key its master has, and the first side moves the key to its master when it sees
+   it. The link is down between those two applies; for a first link that answer is a third card.
+   (The taking side could wait too, until the maker's next card shows the key; then the maker
+   would use it first, and one more card would be needed. Someone always uses a new key first.)
 
 ML-KEM never refuses a ciphertext made for another key: it gives other bytes. So a key counts only
 when it was made for the network's ML-KEM key as it is and its check agrees. A newer key replaces an
 older one, never the reverse, so an older card taken again changes nothing. A card says "the same
-key" only when both masters have the same one. Without ML-KEM (OpenSSL older than 3.5) the cards
-work as before and the link has no key. A link made before has none until it is linked again; then
+key" only when both masters have the same one. Cards for one partner name it (`for`); a plain
+card says nothing about the link's key. Without ML-KEM (OpenSSL older than 3.5) the cards work as
+before and the link has no key; when no new key can be made and the partner's card shows none or
+another one, the key is dropped, so both go without and the link comes up. A link made before has none until it is linked again; then
 both masters are applied, and the link is down between the two applies. A wg-easy client without a
 key (made before wg-easy made them) is named at every apply of its master.
 

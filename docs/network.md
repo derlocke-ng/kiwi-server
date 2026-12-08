@@ -609,17 +609,26 @@ kiwi-server federate ~/kiwi/fleet.yaml --accept theirs.card.yaml # and you take 
 The pre-shared key does not travel between two operators. Each card also carries the
 network's ML-KEM-768 public key (a post-quantum key exchange). The side that takes a card makes
 the link's key and puts it on its answer, encrypted so that only the other network can open it.
-Its master keeps what it had until the other network has taken the key, so the link stays up
-meanwhile. That is why the answer goes back: `--accept` writes it every time and says when it
-carries a new key. Each card also says which key its network's master has, so `--accept` tells
-you when both have the same one. A newer key replaces an older one, never the reverse: taking an
-older card again changes nothing.
+Its master keeps what it had until the other network has taken the key. The side that takes the
+key uses it from its master's next apply, so the link is down from that apply until the answer
+has come back, been taken, and the first master was applied too. For a first link that answer
+is a third card. Take the cards on both sides first, then apply both masters.
 
-A card for one partner carries that partner's part only; a plain card shows nobody who your
-network is linked with. `kiwi-server federate FLEET --invite CARD --for PARTNER` writes the card
-for one partner. On the control page, after you took a partner's card, the page offers this
-network's card for that partner. A partner whose kiwi-server is older, or whose OpenSSL is older
-than 3.5, sends a card without the ML-KEM key, and the link then has no pre-shared key.
+`--accept` writes its answer every time, as `<network>-for-<partner>.card.yaml` beside the card
+it took, and says whether the two masters' keys now differ and what to do. A newer key replaces
+an older one, never the reverse: taking an older card again changes nothing.
+
+A card for one partner carries that partner's part only. A plain card shows nobody who your
+network is linked with, and says nothing about the link's key: taken from a linked partner, it
+changes nothing, and `--accept` asks for that partner's card for your network.
+`kiwi-server federate FLEET --invite CARD --for PARTNER` writes the card for one partner. After
+you take a partner's card, the control page offers this network's card for that partner, and the
+app offers to save it.
+
+A partner whose kiwi-server is older, or whose OpenSSL is older than 3.5, sends a card without
+the ML-KEM key, and the link then has no pre-shared key. When one side can no longer make a key
+and the other holds none or another one, the key is dropped on both sides, so the link works
+without one.
 
 ### A partner's certificates on your devices
 

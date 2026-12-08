@@ -1586,7 +1586,8 @@ class Control:
 
     def take_card(self, text, user="admin"):
         """Another network's card, taken (`federate --accept`): it is a partner from now on, and
-        nothing is shared with it yet. Returns what was said, line by line."""
+        nothing is shared with it yet. Returns (what was said, line by line; the partner whose card was
+        taken, for the page to offer this network's card for it, or None)."""
         import shutil
         import tempfile
         from . import federation as fedmod
@@ -1598,14 +1599,14 @@ class Control:
         with self.lock:
             tmp = tempfile.mkdtemp(dir=self.run)
             try:
-                path = os.path.join(tmp, "partner.card.yaml")
+                path = os.path.join(tmp, "pasted.yaml")          # (an answer is <name>-for-<partner>.card.yaml: never this)
                 util.write_text(path, text if text.endswith("\n") else text + "\n", 0o600)
                 r = subprocess.run(list(self.kiwi) + ["federate", self.fleet_path, "--accept", path], capture_output=True, text=True,
                                    stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
                 if r.returncode:
                     raise KiwiError((r.stderr.strip().splitlines() or ["the card was not taken"])[-1].replace("error: ", ""))
                 said = [x.lstrip(": ").strip() for x in r.stdout.splitlines() if x.strip()]
-                self.answer_for = self._answer_for(tmp)
+                answer = self._answer_for(tmp)
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
             self._keep_in_ram(fedmod.FILE)      # a first link made the file: it belongs with the fleet's files, encrypted on disk
@@ -1613,25 +1614,21 @@ class Control:
         self.audit(user, "linked with another network (its card taken)")
         self._gen += 1
         self.fleet_info(fresh=True)
-        return said
-
-    answer_for = None       # the linked network whose card was taken last, when this network's answer carries a key part
+        return said, answer
 
     def _answer_for(self, folder):
-        """The partner this network's answer (written beside the card it took) carries a part of the
-        link's pre-shared key for, or None: the page then offers that card for it."""
+        """The partner the answer written in `folder` (`<name>-for-<partner>.card.yaml`) is for, by the link
+        key its card names (`for`); None when there is none."""
         import glob
         import yaml
         from . import federation as fedmod
-        for path in glob.glob(os.path.join(folder, "*.card.yaml")):
-            if os.path.basename(path) == "partner.card.yaml":
-                continue
+        for path in glob.glob(os.path.join(folder, "*-for-*.card.yaml")):
             try:
-                keys = list((yaml.safe_load(util.read_text(path)) or {}).get("psk") or {})
+                to = (yaml.safe_load(util.read_text(path)) or {}).get("for")
             except (OSError, yaml.YAMLError, AttributeError):
                 continue
             for name, p in fedmod.partners(self.fleet_dir).items():
-                if p.get("public_key") in keys:
+                if to and p.get("public_key") == to:
                     return name
         return None
 

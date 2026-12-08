@@ -6941,39 +6941,48 @@ def _alias_certs(signer, owner, seen, signer_name):
         util.say("%s: no certificate of their own yet; after their first apply, link again for theirs" % ", ".join(later))
 
 
-def _take_psk(fleet, entry, them, theirs, kem, cts):
+def _take_psk(fleet, entry, them, theirs, kem, cts, for_us):
     """The link's pre-shared key after a partner's card (federation.take), said in words: what changed,
-    and what the other side has to do, once."""
+    whether the two masters' keys now differ (the link is down then), and what to do, once."""
+    own = entry["public_key"]
+    e = (cts or {}).get(own) if for_us else None
     try:
-        how, why = fedmod.take(fleet.resolve_path, fleet.seed(), entry["public_key"], them, theirs["public_key"], kem,
-                               (cts or {}).get(entry["public_key"]))
-    except (KiwiError, OSError) as e:          # (take itself never fails; the seed could)
-        how, why = "none", str(e)
-    works = "with the key it has" if fedmod.psks(fleet.resolve_path).get(them) else "without one"
-    if why and how in ("made", "kept", "same"):
+        how, why = fedmod.take(fleet.resolve_path, fleet.seed(), own, them, theirs["public_key"], kem, e, for_us)
+    except (KiwiError, OSError) as err:        # (take itself never fails; the seed could)
+        how, why = "none", str(err)
+    card = "give %s this network's card for it" % them
+    said = {
+        "confirmed": "%s took this network's new pre-shared key for the link" % them,
+        "taken": "%s's card brought a new pre-shared key for the link: this network's master uses it from its next apply" % them,
+        "unconfirmed": "%s has not taken this network's card for it yet" % them,
+        "made": "this network's card for %s now carries a new pre-shared key, encrypted so that only %s can open it "
+                "(ML-KEM-768); this network's master uses it once %s has taken it" % (them, them, them),
+        "same": "%s holds the same pre-shared key for the link as this network" % them,
+        "waiting": "%s has not taken this network's new pre-shared key yet" % them,
+        "kept": "%s's card shows no pre-shared key for the link, or an older one: this network's master keeps its key" % them,
+        "dropped": "the link with %s has no pre-shared key any more: %s holds none or another one, and no new one can be "
+                   "made (%s)" % (them, them, why),
+        "plain": "%s's card is a plain one, not its card for this network: it says nothing of the link's pre-shared key. "
+                 "Ask %s for its card for this network" % (them, them),
+        "none": "the link with %s has no pre-shared key: %s" % (them, why),
+    }[how]
+    if why and how in ("made", "kept", "same", "waiting"):
         util.say("%s's card: %s" % (them, why))
-    if how == "confirmed":
-        util.say("%s took this network's new pre-shared key for the link: it holds once both masters are applied" % them)
-    elif how == "taken":
-        util.say("%s's card brought a new pre-shared key for the link: give %s this network's card (it says this network "
-                 "holds it), and apply both masters once %s has taken it" % (them, them, them))
-    elif how == "made":
-        util.say("this network's card now carries a new pre-shared key for %s, encrypted so that only %s can open it "
-                 "(ML-KEM-768): give %s this network's card. Until %s has taken it, the link works %s"
-                 % (them, them, them, them, works))
-    elif how == "same":
-        util.say("%s holds the same pre-shared key for the link as this network" % them)
-    elif how == "unconfirmed":
-        util.say("%s has not taken this network's card yet: the link's key holds once it has, and both masters are applied" % them)
-    elif how == "waiting" and why:
-        util.say("%s cannot take a pre-shared key (%s): the link works %s" % (them, why, works))
-    elif how == "waiting":
-        util.say("%s has not taken this network's new pre-shared key yet: until it has, the link works %s" % (them, works))
-    elif how == "kept":
-        util.say("%s's card shows no pre-shared key for the link, or an older one (a card from before it?): the link "
-                 "keeps its key" % them)
-    else:
-        util.say("the link with %s has no pre-shared key: %s" % (them, why))
+    util.say(said)
+    if how == "plain":
+        return how
+    mine = fedmod._key(fedmod._lines(fleet.resolve_path, fedmod.PSK_FILE).get(them))
+    mine = mine[2] if mine else None                                    # the check of what this master uses
+    theirs_holds = ((e or {}).get("holds") or {}).get("check") if isinstance(e, dict) else None
+    if mine != theirs_holds:
+        todo = {"kept": "ask %s for its card for this network as it is now" % them,
+                "dropped": "%s, so that it drops its key too, and apply both masters" % card}.get(
+            how, "%s, and apply both masters once %s has taken it" % (card, them))
+        util.say("The two masters' keys for the link differ, so the link is down: %s" % todo)
+    elif how == "confirmed":
+        util.say("Both hold it now: the link holds once both masters are applied")
+    elif not mine:
+        util.say("The link works without a pre-shared key%s" % ("" if how in ("none", "dropped") else " until both hold one: " + card))
     return how
 
 
@@ -7004,7 +7013,7 @@ def cmd_federate(args):
             if them == name:
                 raise KiwiError("%s: the card is of a network called %s, as this one: one of them renames its folder" % (args.accept, them))
             requests = theirs.pop("requests", None) or {}
-            kem, cts = theirs.pop("kem", ""), theirs.pop("psk", None) or {}
+            kem, cts, to = theirs.pop("kem", ""), theirs.pop("psk", None) or {}, theirs.pop("for", None)
             seen = _seen_as(fleet, entry, them, theirs)
             them = fedmod.write(fleet.dir, them, dict(theirs, seen_as=seen))
             _say_seen(them, seen)
@@ -7013,13 +7022,14 @@ def cmd_federate(args):
                      % (them, name, os.path.join(fleet.dir, fedmod.FILE)))
             if requests and (seen or {}).get("domain"):
                 _sign_requests(fleet, name, them, seen["domain"], requests, os.path.dirname(os.path.abspath(args.accept)))
-            _take_psk(fleet, entry, them, theirs, kem, cts)
+            _take_psk(fleet, entry, them, theirs, kem, cts, to == entry["public_key"])
             partner = them
         elif getattr(args, "for_partner", None):
             partner = args.for_partner
             if partner not in fedmod.partners(fleet.dir):
                 raise KiwiError("no linked network called %s (%s)" % (partner, ", ".join(sorted(fedmod.partners(fleet.dir))) or "none"))
-        out = args.invite or os.path.join(os.path.dirname(os.path.abspath(args.accept)), "%s.card.yaml" % name)
+        # an answer for one partner, by its name: never one meant for another
+        out = args.invite or os.path.join(os.path.dirname(os.path.abspath(args.accept)), "%s-for-%s.card.yaml" % (name, partner))
         # written every time, an answer too: one from before could carry a key that is gone
         found = fedmod.partners(fleet.dir)
         keys = fedmod.card_keys(fleet.resolve_path, fleet.seed(), partner,
@@ -7027,8 +7037,8 @@ def cmd_federate(args):
         if not keys.get("kem"):
             util.warn("%s: the card carries no ML-KEM key, so a link made with it has no pre-shared key" % fedmod.NO_MLKEM)
         util.write_text(out, fedmod.card_text(name, entry, _alias_requests(fleet), keys), 0o644)
-        util.say("%s's card: %s. The other network's operator takes it with: kiwi-server federate THEIR-FLEET --accept %s"
-                 % (name, out, os.path.basename(out)))
+        util.say("%s's card%s: %s. The other network's operator takes it with: kiwi-server federate THEIR-FLEET --accept %s"
+                 % (name, " for %s" % partner if partner else "", out, os.path.basename(out)))
         return
     if not args.other:
         raise KiwiError("federate FLEET OTHER-FLEET, or FLEET --invite CARD / FLEET --accept CARD")

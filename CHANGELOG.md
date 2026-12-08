@@ -15,8 +15,13 @@
   network's ML-KEM key as it is and its check agrees (ML-KEM gives other bytes for a ciphertext made for
   another key, it never refuses one). A newer key replaces an older one, never the reverse. `--accept` writes
   its answer every time, says when it carries a new key, and says "the same key" only when both masters have
-  it. A card carries the key part for the one partner it is for (`--invite CARD --for PARTNER`; the control
-  page offers it after taking that partner's card); a plain card shows nobody who a network is linked with.
+  it, and whether the two masters' keys differ (the link is down then) with what to do. The answer is
+  `<network>-for-<partner>.card.yaml`. A card carries the key part for the one partner it is for (`for`;
+  `--invite CARD --for PARTNER`; after taking a partner's card the control page offers it, and the app offers
+  to save it); a plain card shows nobody who a network is linked with and changes nothing about the key. The
+  side that takes a key uses it from its next apply: the link is down until the answer is taken and the other
+  master applied (for a first link, a third card). When no new key can be made and the partner holds none or
+  another one, the key is dropped, so both go without one and the link comes up.
   Without ML-KEM (an older kiwi-server, or OpenSSL older than 3.5, as on Debian 12 and Ubuntu 24.04) the cards
   work as before and the link has no key. A link made before has none until it is linked again. **Update the
   control node's image first**: a control node of an older release renders the master without `fed.psk`

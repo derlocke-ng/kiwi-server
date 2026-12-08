@@ -239,24 +239,25 @@ def store_tile(store, locked):
 
 def home(net):
     ms, locked = net["machines"], net.get("locked")
-    n = numbers(ms)
-    down = n["answers"] and n["online"] < n["hosts"]
-    away = [m["name"] for m in ms if not m["new"] and m["answered"] and m["state"] != "asleep" and not m["ok"]]
-    states = {m["name"]: machtable.state(dict(m, state=m["table_state"])) for m in ms}
+    n, c = numbers(ms), counts(net)
+    by = c["by"]
 
-    def filtered(names):            # a tile leads to the machines its number counts, in the table
-        keys = sorted({states[h] for h in names if h in states})
+    def filtered(keys):             # a tile leads to the machines its number counts, in the table
         return "/machines" + ("?q=" + "+".join("state:%s" % k for k in keys) if keys else "")
     store = store_tile(net.get("store"), locked)
+    others = ", ".join("%d %s" % (x["n"], x["words"]) for x in c["list"] if x["key"] not in ("ok", "warn", "bad", "unlock"))
+    worry = [x for x in ("bad", "warn") if by.get(x)]
     tiles = [
-        {"value": "%d/%d" % (n["online"], n["hosts"]) if n["answers"] else "–", "label": "machines reachable",
-         "level": "bad" if down else None, "go": filtered(away if down else ()),
-         "tip": "The machines" + (" that are unreachable" if down else "")},
+        {"value": "%d/%d" % (c["reachable"], c["total"]) if n["answers"] else "–", "label": "machines reachable",
+         "level": "bad" if by.get("down") else None, "go": filtered(["down"] if by.get("down") else []),
+         "tip": ("Not reachable now: " + others) if others else "The machines"},
         {"value": "%d/%d" % (n["running"], n["expected"]) if n["answers"] else "–", "label": "containers running",
          "level": "bad" if n["running"] < n["expected"] else None, "go": "/services", "tip": "The services"},
-        {"value": str(len(n["attention"])) if n["answers"] else "–", "label": "warnings",
-         "level": "warn" if n["attention"] else "ok" if n["answers"] else None,
-         "go": filtered([h for h, _p in n["attention"]]), "tip": "Machines with warnings"}]
+        {"value": str(by.get("bad", 0) + by.get("warn", 0)) if n["answers"] else "–",
+         "label": ("%d critical · %d with warnings" % (by["bad"], by["warn"]) if by.get("bad") and by.get("warn")
+                   else "critical" if by.get("bad") else "with warnings" if by.get("warn") else "warnings"),
+         "level": "bad" if by.get("bad") else "warn" if by.get("warn") else "ok" if n["answers"] else None,
+         "go": filtered(worry), "tip": "Machines with problems"}]
     if n["backup"]:
         tiles.append({"value": n["backup"][0], "label": n["backup"][1], "level": n["backup"][2], "go": "/backups", "tip": "Backups"})
     if net.get("device_count") is not None:
@@ -335,21 +336,24 @@ def summary(net, n):
     """Home's first line: how the network is, in one sentence (the control page's banner, now Kiwi Server's too)."""
     ms = [m for m in net["machines"] if not m["standby_of"]]
     running = [m for m in ms if m["phase"] not in FRESH + ("invalid",)]
-    bad = [m for m in ms if m["state"] in ("bad", "down")]
-    warn = [m for m in ms if m["state"] == "warn"]
+    c = counts(net)
+    by, total = c["by"], c["total"]
+    bad, warn = by.get("bad", 0) + by.get("down", 0), by.get("warn", 0)
     silent = net.get("silent") or []
     if ms and not running:
         text, level = "Your network is made. Now its machines, one after the other.", "ok"
     elif net.get("polling") or not net.get("checked"):
         text, level = "Checking your machines… this takes a minute.", "dim"
     elif bad:
-        text, level = "%d of %d machines %s critical or unreachable" % (len(bad), len(ms), "is" if len(bad) == 1 else "are"), "bad"
+        text, level = "%d of %d machines %s critical or unreachable" % (bad, total, "is" if bad == 1 else "are"), "bad"
     elif silent:
         text, level = "%d %s unreachable" % (len(silent), "service is" if len(silent) == 1 else "services are"), "bad"
     elif warn:
-        text, level = "Everything runs. %d %s." % (len(warn), "machine has a warning" if len(warn) == 1 else "machines have warnings"), "warn"
-    else:
-        text, level = "All %d machines are OK" % len(ms), "ok"
+        text, level = "Everything runs. %d %s." % (warn, "machine has a warning" if warn == 1 else "machines have warnings"), "warn"
+    elif by.get("ok", 0) == total:
+        text, level = "All %d machines are OK" % total, "ok"
+    else:                           # (nothing wrong, and some not answering for a reason: suspended, not installed …)
+        text, level = "Nothing is wrong. %s." % ", ".join("%d %s" % (x["n"], x["words"]) for x in c["list"]).capitalize(), "ok"
     icon = {"ok": "emblem-ok-symbolic", "bad": "dialog-warning-symbolic", "warn": "dialog-warning-symbolic"}.get(level, "view-refresh-symbolic")
     return group("", [row(text, icon=[icon, level, ""], lines=0, mark=("summary", level))])
 
@@ -522,19 +526,34 @@ def machine_cells(m, net, now, masters):
             "use": use, "backup": backup, "applied": "%s ago" % short(now - m["applied"]) if m["applied"] else "–"}
 
 
+def table_input(net):
+    """The machines as machtable.table takes them: the Machines table's rows and every count of machines by state."""
+    locked = net.get("locked")
+    ranges = machtable.mesh_of(machtable.masters_in_use(net.get("info") or {}))
+    return [{"name": m["name"], "role": m["role"], "standby_of": m["standby_of"], "mesh": ranges.get(m["name"], ""),
+             "kind": machtable.kind(m["role"], m["standby_of"]), "site": m["site"], "modules": m["modules"],
+             "phase": m["phase"], "stage": m["stage"], "state": "unknown" if locked else m["table_state"],
+             "locked": m["locked"], "facts": {} if locked else m["facts"], "applied": m["applied"],
+             "waiting": m.get("waiting"), "x": m} for m in net["machines"]]
+
+
+def counts(net):
+    """The machines by state, once for every summary that counts them (the UX review of 8 Dec 2026: Home's tiles, its
+    first line, the sidebar's foot and Machines' counts said four different numbers): machtable's states (Critical,
+    Unreachable, Waiting for unlock, Warning, Being installed, Not installed, Pending, Suspended, OK) over what the
+    Machines table lists. {total, by: {state: n}, list: [{key, words, n, level}], reachable}."""
+    t = machtable.table(table_input(net), "", net.get("titles") or {})
+    by = {c["key"]: c["n"] for c in t["counts"]}
+    return {"total": t["all"], "by": by, "list": [] if net.get("locked") else t["counts"],
+            "reachable": sum(by.get(k, 0) for k in ("ok", "warn", "bad", "unlock"))}
+
+
 def machines(net, q="", now=None):
     """Machines: the counts (each a filter), the filter, what to do for every machine, the bar for the ticked ones, and
     the table: the masters, then each site with its machines and the people's desktops that stand there (machtable)."""
     now = now or time.time()
     locked = net.get("locked")
-    ranges = machtable.mesh_of(machtable.masters_in_use(net.get("info") or {}))
-    ms = []
-    for m in net["machines"]:
-        ms.append({"name": m["name"], "role": m["role"], "standby_of": m["standby_of"], "mesh": ranges.get(m["name"], ""),
-                   "kind": machtable.kind(m["role"], m["standby_of"]), "site": m["site"], "modules": m["modules"],
-                   "phase": m["phase"], "stage": m["stage"], "state": "unknown" if locked else m["table_state"],
-                   "locked": m["locked"], "facts": {} if locked else m["facts"], "applied": m["applied"],
-                   "waiting": m.get("waiting"), "x": m})
+    ms = table_input(net)
     desks = [dict(d) for d in net.get("desktops") or []]
     machtable.where(ms, desks)
     t = machtable.table(ms, q, net.get("titles") or {}, desks)
@@ -1249,9 +1268,8 @@ def sidebar(net):
     """The areas (areas.NAV without Help: Help is in the main menu, as in Kiwi Server), the machines by their state at
     the foot (a line leads to them), and the secret store's line with its one button."""
     ms, locked = net["machines"], net.get("locked")
-    counts = [] if locked else machtable.table([dict(m, state=m["table_state"], kind=machtable.kind(m["role"], m["standby_of"]),
-                                                     mesh="", facts={} if locked else m["facts"]) for m in ms
-                                                if not m["standby_of"]])["counts"]
+    c = counts(net)                     # (the same numbers as Home's and Machines')
+    states, total = c["list"], c["total"]
     s = net.get("store") or {}
     if not s:
         store = None
@@ -1262,13 +1280,13 @@ def sidebar(net):
     else:
         store = {"icon": "open", "words": "Secret store open", "tip": s.get("detail") or "",
                  "button": button("Close", "store", "flat")}
-    own = [m for m in ms if not m["standby_of"]]
-    attention = 0 if locked else len(numbers(ms)["attention"])
+    attention = 0 if locked else sum(c["by"].get(k, 0) for k in ("bad", "down", "warn"))   # (machines, as the tiles count)
     return {"areas": [(k, t, pic, g) for k, t, pic, g in areas.keys() if k != "help"],
             # beside Home the warnings as a pill, beside Machines how many there are (Kiwi Server's)
-            "counts": {"home": ("pill", attention) if attention else None, "machines": ("n", len(own)) if own else None},
+            "counts": {"home": ("pill", attention) if attention else None,
+                       "machines": ("n", total) if total else None},
             "states": [{"dot": {"unlock": "warn", "installing": "new"}.get(c["key"], c["key"]), "words": c["words"],
-                        "n": c["n"], "go": "/machines?q=state:%s" % c["key"]} for c in counts],
+                        "n": c["n"], "go": "/machines?q=state:%s" % c["key"]} for c in states],
             "store": store}
 
 

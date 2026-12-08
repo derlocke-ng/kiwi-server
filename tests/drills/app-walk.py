@@ -591,14 +591,17 @@ def script(win):
         yield from settled(500)
         tiles = {next((c.get_label() for c in walk(b) if isinstance(c, Gtk.Label) and "dim-label" in c.get_css_classes()), ""): b
                  for b in walk(win.fleet_column.widget) if isinstance(b, Gtk.Button) and "ks-tile-button" in b.get_css_classes()}
-        if not {"machines reachable", "containers running", "warnings"} <= set(tiles):
+        # (the third tile counts the machines that are critical or have warnings, by their state as every count does: the
+        # UX review of 8 Dec 2026; its words say which: "with warnings", "critical", "1 critical · 2 with warnings")
+        worry = next((w for w in tiles if "warning" in w or "critical" in w), "warnings")
+        if not {"machines reachable", "containers running", worry} <= set(tiles):
             raise RuntimeError("Home's tiles to click: %s" % sorted(tiles))
-        tiles["warnings"].emit("clicked")
+        tiles[worry].emit("clicked")
         yield from settled(500)
         shown = [x.get_label() for x in walk(win.m_body.widget) if isinstance(x, Gtk.Label) and "heading" in x.get_css_classes()]
         # (the filter is made from the states the counted machines are in: quince and lime want a look, medlar is down)
-        if win.current_scope != ":machines" or win.m_filter.get_text() != "state:down state:warn" or "medlar" not in shown \
-                or "papaya" in shown:
+        want, there, away = ("state:down state:warn", "medlar", "papaya") if gui.CLASSIC_UI else ("state:warn", "quince", "medlar")
+        if win.current_scope != ":machines" or win.m_filter.get_text() != want or there not in shown or away in shown:
             raise RuntimeError("the tile 'warnings' leads to %r, filter %r, machines %s"
                                % (win.current_scope, win.m_filter.get_text(), shown))
         win.m_filter.set_text("")

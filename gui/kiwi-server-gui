@@ -4516,6 +4516,13 @@ class AreaRow(Gtk.ListBoxRow):
 
     def update(self):
         win = self.win
+        if not CLASSIC_UI and self.key in ("machines", "home"):     # (kiwiserver.ui.sidebar: the same numbers as the page's)
+            what = uimod.sidebar(win.ui_net())["counts"].get(self.key) if win.doc.path else None
+            if self.key == "machines":
+                self.badge.set_child(Gtk.Label(label=str(what[1]), css_classes=["dim-label", "caption"]) if what else None)
+            else:
+                self.badge.set_child(pill(str(what[1]), "warn", "%d machines want a look" % what[1]) if what else None)
+            return
         if self.key == "machines":
             n = len(win.doc.hosts())
             self.badge.set_child(Gtk.Label(label=str(n), css_classes=["dim-label", "caption"]) if n else None)
@@ -7979,7 +7986,8 @@ class Window(Adw.ApplicationWindow):
         while child is not None:
             self.side_counts.remove(child)
             child = self.side_counts.get_first_child()
-        counts = [] if self.locked() or not self.doc.path else machtable.table(self.table_machines())["counts"]
+        counts = [] if self.locked() or not self.doc.path else machtable.table(self.table_machines())["counts"] if CLASSIC_UI \
+            else uimod.counts(self.ui_net())["list"]        # (the same numbers as Home's, the page's and Machines')
         # (a large network has up to nine states: in two columns then, or the block covers the last areas)
         grid = Gtk.Grid(column_spacing=14, row_spacing=2, column_homogeneous=True)
         wide = 2 if len(counts) > 4 else 1

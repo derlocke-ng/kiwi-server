@@ -133,10 +133,19 @@ def places():
 class PlacesTest(unittest.TestCase):
     def test_home_says_what_kiwi_server_says(self):
         place = ui.home(made_up_net(checked=1))
-        self.assertEqual(place["parts"][0]["rows"][0]["title"], "1 of 8 machines is critical or unreachable")    # the banner
+        self.assertEqual(place["parts"][0]["rows"][0]["title"], "1 of 9 machines is critical or unreachable")    # the banner
         tiles = place["parts"][1]["tiles"]
         self.assertEqual([(t["value"], t["label"]) for t in tiles][:3],
-                         [("6/7", "machines reachable"), ("49/49", "containers running"), ("3", "warnings")])
+                         [("7/9", "machines reachable"), ("49/49", "containers running"), ("2", "with warnings")])
+        # one count of the machines by state for every summary (the UX review of 8 Dec 2026): the banner, the tiles, the
+        # sidebar's foot and the Machines table say the same numbers
+        net = made_up_net(checked=1)
+        side = {x["words"]: x["n"] for x in ui.sidebar(net)["states"]}
+        table = ui.machines(net)["parts"][0]["counts"]
+        self.assertEqual(table[0]["label"], "%d machines" % sum(side.values()))
+        self.assertEqual({c["label"].split(" ", 1)[1]: int(c["label"].split(" ")[0]) for c in table[1:]}, side)
+        self.assertEqual(ui.sidebar(net)["counts"]["machines"], ("n", sum(side.values())))
+        self.assertEqual(tiles[2]["value"], str(side.get("warnings", 0) + side.get("critical", 0)))
         groups = [p.get("title") for p in place["parts"] if p["kind"] == "group"]
         self.assertEqual(groups, ["", "This controller is not on your VPN yet", "Incident", "Problems", "Network", "Shortcuts"])
         # the devices on the VPN a tile, the services that do not answer a group (the page's notices said them)
@@ -145,7 +154,7 @@ class PlacesTest(unittest.TestCase):
         self.assertIn(("3", "devices on your VPN"), [(t["value"], t["label"]) for t in more["parts"][1]["tiles"]])
         down = next(p for p in more["parts"] if p.get("title") == "Services down")
         self.assertEqual([b["do"] for b in down["rows"][0]["buttons"]], ["/hosts/papaya"])
-        self.assertEqual(more["parts"][0]["rows"][0]["title"], "1 of 8 machines is critical or unreachable")
+        self.assertEqual(more["parts"][0]["rows"][0]["title"], "1 of 9 machines is critical or unreachable")
         self.assertEqual(ui.home(made_up_net())["parts"][0]["rows"][0]["title"], "Checking your machines… this takes a minute.")
         problems = next(p for p in place["parts"] if p.get("title") == "Problems")
         self.assertEqual([r["title"] for r in problems["rows"]], ["quince", "medlar", "lime"])
@@ -404,6 +413,12 @@ class PlacesTest(unittest.TestCase):
         self.assertNotIn("This controller is not on your VPN yet", html)        # Kiwi Server's own
         self.assertIn("<!--notices-->", html)
         self.assertEqual(html.count('class="adw-row'), len(re.findall(r'class="adw-row[ "]', html)))
+        # the page asks with its own alert dialog, as Kiwi Server (heading, body, the verb; red where it removes)
+        ctl = str(uihtml.draw(ui.controllers(made_up_net(side="page"))["parts"], Ctx()))
+        self.assertNotIn("confirm(", html + ctl)
+        self.assertIn('data-ask="[&quot;Remove office-laptop?&quot;, &quot;It can no longer open the secret store.&quot;, '
+                      '&quot;Remove&quot;, true]"', ctl)
+        self.assertIn('<dialog id="adw-alert"', uihtml.ALERT)
         # libadwaita's button measures in the page's CSS: 34 px high, 5 px 10 px, 9 px corners, bold
         self.assertIn("min-height:34px;padding:5px 10px;border:0;border-radius:9px", uihtml.CSS)
 

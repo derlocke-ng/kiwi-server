@@ -9,6 +9,7 @@
 # OUT/page/       the control page (tests/drills/shared-ui-files.py in the control image, no network; Chromium, no network)
 # OUT/page-classic the page before (its own templates)
 # OUT/page-whole/ the long places of the page whole (Controllers, Machines), beside Kiwi Server's *-whole pictures
+# OUT/page-phone/ the page at a phone's width (390 px)
 # OUT/side/       NN-PLACE.png: Kiwi Server left, the page right, both 1280 px wide and as high as the window
 # OUT/crops/      the same rectangles of both at 1:1: the sidebar's head and foot, a row with its button, tiles, the hero
 #
@@ -63,6 +64,8 @@ mv "$work/html/"*-page-*.html "$work/page/"
 # (as high as Kiwi Server's window: the sidebar's foot stands at the window's foot)
 KIWI_SHOTS_MIN=860 "$here/add-shots.sh" "$work/page" "$out/page" $size >/dev/null
 KIWI_SHOTS_MIN=860 "$here/add-shots.sh" "$work/page-classic" "$out/page-classic" $size >/dev/null
+# the page at a phone's width too (Kiwi Server has no phone)
+"$here/add-shots.sh" "$work/page" "$out/page-phone" 390x844 >/dev/null
 # the long places whole, to lie beside Kiwi Server's whole pictures (*-whole.png)
 mkdir -p "$work/whole"
 cp "$work/page/02-page-controllers.html" "$work/page/07-page-machines.html" "$work/page/08-page-services.html" \

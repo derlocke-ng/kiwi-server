@@ -12433,6 +12433,39 @@ class TestOpened(unittest.TestCase):
         self.assertIn("_kiwi-share.$pd", facts.PROBE)                 # asked through the master's own DNS, over the link
         self.assertIn("_kiwi-master.$pd", facts.PROBE)
 
+    def test_what_a_linked_network_shares_comes_in_rows_like_our_own(self):
+        """web.shared_with_us: per linked network the services its DNS says it shares with this one, under the
+        name they have here; whether one works only where this network's own checks know it."""
+        from kiwiserver import facts, web
+        now = time.time()
+        said = facts.parse("opened=kiwi2 cloud.papaya lychee papaya:22 vault.papaya Evil.com/x <b> a..b \n"
+                           "opened=gate-b git.damson \nopened=quiet \nopened=stranger cloud.fig \n")
+        hosts = [{"host": "sorbet", "facts": said}, {"host": "papaya", "facts": {}}]
+        linked = [{"name": "kiwi2", "domain": "internal", "reach": ["photos.lime"]},
+                  {"name": "gate-b", "domain": "gate-b.home", "reach": []},           # translated: its name here
+                  {"name": "quiet", "domain": "quiet", "reach": ["lime"]}]
+        today = time.strftime("%Y-%m-%d", time.localtime(now))
+        state = {"services": [{"site": "vault.papaya.internal", "ok": True, "since": now - 600}],
+                 "days": {"vault.papaya.internal": {today: [4, 3, 400, 3]}}}
+        cas = {"kiwi2": {"offered": True, "pem": "PEM-KIWI2"}, "gate-b": {"offered": False, "pem": ""}}
+        out = web.shared_with_us(linked, hosts, state, now, cas)
+        self.assertEqual([n["network"] for n in out], ["kiwi2", "gate-b", "quiet"])
+        k2, gate, quiet = out
+        self.assertEqual([s["site"] for s in k2["services"]], ["cloud.papaya.internal", "vault.papaya.internal"])
+        files, vault = k2["services"]
+        self.assertEqual((files["label"], files["android"], files["ok"], files["uptime"], files["ms"]),
+                         ("Files (Nextcloud)", "com.nextcloud.client", None, None, None))       # not checked here
+        self.assertEqual((vault["label"], vault["ok"], vault["uptime"], vault["ms"]), ("Passwords (Vaultwarden)", True, 75.0, 133))
+        self.assertTrue(files["about"])
+        self.assertEqual((k2["domain"], k2["ca"]), ("internal", "PEM-KIWI2"))
+        self.assertEqual(([s["site"] for s in gate["services"]], gate["services"][0]["label"], gate["ca"]),
+                         (["git.damson.gate-b.home"], "Git (Forgejo)", None))                    # its CA not offered
+        self.assertEqual((quiet["services"], quiet["ca"]), ([], None))                           # it did not say
+        text = json.dumps(out)
+        for never in ("stranger", "cloud.fig", "photos.lime", "lychee.internal", "evil", "<b>"):   # ours to them, unlinked, bad names
+            self.assertNotIn(never, text)
+        self.assertEqual(web.shared_with_us([], hosts, state, now, cas), [])
+
 
 class TestPicture(unittest.TestCase):
     """Where things stand in the picture of the network (picture.layout): the page and the app draw it."""
@@ -15697,6 +15730,56 @@ class TestWeb(WebBase):
         self.assertIn("It does not answer at cloud.papaya.home", body)
         self.assertIn('href="/status">What everyone sees: the status page</a>', body)
         self.assertIn("Send a test message", self.ask("/settings")[1])
+
+    def test_what_a_linked_network_shares_is_in_the_registry_and_on_the_status_page(self):
+        """The owner, 8 Dec 2026: services a linked network shares with us show in Kiwi like our own, under
+        its name. The names come from what its DNS told our master; its CA only where our devices may import it."""
+        now = time.time()
+        os.makedirs(self.c.dir, exist_ok=True)
+        util.write_text(self.c.health_file, json.dumps({"checked": now - 60, "machines": {"on": 1, "of": 1}, "services": [
+            {"site": "cloud.papaya.kiwi", "label": "Files (Nextcloud)", "host": "papaya", "admin": False, "ok": True,
+             "since": now - 600}]}))
+        self.assertEqual(json.loads(self.ask("/api/registry")[1])["linked"], [])     # locked: no linked network known
+        self.ask("/login", {"password": self.PW})
+        self.wait_look()
+        here = os.path.dirname(self.f.path)
+        pems = {}
+        for name, limit in (("kiwi2", ["internal"]), ("wide", [])):     # wide's CA could sign any name
+            _k, pem = certs.ensure_ca(os.path.join(self.tmp, "ca-" + name), name_constraints=limit)
+            pems[name] = util.read_text(pem)
+        write(os.path.join(here, "federation.yaml"), yaml.safe_dump({
+            "kiwi2": {"endpoint": "198.51.100.9", "public_key": "cGFydG5lci1wdWJsaWMta2V5LW5vdC1yZWFsLTAwMDA9",
+                      "mesh": "10.10.0.0/16", "domain": "internal", "share": ["vault.papaya"], "ca": pems["kiwi2"]},
+            "wide": {"endpoint": "198.51.100.10", "public_key": "d2lkZS1wdWJsaWMta2V5LW5vdC1yZWFsLTAwMDAwMDA9",
+                     "mesh": "10.11.0.0/16", "domain": "wide", "ca": pems["wide"]}}))
+        util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"domain": "kiwi", "hosts": [
+            {"name": "papaya", "hostname": "papaya.kiwi", "role": "node", "modules": [], "sites": ["cloud.papaya.kiwi"], "phase": "applied"}],
+            "linked": [{"name": "kiwi2", "mesh": "10.10.0.0/16", "domain": "internal", "reach": ["vault.papaya"]},
+                       {"name": "wide", "mesh": "10.11.0.0/16", "domain": "wide", "reach": []}]}))
+        util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": now, "hosts": [
+            {"host": "sorbet", "state": "ok", "facts": {"opened": {"kiwi2": ["cloud.papaya", "lychee", "papaya:22"], "wide": [],
+                                                                   "stranger": ["git.fig"]}}},
+            {"host": "papaya", "state": "ok", "facts": {}}]}))
+        reg = json.loads(self.ask("/api/registry")[1])
+        self.assertEqual([n["network"] for n in reg["linked"]], ["kiwi2", "wide"])
+        k2, wide = reg["linked"]
+        self.assertEqual(k2["services"], [{"label": "Files (Nextcloud)", "about": "Your files, calendars and contacts, on every device",
+                                           "url": "https://cloud.papaya.internal/", "ok": None, "uptime": None, "onion": "",
+                                           "android": "com.nextcloud.client"}])     # not the machine, the port, or what we share
+        self.assertEqual(set(k2["services"][0]), set(reg["services"][0]))           # the fields of our own
+        self.assertEqual((k2["domain"], k2["ca"]), ("internal", pems["kiwi2"]))     # its own CA, limited to .internal
+        self.assertEqual((wide["services"], wide["ca"]), ([], None))                # shares nothing; its CA is not offered
+        self.assertNotIn("stranger", json.dumps(reg))
+        self.assertEqual(json.loads(self.ask("/api/v1/registry")[1])["linked"], reg["linked"])
+        self.assertEqual(json.loads(self.ask("/api/registry?machine=papaya")[1])["linked"], [])
+        self.assertEqual(json.loads(self.ask("/api/registry/public")[1])["linked"], [])
+        body = self.ask("/status")[1]
+        for words in ("Shared by kiwi2", "What kiwi2, a linked network, shares with this one.", "https://cloud.papaya.internal",
+                      "not checked here"):
+            self.assertIn(words, body)
+        self.assertNotIn("Shared by wide", body)
+        for path in ("/status?machine=papaya", "/status/public"):
+            self.assertNotIn("Shared by", self.ask(path)[1])
 
     def test_the_documents_for_audits_are_a_zip_from_settings(self):
         """Settings for every machine, "Documents for audits": a language and Download give a zip of

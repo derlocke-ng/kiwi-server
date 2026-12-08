@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 778" role="img" aria-labelledby="s2-t s2-d">
-<title id="s2-t">A home with a gateway</title>
-<desc id="s2-d">A home LAN with three nodes behind one rented master. lime, a small board with the gateway preset, is the ad blocker, DNS server and gateway of the LAN, so a TV and guests' phones use the VPN without an app. papaya runs the services. lychee stores papaya's backups, sent every night across the LAN.</desc>
+<title id="s2-t">A home with a gateway node</title>
+<desc id="s2-d">A home LAN with three nodes behind one rented master. lime, a small board with the gateway preset, is the gateway node: the DNS server (Pi-hole), which also blocks ads, and the default gateway of the LAN, so a TV and guests' phones use the VPN without a VPN app. papaya runs the apps. lychee stores papaya's backups, sent every night across the LAN.</desc>
 <style>
 text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Cantarell,"Helvetica Neue",Arial,sans-serif;fill:#1e281b}
 .panel{fill:#fafbf7;stroke:#d3d9cd;stroke-width:1.5}
@@ -35,17 +35,17 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Ca
 <marker id="s2-ak" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2b3628"/></marker>
 </defs>
 <rect class="panel" x="1" y="1" width="958" height="776" rx="16"/>
-<text class="ttl" x="32" y="48">A home with a gateway</text>
-<text class="sub" x="32" y="73">A small board makes the whole home LAN part of the network: its ad blocker, its DNS and its way out.</text>
+<text class="ttl" x="32" y="48">A home with a gateway node</text>
+<text class="sub" x="32" y="73">A small board brings the whole home LAN into the network: its DNS server (Pi-hole), which also blocks ads, and its default gateway.</text>
 
 <!-- regions -->
 <rect class="hst" x="258" y="98" width="380" height="182" rx="12"/>
-<text class="rl" x="276" y="122">A RENTED SERVER AT A HOSTER</text>
+<text class="rl" x="276" y="122">A RENTED SERVER AT A HOSTING PROVIDER</text>
 <rect class="inet" x="696" y="112" width="236" height="96" rx="12"/>
 <text class="rl" x="714" y="136">INTERNET</text>
-<text class="d" x="714" y="160">The home's traffic comes</text>
-<text class="d" x="714" y="178">out here, at the master's</text>
-<text class="d" x="714" y="196">address or Mullvad's.</text>
+<text class="d" x="714" y="160">The home's traffic exits</text>
+<text class="d" x="714" y="178">here, at the master's public</text>
+<text class="d" x="714" y="196">IP address or Mullvad's.</text>
 <rect class="reg" x="24" y="330" width="912" height="392" rx="12"/>
 <text class="rl" x="42" y="354">HOME LAN · 192.168.1.0/24</text>
 
@@ -60,7 +60,7 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Ca
 <!-- master -->
 <rect class="ms" x="276" y="134" width="344" height="130" rx="10"/>
 <text class="b w" x="294" y="160">sorbet · master</text>
-<text class="wd" x="294" y="184">WireGuard server: every node opens its</text>
+<text class="wd" x="294" y="184">VPN server: every node opens its</text>
 <text class="wd" x="294" y="201">own tunnel to it.</text>
 <text class="wd" x="294" y="222">Pi-hole for the whole network.</text>
 <text class="wd" x="294" y="243">The exit to the Internet.</text>
@@ -74,23 +74,23 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Ca
 <text class="b" x="60" y="418">lime · node</text>
 <rect class="tag" x="160" y="404" width="64" height="20" rx="10"/><text class="tg" x="171" y="418">gateway</text>
 <text class="d" x="60" y="440">A small arm64 board.</text>
-<text class="d" x="60" y="462">Pi-hole: the ad blocker and DNS server</text>
-<text class="d" x="60" y="480">of the LAN. It asks the master's Pi-hole</text>
-<text class="d" x="60" y="498">first, Quad9 only while it is unreachable.</text>
+<text class="d" x="60" y="462">DNS server (Pi-hole) of the LAN; it also</text>
+<text class="d" x="60" y="480">blocks ads. It asks the master's Pi-hole</text>
+<text class="d" x="60" y="498">first, a public resolver while it is unreachable.</text>
 <text class="d" x="60" y="520">Routes the LAN's Internet traffic</text>
 <text class="d" x="60" y="538">through its own tunnel.</text>
-<text class="d" x="60" y="560">Download station (Transmission,</text>
+<text class="d" x="60" y="560">Downloads (Transmission,</text>
 <text class="d" x="60" y="578">JDownloader): no Internet without VPN.</text>
 
 <!-- papaya -->
 <rect class="nd" x="356" y="392" width="282" height="208" rx="10"/>
 <text class="b" x="374" y="418">papaya · node</text>
-<text class="d" x="374" y="440">The services and their data.</text>
+<text class="d" x="374" y="440">The apps and their data.</text>
 <text class="c" x="374" y="466">cloud.papaya.home</text><text class="d" x="550" y="466">Nextcloud</text>
 <text class="c" x="374" y="488">immich.papaya.home</text><text class="d" x="550" y="488">Immich</text>
 <text class="c" x="374" y="510">paperless.papaya.home</text><text class="d" x="550" y="510">Paperless</text>
 <text class="c" x="374" y="532">vault.papaya.home</text><text class="d" x="550" y="532">Vaultwarden</text>
-<text class="d" x="374" y="566">backup module: sends its data to</text>
+<text class="d" x="374" y="566">backup app: sends its data to</text>
 <text class="d" x="374" y="584">lychee, encrypted with restic.</text>
 
 <!-- lychee -->
@@ -102,14 +102,14 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Ca
 <text class="d" x="688" y="490">Keeps papaya's snapshots.</text>
 <text class="d" x="688" y="512">A machine can add to its backups,</text>
 <text class="d" x="688" y="530">not delete them. Old snapshots are</text>
-<text class="d" x="688" y="548">pruned from the computer that holds</text>
-<text class="d" x="688" y="566">the keys.</text>
+<text class="d" x="688" y="548">pruned from a controller, which</text>
+<text class="d" x="688" y="566">holds the secret store.</text>
 
 <!-- devices on the LAN -->
 <rect class="dv" x="42" y="630" width="76" height="40" rx="18"/><text class="d" x="80" y="655" text-anchor="middle">TV</text>
 <rect class="dv" x="126" y="630" width="114" height="40" rx="18"/><text class="d" x="183" y="655" text-anchor="middle">guest's phone</text>
 <rect class="dv" x="248" y="630" width="76" height="40" rx="18"/><text class="d" x="286" y="655" text-anchor="middle">laptop</text>
-<text class="d" x="48" y="694">DNS server and gateway: lime. Set once in the router's DHCP.</text>
+<text class="d" x="48" y="694">DNS server and default gateway: lime. Set once in the router's DHCP.</text>
 <text class="d" x="48" y="711">No VPN app on these devices.</text>
 
 <!-- line labels -->

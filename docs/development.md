@@ -22,7 +22,7 @@ bash tests/cli.sh
 ```
 
 What the suite cannot prove is a machine that boots, installs and runs a
-stack. [Testing on real hardware](testing-hardware.md) is the runbook for
+stack. [Testing on real hardware](testing-hardware.md) is the checklist for
 that; the drills are in
 [tests/drills/](https://github.com/derlocke-ng/kiwi-server/tree/main/tests/drills).
 
@@ -31,7 +31,7 @@ that; the drills are in
 The renderer and the machine side are repositories of their own:
 
 - [kiwi-modules](https://github.com/derlocke-ng/kiwi-modules) renders one
-  machine's stack from a machine file without a fleet.
+  machine's stack from a machine file without a fleet file.
 - [kiwi-stack](https://github.com/derlocke-ng/kiwi-stack) applies such a
   bundle (`sudo kiwi-stack apply DIR`).
 
@@ -40,10 +40,11 @@ This tree carries both as vendored copies pinned by release in `VENDORED`
 tree's, byte for byte (`tests/golden`). A change to them is made there,
 released by tag, and vendored here with `tools/vendor.sh`.
 
-The desktop app uses the kit of
-[kiwi-template](https://github.com/derlocke-ng/kiwi-template) (the parts every
-Kiwi app shares: window, header, job strip) the same way: a copy in `gui/kit/`,
-pinned as `kiwi-template=vX.Y.Z` in `VENDORED`. It is never edited here.
+Kiwi Server, the desktop app, uses the kit of
+[kiwi-template](https://github.com/derlocke-ng/kiwi-template) (the window,
+header and job strip that the GTK apps of Kiwi Network share) the same way: a
+copy in `gui/kit/`, pinned as `kiwi-template=vX.Y.Z` in `VENDORED`. It is never
+edited here.
 
 ## Releases
 

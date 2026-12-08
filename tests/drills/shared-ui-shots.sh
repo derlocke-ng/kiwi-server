@@ -86,8 +86,11 @@ for n, (a, b) in enumerate(PAIRS, 1):
         print("shared-ui-shots: no pair for", a)
         continue
     left, right = Image.open(pa).convert("RGB"), Image.open(pb).convert("RGB")
-    if a.endswith("-whole"):        # (a place as a whole: the page's content beside it, without its sidebar)
+    if a.endswith("-whole"):        # (a place as a whole: the page's content beside it, without its sidebar, cut below its end)
         right = right.crop((340, 0, right.size[0], right.size[1]))
+        bg, px = right.getpixel((right.size[0] - 3, right.size[1] - 3)), right.load()
+        last = next((y for y in range(right.size[1] - 1, -1, -1) if any(px[x, y] != bg for x in range(0, right.size[0] - 10, 3))), 0)
+        right = right.crop((0, 0, right.size[0], min(right.size[1], last + 30)))
     h = max(left.size[1], right.size[1]) if a.endswith("-whole") else left.size[1]
     right = right.crop((0, 0, right.size[0], h))
     sheet = Image.new("RGB", (left.size[0] + right.size[0] + 24, h + 30), "white")

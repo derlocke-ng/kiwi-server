@@ -406,7 +406,7 @@ details.adw-fold>summary>.arrow{margin:0 -2px 0 -4px}details.adw-fold[open]>summ
 text-decoration:none;font-weight:700}.adw-vs a:hover{background:color-mix(in srgb,currentColor 7%,transparent)}
 .adw-vs a.on{background:color-mix(in srgb,currentColor 10%,transparent)}.adw-vs .ico{width:16px;height:16px}
 /* the "?" of a group, and a row's ⋮: popovers */
-details.adw-help,details.adw-menu{position:relative;display:inline-block;margin:0}
+details.adw-help,details.adw-menu{position:relative;display:inline-flex;margin:0}
 details.adw-help>summary,details.adw-menu>summary{list-style:none;width:34px;height:34px;min-height:34px}
 details.adw-help>summary{width:22px;height:22px;min-height:22px;min-width:22px;font-weight:700}
 details.adw-help>summary::-webkit-details-marker,details.adw-menu>summary::-webkit-details-marker{display:none}

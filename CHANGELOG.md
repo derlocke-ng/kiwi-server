@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **One definition of a place, drawn by Kiwi Server and by the control page** (a prototype; the owner, 8 Dec 2026:
+  "it still differs a lot", then "like i prefer the gtk gui"). `lib/kiwiserver/ui.py` says Home, Controllers and a
+  machine's Overview once: their groups, rows, buttons, tiles and the machine's header, in Kiwi Server's words and
+  order, with Find (Ctrl+K), the main menu and the sidebar's foot. Kiwi Server draws them with libadwaita's widgets as
+  before (its pictures are the same pixel for pixel; `KIWI_UI=classic` draws them with the old code); the control
+  page draws them with `KIWI_UI=shared` as HTML in libadwaita's own measures (its 1.10 stylesheet: buttons, rows,
+  groups, the sidebar, the header bar), with Kiwi Server's sidebar, Find in the same place under the same shortcut
+  with the same results, and Help in the main menu. Without `KIWI_UI=shared` the page is as it was. Found on the way:
+  the app's pictures were taken at GTK's own 10 pt instead of GNOME's 11 pt (the preview now sets Adwaita Sans 11).
+
 - **The inside of the control page looks like Kiwi Server's** (the owner, 8 Dec 2026: the page as an app, not a
   website). Lists are libadwaita's boxed lists: rows of the same height with a line between them, what a row is or
   does on the left with one grey line under it, its buttons on the right. A machine's *Actions*, its problems, Home's

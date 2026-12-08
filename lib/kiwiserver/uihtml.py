@@ -1,0 +1,328 @@
+"""The control page's drawing of kiwiserver.ui: the same place as Kiwi Server's window, as HTML whose CSS copies
+libadwaita's own measures (libadwaita 1.10's stylesheet: a button 34 px high, 5 px 10 px inside, 9 px corners, bold;
+a row of a boxed list at least 50 px, 12 px in from the sides, its subtitle smaller and dimmed; a group's title bold
+above its list, 24 px between groups; the sidebar's rows 36 px with 9 px corners). Kiwi Server is the reference
+(the owner, 8 Dec 2026: "like i prefer the gtk gui"); this is the copy.
+
+`draw(parts, ctx)`: ctx.act(do, label) says what a `do` is here ({"href"} or {"post", "fields", "confirm"}, or None
+for something only Kiwi Server does), ctx.slot(name, part) draws what is not moved onto the model yet, ctx.tok is the
+form's hidden token.
+"""
+import html
+
+import markupsafe
+
+from . import areas, ui
+
+
+def esc(text):
+    return html.escape(str(text or ""), quote=True)
+
+
+DOTS = '<circle cx="12" cy="5.5" r="1.9" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.9" fill="currentColor" stroke="none"/><circle cx="12" cy="18.5" r="1.9" fill="currentColor" stroke="none"/>'
+
+
+def icon(name, cls="ico"):
+    body = DOTS if name == "dots" else areas.ICONS.get(name)
+    return ('<svg class="%s" viewBox="0 0 24 24" aria-hidden="true">%s</svg>' % (cls, body)) if body else ""
+
+
+def control(b, ctx, cls="adw-btn"):
+    """A button: a link for a place, a form for something to do (with its question), nothing where the page has no way."""
+    a = ctx.act(b["do"], b["label"])
+    if a is None:
+        return ""
+    style = {"suggested": " suggested", "destructive": " destructive", "flat": " flat"}.get(b.get("style") or "", "")
+    if "href" in a:
+        return '<a class="%s%s" href="%s">%s</a>' % (cls, style, esc(a["href"]), esc(b["label"]))
+    ask = a.get("confirm") or (" ".join(b["ask"][:2]) if b.get("ask") else "")
+    return ('<form class="adw-f" method="post" action="%s"%s>%s%s<button class="%s%s">%s</button></form>' % (
+        esc(a["post"]), (' onsubmit="return confirm(%s)"' % esc(_js(ask))) if ask else "", ctx.tok,
+        "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in a.get("fields", {}).items()),
+        cls, style, esc(b["label"])))
+
+
+def _js(text):
+    import json
+    return json.dumps(text)
+
+
+def pill(text, kind):
+    return '<span class="ks-pill %s">%s</span>' % (esc(kind), esc(text))
+
+
+def dot(state, big=False):
+    return '<span class="ks-dot %s%s"></span>' % (esc(state), " ks-big" if big else "")
+
+
+def menu(entries, ctx, title):
+    items = []
+    for e in entries:
+        a = ctx.act(e["do"], e["label"])
+        if a is None:
+            continue
+        inner = '<span><b>%s</b>%s</span>' % (esc(e["label"]), ('<small>%s</small>' % esc(e["line"])) if e.get("line") else "")
+        if "href" in a:
+            items.append('<a class="mi" role="menuitem" href="%s">%s</a>' % (esc(a["href"]), inner))
+        else:
+            ask = a.get("confirm") or (" ".join(e["ask"][:2]) if e.get("ask") else "")
+            items.append('<form method="post" action="%s"%s>%s%s<button class="mi" role="menuitem">%s</button></form>' % (
+                esc(a["post"]), (' onsubmit="return confirm(%s)"' % esc(_js(ask))) if ask else "", ctx.tok,
+                "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in a.get("fields", {}).items()),
+                inner))
+    if not items:
+        return ""
+    return ('<details class="pm adw-menu" data-menu="row"><summary class="adw-btn flat circular" title="%s" aria-label="%s">%s</summary>'
+            '<div class="pop" role="menu">%s</div></details>' % (esc(title), esc(title), icon("dots"), "".join(items)))
+
+
+def help_mark(text, link=""):
+    """Kiwi Server's "?" beside a group's title: a flat round button, its popover the text and the docs one click away."""
+    more = ('<a class="adw-btn flat" href="%s" target="_blank" rel="noopener">More in the docs</a>' % esc(ui_docs(link))) if link else ""
+    return ('<details class="pm adw-help"><summary class="adw-btn flat circular" title="What is this?" aria-label="More about this">'
+            '%s</summary><div class="pop adw-pop">%s%s</div></details>' % ("?" if link else "i", "<p>%s</p>" % esc(text), more))
+
+
+def ui_docs(link):
+    return "https://github.com/derlocke-ng/kiwi-server/blob/main/" + link
+
+
+def row(r, ctx):
+    if r.get("button_row"):                 # AdwButtonRow: the whole row one button, its words in the middle
+        a = ctx.act(r.get("go"), r["title"])
+        if a is None:
+            return ""
+        if "href" in a:
+            return '<a class="adw-row button-row" href="%s">%s</a>' % (esc(a["href"]), esc(r["title"]))
+        return ('<form class="adw-rowform" method="post" action="%s"%s>%s%s<button class="adw-row button-row">%s</button></form>' % (
+            esc(a["post"]), (' onsubmit="return confirm(%s)"' % esc(_js(a["confirm"]))) if a.get("confirm") else "", ctx.tok,
+            "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in a.get("fields", {}).items()),
+            esc(r["title"])))
+    buttons = [control(b, ctx) for b in r.get("buttons") or []]
+    go = ctx.act(r["go"], r["title"]) if r.get("go") else None
+    chevron = go is not None and r["go"].startswith("/") and not any(b["do"] == r["go"] for b in r.get("buttons") or [])
+    tail = "".join(pill(t, k) for t, k in r.get("pills") or [])
+    if r.get("value") is not None:
+        tail += '<span class="adw-value dim%s">%s</span>' % (" sel" if r.get("copy") else "", esc(r["value"]))
+    tail += "".join(buttons)
+    if r.get("menu"):
+        tail += menu(r["menu"], ctx, "More for %s" % r["title"])
+    if chevron:
+        tail += icon("go", "ico adw-chev")
+    attrs = ""
+    if go is not None:
+        attrs = ' data-go="%s"' % esc(go["href"]) if "href" in go else ' data-go="button"'
+    sub = esc(r.get("sub") or "").replace("\n", "<br>")
+    return ('<div class="adw-row%s"%s>%s<span class="adw-rt"><span class="title">%s</span>%s</span>%s</div>' % (
+        " activatable" if go is not None else "", attrs, dot(r["dot"]) if r.get("dot") else "", esc(r["title"]),
+        ('<span class="subtitle">%s</span>' % sub) if sub else "", ('<span class="adw-rs">%s</span>' % tail) if tail else ""))
+
+
+def group(p, ctx):
+    head = ""
+    if p.get("title") or p.get("desc") or p.get("info"):
+        head = '<div class="adw-gh"><div class="adw-gl">%s%s</div>%s</div>' % (
+            ('<h2 class="heading">%s</h2>' % esc(p["title"])) if p.get("title") else "",
+            ('<p class="adw-desc dim">%s</p>' % esc(p["desc"])) if p.get("desc") else "",
+            help_mark(p["info"], p.get("link") or "") if p.get("info") else "")
+    rows = "".join(row(r, ctx) for r in p["rows"])
+    return '<section class="adw-group">%s%s</section>' % (head, ('<div class="boxed-list">%s</div>' % rows) if rows else "")
+
+
+def tiles(p, ctx):
+    out = []
+    for t in p["tiles"]:
+        a = ctx.act(t["go"], t["label"]) if t.get("go") else None
+        inner = '<b class="adw-tv%s">%s</b><span class="caption dim">%s</span>' % (
+            (" " + t["level"]) if t.get("level") else "", esc(t["value"]), esc(t["label"]))
+        if a and "href" in a:
+            out.append('<a class="adw-tile card" href="%s" title="%s">%s</a>' % (esc(a["href"]), esc(t.get("tip") or ""), inner))
+        else:
+            out.append('<div class="adw-tile card">%s</div>' % inner)
+    return '<div class="adw-tiles" style="--most:%d">%s</div>' % (p.get("most") or 4, "".join(out))
+
+
+def draw(parts, ctx):
+    out = []
+    for p in ui.for_side(parts, "page"):
+        if p["kind"] == "tiles":
+            out.append(tiles(p, ctx))
+        elif p["kind"] == "group":
+            out.append(group(p, ctx))
+        elif p["kind"] == "fold":
+            inner = draw(p["parts"], ctx)
+            out.append('<details class="adw-fold" id="details"%s><summary class="heading">%s</summary><div class="adw-col">%s</div></details>' % (
+                " open" if ctx.open_details else "", esc(p["title"]), inner))
+        elif p["kind"] == "slot":
+            out.append(str(ctx.slot(p["name"], p) or ""))
+    return markupsafe.Markup("".join(out))
+
+
+def hero(h):
+    return markupsafe.Markup(
+        '<div class="adw-hero">%s<div class="adw-hc"><div class="adw-h1"><h1 class="title-1">%s</h1>%s</div>'
+        '<div class="caption dim">%s</div>%s%s%s</div></div>' % (
+            dot(h["dot"], True), esc(h["title"]), pill(*h["pill"]), esc(h["line"]),
+            ('<div class="adw-story">%s</div>' % esc(h["story"])) if h.get("story") else "",
+            ('<div class="heading warning">%s</div>' % esc(h["pending"])) if h.get("pending") else "",
+            ('<div class="adw-chips">%s</div>' % "".join(pill(t, k) for t, k in h["chips"])) if h.get("chips") else ""))
+
+
+def view_switcher(tabs, on, href):
+    return markupsafe.Markup('<nav class="adw-vs">%s</nav>' % "".join(
+        '<a href="%s"%s>%s<span>%s</span></a>' % (esc(href(t)), ' class="on" aria-current="page"' if t["key"] == on else "",
+                                                  icon(t["icon"]), esc(t["title"])) for t in tabs))
+
+
+# libadwaita's measures and colours (1.10: its stylesheet's own values), for the shared places and the frame around
+# every page: the sidebar, the header bar, buttons and fields. Light first; dark from the same named colours.
+CSS = """
+:root{--adw-fg:rgb(0 0 6/80%);--adw-bg:#fafafb;--adw-side:#ebebed;--adw-card:#fff;--adw-shade:rgb(0 0 6/7%);
+--adw-accent-bg:#3584e4;--adw-accent:#0461be;--adw-destructive-bg:#e01b24;--adw-destructive:#c30000;--adw-success:#007c3d;
+--adw-warning:#905400;--adw-error:#c30000;--adw-success-bg:#2ec27e;--adw-warning-bg:#e5a50a;--adw-error-bg:#e01b24}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--adw-fg:#fff;--adw-bg:#222226;--adw-side:#2e2e32;--adw-card:rgb(255 255 255/8%);
+--adw-shade:rgb(0 0 6/36%);--adw-accent:#81d0ff;--adw-destructive-bg:#c01c28;--adw-destructive:#ff938c;--adw-success:#78e9ab;--adw-warning:#ffc252;
+--adw-error:#ff938c;--adw-success-bg:#26a269;--adw-warning-bg:#cd9309;--adw-error-bg:#c01c28}}
+:root[data-theme=dark]{--adw-fg:#fff;--adw-bg:#222226;--adw-side:#2e2e32;--adw-card:rgb(255 255 255/8%);--adw-shade:rgb(0 0 6/36%);--adw-accent:#81d0ff;
+--adw-destructive-bg:#c01c28;--adw-destructive:#ff938c;--adw-success:#78e9ab;--adw-warning:#ffc252;--adw-error:#ff938c;--adw-success-bg:#26a269;
+--adw-warning-bg:#cd9309;--adw-error-bg:#c01c28}
+body{font:11pt/normal 'Adwaita Sans',Cantarell,system-ui,sans-serif;color:var(--adw-fg);background:var(--adw-bg)}
+.heading{font-weight:700;font-size:1em;margin:0}.caption{font-size:82%;line-height:140%;font-weight:400}.dim{opacity:.55}
+.title-1{font-weight:800;font-size:181%;margin:0;line-height:normal}.warning{color:var(--adw-warning)}
+/* buttons: libadwaita's button, .flat, .suggested-action, .destructive-action, .pill, .circular */
+button,.btn,.adw-btn{font:inherit;font-weight:700;line-height:normal;min-height:34px;padding:5px 10px;border:0;border-radius:9px;
+background:color-mix(in srgb,currentColor 10%,transparent);color:inherit;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;
+justify-content:center;gap:6px;box-sizing:border-box;white-space:nowrap}
+button:hover,.btn:hover,.adw-btn:hover{background:color-mix(in srgb,currentColor 15%,transparent)}
+button:active,.btn:active,.adw-btn:active{background:color-mix(in srgb,currentColor 30%,transparent)}
+.adw-btn.flat,button.flat{background:transparent}.adw-btn.flat:hover,button.flat:hover{background:color-mix(in srgb,currentColor 7%,transparent)}
+.adw-btn.suggested,button.primary,.btn.primary{background:var(--adw-accent-bg);color:#fff}
+.adw-btn.destructive{background:var(--adw-destructive-bg);color:#fff}
+.adw-btn.suggested:hover,button.primary:hover,.btn.primary:hover,.adw-btn.destructive:hover{background-image:linear-gradient(rgb(255 255 255/10%),rgb(255 255 255/10%))}
+.adw-btn.pill{padding:10px 32px;border-radius:9999px}.adw-btn.circular{min-width:34px;width:34px;height:34px;padding:0;border-radius:9999px}
+button:focus-visible,.adw-btn:focus-visible,summary:focus-visible{outline:2px solid color-mix(in srgb,var(--adw-accent) 50%,transparent);outline-offset:1px}
+input,select,textarea{min-height:34px;padding:0 9px;border-radius:9px;border:0;background:color-mix(in srgb,currentColor 10%,transparent);font:inherit;color:inherit}
+textarea{padding:6px 9px}
+/* a page's column: Kiwi Server's Column (an AdwClamp of 1040 px, tightening from 760 px; 24 px between its parts) */
+.adw-col{display:flex;flex-direction:column;gap:24px}
+.shell main.adw-main{max-width:none;padding:18px 14px 30px}.adw-main>.adw-clamp{width:var(--clamp,100%);max-width:1012px;margin:0 auto}
+/* a group: AdwPreferencesGroup: its title bold, its description dimmed, 12 px above its boxed list */
+.adw-group{display:flex;flex-direction:column;gap:12px}.adw-gh{display:flex;align-items:flex-end;gap:6px}
+.adw-gl{flex:1;display:flex;flex-direction:column;gap:6px;min-width:0}.adw-desc{margin:0}
+.boxed-list{background:var(--adw-card);border-radius:12px;box-shadow:0 0 0 1px rgb(0 0 6/3%),0 1px 3px 1px rgb(0 0 6/7%),0 2px 6px 2px rgb(0 0 6/3%)}
+.boxed-list>.adw-row+.adw-row{border-top:1px solid var(--adw-shade)}
+.boxed-list>.adw-row:first-child{border-radius:12px 12px 0 0}.boxed-list>.adw-row:last-child{border-radius:0 0 12px 12px}
+.boxed-list>.adw-row:only-child{border-radius:12px}
+/* a row: AdwActionRow: at least 50 px, 12 px in, 6 px between its pieces; the title box 6 px from top and bottom */
+.adw-row{display:flex;align-items:center;gap:6px;min-height:50px;padding:2px 14px;box-sizing:content-box}
+.adw-row.activatable{cursor:pointer}.adw-row.activatable:hover{background-color:color-mix(in srgb,currentColor 3%,transparent)}
+.adw-rt{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;margin:6px 0;overflow-wrap:anywhere}
+.adw-rt .subtitle{font-size:smaller;opacity:.55}
+.adw-rs{display:flex;align-items:center;gap:6px;flex:none}.adw-rs form{display:inline-flex;margin:0}
+.adw-value{text-align:right;max-width:60ch}.adw-value.sel{user-select:text}
+.adw-row>.ks-dot{margin:0 6px 0 4px}
+.adw-rowform{margin:0}.boxed-list>.adw-rowform+.adw-row,.boxed-list>.adw-row+.adw-rowform,.boxed-list>.adw-rowform+.adw-rowform{border-top:1px solid var(--adw-shade)}
+.adw-row.button-row{width:100%;box-sizing:border-box;min-height:54px;justify-content:center;font-weight:700;background:none;border-radius:12px;color:inherit;text-decoration:none}
+.adw-row.button-row:hover{background-color:color-mix(in srgb,currentColor 3%,transparent)}
+.adw-chev{width:16px;height:16px;opacity:1}
+/* dots and pills as Kiwi Server's (its own CSS: ks-dot, ks-pill) */
+.ks-dot{display:inline-block;flex:none;width:10px;height:10px;border-radius:999px;background:color-mix(in srgb,currentColor 25%,transparent)}
+.ks-dot.ks-big{width:16px;height:16px}.ks-dot.ok{background:var(--adw-success-bg)}.ks-dot.warn{background:var(--adw-warning-bg)}
+.ks-dot.bad{background:var(--adw-error-bg)}.ks-dot.down{background:none;box-shadow:inset 0 0 0 2px var(--adw-error-bg)}
+.ks-dot.new{background:none;box-shadow:inset 0 0 0 2px var(--adw-accent)}.ks-dot.asleep{background:none;box-shadow:inset 0 0 0 2px color-mix(in srgb,currentColor 35%,transparent)}
+.ks-pill{display:inline-block;border-radius:999px;padding:1px 9px;font-size:.76em;font-weight:700;line-height:normal;white-space:nowrap}
+.ks-pill.ok{background:color-mix(in srgb,var(--adw-success) 20%,transparent);color:var(--adw-success)}
+.ks-pill.warn{background:color-mix(in srgb,var(--adw-warning) 22%,transparent);color:var(--adw-warning)}
+.ks-pill.bad,.ks-pill.down{background:color-mix(in srgb,var(--adw-error) 20%,transparent);color:var(--adw-error)}
+.ks-pill.new{background:color-mix(in srgb,var(--adw-accent-bg) 24%,transparent);color:var(--adw-accent)}
+.ks-pill.dim{background:color-mix(in srgb,var(--adw-fg) 10%,transparent);opacity:.75}
+/* tiles: Kiwi Server's: a card, 12 px 16 px inside, the number 1.7em bold; a homogeneous FlowBox, 12 px apart */
+.adw-tiles{display:grid;grid-template-columns:repeat(var(--most),minmax(0,1fr));gap:12px}.adw-tiles>*{margin:3px}
+@media (max-width:900px){.adw-tiles{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}}
+.card{background:var(--adw-card);border-radius:12px;box-shadow:0 0 0 1px rgb(0 0 6/3%),0 1px 3px 1px rgb(0 0 6/7%),0 2px 6px 2px rgb(0 0 6/3%)}
+.adw-tile{display:flex;flex-direction:column;gap:2px;padding:12px 16px;color:inherit;text-decoration:none;margin:0}
+a.adw-tile:hover{background-image:linear-gradient(color-mix(in srgb,currentColor 3%,transparent),color-mix(in srgb,currentColor 3%,transparent))}
+.adw-tv{font-size:1.7em;font-weight:700;font-variant-numeric:tabular-nums;line-height:normal}
+.adw-tv.ok{color:var(--adw-success)}.adw-tv.warn{color:var(--adw-warning)}.adw-tv.bad{color:var(--adw-error)}
+/* a fold: GtkExpander with its heading */
+details.adw-fold>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:6px;color:inherit}
+details.adw-fold>summary::-webkit-details-marker{display:none}
+details.adw-fold>summary::before{content:"";width:6px;height:6px;margin:0 4px 0 3px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(-45deg)}
+details.adw-fold[open]>summary::before{transform:rotate(45deg)}details.adw-fold>.adw-col{margin-top:14px}
+/* a machine: the hero above its view switcher (Kiwi Server's render_hero) */
+.adw-hero{display:flex;gap:14px;padding:16px 0 2px;margin-top:-18px}.adw-ov{margin-top:18px}.adw-hero>.ks-dot{margin-top:13px}
+.adw-hc{flex:1;display:flex;flex-direction:column;gap:3px}.adw-h1{display:flex;align-items:center;gap:10px}
+.adw-story{margin-top:2px}.adw-chips{display:flex;gap:6px;margin-top:4px;flex-wrap:wrap}
+.adw-vs{display:flex;justify-content:center;gap:3px;min-height:34px;margin:8px 0 2px}
+.adw-vs a{display:inline-flex;align-items:center;gap:6px;padding:2px 12px;min-height:34px;box-sizing:border-box;border-radius:9px;color:inherit;
+text-decoration:none;font-weight:700}.adw-vs a:hover{background:color-mix(in srgb,currentColor 7%,transparent)}
+.adw-vs a.on{background:color-mix(in srgb,currentColor 10%,transparent)}.adw-vs .ico{width:16px;height:16px}
+/* the "?" of a group, and a row's ⋮: popovers */
+details.adw-help,details.adw-menu{position:relative;display:inline-block;margin:0}
+details.adw-help>summary,details.adw-menu>summary{list-style:none;width:34px;height:34px;min-height:34px}
+details.adw-help>summary{width:22px;height:22px;min-height:22px;min-width:22px;font-weight:700}
+details.adw-help>summary::-webkit-details-marker,details.adw-menu>summary::-webkit-details-marker{display:none}
+.adw-pop{width:min(420px,80vw);padding:10px 12px}.adw-pop p{margin:0 0 8px}
+/* the frame: Kiwi Server's sidebar (its own header bar, Find under it, the areas, the machines by state, the store) */
+.shell{grid-template-columns:clamp(250px,27vw,340px) minmax(0,1fr)}
+.side.adw-side{padding:0;gap:0;background:var(--adw-side);border-right:1px solid rgb(0 0 6/7%)}
+.adw-shb{display:grid;grid-template-columns:auto auto 1fr auto;align-items:center;gap:6px;min-height:47px;padding:0 6px;position:sticky;top:0;background:var(--adw-side);z-index:2}
+.adw-shb .adw-wt{display:flex;flex-direction:column;align-items:center;min-width:0;line-height:normal;text-align:center;padding:0 6px}
+.adw-wt b{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.adw-wt small{font-size:smaller;opacity:.55;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.adw-shb details.pm>summary{background:transparent;width:34px;height:34px;border-radius:9px}
+.adw-shb details.pm>summary:hover,.adw-shb details.pm[open]>summary{background:color-mix(in srgb,currentColor 7%,transparent)}
+.adw-shb .adw-btn{width:34px;padding:0}.adw-shb .ico,.hb .ib .ico{width:17px;height:17px;stroke-width:2.1}
+.adw-find{margin:0 8px 6px;position:relative}.adw-find input{width:100%;padding-left:32px;box-sizing:border-box}
+.adw-find .ico{position:absolute;left:9px;top:9px;width:16px;height:16px;opacity:.8}
+.adw-nav{display:flex;flex-direction:column;padding:6px 0 4px;flex:1}
+.adw-nav .nav{display:flex;align-items:center;gap:10px;min-height:36px;padding:7px 12px;margin:0 6px 2px;border-radius:9px;color:inherit;text-decoration:none;box-sizing:border-box}
+.adw-nav .nav:hover{background:color-mix(in srgb,currentColor 7%,transparent)}.adw-nav .nav.on{background:color-mix(in srgb,currentColor 10%,transparent)}
+.adw-nav .nav .ico{width:18px;height:18px;stroke-opacity:.78}.adw-nav .nav>span:first-of-type{flex:1}
+.adw-nav .count{font-size:82%;opacity:.55}.adw-nav .ks-pill{font-size:.66em}
+.adw-nav .grp{font-size:.72em;font-weight:700;opacity:.55;margin:14px 10px 2px 10px;letter-spacing:.06em;color:inherit}
+.adw-found{display:none;flex-direction:column;padding:6px 0}.adw-side.finding .adw-nav{display:none}.adw-side.finding .adw-found{display:flex}
+.adw-found a,.adw-found p{display:flex;flex-direction:column;gap:1px;padding:5px 12px;margin:0 6px 2px;border-radius:9px;color:inherit;text-decoration:none}
+.adw-found a:hover{background:color-mix(in srgb,currentColor 7%,transparent)}
+.adw-mi{font-weight:400;min-height:32px}
+.adw-found span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.adw-found small{font-size:82%;opacity:.55}
+.adw-foot{position:sticky;bottom:0;background:var(--adw-side);border-top:1px solid rgb(0 0 6/7%)}
+.adw-states{display:flex;flex-direction:column;gap:2px;margin:8px 8px 4px 10px}
+.adw-states a{display:flex;align-items:center;gap:8px;padding:1px 4px;border-radius:9px;color:inherit;text-decoration:none;font-size:82%;line-height:140%}
+.adw-states a:hover{background:color-mix(in srgb,currentColor 7%,transparent)}.adw-states a span:nth-child(2){flex:1}.adw-states a b{font-weight:400;opacity:.55}
+.adw-store{display:flex;align-items:center;gap:8px;margin:4px 6px 4px 12px}.adw-store span{flex:1;font-size:82%}.adw-store form{margin:0}
+.adw-store .ico{width:16px;height:16px}
+/* the content's header bar: AdwHeaderBar, 47 px, its buttons flat */
+.hb{min-height:47px;padding:0 6px;background:var(--adw-bg)}.hb .ib{width:34px;height:34px;border-radius:9px}.hb .ib .ico{width:16px;height:16px}
+.hb h1{font-size:1em;font-weight:700}.hb-t small{font-size:smaller;opacity:.55;color:inherit}
+"""
+
+# Find (Ctrl+K) in the sidebar as Kiwi Server's: what is typed is asked of /find (kiwiserver.ui.find, the same code
+# Kiwi Server ranks with); what it finds stands where the areas stood; Enter opens the first, Escape empties it.
+FIND_JS = """<script>(function(){var s=document.querySelector('aside.adw-side');if(!s)return;var i=s.querySelector('.adw-find input'),
+o=s.querySelector('.adw-found'),t=null,n=0;if(!i)return;
+function go(a){if(!a)return;if(a.dataset.post){var f=document.getElementById('adw-findpost');f.action=a.dataset.post;
+f.querySelectorAll('.x').forEach(function(x){x.remove()});JSON.parse(a.dataset.fields||'{}');var fs=JSON.parse(a.dataset.fields||'{}');
+for(var k in fs){var h=document.createElement('input');h.type='hidden';h.name=k;h.value=fs[k];h.className='x';f.appendChild(h)}
+if(a.dataset.confirm&&!confirm(a.dataset.confirm))return;f.submit()}else location.href=a.href}
+function show(q){var me=++n;if(!q.trim()){s.classList.remove('finding');o.innerHTML='';return}
+fetch('/find?q='+encodeURIComponent(q),{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(d){if(me!=n)return;
+o.innerHTML='';(d.found||[]).forEach(function(h,k){var a=document.createElement('a');a.href=h.href||'#';if(h.post){a.dataset.post=h.post;
+a.dataset.fields=JSON.stringify(h.fields||{});if(h.confirm)a.dataset.confirm=h.confirm}if(!k)a.className='first';
+var b=document.createElement('span');b.textContent=h.title;var c=document.createElement('small');c.textContent=[h.kind,h.where].filter(Boolean).join(' · ');
+a.appendChild(b);a.appendChild(c);a.addEventListener('click',function(e){e.preventDefault();i.value='';s.classList.remove('finding');go(a)});o.appendChild(a)});
+if(!(d.found||[]).length){var p=document.createElement('p');p.className='caption dim';p.textContent='Nothing of that name: a machine, an area, an app, a service, a setting, or something to do.';o.appendChild(p)}
+s.classList.add('finding')})}
+i.addEventListener('input',function(){clearTimeout(t);t=setTimeout(function(){show(i.value)},120)});
+i.addEventListener('keydown',function(e){if(e.key=='Enter'){e.preventDefault();var a=o.querySelector('a');if(a){i.value='';s.classList.remove('finding');go(a)}}
+else if(e.key=='Escape'){i.value='';show('')}});
+document.addEventListener('keydown',function(e){if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&(e.key=='k'||e.key=='K')){e.preventDefault();i.focus();i.select()}})})()</script>"""
+
+# a row with somewhere to go opens it at a click anywhere on it (not on its own buttons): an AdwActionRow's activation;
+# a column as wide as Kiwi Server's AdwClamp gives it (1040 px at most, tightening from 760 px)
+ROW_JS = """<script>(function(){document.addEventListener('click',function(e){var r=e.target.closest&&e.target.closest('.adw-row[data-go]');
+if(!r||e.target.closest('a,button,summary,form,details,input,select,textarea'))return;var g=r.dataset.go;
+if(g=='button'){var b=r.querySelector('.adw-rs button,.adw-rs a');if(b)b.click()}else location.href=g});
+function clamp(){var m=document.querySelector('main.adw-main');if(!m)return;var w=m.clientWidth,lo=760,hi=1040,up=lo+3*(hi-lo),c;
+if(w<=lo)c=w;else if(w>=up)c=hi;else{var p=(w-lo)/(up-lo);c=lo+(hi-lo)*(1-Math.pow(1-p,3))}m.style.setProperty('--clamp',Math.round(c-28)+'px')}
+clamp();addEventListener('resize',clamp)})()</script>"""

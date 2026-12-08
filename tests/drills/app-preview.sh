@@ -60,7 +60,8 @@ ANSWERS
 else
 python3 -c "import sys; sys.path.insert(0, '$here'); import madeup; print(madeup.fleet_yaml(), end='')" > "$r/fleet/fleet.yaml"
 # no animations: under Broadway a page's cross-fade can stop half-way and stay so (1 Dec 2026)
-mkdir -p "$r/home/.config/gtk-4.0" && printf '[Settings]\ngtk-enable-animations=false\n' > "$r/home/.config/gtk-4.0/settings.ini"
+# and GNOME's font (a private session has no settings daemon: GTK fell back to its own 10 pt, smaller than on a desktop)
+mkdir -p "$r/home/.config/gtk-4.0" && printf '[Settings]\ngtk-enable-animations=false\ngtk-font-name=%s\n' "${KIWI_PREVIEW_FONT:-Adwaita Sans 11}" > "$r/home/.config/gtk-4.0/settings.ini"
 # two devices on its VPN, by name only (Devices lists the files; these are empty)
 mkdir -p "$r/fleet/secrets/devices" && : > "$r/fleet/secrets/devices/annas-phone.conf" && : > "$r/fleet/secrets/devices/laptop.conf"
 fi

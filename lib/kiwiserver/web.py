@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from . import addflow, addone
 from . import areas as areasmod
 from .areas import ICONS, NAV
+from . import ui as uimod, uihtml
 from . import VERSION, access as accessmod, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
 from . import store as storemod
 from .control import ACTIONS, HOST, MODULE, Control
@@ -357,6 +358,7 @@ details.list[open]>summary::after{transform:rotate(225deg);margin-top:4px}
 .list .q~.q{border-top:1px solid var(--line)}.list>details>.q{border-top:1px solid var(--line)}
 @media (max-width:600px){.list .q{display:block}.list .q>input,.list .q>select{margin-top:6px}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+""" + uihtml.CSS + """
 </style></head><body>
 {% if nav %}{% set sh = shell %}{% macro links(items, cls) %}{% set seen = namespace(group="") %}{% for href, label, pic, group in items %}
 {% if cls == "nav" and group != seen.group %}{% set seen.group = group %}<span class="grp">{{ group }}</span>{% endif %}
@@ -364,7 +366,28 @@ details.list[open]>summary::after{transform:rotate(225deg);margin-top:4px}
 {% macro theme() %}<button type="button" class="icon" title="Style" aria-label="Style" onclick="var d=document.documentElement,t=(d.dataset.theme||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'))=='dark'?'light':'dark';d.dataset.theme=t;document.cookie='kiwi_theme='+t+';path=/;max-age=31536000;samesite=strict'">{{ icon("moon") }}</button>{% endmacro %}
 {% macro brand() %}<a class="brand" href="{{ open_frame.home if open_frame else "/" }}">{{ icon("kiwi") }}<span>{% if open_frame %}{{ open_frame.name }}{% else %}Kiwi <small>{{ sh.domain }}</small>{% endif %}</span></a>{% endmacro %}
 {% from "menus.html" import addmenu with context %}
-<div class="shell"><aside class="side">{% if not open_frame %}<div class="brandrow">{{ brand() }}{{ addmenu() }}</div>{% else %}{{ brand() }}{% endif %}
+<div class="shell">{% if not open_frame and sh.side %}{% set sd = sh.side %}<aside class="side adw-side">
+{#- Kiwi Server's sidebar (kiwiserver.ui.sidebar): its header bar (the main menu, +, the network, Preferences), Find,
+    the areas, the machines by their state and the secret store at its foot -#}
+<div class="adw-shb"><details class="pm start" data-menu="main"><summary class="adw-btn flat" title="Menu" aria-label="Menu">{{ icon("menu") }}</summary>
+<div class="pop" role="menu">{% for e in main_menu %}{% if e is none %}<hr>{% elif e[1] == "logout" %}<form method="post" action="/logout">{{ tok }}<button class="mi adw-mi" role="menuitem"><span>{{ e[0] }}</span></button></form>
+{% elif e[1] == "preferences" %}<a class="mi adw-mi" role="menuitem" href="#adw-prefs" onclick="document.getElementById('adw-prefs').open=true;event.preventDefault()"><span>{{ e[0] }}</span></a>
+{% else %}<a class="mi adw-mi" role="menuitem" href="{{ "/help#about" if e[1] == "about" else e[1] }}"><span>{{ e[0] }}</span></a>{% endif %}{% endfor %}</div></details>
+{{ addmenu() }}<div class="adw-wt"><b>{{ brand_name or "Kiwi" }}</b><small>{{ sh.domain or "control page" }}</small></div>
+<details class="pm" id="adw-prefs" data-menu="prefs"><summary class="adw-btn flat" title="Preferences" aria-label="Preferences">{{ icon("gear") }}</summary>
+<div class="pop" role="menu"><p class="mh">Style</p>{% for t, w in (("", "Follow the system"), ("light", "Light"), ("dark", "Dark")) %}<button class="mi" role="menuitem" type="button"
+onclick="var d=document.documentElement;{% if t %}d.dataset.theme='{{ t }}';document.cookie='kiwi_theme={{ t }};path=/;max-age=31536000;samesite=strict'{% else %}delete d.dataset.theme;document.cookie='kiwi_theme=;path=/;max-age=0;samesite=strict'{% endif %}"><span><b>{{ w }}</b></span></button>{% endfor %}</div></details></div>
+<label class="adw-find">{{ icon("find") }}<input type="search" placeholder="Find…  (Ctrl+K)" aria-label="Find" autocomplete="off"
+title="A machine, an area, an app, a service, a setting, or something to do"></label>
+<nav class="adw-nav">{% set seen = namespace(group="") %}{% for key, label, pic, group in sd.areas %}{% set href = "/" if key == "home" else "/" ~ key %}
+{% if group and group != seen.group %}{% set seen.group = group %}<span class="grp">{{ group|upper }}</span>{% endif %}
+<a class="nav{% if nav == href %} on{% endif %}" href="{{ href }}">{{ icon(pic) }}<span>{{ label }}</span>{% set c = sd.counts.get(key) %}{% if c %}{% if c[0] == "pill" %}<span class="ks-pill warn">{{ c[1] }}</span>{% else %}<span class="count">{{ c[1] }}</span>{% endif %}{% endif %}</a>{% endfor %}</nav>
+<div class="adw-found" role="listbox" aria-label="Found"></div>
+<div class="adw-foot">{% if sd.states %}<div class="adw-states">{% for c in sd.states %}<a href="{{ c.go }}" title="Show {{ "this machine" if c.n == 1 else "these " ~ c.n ~ " machines" }}"><span class="ks-dot {{ c.dot }}"></span><span>{{ c.words }}</span><b>{{ c.n }}</b></a>{% endfor %}</div>{% endif %}
+{% if sd.store %}<div class="adw-store"{% if sd.store.tip %} title="{{ sd.store.tip }}"{% endif %}>{{ icon("lock") }}<span>{{ sd.store.words }}</span>
+{% if sd.store.icon == "open" %}<form method="post" action="/lock">{{ tok }}<button class="adw-btn flat">{{ sd.store.button.label }}</button></form>{% else %}<a class="adw-btn flat" href="/login">{{ sd.store.button.label }}</a>{% endif %}</div>{% endif %}</div>
+<form id="adw-findpost" method="post" hidden>{{ tok }}</form></aside>""" + uihtml.FIND_JS + """
+{% else %}<aside class="side">{% if not open_frame %}<div class="brandrow">{{ brand() }}{{ addmenu() }}</div>{% else %}{{ brand() }}{% endif %}
 {{ links(navitems, "nav") }}
 <div class="foot">{% if open_frame %}<div class="row2">{{ theme() }}</div>{% elif sh.total %}<div class="health"><span class="t">Your machines</span>
 <span><span class="dot ok"></span>OK</span><b>{{ sh.ok }}</b>
@@ -372,7 +395,7 @@ details.list[open]>summary::after{transform:rotate(225deg);margin-top:4px}
 {% if sh.bad %}<span><span class="dot bad"></span>critical</span><b>{{ sh.bad }}</b>{% endif %}
 {% if sh.down %}<span><span class="dot down"></span>unreachable</span><b>{{ sh.down }}</b>{% endif %}
 <a class="t" href="/status">Status page</a></div>{% endif %}
-{% if not open_frame %}<div class="row2">{{ theme() }}<form class="inline" method="post" action="/logout" style="flex:3;display:flex">{{ tok }}<button>Log out</button></form></div>{% endif %}</div></aside>""" + SIDE_JS + """
+{% if not open_frame %}<div class="row2">{{ theme() }}<form class="inline" method="post" action="/logout" style="flex:3;display:flex">{{ tok }}<button>Log out</button></form></div>{% endif %}</div></aside>{% endif %}""" + SIDE_JS + """
 <div><header class="top">{{ brand() }}{% if not open_frame %}{{ addmenu() }}{% endif %}
 {% if sh.total and not open_frame %}<span class="pill {{ sh.level }}">{{ sh.word }}</span>{% endif %}{{ theme() }}</header>
 {#- the header bar, as Kiwi Server's (the owner, 8 Dec 2026): back to the place above and Check now on the left, the place's
@@ -383,10 +406,10 @@ details.list[open]>summary::after{transform:rotate(225deg);margin-top:4px}
 {% if nav and not open_frame and tok %}<form method="post" action="/refresh">{{ tok }}<input type="hidden" name="back" value="{{ here or "/" }}"><button class="ib" title="Check now" aria-label="Check now">{{ icon("refresh") }}</button></form>{% endif %}</div>
 <div class="hb-t"><div class="hb-h"><h1>{{ hbn.title }}</h1>{% if hb.info %}{{ info(hb.info) }}{% endif %}</div>{% if hb.sub %}<small{% if hb.tip %} title="{{ hb.tip }}"{% endif %}>{{ hb.sub }}</small>{% endif %}</div>
 <div class="hb-e">{% block acts %}{% endblock %}</div></header>{% endif %}{% endblock %}
-<main>{% block main %}{% endblock %}</main></div>
+<main{% if adw %} class="adw-main"{% endif %}>{% block main %}{% endblock %}</main></div>
 <nav class="bar">{{ links(navitems[:3], "") }}{% if navitems|length > 3 or not open_frame %}<details><summary>{{ icon("more") }}<span>More</span></summary>
 <div class="sheet">{{ links(navitems[3:], "nav") }}{% if not open_frame %}<form method="post" action="/logout">{{ tok }}<button>Log out</button></form>{% endif %}</div></details>{% endif %}</nav></div>
-{% else %}{{ self.hb() }}<main>{{ self.main() }}</main>{% endif %}{% if live %}""" + LIVE + """{% endif %}""" + MENUS_JS + APP_JS + """</body></html>"""
+{% else %}{{ self.hb() }}<main>{{ self.main() }}</main>{% endif %}{% if live %}""" + LIVE + """{% endif %}""" + MENUS_JS + APP_JS + uihtml.ROW_JS + """</body></html>"""
 
 STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ m.name }}</strong>
 <span class="muted">{{ kind(m.role, m.standby_of) }}</span></div>
@@ -1029,16 +1052,56 @@ no admins on it. The next Apply profile brings it.</p></form>
 <form method="post" action="/run" onsubmit="return confirm('Apply {{ m.name }} again? Apps that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="apply"><input type="hidden" name="host" value="{{ m.name }}"><button class="mi" role="menuitem">{{ item(*machine_menu.apply) }}</button></form>
 {% if m.phase == "applied" %}<a class="mi" role="menuitem" href="#rebuild">{{ item(*machine_menu.rebuild) }}</a>{% endif %}
-<a class="mi" role="menuitem" href="#remove">{{ item(*machine_menu.remove) }}</a></div></details>{% endblock %}{% block main %}
-<p class="lead"><span class="badge {{ 'bad' if m.state in ('bad', 'down') else m.state if m.state in ('ok', 'warn') else '' }}">{{ words(m.state) }}</span>
+<a class="mi" role="menuitem" href="#remove">{{ item(*machine_menu.remove) }}</a></div></details>{% endblock %}{% block main %}{% if ui_hero %}<div class="adw-clamp">{% endif %}{% macro overview_details() %}{% if m.notes or m.facts %}<h2>Details</h2><div class="card"><dl>
+{% if m.facts.running is defined and m.facts.expected is defined %}<dt>Containers</dt><dd>{{ m.facts.running|length if m.facts.running is iterable and m.facts.running is not string else m.facts.running }} running</dd>{% endif %}
+{% if m.facts.backup and m.facts.backup.age is not none %}<dt>Last backup</dt><dd>{{ age(m.facts.backup.age) }} ago</dd>{% endif %}
+{% if m.facts.reboot %}<dt>OS updates</dt><dd>installed, it reboots in its maintenance window</dd>{% endif %}
+{% if m.places %}<dt>VPN addresses{{ info("Its VPN address in each master's VPN subnet. When one master is unreachable, the others reach it through the other one.") }}</dt>
+<dd>{% for p in m.places %}{{ p.address or "none yet" }} <span class="muted">on {{ p.master }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
+{% elif m.vpn_ip %}<dt>VPN address</dt><dd>{{ m.vpn_ip }}</dd>{% endif %}
+{% if m.mesh %}<dt>VPN subnet{{ info("One of the network's two masters: every machine and device has a VPN address in this subnet too.") }}</dt><dd>{{ m.mesh }}</dd>{% endif %}
+<dt>Apps</dt><dd>{{ m.modules|parts }}</dd></dl>
+{% if m.notes %}<ul class="muted">{% for n in m.notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
+{% if m.output %}<details><summary>Logs</summary><pre>{{ m.output }}</pre></details>{% endif %}</div>{% endif %}
+<form method="post" action="/hosts/{{ m.name }}/script" target="_blank" class="muted small">{{ tok }}<button
+style="padding:2px 8px;font-size:.85rem">The role script</button>: what <em>Apply</em> sends to {{ m.name }} and runs
+there, to read. It holds the machine's passwords.</form>
+
+{% include "rebuild.html" %}
+<details id="remove" class="later" style="margin-top:28px;scroll-margin-top:64px"><summary>Remove this machine</summary><div class="card"><p>{{ m.name }} leaves the network
+for good: it is taken off the VPN, and its secrets and its entry in the settings go. <span class="muted">The machine itself is not
+touched: wipe it, or power it off. A machine that is the backup server of others, or a Tang server for another one,
+is named first.</span></p>
+<form method="post" action="/run" onsubmit="return confirm('Remove {{ m.name }} from the network for good?')">{{ tok }}
+<input type="hidden" name="action" value="remove"><input type="hidden" name="host" value="{{ m.name }}">
+<button>Remove {{ m.name }}</button></form></div></details>
+{% endmacro %}{% macro overview_extras() %}{% if m.state == "asleep" %}<div class="list"><div class="row"><span class="dot"></span><span class="rt">{{ (m.notes or ["Suspended"])[0] | capitalize }}.</span>
+{% if m.wol %}<form class="ra" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="wake">
+<input type="hidden" name="host" value="{{ m.name }}"><button>Power on</button></form>{% endif %}</div></div>{% endif %}
+{% if m.phase == "applied" and m.output and "resolve" in m.output %}<div class="card"><p><span class="dot bad"></span>Its name
+does not resolve from here, and no other address of it is on record. <span class="muted">Applied once over its IP address, the
+control node remembers that address.</span></p>
+<form method="post" action="/run" onsubmit="return confirm('Apply {{ m.name }} over this IP address now? Apps that changed restart for a moment.')">{{ tok }}
+<input type="hidden" name="action" value="apply"><input type="hidden" name="host" value="{{ m.name }}">
+<label for="ip-{{ m.name }}">IP address</label><input id="ip-{{ m.name }}" name="at" required placeholder="192.168.1.30" value="{{ m.address.split("/")[0] if m.address and m.address != "dhcp" else "" }}">
+<button style="margin-top:8px">Apply over IP address</button></form></div>{% endif %}
+{% if m.firmware and m.firmware.needs_restart %}<div class="list"><form class="row" method="post" action="/run" onsubmit="return confirm({{ m.firmware.ask_now|tojson|forceescape }})">
+<span class="rt">The same, and it reboots at once to finish them.<small>{{ m.firmware.now }}</small></span>
+<span class="ra">{{ tok }}<input type="hidden" name="action" value="firmware-now"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="at" value="{{ m.firmware.only }}"><button>Install and reboot now</button></span></form></div>{% endif %}{% endmacro %}{% macro overview_step() %}{% from "step.html" import step with context %}
+{% if m.phase and m.phase != "applied" %}{{ step(m, tok) }}
+{% elif not m.known %}<div class="card"><p>This machine has not reported yet.</p></div>{% endif %}
+
+{% endmacro %}
+{% if ui_hero %}{{ ui_hero }}{% else %}<p class="lead"><span class="badge {{ 'bad' if m.state in ('bad', 'down') else m.state if m.state in ('ok', 'warn') else '' }}">{{ words(m.state) }}</span>
 <span>{{ kind(m.role, m.standby_of) }}{% for t in m.tags %} · {{ t }}{% endfor %}{% if m.facts.os %} · {{ m.facts.os }}{% endif %}</span></p>
-{% if chips %}<div class="chips">{% for c in chips %}<span class="chip {{ c.level }}">{{ c.text }}</span>{% endfor %}</div>{% endif %}
+{% if chips %}<div class="chips">{% for c in chips %}<span class="chip {{ c.level }}">{{ c.text }}</span>{% endfor %}</div>{% endif %}{% endif %}
 {% if m.waiting %}<p class="banner warn">An apply did not reach this machine. It gets it by itself as soon as it answers again; nothing to do here.</p>{% endif %}
 {% if m.engine %}<p class="banner {{ "bad" if m.engine.state == "failed" else "warn" if m.engine.state != "current" else "" }}">{{ engine_words(m.engine) }}
 {% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now">{{ tok }}<button>Now</button></form>{% endif %}
 {% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}</p>{% endif %}
-{% from "tabs.html" import machine_tabs %}{{ machine_tabs(m.name, tab) }}
-{% if tab == "overview" %}
+{% if ui_tabs %}{{ ui_tabs }}{% else %}{% from "tabs.html" import machine_tabs %}{{ machine_tabs(m.name, tab) }}{% endif %}
+{% if tab == "overview" and ui_body %}<div class="adw-col adw-ov">{{ ui_body|replace("<!--kiwi:details-->", overview_details())|replace("<!--kiwi:extras-->", overview_extras())|replace("<!--kiwi:next-step-->", overview_step()) }}</div>
+{% elif tab == "overview" %}
 {% if m.bars %}<div class="stats">{% if m.facts.uptime is number and m.facts.uptime %}<div class="stat"><span class="lbl">Uptime</span>
 <b>{{ age(m.facts.uptime) }}</b><span class="cap">since its last boot</span></div>{% endif %}
 {% for b in m.bars %}<div class="stat"><span class="lbl">{{ b.label }}</span><b class="{{ b.level }}">{{ b.pct }}<small> %</small></b>
@@ -1157,33 +1220,8 @@ and what {{ m.name }} itself remembers of the last 30 days.</p>
 <small>{{ size(m.facts.backup_store.free_kib) }} free</small></span></div>{% endif %}</div>{% endif %}
 {% if "backup" not in m.modules %}<p class="muted">Nothing on {{ m.name }} is backed up. A machine with your data should have the <em>backup</em> app (Settings).</p>{% endif %}
 <p class="muted small">Every machine's backups, and the network backup: <a href="/backups">Backups</a>.</p>
-{% endif %}{% if tab == "overview" %}
-{% if m.notes or m.facts %}<h2>Details</h2><div class="card"><dl>
-{% if m.facts.running is defined and m.facts.expected is defined %}<dt>Containers</dt><dd>{{ m.facts.running|length if m.facts.running is iterable and m.facts.running is not string else m.facts.running }} running</dd>{% endif %}
-{% if m.facts.backup and m.facts.backup.age is not none %}<dt>Last backup</dt><dd>{{ age(m.facts.backup.age) }} ago</dd>{% endif %}
-{% if m.facts.reboot %}<dt>OS updates</dt><dd>installed, it reboots in its maintenance window</dd>{% endif %}
-{% if m.places %}<dt>VPN addresses{{ info("Its VPN address in each master's VPN subnet. When one master is unreachable, the others reach it through the other one.") }}</dt>
-<dd>{% for p in m.places %}{{ p.address or "none yet" }} <span class="muted">on {{ p.master }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
-{% elif m.vpn_ip %}<dt>VPN address</dt><dd>{{ m.vpn_ip }}</dd>{% endif %}
-{% if m.mesh %}<dt>VPN subnet{{ info("One of the network's two masters: every machine and device has a VPN address in this subnet too.") }}</dt><dd>{{ m.mesh }}</dd>{% endif %}
-<dt>Apps</dt><dd>{{ m.modules|parts }}</dd></dl>
-{% if m.notes %}<ul class="muted">{% for n in m.notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
-{% if m.output %}<details><summary>Logs</summary><pre>{{ m.output }}</pre></details>{% endif %}</div>{% endif %}
-<form method="post" action="/hosts/{{ m.name }}/script" target="_blank" class="muted small">{{ tok }}<button
-style="padding:2px 8px;font-size:.85rem">The role script</button>: what <em>Apply</em> sends to {{ m.name }} and runs
-there, to read. It holds the machine's passwords.</form>
-
-{% include "rebuild.html" %}
-<details id="remove" class="later" style="margin-top:28px;scroll-margin-top:64px"><summary>Remove this machine</summary><div class="card"><p>{{ m.name }} leaves the network
-for good: it is taken off the VPN, and its secrets and its entry in the settings go. <span class="muted">The machine itself is not
-touched: wipe it, or power it off. A machine that is the backup server of others, or a Tang server for another one,
-is named first.</span></p>
-<form method="post" action="/run" onsubmit="return confirm('Remove {{ m.name }} from the network for good?')">{{ tok }}
-<input type="hidden" name="action" value="remove"><input type="hidden" name="host" value="{{ m.name }}">
-<button>Remove {{ m.name }}</button></form></div></details>
-{% endif %}
-{% endblock %}""",
-
+{% endif %}{% if tab == "overview" %}{% if not ui_body %}{{ overview_details() }}{% endif %}{% endif %}
+{% if ui_hero %}</div>{% endif %}{% endblock %}""",
     "settings.html": """{% extends "base.html" %}{% set bar = {"title": "Settings of " + host, "back": "/hosts/" + host, "to": host} if host
 else {"title": "Settings for every machine", "sub": "what a machine does not set itself"} %}{% block main %}
 {% macro field(f) %}{% set id = "f-" + f.name %}<div class="q{{ ' wide' if f.type in ('modules', 'list', 'lines', 'map', 'text', 'object') }}">
@@ -2202,6 +2240,38 @@ TEMPLATES["tabs.html"] = """{% macro switcher(items, on) %}<nav class="tabs vs">
 {% macro desktop_tabs(name, on) %}{% set at = "/desktops/" ~ name %}{{ switcher((("overview", at, "Overview", "screen"),
 ("settings", at ~ "?tab=settings", "Settings", "gear"), ("history", at ~ "?tab=history", "Jobs", "clock")), on) }}{% endmacro %}"""
 
+# What the shared places leave to the page's own templates (kiwiserver.ui's slots), cut out of the page's templates
+# above so that their words stay in one place: Home's notices (without the incidents: the shared Incident group says
+# them) and setup steps; Controllers' messages, its invites, its SSH certificate form and Lost controller as a page.
+def _cut(name, start, end, keep_start=True):
+    text = TEMPLATES[name]
+    a = text.index(start)
+    b = text.index(end, a + len(start))
+    return text[a if keep_start else a + len(start):b]
+
+
+TEMPLATES["notices.html"] = ("{% if looking or not looked %}" + _cut("index.html", "{% elif looking or not looked %}", "{% elif bad %}", False)
+                             + "{% endif %}" + re.sub(r"\{% for e in emergencies or \[\] %\}.*?\{% endfor %\}", "",
+                                                      _cut("index.html", "{% set heed = ", "{% set todo = "), flags=re.S))
+TEMPLATES["steps.html"] = _cut("index.html", '{% from "step.html" import step with context %}\n{% set fresh', "{% if wide %}")
+TEMPLATES["ctl-said.html"] = (_cut("controllers.html", "{% if changed %}", '<p class="muted">The computers')
+                              + _cut("controllers.html", "{% if old_store %}", '<h2 id="add"')
+                              + _cut("controllers.html", "{% if invite %}", "{% else %}") + "{% endif %}"
+                              + '{% if show == "invites" %}' + _cut("controllers.html", "{% if invites %}", '{% if error %}')
+                              + '{% if not invites %}<p class="muted" id="invites">No controller invite is open.</p>{% endif %}{% endif %}'
+                              + _cut("controllers.html", "{% if error %}", '<h2 id="lost">')
+                              + _cut("controllers.html", "{% if ca_made %}", '<p class="muted small">The network'))
+TEMPLATES["ctl-sign.html"] = '<div class="card" style="padding:14px 16px">' + _cut("controllers.html", "{% if cert %}", "</form></div>{% endif %}") + "</form></div>"
+TEMPLATES["ctl-lost.html"] = ('{% extends "base.html" %}{% set bar = {"title": "Lost controller", "back": "/controllers", "to": "Controllers"} %}'
+                              '{% block main %}' + _cut("controllers.html", '<h2 id="lost">', '<h2 id="ssh">').replace('<h2 id="lost">Lost controller</h2>', "", 1)
+                              + "{% endblock %}")
+
+
+# a place said once in kiwiserver.ui (Kiwi Server's Home, Controllers, a machine's Overview), drawn by uihtml
+TEMPLATES["ui.html"] = """{% extends "base.html" %}{% set bar = {"title": place.title, "sub": place.sub, "back": place.back.to if place.back else "",
+"to": place.back.label if place.back else ""} %}{% block acts %}{{ acts_html or "" }}{% endblock %}
+{% block main %}<div class="adw-clamp"><div class="adw-col">{{ said or "" }}{{ body }}</div></div>{% endblock %}"""
+
 TEMPLATES["unlock.html"] = """{% extends "base.html" %}{% set bar = {"title": "NBDE",
 "info": "Network-Bound Disk Encryption: Clevis on each machine unlocks its LUKS disk at boot while its Tang servers answer."} %}{% block main %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
@@ -2626,6 +2696,7 @@ def make_app(control: Control):
     env.globals.update(info=info)
     # the + in the corner: what to add, and where each entry leads (the flow that was there already)
     env.globals.update(controller_words=areasmod.CONTROLLER_WORDS)
+    env.globals.update(main_menu=uimod.main_menu("page"))
     env.globals.update(add_menu=areasmod.ADD, add_app=areasmod.ADD_APP, machine_menu={k: (n, ln) for k, n, ln in areasmod.MACHINE_MENU},
                        add_links={"device": "/add", "machine": "/machines/add", "account": "/accounts#acc-name",
                                   "link": "/federation#link", "controller": "/controllers#add"})
@@ -2748,8 +2819,10 @@ def make_app(control: Control):
         return next((h["name"] for h in hosts if "dns" in (h.get("modules") or [])), hosts[0]["name"])
 
     def shell_state():
-        """What every page's frame shows: how the machines are, and how many there are."""
+        """What every page's frame shows: how the machines are, and how many there are; Kiwi Server's sidebar
+        (kiwiserver.ui.sidebar) with KIWI_UI=shared."""
         info = control.fleet_info() or {}
+        side = uimod.sidebar(page_net()[0]) if os.environ.get("KIWI_UI") == "shared" else None
         states = [h.get("state") or "unknown" for h in (control.status() or {}).get("hosts") or []]
         n = {k: states.count(k) for k in ("ok", "warn", "bad", "down")}
         wrong = n["bad"] + n["down"]
@@ -2758,7 +2831,7 @@ def make_app(control: Control):
                     domain="." + info["domain"] if info.get("domain") else "",
                     counts={"/machines": len(info.get("hosts") or []), "/devices": len(control.devices())},
                     machines=[(h["name"], machtable.kind(h.get("role") or "bare", h.get("standby_of") or ""))
-                              for h in info.get("hosts") or [] if h.get("name")])
+                              for h in info.get("hosts") or [] if h.get("name")], side=side)
 
     def user(request):
         return control.session(request.cookies.get(COOKIE))
@@ -3660,6 +3733,8 @@ def make_app(control: Control):
             return RedirectResponse("/setup", status_code=303)
         if not user(request):
             return login_page()
+        if not classic(request):
+            return shared_home(request)
         ms, st, _info = machines()
         from . import setup as setupmod
         devs = control.devices()
@@ -4159,7 +4234,18 @@ def make_app(control: Control):
         show = show if show in dict(timeline.FILTERS) else "all"
         days = timeline.by_day(timeline.keep(timeline.merge(own=own, jobs=jobs, log=mine), show)) if tab == "history" else []
         m["mesh"] = machtable.mesh_of(machtable.masters_in_use(_info)).get(name, "")     # two masters: a master's range
-        return page("host.html", request, "/machines", live=True, m=m, tiles=tiles([m]), logins=logins_of(_info, name), tab=tab,
+        shared = {}
+        if not classic(request):            # Kiwi Server's hero, view switcher and Overview (kiwiserver.ui)
+            net = page_net()[0]
+            if any(x["name"] == name for x in net["machines"]):
+                place = uimod.machine_place(net, name, tab)
+                to = {"overview": "/hosts/%s" % name, "settings": "/hosts/%s/settings" % name}
+                marks = {k: lambda _p, k=k: markupsafe.Markup("<!--kiwi:%s-->" % k) for k in ("details", "extras")}
+                marks["next-step"] = lambda p: slot_group(p, "<!--kiwi:next-step-->")
+                shared = dict(adw=True, ui_hero=uihtml.hero(place["hero"]),
+                              ui_tabs=uihtml.view_switcher(place["tabs"], tab, lambda t: to.get(t["key"]) or "/hosts/%s?tab=%s" % (name, t["key"])),
+                              ui_body=uihtml.draw(place["parts"], PageCtx(request, net, marks, "/hosts/" + name)) if tab == "overview" else "")
+        return page("host.html", request, "/machines", live=True, m=m, **shared, tiles=tiles([m]), logins=logins_of(_info, name), tab=tab,
                     chips=machine_chips(m, mine), history=mine[:60], jobs=jobs, standby=standby, own=own,
                     days=days, show=show, show_filters=timeline.FILTERS, badge=timeline.badge, clock=timeline.clock,
                     targets=same_kind(m, ms) if tab == "services" else [], fresh=machtable.FRESH,
@@ -5930,10 +6016,160 @@ def make_app(control: Control):
         return "%s://%s" % (proto, request.headers.get("host") or request.url.netloc)
 
     def controllers_page(request, **kw):
+        if not classic(request):
+            return shared_controllers(request, **kw)
         return page("controllers.html", request, "/controllers", ways=control.controllers(), rot=control.rotation(),
                     ca=control.sshca(), keys_pq=control.store.exists() and control.store.pq(),
                     old_store=bool(control.store.old_files()), invites=control.invites_out(),
                     hhmm=lambda t: time.strftime("%H:%M", time.localtime(int(t or 0))), **kw)
+
+    # ---- the places said once in kiwiserver.ui (Kiwi Server is the reference): Home, Controllers, a machine's
+    # Overview, and Kiwi Server's frame around every page. A prototype until the owner's word (8 Dec 2026): the page
+    # draws them with KIWI_UI=shared (or ?look=shared for one page); without it the page is as it was.
+    def classic(request):
+        if request is not None and request.query_params.get("look") in ("shared", "classic"):
+            return request.query_params.get("look") == "classic"
+        return os.environ.get("KIWI_UI") != "shared"
+
+    def page_net(full=False):
+        """What the shared places read, from the control node's state: the same fields as Kiwi Server's."""
+        ms, st, info = machines()
+        said = {h.get("host"): h for h in st.get("hosts") or []}
+        locked = control.locked()
+        changed = set(to_apply(ms, info))
+        out = []
+        for m in ms:
+            if not m.get("role"):
+                continue                    # a look at a machine the fleet file no longer names
+            listed = {k: m.get(k) for k in ("role", "standby_of", "hostname", "modules", "phase", "site", "vpn_ip", "applied", "wol", "engine")}
+            x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
+            x["firmware"], x["page"] = m.get("firmware"), m
+            x["sites"] = {site: SERVICES.get(site.split(".", 1)[0], site.split(".", 1)[0].capitalize()) for site in m.get("sites") or []}
+            out.append(x)
+        net = {"machines": out, "info": info or {}, "locked": locked, "checked": st.get("time") or 0, "polling": control.looking,
+               "store": {"kind": "age", "open": not locked}, "here": {}, "emergencies": control.emergencies() or [],
+               "devices": len(control.devices())}
+        if full:
+            net["controllers"] = [{"name": n, "words": areasmod.CONTROLLER_WORDS.get(n, ""), "me": False,
+                                   "removable": n not in areasmod.NOT_REMOVED} for n, _key in control.controllers()]
+            net["sshca"] = control.sshca()
+            net["keys"] = "hybrid" if control.store.exists() and control.store.pq() else "classic"
+        return net, ms, st, info
+
+    def page_act(net, here="/"):
+        """What a `do` of kiwiserver.ui is on this page: {href}, or {post, fields, confirm}, or None (Kiwi Server's own)."""
+        by = {m["name"]: m for m in net["machines"]}
+
+        def act(do, label=""):
+            if not do:
+                return None
+            if do.startswith("https://"):
+                return {"href": do}
+            if do.startswith("/"):
+                where, _q, query = do.partition("?")
+                q = dict(x.partition("=")[::2] for x in query.split("&") if x)
+                bits = where.strip("/").split("/")
+                if bits[0] == "hosts" and len(bits) == 2 and q.get("tab") == "settings":
+                    return {"href": "/hosts/%s/settings" % bits[1]}
+                if bits == ["settings"]:
+                    return {"href": "/settings"}
+                return {"href": do}
+            verb, _c, rest = do.partition(":")
+            host = rest.split(":")[-1] if rest else ""
+            run = lambda action, h=host, **more: {"post": "/run", "fields": dict({"action": action, "host": h}, **more)}  # noqa: E731
+            if verb == "run":
+                return run(rest.split(":")[0])
+            if verb == "machine":
+                key = rest.split(":")[0]
+                if key in ("rebuild", "remove"):
+                    return {"href": "/hosts/%s#%s" % (host, key)}
+                m = (by.get(host) or {}).get("page") or {}
+                big = ((" It is the master: the VPN and everything reached through it stop until it is back." if m.get("role") == "master" else "")
+                       + (" It runs the control page: the page goes away until it is back." if "control" in (m.get("modules") or []) else ""))
+                ask = {"reboot": "Reboot %s? It is gone for a few minutes, then back by itself.%s" % (host, big),
+                       "poweroff": "Power off %s? It stays off.%s" % (host, big),
+                       "apply": "Apply %s again? Apps that changed restart for a moment." % host}.get(key)
+                return dict(run(key), confirm=ask) if ask else run(key)
+            if verb == "firmware":
+                fw = (by.get(host) or {}).get("firmware")
+                return dict(run("firmware", at=fw["only"]), confirm=fw.get("ask") or "") if fw else None
+            table = {
+                "check": ({"post": "/run", "fields": {"action": "status", "host": host}} if host
+                          else {"post": "/refresh", "fields": {"back": here}}),
+                "preview": run("plan"), "apply": dict(run("apply"), confirm="Apply to %s now? Apps that changed restart for a moment." % host),
+                "mute": {"post": "/hosts/%s/quiet" % rest.split(":")[0], "fields": {"key": host}},
+                "ack": {"post": "/ack", "fields": {"key": rest}},
+                "store": {"post": "/lock"} if not net.get("locked") else {"href": "/login"},
+                "add-controller": {"post": "/controllers/invite"}, "invites": {"href": "/controllers?show=invites#invites"},
+                "rotate": {"href": "/controllers/lost"}, "remove-controller": {"post": "/controllers/remove", "fields": {"name": rest}},
+                "sshca-init": {"post": "/controllers/sshca-init"}, "update-all": {"post": "/run", "fields": {"action": "update"},
+                                                                                   "confirm": "Update every machine now?"},
+                "add": {"href": "/machines/add" if rest == "machine" else "/add"}, "adopt": {"href": "/machines/add"},
+                "backup-now": run("save") if host else {"post": "/run", "fields": {"action": "backup"}},
+                "logins": {"href": "/hosts/%s?tab=services#logins" % host}, "move": {"href": "/hosts/%s?tab=services#move" % host},
+                "snapshots": {"href": "/backups/%s" % host}, "logout": {"post": "/logout"}}
+            return table.get(verb)
+        return act
+
+    class PageCtx:
+        def __init__(self, request, net, slots=None, here="/"):
+            self.tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
+            self.act = page_act(net, here)
+            self.slots = slots or {}
+            self.open_details = request.query_params.get("details") == "1"
+
+        def slot(self, name, part):
+            made = self.slots.get(name)
+            return made(part) if made else ""
+
+    def slot_group(part, inner):
+        """A slot drawn by the page in a group's frame: its title and description as libadwaita's."""
+        head = ('<div class="adw-gh"><div class="adw-gl"><h2 class="heading">%s</h2>%s</div></div>' % (
+            markupsafe.escape(part.get("title") or ""), ('<p class="adw-desc dim">%s</p>' % markupsafe.escape(part["desc"]))
+            if part.get("desc") else "")) if part.get("title") else ""
+        return markupsafe.Markup('<section class="adw-group">%s%s</section>' % (head, inner))
+
+    def shared_home(request):
+        net, ms, st, info = page_net()
+        devs = control.devices()
+        up = {m["name"] for m in ms if m["state"] in ("ok", "warn", "bad")}
+        silent = [x for x in control.health().get("services") or [] if not x["ok"] and x["host"] in up]
+        tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
+        changed = [n for n in to_apply(ms, info) if n != os.environ.get("KIWI_CONTROL_HOST")] \
+            + [n for n in to_apply(ms, info) if n == os.environ.get("KIWI_CONTROL_HOST")]
+        wide = picture(ms, len(devs), 4, (info or {}).get("linked"))
+        narrow = picture(ms, len(devs), 1, (info or {}).get("linked"))
+        common = dict(machines=ms, tok=tok, gone=control.gone(), leftover=control.leftover_places(), silent=silent, now=time.time(),
+                      emergencies=[], changed=changed, looking=control.looking, looked=st.get("time"), alone=alone())
+        slots = {"notices": lambda _p: markupsafe.Markup(env.get_template("notices.html").render(**common)),
+                 "next": lambda _p: markupsafe.Markup(env.get_template("steps.html").render(**common)),
+                 "picture": lambda p: slot_group(p, '<div class="card pic"><div class="wide">%s</div><div class="narrow">%s</div></div>'
+                                                 % (wide, narrow)) if wide else ""}
+        place = uimod.home(net)
+        body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/"))
+        return page("ui.html", request, "/", live=True, adw=True, place=place, body=body,
+                    said=markupsafe.Markup('<p class="bad">%s</p>' % markupsafe.escape(st["error"])) if st.get("error") else "")
+
+    def shared_controllers(request, **kw):
+        net, _ms, _st, _info = page_net(full=True)
+        place = uimod.controllers(net)
+        tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
+        common = dict(kw, tok=tok, ca=control.sshca(), old_store=bool(control.store.old_files()), invites=control.invites_out(),
+                      show=request.query_params.get("show", ""), hhmm=lambda t: time.strftime("%H:%M", time.localtime(int(t or 0))))
+        slots = {"sshca-sign": lambda p: slot_group(p, env.get_template("ctl-sign.html").render(**common))}
+        body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/controllers"))
+        resp = page("ui.html", request, "/controllers", adw=True, place=place, body=body,
+                    said=markupsafe.Markup(env.get_template("ctl-said.html").render(**common)))
+        if kw.get("invite") or kw.get("cert"):
+            resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    def shared_overview(request, m, net):
+        """A machine's hero and Overview from kiwiserver.ui; what the page keeps of its own (its Details with the role
+        script, Rebuild and Remove; its setup steps) goes into the slots."""
+        place = uimod.machine_place(net, m["name"])
+        x = next(y for y in net["machines"] if y["name"] == m["name"])
+        return place, x
 
     def keys_move_page(request, **kw):
         kw.setdefault("plan", control.keys_move_plan())
@@ -6029,6 +6265,34 @@ def make_app(control: Control):
             return login_page()
         removed = request.query_params.get("removed") or ""
         return controllers_page(request, removed=removed if re.match(r"^[A-Za-z0-9._-]{1,64}$", removed) else "")
+
+    @app.get("/controllers/lost")
+    def controllers_lost(request: Request):
+        """Lost controller: the rotations and the control page's password, Kiwi Server's Rotate its keys… as a page."""
+        if not user(request):
+            return login_page()
+        return page("ctl-lost.html", request, "/controllers", rot=control.rotation())
+
+    @app.get("/find")
+    def find(request: Request, q: str = "", at: str = ""):
+        """Find (Ctrl+K): kiwiserver.ui.find over the shared index, as Kiwi Server's sidebar finds."""
+        if not user(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        net, _ms, _st, _info = page_net()
+        try:
+            schema = {x["name"]: x for x in (control.schema() or {}).get("modules") or []}
+        except (KiwiError, OSError, ValueError, KeyError):
+            schema = {}
+        net["titles"] = {n: x.get("title") or n for n, x in schema.items()}
+        here = at if any(m["name"] == at for m in net["machines"]) else "defaults"
+        settings = uimod.settings_index(formmod.BASE_GROUPS, schema, net, here)
+        act = page_act(net)
+        found = []
+        for kind, title, where, do in uimod.find(uimod.find_index(net, settings), q[:80]):
+            a = act(do, title)
+            if a is not None:
+                found.append(dict(a, kind=kind, title=title, where=where))
+        return {"found": found}
 
     @app.get("/controllers/move")
     def keys_move(request: Request):

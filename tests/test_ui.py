@@ -1,0 +1,218 @@
+"""One definition of a place (lib/kiwiserver/ui.py), drawn by Kiwi Server and by the control page (uihtml.py): the
+places from the made-up network say what Kiwi Server says, every `do` has a way on each side or is the other side's,
+and the page draws them (KIWI_UI=shared) with the same groups, rows and buttons."""
+import os
+import re
+import sys
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, "lib"), os.path.join(ROOT, "tests", "drills"), os.path.join(ROOT, "tests")]
+
+from kiwiserver import form, ui, uihtml  # noqa: E402
+import madeup  # noqa: E402
+
+
+def made_up_net(**more):
+    listed, status = madeup.answers()
+    said = {h["host"]: h for h in status["hosts"]}
+    ms = [ui.machine(h["name"], h, said.get(h["name"]), changed=["papaya"], last_seen=1) for h in listed["hosts"]]
+    for m in ms:
+        m["sites"] = {}
+    return dict({"machines": ms, "info": listed, "store": {"kind": "age", "open": True}, "locked": False, "checked": 0,
+                 "here": {"on_vpn": False}, "emergencies": [{"key": "x", "text": "sorbet is gone"}],
+                 "controllers": [{"name": "desktop", "words": "", "me": True, "removable": False},
+                                 {"name": "work-laptop", "words": "", "me": False, "removable": True}],
+                 "sshca": {"made": False}, "keys": "classic"}, **more)
+
+
+def every(parts):
+    for p in parts:
+        yield p
+        if p["kind"] == "fold":
+            yield from every(p["parts"])
+
+
+def dos(place):
+    out = []
+    for p in every(place["parts"]):
+        for t in p.get("tiles") or []:
+            out.append(t.get("go"))
+        for r in p.get("rows") or []:
+            out += [r.get("go")] + [b["do"] for b in r.get("buttons") or []] + [e["do"] for e in r.get("menu") or []]
+    out += [e["do"] for e in place.get("menu") or []]
+    return [d for d in out if d]
+
+
+def places():
+    net = made_up_net()
+    yield ui.home(net)
+    yield ui.controllers(net)
+    yield ui.controllers(made_up_net(sshca={"made": True, "fingerprint": "SHA256:x"}))
+    yield ui.controllers(made_up_net(locked=True))
+    for m in net["machines"]:
+        yield ui.machine_place(net, m["name"])
+
+
+class PlacesTest(unittest.TestCase):
+    def test_home_says_what_kiwi_server_says(self):
+        place = ui.home(made_up_net())
+        tiles = place["parts"][0]["tiles"]
+        self.assertEqual([(t["value"], t["label"]) for t in tiles][:3],
+                         [("6/7", "machines reachable"), ("49/49", "containers running"), ("3", "warnings")])
+        groups = [p.get("title") for p in place["parts"] if p["kind"] == "group"]
+        self.assertEqual(groups, ["This controller is not on your VPN yet", "Incident", "Problems", "Network"])
+        problems = next(p for p in place["parts"] if p.get("title") == "Problems")
+        self.assertEqual([r["title"] for r in problems["rows"]], ["quince", "medlar", "lime"])
+        # a standby master is its master's, not a machine of its own: counted nowhere, named under Network
+        net = next(p for p in place["parts"] if p.get("title") == "Network")
+        self.assertIn(("Standby master", "sorbet-b, 192.168.1.70"), [(r["title"], r.get("value")) for r in net["rows"]])
+
+    def test_each_side_draws_its_own(self):
+        place = ui.home(made_up_net())
+        app = [p.get("title") or p.get("name") for p in ui.for_side(place["parts"], "app")]
+        page = [p.get("title") or p.get("name") for p in ui.for_side(place["parts"], "page")]
+        self.assertIn("This controller is not on your VPN yet", app)
+        self.assertNotIn("This controller is not on your VPN yet", page)
+        self.assertIn("notices", page)
+        self.assertNotIn("notices", app)
+        ctl = ui.controllers(made_up_net())
+        self.assertEqual([p["title"] for p in ui.for_side(ctl["parts"], "app") if p["kind"] == "group"],
+                         ["Controllers", "Add controller", "In sync", "This controller", "Lost controller", "SSH CA"])
+        self.assertEqual([p["title"] for p in ui.for_side(ctl["parts"], "page") if p["kind"] == "group"],
+                         ["Controllers", "Add controller", "Lost controller", "SSH CA"])
+
+    def test_a_machines_overview_in_kiwi_servers_order(self):
+        place = ui.machine_place(made_up_net(), "quince")
+        kinds = [p.get("title") or p.get("name") or p["kind"] for p in ui.for_side(place["parts"], "app")]
+        self.assertEqual(kinds, ["Problems", "tiles", "Actions", "Details: operating system, addresses, what is installed, runbook"])
+        self.assertEqual(place["hero"]["pill"], ("Warning", "warn"))
+        self.assertEqual([t["key"] for t in place["tabs"]], ["overview", "services", "settings", "backups", "history"])
+
+    def test_every_do_has_a_way_on_each_side_or_is_the_others(self):
+        """What a button, a row, a tile or a menu entry does is looked up by each side in its own table: a `do` neither
+        knows would be a dead button. Kiwi Server's table is in gui/kiwi-server-gui (ui_action), the page's in web.py
+        (page_act); what only one side does is said here."""
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
+            app = fh.read()
+        app = app[app.index("    def ui_action(self"):app.index("    def ui_then(self")]
+        with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py")) as fh:
+            page = fh.read()
+        page = page[page.index("    def page_act(net"):page.index("    class PageCtx")]
+        app_only = {"protect", "connect", "folder", "control-setup", "sync", "diff", "store-dialog", "sshca-trust", "apply-at"}
+        seen = set()
+        for place in places():
+            for do in dos(place):
+                if do.startswith(("/", "https://")):
+                    continue
+                verb = do.split(":")[0]
+                seen.add(verb)
+                self.assertTrue(verb in ("run", "machine") or '"%s":' % verb in app, "Kiwi Server has no way for %r" % do)
+                if verb not in app_only:
+                    self.assertTrue(verb in ("run", "machine") or '"%s":' % verb in page or 'verb == "%s"' % verb in page,
+                                    "the page has no way for %r" % do)
+        self.assertGreater(len(seen), 10)
+
+    def test_find_ranks_as_kiwi_server_did(self):
+        net = made_up_net()
+        index = ui.find_index(net, ui.settings_index(form.BASE_GROUPS, {}, net))
+        found = ui.find(index, "back")
+        self.assertEqual(found[0][:2], ("area", "Backups"))
+        self.assertEqual([f[1] for f in found[1:3]], ["Back up kumquat now", "Back up lime now"])
+        self.assertNotIn("sorbet-b", " ".join(f[1] for f in found))     # a standby master: its master's
+        self.assertEqual(ui.find(index, "   "), [])
+        self.assertFalse(any(f[0] == "setting" for f in ui.find(index, "hostname")))    # a machine's own: on its page
+        here = ui.find_index(net, ui.settings_index(form.BASE_GROUPS, {}, net, "quince"))
+        self.assertTrue(any(f[0] == "setting" for f in ui.find(here, "host")))
+
+    def test_the_main_menu_has_no_stray_lines(self):
+        for side in ("app", "page"):
+            menu = ui.main_menu(side)
+            self.assertIsNotNone(menu[0])
+            self.assertIsNotNone(menu[-1])
+            self.assertFalse(any(a is None and b is None for a, b in zip(menu, menu[1:])), side)
+        self.assertIn("Log out", [e[0] for e in ui.main_menu("page") if e])
+        self.assertNotIn("Log out", [e[0] for e in ui.main_menu("app") if e])
+
+    def test_the_page_draws_the_model_in_libadwaitas_classes(self):
+        class Ctx:
+            tok = ""
+            open_details = False
+
+            @staticmethod
+            def act(do, label=""):
+                return None if do in ("connect",) else {"href": "/x"} if do.startswith("/") else {"post": "/run", "fields": {"a": do}}
+
+            @staticmethod
+            def slot(name, part):
+                return "<!--%s-->" % name
+        html = str(uihtml.draw(ui.home(made_up_net())["parts"], Ctx()))
+        self.assertIn('class="adw-tiles"', html)
+        self.assertIn('<h2 class="heading">Problems</h2>', html)
+        self.assertNotIn("This controller is not on your VPN yet", html)        # Kiwi Server's own
+        self.assertIn("<!--notices-->", html)
+        self.assertEqual(html.count('class="adw-row'), len(re.findall(r'class="adw-row[ "]', html)))
+        # libadwaita's button measures in the page's CSS: 34 px high, 5 px 10 px, 9 px corners, bold
+        self.assertIn("min-height:34px;padding:5px 10px;border:0;border-radius:9px", uihtml.CSS)
+
+
+class SharedPageTest(unittest.TestCase):
+    """The control page with KIWI_UI=shared: Home, Controllers and a machine from kiwiserver.ui, Find as JSON;
+    ?look=classic still the page's own."""
+
+    def test_the_page_draws_the_shared_places(self):
+        try:
+            import test_kiwiserver as t
+        except ImportError as e:
+            self.skipTest(str(e))
+        if not t._have_web():
+            self.skipTest("fastapi or uvicorn not installed")
+        if not (t.have("age") and t.have("age-keygen")):
+            self.skipTest("age not installed")
+        os.environ["KIWI_UI"] = "shared"
+        self.addCleanup(os.environ.pop, "KIWI_UI", None)
+        case = t.TestWeb("test_the_page_changes_its_password_and_replaces_the_keys")
+        case.setUp()
+        self.addCleanup(case.tearDown)
+        self.addCleanup(case.doCleanups)
+        case.ask("/login", {"password": case.PW})
+        status, body = case.ask("/")
+        self.assertEqual(status, 200)
+        self.assertIn('class="side adw-side"', body)            # Kiwi Server's sidebar: Find, the store at its foot
+        self.assertIn('placeholder="Find…  (Ctrl+K)"', body)
+        self.assertNotIn('href="/help"><svg', body.split('class="adw-nav"')[1].split("</nav>")[0])   # Help: in the menu
+        # the made-up network's answers to `list` and `status`, as tests/drills/page-tour.py gives them
+        import json
+        import runpy
+        tour = runpy.run_path(os.path.join(ROOT, "tests", "drills", "page-tour.py"), run_name="page_tour")
+        listed, said = madeup.answers()
+        stand_in = os.path.join(case.tmp, "stand-in.py")
+        with open(stand_in, "w") as fh:
+            fh.write(tour["STAND_IN"] % {"here": os.path.join(ROOT, "tests", "drills"), "bin": tour["BIN"],
+                                         "listed": json.dumps(listed), "status": json.dumps(said)})
+        case.c.kiwi = [sys.executable, stand_in]
+        case.c.refresh_status()
+        names = [h["name"] for h in (case.c.fleet_info() or {}).get("hosts") or []]
+        self.assertIn("quince", names)
+        for name in names:                  # each machine: Kiwi Server's header, its tabs
+            status, body = case.ask("/hosts/%s" % name)
+            self.assertEqual(status, 200, name)
+            self.assertIn('class="adw-hero"', body)
+            self.assertIn('class="adw-vs"', body)
+        status, body = case.ask("/controllers")
+        self.assertEqual(status, 200)
+        for title in ("Controllers", "Add controller", "Lost controller", "SSH CA"):
+            self.assertIn('<h2 class="heading">%s</h2>' % title, body)
+        self.assertNotIn("In sync", body)                       # Kiwi Server's own
+        status, body = case.ask("/controllers/lost")
+        self.assertEqual(status, 200)
+        self.assertIn("Rotate SSH keys", body)
+        status, body = case.ask("/find?q=controllers")
+        self.assertEqual(status, 200)
+        self.assertIn('"href": "/controllers"'.replace(" ", ""), body.replace(" ", ""))
+        status, body = case.ask("/controllers?look=classic")
+        self.assertIn('<h2 id="lost">Lost controller</h2>', body)
+
+
+if __name__ == "__main__":
+    unittest.main()

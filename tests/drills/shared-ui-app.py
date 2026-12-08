@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Kiwi Server's pictures of the places said once in kiwiserver.ui (Home, Controllers, a machine's Overview), with
+Find and the menus open, to lie beside the control page's (tests/drills/shared-ui-shots.sh). KIWI_UI=classic takes
+the same with the old drawing code: the two sets must be the same pictures (Kiwi Server is the reference).
+
+    KIWI_SHOTS=FOLDER KIWI_SHOTS_SIZE=1280x860 tests/drills/app-preview.sh tests/drills/shared-ui-app.py
+
+Like app-shots.py (whose helpers it uses) it runs only through app-preview.sh: a private session, the made-up
+network, no network at all.
+"""
+import os
+import runpy
+import sys
+
+from gi.repository import Gtk  # noqa: E402  (app-shots.py has required the versions)
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.argv = [os.path.join(HERE, "app-shots.py")] + sys.argv[1:]
+shots = runpy.run_path(os.path.join(HERE, "app-shots.py"), run_name="app_shots")
+gui, shot, settled, whole, BASE = shots["gui"], shots["shot"], shots["settled"], shots["whole"], shots["BASE"]
+MACHINE = os.environ.get("KIWI_SHOTS_MACHINE", "quince")
+
+
+def script(win):
+    yield 1200
+    win.open_path(shots["FLEET"], sync=False)
+    waited = 0
+    while (win.polling or not win.live) and waited < 60000:
+        yield 500
+        waited += 500
+    BASE[0] = shots["threading"].active_count()
+    yield from settled()
+    print("shared-ui-app: hosts at the start", win.doc.hosts(), flush=True)
+    win.select_scope(gui.FLEET)
+    yield from settled(900)
+    yield from shot("01-home", win)
+    print("shared-ui-app: hosts after Home", win.doc.hosts(), flush=True)
+    whole("01-home", win.pages.get_visible_child())
+    win.select_scope(":controllers")
+    yield from settled(1500)
+    win.render_area("controllers")          # (its list and SSH CA came after the first drawing)
+    yield from settled(700)
+    yield from shot("02-controllers", win)
+    whole("02-controllers", win.pages.get_visible_child())
+    win.select_scope(":machines")
+    yield 300
+    win.select_scope(MACHINE)
+    win.host_stack.set_visible_child_name("overview")
+    yield from settled(900)
+    yield from shot("03-machine", win)
+    win.b_more.popup()
+    yield 600
+    yield from shot("04-machine-menu", win, win.b_more.get_popover())
+    win.b_more.popdown()
+    yield 300
+    win.select_scope(gui.FLEET)
+    yield from settled(600)
+    win.b_add.popup()
+    yield 600
+    yield from shot("05-add-menu", win, win.b_add.get_popover())
+    win.b_add.popdown()
+    yield 300
+    menu = next((x for x in shots["walk"](win) if isinstance(x, Gtk.MenuButton) and x.get_icon_name() == "open-menu-symbolic"), None)
+    if menu is not None:
+        menu.popup()
+        yield 600
+        yield from shot("06-main-menu", win, menu.get_popover())
+        menu.popdown()
+        yield 300
+    win.find.set_text("back")
+    win.find_changed()
+    yield from settled(500)
+    yield from shot("07-find", win)
+    win.find.set_text("")
+    win.find_changed()
+    win.select_scope(":help")
+    yield from settled(700)
+    yield from shot("08-help", win)
+
+
+shots["script"] = script
+shots["main"].__globals__["script"] = script
+shots["main"]()

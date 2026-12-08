@@ -1,0 +1,115 @@
+#!/bin/bash
+# Pictures of the places said once in kiwiserver.ui, Kiwi Server beside the control page at the same width (the owner,
+# 8 Dec 2026: "like i prefer the gtk gui": Kiwi Server is the reference, the page its copy):
+#
+#   tests/drills/shared-ui-shots.sh OUT
+#
+# OUT/app/        Kiwi Server (tests/drills/shared-ui-app.py, through app-preview.sh: a private session, no network)
+# OUT/app-classic Kiwi Server drawn by its old code (KIWI_UI=classic): the same pictures, or the model changed the app
+# OUT/page/       the control page (tests/drills/shared-ui-files.py in the control image, no network; Chromium, no network)
+# OUT/page-classic the page before (its own templates)
+# OUT/side/       NN-PLACE.png: Kiwi Server left, the page right, both 1280 px wide and as high as the window
+# OUT/crops/      the same rectangles of both at 1:1: the sidebar's head and foot, a row with its button, tiles, the hero
+#
+# The page's menus and Find cannot be clicked in a picture taken without a screen: their HTML is opened as a click
+# would open it (the menu's <details open>, Find's list filled from the page's own /find answer).
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+out=$(mkdir -p "$1" && cd "$1" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$out/app" "$out/app-classic" "$out/page" "$out/page-classic" "$out/side" "$out/crops" "$work/html"
+size=1280x860
+if [ -z "${KIWI_SHOTS_NO_APP:-}" ]; then
+    KIWI_SHOTS="$out/app" KIWI_SHOTS_SIZE=$size "$here/app-preview.sh" "$here/shared-ui-app.py" >"$work/app.log" 2>&1 \
+        || { tail -n 20 "$work/app.log" >&2; exit 1; }
+    KIWI_UI=classic KIWI_SHOTS="$out/app-classic" KIWI_SHOTS_SIZE=$size "$here/app-preview.sh" "$here/shared-ui-app.py" >"$work/app2.log" 2>&1 \
+        || { tail -n 20 "$work/app2.log" >&2; exit 1; }
+fi
+for tag in page page-classic; do
+    ui=shared; [ "$tag" = page-classic ] && ui=
+    podman run --rm --network none -v "$root":/src:ro,z -v "$work/html":/out:z -w /src --entrypoint python3 \
+        -e PYTHONPATH=/src/lib -e KIWI_UI=$ui ghcr.io/derlocke-ng/kiwi-server-control:2 tests/drills/shared-ui-files.py /out "$tag" >"$work/$tag.log" 2>&1 \
+        || { tail -n 20 "$work/$tag.log" >&2; exit 1; }
+done
+# the menus open, Find with its answer, as a click would leave them
+python3 - "$work/html" <<'PY'
+import html, json, os, sys
+d = sys.argv[1]
+for tag in ("page", "page-classic"):
+    home = open(os.path.join(d, "01-%s-home.html" % tag)).read()
+    mach = open(os.path.join(d, "03-%s-machine.html" % tag)).read()
+    found = json.load(open(os.path.join(d, "04-%s-find.json" % tag))).get("found") or []
+    def write(n, name, text):
+        open(os.path.join(d, "%02d-%s-%s.html" % (n, tag, name)), "w").write(text)
+    write(7, "machine-menu", mach.replace('<details class="pm flat" data-menu="machine">', '<details open class="pm flat" data-menu="machine">', 1))
+    write(8, "add-menu", home.replace('<details class="pm start add" data-menu="add">', '<details open class="pm start add" data-menu="add">', 1))
+    write(9, "main-menu", home.replace('<details class="pm start" data-menu="main">', '<details open class="pm start" data-menu="main">', 1))
+    rows = "".join('<a href="#"%s><span>%s</span><small>%s</small></a>' % (' class="first"' if not i else "", html.escape(h["title"]),
+                                                                           html.escape(" · ".join(x for x in (h["kind"], h["where"]) if x)))
+                   for i, h in enumerate(found))
+    f = home.replace('<aside class="side adw-side">', '<aside class="side adw-side finding">', 1).replace(
+        '<div class="adw-found" role="listbox" aria-label="Found"></div>', '<div class="adw-found" role="listbox" aria-label="Found">%s</div>' % rows, 1).replace(
+        'placeholder="Find…  (Ctrl+K)"', 'placeholder="Find…  (Ctrl+K)" value="back"', 1)
+    write(10, "find", f)
+PY
+mkdir -p "$work/page" "$work/page-classic"
+mv "$work/html/"*-page-classic-*.html "$work/page-classic/"
+mv "$work/html/"*-page-*.html "$work/page/"
+# (as high as Kiwi Server's window: the sidebar's foot stands at the window's foot)
+KIWI_SHOTS_MIN=860 "$here/add-shots.sh" "$work/page" "$out/page" $size >/dev/null
+KIWI_SHOTS_MIN=860 "$here/add-shots.sh" "$work/page-classic" "$out/page-classic" $size >/dev/null
+python3 - "$out" <<'PY'
+import glob, os, sys
+from PIL import Image, ImageDraw, ImageFont
+out = sys.argv[1]
+try:
+    font = ImageFont.truetype("DejaVuSans.ttf", 14)
+except OSError:
+    font = ImageFont.load_default()
+# Kiwi Server's picture -> the page's: (app name, page name)
+PAIRS = (("01-home", "01-page-home"), ("02-controllers", "02-page-controllers"), ("03-machine", "03-page-machine"),
+         ("04-machine-menu", "07-page-machine-menu"), ("05-add-menu", "08-page-add-menu"), ("06-main-menu", "09-page-main-menu"),
+         ("07-find", "10-page-find"), ("08-help", "06-page-help"))
+for n, (a, b) in enumerate(PAIRS, 1):
+    pa, pb = os.path.join(out, "app", a + ".png"), os.path.join(out, "page", b + ".png")
+    if not (os.path.exists(pa) and os.path.exists(pb)):
+        print("shared-ui-shots: no pair for", a)
+        continue
+    left, right = Image.open(pa).convert("RGB"), Image.open(pb).convert("RGB")
+    h = left.size[1]
+    right = right.crop((0, 0, right.size[0], h))
+    sheet = Image.new("RGB", (left.size[0] + right.size[0] + 24, h + 30), "white")
+    sheet.paste(left, (0, 30))
+    sheet.paste(right, (left.size[0] + 24, 30))
+    draw = ImageDraw.Draw(sheet)
+    draw.text((8, 8), "Kiwi Server", fill="black", font=font)
+    draw.text((left.size[0] + 32, 8), "control page", fill="black", font=font)
+    place = a[3:]
+    sheet.save(os.path.join(out, "side", "%02d-%s.png" % (n, place)))
+    print("wrote side/%02d-%s.png" % (n, place))
+# the same rectangles of both at 1:1, one above the other
+CROPS = (("sidebar-head", "01-home", "01-page-home", (0, 0, 340, 230)),
+         ("sidebar-foot", "01-home", "01-page-home", (0, 700, 340, 860)),
+         ("tiles", "01-home", "01-page-home", (340, 50, 1280, 150)),
+         ("problems", "01-home", "01-page-home", (340, 280, 1280, 530)),
+         ("controllers-list", "02-controllers", "02-page-controllers", (340, 40, 1280, 420)),
+         ("controllers-buttons", "02-controllers", "02-page-controllers", (840, 470, 1280, 700)),
+         ("machine-hero", "03-machine", "03-page-machine", (340, 0, 1280, 220)),
+         ("machine-actions", "03-machine", "03-page-machine", (340, 440, 1280, 700)))
+for name, a, b, box in CROPS:
+    pa, pb = os.path.join(out, "app", a + ".png"), os.path.join(out, "page", b + ".png")
+    if not (os.path.exists(pa) and os.path.exists(pb)):
+        continue
+    x = Image.open(pa).convert("RGB").crop(box)
+    y = Image.open(pb).convert("RGB").crop(box)
+    sheet = Image.new("RGB", (x.size[0], x.size[1] * 2 + 50), "white")
+    draw = ImageDraw.Draw(sheet)
+    draw.text((6, 4), "Kiwi Server", fill="black", font=font)
+    sheet.paste(x, (0, 22))
+    draw.text((6, x.size[1] + 28), "control page", fill="black", font=font)
+    sheet.paste(y, (0, x.size[1] + 48))
+    sheet.save(os.path.join(out, "crops", name + ".png"))
+    print("wrote crops/%s.png" % name)
+PY

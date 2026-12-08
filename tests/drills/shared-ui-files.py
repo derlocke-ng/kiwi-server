@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""The control page's copies of the places said once in kiwiserver.ui (Home, Controllers, a machine's Overview),
+with the made-up network (madeup.py), as HTML files to lie beside Kiwi Server's pictures (tests/drills/shared-ui-app.py):
+tests/drills/shared-ui-shots.sh takes both and puts them side by side. TAG goes into the names; KIWI_UI=shared draws
+the places from kiwiserver.ui, without it the page's own templates (the page before).
+
+    podman run --rm --network none -v "$PWD":/src:ro,z -v OUT:/out:z -w /src --entrypoint python3 \\
+        -e PYTHONPATH=/src/lib -e KIWI_UI=shared ghcr.io/derlocke-ng/kiwi-server-control:2 tests/drills/shared-ui-files.py /out page
+
+Like page-tour.py it asks nothing real: the stand-in answers from madeup.py inside the container's empty network.
+Find is asked as the page's script asks it (/find?q=back) and written as JSON beside the pages.
+"""
+import os
+import runpy
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+out = sys.argv[1] if len(sys.argv) > 1 else "/out"
+tag = sys.argv[2] if len(sys.argv) > 2 else "page"
+tour = runpy.run_path(os.path.join(HERE, "page-tour.py"), run_name="page_tour")
+PLACES = (("home", "/"), ("controllers", "/controllers"), ("machine", "/hosts/quince"), ("find", "/find?q=back"),
+          ("lost", "/controllers/lost"), ("help", "/help"))
+tour["main"].__globals__["PAGES"] = PLACES
+raw = os.path.join(out, "raw-" + tag)
+tour["main"].__globals__["sys"].argv = [sys.argv[0], raw]
+tour["main"]()
+for i, (name, _path) in enumerate(PLACES, 1):
+    src = os.path.join(raw, "%02d-%s.html" % (i, name))
+    ext = ".json" if name == "find" else ".html"
+    os.replace(src, os.path.join(out, "%02d-%s-%s%s" % (i, tag, name, ext)))
+os.rmdir(raw)
+print("shared-ui-files: %d places in %s" % (len(PLACES), out))

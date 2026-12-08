@@ -21,7 +21,7 @@ then sets up and maintains each machine over SSH. Its command is
 | [Boards](boards.md) | everyone | an Odroid or other arm64 board with its own Debian or Armbian, `adopt` |
 | [Backups](backups.md) | everyone | the fleet directory, each machine's data, restore, prune |
 | [When something breaks](recovery.md) | everyone | the readiness report, and what to do when data, a machine, the master, a device, a computer or a home is lost |
-| [Security](security.md) | everyone | the secret store, the seed, encrypted disks and unlock at boot, SSH |
+| [Security](security.md) | everyone | the secret store, the seed, encrypted disks and unlock at boot, SSH, reporting a vulnerability, the SBOM |
 | [The desktop app](gui.md) | everyone | Kiwi Server, the overview, a host's pages |
 | [Routers](routers.md) | everyone | a whole LAN on the mesh through its router |
 | [Modules](modules.md) | module authors | the module reference: `module.yaml`, templates, adding one |
@@ -38,6 +38,7 @@ then sets up and maintains each machine over SSH. Its command is
 | [Federation](design/federation.md) | two networks sharing services |
 | [Two masters, both in use](design/two-masters.md) | two hubs with their own ranges and exits; the network stays up when one is down (being built) |
 | [The phone's VPN in the Kiwi app](design/phone-vpn.md) | the app switches it by network, takes what goes through it from the page, moves the Internet to the other master |
+| [GDPR, GoBD and security rules](design/compliance.md) | what companies and public bodies need, what is there, what to build (proposal) |
 | [Groups of the home network](design/lans.md) | a subnet or VLAN at home given what it may reach |
 | [Recovery](design/recovery.md) | what runs by itself when something breaks, and what is planned |
 | [People's computers as clients](design/clients.md) | desktops, laptops and pentest systems known and kept by the network (designed) |

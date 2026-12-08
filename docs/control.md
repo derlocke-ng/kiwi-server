@@ -35,6 +35,14 @@ light or dark setting, and the moon button switches it (kept in a cookie of that
 browser). Styles, drawings and the network map come from the node itself: nothing is
 fetched from anywhere else, so the page works when the Internet is down.
 
+Every page has a bar at the top, the same as Kiwi Server's header bar. On its left is the
+back button, which leads to the place above: from a machine to Machines, from a machine's
+settings to the machine. Beside it is *Check now*, which starts a status check of every
+machine and shows the same page again. In the middle are the place's name and one line
+about it, such as when the machines were last checked or a machine's full name
+(`quince.home`). On the right is the place's ⋮ menu. Alt+Left goes back as well, and
+Escape closes an open menu.
+
 The **+** beside the network's name opens one menu of what to add, the same as Kiwi
 Server's: *Smartphone or PC* (*Add smartphone or PC*), *Machine* (*Add machine*), *App*
 (which machine, then the apps in its settings), *Account*, *Linked network* and
@@ -152,7 +160,7 @@ A machine's page has tabs: Overview, Services (with the logins), Audit log (what
 and how it ended), Backups and Settings. Overview's *Actions* has *Check now*, *Preview*,
 *Settings*, *Apply* only while something waits to be applied, and *Install firmware
 updates* while fwupd, the firmware updater, offers one on the machine
-([Firmware updates](machines.md#firmware-updates)). The ⋮ beside the machine's name holds
+([Firmware updates](machines.md#firmware-updates)). The ⋮ at the top right holds
 the rarer actions, each asking first as before: *Reboot…*, *Power off…*, *Measure the MTU*
 (a node), *Apply again…*, *Rebuild…* and *Remove…*. A machine whose name does not
 resolve on the control node gets a field for its IP address and *Apply over IP address*
@@ -178,9 +186,9 @@ network looks after) are under its machines, as *Desktop* or *Managed desktop*, 
 state (*Reporting*, *Away* or *Not enrolled*) and their operating system; one that reports
 from a place where no machine stands is under *elsewhere*. Ticked desktops get *Update OS* and
 *Apply profile*. A desktop's name leads to its own page: Overview, Settings (*Managed desktop*),
-Audit log (its updates and profiles), and in its menu *Enrolment code*, *Install media* (its
-operating system and keyboard layout; the control node makes them, then *Fetch the install
-media*) and *Remove*.
+Audit log (its updates and profiles), and in its ⋮ menu at the top right *Enrolment code…*,
+*Make install media…* (the control node makes them, then *Fetch the install media*), *Install
+settings* (its operating system and keyboard layout for the install media) and *Remove…*.
 
 A machine has one state: *OK*, *Warning*, *Critical*, *Unreachable*, *Waiting for unlock* (its
 disk waits at boot to be unlocked), being installed, *Not installed*, *Suspended*, or *Pending*

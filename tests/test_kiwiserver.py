@@ -15339,7 +15339,7 @@ class TestWeb(WebBase):
         self.assertIn("<a href=\"/hosts/papaya\">papaya</a>", there)
         self.assertIn("Standby master of sorbet", self.ask("/machines")[1])            # not a second master
         code, body = self.ask("/hosts/papaya")
-        self.assertIn('<p class="muted">Node', body)                              # what it is, in the project's word
+        self.assertRegex(body, r'<p class="lead"><span class="badge warn">Warning</span>\s*<span>Node')   # what it is, in the project's word
         self.assertNotIn(">Power on<", body)
         self.assertIn("Changes nothing.", body)                                   # each button says what it does
         self.assertIn("2 hours ago", body)
@@ -20580,7 +20580,8 @@ class TestFirstRunPage(StoreBase):
         # its own page, as a machine has one: Overview, Settings, History, and what is done with it
         self.assertIn('<a href="/desktops/pentest-1"><b>pentest-1</b></a>', there)
         mine = self.ask("/desktops/pentest-1", cookie=cookie)[1]
-        for words in ("Kali GNU/Linux Rolling", "the VM host %s" % machine, "Enrolment code", "Install media", "Remove pentest-1…",
+        for words in ("Kali GNU/Linux Rolling", "the VM host %s" % machine, "Enrolment code", "Make install media", "Install settings",
+                      'data-menu="desktop-page"', "<b>Remove…</b>", "Remove pentest-1? The network refuses its reports",     # its ⋮ in the header bar
                       'href="/desktops/pentest-1?tab=settings"', 'href="/desktops/pentest-1?tab=history"'):
             self.assertIn(words, mine)
         self.assertNotIn("Update OS", mine)                                 # an agent of 2.329.0 takes no orders
@@ -21194,6 +21195,51 @@ class TestFirstRunPage(StoreBase):
                     self.c.argv("apply", [node], bad)
             with self.assertRaises(KiwiError):
                 self.c.argv("apply", [node, "sorbet"], "192.168.1.30")
+
+    def test_every_place_has_kiwi_servers_header_bar(self):
+        """The owner, 8 Dec 2026: "the webui should look and work like an app and not like a website: '<- Home' looks
+        like from a website". Every place has Kiwi Server's header bar: back to the place above and Check now as icons on
+        the left, the place's name and one line in the middle, its ⋮ on the right; no "← X" link, no second heading."""
+        cookie, _csrf = self.made()
+        node = self.node()
+
+        def bar(path):
+            body = self.ask(path, cookie=cookie)[1]
+            self.assertNotIn("← ", body, path)
+            at = body.index('<header class="hb">')
+            main = body[body.index("<main>"):]
+            self.assertNotIn("<h1", main, path)                          # the bar's title is the page's one heading
+            return body[at:body.index("</header>", at)], main
+        util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time() - 120, "hosts": []}))
+        head, _ = bar("/")
+        for words in ("<h1>Home</h1>", '<small title="Checked 2 minutes ago. A status check runs every ten minutes by itself.">checked ',
+                      'action="/refresh"', 'name="back" value="/"', 'title="Check now"'):
+            self.assertIn(words, head)
+        self.assertNotIn("data-back", head)                                 # an area of the menu has nothing above it
+        for path, title in (("/machines", "Machines"), ("/devices", "Devices"), ("/controllers", "Controllers"),
+                            ("/unlock", "NBDE"), ("/access", "Access rules"), ("/federation", "Linked networks"),
+                            ("/recovery", "Recovery"), ("/settings", "Settings for every machine"), ("/help", "Help")):
+            head, _ = bar(path)
+            self.assertIn("<h1>%s</h1>" % title, head)
+            self.assertNotIn("data-back", head)
+        head, main = bar("/hosts/%s" % node)
+        self.assertIn("<h1>%s</h1>" % node, head)
+        self.assertIn('href="/machines" data-back title="Machines"', head)    # the place above, as in Kiwi Server
+        self.assertIn('data-menu="machine"', head)                          # its ⋮ on the right, its confirms with it
+        self.assertIn("return confirm('Reboot %s?" % node, head)
+        self.assertNotIn('data-menu="machine"', main)
+        self.assertIn('name="back" value="/hosts/%s"' % node, head)          # Check now comes back here
+        self.assertIn('<a class="nav on" href="/machines">', self.ask("/hosts/%s" % node, cookie=cookie)[1])
+        self.assertIn('href="/hosts/%s" data-back title="%s"' % (node, node), bar("/hosts/%s/settings" % node)[0])
+        for path, back in (("/machines/add", "/machines"), ("/add", "/devices")):
+            self.assertIn('href="%s" data-back' % back, bar(path)[0])
+        # Check now comes back to the page it was pressed on, and only to a page of this control page
+        csrf = re.search(r'name="csrf" value="([^"]+)"', self.ask("/", cookie=cookie)[1]).group(1)
+        for back, to in (("/hosts/%s?tab=backups" % node, "/hosts/%s?tab=backups" % node), ("//elsewhere.example/x", "/"),
+                         ("https://elsewhere.example/", "/"), ("/\\elsewhere.example", "/"), ("", "/")):
+            status, where, _ = self.ask("/refresh", {"csrf": csrf, "back": back}, cookie=cookie)
+            self.assertEqual((status, where), (303, to), back)
+        self.assertNotIn('<header class="hb">', self.ask("/login")[1])       # no bar before the login
 
     def test_firmware_updates_are_offered_only_while_fwupd_has_one(self):
         """The owner, 8 Dec 2026: a button that installs firmware updates, with a question, only when fwupd

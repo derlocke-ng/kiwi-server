@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **The control page has Kiwi Server's header bar** (the owner, 8 Dec 2026: "the webui should look and work like an
+  app and not like a website: '<- Home' looks like from a website"). Every page has one bar at the top: the back
+  button (to the place above, as an icon with its name as tooltip) and *Check now* on the left, the place's name and
+  one line in the middle (*checked 18:06*, a machine's full name, *managed desktop*), the place's ⋮ on the right. The
+  "← Home", "← Machines", "← Devices" … links and the headings that said the bar's name again are gone; each back
+  link's place is the back button's, and an area of the menu needs none, as in Kiwi Server. Back goes the way one
+  came when one came from the place above, Alt+Left goes back, Escape closes a menu and the arrow keys go through
+  it. A machine's page and its settings light up Machines in the menu, as in Kiwi Server. A desktop's page has a real
+  ⋮ menu instead of a fold (*Enrolment code…*, *Make install media…*, *Install settings*, *Remove…*). Pages change
+  without a flash where the browser can (view transitions), the menu keeps where it was scrolled to, and a long page
+  no longer shifts the content sideways. Without JavaScript every part works as a plain page.
 - **Popup menus on the control page and in the Kiwi Server app** (the owner, 8 Dec 2026: "maybe use a nice popup
   menu and then ppl can choose what to add"). The + beside the network's name opens one menu of what to add, each
   entry a drawing, a name and one line, the same list in the same order on both: *Smartphone or PC*, *Machine*,

@@ -58,6 +58,9 @@ ICONS = {
     "stack": '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 16l9 5 9-5"/>',
     "plus": '<path d="M12 5v14M5 12h14"/>',
     "dots": '<path stroke-width="3" d="M12 5h.01M12 12h.01M12 19h.01"/>',
+    # the control page's header bar, as Kiwi Server's: back (go-previous) and Check now (view-refresh)
+    "back": '<path d="M15 5l-7 7 7 7"/>',
+    "refresh": '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/>',
 }
 
 

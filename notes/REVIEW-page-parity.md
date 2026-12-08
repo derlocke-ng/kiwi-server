@@ -5,6 +5,15 @@ run included. Compared command by command and setting by setting, first on 14 No
 at kiwi-server 2.80.2. The first section is the state today; the sections after it are the
 review as it grew.
 
+## Header bar (8 December 2026, branch app-bar)
+
+The page has the app's content header bar: back (the app's `go-previous`, to Machines from a machine or a desktop)
+and Check now (`view-refresh`) on the left, the place's title and subtitle in the middle (the app's `update_header`:
+*checked …* for Home and Machines, a machine's hostname, *desktop* / *managed desktop*, *what a machine does not set
+itself*), the ⋮ on the right. Left as they are: the app's window buttons, output and log buttons (a browser has its
+own); the page's sub-pages (a machine's settings, Disks, Move, Restore, a job) have a back button to where they were
+reached from, where the app has tabs or dialogs.
+
 ## Popup menus (8 December 2026, branch popup-menus)
 
 The + beside the network's name and a machine's ⋮ read one list each (`areas.ADD`, `areas.MACHINE_MENU`): the same

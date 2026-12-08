@@ -9292,6 +9292,50 @@ class TestManage(Base):
         self.assertEqual(len(got["masters"]), 1)
         self.assertEqual([h["places"] for h in got["hosts"]], [[], []])
 
+    def test_two_masters_a_control_node_on_one_master_is_warned(self):
+        """docs/design/two-masters.md (lab, 8 Dec 2026): the control node ran vpn-client, a place on the first master
+        only, and a desktop whose tunnel to that master did not start could not reach it for a corrected profile. With
+        two masters in use, `validate` and the listing (the app shows a machine's warnings) say so, from its parts as
+        resolved; nothing is refused. With the mesh part, with one master, or off the VPN: nothing."""
+        sec = os.path.join(self.tmp, "secrets")
+        for stem, addr in (("ctl.kiwi", "10.8.0.9"), ("ctl.kiwi@gate-b", "10.9.0.9")):
+            write(os.path.join(sec, stem + ".conf"), "[Interface]\nPrivateKey = x\nAddress = %s/24\n" % addr)
+
+        def net(node, two=True):
+            hosts = {"gate": {"role": "master", "master": self.master()}}
+            if two:
+                hosts["gate-b"] = {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}
+            hosts["ctl"] = {"role": "node", "node": dict({"vpn_ip": "10.8.0.9"}, **node)}
+            return self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}), "hosts": hosts})
+
+        def warned(f):
+            rc, out, err = self.run_cli("validate", f.path, "--porcelain")
+            self.assertEqual(rc, 0, out + err)                                      # a warning, never an error
+            return [w for w in json.loads(out)["warnings"] if "the control node" in w]
+
+        said = ("the control node has a place on gate only: when gate is gone, desktops, phones and people's browsers "
+                "lose the control page. Give it the mesh part instead of vpn-client, so it has a place on gate-b too")
+        vpn = {"vpn-client": {"wireguard_config": "secrets/wg.conf"}}
+        f = net(dict(vpn, modules=["vpn-client", "reverse-proxy", "control"]))
+        self.assertEqual(warned(f), ["ctl: " + said])
+        rc, out, err = self.run_cli("list", f.path, "--porcelain")
+        self.assertEqual(rc, 0, err)
+        self.assertIn(said, {h["name"]: h for h in json.loads(out)["hosts"]}["ctl"]["warnings"])
+        # its vpn-client not written but brought by a part that needs it (vault): the parts as resolved count
+        self.assertEqual(warned(net(dict(vpn, modules=["reverse-proxy", "control", "vault"]))), ["ctl: " + said])
+        # a place on each master: the mesh part, alone or beside a vpn-client
+        self.assertEqual(warned(net({"modules": ["mesh", "reverse-proxy", "control"]})), [])
+        self.assertEqual(warned(net(dict(vpn, modules=["vpn-client", "mesh", "reverse-proxy", "control"]))), [])
+        # one master; a node that is no control node
+        self.assertEqual(warned(net(dict(vpn, modules=["vpn-client", "reverse-proxy", "control"]), two=False)), [])
+        self.assertEqual(warned(net(dict(vpn, modules=["vpn-client", "reverse-proxy"]))), [])
+        # off the VPN (vpn: false): its vpn-client is an exit only, and it has no place on a master at all
+        g = net({"modules": ["reverse-proxy", "control"]})
+        g.hosts["ctl"].modules, g.hosts["ctl"].role_settings_raw["vpn"] = ["vpn-client", "reverse-proxy", "control"], False
+        self.assertIsNone(g.control_on_one(g.hosts["ctl"]))
+        g.hosts["ctl"].role_settings_raw["vpn"] = True
+        self.assertEqual([m.name for m in g.control_on_one(g.hosts["ctl"])[1]], ["gate-b"])
+
     def test_enroll_a_node_then_devices(self):
         api = FakeWgEasy("w")
         self.addCleanup(api.stop)
@@ -9894,7 +9938,7 @@ class StoreBase(Base):
     def init(self):
         rc, out, err = self.run_cli("secrets", "init", self.f.path)
         self.assertEqual(rc, 0, err)
-        return re.search(r"AGE-SECRET-KEY-1\S+", out).group(0)
+        return re.search(r"AGE-SECRET-KEY-(?:PQ-)?1\S+", out).group(0)
 
 
 @unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
@@ -9995,11 +10039,11 @@ class TestStore(StoreBase):
             return fh.read()
 
     @unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
-    def test_new_keys_are_classic_and_a_refused_key_changes_nothing(self):
+    def test_a_classic_key_when_asked_and_a_refused_key_changes_nothing(self):
         """age 1.4 makes post-quantum keys by default and does not encrypt for both kinds at once
-        (7 Dec 2026): a new store took no control node's password, whose key is classic, and the list
-        of who can open it was left changed while the store was not. Every key kiwi-server makes is
-        classic, and a key age refuses leaves the list as it was."""
+        (7 Dec 2026): the list of who can open a store was left changed while the store was not.
+        keygen() makes a classic key unless asked for the other kind, also with an age that knows
+        no -pq, and a key age refuses leaves the list as it was."""
         secret, public = store.keygen()
         self.assertRegex(public, r"^age1[0-9a-z]{58}$")                    # not age1pq1…
         self.assertTrue(secret.startswith("AGE-SECRET-KEY-1"))
@@ -10022,9 +10066,9 @@ class TestStore(StoreBase):
                             "post-quantum and classic recipients")
         with mock.patch.object(st, "_reencrypt", refuses):
             with self.assertRaisesRegex(KiwiError, "two kinds.*nothing was changed"):
-                st.add("laptop", store.keygen()[1])
+                st.add("laptop", store.keygen(st.pq())[1])
         self.assertEqual(util.read_text(st.recipients), before)
-        st.add("laptop", store.keygen()[1])                                 # and a key age takes is added
+        st.add("laptop", store.keygen(st.pq())[1])                          # and a key age takes is added
         self.assertIn("laptop", [n for n, _k in st.ways()])
 
     @unittest.skipUnless(have("openssl"), "openssl not installed")
@@ -10569,6 +10613,71 @@ class TestModuleSources(Base):
             listed = json.loads(out)
             self.assertIn(["grow", "Grow"], listed["connectable"])
             self.assertEqual(listed["pages"]["grow"]["label"], "Grow lights")
+
+
+class TestEraseCommand(Base):
+    """`kiwi-server accounts FLEET where|erase NAME`: each machine asked once for all its parts,
+    erased only with --yes, the account last. The machines are stand-ins; the person is made up."""
+
+    ANSWER = (b"KIWI-PART accounts\nKIWI-LIST [{\"name\": [\"dora\"]}]\nKIWI-END\nKIWI-RC 0\n"
+              b"KIWI-PART signup\nKIWI-NONE\nKIWI-RC 0\n"
+              b"KIWI-PART cloud\nKIWI {\"user_id\": \"dora\", \"backend\": \"user_oidc\"}\nKIWI-RC 0\n"
+              b"KIWI-PART paperless\nKIWI {\"id\": 4, \"theirs\": true, \"documents\": 2}\nKIWI-RC 0\n"
+              b"KIWI-PART git\nKIWI-USER dora dora@id.lychee.kiwi\nKIWI-END\nKIWI-RC 0\n")
+
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(list(args))
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_where_lists_and_erase_needs_yes(self):
+        net = {"dhcp": False, "gateway": "192.168.1.1"}
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "lychee": {"role": "node", "network": dict(net, address="192.168.1.30/24"),
+                       "node": {"modules": ["reverse-proxy", "accounts", "cloud", "paperless", "git", "backup"], "vpn": False,
+                                "cloud": {"admin_password": "a"}, "backup": {"server": "https://backup.quince.kiwi"}}},
+            "quince": {"role": "node", "network": dict(net, address="192.168.1.31/24"),
+                       "node": {"modules": ["reverse-proxy", "backup-server"], "vpn": False,
+                                "backup-server": {"clients": ["lychee.kiwi"], "keep_monthly": 3}}}}})
+        sent = []
+
+        def run(tgt, script, *a, **kw):
+            sent.append((tgt, script))
+            return self.ANSWER if "KIWI-PART" in script else b""
+        with mock.patch.object(remote, "run", run), mock.patch.object(remote, "reach", lambda h, o=None: "core@" + h.name):
+            rc, out, err = self.run_cli("accounts", f.path, "where", "dora")
+            self.assertEqual(rc, 0, err)
+            got = json.loads(out)
+            rows = {r["key"]: r for r in got["parts"]}
+            self.assertEqual(sorted(rows), ["accounts@lychee", "cloud@lychee", "git@lychee", "paperless@lychee"])
+            self.assertEqual((rows["paperless@lychee"]["tick"], rows["paperless@lychee"]["why"]), (False, "retention"))
+            self.assertTrue(rows["git@lychee"]["tick"])                    # its address is the accounts' one
+            self.assertEqual(got["backups"]["text"], "up to 3 months")
+            self.assertEqual([t for t, _s in sent], ["core@lychee"])        # one look at the one machine with parts
+            sent.clear()
+            rc, out, err = self.run_cli("accounts", f.path, "erase", "dora")
+            self.assertNotEqual(rc, 0)
+            self.assertIn("needs --yes", err)
+            self.assertFalse([s for _t, s in sent if "KIWI-PART" not in s])     # nothing erased
+            sent.clear()
+            rc, out, err = self.run_cli("accounts", f.path, "erase", "dora", "--yes")
+            self.assertEqual(rc, 0, err)
+            done = json.loads(out.strip().splitlines()[-1])
+            self.assertEqual(done, {"erase": "dora", "erased": ["cloud@lychee", "git@lychee", "accounts@lychee"],
+                                    "kept": ["paperless@lychee"], "failed": [], "by_hand": []})
+            erased = [s for _t, s in sent if "KIWI-PART" not in s]
+            self.assertIn("occ user:delete dora", erased[0])
+            self.assertIn("forgejo admin user delete --username dora --purge", erased[1])
+            self.assertIn('sh "$S" delete "$name"', erased[2])              # the account last
+            sent.clear()
+            rc, out, err = self.run_cli("accounts", f.path, "erase", "dora", "--yes", "--only", "paperless@lychee")
+            self.assertEqual(rc, 0, err)
+            erased = [s for _t, s in sent if "KIWI-PART" not in s]
+            self.assertIn("empty_trash", erased[0])                         # ticked by hand: its documents too
+            self.assertEqual(len(erased), 2)
+            self.assertNotEqual(self.run_cli("accounts", f.path, "erase", "dora", "--yes", "--only", "cloud")[0], 0)
+            self.assertNotEqual(self.run_cli("accounts", f.path, "where", "Dora!")[0], 0)
 
 
 class TestMasterRoutes(Base):
@@ -12829,6 +12938,237 @@ class TestLogins(Base):
             "accounts", "ai", "btcpay", "cloud", "control", "dns", "downloader", "git", "immich", "opencloud", "paperless", "portainer", "sftp", "vault", "vpn-server", "xmpp"])
 
 
+@unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
+class TestStoreKinds(StoreBase):
+    """A store's keys are of one kind: post-quantum (ML-KEM-768 with X25519) when it is made with age 1.3
+    or later, classic (X25519) before. Every way to open it, and every key it gets later, is of its kind:
+    age encrypts for one kind at a time (docs/design/engine.md, Cryptography)."""
+    PW = "a long enough password"
+
+    def control(self):
+        return controlmod.Control(self.f.path, kiwi_cmd=[sys.executable, "-c", "pass"], run_dir=os.path.join(self.tmp, "ram"))
+
+    def needs_pq(self):
+        if not store.makes_pq():
+            if os.environ.get("KIWI_TEST_PQ") == "must":        # CI's run in the control image: a skip is a failure
+                self.fail("this age (%s) makes no post-quantum keys: the post-quantum tests did not run" % store.age_version())
+            self.skipTest("this age makes no post-quantum keys (before 1.3)")
+
+    def fake_podman(self):
+        """A stand-in for podman on PATH: every image is here, and `run … --entrypoint P IMAGE ARGS` runs P
+        here (this computer's age is the image's). What it was asked is in the returned log."""
+        log = os.path.join(self.tmp, "podman.log")
+        tool = os.path.join(self.tmp, "bin", "podman")
+        write(tool, '#!/bin/sh\nprintf "%%s\\n" "$*" >> %s\ncase $1 in image) exit 0 ;; run) shift ;; *) exit 1 ;; esac\n'
+                    'while [ $# -gt 0 ]; do case $1 in\n'
+                    '  --entrypoint) prog=$2; shift 2 ;;\n  --network|--log-driver) shift 2 ;;\n'
+                    '  --rm|-i|--pull=never) shift ;;\n  *) break ;;\nesac; done\nshift\nexec "$prog" "$@"\n' % shlex.quote(log))
+        os.chmod(tool, 0o755)
+        return log
+
+    @contextlib.contextmanager
+    def old_age(self, container=False):
+        """age and age-keygen as before 1.3: no -pq, and no post-quantum key read or encrypted for. No
+        container image with a newer age either, unless `container` (then fake_podman's)."""
+        real = subprocess.run
+        store._IMAGE_AGE.clear()
+        self.addCleanup(store._IMAGE_AGE.clear)
+
+        def run(argv, **kw):
+            argv = [str(a) for a in argv]
+            tool, text = os.path.basename(argv[0]), bool(kw.get("text"))
+            given = kw.get("input") or ""
+            given = given.decode(errors="replace") if isinstance(given, bytes) else str(given)
+            listed = argv[argv.index("-R") + 1] if "-R" in argv else None
+            pq = ("AGE-SECRET-KEY-PQ-1" in given or any(a.startswith("age1pq1") for a in argv)
+                  or (listed is not None and "age1pq1" in util.read_text(listed)))
+            if tool not in ("age", "age-keygen"):
+                return real(argv, **kw)
+            if "--version" in argv:
+                return subprocess.CompletedProcess(argv, 0, "v1.2.1\n" if text else b"v1.2.1\n", "" if text else b"")
+            if (tool == "age-keygen" and any(a.startswith("-pq") for a in argv[1:])) or pq:
+                said = "flag provided but not defined: -pq" if not pq else "age: error: unknown identity type"
+                return subprocess.CompletedProcess(argv, 1, "" if text else b"", said if text else said.encode())
+            return real(argv, **kw)
+        with mock.patch.object(store.subprocess, "run", run):
+            if container:
+                yield
+            else:
+                with mock.patch.object(store, "_container", lambda: None):
+                    yield
+
+    def test_a_post_quantum_key_from_a_password_is_the_same_32_bytes(self):
+        """age's post-quantum identity is 32 bytes in bech32 under AGE-SECRET-KEY-PQ-, as the classic one is,
+        and age makes its ML-KEM-768 and X25519 keys from them (8 Dec 2026, age 1.3.1 and 1.4.0). So the
+        control node's password makes either kind from one scrypt output."""
+        self.needs_pq()
+        secret = store.keygen(pq=True)[0]                       # one age made: 32 bytes, encoded back unchanged
+        hrp, data = secret.lower().rsplit("1", 1)
+        bits = "".join(format(store._BECH32.index(ch), "05b") for ch in data[:-6])
+        self.assertEqual((hrp, len(bits)), ("age-secret-key-pq-", 260))
+        self.assertEqual(store._bech32(hrp, int(bits[:256], 2).to_bytes(32, "big")).upper(), secret)
+        salt = "00" * 16
+        classic, pq = store.password_identity(self.PW, salt), store.password_identity(self.PW, salt, pq=True)
+        self.assertEqual(classic[len("AGE-SECRET-KEY-1"):-6], pq[len("AGE-SECRET-KEY-PQ-1"):-6])   # the same bytes
+        public = store.public_of(pq)
+        self.assertRegex(public, r"^age1pq1[0-9a-z]{1952}$")
+        self.assertTrue(store.is_public(public) and store.is_pq(public) and store.is_pq(pq))
+        self.assertFalse(store.is_pq(store.public_of(classic)))
+        path = os.path.join(self.tmp, "m.age")
+        util.write_bytes(path, store.encrypt_to(public, b"held"), 0o600)
+        self.assertEqual(store.decrypt_file(pq, path), b"held")
+        with self.assertRaisesRegex(KiwiError, "does not open"):
+            store.decrypt_file(classic, path)
+
+    def test_a_new_store_is_post_quantum_in_every_way_to_open_it(self):
+        self.needs_pq()
+        rc, out, err = self.run_cli("secrets", "init", self.f.path)
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("classic", err)
+        recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1\S+", out).group(0)
+        self.assertTrue(recovery.startswith("AGE-SECRET-KEY-PQ-1"))
+        st = store.Store.for_fleet(self.f.path)
+        self.assertTrue(st.pq() and all(store.is_pq(k) for _n, k in st.ways()))
+        self.assertEqual(json.loads(self.run_cli("secrets", "status", self.f.path, "--porcelain")[1])["keys"], "post-quantum")
+        self.assertEqual(util.read_text(os.path.join(self.secrets, store.COPY_KEY)).strip(), store.copy_key_from(recovery))
+        before = util.read_text(st.recipients)                  # a classic key: refused, nothing changed
+        with self.assertRaisesRegex(KiwiError, "that key is classic and this store's keys are post-quantum"):
+            st.add("old-laptop", store.keygen()[1])
+        self.assertEqual(util.read_text(st.recipients), before)
+        secret, public = store.keygen(st.pq())                  # one of its kind opens it
+        st.add("laptop", public)
+        self.assertEqual(store.decrypt_file(secret, st.file), store.decrypt_file(recovery, st.file))
+        c = self.control()                                      # the control node's password: post-quantum too
+        c.set_password(self.PW)
+        self.assertTrue(store.is_pq(dict(st.ways())["control"]))
+        st.lock()
+        self.assertTrue(c.login(self.PW))
+        c.change_password(self.PW, self.PW + " new")
+        self.assertTrue(store.is_pq(dict(st.ways())["control"]))
+        c.lock_store()
+        self.assertIsNone(c.login(self.PW))
+        self.assertTrue(c.login(self.PW + " new"))
+        code = controlsync.parse_invite(c.new_invite("https://control.example"))[1]
+        with self.assertRaisesRegex(KiwiError, "classic and this store's keys are post-quantum"):
+            c.join(code, "old-laptop", store.keygen()[1])       # said, and the invite is kept for an updated one
+        self.assertEqual(c.join(code, "phone", store.keygen(True)[1]), "phone")
+        with self.assertRaisesRegex(KiwiError, "keys are post-quantum, and its recovery key must be too"):
+            st.new_recovery(secret=store.keygen()[0])
+        copy_key = util.read_text(os.path.join(self.secrets, store.COPY_KEY))
+
+        def saved_over():
+            raise KiwiError("secrets.age changed on disk since this computer opened it")
+        with mock.patch.object(st, "_unchanged_on_disk", saved_over):    # not put in place: the old copy key stays
+            with self.assertRaisesRegex(KiwiError, "changed on disk"):
+                st.new_recovery()
+        self.assertEqual(util.read_text(os.path.join(self.secrets, store.COPY_KEY)), copy_key)
+        new = st.new_recovery()
+        self.assertTrue(new.startswith("AGE-SECRET-KEY-PQ-1"))
+        self.assertEqual(util.read_text(os.path.join(self.secrets, store.COPY_KEY)).strip(), store.copy_key_from(new))
+        self.assertTrue(all(store.is_pq(k) for _n, k in st.ways()))
+
+    def test_an_age_before_1_3_makes_a_classic_store_and_it_stays_classic(self):
+        with self.old_age():
+            rc, out, err = self.run_cli("secrets", "init", self.f.path)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(err.count("makes no post-quantum keys"), 1)        # said once, where it is made
+        self.assertIn("(v1.2.1)", err)
+        recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1\S+", out).group(0)
+        self.assertTrue(recovery.startswith("AGE-SECRET-KEY-1"))
+        st = store.Store.for_fleet(self.f.path)
+        self.assertFalse(st.pq())
+        self.assertTrue(all(re.fullmatch(r"age1[0-9a-z]{58}", k) for _n, k in st.ways()))
+        # with a newer age, the classic store works as before: every key it gets is classic
+        self.assertEqual(json.loads(self.run_cli("secrets", "status", self.f.path, "--porcelain")[1])["keys"], "classic")
+        rc, out, err = self.run_cli("secrets", "recovery", self.f.path, "--make")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(out.strip().startswith("AGE-SECRET-KEY-1"))
+        if store.makes_pq():
+            with self.assertRaisesRegex(KiwiError, "that key is post-quantum and this store's keys are classic"):
+                st.add("laptop", store.keygen(True)[1])
+        secret, public = store.keygen(st.pq())
+        st.add("laptop", public)
+        self.assertEqual(store.decrypt_file(secret, st.file), store.decrypt_file(recovery, st.file))
+        c = self.control()
+        c.set_password(self.PW)
+        self.assertFalse(store.is_pq(dict(st.ways())["control"]))
+        st.lock()
+        self.assertTrue(c.login(self.PW))
+
+    def test_a_post_quantum_store_on_an_older_age_says_what_to_install(self):
+        self.needs_pq()
+        recovery = self.init()
+        store.Store.for_fleet(self.f.path).lock()
+        key = os.path.join(self.tmp, "recovery.txt")
+        write(key, recovery + "\n")
+        with self.old_age():
+            rc, out, err = self.run_cli("secrets", "unlock", self.f.path, "--identity", key)
+            with self.assertRaisesRegex(store.AgeTooOld, r"age \(v1\.2\.1\).*toolchain build.*install age 1\.3 or later"):
+                store.keygen(pq=True)
+        self.assertEqual(rc, 1)
+        self.assertIn("this computer's age (v1.2.1) knows only classic ones: run kiwi-server toolchain build once", err)
+        self.assertNotIn("does not open", err)
+        self.assertFalse(os.path.lexists(self.secrets))
+        rc, out, err = self.run_cli("secrets", "unlock", self.f.path, "--identity", key)
+        self.assertEqual(rc, 0, err)                                         # a newer age opens it
+        # a copy of the network, brought back on such a computer: not "the wrong key" during a disaster
+        data = backup.create_copy(config.Fleet.load(self.f.path))
+        into = os.path.join(self.tmp, "back")
+        with self.old_age():
+            with self.assertRaisesRegex(store.AgeTooOld, "knows only classic ones"):
+                backup.restore_copy(data, recovery, into)
+            with self.assertRaisesRegex(KiwiError, "that key does not open this copy"):
+                backup.restore_copy(data, store.keygen()[0], into)         # a wrong key is still said so
+        self.assertFalse(os.path.exists(into))
+        self.assertEqual(backup.restore_copy(data, recovery, into)[0], "fleet.yaml")
+
+    def test_the_app_names_its_button_and_takes_both_kinds_of_recovery_key(self):
+        """The app shows the command line's messages: in place of the command it names its own button.
+        And every place where it picks a recovery key out of what it was told takes AGE-SECRET-KEY-PQ-1… too
+        (one of them showed no recovery key at all after a post-quantum store was made)."""
+        import ast
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
+            src = fh.read()
+        node = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "app_words")
+        ns = {}
+        exec(compile(ast.Module([node], []), "kiwi-server-gui", "exec"), ns)
+        said = ns["app_words"](store.too_old())
+        self.assertNotIn("kiwi-server toolchain build", said)
+        self.assertIn("press Build toolchain image once", said)
+        self.assertNotIn('"AGE-SECRET-KEY-1', src)
+        self.assertEqual(src.count('r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+"'), 3)
+
+    def test_an_older_age_works_through_a_container_image(self):
+        """Ubuntu 26.04, for one, ships age 1.2.1. Such a computer opens, saves and joins a post-quantum
+        store (one the control node made) through the age in kiwi-server's toolchain image: no network, no
+        log, nothing pulled, and a secret only on stdin and stdout, never on a command line."""
+        self.needs_pq()
+        recovery = self.init()
+        st = store.Store.for_fleet(self.f.path)
+        st.lock()
+        key = os.path.join(self.tmp, "recovery.txt")
+        write(key, recovery + "\n")
+        log = self.fake_podman()
+        with self.old_age(container=True):
+            self.assertFalse(store.makes_pq())
+            rc, out, err = self.run_cli("secrets", "unlock", self.f.path, "--identity", key)
+            self.assertEqual(rc, 0, err)
+            write(os.path.join(self.secrets, "added"), "x")
+            self.assertTrue(st.sync())
+            secret, public = store.keygen(st.pq())                          # joining: a key of the store's kind
+            self.assertTrue(store.is_pq(public))
+            self.assertEqual(store.public_of(secret), public)
+            st.add("laptop", public)
+        self.assertIn(b"added", store.decrypt_file(secret, st.file))
+        said = util.read_text(log)
+        runs = [line for line in said.splitlines() if line.startswith("run ")]
+        self.assertTrue(runs)
+        for line in runs:
+            self.assertTrue(line.startswith("run --rm -i --pull=never --network none --log-driver none --entrypoint "), line)
+        self.assertTrue(any("ghcr.io/derlocke-ng/kiwi-server-control:2" in line or "kiwi-server-toolchain" in line for line in runs))
+        self.assertNotIn("AGE-SECRET-KEY", said)                             # no secret on a command line
+
+
 class TestPrivacy(StoreBase):
     """privacy: how many days the logs that name people are kept (docs/design/compliance.md, proposal 1).
     Not set, each log is kept as before."""
@@ -13163,6 +13503,29 @@ class TestControl(StoreBase):
         other = self.control()                                                # another process: its sessions are its own
         self.assertIsNone(other.session(token))
 
+    def test_an_erase_is_a_job_and_the_audit_log_names_the_account_only(self):
+        self.init()
+        c = self.control()
+        self.assertEqual(c.argv("erase", at="dora", module="cloud@lychee,paperless@lychee")[-7:],
+                         ["accounts", c.fleet_path, "erase", "dora", "--yes", "--only", "cloud@lychee,paperless@lychee"])
+        self.assertEqual(c.argv("erase", at="dora")[-2:], ["--only", ""])           # only the account
+        for at, module in (("Dora", ""), ("dora;id", ""), ("dora", "cloud"), ("dora", "cloud@lychee,x y@z")):
+            with self.assertRaises(KiwiError):
+                c.argv("erase", at=at, module=module)
+        said = {"erase": "dora", "erased": ["cloud@lychee", "accounts@lychee"], "kept": ["paperless@lychee"], "failed": [], "by_hand": []}
+        c.kiwi = [sys.executable, "-c", "print('Nextcloud on lychee: erased (their user, files)'); print(%r)" % json.dumps(said)]
+        c._accounts_kept = {("list",): (time.time() + 30, [{"name": ["dora"]}])}
+        jid = c.start("erase", at="dora", module="cloud@lychee", wait=True, user="admin")
+        self.assertEqual(c.job(jid)["state"], "ok")
+        lines = [e for e in c.audit_tail(5) if e.get("job") == jid]
+        start, end = lines[1], lines[0]
+        self.assertEqual((start["what"], start["name"], start["chosen"]), ("erase", "dora", ["cloud@lychee"]))
+        self.assertEqual((end["result"], end["name"], end["erased"], end["kept"]), ("ok", "dora", said["erased"], ["paperless@lychee"]))
+        self.assertNotIn("their user", json.dumps(lines))              # what the part kept is not in the log
+        self.assertEqual(c._accounts_kept, {})                          # the Accounts page asks anew
+        from kiwiserver import timeline
+        self.assertEqual(timeline._logged(start)["what"], "Erased a person everywhere · dora")
+
     def test_jobs(self):
         self.init()
         c = self.control()
@@ -13283,8 +13646,37 @@ class TestControl(StoreBase):
             self.assertIsNone(c.reload_if_pushed(wait=False))
         self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed")
         c.kiwi = [sys.executable, "-c", "pass"]
-        c.start("apply", [], user="admin", wait=True)
+        held = threading.Event()
+
+        def hold(seconds):                              # the look after a login holds the node as the job starts
+            with c.lock:
+                held.set()
+                time.sleep(seconds)
+        t = threading.Thread(target=hold, args=(0.5,))
+        t.start()
+        held.wait(5)
+        jid = c.start("apply", ["deb"], user="admin", wait=True)    # it waits for the lock, takes the copy, then runs
+        t.join()
         self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed again")
+        self.assertEqual(c.job(jid)["state"], "ok")
+        # held longer than a job waits: the job does nothing on the old copy and says so
+        write(os.path.join(tree, "new.conf"), "pushed a third time")
+        subprocess.run([store._tool("age"), "-e", "-R", st.recipients, "-o", st.file],
+                       input=store.snapshot(tree), check=True)
+        c.PUSHED_WAIT = 0.2
+        ran = os.path.join(self.tmp, "ran")
+        c.kiwi = [sys.executable, "-c", "import sys\nif sys.argv[1:2] == ['apply']: open(%r, 'w').write('ran')" % ran]
+        held.clear()
+        t = threading.Thread(target=hold, args=(1.0,))
+        t.start()
+        held.wait(5)
+        jid = c.start("apply", ["deb"], user="admin", wait=True)
+        t.join()
+        self.assertEqual(c.job(jid)["state"], "failed")
+        self.assertIn("could not take it yet", c.log(jid)[0])
+        self.assertFalse(os.path.exists(ran))
+        self.assertEqual(c.reload_if_pushed(), "reloaded")              # the minute's loop takes it after
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed a third time")
         # ... and one whose control password is another: the old key no longer opens it
         keys = [k for n, k in st.ways() if n != "control"]
         r2 = os.path.join(self.tmp, "r2")
@@ -14039,6 +14431,32 @@ class WebBase(StoreBase):
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
 class TestWeb(WebBase):
     """The control page's own pages."""
+
+    def test_the_join_api_says_why_only_for_a_key_of_the_other_kind(self):
+        """A joining computer hears why its key of the other kind was refused, so it can be fixed; any other
+        error of a join stays the server's own, as before."""
+        def post(body):
+            req = urllib.request.Request(self.url + "/api/join", data=json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status, r.read().decode()
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, e.read().decode()
+        st = store.Store.for_fleet(self.f.path)
+        util.write_text(os.path.join(self.c.dir, "ca.pem"), "-----BEGIN CERTIFICATE-----\n", 0o644)
+        with urllib.request.urlopen(self.url + "/api/ca") as r:     # what a joining computer is told: the kind too
+            self.assertIs(json.loads(r.read() or b"{}").get("pq"), st.pq())
+        said = store.kind_error(store.keygen()[1], True)
+        with mock.patch.object(self.c, "join", mock.Mock(side_effect=store.KindError(said))):
+            status, body = post({"code": "c", "name": "laptop", "key": "k"})
+        self.assertEqual((status, json.loads(body)), (403, {"error": said}))
+        with mock.patch.object(self.c, "join", mock.Mock(side_effect=KiwiError("the inner workings"))):
+            with self.assertLogs("uvicorn.error", "ERROR"):              # the server's own, as before
+                status, body = post({"code": "c", "name": "laptop", "key": "k"})
+        self.assertEqual(status, 500)
+        self.assertNotIn("inner workings", body)
 
     def wait_look(self, seconds=60):
         """The look a login starts writes fleet.json and status.json too: a test writes its own after it."""
@@ -14862,7 +15280,8 @@ class TestWeb(WebBase):
         self.assertEqual(code, 200)
         link = re.search(r'<pre id="inv">(http://127\.0\.0\.1:\d+/#join=[a-z0-9]+\.[0-9a-f]{8})</pre>', body).group(1)
         self.assertIn('<div class="qr"><svg', body)                               # the link as a QR code too
-        self.assertEqual(self.c.join(controlsync.parse_invite(link)[1], "laptop", store.keygen()[1], "10.9.3.2"), "laptop")
+        key = store.keygen(self.c.store.pq())[1]                                  # of the store's kind
+        self.assertEqual(self.c.join(controlsync.parse_invite(link)[1], "laptop", key, "10.9.3.2"), "laptop")
         self.assertIn("<strong>laptop</strong>", self.ask("/controllers")[1])
         self.ask("/controllers/remove", {"name": "laptop"})                       # forged: nothing
         self.assertIn("laptop", [n for n, _k in self.c.controllers()])
@@ -15053,6 +15472,115 @@ class TestWeb(WebBase):
             self.assertIn((("deny", "r1"), "admin"), asked)
             self.assertIn("carl", body)
             self.assertIn("not a thing to do here", self.ask("/accounts/rm", {"csrf": tok})[1])
+
+    def test_erase_everywhere_lists_first_then_starts_a_job(self):
+        """The list with a tick each, what it means, then the job; the same for a controller. Posted
+        throughout: the person's name is in no address, so in no proxy log and no browser history."""
+        import urllib.request
+        import urllib.error
+        asked, started = [], []
+        where = {"name": "dora", "backups": {"days": 186, "text": "up to 6 months"}, "parts": [
+            {"part": "accounts", "label": "Accounts", "machine": "lychee", "key": "accounts@lychee", "found": True,
+             "what": "their account, its groups and sign-in keys", "tick": True, "why": "", "ref": {"account": True}},
+            {"part": "cloud", "label": "Nextcloud", "machine": "lychee", "key": "cloud@lychee", "found": True,
+             "what": "their user, files, calendars and contacts (3.0 GB)", "tick": True, "why": "", "ref": "dora"},
+            {"part": "paperless", "label": "Paperless", "machine": "lychee", "key": "paperless@lychee", "found": True,
+             "what": "their user and 3 documents", "tick": False, "why": "retention", "ref": "7"},
+            {"part": "git", "label": "Forgejo", "machine": "lychee", "key": "git:1a2b3c4d@lychee", "found": True, "orgs": ["acme"],
+             "what": "their user and their repositories; the organisation acme, which they own alone, with all its repositories",
+             "tick": False, "why": "orgs", "ref": "dora"},
+            {"part": "immich", "label": "Immich", "machine": "quince", "key": "immich@quince", "found": None,
+             "error": "core@quince: ssh failed", "tick": False, "blocks": True},
+            {"part": "xmpp", "label": "Jabber", "machine": "quince", "key": "xmpp@quince", "found": None,
+             "error": "core@quince: ssh failed", "tick": False, "blocks": False},
+            {"part": "signup", "label": "Sign-up page", "machine": "lychee", "key": "signup@lychee", "found": False, "tick": False, "why": ""}]}
+
+        def accounts(*argv, user="admin"):
+            asked.append(tuple(str(a) for a in argv))
+            if argv[0] == "where":
+                return where
+            return [{"name": ["dora"], "displayname": ["Dora"]}] if argv[0] == "list" else []
+
+        def start(action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None):
+            started.append((action, at, module, user))
+            if not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", at):
+                raise KiwiError("whose data, in which parts?")
+            return "20261208-101010-abcdef"
+
+        class Stay(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **kw):
+                return None
+
+        def post(path, pairs):
+            req = urllib.request.Request(self.url + path, data=urllib.parse.urlencode(pairs).encode(),
+                                         headers={"Cookie": self.cookie, "Origin": "null"})
+            try:
+                with urllib.request.build_opener(Stay).open(req) as r:
+                    return r.status, r.read().decode()
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, e.headers.get("location") or e.read().decode()
+        with mock.patch.object(self.c, "accounts", accounts), mock.patch.object(self.c, "has_accounts", lambda: True), \
+                mock.patch.object(self.c, "has_jabber_join", lambda: False), mock.patch.object(self.c, "start", start), \
+                mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None):
+            self.ask("/login", {"password": self.PW})
+            code, body = self.ask("/accounts")
+            self.assertIn('action="/accounts/erase/list"', body)
+            self.assertNotIn("erase?name=", body)
+            self.assertIn("Erase someone deleted before", body)
+            tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', body).group(1)
+            self.assertEqual(post("/accounts/erase/list", [("name", "dora")])[0], 303)    # without the session's token: nothing
+            self.assertEqual(self.ask("/accounts/erase?name=dora")[0], 405)               # no address carries the name
+            code, body = post("/accounts/erase/list", [("csrf", tok), ("name", "dora")])
+            self.assertEqual(code, 200)
+            self.assertIn('value="cloud@lychee" checked', body)
+            self.assertRegex(body, r'value="paperless@lychee" aria-label')        # kept: not ticked
+            self.assertIn("kept: retention duty", body)
+            self.assertRegex(body, r'value="git:1a2b3c4d@lychee" aria-label')     # owns organisations: not ticked
+            self.assertIn("kept: owns organisations", body)
+            self.assertIn("the organisation acme, which they own alone", body)
+            self.assertIn("up to 6 months", body)
+            self.assertIn("cannot be undone", body)
+            self.assertIn("Immich on quince did not answer", body)
+            self.assertNotIn("Jabber on quince did not answer", body)           # its own addresses: the account does not wait
+            self.assertNotIn("ssh failed", body)                               # the reason is in the task's log
+            self.assertNotIn('value="signup@lychee"', body)                     # nothing there: nothing to tick
+            self.assertIn(("where", "dora"), asked)
+            n = len(asked)
+            code, body = post("/accounts/erase/list", [("csrf", tok), ("name", "x');alert(1);('")])
+            self.assertIn("An account&#39;s name is", body)
+            self.assertEqual(len(asked), n)                                     # not even asked
+            code, where_to = post("/accounts/erase", [("csrf", tok), ("name", "dora"), ("part", "cloud@lychee"), ("part", "paperless@lychee")])
+            self.assertEqual((code, where_to), (303, "/jobs/20261208-101010-abcdef"))
+            self.assertEqual(started[-1], ("erase", "dora", "cloud@lychee,paperless@lychee", "admin"))
+            # refused: said at once, the machines not asked again (that would hold the page for minutes)
+            code, body = post("/accounts/erase", [("csrf", tok), ("name", "Dora!"), ("part", "cloud@lychee")])
+            self.assertIn("whose data, in which parts?", body)
+            self.assertEqual(len(asked), n)
+            self.assertEqual(self.ask("/accounts/erase", {"name": "dora", "part": "cloud@lychee"})[0], 303)    # no token: no erase
+            self.assertEqual(len(started), 2)
+
+            def api(method, path, token=None, body=None):
+                headers = {"Authorization": "Bearer " + token} if token else {}
+                data = None
+                if body is not None:
+                    data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
+                r = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
+                try:
+                    with urllib.request.urlopen(r) as resp:
+                        return resp.status, json.loads(resp.read() or b"{}")
+                except urllib.error.HTTPError as e:
+                    with e:
+                        return e.code, json.loads(e.read() or b"{}")
+            self.assertEqual(api("POST", "/api/accounts/where", body={"name": "dora"})[0], 401)
+            code, out = api("POST", "/api/accounts/where", "tok", {"name": "dora"})
+            self.assertEqual((code, out["backups"]["text"], out["failing"]), (200, "up to 6 months", ["Immich on quince"]))
+            self.assertFalse([r for r in out["rows"] if "ref" in r])            # the parts' own ids stay inside
+            self.assertEqual(api("POST", "/api/accounts/where", "tok", ["dora"])[0], 400)
+            code, out = api("POST", "/api/accounts", "tok", {"op": "erase", "name": "dora", "parts": ["cloud@lychee"]})
+            self.assertEqual((code, out), (200, {"done": "erase", "job": "20261208-101010-abcdef"}))
+            self.assertEqual(started[-1], ("erase", "dora", "cloud@lychee", "phone"))
+            self.assertEqual(api("POST", "/api/accounts", "tok", {"op": "erase", "name": "Dora!"})[0], 400)
 
     def test_a_controller_reads_and_changes_the_settings(self):
         """The settings form as JSON for the Android app: the same fields, the same checks, secrets never."""
@@ -15600,7 +16128,7 @@ class TestControllers(StoreBase):
         url, code = controlsync.parse_invite(made["link"])
         self.assertEqual(url, self.url)
         self.assertIn("<svg", made["qr"])
-        self.assertTrue(self.n.join(code, "third", store.keygen()[1]))                    # and it lets one in
+        self.assertTrue(self.n.join(code, "third", store.keygen(self.n.store.pq())[1]))                    # and it lets one in
         req = urllib.request.Request(self.url + "/api/invite", data=b"{}", method="POST")
         with self.assertRaises(urllib.error.HTTPError) as e:                              # a stranger gets none
             urllib.request.urlopen(req, timeout=10)
@@ -15703,7 +16231,7 @@ class TestControllers(StoreBase):
         self.assertEqual([n for n, _k in self.n.controllers()], ["desktop", "recovery", "control"])
 
     def test_an_invite_is_short_lived_and_guess_proof(self):
-        key = store.keygen()[1]
+        key = store.keygen(self.n.store.pq())[1]
         self.assertIsNone(self.n.join("anything", "x", key))                              # no invite out
         code = controlsync.parse_invite(self.n.new_invite(self.url))[1]
         for _ in range(3):
@@ -16497,7 +17025,7 @@ class TestNetworkCopy(StoreBase):
         rc, out, err = self.run_cli("secrets", "recovery", self.f.path, "--make")
         self.assertEqual(rc, 0, err)
         new = out.strip()
-        self.assertTrue(new.startswith("AGE-SECRET-KEY-1"))
+        self.assertTrue(store.is_identity(new) and store.is_pq(new) == st.pq())     # of the store's kind
         self.assertEqual(util.read_text(st.recipients), before)                  # made, nothing changed yet
         with mock.patch.object(sys, "stdin", io.StringIO(old + "\n")):
             rc, out, err = self.run_cli("secrets", "recovery", self.f.path, "--key-stdin")
@@ -16620,7 +17148,7 @@ class TestNetworkCopy(StoreBase):
             self.assertFalse(os.path.exists(into))
         # a damaged file: the list knows its sha256
         cut = bytearray(data)
-        at = data.index(files["fleet.yaml.age"][:40]) + 60
+        at = data.index(files["fleet.yaml.age"][:200]) + 60      # a post-quantum header's first 40 bytes are all alike
         cut[at] ^= 1
         with self.assertRaisesRegex(KiwiError, "damaged: fleet.yaml.age"):
             backup.restore_copy(bytes(cut), recovery, into)
@@ -17921,6 +18449,33 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("not limited to its own names", self.ask("/federation", cookie=cookie)[1])
         self.assertEqual(self.ask("/federation/kiwi2/ca.pem", cookie=cookie)[0], 404)
 
+    def test_every_node_stays_every_node_when_the_page_saves(self):
+        """A new network's guests reach every node (`nodes`, also nodes added later). Saving Access rules as
+        the page shows them wrote today's node names instead (lab, 8 Dec 2026): the word stays now."""
+        cookie, csrf = self.made()
+        node = self.node()
+        path = os.path.join(self.dir, "fleet.yaml")         # on the VPN: the page lists it
+        write(config.Fleet.load(path).resolve_path("secrets/%s.home.conf" % node), "[Interface]\nPrivateKey = x\nAddress = 10.8.0.9/32\n")
+        groups = lambda: self.data()["defaults"]["master"]["vpn-server"]["groups"]     # noqa: E731
+        self.assertEqual(groups()["guests"]["reach"], ["nodes"])
+        body = self.ask("/access", cookie=cookie)[1]
+        self.assertRegex(body, r'name="p\.guests"[^>]*value="nodes"')
+        self.assertRegex(body, r'name="m\.guests\.%s"[^>]*checked' % node)
+        shown = {"csrf": csrf, "m.guests.%s" % node: "on", "p.guests": "nodes", "internet.guests": "on",
+                 "internet.pentest": "on",
+                 "all.devices": "on", "peers.devices": "on", "internet.devices": "on", "admin.devices": "on",
+                 "all.routers": "on", "peers.routers": "on", "internet.routers": "on",
+                 "apps.family": "on", "peers.family": "on", "internet.family": "on"}
+        self.ask("/access", shown, cookie=cookie)
+        self.assertEqual(groups()["guests"]["reach"], ["nodes"])
+        # one node unticked: the ticked ones by name (here none is left)
+        del shown["m.guests.%s" % node]
+        self.ask("/access", shown, cookie=cookie)
+        self.assertEqual(groups()["guests"]["reach"], [])
+        self.assertEqual(accessmod.from_ticks(["nodes", "a", "b"], ["a", "b"]), ["nodes"])
+        self.assertEqual(accessmod.from_ticks(["nodes", "a", "cloud.c"], ["a", "b"]), ["a", "cloud.c"])
+        self.assertEqual(accessmod.from_ticks(["apps", "a"], ["a", "b"]), ["apps", "a"])
+
     def test_who_may_reach_what_is_ticked_on_the_page(self):
         cookie, csrf = self.made()
         path = os.path.join(self.dir, "fleet.yaml")
@@ -18013,7 +18568,7 @@ class TestFirstRunPage(StoreBase):
 
     def test_the_recovery_key_sets_a_new_password(self):
         _s, body, _c = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))
-        recovery = re.search(r"AGE-SECRET-KEY-[A-Z0-9]+", body).group(0)
+        recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
         self.c.lock_store()
         new = "another password, long too"
         status, body, _ = self.ask("/recover", {"recovery": "AGE-SECRET-KEY-1NOTTHEONE", "password": new, "again": new})
@@ -18110,7 +18665,7 @@ class TestFirstRunPage(StoreBase):
     def test_a_copy_is_fetched_and_brings_the_network_back_on_a_new_machine(self):
         from kiwiserver import web
         _s, body, cookie = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))
-        recovery = re.search(r"AGE-SECRET-KEY-[A-Z0-9]+", body).group(0)
+        recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
         machines = sorted(config.Fleet.load(os.path.join(self.dir, "fleet.yaml")).hosts)
         self.assertEqual(len(machines), 2)
         # the copy: only for someone who is logged in, made in memory, nothing of it kept here
@@ -18216,7 +18771,7 @@ class TestFirstRunPage(StoreBase):
 
     def test_save_it_now_needs_no_passphrase_on_a_network_made_here(self):
         _s, body, cookie = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))
-        recovery = re.search(r"AGE-SECRET-KEY-[A-Z0-9]+", body).group(0)
+        recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
         self.c.kiwi = [sys.executable, "-c", "import sys; sys.path.insert(0, %r); from kiwiserver import cli; "
                        "sys.exit(cli.main(sys.argv[1:]))" % os.path.join(ROOT, "lib")]
         self.c.fleet_info(fresh=True)
@@ -19487,6 +20042,25 @@ class TestRecovery(Base):
     def report(self, f, status=None, now=None):
         rep = recovery.report(f, self.roles, self.ms, status, "fleet.yaml", now=now)
         return rep, {c["id"]: c for c in rep["checks"]}
+
+    def test_with_two_masters_the_control_node_has_a_place_on_each(self):
+        """docs/design/two-masters.md: a control node on one master only loses the control page with that master; a
+        gap that names both and says what to do. The mesh part: ready. One master: no line."""
+        quince = self.network().raw["hosts"]["quince"]
+        second = {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}
+        ctl = dict(quince, node=dict(quince["node"], modules=["vpn-client", "reverse-proxy", "control"]))
+        _rep, checks = self.report(self.network(quince=ctl, **{"sorbet-b": second}))
+        self.assertEqual(checks["control-places:quince"],
+                         {"id": "control-places:quince", "ok": False,
+                          "text": "quince, the control node, has a place on sorbet only: when sorbet is gone, desktops, "
+                                  "phones and people's browsers lose the control page.",
+                          "fix": "Give quince the mesh part instead of vpn-client, so it has a place on sorbet-b too."})
+        mesh = dict(quince, node={"vpn_ip": "10.8.0.9", "modules": ["mesh", "reverse-proxy", "control"]})
+        _rep, checks = self.report(self.network(quince=mesh, **{"sorbet-b": second}))
+        self.assertIs(checks["control-places:quince"]["ok"], True)
+        self.assertIn("a place on sorbet and sorbet-b", checks["control-places:quince"]["text"])
+        _rep, checks = self.report(self.network(quince=ctl))
+        self.assertNotIn("control-places:quince", checks)
 
     def test_a_standby_has_its_part_made_and_not_started(self):
         """keep_ready: the standby renders the part as the machine that runs it has it (its settings, its

@@ -112,9 +112,10 @@ def shape(reach, found):
         service, _, machine = host.partition(".")
         if e in ("all", "apps"):
             continue
-        if e == "nodes":
+        if e == "nodes":            # every node, also one added later: ticked, and the word kept where nothing ticks
             for m in out["machines"].values():
                 m["whole"] = True
+            out["other"].append("nodes")
         elif host in out["machines"]:
             (out["machines"][host]["ports"].append(port) if port else out["machines"][host].__setitem__("whole", True))
         elif machine in out["machines"] and not port and not _address(e):
@@ -122,6 +123,16 @@ def shape(reach, found):
         else:
             out["other"].append(e)
     return out
+
+
+def from_ticks(reach, nodes):
+    """A reach list as the page's or the app's ticks give it back: "nodes" (every node, also ones added
+    later) stays the word while every node is ticked; with one unticked, the ticked ones by name."""
+    if "nodes" not in reach:
+        return reach
+    if all(n in reach for n in nodes):
+        return [e for e in reach if e not in nodes]
+    return [e for e in reach if e != "nodes"]
 
 
 def words(reach):

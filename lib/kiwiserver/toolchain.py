@@ -112,7 +112,7 @@ class Toolchain:
         df = os.path.join(container_dir, "Dockerfile")
         if not os.path.isfile(df):
             raise KiwiError("Dockerfile not found: %s" % df)
-        util.say("building %s with %s (butane, coreos-installer, xorriso)" % (self.image, rt))
+        util.say("building %s with %s (butane, coreos-installer, xorriso, age)" % (self.image, rt))
         r = subprocess.run([rt, "build", "-t", self.image, "-f", df, container_dir])
         if r.returncode != 0:
             raise KiwiError("container build failed")

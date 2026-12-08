@@ -547,6 +547,28 @@ def master_checks(fleet, roles, hosts, applied, fleet_arg):
     return out
 
 
+def control_checks(fleet, hosts):
+    """Two masters in use (docs/design/two-masters.md): the control node has a place on each, or the control page
+    goes with the one master it is on (config.Fleet.control_on_one)."""
+    every = fleet.masters()
+    if len(every) < 2:
+        return []
+    from .config import control_on_one_words
+    out = []
+    for h in hosts.values():
+        mods = h.modules or []
+        if "control" not in mods:
+            continue
+        x = fleet.control_on_one(h)
+        if x is not None:
+            what, fix = control_on_one_words(x[0].name, [m.name for m in x[1]], h.name)
+            out.append(_check("control-places:" + h.name, False, what + ".", fix[:1].upper() + fix[1:] + "."))
+        elif "mesh" in mods:
+            out.append(_check("control-places:" + h.name, True, "%s, the control node, has a place on %s and %s: with "
+                              "one of them gone, the control page still answers." % (h.name, every[0].name, every[1].name)))
+    return out
+
+
 WAY_WORDS = {"control": "the control node", "desktop": "the computer the network was set up with"}
 
 
@@ -733,6 +755,7 @@ def report(fleet, roles, ms, status=None, fleet_arg=None, now=None):
               + unlock_checks(fleet, hosts, fleet_arg)
               + power_cut_checks(fleet, hosts, fleet_arg)
               + master_checks(fleet, roles, hosts, applied, fleet_arg)
+              + control_checks(fleet, hosts)
               + [ways_check(fleet, fleet_arg), key_check()])
     checks.sort(key=lambda c: ORDER[c["ok"]])
     return {"fleet": fleet.path, "looked": looked, "checks": checks,

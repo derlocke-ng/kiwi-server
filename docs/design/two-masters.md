@@ -184,6 +184,10 @@ agent reports it (agent 18: `exit_via`, the master's address; agent 17: `exit a|
 it: the page reads the listing (`masters`, a machine's `places`, the groups' `exits`), the device configs
 and the agents' reports. With one master nothing of it shows.
 
+A control node with a place on one master only (vpn-client without the mesh part) gets a warning in
+`validate`, on its Settings in the app and on Recovery: when that master is gone, desktops, phones and
+people's browsers lose the control page (lab, 8 December 2026: a desktop could not fetch a corrected profile).
+
 Not built yet: the Kiwi app's tunnel (another session).
 
 ## Decided

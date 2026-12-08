@@ -1191,6 +1191,19 @@ def warn_data_on_master(h, roles, ms):
             h.warnings.append(msg)
 
 
+def warn_control_on_one(h):
+    """Two masters in use and the control node with a place on one of them only (config.Fleet.control_on_one): when
+    that master is gone, nothing that reaches the network through the masters finds the control page. A warning:
+    the machine renders and applies as before."""
+    x = h.fleet.control_on_one(h)
+    if x is None:
+        return
+    what, fix = config.control_on_one_words(x[0].name, [m.name for m in x[1]])
+    msg = "%s. %s" % (what, fix[:1].upper() + fix[1:])
+    if msg not in h.warnings:
+        h.warnings.append(msg)
+
+
 NOT_KNOWN_HERE = ("unknown setting", "unknown key", "unknown module")
 
 
@@ -1208,6 +1221,7 @@ def check(fleet, roles, ms, hosts, porcelain=False, strict=True):
         errs += settings_errors(roles, ms, h)
         warn_literal_secrets(h, ms)
         warn_data_on_master(h, roles, ms)
+        warn_control_on_one(h)
     if errs and any(k in e for e in errs for k in NOT_KNOWN_HERE):
         # a setting or module this release does not know: most often the fleet was saved by a newer
         # one (another computer, the control node), and the cure is an update, not an edit of the file
@@ -1545,6 +1559,7 @@ def cmd_list(args):
         errs = h.validate(roles)
         if not errs:
             errs = settings_errors(roles, ms, h)
+        warn_control_on_one(h)          # the app shows a machine's warnings on its Settings
         o = Outputs(out_dir, h, media_dir_for(args, fleet))
         mesh_ip = (h.role_settings or {}).get("vpn_ip") or own_ip.get(h.name) or (
             master_ip if h.role in roles and roles[h.role].node_type == "master" else "")
@@ -3416,7 +3431,7 @@ def secrets_store(args):
         # a new recovery key, when the old one is lost. It replaces the old one only once it is
         # kept: typed back here, or written to a file of the person's (never printed then)
         if args.make:                   # a new key on stdout for the app to show; nothing changes yet
-            print(store.keygen()[0])
+            print(store.keygen(st.pq())[0])          # of the store's kind
             return
         if not st.is_open():
             st.unlock(st.identity(args.identity))
@@ -3507,9 +3522,10 @@ def secrets_store(args):
         names = [n for n, _k in st.ways()]
         if args.porcelain:
             print(json.dumps({"store": True, "open": st.is_open(), "locks_at": st.locks_at(), "opens_with": names,
+                              "keys": store.kind(st.pq()),
                               "password": store.is_wrapped(store.keyring_get(st.store_id())), "autolock": store.autolock()}))
             return
-        print("%s; opens with: %s" % ("open" if st.is_open() else "locked", ", ".join(names)))
+        print("%s; opens with: %s; %s keys" % ("open" if st.is_open() else "locked", ", ".join(names), store.kind(st.pq())))
 
 
 def cmd_secrets(args):
@@ -4637,6 +4653,8 @@ def cmd_accounts(args):
     h = found[0]
     prefix = "km" if roles[h.role].node_type == "master" else "kn"
     what, rest = args.what, [a for a in (args.arg or [])]
+    if what in ("where", "erase") and not args.jabber:
+        return accounts_erase(args, fleet, roles, h, what, rest)
     if args.jabber:
         if what not in ACCOUNT_PAGE_OPS:
             raise KiwiError("accounts --jabber: %s (the Jabber accounts themselves are in its admin page)" % ", ".join(ACCOUNT_PAGE_OPS))
@@ -4701,9 +4719,33 @@ def cmd_accounts(args):
         cmd = ("S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1); "
                "sudo sh \"$S\" %s" % " ".join(shlex.quote(x) for x in [name] + rest[:3]))
     else:
-        raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS))
+        raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase")))
     out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
     print(out)
+
+
+def accounts_erase(args, fleet, roles, acc, what, rest):
+    """accounts where NAME: where the person has data, each part asked (JSON). accounts erase NAME
+    --yes: erased there and their account deleted (erase.py); --only PART@MACHINE,…: these parts,
+    else the ones the list ticks by itself. Prints what was done as JSON, the parts' names only."""
+    from . import erase as erasemod
+    if len(rest) != 1:
+        raise KiwiError("accounts %s NAME: one account's name" % what)
+    name = rest[0].strip().lower()
+    hosts = [x for x in fleet.hosts.values() if x.role in roles and not x.validate(roles)]
+    machines = [erasemod.machine(x, modmod.PREFIX[roles[x.role].node_type], acc) for x in sorted(hosts, key=lambda x: x.name)]
+    accounts = next(m for m in machines if m["name"] == acc.name)
+    if what == "where":
+        print(json.dumps(erasemod.where(machines, accounts, name, ssh=args.ssh)))
+        return
+    only = None if args.only is None else [k.strip() for k in args.only.split(",") if k.strip()]
+    if not args.yes:
+        print(json.dumps(erasemod.where(machines, accounts, name, ssh=args.ssh)))
+        raise KiwiError("nothing was erased: that cannot be undone, so it needs --yes")
+    done = erasemod.erase(machines, accounts, name, only=only, ssh=args.ssh)
+    print(json.dumps(done))
+    if done["failed"]:
+        raise KiwiError("not erased everywhere: %s" % ", ".join(done["failed"]))
 
 
 def cmd_signup(args):
@@ -7537,7 +7579,7 @@ def keyring_way(st, name):
             mine = None
         if mine:
             return mine                     # it could open this store before
-    secret, public = store.keygen()
+    secret, public = store.keygen(st.pq())
     if not store.keyring_put(sid, secret):
         return None
     name = re.sub(r"[^a-z0-9-]", "-", name.lower()).strip("-")[:24] or "computer"
@@ -8049,6 +8091,9 @@ def build_parser():
     s.add_argument("--uses", type=int, default=1, help="invite: how many accounts the code makes")
     s.add_argument("--days", type=int, default=14, help="invite: how long the code is good")
     s.add_argument("--note", default="", help="invite: for whom")
+    s.add_argument("--only", metavar="PART@MACHINE,…",
+                   help="erase: only these parts (as where lists them), else the ones it ticks by itself; the account always")
+    s.add_argument("--yes", action="store_true", help="erase: it cannot be undone, so it asks for this")
     s = sub("signup", cmd_signup); s.add_argument("what"); s.add_argument("arg", nargs="?")
     s.add_argument("--state", default="/state", metavar="DIR", help="where the invites and requests are kept")
     s.add_argument("--kanidm", default="", metavar="URL", help="Kanidm's address on the stack network")

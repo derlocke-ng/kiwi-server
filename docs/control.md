@@ -592,7 +592,8 @@ Internet. Kiwi's user side reads it.
 ## Lost controller
 
 Remove it (above), then rotate what it knew: on the page and in Kiwi Server,
-**Controllers**, **Lost controller…**
+**Controllers**, **Lost controller**. On the page each step is a line with its state (never rotated, when
+last, or under way and which machines wait); a click opens it, and a step under way is open.
 
 1. **SSH keys.** Every machine gets a new admin SSH key and a new SSH CA. The old
    SSH key keeps working until the last machine has changed, so a machine that is

@@ -469,7 +469,7 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
     if what == "control" and sys.argv[2:3] == ["controllers"]:     # control controllers FLEET [--remove NAME] --porcelain
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
         from kiwiserver.areas import CONTROLLER_WORDS, NOT_REMOVED
-        names = ["desktop", "work-laptop", "annas-pixel", "control", "recovery"]
+        names = ["desktop", "office-laptop", "bens-pixel", "control", "recovery"]
         if "--remove" in sys.argv:
             names.remove(sys.argv[sys.argv.index("--remove") + 1])
         print(json.dumps({"controllers": [{"name": n, "words": CONTROLLER_WORDS.get(n, ""), "me": n == "desktop",

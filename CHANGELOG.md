@@ -10,9 +10,13 @@
   *Rebuild…*, *Remove…*) moved under its ⋮; *Check now*, *Preview*, *Settings*, and *Apply* while something waits
   stay in sight. Device, desktop and controller rows have one ⋮ instead of a row of buttons, and so has a desktop's
   own page. Nothing was taken away and every question before an action stays.
-- **Kiwi Server lists the controllers**, as the control page does: each with its note, this controller marked, and
-  a ⋮ with *Remove…* (never this controller, the control node's own key or the recovery key), through the control
-  node (`kiwi-server control controllers NETWORK [--remove NAME]`, GET and DELETE `/api/controllers`).
+- **Controllers is one list, on the page and in Kiwi Server** (the owner, 8 Dec 2026: "Add Controllers looks ass,
+  same for In sync"): the controllers, each with its note and a ⋮ with *Remove…* (never this controller, the control
+  node's own key or the recovery key), *Add controller…* in the heading line, the controller invites not used yet
+  under *Invites* with ⋮ *Revoke…*, and the kind of the keys under it. Kiwi Server lists them through the control node
+  (`kiwi-server control controllers NETWORK [--remove NAME]`, GET and DELETE `/api/controllers`); its *Network data*
+  says where the network data is kept (*Change…*) and has *Sync now* and *Compare…* in its header, in place of the
+  groups *Add controller* and *In sync*. The page folds the steps of *Lost controller*; a step under way stays open.
 - **No "from the command line" in the Kiwi Server app**: a machine whose name does not resolve gets *Apply over IP
   address…* (`apply --ssh`), and a secret store that does not open offers *Open with recovery key…*
   (`secrets unlock --identity -`, a new form of `--identity` that reads the key from stdin, so it is never written

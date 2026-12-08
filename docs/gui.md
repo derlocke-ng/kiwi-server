@@ -210,7 +210,7 @@ same as on the control page:
 | Backups | the network backup (the network's settings and keys in one encrypted file: *Back up the network now*, *Download network backup*, *Restore network…*), then each machine's last backup with *Back up now* and *Restore…* |
 | Recovery | what would be lost if something broke today, and what to do about each gap |
 | NBDE | the Clevis policy (which machine's Tang servers unlock whose disk), and what happens after a power cut |
-| Controllers | the controllers that manage the network, as the control page lists them, each with its note and a ⋮ with *Remove…* (not this controller, the control node's own key or the recovery key); *Add controller*, a synced folder, the control node; *Sync now* and *Compare…* (this controller's network data with the control node's); this controller's *Idle timeout*; *Lost controller…*; *SSH CA* (short-lived SSH certificates) |
+| Controllers | one list, as the control page has it: the controllers, each with its note and a ⋮ with *Remove…* (not this controller, the control node's own key or the recovery key), *Add controller…* in its header, the controller invites not used yet under *Invites* (⋮, *Revoke…*), and the kind of the controller keys (*Rekey to hybrid…*); *Network data*: where it is kept (*Kept on*: the control node, a synced folder or only here, with *Change…*), *Sync now* and *Compare…*; this controller's *Secret store*; *Lost controller*; *SSH CA* (short-lived SSH certificates) |
 | Audit log | what was done, by whom |
 | Settings | what every machine takes unless it sets its own; *Documents for audits* (see [Security](security.md#documents-for-audits)) |
 | Module sources | where modules come from besides kiwi-server's own |

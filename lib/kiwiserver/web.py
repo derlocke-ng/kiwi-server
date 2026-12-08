@@ -268,6 +268,12 @@ summary.mi::-webkit-details-marker{display:none}details.sub{margin:0}details.sub
 .sublist{margin:2px 0 4px 32px;border-left:2px solid var(--line);padding-left:4px}.pop .mh{margin:4px 10px 2px;font-size:.72rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
 .pop hr{border:0;border-top:1px solid var(--line);margin:4px 6px}.brandrow{display:flex;align-items:center;gap:6px}.brandrow .brand{flex:1;min-width:0}.side .brandrow{padding:0 0 6px}.side .brandrow .brand{padding-bottom:4px}
 details.later:not([open]):not(:target){display:none}
+.card.list{padding:0;overflow:visible}.li{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:58px;padding:6px 10px 6px 16px;border-top:1px solid var(--line)}
+.list>.li:first-child,.list>details:first-child>.li{border-top:0}.li>span{display:flex;flex-direction:column;min-width:0}.li small{color:var(--muted);font-size:.82rem}
+.lh{margin:0;padding:12px 16px 4px;font-size:.72rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border-top:1px solid var(--line)}
+details.lf{margin:0}details.lf>summary{list-style:none;cursor:pointer;color:var(--fg);font-weight:400}details.lf>summary:hover{background:var(--hover)}details.lf>summary::-webkit-details-marker{display:none}details.lf>summary .go{color:var(--muted);font-size:1.1rem;padding-right:8px}
+details.lf[open]>summary .go{transform:rotate(90deg)}.lb{padding:0 16px 14px}.lb p:first-child{margin-top:0}
+button.hb{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;font-size:.88rem;margin-left:4px}button.hb .ico{width:16px;height:16px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body>
 {% if nav %}{% set sh = shell %}{% macro links(items, cls) %}{% set seen = namespace(group="") %}{% for href, label, pic, group in items %}
@@ -1514,43 +1520,38 @@ Then a machine takes its modules in its settings, like the built-in ones.</p>
 {% if changed %}<p class="banner ok">The password is changed. Use the new one from now on.</p>{% endif %}
 {% if removed %}<p class="banner ok">{{ removed }} is removed: it gets nothing new. If it was lost or stolen, it still knows
 the secrets it saw: rotate them under <a href="#lost">Lost controller</a>.</p>{% endif %}
-<h1>Controllers</h1><p class="muted">The computers and phones that manage this network with the Kiwi Server app or the Kiwi app. Each has its own controller key.</p>
-{% for name, key in ways %}<div class="card row"><span><strong>{{ name }}</strong>
-{% if controller_words.get(name) %}<span class="muted"> · {{ controller_words[name] }}</span>{% endif %}</span>
-{% if name not in ("control", "recovery") %}<details class="pm flat" data-menu="controller"><summary title="More for {{ name }}" aria-label="More for {{ name }}">{{ icon("dots") }}</summary>
-<div class="pop" role="menu"><form method="post" action="/controllers/remove"
-onsubmit="return confirm('Remove {{ name }}? It can no longer open the secret store.')">{{ tok }}
-<input type="hidden" name="name" value="{{ name }}"><button class="mi" role="menuitem">{{ item("Remove…", "It can no longer open the secret store") }}</button></form></div></details>{% endif %}</div>{% endfor %}
-<p class="muted small">Controller keys: {% if keys_pq %}hybrid{{ info("Classical and post-quantum combined.") }}{% else %}classic ·
-<a href="/controllers/move">Rekey to hybrid…</a>{% endif %}</p>
-{% if old_store %}<form method="post" action="/controllers/delete-old" class="muted small"
-onsubmit="return confirm('Delete the secret store as it was before the rekey? The old keys open it.')">{{ tok }}
-The secret store as it was before the rekey to hybrid keys is kept beside it. <button class="small">Delete it</button></form>{% endif %}
-<h2 id="add" style="scroll-margin-top:64px">Add controller</h2>
-<p class="muted small">A new phone or PC: <a href="/add">Add smartphone or PC</a> gives it its VPN and, with <em>Controller</em>
-ticked, this in one go.</p>
+<div class="row" id="add" style="scroll-margin-top:64px"><h1>Controllers</h1>
+<form class="inline" method="post" action="/controllers/invite">{{ tok }}{{ info("Makes a controller invite. Pasted into the Kiwi Server app on another computer, or scanned with the Kiwi app, it makes that computer or phone a controller. A new phone or PC: Add smartphone or PC, with Controller ticked, does this and its VPN in one go.") }}
+<button class="hb">{{ icon("plus") }}Add controller…</button></form></div>
+<p class="muted">The computers and phones that manage this network with the Kiwi Server app or the Kiwi app. Each has its own controller key.</p>
 {% if invite %}<div class="card"><ol><li>On the new controller, open the <strong>Kiwi Server app</strong> (on a phone: the <strong>Kiwi app</strong>).</li>
 <li>Choose <strong>Join as controller</strong> and paste this controller invite, or scan its QR code.</li></ol>
 <pre id="inv">{{ invite }}</pre>
 {% if invite_qr %}<div class="qr">{{ invite_qr }}</div><p class="muted small">The same controller invite as a QR code.</p>{% endif %}
 <button class="primary" onclick="navigator.clipboard.writeText(document.getElementById('inv').textContent);this.textContent='Copied'">Copy controller invite</button>
-<p class="muted small">It works once, for fifteen minutes. The controller must be on your VPN.</p></div>
-{% else %}<form method="post" action="/controllers/invite" class="card">{{ tok }}
-<p>Makes a controller invite. Pasted into the Kiwi Server app on another computer (or scanned with the Kiwi app), it makes that computer a controller: it gets the whole network to manage.</p>
-<button class="primary">Add controller</button></form>{% endif %}
-{% if invites %}<h3 id="invites">Open controller invites</h3><div class="scroll"><table class="tbl"><tbody>{% for i in invites %}<tr>
-<td>{{ i.for or "a controller" }}{% if i.phone %} <span class="sm">a phone's QR code, which brings the VPN along</span>{% endif %}</td>
-<td class="sm">made by {{ i.by or "?" }}, until {{ hhmm(i.expires) }}</td>
-<td class="acts"><form class="inline" method="post" action="/controllers/withdraw">{{ tok }}<input type="hidden" name="name" value="{{ i.id }}">
-<button title="It no longer works{% if i.phone %}; the one-time VPN it brings goes with it{% endif %}">Revoke</button></form></td></tr>{% endfor %}</tbody></table></div>{% endif %}
+<p class="muted small">It works once, for fifteen minutes. The controller must be on your VPN.</p></div>{% endif %}
+<div class="card list">{% for name, key in ways %}<div class="li"><span><b>{{ name }}</b>{% if controller_words.get(name) %}<small>{{ controller_words[name] }}</small>{% endif %}</span>
+{% if name not in ("control", "recovery") %}<details class="pm flat" data-menu="controller"><summary title="More for {{ name }}" aria-label="More for {{ name }}">{{ icon("dots") }}</summary>
+<div class="pop" role="menu"><form method="post" action="/controllers/remove"
+onsubmit="return confirm('Remove {{ name }}? It can no longer open the secret store.')">{{ tok }}
+<input type="hidden" name="name" value="{{ name }}"><button class="mi" role="menuitem">{{ item("Remove…", "It can no longer open the secret store") }}</button></form></div></details>{% endif %}</div>{% endfor %}
+{% if invites %}<p class="lh" id="invites">Invites</p>{% for i in invites %}<div class="li"><span><b>{{ i.for or "a controller" }}</b>
+<small>made by {{ i.by or "?" }}, until {{ hhmm(i.expires) }}{% if i.phone %} · a phone's QR code, which brings the VPN along{% endif %}</small></span>
+<details class="pm flat" data-menu="invite"><summary title="More for this controller invite" aria-label="More for this controller invite">{{ icon("dots") }}</summary>
+<div class="pop" role="menu"><form method="post" action="/controllers/withdraw" onsubmit="return confirm('Revoke the controller invite for {{ i.for or "a controller" }}? It no longer works.')">{{ tok }}<input type="hidden" name="name" value="{{ i.id }}">
+<button class="mi" role="menuitem">{{ item("Revoke…", "It no longer works" ~ ("; the one-time VPN it brings goes with it" if i.phone else "")) }}</button></form></div></details></div>{% endfor %}{% endif %}</div>
+<p class="muted small">Controller keys: {% if keys_pq %}hybrid{{ info("Classical and post-quantum combined.") }}{% else %}classic ·
+<a href="/controllers/move">Rekey to hybrid…</a>{% endif %}</p>
+{% if old_store %}<form method="post" action="/controllers/delete-old" class="muted small"
+onsubmit="return confirm('Delete the secret store as it was before the rekey? The old keys open it.')">{{ tok }}
+The secret store as it was before the rekey to hybrid keys is kept beside it. <button class="small">Delete it</button></form>{% endif %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 <h2 id="lost">Lost controller</h2>
-<div class="card"><p>Removing it stops it from getting anything new. It still knows the secrets it saw.
-Rotate them here, one after the other.</p>
-<p><strong>1. SSH keys</strong><br><span class="muted small">
-{% if rot.pending %}Under way: {{ rot.pending|join(", ") }} still on the old SSH keys. Power them on, then press again.
-{% elif rot.last %}Last rotated {{ rot.last[:10] }}.{% else %}Never rotated.{% endif %}
-Every machine gets a new SSH key; the old one stops working when the last machine has changed. Nothing restarts.</span></p>
+<p class="muted">Removing it stops it from getting anything new. It still knows the secrets it saw: rotate them here, one after the other.</p>
+<div class="card list">
+<details class="lf"{% if rot.pending %} open{% endif %}><summary class="li"><span><b>1. SSH keys</b><small>{% if rot.pending %}Under way: {{ rot.pending|join(", ") }} still on the old SSH keys
+{%- elif rot.last %}Last rotated {{ rot.last[:10] }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
+<p class="muted small">{% if rot.pending %}Power them on, then press again. {% endif %}Every machine gets a new SSH key; the old one stops working when the last machine has changed. Nothing restarts.</p>
 <form method="post" action="/run" onsubmit="return confirm('Rotate the SSH keys on every machine now?')">{{ tok }}
 <input type="hidden" name="action" value="rotate"><button class="primary">Rotate SSH keys</button></form>
 {% for n in rot.pending %}<form class="inline" method="post" action="/run" style="margin-top:8px"
@@ -1558,23 +1559,22 @@ onsubmit="return confirm('Skip {{ n }}? Its old SSH key stops working when the o
 <input type="hidden" name="action" value="rotate"><input type="hidden" name="host" value="{{ n }}">
 <button>Skip {{ n }}</button></form>{% endfor %}
 <p class="muted small">Something outside this network that you gave the network's SSH key by hand (a PC, a NAS) is not
-reached: it needs the new SSH key.</p>
-<p style="margin-top:18px"><strong>2. Service secrets</strong><br><span class="muted small">
-{% if rot.seed_pending %}Under way: {{ rot.seed_pending|join(", ") }} still on the old ones. Power them on, then press again.
-{% elif rot.seed_last %}Last rotated {{ rot.seed_last[:10] }}.{% else %}Never rotated.{% endif %}
-The passwords your apps use among themselves, and the ones of Pi-hole's and wg-easy's admin pages. Each
+reached: it needs the new SSH key.</p></div></details>
+<details class="lf"{% if rot.seed_pending %} open{% endif %}><summary class="li"><span><b>2. Service secrets</b><small>{% if rot.seed_pending %}Under way: {{ rot.seed_pending|join(", ") }} still on the old ones
+{%- elif rot.seed_last %}Last rotated {{ rot.seed_last[:10] }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
+<p class="muted small">{% if rot.seed_pending %}Power them on, then press again. {% endif %}The passwords your apps use among themselves, and the ones of Pi-hole's and wg-easy's admin pages. Each
 machine is updated; some apps restart for a moment and may ask you to log in again. Database and
-admin passwords of Nextcloud, Immich and the like stay as they are for now.</span></p>
+admin passwords of Nextcloud, Immich and the like stay as they are for now.</p>
 <form method="post" action="/run" onsubmit="return confirm('Rotate the service secrets on every machine now? Some apps restart.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-seed"><button class="primary">Rotate service secrets</button></form>
 {% for n in rot.seed_pending %}<form class="inline" method="post" action="/run" style="margin-top:8px"
 onsubmit="return confirm('Skip {{ n }}? It takes the new service secrets at its next update.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-seed"><input type="hidden" name="host" value="{{ n }}">
-<button>Skip {{ n }}</button></form>{% endfor %}
-{% if rot.rings %}<p style="margin-top:18px"><strong>3. Tang keys (NBDE)</strong><br><span class="muted small">
-Each Tang server makes new Tang keys; every disk bound to it gets a new Clevis binding, in place, and the old keys go when the last
+<button>Skip {{ n }}</button></form>{% endfor %}</div></details>
+{% if rot.rings %}<details class="lf"{% if rot.rings|selectattr("pending")|list %} open{% endif %}><summary class="li"><span><b>3. Tang keys (NBDE)</b><small>{{ rot.rings|map(attribute="name")|join(", ") }}</small></span><span class="go">›</span></summary><div class="lb">
+<p class="muted small">Each Tang server makes new Tang keys; every disk bound to it gets a new Clevis binding, in place, and the old keys go when the last
 machine has changed. A machine that is off meanwhile still unlocks with the old ones: power it on, then press again.
-Nothing restarts.</span></p>
+Nothing restarts.</p>
 {% for r in rot.rings %}<div style="margin:6px 0"><strong>{{ r.name }}</strong> <span class="muted small">·
 {% if r.pending %}under way: {{ r.pending|join(", ") }} still on the old Tang keys{% elif r.last %}last rotated {{ r.last[:10] }}{% else %}never rotated{% endif %}</span>
 <form class="inline" method="post" action="/run" onsubmit="return confirm('Rotate the Tang keys of {{ r.name }}, and bind every disk bound to it again?')">{{ tok }}
@@ -1582,15 +1582,15 @@ Nothing restarts.</span></p>
 {% for n in r.pending %}<form class="inline" method="post" action="/run"
 onsubmit="return confirm('Skip {{ n }}? It unlocks with the old Tang keys until they go, then only with its LUKS password.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-ring"><input type="hidden" name="module" value="{{ r.name }}"><input type="hidden" name="host" value="{{ n }}">
-<button class="small">Skip {{ n }}</button></form>{% endfor %}</div>{% endfor %}{% endif %}
-<p style="margin-top:18px"><strong>{{ 4 if rot.rings else 3 }}. Control page password</strong></p>
+<button class="small">Skip {{ n }}</button></form>{% endfor %}</div>{% endfor %}</div></details>{% endif %}
+<details class="lf"><summary class="li"><span><b>{{ 4 if rot.rings else 3 }}. Control page password</b><small>The password of this page</small></span><span class="go">›</span></summary><div class="lb">
 <form method="post" action="/controllers/password">{{ tok }}
 <input type="password" name="old" placeholder="Current password" autocomplete="current-password" required>
 <input type="password" name="new" placeholder="New password (12 characters or more)" autocomplete="new-password" minlength="12" required>
 <input type="password" name="again" placeholder="New password again" autocomplete="new-password" minlength="12" required>
-<button>Change the password</button></form>
-<p class="muted small" style="margin-top:18px">Not rotated yet by the control page: database and admin passwords of the
-apps, and the WireGuard keys of the machines. That comes in a later version.</p></div>
+<button>Change the password</button></form></div></details></div>
+<p class="muted small">Not rotated yet by the control page: database and admin passwords of the
+apps, and the WireGuard keys of the machines. That comes in a later version.</p>
 <details><summary>Removing a controller</summary><p class="muted">It can no longer open the secret store or get
 anything new. It still knows what it saw before; if that controller was lost or stolen, rotate the keys above.</p></details>
 <h2 id="ssh">SSH CA</h2>
@@ -1960,7 +1960,7 @@ TEMPLATES["addone.html"] = """{% extends "base.html" %}{% block main %}{% from "
 <p>It puts {{ made.name }} on the VPN and makes it a controller, in one go.{% if not made.vpn %}
 The network has no VPN yet: the phone joins as controller on your LAN (Wi-Fi).{% endif %}</p>
 <p class="muted small">It works once, for fifteen minutes. Whoever scans it gets in as {{ made.name }}: do not send it around.
-A QR code you no longer need: Controllers, Open controller invites, Revoke.</p>
+A QR code you no longer need: Controllers, its row under Invites, Revoke…</p>
 <p class="muted small">{{ aw.ANDROID_VPN }}</p>
 <p><a class="btn primary" id="kiwi-open" href="{{ aw.app_link(made.link) }}">Open in Kiwi app</a>
 <span class="muted small">on the phone itself: the same QR code as a link, which the Kiwi app opens</span></p>

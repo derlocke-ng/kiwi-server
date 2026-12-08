@@ -15913,7 +15913,7 @@ class TestWeb(WebBase):
         self.assertIn('<div class="qr"><svg', body)                               # the link as a QR code too
         key = store.keygen(self.c.store.pq())[1]                                  # of the store's kind
         self.assertEqual(self.c.join(controlsync.parse_invite(link)[1], "laptop", key, "10.9.3.2"), "laptop")
-        self.assertIn("<strong>laptop</strong>", self.ask("/controllers")[1])
+        self.assertIn("<b>laptop</b>", self.ask("/controllers")[1])
         self.ask("/controllers/remove", {"name": "laptop"})                       # forged: nothing
         self.assertIn("laptop", [n for n, _k in self.c.controllers()])
         self.assertEqual(self.ask("/controllers/remove", {"name": "laptop", "csrf": tok}), (303, "/controllers?removed=laptop"))
@@ -21216,6 +21216,30 @@ class TestFirstRunPage(StoreBase):
                     self.c.argv("apply", [node], bad)
             with self.assertRaises(KiwiError):
                 self.c.argv("apply", [node, "sorbet"], "192.168.1.30")
+
+    def test_controllers_is_one_list_with_add_controller_in_its_heading(self):
+        """Controllers (the owner, 8 Dec 2026: "Add Controllers looks ass"): one list of the controllers, each with its note
+        and a ⋮ where it can be removed, Add controller… in the heading line, the invites not used yet under Invites with
+        ⋮ Revoke…, the kind of the keys under it; Lost controller's steps folded, a step under way open."""
+        cookie, _csrf = self.made()
+        now = time.time()
+        out = [{"id": "a1b2c3d4e5f6", "for": "annas-pixel", "by": "admin", "made": now - 60, "expires": now + 800, "phone": True}]
+        rot = {"pending": ["fig"], "last": None, "seed_pending": [], "seed_last": None, "rings": []}
+        with mock.patch.object(self.c, "invites_out", lambda: out), mock.patch.object(self.c, "rotation", lambda: rot):
+            body = self.ask("/controllers", cookie=cookie)[1]
+        head = body[body.index('<div class="row" id="add"'):body.index('<div class="card list">')]
+        self.assertIn('action="/controllers/invite"', head)
+        self.assertIn("Add controller…</button>", head)
+        self.assertNotIn("<h2 id=\"add\"", body)
+        rows = body[body.index('<div class="card list">'):body.index("Controller keys:")]
+        self.assertIn("<b>recovery</b><small>your recovery key, on paper</small>", rows)
+        self.assertIn("<b>control</b><small>the control node (your password)</small>", rows)
+        self.assertNotIn('value="recovery"', rows)                         # never removed here
+        self.assertIn('<p class="lh" id="invites">Invites</p>', rows)
+        self.assertIn('action="/controllers/withdraw"', rows)
+        self.assertIn("return confirm('Revoke the controller invite for annas-pixel?", rows)
+        self.assertRegex(body, r'<details class="lf" open><summary class="li"><span><b>1\. SSH keys</b><small>Under way: fig')
+        self.assertIn('<details class="lf"><summary class="li"><span><b>2. Service secrets</b>', body)
 
     def test_firmware_updates_are_offered_only_while_fwupd_has_one(self):
         """The owner, 8 Dec 2026: a button that installs firmware updates, with a question, only when fwupd

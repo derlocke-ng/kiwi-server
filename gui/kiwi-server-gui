@@ -78,6 +78,7 @@ popover.ks-popmenu > contents { padding: 6px; }
 .ks-popmenu-list { background: none; }
 .ks-popmenu-list > row { border-radius: 8px; }
 .ks-popmenu-name { font-weight: 600; }
+row.ks-even { min-height: 58px; }
 .ks-section { font-size: .72em; font-weight: 700; opacity: .55; margin: 14px 10px 2px 10px; letter-spacing: .06em; }
 /* the Machines table: its counts (a click filters), its head, and an area's own bar inside the window */
 .ks-count { border-radius: 999px; padding: 1px 12px; min-height: 26px; font-size: .86em; font-weight: 600; }
@@ -6463,63 +6464,6 @@ class FolderDialog(Adw.Dialog):
         threading.Thread(target=work, daemon=True).start()
 
 
-class InvitesDialog(Adw.Dialog):
-    """The invites that are out on the control node (`kiwi-server control invites`): for whom, made by whom, until when,
-    each with Withdraw. A new invite no longer voids the older ones, so they are seen and withdrawn here."""
-
-    def __init__(self, win):
-        super().__init__(title="Controller invites", content_width=520)
-        self.win = win
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_bottom=18,
-                      margin_start=18, margin_end=18)
-        self.group = Adw.PreferencesGroup(description="Each works once, for fifteen minutes. Revoked, it no longer works; "
-                                                      "a phone's one-time VPN goes with it.")
-        box.append(self.group)
-        self.rows = []
-        tb = Adw.ToolbarView(content=box)
-        tb.add_top_bar(Adw.HeaderBar())
-        self.set_child(tb)
-        self.ask()
-
-    def ask(self, withdraw=None):
-        args = ["control", "invites", self.win.doc.path, "--porcelain"] + (["--withdraw", withdraw] if withdraw else [])
-
-        def work():
-            rc, out, err = run_cli(self.win.cli, args, timeout=120)
-            GLib.idle_add(self.show, rc, out, err)
-        threading.Thread(target=work, daemon=True).start()
-
-    def show(self, rc, out, err):
-        for r in self.rows:
-            self.group.remove(r)
-        self.rows = []
-        try:
-            got = json.loads(out).get("invites") if rc == 0 else None
-        except (ValueError, AttributeError):
-            got = None
-        if got is None:
-            why = (err.strip().replace("error: ", "").splitlines() or ["the control node did not answer"])[-1]
-            if told(err, why, "not-joined", "join it first"):
-                why = "The controller invites are the control node's, and this controller belongs to none (Controllers)."
-            rows = [plain_row("Not asked", why)]
-        elif not got:
-            rows = [plain_row("No controller invite is open", "")]
-        else:
-            rows = []
-            for i in got:
-                r = Adw.ActionRow(use_markup=False, title=i.get("for") or "a controller", subtitle_lines=2,
-                                  subtitle="made by %s, until %s%s" % (i.get("by") or "?", time.strftime("%H:%M", time.localtime(i["expires"])),
-                                                                     " · a phone's QR code, which brings a one-time VPN along" if i.get("phone") else ""))
-                b = Gtk.Button(label="Revoke", valign=Gtk.Align.CENTER)
-                b.connect("clicked", lambda _b, x=i["id"]: self.ask(withdraw=x))
-                r.add_suffix(b)
-                rows.append(r)
-        for r in rows:
-            self.group.add(r)
-            self.rows.append(r)
-        return False
-
-
 class InviteDialog(Adw.Dialog):
     """The invite link for one more computer: to copy, and as a QR code."""
 
@@ -9193,27 +9137,22 @@ class Window(Adw.ApplicationWindow):
 
     def controllers_parts(self):
         parts = []
+        # one group, as the control page has it: the controllers, the invites not used yet, the kind of their keys;
+        # Add controller… in its header (the owner, 8 Dec 2026: "Add Controllers looks ass, same for In sync")
         g = Adw.PreferencesGroup(title="Controllers",
                                  description="The computers and phones that manage this network with the Kiwi Server app or the "
                                              "Kiwi app. Each has its own controller key.")
-        self.controller_list(g)             # first, as on the control page
+        head = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        head.append(info_button("Add controller makes a controller invite. Pasted into the Kiwi Server app on another computer, "
+                                "or scanned with the Kiwi app, it makes that computer or phone a controller. A new phone or PC: "
+                                "Add a phone or computer, with Controller ticked, does this and its VPN in one go."))
+        add = Gtk.Button(child=Adw.ButtonContent(icon_name="list-add-symbolic", label="Add controller…"), css_classes=["flat"])
+        add.connect("clicked", lambda *_: self.move_dialog())
+        head.append(add)
+        g.set_header_suffix(head)
+        self.controller_list(g)
         parts.append(g)
-        g = Adw.PreferencesGroup(title="Add controller",
-                                 description="Each way keeps the network data in sync; Kiwi Server syncs by itself.")
-        self.go_row(g, "Add controller", "a controller invite for a computer that should manage this network too", "Add…",
-                    self.move_dialog)
-        self.go_row(g, "Controller invites", "the controller invites not used yet: who each is for, until when; revoke one", "Show…",
-                    lambda: InvitesDialog(self).present(self))
-        self.go_row(g, "Without a control node: a synced folder",
-                    "Nextcloud, Syncthing, a stick: the encrypted network in a folder", "Open…",
-                    lambda: FolderDialog(self).present(self))
-        self.go_row(g, "Control node", "one of your nodes looks after the network, with the control page", "Open…", lambda: ControlSetupDialog(self).present(self))
-        parts.append(g)
-        g = Adw.PreferencesGroup(title="In sync")
-        self.go_row(g, "Sync now", "fetch what is newer there, send what was saved here", "Sync", lambda: self.sync(True))
-        self.go_row(g, "Compare network data", "what differs, and who changed it", "Compare…",
-                    lambda: self.activate_action("win.diff", None))
-        parts.append(g)
+        parts.append(self.network_data_group())
         g = Adw.PreferencesGroup(title="This controller",
                                  description="The secret store opens with this controller's key, in its keyring.")
         self.go_row(g, "Secret store", "idle timeout, a password for the controller key, recovery key, hybrid keys", "Open…",
@@ -9225,11 +9164,62 @@ class Window(Adw.ApplicationWindow):
         parts.append(g)
         return parts + self.sshca_groups()
 
+    def kept_on(self):
+        """Where this controller keeps the network data in sync: the control node, a synced folder, or only here."""
+        import urllib.parse
+        d = os.path.join(self.doc.dir, "control")        # (controlsync's REMOTE and FOLDER, read without loading it here)
+        try:
+            with open(os.path.join(d, "remote"), encoding="utf-8") as fh:
+                url = (json.load(fh) or {}).get("url") or ""
+            return "control node %s" % (self.control_host() or urllib.parse.urlsplit(url).hostname or "")
+        except (OSError, ValueError, AttributeError):
+            pass
+        try:
+            with open(os.path.join(d, "folder"), encoding="utf-8") as fh:
+                folder = fh.read().strip()
+        except OSError:
+            folder = ""
+        return "a synced folder, %s" % tilde(folder) if folder else "only here"
+
+    def network_data_group(self):
+        """What is local: where the network data is kept, with Change…; Sync now and Compare… in the header."""
+        g = Adw.PreferencesGroup(title="Network data")
+        head = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        head.append(info_button("The network's settings and keys. This controller keeps them in sync where they are kept, by "
+                                "itself: Sync now fetches what is newer there and sends what was saved here; Compare shows what "
+                                "differs, and who changed it."))
+        for label, then in (("Sync now", lambda *_: self.sync(True)),
+                            ("Compare…", lambda *_: self.activate_action("win.diff", None))):
+            b = Gtk.Button(label=label, css_classes=["flat"])
+            b.connect("clicked", then)
+            head.append(b)
+        g.set_header_suffix(head)
+        row = Adw.ActionRow(use_markup=False, title="Kept on", subtitle=self.kept_on(), css_classes=["property"])
+        change = Gtk.Button(label="Change…", valign=Gtk.Align.CENTER)
+        change.connect("clicked", lambda *_: self.kept_on_dialog())
+        row.add_suffix(change)
+        g.add(row)
+        return g
+
+    def kept_on_dialog(self):
+        """A control node or a synced folder, each to its own dialog (what Controllers had as two rows)."""
+        dlg = Adw.AlertDialog(heading="Where the network data is kept",
+                              body="On a control node: one of your nodes looks after the network, with the control page. In a "
+                                   "synced folder (Nextcloud, Syncthing, a USB stick): the network data, encrypted, without a "
+                                   "control node.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("folder", "Synced folder…")
+        dlg.add_response("control", "Control node…")
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: (r == "folder" and FolderDialog(self).present(self)) or
+                    (r == "control" and ControlSetupDialog(self).present(self)))
+        dlg.present(self)
+
     def controller_list(self, g):
         """The controllers the control node knows, as its page lists them (`control controllers`, GET /api/controllers):
         each with its note, this controller marked, and a ⋮ with Remove…, never on this controller, the control node's
-        own key or the recovery key (the page's and the API's refusals). Without a control node: the names that open
-        this secret store, to read."""
+        own key or the recovery key (the page's and the API's refusals); then the controller invites not used yet, each
+        with ⋮ Revoke…; under them the kind of the keys. Without a control node: the names that open this secret store."""
         path = self.doc.path
         known = getattr(self, "_controllers", None)
         if known is None or known[0] != path or not getattr(self, "_controllers_asked", False):
@@ -9245,18 +9235,25 @@ class Window(Adw.ApplicationWindow):
                 said = (err.strip().replace("error: ", "").splitlines() or ["the control node did not answer"])[-1]
                 if told(err, said, "not-joined", "join it first"):
                     said = ""               # no control node: the names this copy's secret store opens with
+                invites = []
+                if rows is not None:
+                    rc, out, _err = run_cli(self.cli, ["control", "invites", path, "--porcelain"], timeout=120)
+                    try:
+                        invites = (json.loads(out).get("invites") or []) if rc == 0 else []
+                    except (ValueError, AttributeError):
+                        invites = []
 
                 def done():
                     was = getattr(self, "_controllers", None)
-                    self._controllers = (path, rows, said)
+                    self._controllers = (path, rows, said, invites)
                     if was != self._controllers and self.doc.path == path and self.area_of(self.current_scope) == "controllers":
                         self.render_area("controllers")
                     return False
                 GLib.idle_add(done)
             threading.Thread(target=work, daemon=True).start()
             if ask:
-                self._controllers = known = (path, None, None)
-        _path, rows, said = known
+                self._controllers = known = (path, None, None, [])
+        _path, rows, said, invites = known
         if rows is None and said is None:
             g.add(plain_row("Asking the control node…"))
             return
@@ -9267,17 +9264,82 @@ class Window(Adw.ApplicationWindow):
                 g.add(plain_row("The control node did not answer", said))
             elif not rows:
                 g.add(plain_row("No list of controllers here", "The control node keeps it, and this network has none yet."))
-        for c in rows:
-            words = " · ".join(x for x in (c.get("words") or "", "this controller" if c.get("me") else "") if x)
-            row = Adw.ActionRow(use_markup=False, title=c["name"], subtitle=words)
-            row.ks_controller = c["name"]
-            if c.get("removable"):
-                more = menu_button(lambda n=c["name"]: [(None, "Remove…", "It can no longer open the secret store",
-                                                         lambda: self.ask_remove_controller(n))],
-                                   "More for %s" % c["name"], css_classes=["flat"])
-                more.ks_for = "controller"
+
+        def row_of(title, subtitle, entries, tip, kind):
+            row = Adw.ActionRow(title="<b>%s</b>" % esc(title), subtitle=esc(subtitle or ""), css_classes=["ks-even"])
+            if entries:
+                more = menu_button(lambda: entries, tip, css_classes=["flat"])
+                more.ks_for = kind
                 row.add_suffix(more)
+            return row
+        for c in rows:
+            words = " · ".join(x for x in ("this controller" if c.get("me") else "", c.get("words") or "") if x)
+            row = row_of(c["name"], words, [(None, "Remove…", "It can no longer open the secret store",
+                                             lambda n=c["name"]: self.ask_remove_controller(n))] if c.get("removable") else [],
+                         "More for %s" % c["name"], "controller")
+            row.ks_controller = c["name"]
             g.add(row)
+        if invites:                         # the controller invites not used yet, as the page has them under Invites
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=12)
+            box.append(Gtk.Label(label="INVITES", xalign=0, css_classes=["ks-section"], margin_start=2, margin_top=0))
+            lb = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+            for i in invites:
+                said_of = "made by %s, until %s%s" % (i.get("by") or "?", time.strftime("%H:%M", time.localtime(i["expires"])),
+                                                     " · a phone's QR code, which brings the VPN along" if i.get("phone") else "")
+                row = row_of(i.get("for") or "a controller", said_of,
+                             [(None, "Revoke…", "It no longer works" + ("; the one-time VPN it brings goes with it" if i.get("phone") else ""),
+                               lambda x=i: self.ask_revoke_invite(x))], "More for this controller invite", "invite")
+                row.ks_invite = i["id"]
+                lb.append(row)
+            box.append(lb)
+            g.add(box)
+        st = self.store or {}
+        if st.get("store"):                 # the kind of the controller keys, as the page's line under the list
+            foot = Gtk.Box(spacing=4, margin_top=8)
+            combined = st.get("keys") == "post-quantum"
+            foot.append(caption("Controller keys: %s" % ("hybrid" if combined else "classic")))
+            if not combined and not st.get("move_pending"):
+                foot.append(caption("·"))
+                rekey = Gtk.Button(label="Rekey to hybrid…", css_classes=["flat", "link", "caption"], valign=Gtk.Align.CENTER)
+
+                def go(*_):
+                    d = LockDialog(self)
+                    d.present(self)
+                    d.move_keys()
+                rekey.connect("clicked", go)
+                foot.append(rekey)
+            g.add(foot)
+
+    def ask_revoke_invite(self, invite):
+        """Revoke a controller invite not used yet (`control invites --withdraw`), asked first as on the page."""
+        path, who = self.doc.path, invite.get("for") or "a controller"
+        dlg = Adw.AlertDialog(heading="Revoke the controller invite for %s?" % who, body="It no longer works." + (
+            " The one-time VPN it brings goes with it." if invite.get("phone") else ""))
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("revoke", "Revoke")
+        dlg.set_response_appearance("revoke", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+
+        def resp(_d, r):
+            if r != "revoke":
+                return
+
+            def work():
+                rc, out, err = run_cli(self.cli, ["control", "invites", path, "--withdraw", invite["id"], "--porcelain"], timeout=120)
+                GLib.idle_add(done, rc, (err.strip().replace("error: ", "").splitlines() or [""])[-1])
+            threading.Thread(target=work, daemon=True).start()
+
+        def done(rc, said):
+            if self.doc.path != path:
+                return False
+            if rc != 0:
+                self.alert("The controller invite was not revoked", said)
+            self._controllers_asked = False         # the list again, with what is out now
+            if self.area_of(self.current_scope) == "controllers":
+                self.render_area("controllers")
+            return False
+        dlg.connect("response", resp)
+        dlg.present(self)
 
     def ask_remove_controller(self, name):
         """Remove a controller at the control node, as its page's Remove: asked first with the page's words."""
@@ -9304,7 +9366,8 @@ class Window(Adw.ApplicationWindow):
                 self.alert("%s was not removed" % name, said)
                 return False
             try:
-                self._controllers = (path, json.loads(out)["controllers"], "")
+                was = self._controllers if self._controllers and self._controllers[0] == path else (path, None, "", [])
+                self._controllers = (path, json.loads(out)["controllers"], "", was[3])
             except (ValueError, KeyError, TypeError):
                 self._controllers = None
             self.toast("%s is removed: it gets nothing new. If it was lost or stolen, it still knows the secrets it saw: "

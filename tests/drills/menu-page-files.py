@@ -32,6 +32,12 @@ def answers():
 
 
 madeup.answers = answers
+from kiwiserver import control as controlmod                 # noqa: E402
+_now = __import__("time").time()
+# two controller invites not used yet, as the made-up network's Kiwi Server lists them (madeup.py)
+controlmod.Control.invites_out = lambda self: [
+    {"id": "a1b2c3d4e5f6", "for": "annas-pixel", "by": "admin", "made": _now - 120, "expires": _now + 780, "phone": True},
+    {"id": "0f9e8d7c6b5a", "for": "work-laptop", "by": "admin", "made": _now - 300, "expires": _now + 600, "phone": False}]
 tour["main"].__globals__["PAGES"] = (("home", "/"), ("machine", "/hosts/quince"), ("machine-unresolved", "/hosts/medlar"),
                                      ("devices", "/devices"), ("controllers", "/controllers"), ("desktop", "/desktops/laptop"))
 raw = os.path.join(out, "raw")

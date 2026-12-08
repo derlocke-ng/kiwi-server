@@ -172,7 +172,7 @@ def restore(data, passphrase, into):
 
 MANIFEST = "MANIFEST.json"
 FORMAT = 2                  # (1: the passphrase kind, which has no list)
-_KEY = re.compile(r"age1[0-9a-z]{20,200}")
+_KEY = re.compile(r"age1[0-9a-z]{20,200}|age1pq1[0-9a-z]{1952}")     # classic, post-quantum
 _STORE_ID = re.compile(r"# store: [0-9a-f]{16}")
 
 
@@ -351,6 +351,8 @@ def open_copy(data, identity, unsigned_ok=False):
             util.write_bytes(staged, files[name], 0o600)
             try:
                 opened = storemod.decrypt_file(identity, staged)
+            except storemod.AgeTooOld:
+                raise           # the key may be right: this computer's age is too old for it, and it says what helps
             except KiwiError:
                 if name == storemod.FILE:
                     raise util.NamedError("copy-key-wrong", "that key does not open this copy")

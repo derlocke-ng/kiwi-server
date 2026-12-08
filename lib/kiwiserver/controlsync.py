@@ -407,13 +407,14 @@ def join(fleet_dir, link, name, address=None, key_file=None):
     if not key_file and storemod.keyring_get(out["store"]):
         raise KiwiError("this computer already has a key for this fleet in its keyring (it holds the fleet "
                         "somewhere, or joined before): nothing was sent")
-    secret, public = storemod.keygen()
+    secret, public = storemod.keygen(bool(out.get("pq")))      # of the store's kind (an older node says none: classic)
     os.makedirs(os.path.join(fleet_dir, "control"), mode=0o700, exist_ok=True)
     util.write_text(os.path.join(fleet_dir, CA), out["ca"], 0o644)
     api = Api(url, os.path.join(fleet_dir, CA), address)
     status, got = api.call("POST", "/api/join", {"code": code, "name": name, "key": public})
     if status != 200 or not got.get("name"):
-        raise KiwiError("the invite did not work: it is used, or older than fifteen minutes. Make a new one on the control page")
+        raise KiwiError(got.get("error") if isinstance(got, dict) and got.get("error") not in (None, "refused") else
+                        "the invite did not work: it is used, or older than fifteen minutes. Make a new one on the control page")
     # only now is the key worth keeping
     if key_file:
         util.write_text(key_file, secret + "\n", 0o600)
@@ -1046,7 +1047,7 @@ def request_join(fleet_dir, folder, name, key_file=None):
         raise KiwiError("this computer already has a key for this fleet in its keyring (it holds the fleet "
                         "somewhere, or asked before): kiwi-server control pull %s --dir %s"
                         % (os.path.join(fleet_dir, "fleet.yaml"), folder))
-    secret, public = storemod.keygen()
+    secret, public = storemod.keygen(st.pq())
     if key_file:
         util.write_text(key_file, secret + "\n", 0o600)
     elif not storemod.keyring_put(st.store_id(), secret):
@@ -1071,7 +1072,7 @@ def requests(folder):
         except ValueError:
             continue
         if (isinstance(r, dict) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,27}", str(r.get("name") or ""))
-                and r["name"] + ".json" == f and re.fullmatch(r"age1[0-9a-z]{58}", str(r.get("key") or ""))):
+                and r["name"] + ".json" == f and storemod.is_public(r.get("key"))):
             out.append({"name": r["name"], "key": r["key"], "host": str(r.get("host") or "?")[:60],
                         "time": int(r.get("time") or 0)})
     return out

@@ -911,13 +911,18 @@ class Control:
             self._close()
         self.audit(user, "locked")
 
-    def reload_if_pushed(self):
+    def reload_if_pushed(self, wait=True):
         """`control push` replaced the encrypted files under the open store: open the new ones.
         (The push refuses when this node changed its own since the last sync.) When the
-        password changed with it, the old key opens nothing: locked until the new one logs in."""
+        password changed with it, the old key opens nothing: locked until the new one logs in.
+        `wait=False`: only when nothing else holds the lock now (a job about to start)."""
         if self.locked() or not self._identity:
             return None
-        with self.lock:
+        if not wait and not self._pushed():
+            return None
+        if not self.lock.acquire(blocking=wait):
+            return None
+        try:
             if not self._pushed():
                 return None
             try:
@@ -928,6 +933,8 @@ class Control:
                 self._close()
                 self.audit("control", "locked: the pushed store does not open with the old password")
                 return "locked"
+        finally:
+            self.lock.release()
 
     # ---- controllers: the computers that can open the store ------------------------------
     # (design/controllers.md, step 1: every controller is fully trusted.) A controller is one
@@ -1270,6 +1277,9 @@ class Control:
     def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None):
         """A job in a thread; its id. The jobs wait for each other. `secret`: given to the command on
         its stdin and kept nowhere (a machine's login password for adopt)."""
+        # a copy pushed over SSH a moment ago is the one this job works with, not the one still open
+        # here (lab, 8 Dec 2026: an apply right after a push rendered the machine without its new part)
+        self.reload_if_pushed(wait=False)
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
         for h in hosts:

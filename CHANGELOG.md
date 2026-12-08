@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A job works with the copy just pushed.** A copy pushed to the control node over SSH was taken only at
+  its next minute's look: an apply started in between rendered the machine from the old one (lab: a part
+  just added was missing). A job's start takes it first, when nothing else holds the control node.
 - **A copy kept over SSH can settle a file changed on both sides.** `control pull` said "push --keep …" and
   `push` said "pull first", and on this path neither took `--keep` (nor `push` the `--identity` key): the two
   messages sent a person in a circle. Both take them now.

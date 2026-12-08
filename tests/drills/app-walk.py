@@ -742,7 +742,9 @@ def script(win):
     win.select_scope(":machines")
     yield from settled()
     rows = [x for x in walk(win.m_body.widget) if getattr(x, "ks_host", None)]
-    if sorted(r.ks_host for r in rows) != sorted(hosts):
+    # (the machines of the network, and a master's standby under it, as the control page lists them)
+    standbys = [h for h, st in win.status.items() if st.get("standby_of") and h not in hosts]
+    if sorted(r.ks_host for r in rows) != sorted(list(hosts) + standbys):
         raise RuntimeError("the table lists %s, the network has %s" % (sorted(r.ks_host for r in rows), sorted(hosts)))
     for text in ("state:down", "site:home part:dns", "role:node pap", "nothing-of-that-name", ""):
         at("Machines: filtered by %r" % text)

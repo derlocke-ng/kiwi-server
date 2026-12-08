@@ -157,6 +157,7 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
     remote.run(tgt, script, pack(blobs))
     _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), d)
     _save_base(fleet_dir, fleet_name, st)
+    st.drop_before()                # a move to combined keys made here: the node has it now
     return len(blobs)
 
 
@@ -704,12 +705,13 @@ def move_api(fleet_dir, fleet_name, password, recovery, key_password=None):
     kept = storemod.wrap(secret, key_password) if storemod.is_wrapped(held) else secret
     api, _key = api_for(fleet_dir, old)
     move_id = secrets.token_hex(16)
-    if not storemod.keyring_put(sid + storemod.BEFORE, held):
+    if not (storemod.keyring_put(sid + storemod.BEFORE, held) and storemod.keyring_get(sid + storemod.BEFORE) == held):
+        storemod.keyring_clear(sid + storemod.BEFORE)
         raise KiwiError("the keyring did not keep this computer's key (secret-tool): nothing changed")
     util.write_text(os.path.join(fleet_dir, MOVE_PENDING), json.dumps(
         {"what": "a move to combined keys asked of the control node; its end is not known here yet", "id": move_id,
          "key": public, "time": int(time.time())}) + "\n", 0o600)
-    if not storemod.keyring_put(sid, kept):
+    if not (storemod.keyring_put(sid, kept) and storemod.keyring_get(sid) == kept):
         _not_moved(fleet_dir, sid)
         raise KiwiError("no keyring took this computer's new key (secret-tool): nothing changed")
     body = {"id": move_id, "password": password or "", "key": public, "recovery": storemod.public_of(recovery),
@@ -726,59 +728,119 @@ def move_api(fleet_dir, fleet_name, password, recovery, key_password=None):
         if status in (404, 405) and not said:
             said = "the control node is older than this: bring it up to date first. Nothing changed"
         raise KiwiError(said or "the control node refused (%d): nothing changed" % status)
-    return settle_move(fleet_dir, fleet_name, key=secret, recovery=recovery, api=api)
+    got = settle_move(fleet_dir, fleet_name, key=secret, old=old, recovery=recovery, api=api)
+    if not got["moved"]:
+        raise KiwiError(got["error"])
+    return got
 
 
-def settle_move(fleet_dir, fleet_name, key=None, recovery=None, api=None, wait=None):
-    """The end of a move asked before, from the control node: by its id, until it says done (this
-    computer keeps its new key and fetches the store), or failed or cancelled (it takes its old key
-    back). `key`: the new key, unwrapped (else the keyring's). NamedError move-not-known when the
-    node does not say within `wait` seconds: both keys stay, and asking again later settles it."""
+def _plain(value, sid, public=None):
+    """A key as the keyring keeps it, ready for age: with its password (given, or the open store's copy
+    of it when that copy is this very key, `public`'s), else None."""
+    if not value or not storemod.is_wrapped(value):
+        return value or None
+    if storemod.Store.password_given is not None:
+        try:
+            return storemod.unwrap(value, storemod.Store.password_given)
+        except KiwiError:
+            return None
+    try:
+        cached = util.read_text(storemod._cached_key(sid)).strip()
+    except OSError:
+        return None
+    try:
+        return cached if public is None or storemod.public_of(cached) == public else None
+    except KiwiError:
+        return None
+
+
+def _move_api(fleet_dir, keys):
+    """The control node's API, logged in with one of this computer's keys (its new one, or the one of
+    before: which one it still knows depends on the move), or None when it does not answer."""
+    for key in keys:
+        if not key:
+            continue
+        try:
+            return api_for(fleet_dir, key)[0]
+        except KiwiError:
+            continue
+    return None
+
+
+def settle_move(fleet_dir, fleet_name, key=None, old=None, recovery=None, api=None, wait=None):
+    """The end of a move asked before, from the control node: asked by its id, with this computer's
+    token, until it says done (this computer keeps its new key and fetches the store) or failed or
+    cancelled (it takes its old key back). `key`, `old`: the new key and the one of before, ready for
+    age (else from the keyring). NamedError move-not-known when the node does not say within `wait`
+    seconds: both keys stay, and asking again settles it (any sync does). {"moved", "dropped", "error"}."""
     p = move_pending(fleet_dir)
     if not p:
         return None
     r = remote_of(fleet_dir)
     sid = r["store"]
-    if api is None:
-        ca = os.path.join(fleet_dir, CA)
-        api = Api(r["url"], ca if os.path.isfile(ca) else None, r.get("address"))
+    key = key or _plain(storemod.keyring_get(sid), sid, p["key"])
+    old = old or _plain(storemod.keyring_get(sid + storemod.BEFORE), sid)
     end = time.monotonic() + (MOVE_WAIT if wait is None else wait)
     while True:
-        try:
-            status, out = api.call("GET", "/api/store/move/" + p["id"])
-            if status == 404:           # it does not know the id: it says from its store, or cancels it for good
-                status, out = api.call("POST", "/api/store/move/%s/cancel" % p["id"], {"key": p["key"]})
-        except KiwiError:
-            status, out = 0, {}
+        api = api or _move_api(fleet_dir, (key, old))
+        status, out = 0, {}
+        if api is not None:
+            try:
+                status, out = api.call("GET", "/api/store/move/" + p["id"])
+                if status == 404:       # it does not know the id: it says from its store, or gives it up for good
+                    status, out = api.call("POST", "/api/store/move/%s/cancel" % p["id"], {"key": p["key"]})
+                if status == 401:       # the token from before the move is over: logged in again next time
+                    api = None
+            except KiwiError:
+                status, out = 0, {}
         state = out.get("state") if status == 200 and isinstance(out, dict) else None
         if state == "done":
-            if key is None:
-                held = storemod.keyring_get(sid)
-                key = storemod.keyring_key(sid) if storemod.is_wrapped(held) else held
-            return _moved(fleet_dir, fleet_name, sid, key, out.get("dropped"), recovery)
+            _moved(fleet_dir, fleet_name, sid, key, out.get("dropped"), recovery)
+            return {"moved": True, "dropped": [n for n in out.get("dropped") or [] if isinstance(n, str)], "error": ""}
         if state in ("failed", "cancelled"):
             _not_moved(fleet_dir, sid)
-            raise KiwiError(out.get("error") or "the control node did not move the keys: nothing changed")
+            return {"moved": False, "dropped": [], "error": out.get("error") or "the control node did not move the keys: nothing changed"}
         if time.monotonic() >= end:
             raise util.NamedError("move-not-known", "whether the control node moved the keys is not known yet: it has not "
                                   "said. Keep the new recovery key. This computer keeps its old key and its new one "
-                                  "until the control node says; asking again settles it")
+                                  "until the control node says; the next sync asks again")
         time.sleep(MOVE_EVERY)
+
+
+def settle_pending(fleet_dir, fleet_name):
+    """Before a sync: a move whose answer did not come is settled first (asked once). True when it moved
+    (this copy is the node's then)."""
+    if not move_pending(fleet_dir):
+        return False
+    got = settle_move(fleet_dir, fleet_name, wait=0)
+    return bool(got and got["moved"])
 
 
 def _moved(fleet_dir, fleet_name, sid, key, dropped, recovery=None):
     held = storemod.keyring_get(sid)
+    if not storemod.held_pq(held):          # the new key is not where it should be: the old one stays beside it
+        raise KiwiError("the control node moved the keys, but this computer's keyring does not hold its new key: its "
+                        "key of before stays beside it. Join again with an invite if this computer cannot sync")
     storemod.keyring_clear(sid + storemod.BEFORE)
     pending = os.path.join(fleet_dir, MOVE_PENDING)
     if os.path.exists(pending):
         os.remove(pending)
-    try:
-        pull_api(fleet_dir, fleet_name, force=True, key=key)
-    except KiwiError as e:
-        util.warn("the control node's keys are combined now; this computer's copy follows with the next sync (%s)" % e)
     st = storemod.Store(fleet_dir)
-    if storemod.is_wrapped(held) and st.is_open():
-        storemod.remember_key(sid, key)             # the open store's copy of this computer's key: the new one
+    here, _then = _stamp(fleet_dir)
+    if here and os.path.isfile(_local(fleet_dir, fleet_name, "fleet.yaml")) and here_digest(fleet_dir, fleet_name) != here:
+        util.warn("this copy changed while the control node's answer was awaited: those changes give way to the "
+                  "node's copy, which has the new keys")
+    if key:
+        try:
+            pull_api(fleet_dir, fleet_name, force=True, key=key)
+        except KiwiError as e:
+            util.warn("the control node's keys are combined now; this computer's copy follows with the next sync (%s)" % e)
+        if storemod.is_wrapped(held) and st.is_open():
+            storemod.remember_key(sid, key)         # the open store's copy of this computer's key: the new one
+    else:                                           # its password is needed for the new key: asked at the next sync
+        cached = storemod._cached_key(sid)
+        if os.path.exists(cached):
+            os.remove(cached)
     if recovery:
         try:
             storemod.decrypt_file(recovery, st.file)
@@ -788,9 +850,17 @@ def _moved(fleet_dir, fleet_name, sid, key, dropped, recovery=None):
 
 
 def _not_moved(fleet_dir, sid):
+    """The node did not move: the key of before back in place, read back, and only then its copy and the
+    note go. Else both stay, and the next sync tries again."""
     before = storemod.keyring_get(sid + storemod.BEFORE)
-    if before:
-        storemod.keyring_put(sid, before)
+    now = storemod.keyring_get(sid)
+    if before is None and now is not None and storemod.held_pq(now):
+        raise util.NamedError("move-undo-key", "the control node did not move the keys, and this computer's key of "
+                              "before is not in its keyring any more: join again with an invite")
+    if before is not None and now != before and not (storemod.keyring_put(sid, before) and storemod.keyring_get(sid) == before):
+        raise util.NamedError("move-undo-key", "the control node did not move the keys, but this computer's key of "
+                              "before could not be put back in the keyring (secret-tool): both keys are kept, and the "
+                              "next sync tries again")
     storemod.keyring_clear(sid + storemod.BEFORE)
     pending = os.path.join(fleet_dir, MOVE_PENDING)
     if os.path.exists(pending):
@@ -970,6 +1040,8 @@ def trade_state(fleet_dir, api):
 
 
 def push_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
+    if settle_pending(fleet_dir, fleet_name):
+        return 0
     with one_sync(fleet_dir):
         n, api = _push_api(fleet_dir, fleet_name, force, key, keep)
         trade_state(fleet_dir, api)
@@ -1011,6 +1083,8 @@ def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None)
 
 
 def pull_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
+    if settle_pending(fleet_dir, fleet_name):
+        return 0                    # the node moved the keys: this copy is its copy now
     with one_sync(fleet_dir):
         n, api = _pull_api(fleet_dir, fleet_name, force, key, keep)
         trade_state(fleet_dir, api)
@@ -1130,6 +1204,7 @@ def _push_dir(fleet_dir, fleet_name, folder, force=False, keep=None):
     _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), revision, FOLDER_STAMP)
     _remember_folder(fleet_dir, folder)
     _save_base(fleet_dir, fleet_name, st)
+    st.drop_before()                # a move to combined keys made here: the folder has it now
     return len(blobs)
 
 

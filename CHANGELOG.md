@@ -17,16 +17,21 @@
   - **Never half done.** The new files are written and checked beside the old ones first, the list of the old
     ones before anything is replaced, and a journal (`secrets.move.json`, no secret in it) says how far it got: a
     move cut off by a crash or a power cut is finished at the next open once its files were being replaced, and
-    undone before. Locking the store (by hand, unused, the screen) waits for a move under way.
+    undone before; an undo cut off is undone further. A key of before is put back and read back before its copy
+    goes, else both stay. Locking the store (by hand, unused, the screen) waits for a move under way.
   - **An answer that does not come decides nothing.** A computer that asks its control node keeps its old key
     beside the new one and notes the request's id until the node says how it ended; a timeout or an error on the
     node's side is asked about by that id (an id the node does not know is cancelled for good, so a late request
-    changes nothing). Without an answer the app says so, keeps both keys and offers *Ask the control node again*.
-    The node starts no move while a task runs there longer than 15 seconds: busy, nothing changed.
+    changes nothing; given-up ids are kept on disk, and only the computer itself may ask). Without an answer the app
+    says so and keeps both keys; the next sync settles it, or *Ask the control node again*. The node starts no move
+    while a task runs there longer than 15 seconds: busy, nothing changed. Whatever fails on the node after the
+    move (the audit's line on a full disk), the store says it is done.
   - **From the newest copy.** A move on a computer that syncs through a folder or with the control node over SSH
-    takes what is newer there first, and refuses when it cannot. Afterwards it says that the control node locks
-    with the next sync and opens with its password at the next login.
-  - A computer whose key is in a file (`--identity FILE`, no keyring) gets the new key in that file, in its mode.
+    takes what is newer there first, and refuses when it cannot; as its last step it sends the new store there, and
+    only then drops the key of before (a push that fails keeps it, says so, and the next push sends it). The control
+    node then locks and opens with its password at the next login.
+  - A computer whose key is in a file (`--identity FILE`, no keyring) gets the new key in that file: only its key's
+    line changes, in the file's mode, through a link to the file it names.
   - The store as it was stays where the move ran: on the control node for a joined computer, which the app says
     and deletes there (*Locking*, *Delete the store from before the move…*). The page that shows the new recovery
     key is not cached, and the key is dropped from memory when its quarter of an hour is up.

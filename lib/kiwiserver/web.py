@@ -5153,7 +5153,7 @@ def make_app(control: Control):
         move_id = str(body.get("id") or "")
         if move_id:
             try:
-                control.keys_move_begin(move_id)
+                control.keys_move_begin(move_id, who)
             except KiwiError as e:
                 return JSONResponse({"error": str(e)}, status_code=409 if util.error_name(e) else 400)
         try:
@@ -5165,10 +5165,13 @@ def make_app(control: Control):
         return {"dropped": got["dropped"]}
 
     @app.get("/api/store/move/{move_id}")
-    def api_store_move_state(move_id: str):
-        """How a computer's move ended, by its id: {state: running, done, failed, cancelled}. The id is the
-        computer's secret for it; nothing else is told."""
-        got = control.keys_move_state(move_id)
+    def api_store_move_state(request: Request, move_id: str):
+        """How a computer's move ended, by its id: {state: running, done, failed, cancelled}. Asked by that
+        computer, with its token (made with its key of before or its new one)."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        got = control.keys_move_state(move_id, who=who)
         if got is None:
             return JSONResponse({"error": "unknown"}, status_code=404)
         return got
@@ -5176,9 +5179,13 @@ def make_app(control: Control):
     @app.post("/api/store/move/{move_id}/cancel")
     async def api_store_move_cancel(request: Request, move_id: str):
         """{key} -> the move's state: an id this node does not know is answered from the store (is `key`
-        one of its keys?), else cancelled for good, so that a request that comes late changes nothing."""
+        one of its keys?), else given up for good (kept on disk), so that a request that comes late
+        changes nothing. Only the computer itself, with its token."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
         body = await api_body(request) or {}
-        got = await run_in_threadpool(control.keys_move_state, move_id, str(body.get("key") or ""))
+        got = await run_in_threadpool(control.keys_move_state, move_id, str(body.get("key") or ""), who)
         if got is None:
             return JSONResponse({"error": "unknown"}, status_code=404)
         return got

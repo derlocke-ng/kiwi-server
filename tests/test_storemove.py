@@ -155,8 +155,12 @@ class TestStoreMove(Moves, StoreBase):
         sid = st.store_id()
         secret, public = store.keygen()
         st.add("laptop", public)
+        target = os.path.join(self.tmp, "keys", "laptop.txt")
+        os.makedirs(os.path.dirname(target))
+        other = store.keygen()[0]
+        util.write_text(target, "# laptop\n" + secret + "\n# another network's key, which stays:\n" + other + "\n", 0o640)
         keyfile = os.path.join(self.tmp, "laptop.key")
-        util.write_text(keyfile, "# laptop\n" + secret + "\n", 0o640)
+        os.symlink(target, keyfile)             # a link to where the keys are kept: written there, the link stays
         st.lock()
         store.keyring_clear(sid)                    # a computer without a keyring
         rec = store.keygen(True)[0]
@@ -164,13 +168,16 @@ class TestStoreMove(Moves, StoreBase):
                                    "--password-stdin")
         self.assertEqual(rc, 0, err)
         self.assertIn("join again with an invite: desktop", out)
-        new = util.read_text(keyfile).strip()
+        lines = util.read_text(target).splitlines()
+        new = lines[1]
         self.assertTrue(store.is_pq(new))
-        self.assertEqual(os.stat(keyfile).st_mode & 0o777, 0o640)
+        self.assertEqual([lines[0], lines[2], lines[3]], ["# laptop", "# another network's key, which stays:", other])
+        self.assertTrue(os.path.islink(keyfile))
+        self.assertEqual(os.stat(target).st_mode & 0o777, 0o640)
         self.assertEqual(dict(st.ways())["laptop"], store.public_of(new))
         self.assertEqual(store.decrypt_file(new, st.file), store.snapshot(st._tree()))
         self.assertIsNone(store.keyring_get(sid))
-        self.assertFalse(os.path.exists(keyfile + store.KEPT) or os.path.exists(keyfile + store.NEW))
+        self.assertFalse([f for f in os.listdir(os.path.dirname(target)) if f != "laptop.txt"])
 
     def test_a_failure_in_the_middle_leaves_the_old_store_as_it_was(self):
         self.needs_pq()
@@ -285,6 +292,79 @@ class TestStoreMove(Moves, StoreBase):
         st.lock()
         self.assertTrue(self.control().login(PW))   # the same password, its key from the new salt
 
+    def test_an_undo_cut_off_is_undone_further_never_finished(self):
+        self.needs_pq()
+        old_recovery = self.init()
+        st = store.Store.for_fleet(self.f.path)
+        sid = st.store_id()
+        held, before = store.keyring_get(sid), util.read_bytes(st.file)
+        new = store.keygen(True)[0]
+        real_settle, real_write = util.settle, util.write_bytes
+
+        def settle(tmp, path):
+            if path == st.recipients:           # the store is replaced, then the disk is full: undone
+                raise OSError(28, "No space left on device")
+            return real_settle(tmp, path)
+
+        def write(path, data, mode=0o644):
+            if path == st.file:                 # and the power goes while the old store is put back
+                raise Crash()
+            return real_write(path, data, mode)
+        with mock.patch.object(util, "settle", settle), mock.patch.object(util, "write_bytes", write):
+            with self.assertRaises(Crash):
+                st.move_pq({"desktop": new}, keyring=new)
+        j = json.loads(util.read_text(os.path.join(self.tmp, store.JOURNAL)))
+        self.assertEqual((j["phase"], j["renamed"]), ("undoing", True))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(st.recover_move(), "undone")
+        self.assertEqual((util.read_bytes(st.file), store.keyring_get(sid)), (before, held))
+        self.assertFalse(st.pq())
+        self.assertTrue(store.decrypt_file(old_recovery, st.file))
+        self.assertFalse([f for f in os.listdir(self.tmp) if f.endswith((store.OLD, store.NEW)) or f == store.JOURNAL])
+
+    def test_a_key_of_before_not_put_back_keeps_both_until_it_can_be(self):
+        self.needs_pq()
+        self.init()
+        st = store.Store.for_fleet(self.f.path)
+        sid = st.store_id()
+        held = store.keyring_get(sid)
+        new = store.keygen(True)[0]
+        real = util.settle
+        refuse = os.path.join(self.keyring, "refuse")
+
+        def settle(tmp, path):
+            if path == st.recipients:
+                util.write_text(refuse, "", 0o600)          # the keyring goes away just then
+                raise OSError(28, "No space left on device")
+            return real(tmp, path)
+        with mock.patch.object(util, "settle", settle):
+            with self.assertRaisesRegex(KiwiError, "could not be put back in the keyring.*both keys are kept"):
+                st.move_pq({"desktop": new}, keyring=new)
+        self.assertEqual((store.keyring_get(sid), store.keyring_get(sid + store.BEFORE)), (new, held))    # both kept
+        self.assertEqual(json.loads(util.read_text(os.path.join(self.tmp, store.JOURNAL)))["phase"], "undoing")
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(st.recover_move(), "undoing")          # still no keyring: tried again later
+        self.assertIn("both keys are kept", said.getvalue())
+        os.remove(refuse)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(st.recover_move(), "undone")
+        self.assertEqual(store.keyring_get(sid), held)
+        self.assertIsNone(store.keyring_get(sid + store.BEFORE))
+        self.assertFalse(st.pq())
+        # the same on a joined computer whose node said no: the note and the key of before stay until it is back
+        util.write_text(os.path.join(self.tmp, controlsync.MOVE_PENDING), '{"id": "%s", "key": "k"}' % ("ab" * 16), 0o600)
+        store.keyring_put(sid + store.BEFORE, held)
+        store.keyring_put(sid, new)
+        util.write_text(refuse, "", 0o600)
+        with self.assertRaisesRegex(KiwiError, "both keys are kept"):
+            controlsync._not_moved(self.tmp, sid)
+        self.assertEqual((store.keyring_get(sid), store.keyring_get(sid + store.BEFORE)), (new, held))
+        self.assertIsNotNone(controlsync.move_pending(self.tmp))
+        os.remove(refuse)
+        controlsync._not_moved(self.tmp, sid)
+        self.assertEqual((store.keyring_get(sid), store.keyring_get(sid + store.BEFORE)), (held, None))
+        self.assertIsNone(controlsync.move_pending(self.tmp))
+
     def test_locking_waits_for_a_move_under_way(self):
         self.needs_pq()
         self.init()
@@ -379,8 +459,12 @@ class TestStoreMove(Moves, StoreBase):
         rc, out, err = self.cli_in(rec + "\n", "secrets", "move-pq", self.f.path, "--key-stdin", "--password-stdin")
         self.assertEqual(rc, 0, err)
         self.assertEqual(util.read_bytes(self.f.path), changed)
-        self.assertIn("the synced folder gets the new keys with the next sync", out)
+        self.assertIn("the synced folder has the new keys now", out)
         self.assertTrue(st.pq())
+        self.assertTrue(store.is_pq(util.read_text(os.path.join(folder, "secrets.recipients")).splitlines()[-1]))
+        self.assertEqual(store.decrypt_file(rec, os.path.join(folder, "secrets.age")), store.snapshot(st._tree()))
+        self.assertIsNone(store.keyring_get(st.store_id() + store.BEFORE))     # dropped once the folder had it
+        self.assertFalse(st.before_kept())
 
     def test_over_ssh_the_control_node_is_asked_first(self):
         """A computer that syncs with its control node over SSH: what changed there is taken before the move,
@@ -392,10 +476,10 @@ class TestStoreMove(Moves, StoreBase):
         st = store.Store.for_fleet(self.f.path)
         node = os.path.join(self.tmp, "node")
         host = types.SimpleNamespace(name="papaya", hostname="papaya.kiwi", role_settings={})
-        down = []
+        down, push_down = [], []
 
         def run(tgt, script, data=None, **kw):
-            if down:
+            if down or (push_down and data is not None):
                 raise KiwiError("ssh: connect to host papaya.kiwi port 22: No route to host")
             r = subprocess.run(["sh", "-c", script], input=data, capture_output=True)
             if r.returncode != 0:
@@ -416,11 +500,22 @@ class TestStoreMove(Moves, StoreBase):
             self.assertIn("No route to host", err)
             self.assertFalse(st.pq())
             down.clear()
+            push_down.append(True)              # it answers the pull, then is gone for the push
+            held = store.keyring_get(st.store_id())
             rc, out, err = self.cli_in(rec + "\n" + PW + "\n", "secrets", "move-pq", self.f.path, "--key-stdin", "--password-stdin")
-        self.assertEqual(rc, 0, err)
-        self.assertEqual(util.read_bytes(self.f.path), changed)
-        self.assertTrue(st.pq())
-        self.assertIn("It locks then, and opens again when you log in on its page, with the same password", out)
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(util.read_bytes(self.f.path), changed)
+            self.assertTrue(st.pq())
+            self.assertIn("the control node still has the copy with the classic keys", out)
+            self.assertEqual(store.keyring_get(st.store_id() + store.BEFORE), held)    # kept until the node has it
+            self.assertTrue(st.before_kept())
+            self.assertFalse(store.is_pq(util.read_text(os.path.join(node, "secrets.recipients")).splitlines()[-1]))
+            push_down.clear()
+            controlsync.push(config.Fleet.load(self.f.path), host, "core@papaya.kiwi",     # the next sync
+                             identity=store.keyring_key(st.store_id()))
+        self.assertTrue(store.is_pq(util.read_text(os.path.join(node, "secrets.recipients")).splitlines()[-1]))
+        self.assertIsNone(store.keyring_get(st.store_id() + store.BEFORE))
+        self.assertFalse(st.before_kept())
 
 
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
@@ -532,8 +627,8 @@ class TestMoveThroughTheNode(Moves, StoreBase):
         held, holding = threading.Event(), threading.Event()
         real = self.c.keys_move_begin
 
-        def begin(move_id):                         # a task starts on the node just then, and runs on
-            real(move_id)
+        def begin(*a):                              # a task starts on the node just then, and runs on
+            real(*a)
 
             def task():
                 self.c.lock.acquire()
@@ -587,10 +682,61 @@ class TestMoveThroughTheNode(Moves, StoreBase):
             if self.c.store.pq():
                 break
             time.sleep(0.1)
-        rc, out, err = self.run_cli("secrets", "move-pq", self.pc_fleet)          # asked again: settled
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc, out, err = self.run_cli("control", "pull", self.pc_fleet)     # the next sync settles it by itself
+        self.assertEqual(rc, 0, err)
+        self.assert_moved(rec)
+
+    def test_asking_again_settles_a_move_whose_answer_did_not_come(self):
+        self.slow_node(1.5)
+        rec = store.keygen(True)[0]
+        with mock.patch.object(controlsync, "MOVE_CALL", 0.3), mock.patch.object(controlsync, "MOVE_WAIT", 0.3):
+            self.assertEqual(self.move(rec)[0], 1)
+        for _ in range(100):
+            if self.c.store.pq():
+                break
+            time.sleep(0.1)
+        rc, out, err = self.run_cli("secrets", "move-pq", self.pc_fleet)          # Ask the control node again
         self.assertEqual(rc, 0, err)
         self.assertIn("the control node moved the keys", out)
         self.assert_moved(rec)
+
+    def test_a_failure_after_the_move_does_not_turn_it_into_failed(self):
+        """The audit's line on a full disk, after the store moved: the move is done, and the computer keeps
+        the key the node moved with (it would be locked out if it took its old one back)."""
+        real = self.c.audit
+
+        def audit(user, what, **more):
+            if what.startswith("moved the store"):
+                raise OSError(28, "No space left on device")
+            return real(user, what, **more)
+        self.c.audit = audit
+        rec = store.keygen(True)[0]
+        rc, out, err = self.move(rec)
+        self.assertEqual(rc, 0, err)
+        self.assert_moved(rec)
+
+    def test_asking_how_a_move_ended_needs_the_computer_and_survives_a_restart(self):
+        move_id, public = "ab" * 16, store.keygen(True)[1]
+        api = controlsync.Api(self.url)
+        self.assertEqual(api.call("GET", "/api/store/move/" + move_id)[0], 401)
+        self.assertEqual(api.call("POST", "/api/store/move/%s/cancel" % move_id, {"key": public})[0], 401)
+        self.assertIsNone(self.c._moves.get(move_id) if hasattr(self.c, "_moves") else None)
+        api.token = "tok"
+        running = "cd" * 16
+        self.c.keys_move_begin(running, "desktop")
+        with mock.patch.object(self.c, "controller", lambda t: "desktop" if t == "tok" else None):
+            self.assertEqual(api.call("POST", "/api/store/move/%s/cancel" % move_id, {"key": public})[1]["state"], "cancelled")
+            for n in range(60):                 # many given up: the one under way is not pushed out
+                api.call("POST", "/api/store/move/%032x/cancel" % n, {"key": public})
+            self.assertEqual(api.call("GET", "/api/store/move/" + running)[1]["state"], "running")
+        with mock.patch.object(self.c, "controller", lambda t: "laptop" if t == "tok" else None):
+            self.assertEqual(api.call("GET", "/api/store/move/" + running)[0], 404)     # another computer's
+        fresh = self.control(self.f.path)       # restarted: what was given up stays given up
+        with self.assertRaisesRegex(KiwiError, "asked before"):
+            fresh.keys_move_begin(move_id)
+        self.assertEqual(fresh.keys_move_state(move_id)["state"], "cancelled")
+        self.assertNotIn(PW, util.read_text(os.path.join(self.c.dir, controlmod.Control.MOVES_KEPT)))
 
     def test_a_late_request_changes_nothing_once_its_id_was_given_up(self):
         move_id, public = "ab" * 16, store.keygen(True)[1]

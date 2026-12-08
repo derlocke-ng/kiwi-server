@@ -890,39 +890,74 @@ class Control:
             return None
         return p["secret"] if p else None
 
+    MOVES_KEPT = "moves.json"   # in control/: the ids given up for good (no secret), across restarts
+
     def _move_state(self, move_id, **state):
         moves = self.__dict__.setdefault("_moves", {})
         if move_id:
             moves[move_id] = dict(moves.get(move_id) or {}, at=self.clock(), **state)
-            for old in sorted(moves, key=lambda m: moves[m]["at"])[:-50]:
+            ended = sorted((m for m in moves if moves[m].get("state") != "running"), key=lambda m: moves[m]["at"])
+            for old in ended[:-50]:             # a move under way is never pushed out
                 del moves[old]
 
-    def keys_move_begin(self, move_id):
+    def _given_up(self):
+        try:
+            got = json.loads(util.read_text(os.path.join(self.dir, self.MOVES_KEPT)))
+        except (OSError, ValueError):
+            return []
+        return [m for m in (got.get("cancelled") or []) if isinstance(m, str)] if isinstance(got, dict) else []
+
+    def _give_up(self, move_id):
+        ids = [m for m in self._given_up() if m != move_id][-499:] + [move_id]
+        util.write_text(os.path.join(self.dir, self.MOVES_KEPT), json.dumps(
+            {"what": "moves to combined keys that a computer gave up: a request with one of these ids changes nothing",
+             "cancelled": ids}) + "\n", 0o600)
+
+    def keys_move_begin(self, move_id, who=None):
         """A computer's request, noted at once by its id: asked about later, it says how it went."""
         if not self.MOVE_ID.match(move_id or ""):
             raise KiwiError("a move is asked with an id of 32 hex digits")
-        if move_id in self.__dict__.setdefault("_moves", {}):
+        if move_id in self.__dict__.setdefault("_moves", {}) or move_id in self._given_up():
             raise util.NamedError("move-asked", "this move was asked before (%s): nothing changed"
-                                  % self._moves[move_id]["state"])
-        self._move_state(move_id, state="running")
+                                  % (self._moves.get(move_id) or {"state": "cancelled"})["state"])
+        self._move_state(move_id, state="running", who=who)
 
-    def keys_move_state(self, move_id, key=None):
+    def keys_move_state(self, move_id, key=None, who=None):
         """How a computer's move went: {state: running, done, failed or cancelled, error?, dropped?}.
         An id this node does not know (it restarted, or the request never came) is answered from
         the store itself when `key` (the computer's new public key) is given: it is one of the
-        store's keys after that move, and never otherwise; else the id is cancelled for good, so
-        that a request that comes late does nothing. None: unknown, and nothing asked."""
+        store's keys after that move, and never otherwise; else the id is given up for good (kept on
+        disk), so that a request that comes late does nothing. None: unknown, and nothing asked.
+        `who`: the computer asking; another one's move is not told."""
         moves = self.__dict__.setdefault("_moves", {})
         if move_id in moves:
-            return {k: v for k, v in moves[move_id].items() if k != "at"}
+            if who and moves[move_id].get("who") not in (None, who):
+                return None
+            return {k: v for k, v in moves[move_id].items() if k not in ("at", "who")}
+        if move_id in self._given_up():
+            return {"state": "cancelled", "error": "the control node did not move the keys: nothing changed"}
         if not key or not self.MOVE_ID.match(move_id or ""):
             return None
         self.store.recover_move()
-        if self.store.exists() and key in dict(self.store.ways()).values():
-            self._move_state(move_id, state="done", dropped=[])
+        if self._moved_with({who or "?": key}):
+            self._move_state(move_id, state="done", dropped=[], who=who)
         else:
-            self._move_state(move_id, state="cancelled", error="the control node did not move the keys: nothing changed")
-        return {k: v for k, v in moves[move_id].items() if k != "at"}
+            self._give_up(move_id)
+            self._move_state(move_id, state="cancelled", error="the control node did not move the keys: nothing changed",
+                             who=who)
+        return {k: v for k, v in moves[move_id].items() if k not in ("at", "who")}
+
+    def _moved_with(self, stay):
+        """Whether the store has combined keys and every key in `stay` among them: a move happened, and
+        with those keys."""
+        try:
+            self.store.recover_move()
+            if not (self.store.exists() and self.store.pq()):
+                return False
+            listed = set(dict(self.store.ways()).values())
+        except (KiwiError, OSError):
+            return False
+        return all(storemod.is_public(k) and k in listed for k in (stay or {}).values())
 
     def keys_move(self, password, user="admin", address="?", typed=None, recovery=None, copy_key=None, stay=None,
                   move_id=None):
@@ -930,11 +965,23 @@ class Control:
         (the same password, a new salt), the new recovery key's, and `stay` ({controller: its new
         combined public key}: the computer that asked). Every other computer joins again.
         `typed`: the page's last 8 characters of the key keys_move_key showed. `move_id`: the
-        computer's id for it (keys_move_begin), which then says how it ended. {"dropped", "old"}."""
+        computer's id for it (keys_move_begin), which then says how it ended. Whatever goes wrong,
+        the store says how it ended: a move that happened is done, also when something after it
+        failed (the audit's line on a full disk). {"dropped", "old"}."""
+        was = self.store.exists() and self.store.pq()
+        before = [n for n, _k in self.controllers()]
         try:
             got = self._keys_move(password, user, address, typed, recovery, copy_key, stay)
-        except KiwiError as e:
-            self._move_state(move_id, state="failed", error=str(e))
+        except Exception as e:
+            pub = {n: (storemod.public_of(k) if storemod.is_identity(k) else k) for n, k in (stay or {}).items()} if stay else {}
+            if not was and self._moved_with(pub):
+                now = {n for n, _k in self.store.ways()}
+                got = {"dropped": [n for n in before if n not in now and n != "recovery"], "old": self.store.old_files()}
+                self._move_state(move_id, state="done", dropped=got["dropped"])
+                util.warn("the store moved to combined keys; after that: %s" % e)
+                return got
+            self._move_state(move_id, state="failed", error=str(e) if isinstance(e, KiwiError) else
+                             "the control node failed on the way: nothing changed")
             raise
         except BaseException:
             self._move_state(move_id, state="failed", error="the control node failed on the way: nothing changed")
@@ -989,9 +1036,9 @@ class Control:
             self.lock.release()
         kept = {n for n, _k in self.store.ways()}
         self._tokens = {t: v for t, v in self._tokens.items() if v[0] in kept}
+        threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring held the old password's key
         self.audit(user, "moved the store to combined keys (classic and post-quantum together)%s" % (
             "; to join again: %s" % ", ".join(got["dropped"]) if got["dropped"] else ""), address=address)
-        threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring held the old password's key
         return {"dropped": got["dropped"], "old": got["old"]}
 
     def keys_delete_old(self, user="admin"):

@@ -3495,7 +3495,32 @@ def sync_before_move(args, path, st, plan, key):
                         % ("in the synced folder" if plan["sync"] == "folder" else "on the control node", e))
 
 
-def move_here(path, st, control_pw, key_pw, recovery, old_key, key_file=None):
+def push_after_move(args, path, st, plan):
+    """The last step of a move here: the synced copy (the folder, the control node over SSH) gets it, and
+    only then the key of before goes (the push does that). A push that fails keeps it, and says so."""
+    from . import controlsync
+    fleet_dir, fleet_name = os.path.dirname(os.path.abspath(path)), os.path.basename(path)
+    folder = plan["sync"] == "folder"
+    try:
+        if folder:
+            controlsync.push_dir(fleet_dir, fleet_name, controlsync.folder_of(fleet_dir))
+        else:
+            fleet, host, tgt = ssh_node(args)
+            controlsync.push(fleet, host, tgt, identity=store.keyring_key(st.store_id()))
+    except KiwiError as e:
+        util.say("the move is done here, but %s still has the copy with the classic keys (%s). This computer keeps its "
+                 "key of before until the next sync takes the new keys there" % (
+                      "the synced folder" if folder else "the control node", e))
+        return False
+    if folder:
+        util.say("the synced folder has the new keys now; the other computers join again through it")
+    else:
+        util.say("the control node has the new keys now. It locks, and opens again when you log in on its page, with "
+                 "the same password")
+    return True
+
+
+def move_here(path, st, control_pw, key_pw, recovery, old_key, key_file=None, keep_before=False):
     """The move on this computer: its own key, the control password's and the recovery key's anew.
     `old_key`: the key this computer opened the store with; `key_file`: where it came from when this
     computer keeps its key in a file, not a keyring (the new key goes there)."""
@@ -3511,8 +3536,8 @@ def move_here(path, st, control_pw, key_pw, recovery, old_key, key_file=None):
         stay[this] = secret
         if held:                                      # its keyring keeps it, with its password when it had one
             keyring = store.wrap(secret, key_pw) if store.is_wrapped(held) else secret
-        elif key_file:                                # its file keeps it, in the file's own mode
-            keyfile = (key_file, secret)
+        elif key_file:                                # its file keeps it: that key's line, in the file's own mode
+            keyfile = (key_file, secret, old_key)
         else:
             stay.pop(this)                            # kept nowhere: it joins again, as the others do
     if "control" in dict(st.ways()):
@@ -3528,7 +3553,8 @@ def move_here(path, st, control_pw, key_pw, recovery, old_key, key_file=None):
             also[base] = store.decrypt_file(old_key, base)
         except KiwiError:
             pass                                       # one this key does not open: no use to anyone here
-    got = st.move_pq(stay, recovery=recovery, also=also, writes=writes, keyring=keyring, keyfile=keyfile)
+    got = st.move_pq(stay, recovery=recovery, also=also, writes=writes, keyring=keyring, keyfile=keyfile,
+                     keep_before=keep_before)
     if secret and store.is_wrapped(held):
         store.remember_key(sid, secret)               # the open store's copy of this computer's key: the new one
     return got
@@ -3574,7 +3600,12 @@ def secrets_move_pq(args, st):
             if not sys.stdin.isatty():
                 raise KiwiError("give this computer's password on stdin (--password-stdin), or run this in a terminal")
             pw = getpass.getpass("This computer's password for its key: ")
-        got = controlsync.settle_move(fleet_dir, os.path.basename(path), key=store.unwrap(held, pw) if store.is_wrapped(held) else held)
+        before = store.keyring_get(sid + store.BEFORE)
+        plain = (lambda v: store.unwrap(v, pw) if store.is_wrapped(v) else v)
+        got = controlsync.settle_move(fleet_dir, os.path.basename(path), key=plain(held) if held else None,
+                                      old=plain(before) if before else None)
+        if not got["moved"]:
+            raise KiwiError(got["error"])
         if got["dropped"]:
             util.say("these can no longer open the network and join again with an invite: %s" % ", ".join(got["dropped"]))
         util.say("the control node moved the keys: they are combined now (classic and post-quantum together), and "
@@ -3631,13 +3662,13 @@ def secrets_move_pq(args, st):
         got = controlsync.move_api(fleet_dir, os.path.basename(path), control_pw, recovery, key_pw)
     else:
         sync_before_move(args, path, st, plan, old_key)
-        got = move_here(path, st, control_pw, key_pw, recovery, old_key, key_file)
+        got = move_here(path, st, control_pw, key_pw, recovery, old_key, key_file, keep_before=bool(plan["sync"]))
         if got["old"]:
             util.say("the store as it was stays beside it until you delete it: %s" % ", ".join(got["old"]))
-        if plan["sync"] == "folder":
-            util.say("the synced folder gets the new keys with the next sync; the other computers join again through it")
+        if plan["sync"]:
+            push_after_move(args, path, st, plan)
         elif plan["control_password"]:
-            util.say("the control node gets the new keys with the next sync. It locks then, and opens again when you "
+            util.say("the control node gets the new keys with the next push. It locks then, and opens again when you "
                      "log in on its page, with the same password")
     if got["dropped"]:
         util.say("these can no longer open the network and join again with an invite: %s" % ", ".join(got["dropped"]))

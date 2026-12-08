@@ -95,6 +95,7 @@ KEPT = ".before-move"               # a key file's content of before, beside it 
 JOURNAL = "secrets.move.json"       # a move under way: what it replaces and how far it got (no secret in it)
 BEFORE = ":before-move"             # in the keyring beside this computer's key: its key of before, until a move is settled
 _MOVING = set()                     # the stores this process is moving now: recover_move leaves them alone
+PUSH_WAITS = "control/move-push.json"   # moved here, the synced copy not yet: the key of before is kept until it is
 
 
 def held_pq(value):
@@ -609,7 +610,8 @@ class Store:
             os.remove(os.path.join(self.dir, OLD_LIST))
         return gone
 
-    def move_pq(self, stay, recovery=None, copy_key=None, also=None, writes=None, keyring=None, keyfile=None):
+    def move_pq(self, stay, recovery=None, copy_key=None, also=None, writes=None, keyring=None, keyfile=None,
+                keep_before=False):
         """This classic store encrypted anew for combined keys only (ML-KEM-768 with X25519).
         `stay`: {way: its new combined key, secret or public}: the ways that go on opening it (this
         computer, the control node's password); every other way but the recovery key is dropped.
@@ -618,8 +620,10 @@ class Store:
         `also`: {path: plain bytes} of files beside it encrypted for the store's keys (a control node's
         fleet files, the last sync's base), encrypted anew for the new keys. `writes`: {path: bytes}
         written in the same step (the control node's new salt). `keyring`: this computer's new key as
-        its keyring keeps it; `keyfile`: (path, new key) for a computer whose key is in a file instead,
-        written there in the file's own mode.
+        its keyring keeps it; `keyfile`: (path, new key, old key) for a computer whose key is in a file
+        instead: the old key's line becomes the new key's, the rest of the file stays, through a link to
+        the file it names. `keep_before`: the key of before stays (beside the new one in the keyring, or
+        as <file>.before-move) until drop_before, after the synced copy took the move.
         All of it or nothing: everything is made and checked first, beside the files it replaces
         (<name>.pq-new), the files as they are stay beside as <name>.classic (until delete_old), and a
         journal (secrets.move.json, no secret in it) says how far it got. A failure undoes it here; a
@@ -670,8 +674,16 @@ class Store:
             raise KiwiError("the new copy key is not one: nothing changed")
         if rec_public in new.values():
             raise KiwiError("each way in needs a key of its own: nothing changed")
-        if keyfile is not None and not (is_identity(keyfile[1]) and is_pq(keyfile[1]) and os.path.isfile(keyfile[0])):
-            raise KiwiError("the new key for the key file is not a combined age key: nothing changed")
+        if keyfile is not None:
+            kpath, knew, kold = keyfile
+            if not (is_identity(knew) and is_pq(knew) and os.path.isfile(kpath)):
+                raise KiwiError("the new key for the key file is not a combined age key: nothing changed")
+            lines = util.read_text(kpath).splitlines(True)
+            at = [i for i, line in enumerate(lines) if line.strip() == str(kold or "").strip()]
+            if not at:
+                raise KiwiError("%s does not hold this computer's key: nothing changed" % kpath)
+            lines[at[0]] = lines[at[0]].replace(lines[at[0]].strip(), knew.strip())
+            keyfile = (os.path.realpath(kpath), "".join(lines))
         kept = [(n, new[n]) for n, _k in ways if n in new] + [("recovery", rec_public)]
         dropped = [n for n in names if n not in new and n != "recovery"]
         ram = self.runtime()
@@ -680,12 +692,12 @@ class Store:
             with util.dir_lock(os.path.join(self.dir, "control")), util.dir_lock(ram):
                 if not self.is_open():          # locked meanwhile: by hand, unused for a while, the screen
                     raise util.NamedError("store-locked", "the store was locked meanwhile: unlock it, then again")
-                old = self._move(kept, copy_key, check, also or {}, writes or {}, keyring, keyfile)
+                old = self._move(kept, copy_key, check, also or {}, writes or {}, keyring, keyfile, keep_before)
         finally:
             _MOVING.discard(self.dir)
         return {"recovery": recovery, "dropped": dropped, "old": old}
 
-    def _move(self, kept, copy_key, check, also, writes, keyring, keyfile):
+    def _move(self, kept, copy_key, check, also, writes, keyring, keyfile, keep_before=False):
         self.sync()
         self._unchanged_on_disk()
         sid = self.store_id()
@@ -702,7 +714,7 @@ class Store:
         # in the order they are put in place: the store first, the list of its keys after the files
         # encrypted for them, the salt last
         files = [self.file] + list(also) + [self.recipients] + list(writes)
-        kf = os.path.abspath(keyfile[0]) if keyfile else None
+        kf = keyfile[0] if keyfile else None            # (the file a link names: written there)
         for path in files + ([kf] if kf else []):
             for leftover in (path + OLD, path + NEW, path + KEPT):
                 if os.path.lexists(leftover) and not (leftover == path + OLD and path == kf):
@@ -710,7 +722,7 @@ class Store:
         j = {"what": "the store moving to combined keys: the files beside it ending in %s are the new ones, those "
                      "ending in %s the ones of before" % (NEW, OLD), "phase": "staging", "store": sid,
              "files": [{"path": self._rel(p), "had": os.path.isfile(p)} for p in files],
-             "keyring": keyring is not None, "keyfile": kf}
+             "keyring": keyring is not None, "keyfile": kf, "keep_before": bool(keep_before)}
         self._write_journal(j)
         try:
             util.write_bytes(self.recipients + NEW, text.encode(), 0o644)
@@ -730,7 +742,7 @@ class Store:
             if kf:
                 mode = os.stat(kf).st_mode & 0o777
                 util.write_bytes(kf + KEPT, util.read_bytes(kf), mode)
-                util.write_bytes(kf + NEW, (keyfile[1].strip() + "\n").encode(), mode)
+                util.write_bytes(kf + NEW, keyfile[1].encode(), mode)
             old = [self._rel(p + OLD) for p in files if os.path.isfile(p + OLD)]
             util.write_text(os.path.join(self.dir, OLD_LIST), json.dumps(
                 {"what": "the files as they were before the store moved to combined keys", "files": old}, indent=1) + "\n", 0o600)
@@ -738,9 +750,9 @@ class Store:
             self._write_journal(j)
             if keyring is not None:             # the key of before stays beside the new one until the end
                 before = keyring_get(sid)
-                if before is not None and not keyring_put(sid + BEFORE, before):
+                if before is not None and not (keyring_put(sid + BEFORE, before) and keyring_get(sid + BEFORE) == before):
                     raise KiwiError("the keyring did not keep this computer's key of before (secret-tool): nothing changed")
-                if not keyring_put(sid, keyring):
+                if not (keyring_put(sid, keyring) and keyring_get(sid) == keyring):
                     raise KiwiError("no keyring took this computer's new key (secret-tool): nothing changed")
             j["phase"] = "swapping"
             self._write_journal(j)
@@ -756,7 +768,7 @@ class Store:
         with open(self._digest_file(), "w") as f:
             f.write(hashlib.sha256(data).hexdigest())
         self._remember_file()
-        self._move_cleanup(j)
+        self._move_ended(j)
         return old
 
     def _rel(self, path):
@@ -778,8 +790,12 @@ class Store:
         return out
 
     def _move_undo(self, j):
-        """A move not finished, undone: the files and the keys as they were before it."""
-        renamed = j.get("phase") in ("swapping", "done")
+        """A move not finished, undone: the files and the keys as they were before it. The journal says
+        "undoing" first, so a crash on the way is undone further at the next open, never finished."""
+        renamed = bool(j.get("renamed", j.get("phase") in ("swapping", "done")))
+        if j.get("phase") != "undoing":
+            j.update(phase="undoing", renamed=renamed)
+            self._write_journal(j)
         for path, had in self._journal_files(j):
             if os.path.exists(path + NEW):
                 os.remove(path + NEW)               # not put in place
@@ -799,11 +815,15 @@ class Store:
         if j.get("keyring"):
             sid = j.get("store") or self.store_id()
             before = keyring_get(sid + BEFORE)
-            if before:
-                keyring_put(sid, before)
+            # put back, and read back, before its copy goes: else both stay, and the next open tries again
+            if before is not None and keyring_get(sid) != before and not (keyring_put(sid, before) and keyring_get(sid) == before):
+                raise util.NamedError("move-undo-key", "the move to combined keys is undone, but this computer's key of "
+                                      "before could not be put back in the keyring (secret-tool): both keys are kept, and "
+                                      "it is put back the next time the store opens with the keyring there")
         if os.path.exists(os.path.join(self.dir, OLD_LIST)):
             os.remove(os.path.join(self.dir, OLD_LIST))
-        self._move_cleanup(j)
+        self._drop_before(j)
+        os.remove(os.path.join(self.dir, JOURNAL))
 
     def _move_finish(self, j):
         """A move whose files were being put in place, finished: the rest of them put in place too."""
@@ -813,9 +833,22 @@ class Store:
         kf = j.get("keyfile")
         if kf and os.path.exists(kf + NEW):
             util.settle(kf + NEW, kf)
-        self._move_cleanup(j)
+        self._move_ended(j)
 
-    def _move_cleanup(self, j):
+    def _move_ended(self, j):
+        """After a move: the key of before goes, or waits for the synced copy's push (keep_before)."""
+        if j.get("keep_before"):
+            util.write_text(os.path.join(self.dir, PUSH_WAITS), json.dumps(
+                {"what": "the store moved to combined keys here, and the synced copy (a folder, the control node) has "
+                         "not taken it yet: this computer keeps its key of before until it has", "store": j.get("store"),
+                 "keyring": j.get("keyring"), "keyfile": j.get("keyfile")}) + "\n", 0o600)
+        elif j.get("keyring") and not held_pq(keyring_get(j.get("store") or self.store_id())):
+            util.warn("this computer's new key is not in the keyring as it should be: its key of before stays beside it")
+        else:
+            self._drop_before(j)
+        os.remove(os.path.join(self.dir, JOURNAL))
+
+    def _drop_before(self, j):
         if j.get("keyring"):
             sid = j.get("store") or self.store_id()
             if keyring_get(sid + BEFORE) is not None:
@@ -823,8 +856,23 @@ class Store:
         kf = j.get("keyfile")
         if kf and os.path.exists(kf + KEPT):
             os.remove(kf + KEPT)
-        if os.path.exists(os.path.join(self.dir, JOURNAL)):
-            os.remove(os.path.join(self.dir, JOURNAL))
+
+    def before_kept(self):
+        """Whether this computer keeps its key of before a move until the synced copy takes the move."""
+        return os.path.isfile(os.path.join(self.dir, PUSH_WAITS))
+
+    def drop_before(self):
+        """The synced copy (a folder, the control node) took the move: the key of before goes. True when one went."""
+        path = os.path.join(self.dir, PUSH_WAITS)
+        try:
+            m = json.loads(util.read_text(path))
+        except (OSError, ValueError):
+            return False
+        if m.get("keyring") and not held_pq(keyring_get(m.get("store") or self.store_id())):
+            return False                    # the new key is not in place: the one of before stays
+        self._drop_before(m)
+        os.remove(path)
+        return True
 
     def recover_move(self):
         """A move to combined keys that was cut off (a crash, a power cut): finished when its new files
@@ -839,8 +887,12 @@ class Store:
                 return None                     # (it ended meanwhile)
             if not isinstance(j, dict):
                 return None
-            done = j.get("phase") in ("swapping", "done")
-            (self._move_finish if done else self._move_undo)(j)
+            done = j.get("phase") in ("swapping", "done")      # ("undoing": undone further, never finished)
+            try:
+                (self._move_finish if done else self._move_undo)(j)
+            except KiwiError as e:              # the keyring not there: tried again at the next open
+                util.warn(str(e))
+                return "undoing"
             if done and self.is_open():
                 # the open tree holds the store as it was: it closes, unless something changed in it since
                 try:

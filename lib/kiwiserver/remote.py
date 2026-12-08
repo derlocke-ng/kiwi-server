@@ -119,7 +119,7 @@ def own_name(host):
     the master crumble; had it passed, the standby's role would have gone to the master."""
     if getattr(host, "standby_of", None):
         if not getattr(host, "standby_endpoint", ""):
-            raise KiwiError("%s stands by for %s but has no address of its own: give it network.address, or "
+            raise KiwiError("%s is the standby master of %s but has no address of its own: give it network.address, or "
                             "endpoint in its standby block" % (host.name, host.standby_of))
         return host.standby_endpoint
     return host.hostname
@@ -326,7 +326,7 @@ def _fail(where, r):
         host = where.rsplit("@", 1)[-1]
         # CoreOS: the initramfs answers on the system's port, with a key of its own
         if KNOWN_HOSTS and shows_key_from(host, 22, KNOWN_HOSTS + ".initramfs"):
-            raise KiwiError("%s: the machine is waiting for its disk key, not reinstalled: kiwi-server unlock" % where)
+            raise KiwiError("%s: the machine is waiting for its LUKS password, not reinstalled: kiwi-server unlock" % where)
         raise NamedError("host-key-changed", "%s: the machine's SSH host key is not the one on record (reinstalled?) — "
                          "when that is expected: ssh-keygen -R %s -f %s" % (where, host, KNOWN_HOSTS or "~/.ssh/known_hosts"))
     raise KiwiError("%s: %s" % (where, lines[-1]))

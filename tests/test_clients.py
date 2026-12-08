@@ -291,7 +291,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.t, "anchors", "kiwi-home.pem")))
         self.assertFalse(os.path.exists(os.path.join(self.t, "agent")))
         self.assertFalse(os.path.exists(path))
-        self.assertIn("has left the network", r.stdout)
+        self.assertIn("is unenrolled", r.stdout)
 
     def test_a_profile_not_signed_by_the_control_node_is_left(self):
         import hashlib
@@ -656,11 +656,11 @@ class TestClientProfileAndOrders(unittest.TestCase):
                                                           {"url": "http://192.168.2.64:7501", "adv": {"ring": "infra"}}]}})
         tree = clientagent.unlock_tree("desk", {"unlock": {"rings": ["home"], "switch": "desk"}}, servers, facts)
         self.assertEqual((tree["t"], tree["pins"]["tang"][0]["url"]), (2, "http://192.168.2.64:7502"))   # its rings AND its own
-        with self.assertRaisesRegex(KiwiError, "no fixed address at home"):
+        with self.assertRaisesRegex(KiwiError, "no static IP address at home"):
             clientagent.unlock_tree("desk", {"unlock": {"rings": ["far"]}}, servers, facts)
         self.assertEqual(clientagent.unlock_tree("desk", {"unlock": {"rings": ["far"], "via": {"far": "http://203.0.113.7:7600"}}},
                                                  servers, facts)["pins"]["tang"][0]["url"], "http://203.0.113.7:7600")
-        with self.assertRaisesRegex(KiwiError, "serves the ring nope"):
+        with self.assertRaisesRegex(KiwiError, "runs the Tang server nope"):
             clientagent.unlock_tree("desk", {"unlock": {"rings": ["nope"]}}, servers, facts)
         self.assertTrue(unlockmod.OperatorRing)
 
@@ -858,7 +858,7 @@ class TestClientAgent(unittest.TestCase):
                          {"pentest-1": {}, "desk": {"group": "admins"}})
         with self.assertRaisesRegex(KiwiError, "not a plain name"):
             clientagent.names(FakeFleet({"Pentest_1": {}}))
-        with self.assertRaisesRegex(KiwiError, "a machine of the fleet"):
+        with self.assertRaisesRegex(KiwiError, "a machine of the network"):
             clientagent.names(FakeFleet({"lime": {}}, hosts=["lime"]))
         self.assertEqual(clientagent.names(FakeFleet(None)), {})
 

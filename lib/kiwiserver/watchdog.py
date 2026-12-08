@@ -59,7 +59,7 @@ def policy(fleet, kind, host=None):
 
 REPORT_EVERY = 60          # seconds between two reports of a machine's agent
 PLANNED_WAIT = 600         # seconds a machine that said it restarts may be away before anything is done or told
-WORDS = {"reboot": "restarts", "poweroff": "switches off", "halt": "stops", "stop": "stops"}
+WORDS = {"reboot": "reboots", "poweroff": "powers off", "halt": "stops", "stop": "stops"}
 
 
 def _ago(seconds):
@@ -98,7 +98,7 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
                 if c.get("conclusion") == "not known yet":     # back before its policy's time: nothing to look into
                     found = "It was back before anything was to be done."
                 events.append({"host": name, "kind": "closed", "planned": c.get("conclusion") in ("planned", "switched off"),
-                               "text": "%s answers again, after %s away. %s%s" % (
+                               "text": "%s is reachable again, after %s away. %s%s" % (
                                    name, _ago(now - c.get("opened", now)), found,
                                    (" Done: %s." % ", ".join(c["did"])) if c.get("did") else "")})
     for name in kinds:
@@ -116,46 +116,46 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
             try:
                 point(there["before"])
             except KiwiError as e:
-                events.append({"host": name, "kind": "held", "text": "%s answers again, but its name could not be pointed "
+                events.append({"host": name, "kind": "held", "text": "%s is reachable again, but its name could not be pointed "
                                "back at it (%s): its devices stay at %s" % (name, str(e).splitlines()[0][:120], there["standby"])})
                 continue
             del pointed[name]
-            events.append({"host": name, "kind": "moved", "text": "%s answers again: its devices are sent back to it" % name})
+            events.append({"host": name, "kind": "moved", "text": "%s is reachable again: its devices are sent back to it" % name})
     opened = state.setdefault("opened", {})
     for name, kind in kinds.items():
         if (locked or {}).get(name):            # there, but its disk waits: not gone
             gone.pop(name, None)
-            what = "%s waits at boot with its disk locked" % name
+            what = "%s is waiting for unlock at boot" % name
             times = [t for t in opened.get(name, []) if now - t < 86400]
             opened[name] = times
             h = fleet.hosts.get(name)
             window = (state.get("unlock_windows") or {}).get(name) or 0
             if h is not None and _waits_for_a_person(h) and window < now:
-                events.append({"host": name, "kind": "locked", "text": what + ": auto-unlock is off for it, it waits for "
-                               "its key or Unlock"})
+                events.append({"host": name, "kind": "locked", "text": what + ": automated unlocking is off for it, it waits for "
+                               "its LUKS password or Unlock disk"})
                 continue
             if unlock is None or (fleet.defaults.get("recovery") or {}).get("unlock", True) is False:
                 events.append({"host": name, "kind": "locked", "text": what})
             elif len(times) >= 2 * A_DAY:
                 events.append({"host": name, "kind": "locked",
-                               "text": what + ". Its ring was forwarded %d times today and it waits again: look at it" % len(times)})
+                               "text": what + ". Its Tang server was forwarded %d times today and it waits again: look at it" % len(times)})
             elif times and now - times[-1] < OPEN_AGAIN:
-                events.append({"host": name, "kind": "unlocked", "text": what + ": its ring was forwarded a moment ago"})
+                events.append({"host": name, "kind": "unlocked", "text": what + ": its Tang server was forwarded a moment ago"})
             else:
                 try:
                     unlock(name)
                 except KiwiError as e:
-                    events.append({"host": name, "kind": "locked", "text": what + ". It could not be opened from here (%s)"
+                    events.append({"host": name, "kind": "locked", "text": what + ". It could not be unlocked from here (%s)"
                                    % str(e).splitlines()[0][:160]})
                     continue
                 times.append(now)
-                events.append({"host": name, "kind": "unlocked", "text": what + ": its ring was forwarded, it starts now"})
+                events.append({"host": name, "kind": "unlocked", "text": what + ": its Tang server was forwarded, it starts now"})
             continue
         if said.get(name, True):
             continue
         if name in off:                         # switched off on purpose (power off): not gone, nothing done
             gone.pop(name, None)
-            events.append({"host": name, "kind": "off", "text": "%s is switched off on purpose" % name})
+            events.append({"host": name, "kind": "off", "text": "%s is powered off on purpose" % name})
             continue
         # gone since the report that did not come after its last one (the agent reports every minute), not
         # since this look: a look comes minutes after a machine fell silent
@@ -165,7 +165,7 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
         since = gone.setdefault(name, min(now, max(since, seen_ok.get(name, 0))))
         minutes = int((now - since) / 60)
         after, do = policy(fleet, kind, fleet.hosts.get(name))
-        what = "%s%s has not answered for %d minute%s" % (name, " (the master)" if kind == "master" else "", minutes,
+        what = "%s%s has been unreachable for %d minute%s" % (name, " (the master)" if kind == "master" else "", minutes,
                                                         "" if minutes == 1 else "s")
         case = cases.setdefault(name, {"opened": since, "did": []})
         checks = []
@@ -183,12 +183,12 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
                 # maintenance, the button) is looked at like any other silence
                 gone.pop(name, None)
                 found("switched off")
-                events.append({"host": name, "kind": "off", "planned": True, "text": "%s is switched off: %s" % (name, checks[0])})
+                events.append({"host": name, "kind": "off", "planned": True, "text": "%s is powered off: %s" % (name, checks[0])})
                 continue
             if word.get("reason") == "reboot":
                 if now - word["at"] < max(PLANNED_WAIT, after * 60):
                     found("planned")
-                    events.append({"host": name, "kind": "waiting", "planned": True, "text": "%s restarts: %s" % (name, checks[0])})
+                    events.append({"host": name, "kind": "waiting", "planned": True, "text": "%s reboots: %s" % (name, checks[0])})
                     continue
                 checks.append("it is not back %s later" % _ago(now - word["at"]))
         if minutes < after:
@@ -204,18 +204,18 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
                     before = point(sb.standby_endpoint)
                 except KiwiError as e:
                     events.append({"host": name, "kind": "held", "text": what + ". Its devices could not be sent to its "
-                                   "standby %s (%s)" % (sb.name, str(e).splitlines()[0][:120])})
+                                   "standby master %s (%s)" % (sb.name, str(e).splitlines()[0][:120])})
                 else:
                     pointed[name] = {"standby": sb.name, "before": before, "since": now}
-                    events.append({"host": name, "kind": "moved", "text": what + ": its devices are sent to its standby %s" % sb.name})
+                    events.append({"host": name, "kind": "moved", "text": what + ": its devices are sent to its standby master %s" % sb.name})
         # 2. does any other machine of its site answer? None: the whole site is away, restarting one helps nothing
         if site and site.get(name):
             mates = sorted(n for n in kinds if n != name and site.get(n) == site[name] and n not in off)
             if mates and not any(said.get(n, True) for n in mates):
-                checks.append("no other machine at %s answers either (%s)" % (site[name], ", ".join(mates)))
-                found("its whole site is away")
+                checks.append("no other machine at %s is reachable either (%s)" % (site[name], ", ".join(mates)))
+                found("its whole site is unreachable")
                 send_devices(what)          # the devices still go to a standby master elsewhere
-                events.append({"host": name, "kind": "tell", "text": "%s. %s Nothing is restarted." % (what, case["found"])})
+                events.append({"host": name, "kind": "tell", "text": "%s. %s Nothing is rebooted." % (what, case["found"])})
                 continue
         # 3. do the machines that give it its permissions, or its standby, still reach it?
         if reached:
@@ -237,9 +237,9 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
             except KiwiError:
                 ps = None
             if ps:
-                checks.append({"SHUTOFF": "its provider says it is switched off",
-                               "RUNNING": "its provider says it runs: it hangs"}.get(ps, "its provider says %s" % ps.lower()))
-        found({"SHUTOFF": "switched off at its provider", "RUNNING": "it hangs"}.get(ps, "not known"))
+                checks.append({"SHUTOFF": "its hosting provider says it is powered off",
+                               "RUNNING": "its hosting provider says it runs: it hangs"}.get(ps, "its hosting provider says %s" % ps.lower()))
+        found({"SHUTOFF": "powered off at its hosting provider", "RUNNING": "it hangs"}.get(ps, "not known"))
         if checks:
             what = "%s (%s)" % (what, "; ".join(checks))
         send_devices(what)
@@ -249,16 +249,16 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
         ref = where(name) if where else (fleet.hosts[name].cfg.get("vps") or {}).get("server")
         if not ref:
             events.append({"host": name, "kind": "tell",
-                           "text": what + ". It is not known at a provider, so it cannot be restarted from here"})
+                           "text": what + ". It is not known at a hosting provider, so it cannot be rebooted from here"})
             continue
         times = [t for t in acted.get(name, []) if now - t < 86400]
         acted[name] = times
         if len(times) >= A_DAY:
             events.append({"host": name, "kind": "held",
-                           "text": what + ". It was restarted %d times today and is still gone: look at it" % len(times)})
+                           "text": what + ". It was rebooted %d times today and is still unreachable: look at it" % len(times)})
             continue
         if times and now - times[-1] < AGAIN_AFTER and back.get(name, 0) <= times[-1]:
-            events.append({"host": name, "kind": "held", "text": what + ". It was restarted %s ago: waiting for it"
+            events.append({"host": name, "kind": "held", "text": what + ". It was rebooted %s ago: waiting for it"
                            % util.count((now - times[-1]) / 60, "minute")})
             continue
         try:
@@ -266,12 +266,12 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
         except KiwiError as e:
             # the provider does not answer: this computer may be the one that is cut off
             events.append({"host": name, "kind": "held",
-                           "text": what + ". The restart at its provider did not work (%s): nothing was done"
+                           "text": what + ". The reboot at its hosting provider did not work (%s): nothing was done"
                            % str(e).splitlines()[0][:120]})
             continue
         times.append(now)
-        case["did"].append("restarted at its provider")
-        events.append({"host": name, "kind": "restarted", "text": what + ": restarted at its provider"})
+        case["did"].append("rebooted at its hosting provider")
+        events.append({"host": name, "kind": "restarted", "text": what + ": rebooted at its hosting provider"})
     for e in events:        # since when it is silent: the messages count from then (health.update)
         if e.get("host") in gone:
             e.setdefault("since", gone[e["host"]])

@@ -167,7 +167,7 @@ class TestFirstRunApi(StoreBase):
         if pq_public:                                   # a key of the other kind: refused before anything is made
             st, out, _h = self.setup(None, pq_public)
             self.assertEqual(st, 400)
-            self.assertIn("post-quantum", out["wrong"]["controller.key"])
+            self.assertIn("hybrid", out["wrong"]["controller.key"])
             self.assertIn("classic keys", out["wrong"]["controller.key"])
         self.assertEqual(self.c.failures.get("127.0.0.1") or [], [])          # no code was tried yet
         self.nothing_made()
@@ -276,7 +276,7 @@ class TestFirstRunApi(StoreBase):
         self.assertEqual(self.call("GET", "/api/setup/hoster/made-up")[0], 404)
         answers = {"master_where": "netcup", "provider_server": 7, "master_address": "203.0.113.9"}
         st, out, _h = self.setup(answers, public, hoster="made-up")
-        self.assertIn("sign in there again", out["error"])
+        self.assertIn("log in there again", out["error"])
         self.assertTrue(self.c.fresh())
         st, out, _h = self.setup(answers, public, hoster=handle)
         self.assertEqual(st, 200, out)
@@ -375,21 +375,21 @@ class TestFirstRunApi(StoreBase):
             second = self.take_in(again, network="other")
             second.start()
             second.join(10)
-            self.assertEqual(again, ["this machine is being taken into home already"])
+            self.assertEqual(again, ["this machine is being adopted into home already"])
             # every first run: the API's, the page's, and one that got past the API's check just before
             self.assertEqual(self.closed(), [(409, "this machine is being taken into home")] * 4)
             body = self.page(dict({k: v for k, v in CLASSIC.items() if k != "nodes"}, **{
                 "nodes.0.preset": "cloud", "nodes.0.address": "192.168.1.30"}, password=PW, again=PW, code=self.c.setup_code()))
-            self.assertIn("this machine is being taken into home", body)
+            self.assertIn("this machine is being adopted into home", body)
             for run in (lambda: self.c.first_run(self.c.setup_code(), PW, dict(CLASSIC), "127.0.0.1"),
                         lambda: self.c.restore_run(self.c.setup_code(), PW, b"copy", "AGE-SECRET-KEY-1X", "127.0.0.1")):
                 with self.assertRaises(util.KiwiError) as e:
                     run()
-                self.assertEqual(str(e.exception), "this machine is being taken into home")
+                self.assertEqual(str(e.exception), "this machine is being adopted into home")
             self.nothing_made()
             go.set()
             t.join(30)
-        self.assertEqual(said, ["this machine could not let the key in: Connection refused"])
+        self.assertEqual(said, ["this machine could not add the SSH key: Connection refused"])
         self.assertEqual(len(ran), 1)
         self.assertEqual(self.c.joined(), "")                                          # it failed: the mark is gone
         with self.starter():
@@ -419,7 +419,7 @@ class TestFirstRunApi(StoreBase):
             first.join(60)
             t.join(30)
         self.assertEqual(got[0][0], 200, got)
-        self.assertEqual(said, ["this machine is no starter waiting to be set up"])
+        self.assertEqual(said, ["this machine is no starter stick waiting to be adopted"])
         self.assertEqual((ran, self.c.joined()), ([], ""))
 
 

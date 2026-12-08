@@ -46,7 +46,7 @@ def table(fleet):
     """The fleet file's `defaults.parts`, checked: {part: {need}}."""
     raw = (fleet.defaults or {}).get("parts") or {}
     if not isinstance(raw, dict):
-        raise KiwiError("defaults.parts: a map of parts, each with need")
+        raise KiwiError("defaults.parts: a map of apps, each with need")
     out = {}
     for part, row in raw.items():
         if not isinstance(row, dict):
@@ -77,7 +77,7 @@ def sentence(r):
     if r["where"] == "here":
         what = "runs on %s only, away while %s is" % (m, m)
     elif r["copies"] == "standby":
-        what = "away while %s is; a copy is kept ready on %s, to move it there while %s runs" % (m, r["standby"], m)
+        what = "away while %s is; its warm standby is on %s, for a switchover while %s runs" % (m, r["standby"], m)
     else:
         what = "away while %s is; back from its backups if %s is installed anew" % (m, m)
     return "%s: %s.%s" % (p, what, {"must": " The network needs it.", "wait": " It can wait.", "normal": ""}[r["need"]])
@@ -93,7 +93,7 @@ def summary(machine, rows):
         return "When %s stops: %s (the network needs %s)%s away until it is back." % (
             machine, ", ".join(needed), "it" if len(needed) == 1 else "them",
             " and %d more are" % rest if rest else " is" if len(needed) == 1 else " are")
-    return "When %s stops: %s away until it is back." % (machine, "its part is" if rest == 1 else "its %d parts are" % rest)
+    return "When %s stops: %s away until it is back." % (machine, "its app is" if rest == 1 else "its %d apps are" % rest)
 
 
 def rows(fleet, roles):

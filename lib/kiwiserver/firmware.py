@@ -237,30 +237,30 @@ def restart(target, updates, how=""):
     words = pieces.window_words(pieces.window_of(dict(u, days=days)))
     how = str(how or "")
     if how == "key":
-        return ("It does not restart by itself, because its disk then waits for its key: they are finished at its "
-                "next restart.", False)
+        return ("It does not reboot automatically, because its disk then waits for its LUKS password: they are "
+                "finished at its next reboot.", False)
     if not how and target in ("debian", "armbian", "ucore"):
         how = "window"                  # (a machine that did not say: as kiwi-server sets those up)
     if how.startswith("window") and words:
-        return ("It restarts in its update window (%s) to finish them.%s" % (
-            words, " Only when the rings that open its disk answer then; else in a later window." if "rings" in how else ""),
+        return ("It reboots in its maintenance window (%s) to finish them.%s" % (
+            words, " Only when the Tang servers its disk is bound to answer then; else in a later window." if "rings" in how else ""),
                 True)
     if target == "coreos" and words:
-        return "They are finished at its next restart: its update window restarts it for a new system only.", False
-    return "It does not restart by itself for them: they are finished at its next restart.", False
+        return "They are finished at its next reboot: its maintenance window reboots it for a new OS image only.", False
+    return "It does not reboot automatically for them: they are finished at its next reboot.", False
 
 
 def now_words(role, modules, how=""):
     """What restarting it now means, as Restart says it (power.what), without a command."""
-    out = "It is gone for a few minutes, then back by itself."
+    out = "It is unreachable for a few minutes, then back automatically."
     if role == "master":
         out += " It is the master: the VPN and everything reached through it stop until it is back."
     if "control" in (modules or []):
         out += " It runs the control page: the page goes away until it is back."
     if how == "key":
-        out += " Its disk then waits for its key: Unlock it on its page."
+        out += " Its disk then waits for its LUKS password: Unlock disk on its page."
     elif "rings" in str(how or ""):
-        out += " Its disk opens by itself at boot if enough of its rings answer."
+        out += " Its disk unlocks automatically at boot if enough of its Tang servers answer."
     return out
 
 
@@ -273,12 +273,12 @@ def offer(facts, name, target, updates, role="", modules=()):
     how = (facts or {}).get("firmware_restart") or ""
     line = listed(found)
     needs = any(u.get("restart") for u in found)
-    then, window = restart(target, updates, how) if needs else ("None of them needs a restart.", False)
+    then, window = restart(target, updates, how) if needs else ("None of them needs a reboot.", False)
     now = now_words(role, modules, how)
     return {"list": line, "count": len(found), "only": tokens(found), "restart": then, "needs_restart": needs,
             "window": window, "now": now,
             "ask": "Install the firmware updates on %s? %s. %s" % (name, line, then),
-            "ask_now": "Install the firmware updates on %s and restart it now? %s. %s" % (name, line, now)}
+            "ask_now": "Install the firmware updates on %s and reboot it now? %s. %s" % (name, line, now)}
 
 
 def found_in(text):
@@ -370,4 +370,4 @@ def say_found(name, found, target, updates, how):
         util.say("%s: fwupd offers no firmware update now" % name)
         return
     util.say("%s: fwupd offers %s: %s" % (name, util.count(len(found), "firmware update"), listed(found)))
-    util.say(restart(target, updates, how)[0] if any(u["restart"] for u in found) else "None of them needs a restart.")
+    util.say(restart(target, updates, how)[0] if any(u["restart"] for u in found) else "None of them needs a reboot.")

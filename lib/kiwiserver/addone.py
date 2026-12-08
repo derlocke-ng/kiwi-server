@@ -24,48 +24,48 @@ import urllib.parse
 import zlib
 
 KINDS = (
-    ("phone", "Smartphone", "Its VPN; with the Kiwi app it may manage the network too. One QR code."),
-    ("pc", "PC or laptop", "A desktop with the network's agent, a managed desktop, or only its VPN."),
+    ("phone", "Smartphone", "Its VPN; with the Kiwi app it may be a controller too. One QR code."),
+    ("pc", "PC or laptop", "A desktop with Kiwi Agent, a managed desktop, or only its VPN (a device)."),
 )
 
 PC_WAYS = (
-    ("desktop", "Desktop", "The network's agent on it keeps its VPN, the network's CA, its disk and its updates. "
+    ("desktop", "Desktop", "Kiwi Agent on it keeps its VPN, the network's CA, its disk and its OS updates. "
                            "Its person is its admin."),
-    ("managed", "Managed desktop", "A company's computer: the network's agent on it, and its people log in with the "
-                                   "network's accounts and are no admins on it."),
-    ("vpn", "Only its VPN", "Its VPN config and nothing else: for the WireGuard app or NetworkManager."),
+    ("managed", "Managed desktop", "Kiwi Agent on it, and its people log in with the network's accounts and are no "
+                                   "admins on it."),
+    ("vpn", "Only its VPN", "Its WireGuard config and nothing else (a device): for the WireGuard app or NetworkManager."),
 )
 
 # what each step asks
-ASK = {"kind": "What is it?", "way": "How is it looked after?", "what": "Its name and group"}
+ASK = {"kind": "Kind", "way": "Management", "what": "Name and group"}
 
 GROUP = "Group"
 GROUP_INFO = ("The group decides what the device may reach on the network. Access rules changes what "
               "each group may reach.")
 # a device that may manage the network is a controller (the owner, 8 Dec 2026: the project's word)
 MANAGE = "Controller"
-MANAGE_INFO_PHONE = ("May manage the network: the Kiwi app on it joins as a controller, with machines, devices and "
-                     "settings on the phone. Only with a group that opens the admin pages: the control page is one. "
-                     "On by itself for such a group.")
-MANAGE_INFO_PC = ("May manage the network: Kiwi Server on it joins as a controller, with an invite link shown "
-                  "next. Only with a group that opens the admin pages: the control page is one.")
+MANAGE_INFO_PHONE = ("May manage the network: the Kiwi app on it joins as controller, with machines, devices and "
+                     "settings on the phone. Only with a group that opens the admin services: the control page is one. "
+                     "On automatically for such a group.")
+MANAGE_INFO_PC = ("May manage the network: the Kiwi Server app on it joins as controller, with a controller invite "
+                  "shown next. Only with a group that opens the admin services: the control page is one.")
 TRAFFIC = "Traffic through the VPN"
-TRAFFIC_CHOICES = (("everything", "Everything"), ("network", "Only the network"))
-TRAFFIC_INFO = ("Everything: the Internet too, through a master. Only the network: its machines, services and "
-                "names go through the VPN, and its own Internet stays as it is: for a laptop at home that keeps "
-                "its own Internet.")
+TRAFFIC_CHOICES = (("everything", "Full tunnel"), ("network", "Split tunnel"))
+TRAFFIC_INFO = ("Full tunnel: all its traffic, the Internet too, goes through the VPN and exits at a master. Split "
+                "tunnel: only the network's machines, services and names go through the VPN, and its own Internet "
+                "stays as it is: for a laptop at home that keeps its own Internet.")
 
 # what a person does with a QR code (the owner, 8 Dec 2026: Kiwi carries the phone's VPN; the WireGuard
 # app only for what has no Kiwi)
-KIWI_JOIN = "Open Kiwi on the phone, Run a network, and scan this."
-KIWI_VPN = ("Open Kiwi on the phone: More → VPN (or VPN on its start screen), Scan a device's QR code, "
+KIWI_JOIN = "Open the Kiwi app on the phone: Join as controller, and scan this."
+KIWI_VPN = ("Open the Kiwi app on the phone: VPN on its start screen (or More → VPN), Scan a device's QR code, "
             "and scan this.")
-WITHOUT_KIWI = ("A phone or computer without Kiwi (an iPhone, a laptop): the WireGuard app, +, Scan from QR code; "
-                "on a laptop, import the file.")
+WITHOUT_KIWI = ("A phone or PC without the Kiwi app (an iPhone, a laptop): the WireGuard app, +, Scan from QR code; "
+                "on a laptop, import the WireGuard config.")
 
 # Android's own VPN settings, in Android's words: Kiwi keeps its VPN on by itself (kiwi-app#58), so blocking is not
 # asked for; what it costs is said
-ANDROID_VPN = ("Kiwi keeps its VPN on by itself. Android's own Always-on VPN and Block connections without VPN are not "
+ANDROID_VPN = ("The Kiwi app keeps its VPN on automatically. Android's own Always-on VPN and Block connections without VPN are not "
                "needed: with Block connections without VPN the phone has no network at all while the VPN is down.")
 
 # a phone's name is its name as a controller too: that name's rule
@@ -80,7 +80,7 @@ def bootstrap_name(name):
 
 def traffic_split(traffic):
     """"network" -> only the network through the VPN (a split config); anything else: everything."""
-    return str(traffic or "").strip().lower() in ("network", "split", "only the network")
+    return str(traffic or "").strip().lower() in ("network", "split", "split tunnel", "only the network")
 
 
 def traffic_default(kind):
@@ -119,9 +119,9 @@ def manage_refused(choices, group):
     if not choices or (got is not None and got["admin"] is True):
         return ""
     if got is not None and got["admin"] is None:
-        return ("whether the group %s opens the admin pages could not be read (Access rules): a controller needs a group "
+        return ("whether the group %s opens the admin services could not be read (Access rules): a controller needs a group "
                 "that does, so it is not made now" % group)
-    return ("the group %s does not open the admin pages, and the control page is one: a controller could not reach it "
+    return ("the group %s does not open the admin services, and the control page is one: a controller could not reach it "
             "over the VPN. Pick a group that opens them, or change %s under Access rules"
             % (group or "(none)", group or "it"))
 

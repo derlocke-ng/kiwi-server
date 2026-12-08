@@ -8,15 +8,15 @@ server), `board` (an Armbian image made for it), `router` (its script run on it,
 once), `desktop` (a person's computer)."""
 
 KINDS = (
-    ("home", "A machine at home", "A PC or a small server in your house"),
-    ("rented", "A rented server", "At a hoster: netcup or another"),
-    ("board", "A board", "An Odroid, a Rock Pi and the like"),
-    ("desktop", "A desktop", "A person's computer: desktop or laptop"),
-    ("router", "A router", "An OpenWrt router: your LAN onto the VPN"),
+    ("home", "Node", "A PC or a small server at a site: at home, at an office"),
+    ("rented", "Master", "A rented server at a hosting provider (netcup or another); a second one: a standby master"),
+    ("board", "Board", "A node on an Odroid, a Rock Pi and the like"),
+    ("desktop", "Desktop", "A person's PC or laptop with Kiwi Agent"),
+    ("router", "Router", "An OpenWrt router: your LAN onto the VPN"),
 )
 
 # a word for each step's question
-ASK = {"kind": "What is it?", "way": "How does it get its system?", "what": "What it does, and its name"}
+ASK = {"kind": "Kind", "way": "Install method", "what": "Preset and name"}
 
 
 def ways(kind, alone=False, master=""):
@@ -25,41 +25,41 @@ def ways(kind, alone=False, master=""):
     if kind == "home":
         return [
             dict(key="stick", title="It runs the starter stick", form="stick",
-                 text="Its screen shows an address and a setup code: it is taken in and set up from here."),
+                 text="Its screen shows its IP address and a setup code: it is adopted and set up from here."),
             dict(key="media", title="Install media made here", form="media",
                  text="A file for a USB stick, made here; the machine installs itself from it."),
             dict(key="debian", title="It runs Debian already", form="debian",
-                 text="Taken over as it is: its login and password, given once, let the network's key in; "
+                 text="Adopted as it is: its user name and password, given once, put the network's SSH key on it; "
                       "the password is kept nowhere."),
-            dict(key="bare", title="Only its system, a role later", form="bare",
-                 text="A bare machine: its system and nothing else yet; its role later, in its settings."),
+            dict(key="bare", title="Only its OS, a role later", form="bare",
+                 text="A bare machine: its operating system and nothing else yet; its role later, in its settings."),
         ]
     if kind == "rented":
         if alone:
             return [
                 dict(key="netcup", title="A server at netcup", form="master",
-                     text="Sign in at netcup, pick the server; it is installed for you (everything on it is erased)."),
-                dict(key="elsewhere", title="A server at another hoster", form="master",
-                     text="Its install media are made here; you upload them at your hoster as an ISO."),
+                     text="Log in at netcup, pick the server; it is installed for you (everything on it is erased)."),
+                dict(key="elsewhere", title="A server at another hosting provider", form="master",
+                     text="Its install media are made here; you upload them at your hosting provider as an ISO."),
             ]
-        return [dict(key="standby", title="A second rented server", form="standby",
-                     text="It stands by for your master%s and takes over when the master is gone; its install media "
-                          "are made here." % (" (%s)" % master if master else ""))]
+        return [dict(key="standby", title="Standby master", form="standby",
+                     text="A second rented server: failover for your master%s, it takes over when the master is gone; its "
+                          "install media are made here." % (" (%s)" % master if master else ""))]
     if kind == "board":
         return [
-            dict(key="image", title="An image made for it", form="board",
-                 text="Armbian for the board, with the network in it, made here; you write it to its card."),
+            dict(key="image", title="A disk image made for it", form="board",
+                 text="Armbian for the board, with the network in it, made here; you write it to its SD card."),
             dict(key="debian", title="It runs Armbian or Debian already", form="debian",
-                 text="Taken over as it is: its login and password, given once, let the network's key in; "
+                 text="Adopted as it is: its user name and password, given once, put the network's SSH key on it; "
                       "the password is kept nowhere."),
         ]
     if kind == "desktop":
         return [dict(key="desktop", title="A desktop", form="desktop",
-                     text="Added here; then a one-time command on it, or install media that join by themselves.")]
+                     text="Added here; then its enrolment code for Kiwi Agent, or install media that enrol it by themselves.")]
     if kind == "router":
         return [dict(key="openwrt", title="An OpenWrt router", form="router",
-                     text="Its LAN onto your VPN: its address and root password, given once and kept nowhere; it gets "
-                          "its place on the VPN and its script is run there for you.")]
+                     text="Its LAN onto your VPN: its IP address and root password, given once and kept nowhere; it goes "
+                          "onto the VPN and its script is run there for you.")]
     return []
 
 
@@ -69,8 +69,8 @@ def way(kind, key, alone=False, master=""):
 
 
 # the parts, grouped by what they are for, in the order one looks for them (the app's Settings, Add a part)
-GROUPS = (("productivity", "For people"), ("storage", "Files and backups"), ("network", "Network"),
-          ("security", "Safety"), ("gaming", "Games"), ("core", "The network's own"), ("system", "System"))
+GROUPS = (("productivity", "Productivity"), ("storage", "Storage"), ("network", "Network"),
+          ("security", "Security"), ("gaming", "Gaming"), ("core", "Core"), ("system", "System"))
 IMPLIED = ("vpn-client",)          # every machine on the VPN has it: not a choice
 
 

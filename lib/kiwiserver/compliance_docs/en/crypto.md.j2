@@ -35,30 +35,30 @@ applies to you: {{ w.BLANK }}
 | Disks | {{ encrypted|names("and") }} | LUKS2 as cryptsetup formats it by default: AES-256 in XTS mode (aes-xts-plain64, a 512-bit key); keys from passwords with Argon2id. The values each machine really has: {{ w.BLANK }} | XTS-AES is listed for disk encryption. |
 {% endif %}
 {% if f.ring_machines %}
-| Opening disks at start (rings) | Tang on {{ f.ring_machines|names("and") }}; Clevis on the machines it opens | Tang's keys: ECMR exchange and ES512 signatures on P-521 | P-521 is listed. |
+| NBDE: unlocking disks at start | Tang servers on {{ f.ring_machines|names("and") }}; Clevis on the machines it opens | Tang's keys: ECMR exchange and ES512 signatures on P-521 | P-521 is listed. |
 {% endif %}
 {% if f.netcopy.store %}
-| The network's secret store and its copies | the computers that manage the network{{ ", the control node" if f.control }} | age: X25519, HKDF-SHA-256, ChaCha20-Poly1305, HMAC-SHA-256{{ ". The control node's key comes from its password through scrypt (N = 2^16, r = 8, p = 1)" if f.control }} | X25519 and ChaCha20-Poly1305 are not listed; nor is scrypt (Argon2id is). |
+| The network's secret store and its network backups | the controllers{{ ", the control node" if f.control }} | age: X25519, HKDF-SHA-256, ChaCha20-Poly1305, HMAC-SHA-256{{ ". The control node's key comes from its password through scrypt (N = 2^16, r = 8, p = 1)" if f.control }} | X25519 and ChaCha20-Poly1305 are not listed; nor is scrypt (Argon2id is). |
 {% if f.netcopy.signed %}
-| Signature of a copy of the network | wherever a copy is made | HMAC-SHA-256, with a key derived from the recovery key | Listed. |
+| Signature of a network backup | wherever a network backup is made | HMAC-SHA-256, with a key derived from the recovery key | Listed. |
 {% else %}
-| Signature of a copy of the network | none yet: the store has no signing key | – | **Gap** |
+| Signature of a network backup | none yet: the store has no signing key | – | **Gap** |
 {% endif %}
 {% else %}
-| The network's keys | the computer that manages the network | none: plain files in the network's folder | **Gap** |
-| Copies of the network | wherever a copy is made | openssl: AES-256 in CBC mode, the key from a passphrase with PBKDF2 (HMAC-SHA-256, 600,000 rounds); not signed | AES-256 is listed. The key derivation: {{ w.BLANK }} |
+| The network's secrets | the controller | none: plain files in the network's folder | **Gap** |
+| Network backups | wherever a network backup is made | openssl: AES-256 in CBC mode, the key from a passphrase with PBKDF2 (HMAC-SHA-256, 600,000 rounds); not signed | AES-256 is listed. The key derivation: {{ w.BLANK }} |
 {% endif %}
 {% if backed %}
 | Backups | {{ backed|names("and") }} | restic: AES-256 in CTR mode, Poly1305-AES for integrity, the key from the password through scrypt | AES-256 is listed; Poly1305 and scrypt are not. |
 {% endif %}
 {% if offsite %}
-| The copy at another place | {{ offsite|names("and") }} | rclone crypt, on top of restic's: XSalsa20-Poly1305 for contents, AES-256 (EME) for names, the key through scrypt | Not listed. |
+| The offsite copy | {{ offsite|names("and") }} | rclone crypt, on top of restic's: XSalsa20-Poly1305 for contents, AES-256 (EME) for names, the key through scrypt | Not listed. |
 {% endif %}
 | Generated passwords | every machine | HMAC-SHA-256 of a seed of 32 random bytes | Listed. |
-| The machines' reports | every machine with an agent | signed with HMAC-SHA-256, sent over HTTPS | Listed. |
+| The machines' reports | every machine with a machine agent | signed with HMAC-SHA-256, sent over HTTPS | Listed. |
 | SSH | every machine | kiwi-server makes Ed25519 keys; admin keys as given ({% for k, n in f.ssh.kinds|dictsort %}{{ n }} × {{ k }}{{ ", " if not loop.last }}{% else %}none{% endfor %}); OpenSSH's defaults for the connection | Check against TR-02102-4: {{ w.BLANK }} |
 {% if f.onion %}
-| Hidden services (Tor) | {{ f.onion|names("and") }} | Tor's v3 onion services: Ed25519, X25519, AES-128 in CTR mode | X25519 is not listed. |
+| Onion services (Tor) | {{ f.onion|names("and") }} | Tor's v3 onion services: Ed25519, X25519, AES-128 in CTR mode | X25519 is not listed. |
 {% endif %}
 
 ## Keys and who holds them
@@ -66,23 +66,23 @@ applies to you: {{ w.BLANK }}
 | Key | Where it is | Who can use it |
 |---|---|---|
 {% if f.netcopy.store %}
-| The recovery key | where the operator keeps it: {{ w.BLANK }} | whoever holds it: it opens the secret store and every copy of the network |
+| The recovery key | where the admin keeps it: {{ w.BLANK }} | whoever holds it: it opens the secret store and every network backup |
 {% else %}
-| The passphrase of the copies | where the operator keeps it: {{ w.BLANK }} | whoever holds it: it opens every copy of the network |
+| The backup passphrase | where the admin keeps it: {{ w.BLANK }} | whoever holds it: it opens every network backup |
 {% endif %}
-| The seed (32 random bytes) | {{ "in the secret store" if f.netcopy.store else "in the network's folder, not encrypted" }} | the computers that manage the network; every generated password comes from it |
+| The seed (32 random bytes) | {{ "in the secret store" if f.netcopy.store else "in the network's folder, not encrypted" }} | the controllers; every generated password comes from it |
 | The certificate authority's key | {{ "in the secret store" if f.netcopy.store else "in the network's folder, not encrypted" }} | the same |
 {% if encrypted %}
-| Each machine's disk key | {{ "in the secret store" if f.netcopy.store else "in the network's folder, not encrypted" }}, and in the machine's LUKS header | the same; the rings open a disk without it |
+| Each machine's LUKS password | {{ "in the secret store" if f.netcopy.store else "in the network's folder, not encrypted" }}, and in the machine's LUKS header | the same; its Tang servers unlock a disk without it |
 {% endif %}
 {% if f.ring_machines %}
-| The rings' keys | on {{ f.ring_machines|names("and") }}, and in their backups{{ ". The disk of " ~ f.ring_plain|names("and") ~ " is not encrypted" if f.ring_plain }} | the ring's machine |
+| The Tang keys | on {{ f.ring_machines|names("and") }}, and in their backups{{ ". The disk of " ~ f.ring_plain|names("and") ~ " is not encrypted" if f.ring_plain }} | the Tang server's machine |
 {% endif %}
 | A machine's own keys (SSH host key, WireGuard key, its report key) | on that machine's disk | that machine |
 
-Keys are replaced on request, on the control page under *Controllers* and in the app: the keys
-that open the machines, the generated secrets inside the services, and the rings' keys. How
-often they are replaced: {{ w.OPEN }}
+Keys are rotated on request, on the control page under *Controllers* and in Kiwi Server: the SSH keys
+that open the machines, the service secrets, and the Tang keys. How
+often they are rotated: {{ w.OPEN }}
 
 ## Post-quantum
 

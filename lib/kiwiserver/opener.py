@@ -97,7 +97,7 @@ def after_apply(host, tgt, servers, runner=None):
             return
         targets, known = p
         if not known:
-            util.warn("%s: no boot-system host key on record yet for the machines it opens: it opens them after their "
+            util.warn("%s: no SSH host key of their initramfs on record yet for the machines it opens: it opens them after their "
                       "next apply" % host.name)
         key = util.read_text(unlock.opener_key(host.fleet, host.name))
         script = INSTALL % {"dir": DIR, "known": known, "targets": targets, "path": SCRIPT_PATH, "script": SCRIPT,

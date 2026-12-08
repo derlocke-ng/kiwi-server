@@ -39,16 +39,16 @@ MACHINES = [
      facts(0.1, 2, (4, 1.1), [("/var", 480, 395)], 6, 6 * 3600)),
     ("quince", "node", ["vpn-client", "reverse-proxy", "vault", "gateway", "backup"], ["vault"], "warn",
      [{"level": "warn", "text": "Its last backup is 3 days old.", "key": "backup-old",
-       "hint": "Backups: Save now at this machine, and look whether the backup machine answers.",
+       "hint": "Backups: Back up now at this machine, and check whether its backup server answers.",
        "actions": [{"label": "Backups", "page": "/backups", "app": "backups"}]}], facts(0.4, 2, (4, 3.5), [("/var", 60, 51)], 5, 3 * 86400 + 4000)),
     ("medlar", "node", ["vpn-client", "reverse-proxy", "git", "onion", "tang"], ["git"], "down",
-     [{"level": "bad", "text": "It does not answer.", "key": "unreachable",       # (with its button, as the real look says it)
+     [{"level": "bad", "text": "Unreachable.", "key": "unreachable",       # (with its button, as the real look says it)
        "actions": [{"label": "Recovery", "page": "/recovery", "app": "recovery"}]}], {}),
     ("kumquat", "node", ["vpn-client", "reverse-proxy", "backup"], [], "ok", [],
      facts(0.2, 2, (2, 0.9), [("/var", 40, 12)], 3, 4 * 3600)),
     ("lime", "node", ["vpn-client", "dns", "reverse-proxy", "gateway", "tang", "backup"], ["pihole"], "warn",
      [{"level": "warn", "text": "the disk is not encrypted: whoever takes it can read everything on it", "key": "disk-plain",
-       "hint": "Install it again with encryption when it suits you, or leave this warning out in its settings."}],
+       "hint": "Rebuild it with encryption when it suits you, or mute this warning in its settings."}],
      facts(0.05, 4, (2, 0.7), [("/var", 29, 9)], 5, 8 * 3600)),
     # off on purpose (on_demand): `status` says asleep, with no problem. The app had no word for
     # that state and its look at every machine stopped on it (1 Dec 2026)
@@ -159,6 +159,28 @@ def page_clients(machine):
         "laptop": "box 1a2b3c4d5e6f7a8b\nos Debian GNU/Linux 13 (trixie)\nhostname laptop\ncrypt 1\nclevis 1\nupdates 0\nagent 1\n",
     }
     return {n: ({"kind": "managed"} if n == "laptop" else {}) for n in said}, said, box
+
+
+def nbde():
+    """The NBDE page's rows, as `kiwi-server unlock --porcelain` gives them: which Tang servers unlock which
+    machine's disk (made up: three Tang servers on nodes, a RAM master, a node without encryption)."""
+    from kiwiserver import unlock
+    tang = lambda ring, server, path="the LAN": {"ring": ring, "server": server, "path": path}   # noqa: E731
+    rows = [
+        dict(name="sorbet", way="in RAM", rings=[], needs=[], power_cut=""),
+        dict(name="papaya", way="by itself", rings=[tang("lychee-tang", "lychee"), tang("lime-tang", "lime")], threshold=1,
+             needs=[], power_cut="opens", switch="papaya-own", switch_on=True, switch_server="lychee", window=5),
+        dict(name="lychee", way="by itself", rings=[tang("lime-tang", "lime"), tang("medlar-tang", "medlar")], threshold=2,
+             needs=[], power_cut="opens"),
+        dict(name="quince", way="by itself", rings=[tang("lychee-tang", "lychee", "the VPN")], threshold=1, needs=["lychee"],
+             power_cut="waits", switch="quince-own", switch_on=False, switch_server="lime", window=10),
+        dict(name="lime", way="not encrypted", rings=[], needs=[], power_cut=""),
+    ]
+    for r in rows:
+        r.setdefault("auto", True)
+        r["line"] = unlock.line(r)
+        r["attention"] = r["power_cut"] == "waits" and r.get("auto", True) and bool(r["rings"])
+    return rows
 
 
 def move_plan(part, src, dst):

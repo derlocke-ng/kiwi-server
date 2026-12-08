@@ -64,7 +64,7 @@ class WgEasy:
         self._call("POST", "/api/wireguard/client", {"name": name})
         c = self.client(name)
         if c is None:
-            raise KiwiError("wg-easy created the client %r but does not list it" % name)
+            raise KiwiError("wg-easy made %r but does not list it" % name)
         return c
 
     def delete(self, client_id):
@@ -188,7 +188,7 @@ def own_key(config_text):
     return iface is not None and [v for k, v in iface if k == "PrivateKey"] == [""]
 
 
-OWN_KEY = "%s made its own key; its config is on the phone."
+OWN_KEY = "%s made its own WireGuard key; its WireGuard config is on the phone."
 
 
 def join_configs(parts):
@@ -210,7 +210,7 @@ def join_configs(parts):
         if key is None:
             key = k
         elif k != key:
-            raise KiwiError("the masters gave the device different keys")
+            raise KiwiError("the masters gave the device different WireGuard keys")
         net = ipaddress.ip_network(mesh, strict=False)
         for n, v in iface:
             if n == "Address":
@@ -256,7 +256,7 @@ def exit_first(config_text, meshes, first):
     for p in peers[1:]:
         got = allowed(p)
         if len(got) != 1:
-            raise KiwiError("a peer after the first that carries more than its master's range: not a config join_configs made")
+            raise KiwiError("a peer after the first that carries more than its master's VPN subnet: not a config join_configs made")
         of[id(p)] = ipaddress.ip_network(got[0], strict=False)
     left = [n for n in nets if n not in of.values()]
     if len(left) != 1 or want not in nets:

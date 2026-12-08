@@ -61,11 +61,11 @@ def folder(host, role, bundle, version, whole=None):
     out["stack.sh"] = (rolesmod.stack_manifest(host, role, version, bundle).encode(), 0o644)
     for rel, got in (whole or {}).items():
         if rel in out and out[rel][0] != got[0]:
-            raise KiwiError("%s: its stack has a file %r, which is the role's place in its pieces" % (host.name, rel))
+            raise KiwiError("%s: its Compose project has a file %r, which is the role's place in its bundle" % (host.name, rel))
         out[rel] = got
     for rel in out:
         if rel.startswith("/") or ".." in rel.split("/"):
-            raise KiwiError("%s: %r is not a path inside its stack's folder" % (host.name, rel))
+            raise KiwiError("%s: %r is not a path inside its Compose project's folder" % (host.name, rel))
     return out
 
 

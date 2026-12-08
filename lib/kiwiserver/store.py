@@ -128,7 +128,7 @@ def pq_possible():
 
 
 def too_old_to_move():
-    return ("combined keys need age 1.3 or later, and this computer's age (%s) knows only classic ones: %s (a "
+    return ("hybrid keys need age 1.3 or later, and this controller's age (%s) knows only classic ones: %s (a "
             "container image with a newer age; it needs podman or docker), or install age 1.3 or later. Nothing changed"
             % (age_version(), TOOLCHAIN_BUILD))
 
@@ -162,7 +162,7 @@ def makes_pq():
 
 
 def too_old():
-    return ("these keys are post-quantum, and this computer's age (%s) knows only classic ones: %s (a container image "
+    return ("these keys are hybrid (classical and post-quantum combined), and this controller's age (%s) knows only classic ones: %s (a container image "
             "with a newer age, used by itself from then on; it needs podman or docker), or install age 1.3 or later"
             % (age_version(), TOOLCHAIN_BUILD))
 
@@ -241,10 +241,10 @@ def kind_error(public, store_pq):
     if is_pq(public) == bool(store_pq):
         return None
     if store_pq:
-        return ("that key is classic and this store's keys are post-quantum (age encrypts for one kind only): "
-                "on that computer, update kiwi-server, then join again")
-    return ("that key is post-quantum and this store's keys are classic (age encrypts for one kind only): join again "
-            "from that computer with this kiwi-server, which makes a key of the store's kind")
+        return ("that key is classic and this secret store's keys are hybrid (age encrypts for one kind only): "
+                "on that controller, update kiwi-server, then join again")
+    return ("that key is hybrid and this secret store's keys are classic (age encrypts for one kind only): join again "
+            "from that controller with this kiwi-server, which makes a key of the secret store's kind")
 
 
 def keygen(pq=False):
@@ -369,11 +369,11 @@ def extract(data, target):
     with tarfile.open(fileobj=io.BytesIO(data), mode="r") as tar:
         for m in tar.getmembers():
             if os.path.isabs(m.name) or ".." in m.name.split("/"):
-                raise KiwiError("the store holds a path that is not allowed: %s" % m.name)
+                raise KiwiError("the secret store holds a path that is not allowed: %s" % m.name)
             dest = os.path.join(target, m.name)
             if os.path.commonpath([root, os.path.realpath(os.path.dirname(dest))]) != root or (
                     os.path.islink(dest) and not m.issym()):
-                raise KiwiError("the store holds a path that leaves it through a link: %s" % m.name)
+                raise KiwiError("the secret store holds a path that leaves it through a link: %s" % m.name)
             if m.isdir():
                 os.makedirs(dest, mode=0o700, exist_ok=True)
             elif m.issym():
@@ -385,7 +385,7 @@ def extract(data, target):
                     shutil.copyfileobj(tar.extractfile(m), out)
                 os.chmod(dest, m.mode & 0o777)
             else:
-                raise KiwiError("the store holds something that is not a file: %s" % m.name)
+                raise KiwiError("the secret store holds something that is not a file: %s" % m.name)
 
 
 def keyring_put(store_id, secret):
@@ -486,18 +486,18 @@ class Store:
                 os.chmod(tmp, 0o644)
                 util.settle(tmp, self.recipients)
             if "incompatible recipients" in str(e):
-                raise KiwiError("this store's keys and the new one are of two kinds (post-quantum and classic), and age "
+                raise KiwiError("this secret store's keys and the new one are of two kinds (hybrid and classic), and age "
                                 "does not encrypt for both at once: nothing was changed")
             raise
 
     @staticmethod
     def _ways_text(ways, store_id):
-        lines = ["# who can open secrets.age: one public key per way of unlocking it", "# store: %s" % store_id]
+        lines = ["# who can open secrets.age: one public key per way of opening it", "# store: %s" % store_id]
         for name, key in ways:
             note = "its secret key is in the keyring" if name == "desktop" else (
                 "kept by the owner" if name == "recovery" else
                 "the control node's password makes its secret key" if name == "control" else
-                "its secret key is in that computer's keyring")
+                "its secret key is in that controller's keyring")
             lines += ["# %s (%s)" % (name, note), key]
         return "\n".join(lines) + "\n"
 
@@ -511,7 +511,7 @@ class Store:
     def _reencrypt(self):
         """For the keys now listed: from the open tree, after making sure nobody saved over it."""
         if not self.is_open():
-            raise util.NamedError("store-locked", "the store is locked: kiwi-server secrets unlock first")
+            raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first")
         self._unchanged_on_disk()
         data = snapshot(self._tree())
         self._encrypt(data)
@@ -524,16 +524,16 @@ class Store:
         other kind is from before the store moved to combined keys, opens nothing new and is replaced."""
         held = keyring_get(self.store_id())
         if held and held_pq(held) == self.pq():
-            raise KiwiError("this computer's keyring already holds a key for this store: it can open it, or joined before "
-                            "and waits for `kiwi-server secrets add` on another computer")
+            raise KiwiError("this controller's keyring already holds a controller key for this secret store: it can open it, or joined before "
+                            "and waits for `kiwi-server secrets add` on another controller")
         secret, public = keygen(self.pq())
         if not keyring_put(self.store_id(), secret):
-            raise KiwiError("no keyring took the key (secret-tool): a computer without one opens the store with its recovery key")
+            raise KiwiError("no keyring took the controller key (secret-tool): a controller without one opens the secret store with its recovery key")
         return public
 
     def add(self, name, public):
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", name or ""):
-            raise KiwiError("a name for the computer: lowercase letters, digits and dashes, e.g. laptop")
+            raise KiwiError("a name for the controller: lowercase letters, digits and hyphens, e.g. laptop")
         if not is_public(public):
             raise KiwiError("%r is not an age public key (age1…, as `kiwi-server secrets join` prints it)" % str(public)[:30])
         other = kind_error(public, self.pq())
@@ -541,9 +541,9 @@ class Store:
             raise KindError(other)
         ways = self.ways()
         if any(n == name for n, _k in ways):
-            raise KiwiError("%s can open the store already" % name)
+            raise KiwiError("%s can open the secret store already" % name)
         if any(k == public for _n, k in ways):
-            raise KiwiError("that key opens the store already, as %s" % next(n for n, k in ways if k == public))
+            raise KiwiError("that controller key opens the secret store already, as %s" % next(n for n, k in ways if k == public))
         sid = self.store_id()
         self._set_ways(ways + [(name, public)], sid)
 
@@ -553,12 +553,12 @@ class Store:
         asked first and must say it was kept (shown and typed back, or written to a file): nothing
         changes before. Returns its secret. Copies made before open with the old key, and only with it."""
         if not self.is_open():
-            raise util.NamedError("store-locked", "the store is locked: kiwi-server secrets unlock first (this computer's key opens it)")
+            raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first (this controller's key opens it)")
         if secret:                  # made before and kept already (the app shows it, then hands it back)
             if not is_identity(secret):
                 raise KiwiError("that is not an age secret key")
             if is_pq(secret) != self.pq():
-                raise KiwiError("this store's keys are %s, and its recovery key must be too: nothing changed" % kind(self.pq()))
+                raise KiwiError("this secret store's keys are %s, and its recovery key must be too: nothing changed" % ("hybrid" if self.pq() else "classic"))
             public = public_of(secret)
             if public == recovery_public(util.read_text(self.recipients)):
                 raise KiwiError("that is the recovery key already")
@@ -584,7 +584,7 @@ class Store:
             raise
         data = snapshot(self._tree())
         if self._decrypt(secret) != data:
-            raise KiwiError("the store did not open with the new recovery key: keep the old one, and say so")
+            raise KiwiError("the secret store did not open with the new recovery key: keep the old one, and say so")
         return secret
 
     @staticmethod
@@ -643,20 +643,20 @@ class Store:
         {"recovery": its secret or None, "dropped": [ways], "old": [files]}."""
         self.recover_move()
         if not self.exists():
-            raise KiwiError("this fleet has no secret store")
+            raise KiwiError("this network has no secret store")
         if not self.is_open():
-            raise util.NamedError("store-locked", "the store is locked: kiwi-server secrets unlock first")
+            raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first")
         if self.pq():
-            raise KiwiError("this store's keys are combined already")
+            raise KiwiError("this secret store's keys are hybrid already")
         if not pq_possible():
             raise AgeTooOld(too_old_to_move())
         ways = self.ways()
         names = [n for n, _k in ways]
         for name in stay:
             if name == "recovery" or name not in names:
-                raise KiwiError("%s is not one of the ways into this store (%s)" % (name, ", ".join(names)))
+                raise KiwiError("%s is not one of the keys that open this secret store (%s)" % (name, ", ".join(names)))
         if self.old_files():
-            raise KiwiError("the files from before an earlier move are still beside the store (%s): delete them first"
+            raise KiwiError("the files from before an earlier rekey are still beside the secret store (%s): delete them first"
                             % ", ".join(self.old_files()))
         new, check = {}, []
         for name, key in stay.items():
@@ -667,7 +667,7 @@ class Store:
             elif is_public(key) and is_pq(key):
                 new[name] = key
             else:
-                raise KiwiError("the new key for %s is not a combined age key" % name)
+                raise KiwiError("the new key for %s is not a hybrid age key" % name)
         recovery = str(recovery or "").strip() or None
         if recovery is None:
             recovery, rec_public = keygen(True)
@@ -676,24 +676,24 @@ class Store:
         elif is_public(recovery) and is_pq(recovery) and copy_key:
             rec_public, recovery = recovery, None
         else:
-            raise KiwiError("the new recovery key is not a combined age key: nothing changed")
+            raise KiwiError("the new recovery key is not a hybrid age key: nothing changed")
         if recovery:
             check.append(recovery)
             copy_key = copy_key_from(recovery)
         if not re.fullmatch(r"[0-9a-f]{64}", str(copy_key or "")):
-            raise KiwiError("the new copy key is not one: nothing changed")
+            raise KiwiError("the new key that signs network backups is not one: nothing changed")
         if rec_public in new.values():
-            raise KiwiError("each way in needs a key of its own: nothing changed")
+            raise KiwiError("each controller and the recovery key need a key of their own: nothing changed")
         if keyfile is not None:
             kpath, knew, kold = keyfile
             if not (is_identity(knew) and is_pq(knew) and os.path.isfile(kpath)):
-                raise KiwiError("the new key for the key file is not a combined age key: nothing changed")
+                raise KiwiError("the new key for the key file is not a hybrid age key: nothing changed")
             text = util.read_text(kpath)
             if not any(line.strip() == str(kold or "").strip() for line in text.splitlines()):
-                raise KiwiError("%s does not hold this computer's key: nothing changed" % kpath)
+                raise KiwiError("%s does not hold this controller's key: nothing changed" % kpath)
             # added, not swapped: the file may serve more than this store (a keys.txt of sops, say)
             text = (text if text.endswith("\n") or not text else text + "\n") + \
-                "# combined key for this store, added by kiwi-server's move (%s)\n%s\n" % (time.strftime("%Y-%m-%d"), knew.strip())
+                "# hybrid key for this secret store, added by kiwi-server's rekey (%s)\n%s\n" % (time.strftime("%Y-%m-%d"), knew.strip())
             keyfile = (os.path.realpath(kpath), text)
         kept = [(n, new[n]) for n, _k in ways if n in new] + [("recovery", rec_public)]
         dropped = [n for n in names if n not in new and n != "recovery"]
@@ -702,7 +702,7 @@ class Store:
         try:
             with util.dir_lock(os.path.join(self.dir, "control")), util.dir_lock(ram):
                 if not self.is_open():          # locked meanwhile: by hand, unused for a while, the screen
-                    raise util.NamedError("store-locked", "the store was locked meanwhile: unlock it, then again")
+                    raise util.NamedError("store-locked", "the secret store was closed meanwhile: open it, then try again")
                 old = self._move(kept, copy_key, check, also or {}, writes or {}, keyring, keyfile, keep_before)
         finally:
             _MOVING.discard(self.dir)
@@ -730,19 +730,19 @@ class Store:
             for leftover in (path + OLD, path + NEW, path + KEPT):
                 if os.path.lexists(leftover) and not (leftover == path + OLD and path == kf):
                     raise KiwiError("%s is in the way: nothing changed" % leftover)
-        j = {"what": "the store moving to combined keys: the files beside it ending in %s are the new ones, those "
+        j = {"what": "the secret store's rekey to hybrid keys: the files beside it ending in %s are the new ones, those "
                      "ending in %s the ones of before" % (NEW, OLD), "phase": "staging", "store": sid,
              "files": [{"path": self._rel(p), "had": os.path.isfile(p)} for p in files],
              "keyring": keyring is not None, "keyfile": kf, "keep_before": bool(keep_before)}
         self._write_journal(j)
         try:
             util.write_bytes(self.recipients + NEW, text.encode(), 0o644)
-            blob = encrypt_bytes(self.recipients + NEW, data, " the store")
+            blob = encrypt_bytes(self.recipients + NEW, data, " the secret store")
             util.write_bytes(self.file + NEW, blob, 0o600)
             for secret in check:                # every new way whose secret is here opens it, before anything moves
                 r = _decrypt(secret, self.file + NEW)
                 if r.returncode != 0 or r.stdout != data:
-                    raise KiwiError("the store did not open with its new keys: nothing changed")
+                    raise KiwiError("the secret store did not open with its new keys: nothing changed")
             for path, plain in also.items():
                 util.write_bytes(path + NEW, encrypt_bytes(self.recipients + NEW, plain, " %s" % os.path.basename(path)), 0o600)
             for path, b in writes.items():
@@ -756,15 +756,15 @@ class Store:
                 util.write_bytes(kf + NEW, keyfile[1].encode(), mode)
             old = [self._rel(p + OLD) for p in files if os.path.isfile(p + OLD)]
             util.write_text(os.path.join(self.dir, OLD_LIST), json.dumps(
-                {"what": "the files as they were before the store moved to combined keys", "files": old}, indent=1) + "\n", 0o600)
+                {"what": "the files as they were before the secret store's rekey to hybrid keys", "files": old}, indent=1) + "\n", 0o600)
             j["phase"] = "staged"
             self._write_journal(j)
             if keyring is not None:             # the key of before stays beside the new one until the end
                 before = keyring_get(sid)
                 if before is not None and not (keyring_put(sid + BEFORE, before) and keyring_get(sid + BEFORE) == before):
-                    raise KiwiError("the keyring did not keep this computer's key of before (secret-tool): nothing changed")
+                    raise KiwiError("the keyring did not keep this controller's key of before (secret-tool): nothing changed")
                 if not (keyring_put(sid, keyring) and keyring_get(sid) == keyring):
-                    raise KiwiError("no keyring took this computer's new key (secret-tool): nothing changed")
+                    raise KiwiError("no keyring took this controller's new key (secret-tool): nothing changed")
             j["phase"] = "swapping"
             self._write_journal(j)
             for path in files + ([kf] if kf else []):
@@ -828,9 +828,9 @@ class Store:
             before = keyring_get(sid + BEFORE)
             # put back, and read back, before its copy goes: else both stay, and the next open tries again
             if before is not None and keyring_get(sid) != before and not (keyring_put(sid, before) and keyring_get(sid) == before):
-                raise util.NamedError("move-undo-key", "the move to combined keys is undone, but this computer's key of "
+                raise util.NamedError("move-undo-key", "the rekey to hybrid keys is undone, but this controller's key of "
                                       "before could not be put back in the keyring (secret-tool): both keys are kept, and "
-                                      "it is put back the next time the store opens with the keyring there")
+                                      "it is put back the next time the secret store opens with the keyring there")
         if os.path.exists(os.path.join(self.dir, OLD_LIST)):
             os.remove(os.path.join(self.dir, OLD_LIST))
         self._drop_before(j)
@@ -850,11 +850,11 @@ class Store:
         """After a move: the key of before goes, or waits for the synced copy's push (keep_before)."""
         if j.get("keep_before"):
             util.write_text(os.path.join(self.dir, PUSH_WAITS), json.dumps(
-                {"what": "the store moved to combined keys here, and the synced copy (a folder, the control node) has "
-                         "not taken it yet: this computer keeps its key of before until it has", "store": j.get("store"),
+                {"what": "the secret store has hybrid keys here now, and the synced network data (a folder, the control node) has "
+                         "not taken them yet: this controller keeps its key of before until it has", "store": j.get("store"),
                  "keyring": j.get("keyring"), "keyfile": j.get("keyfile")}) + "\n", 0o600)
         elif j.get("keyring") and not held_pq(keyring_get(j.get("store") or self.store_id())):
-            util.warn("this computer's new key is not in the keyring as it should be: its key of before stays beside it")
+            util.warn("this controller's new key is not in the keyring as it should be: its key of before stays beside it")
         else:
             self._drop_before(j)
         os.remove(os.path.join(self.dir, JOURNAL))
@@ -935,20 +935,20 @@ class Store:
                     os.remove(self.link)
                     shutil.rmtree(ram, ignore_errors=True)
                 else:
-                    util.warn("what changed in the open store since the move was cut off is still in %s: the store on "
+                    util.warn("what changed in the open secret store since the rekey was cut off is still in %s: the secret store on "
                               "disk has its new keys" % self._tree())
-        util.note("a move to combined keys was cut off: %s" % (
-            "it is finished now, and the store opens with its new keys" if done else
-            "it is undone, and the store keeps its classic keys"))
+        util.note("a rekey to hybrid keys was cut off: %s" % (
+            "it is finished now, and the secret store opens with its new keys" if done else
+            "it is undone, and the secret store keeps its classic keys"))
         return "finished" if done else "undone"
 
     def remove(self, name):
         ways = self.ways()
         keep = [(n, k) for n, k in ways if n != name]
         if len(keep) == len(ways):
-            raise KiwiError("nothing called %s opens the store (%s)" % (name, ", ".join(n for n, _k in ways)))
+            raise KiwiError("nothing called %s opens the secret store (%s)" % (name, ", ".join(n for n, _k in ways)))
         if not keep:
-            raise KiwiError("%s is the last way to open the store" % name)
+            raise KiwiError("%s is the last key that opens the secret store" % name)
         sid = self.store_id()        # kept in the file, so the other computers' keyrings still find it
         self._set_ways(keep, sid)
 
@@ -972,8 +972,8 @@ class Store:
         with open(self.file, "rb") as f:
             now = hashlib.sha256(f.read()).hexdigest()
         if now != opened:
-            raise KiwiError("%s changed on disk since this computer opened it (another computer saved it): "
-                            "nothing is saved over it. Lock, take the other copy, unlock again; what changed here "
+            raise KiwiError("%s changed on disk since this controller opened it (another controller saved it): "
+                            "nothing is saved over it. Close it, take the other controller's network data, open it again; what changed here "
                             "is still in %s until then" % (self.file, self._tree()))
 
     def runtime(self):
@@ -1026,7 +1026,7 @@ class Store:
         return self.exists() and not self.is_open()
 
     def _encrypt(self, data):
-        blob = encrypt_bytes(self.recipients, data, " the store")
+        blob = encrypt_bytes(self.recipients, data, " the secret store")
         tmp = util.tmp_name(self.file)
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "wb") as f:
@@ -1038,7 +1038,7 @@ class Store:
     def _decrypt(self, identity):
         r = _decrypt(identity, self.file)
         if r.returncode != 0:
-            raise KiwiError("that key does not open this store")
+            raise KiwiError("that key does not open this secret store")
         return r.stdout
 
     def private_copy(self, identity):
@@ -1097,7 +1097,7 @@ class Store:
         desktop, recovery = keygen(pq), keygen(pq)
         fd = os.open(self.recipients, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         with os.fdopen(fd, "w") as f:
-            f.write("# who can open secrets.age: one public key per way of unlocking it\n"
+            f.write("# who can open secrets.age: one public key per way of opening it\n"
                     "# desktop (its secret key is in the keyring)\n%s\n# recovery\n%s\n" % (desktop[1], recovery[1]))
         fd = os.open(os.path.join(self.link, COPY_KEY), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:       # the copies' signature, checked with the recovery key
@@ -1107,7 +1107,7 @@ class Store:
             self._encrypt(data)
             for secret, _public in (desktop, recovery):
                 if self._decrypt(secret) != data:
-                    raise KiwiError("the store did not decrypt to what went in; nothing was removed")
+                    raise KiwiError("the secret store did not decrypt to what went in; nothing was removed")
         except KiwiError:
             for leftover in (self.file, self.recipients):
                 if os.path.exists(leftover):
@@ -1129,7 +1129,7 @@ class Store:
         if os.path.islink(self.link):
             os.remove(self.link)
         elif os.path.exists(self.link):
-            raise KiwiError("%s exists and is not the store's link: move it away first" % self.link)
+            raise KiwiError("%s exists and is not the secret store's link: move it away first" % self.link)
         os.symlink(self._tree(), self.link)
 
     def sync(self):
@@ -1173,8 +1173,8 @@ class Store:
         if Store.password_given is not None:
             return Store.password_given
         if not sys.stdin.isatty():
-            raise util.NamedError("key-has-password", "this computer's key has a password: give it (the app asks; in a terminal it is asked)")
-        return getpass.getpass("Password for this computer's key: ")
+            raise util.NamedError("key-has-password", "this controller's key has a password: give it (Kiwi Server asks; in a terminal it is asked)")
+        return getpass.getpass("Password for this controller's key: ")
 
     def identity(self, path=None):
         """The key to open it with: a file named, the keyring, or typed."""
@@ -1271,7 +1271,7 @@ def lock_all():
             Store(d).lock()
             done.append(d)
         except (KiwiError, OSError) as e:
-            util.warn("%s: not locked: %s" % (d, e))
+            util.warn("%s: not closed: %s" % (d, e))
     return done
 
 
@@ -1297,7 +1297,7 @@ def watch_screen(on_lock=lock_all):
     for _ in screen_locked_lines(p.stdout):
         names = on_lock()
         if names:
-            util.say("the screen locked: so are the secret stores of %s" % ", ".join(names))
+            util.say("the screen locked: the secret stores of %s are closed" % ", ".join(names))
 
 
 SCREEN_UNIT = "kiwi-server-screenlock.service"
@@ -1316,7 +1316,7 @@ def screen_watcher(on=True, runner=subprocess.run):
             pass
         return True
     me = shutil.which("kiwi-server") or os.path.abspath(sys.argv[0])
-    text = ("[Unit]\nDescription=kiwi-server: lock the secret stores when the screen locks\n\n"
+    text = ("[Unit]\nDescription=kiwi-server: close the secret stores when the screen locks\n\n"
             "[Service]\nExecStart=%s secrets screen-watch -\nRestart=on-failure\nRestartSec=10\n\n"
             "[Install]\nWantedBy=default.target\n" % me)
     try:
@@ -1353,7 +1353,7 @@ def unwrap(value, password):
     salt, enc, mac = raw[:16], raw[16:-32], raw[-32:]
     k = hashlib.scrypt(str(password).encode(), salt=salt, n=2 ** 15, r=8, p=1, dklen=len(enc) + 32, maxmem=2 ** 26)
     if not hmac.compare_digest(mac, hmac.new(k[len(enc):], salt + enc, hashlib.sha256).digest()):
-        raise util.NamedError("key-password-wrong", "that password does not open this computer's key")
+        raise util.NamedError("key-password-wrong", "that password does not open this controller's key")
     return bytes(a ^ b for a, b in zip(enc, k)).decode()
 
 

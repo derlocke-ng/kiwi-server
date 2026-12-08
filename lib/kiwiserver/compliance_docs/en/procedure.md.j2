@@ -5,11 +5,11 @@
 {{ w.draft(f) }}
 
 The GoBD ask a company to describe how its tax-relevant documents are received, kept and
-found again. This outline holds what the network knows about the parts where such documents
+found again. This outline holds what the network knows about the apps where such documents
 commonly are. The rest is for the company and its tax advisor.
 
 {% if not f.tax %}
-This network has no part where tax-relevant documents commonly are (Paperless, Nextcloud,
+This network has no app where tax-relevant documents commonly are (Paperless, Nextcloud,
 OpenCloud, BTCPay). Where it keeps such documents all the same: {{ w.BLANK }}
 {% endif %}
 
@@ -43,14 +43,14 @@ OpenCloud, BTCPay). Where it keeps such documents all the same: {{ w.BLANK }}
 - **{{ w.DATA[a.part].name }} on {{ a.machine }}:** invoices and payments are made by the shop.
 {% endif %}
 {% endfor %}
-- Logins: {{ ("one account per person (Kanidm); the parts " ~ f.signed_in|names("and") ~ " sign people in with it") if f.accounts and f.signed_in else "each part keeps its own accounts" }}.
+- Logins: {{ ("one account per person (Kanidm); the apps " ~ f.signed_in|names("and") ~ " log people in with it (single sign-on)") if f.accounts and f.signed_in else "each app keeps its own accounts" }}.
 - Who may add, change and delete documents: {{ w.BLANK }}
 - Scanning paper and destroying it afterwards (GoBD Rz. 136 ff.): how, who checks: {{ w.BLANK }}
 
 ## 3. Technical system documentation
 
-- The machines and their parts: {{ files.lists }}. Encryption: {{ files.crypto }}.
-- kiwi-server {{ f.version }} writes the machines' systems and parts. The parts run as
+- The machines and their apps: {{ files.lists }}. Encryption: {{ files.crypto }}.
+- kiwi-server {{ f.version }} writes the machines' operating systems and apps. The apps run as
   containers whose images are pinned by version.
 - The versions in use on the day this is signed: {{ w.BLANK }}
 - Interfaces to other software (accounting, export): {{ w.BLANK }}
@@ -66,7 +66,7 @@ OpenCloud, BTCPay). Where it keeps such documents all the same: {{ w.BLANK }}
 | Control | How |
 |---|---|
 | Who checks that documents are complete and on time | {{ w.BLANK }} |
-| Who may change settings of the parts above | {{ w.BLANK }} |
+| Who may change settings of the apps above | {{ w.BLANK }} |
 | How changes are recorded | {{ w.BLANK }} |
 
 ## 6. Known gaps (Rz. 58, 107–111, 134)
@@ -80,7 +80,7 @@ OpenCloud, BTCPay). Where it keeps such documents all the same: {{ w.BLANK }}
   audit log (`admin_audit`) is off, and end-to-end encryption is on by default. The tax
   office must be able to read the documents. A preset for companies is planned.
 {% endif %}
-- **No archive that cannot be changed.** The backups keep months, not years, and the copy at
+- **No archive that cannot be changed.** The backups keep months, not years, and the offsite copy at
   another place is pruned the same way. Write-once storage for it is planned.
 
 ## 7. Access for the tax office (Rz. 158 ff.)

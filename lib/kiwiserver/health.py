@@ -21,18 +21,18 @@ import urllib.request
 from . import util
 
 # a service by the first part of its name, in the words the pages use
-SERVICES = {"cloud": "Files (Nextcloud)", "vault": "Passwords (Vaultwarden)", "pihole": "Ad blocker (Pi-hole)",
-            "portainer": "Containers (Portainer)", "immich": "Photos (Immich)", "paperless": "Documents (Paperless)",
+SERVICES = {"cloud": "Files (Nextcloud)", "vault": "Passwords (Vaultwarden)", "pihole": "DNS server (Pi-hole)",
+            "portainer": "Portainer", "immich": "Photos (Immich)", "paperless": "Documents (Paperless)",
             "opencloud": "Files (OpenCloud)", "dl": "Downloads (Transmission)", "jd": "Downloads (JDownloader)",
-            "wg": "VPN devices (wg-easy)", "control": "This page", "backup": "Backup store", "cache": "Local cache",
-            "hub": "Hub page", "relay": "Relay", "office": "Office (Collabora)", "git": "Git (Forgejo)", "jabber": "Jabber", "auth": "Authenticator (2FAuth)", "paste": "Pastebin", "ffsync": "Firefox Sync", "xmpp": "Jabber (public)", "pay": "Payments (BTCPay Server)",
+            "wg": "VPN server (wg-easy)", "control": "Control page", "backup": "Backup server", "cache": "Package and image cache",
+            "hub": "Hub", "relay": "Nostr relay", "office": "Office (Collabora)", "git": "Git (Forgejo)", "jabber": "XMPP", "auth": "Authenticator (2FAuth)", "paste": "Pastebin (PrivateBin)", "ffsync": "Firefox Sync", "xmpp": "XMPP (public)", "pay": "BTCPay Server",
             "status": "Status page", "id": "Accounts"}
 # what each service is for, in a few words (the start pages)
 ABOUT = {"cloud": "Your files, calendars and contacts, on every device", "vault": "Passwords, kept and shared safely",
          "immich": "Photos and videos from your phones", "photos": "Photos and videos from your phones",
          "paperless": "Letters and documents, scanned and searchable", "opencloud": "Your files, on every device",
-         "git": "Code and its history (Forgejo)", "jabber": "Chat with anyone on Jabber (XMPP)",
-         "xmpp": "Chat with anyone on Jabber (XMPP)", "paste": "Share a text for a while, encrypted in your browser",
+         "git": "Code and its history (Forgejo)", "jabber": "Chat with anyone over XMPP",
+         "xmpp": "Chat with anyone over XMPP", "paste": "Share a text for a while, encrypted in your browser",
          "id": "Your account for the services here", "pay": "Payments in Bitcoin", "ffsync": "Your Firefox bookmarks and tabs, synced",
          "auth": "The codes of your two-factor logins", "hub": "The hub: apps and spaces", "relay": "A Nostr relay",
          "dl": "Downloads", "jd": "Downloads", "status": "Whether everything works"}
@@ -161,8 +161,8 @@ def update(state, machines, services, happened, now, after=600, acks=None):
         if not m["ok"] and (m["name"] in planned or m.get("need") == "wait"):
             continue                    # went down as it said, or all it runs can wait: not told
         if not m["ok"]:
-            seen["machine:" + m["name"]] = ("machine", "bad", story.get(m["name"]) or "%s does not answer" % m["name"],
-                                            "%s answers again" % m["name"])
+            seen["machine:" + m["name"]] = ("machine", "bad", story.get(m["name"]) or "%s is unreachable" % m["name"],
+                                            "%s is reachable again" % m["name"])
             if m.get("need") == "must":
                 soon["machine:" + m["name"]] = min(after, NEEDED_AFTER)
                 urgent.add("machine:" + m["name"])
@@ -175,8 +175,8 @@ def update(state, machines, services, happened, now, after=600, acks=None):
     down = {m["name"] for m in machines if not m["ok"]}
     for s in services or []:
         if not s["ok"] and s["host"] not in down:        # a machine that is gone takes its services with it: said once
-            seen["service:" + s["site"]] = ("service", "bad", "%s does not answer (%s)" % (label(s["site"]), s["site"]),
-                                            "%s answers again (%s)" % (label(s["site"]), s["site"]))
+            seen["service:" + s["site"]] = ("service", "bad", "%s is unreachable (%s)" % (label(s["site"]), s["site"]),
+                                            "%s is reachable again (%s)" % (label(s["site"]), s["site"]))
     for key, said in seen.items():
         kind, level, text, fine = said[:4]
         first = silent_since.get(key.split(":", 1)[1]) if kind == "machine" else None
@@ -196,7 +196,7 @@ def update(state, machines, services, happened, now, after=600, acks=None):
         elif item.get("emergency") and item["told"] and not item.get("acked") and now - (item.get("last") or item["since"]) >= EMERGENCY_AGAIN:
             item["last"] = now
             events.append({"kind": "wrong", "level": "emergency", "key": key,
-                           "text": "Still, for %s, and nobody said they have it: %s" % (duration(now - item["since"]), text)})
+                           "text": "Still, for %s, and nobody acknowledged it: %s" % (duration(now - item["since"]), text)})
     for key in [k for k in items if k not in seen]:
         if services is None and key.startswith("service:"):
             continue                    # not asked this time: nothing is known about it
@@ -289,20 +289,20 @@ def message(events, network="", ack_url=""):
     name = "Kiwi %s" % network if network else "Kiwi"
     urgent = [e for e in events if e.get("level") == "emergency"]
     if urgent:
-        name += ", emergency"
+        name += ", incident"
     wrong = [e for e in events if e["kind"] != "fine"]
     if len(events) == 1:
         title = "%s: %s" % (name, events[0]["text"])
     elif wrong:
-        title = "%s: %d things need a look" % (name, len(wrong)) if len(wrong) > 1 else "%s: %s" % (name, wrong[0]["text"])
+        title = "%s: %d problems" % (name, len(wrong)) if len(wrong) > 1 else "%s: %s" % (name, wrong[0]["text"])
     else:
-        title = "%s: fine again" % name
-    lines = ["%s %s%s" % ("Fine again:" if e["kind"] == "fine" else "Done by itself:" if e["kind"] == "did" and e["level"] == "warn"
+        title = "%s: OK again" % name
+    lines = ["%s %s%s" % ("OK again:" if e["kind"] == "fine" else "Done automatically:" if e["kind"] == "did" and e["level"] == "warn"
                            else "Wrong:", e["text"], "\n  What to do: " + e["hint"] if e.get("hint") else "") for e in events]
     level = "emergency" if urgent else "bad" if any(e["level"] == "bad" for e in events) else "warn" if wrong else "info"
     if urgent and ack_url:
         lines.append("")
-        lines += ["I have it (%s): %s/ack?key=%s" % (e["key"].split(":", 1)[-1], ack_url.rstrip("/"), e["key"]) for e in urgent if e.get("key")]
+        lines += ["Acknowledge (%s): %s/ack?key=%s" % (e["key"].split(":", 1)[-1], ack_url.rstrip("/"), e["key"]) for e in urgent if e.get("key")]
     return title[:200], "\n".join(lines), level
 
 

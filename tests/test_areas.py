@@ -43,7 +43,7 @@ class AreasTest(unittest.TestCase):
 
     def test_a_machine_in_words(self):
         self.assertEqual(machtable.kind("node"), "Node")
-        self.assertEqual(machtable.kind("master", "sorbet"), "Standby of sorbet")
+        self.assertEqual(machtable.kind("master", "sorbet"), "Standby master of sorbet")
         self.assertEqual(machtable.kind("something-new"), "something-new")
 
 

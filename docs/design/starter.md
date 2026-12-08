@@ -15,7 +15,8 @@ a browser on the phone.
 3. Waits until the machine has installed itself and started again, then opens
    `http://kiwi.local` on the phone, which is on the same Wi-Fi. The machine's screen, if
    it has one, shows that address, its IP address, a setup code and a QR code of the
-   page.
+   page. Kiwi, the Android app, scans that QR code and asks the questions itself
+   ([From Kiwi](#from-kiwi)).
 4. Goes through the first-run setup on the page (the same questions as
    `kiwi-server init`), types the setup code, chooses a password, writes the recovery key
    down.
@@ -128,6 +129,40 @@ it runs on:
   the VPN client's network); a home-only start means deciding what a node is without one,
   and how it moves when a master comes.
 
+## From Kiwi
+
+Kiwi, the Android app, can start a network from the phone with no browser in between. Its
+path:
+
+1. **Scan the QR code on the machine's screen.** It holds
+   `https://<address>/#fp=<43 characters>`: the SHA-256 fingerprint of the page's own
+   certificate, all 32 bytes of it, in base64url without padding (RFC 4648, section 5). The
+   part after `#` never leaves the phone. Kiwi connects to the address and accepts exactly
+   that certificate and no other, so nobody else on the LAN can pose as the machine.
+   The screen shows the first 8 pairs of the same fingerprint for a person who compares it in
+   a browser. Both come from the line `Its page's certificate:` that `serve --https` writes
+   when it makes the certificate at each start, from the certificate file the page then
+   serves. Base64url keeps the QR code at version 4 (19 lines), so on a console of 80 x 24
+   the QR code, the address, the fingerprint and the setup code are the last lines above the
+   login prompt; only the title and the disk's encryption scroll away.
+2. **Ask the questions natively.** `GET /api/setup` gives the first-run setup's questions, with
+   their defaults, conditions (`when`) and help, and whether the setup code is accepted right
+   now.
+3. **A rented master at netcup**: `POST /api/setup/hoster` with the setup code gives a login
+   link and code at the hosting provider; Kiwi opens the link in the browser, then lists the
+   account's servers from `GET /api/setup/hoster/{handle}`.
+4. **Make the network.** Kiwi makes its own controller key first (an age key pair, classic,
+   or hybrid when the person chose hybrid keys) and sends the public half with the
+   answers, the setup code and the control page's password to `POST /api/setup`. The machine
+   makes the network as the page does, with the phone's controller key as the secret store's
+   first, and the network's CA certificate made at once. The answer gives the recovery key
+   to write down, a token for the phone's next requests, and the network's domain, its
+   control page address and its CA certificate.
+
+The routes and their answers are in [control.md](../control.md#from-kiwi). Restoring a
+network from a network backup (`/setup/restore`) stays on the page for now: a JSON route for
+it is planned.
+
 ## Adopting machines, and a lost site
 
 More machines are adopted with the same starter stick: started on the home LAN, a second
@@ -156,10 +191,10 @@ A site that is gone is rebuilt the same way: the starter stick on new hardware, 
 | The starter stick: build, disk choice, console message, mDNS, the starter key | built: `kiwi-server build --starter`, tried in a VM; published with every release since 2.154.0 (`.github/workflows/starter.yml`: SHA256SUMS and a Sigstore signature) |
 | A yes before a disk that holds something is erased (keyboard, or a page) | built (2.104.0), tried in a VM |
 | "This machine" as the first node in the page's first-run setup, and its "Set it up" | built (2.107.0), tried in a VM with a rented master and a hard reset after (2.107.1, `starter-vm.sh first-node`) |
-| The hosting provider's login on the page | built (2.146.0): "Sign in and pick it" in the first-run setup; the login is sealed with the network, so the master's step installs it |
+| The hosting provider's login on the page | built (2.146.0): "Log in and pick it" in the first-run setup; the login is sealed with the network, so the master's step installs it |
 | A network without a master | built (2.149.0, 2.150.0): "No master yet" in the first-run setup, and adding a master later ([no-master.md](no-master.md)) |
 | A waiting machine, adopted from the control page (its IP address and setup code) | built (2.123.0) |
-| Kiwi, the Android app, for this | later: it talks to the control node's API, as the page does |
+| The first-run setup from Kiwi, the Android app | built: `GET`/`POST /api/setup`, the hosting provider's login under `/api/setup/hoster`, the certificate's fingerprint in the QR code; restoring a network from a network backup is planned |
 
 Ideas taken from KIWI NG's self-install images (another project, an OS image builder):
 the disk filter, never reinstalling over itself, stopping on failure, and starting the

@@ -21,14 +21,17 @@ Built in 2.62.0, after the owner found the first version (a code, a command, an 
 step, a pull) far too much:
 
 1. The control page's **Add controller** shows a controller invite: the control node's address
-   and a one-time code after the `#` (a browser never sends that part). Fifteen minutes, once,
-   void after three wrong guesses.
+   and a one-time code after the `#` (a browser never sends that part). Fifteen minutes, once.
+   A wrong code costs its sender a wait and voids nobody's invite (since 8 December 2026;
+   before, three wrong guesses voided it).
 2. In Kiwi Server on the new controller: **Join as controller**, paste. It makes its controller key
    (age, in its keyring), checks the network's CA against the code before sending anything, sends
    the public half, and fetches the network data.
 
 The controller invite is the owner's yes: it was made by someone logged in. There is no waiting
-list. **Remove** takes the controller key out again, re-encrypts the secret store and the fleet
+list. A phone gets its controller invite and its VPN peer in one QR code (8 December 2026,
+[phone-vpn.md](phone-vpn.md#one-qr-code)); several invites can be out at once.
+**Remove** takes the controller key out again, re-encrypts the secret store and the fleet
 file, and (later) opens a rotation (below) for what that controller could read.
 
 The controller keys are the secret store's recipients (`secrets.recipients`), so the list of

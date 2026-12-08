@@ -192,7 +192,7 @@ that, five tabs, the same as on the control page:
 | Area | What it holds |
 |---|---|
 | Services | every machine's services, each opened with a click; onion addresses; *Logins…* |
-| Devices | the devices (phones and laptops) on your VPN, each with its QR code again and *Remove*; *Add device*; *Desktops*: the state of each, and in its row *Update OS*, *Apply profile*, *Enrolment code* and *Remove*; *Add desktop*; *This controller* |
+| Devices | *Add a phone or computer…*; the devices (phones and laptops) on your VPN, each with its QR code again, *Change* and *Remove*; *Desktops*: the state of each, and in its row *Update OS*, *Apply profile*, *Enrolment code* and *Remove*; *Add desktop*; *This controller* |
 | Accounts | the accounts of the people who use the network's services |
 | Access rules | which group of devices and which linked network may reach what: each with what it reaches now, opening to its switches |
 | Linked networks | other networks linked to this one, and what each side opens |
@@ -256,21 +256,32 @@ nothing changes.
 starts.
 
 *Desktops* (on *Devices*) lists the desktops, the people's computers with Kiwi Agent that
-the network looks after ([machines.md](machines.md#peoples-computers)), each with what the
+the network looks after ([machines.md](machines.md#desktops)), each with what the
 control node last heard of it: Reporting or Away, its operating system, its VPN, its disk,
 its updates. A desktop's row opens to what one can do with it: *Update OS* and
-*Apply profile* (jobs Kiwi Agent takes within a minute), *Enrolment code* (a new
-one-time code that Kiwi Agent on it takes to enrol) and *Remove*. *Add desktop* asks for a
-name and whether it gets a VPN peer, and then shows its enrolment code. The code, the
-jobs and the reports go through the control node: without one, the desktops are listed
-by name.
+*Apply profile* (jobs its machine agent takes within a minute), *Enrolment code* (a new
+one-time code that Kiwi Agent on it takes to enrol) and *Remove*. *Add desktop* opens
+*Add a phone or computer* at *PC or laptop*. The code, the jobs and the reports go through
+the control node: without one, the desktops are listed by name.
 
-*Add device* (on *Devices*) asks for a name and a group and shows the QR code and
-the WireGuard config to import. The group offered first is the one a new device
-should get: one without the admin services. *Split tunnel* (only the network
-through the VPN) makes a split config, as `enroll --split` does; the dialog then
-shows the NetworkManager line that keeps the laptop's own names (see
-[Joining the VPN](network.md#joining-the-vpn)).
+*Add a phone or computer…* (on *Devices*, and in the menu's search) asks what the new thing
+is, then only what that kind needs, as the control page does
+([control.md](control.md#add-a-phone-or-computer)):
+
+- *Smartphone*: a name, a *Group* (each with what it may reach) and *Controller* (it may
+  manage the network). With it, the control node makes the phone's one QR code
+  (`kiwi-server control add <fleet> phone <name> --manage`): in Kiwi on the phone,
+  *Join as controller*, scan it. Without it, *Traffic through the VPN* and then the
+  device's QR code and its WireGuard config.
+- *PC or laptop*: *Desktop* and *Managed desktop* ask for a name, a VPN peer, a group and
+  *Traffic through the VPN* (*Split tunnel* first, as before), then show its enrolment
+  code; *Only its VPN* asks the same as a phone and shows its QR code and WireGuard config.
+  As a *Controller* it is made by the control node (`kiwi-server control add`), which checks
+  its group, and Kiwi Server shows its controller invite too.
+
+The group offered first is the one a new device should get: one without the admin services.
+*Traffic through the VPN*, *Split tunnel* (only the network through the VPN) makes a split
+config, as `enroll --split` does (see [Joining the VPN](network.md#joining-the-vpn)).
 
 Kiwi Server writes plain YAML: comments in a hand-written fleet file are not
 kept when it saves.

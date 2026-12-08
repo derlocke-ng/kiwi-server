@@ -312,9 +312,9 @@ unlock its disk. kiwi-server does not suggest it; the Tang port forward is the w
 A device such as a phone or a laptop is on a different Internet connection every day:
 mobile data, a hotel, another VPN around it. Many of those carry smaller packets than a
 home line, and a packet that is too big vanishes without a word: pages open, uploads and
-photo syncs hang. So the config `kiwi-server enroll` (and *Add device* on the control page)
-makes for a device says `MTU = 1280`, which fits everywhere. A machine of the network keeps
-the master's `wg_mtu`: its path is fixed and measured.
+photo syncs hang. So the config `kiwi-server enroll` (and *Add a phone or computer* on the
+control page) makes for a device says `MTU = 1280`, which fits everywhere. A machine of the
+network keeps the master's `wg_mtu`: its path is fixed and measured.
 
 ```bash
 kiwi-server enroll fleet.yaml laptop --mtu 1340      # another size for this one
@@ -373,6 +373,17 @@ network.
 
 A device outside every group reaches everything. The master is always
 reachable: it answers the names.
+
+Known gap: the master itself is reached by every group on every port its VPN
+address listens on, not only on DNS (53). Its admin services are closed to a group
+without the admin switch, but its SSH port and the Tor SOCKS proxy's port (9050) are
+open, and through the Tor SOCKS proxy a group reaches the Internet also when it is kept
+off the Internet through the VPN (`--internet no`). The fix belongs to the master's VPN
+server module (kiwi-modules, `vpn-server`): only DNS for a group that has nothing else
+on the master. Found in review on 8 December 2026; not fixed yet.
+
+A phone's one-time VPN peer is in a group of its own, `kiwi-join`, made when the first
+phone code needs it ([phone-vpn.md](design/phone-vpn.md#the-one-time-vpn-peer)).
 
 ```bash
 kiwi-server access ~/kiwi/fleet.yaml

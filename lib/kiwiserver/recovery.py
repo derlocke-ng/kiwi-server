@@ -578,7 +578,7 @@ def ways_check(fleet, fleet_arg):
         return _check("keys", False, "The network's keys are plain files in its folder, and there is no recovery key.",
                       "Protect, in the app: it puts them in one encrypted file and gives you a recovery key.")
     others = [n for n, _k in st.ways() if n != "recovery"]
-    fix = ("Let a second computer manage it: Computers, Add a computer on the control page, or Join a network in the "
+    fix = ("Let a second computer manage it: Controllers, Add controller on the control page, or Join a network in the "
            "app on that computer. A home server that looks after it (in the app) is a control node.")
     if not others:
         return _check("keys", False, "Only the recovery key opens the network's keys.", fix)
@@ -689,8 +689,8 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
     # a device
     out.append({"id": "device", "title": "A phone or laptop was lost or stolen",
                 "by_itself": "Nothing. It stays on your VPN until you remove it.",
-                "you": "Remove it under Devices. From that moment its key no longer works, even with the WireGuard app "
-                       "still on it. If it also managed the network, do what the next case says too.",
+                "you": "Remove it under Devices. From that moment its key no longer works, even with its config still "
+                       "in Kiwi or the WireGuard app on it. If it also managed the network, do what the next case says too.",
                 "how": [_how("Devices", "kiwi-server enroll %s <device> --remove" % f, "/devices", "device")]})
 
     # a computer that manages the network

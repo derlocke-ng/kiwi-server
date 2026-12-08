@@ -128,6 +128,25 @@ def devices():
     return out
 
 
+def phone_code(name, group=""):
+    """What `kiwi-server control add FLEET phone NAME --manage --porcelain` would say: the phone's one QR code
+    (addone.phone_link) with a made-up invite and a one-time VPN config whose keys are words."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
+    from kiwiserver import addone, qr
+    config = ("[Interface]\nPrivateKey = made-up\nAddress = 10.9.2.9/32\nDNS = 10.9.0.1\n\n[Peer]\nPublicKey = made-up\n"
+              "AllowedIPs = 10.9.0.0/16\nEndpoint = sorbet.example:51820\n")
+    link = addone.phone_link("https://control.papaya.example", "madeupinvitecode0000.1a2b3c4d", name, group, config)
+    return {"kind": "phone", "name": name, "link": link, "qr": qr.svg(link), "until": time.time() + 900, "vpn": True}
+
+
+def invite():
+    """What `kiwi-server control invite FLEET --porcelain` would say: a made-up invite link and its picture."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
+    from kiwiserver import qr
+    link = "https://control.papaya.example/#join=madeupinvitecode0001.1a2b3c4d"
+    return {"link": link, "qr": qr.svg(link)}
+
+
 def page_clients(machine):
     """Three people's computers and what their agents said: a desktop on its own box, a pentest
     system on MACHINE's hardware, a laptop that is away. ({name: block}, {name: report}, MACHINE's box)."""
@@ -410,6 +429,22 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         sys.exit(0)
     if what == "history":
         print(json.dumps(history(sys.argv[3] if len(sys.argv) > 3 else "papaya")))
+        sys.exit(0)
+    if what == "control" and sys.argv[2:3] == ["add"]:     # control add FLEET phone NAME --manage [--group G] --porcelain
+        rest = [x for x in sys.argv[4:] if not x.startswith("--")]
+        group = sys.argv[sys.argv.index("--group") + 1] if "--group" in sys.argv else ""
+        print(json.dumps(phone_code(rest[1] if len(rest) > 1 else "phone", group)))
+        sys.exit(0)
+    if what == "control" and sys.argv[2:3] == ["invites"]:     # control invites FLEET [--withdraw ID] --porcelain
+        now = time.time()
+        out = [{"id": "a1b2c3d4e5f6", "for": "annas-pixel", "by": "admin", "made": now - 120, "expires": now + 780, "phone": True},
+               {"id": "0f9e8d7c6b5a", "for": "work-laptop", "by": "admin", "made": now - 300, "expires": now + 600, "phone": False}]
+        if "--withdraw" in sys.argv:
+            out = [i for i in out if i["id"] != sys.argv[sys.argv.index("--withdraw") + 1]]
+        print(json.dumps({"invites": out}))
+        sys.exit(0)
+    if what == "control" and sys.argv[2:3] == ["invite"]:  # control invite FLEET --porcelain
+        print(json.dumps(invite()))
         sys.exit(0)
     if what == "control" and "activity" in sys.argv:
         print(json.dumps(activity()))

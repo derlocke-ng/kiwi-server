@@ -26,15 +26,16 @@ what it changes.
 **A phone, a tablet, another laptop.** On the VPN these are devices: each has a
 WireGuard config only. On an Android phone, Kiwi carries the phone's VPN: it
 makes the phone's WireGuard key and fetches its config from the control node.
-For a device without Kiwi: in Kiwi Server and on the control page, Devices,
-*Add device*. In a terminal:
+In Kiwi Server and on the control page: *Add a phone or computer*
+([control.md](control.md#add-a-phone-or-computer)). In a terminal:
 
 ```bash
 kiwi-server enroll ~/kiwi/fleet.yaml phone --qr
 ```
 
-Scan the QR code with the WireGuard app on the device. To show the QR code again
-later, or to save it as an image, while the secret store is open
+Scan the QR code in Kiwi on the phone (*More*, *VPN*, *Scan a device's QR code*), or
+with the WireGuard app on a device without Kiwi. To show the QR code again later, or
+to save it as an image, while the secret store is open
 (`kiwi-server secrets unlock`, see [Security](security.md#the-secret-store)):
 
 ```bash

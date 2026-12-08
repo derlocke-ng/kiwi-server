@@ -552,6 +552,9 @@ SCREEN_SH = r"""#!/bin/bash
 # Kiwi Server starter: the address, the setup code and a QR code of the address on the
 # screen (/etc/issue.d and every console). Written again when the address changes or the
 # control container starts anew: the code is read from the log of its current start only.
+# The QR code carries the page certificate's whole SHA-256 after a # (https://ADDR/#fp=<43 characters
+# base64url>, a QR code of version 4: 19 lines): a browser never sends it anywhere, and the Kiwi app
+# trusts exactly that certificate.
 set -u
 ISSUE=@ISSUE@
 UNIT=kn-control.service
@@ -572,16 +575,22 @@ setup_code() {      # from this start of the container only: a code of an earlie
         sed -n 's/.*Its setup code: \([0-9a-f]\{4\}-[0-9a-f]\{4\}\).*/\1/p' | tail -n1
 }
 
-fingerprint() {     # the page's certificate of this start, as a browser shows it (the first 8 pairs)
+fingerprint() {     # the page's certificate of this start: its SHA-256, all 32 pairs, as the control image said it
     local id
     id=$(systemctl show -p InvocationID --value "$UNIT" 2>/dev/null)
     [ -n "$id" ] || return 0
     journalctl -q -o cat "_SYSTEMD_INVOCATION_ID=$id" 2>/dev/null |
-        sed -n "s/.*Its page's certificate: \([0-9A-F:]*\).*/\1/p" | tail -n1 | cut -d: -f1-8
+        sed -n "s/.*Its page's certificate: \([0-9A-F:]*\).*/\1/p" | tail -n1
 }
 
 qr() {  # the control image has kiwi-server's QR encoder; text blocks for a terminal
     podman exec kn-control python3 -c 'import sys; from kiwiserver import qr; print(qr.text_blocks(sys.argv[1]))' "$1" 2>/dev/null
+}
+
+b64url() {  # 64 hex digits -> the 32 bytes in base64url without padding (RFC 4648, section 5): 43 characters
+    local h=$1 esc=
+    while [ -n "$h" ]; do esc+="\\x${h:0:2}"; h=${h:2}; done
+    printf '%b' "$esc" | base64 -w0 | tr '/+' '_-' | tr -d '='
 }
 
 last=
@@ -589,33 +598,41 @@ while :; do
     id=$(systemctl show -p InvocationID --value "$UNIT" 2>/dev/null)
     addr=$(address)
     code=$(setup_code)
-    fp=$(fingerprint)
-    state="$id|$addr|$code|$fp"
+    whole=$(fingerprint)
+    fp=$(printf '%s' "$whole" | cut -d: -f1-8)                  # as a browser shows it: the first 8 pairs
+    hex=$(printf '%s' "$whole" | tr -d : | tr 'A-F' 'a-f')     # all of it, for the QR code
+    state="$id|$addr|$code|$whole"
     if [ "$state" != "$last" ]; then
-        lines=("Kiwi Server")
-        if [ -z "$addr" ]; then
-            lines+=("This machine waits for an address from the router: is the network cable in?")
-        else
-            lines+=("Open https://kiwi.local or https://$addr" "on a phone or computer in this home network.")
-            [ -n "$fp" ] && lines+=("The browser warns once: this machine made its own certificate." \
-                                    "It is the right one when it begins $fp")
+        block=
+        if [ -n "$addr" ] && [ -n "$code" ]; then
+            url="https://$addr/"
+            [ ${#hex} -eq 64 ] && url="https://$addr/#fp=$(b64url "$hex")"
+            block=$(qr "$url") || block=
+            [ -n "$block" ] || state=      # the container is not there yet: try again
         fi
+        # a console of 24 lines (serial, VGA text) shows only the last ones: what the person needs comes
+        # after the QR code, right above the login prompt, every line under 80 characters; what may
+        # scroll away comes first
+        lines=("Kiwi Server")
         if cryptsetup status root >/dev/null 2>&1; then
-            lines+=("This machine's disk is encrypted. Its TPM opens it until a network takes it in.")
+            lines+=("This machine's disk is encrypted. Its TPM opens it until a network adopts it.")
         else
             lines+=("This machine's disk is NOT encrypted: whoever takes the disk can read it.")
         fi
+        [ -n "$block" ] && mapfile -t qrl <<< "$block" && lines+=("${qrl[@]}")
+        if [ -z "$addr" ]; then
+            lines+=("This machine waits for an address from the router: is the network cable in?")
+        elif [ -n "$block" ]; then
+            lines+=("Scan with the Kiwi app, or open https://kiwi.local or https://$addr")
+        else
+            lines+=("Open https://kiwi.local or https://$addr" "on a phone or computer in this home network.")
+        fi
+        [ -n "$addr" ] && [ -n "$fp" ] && lines+=("The browser warns once: the SHA-256 fingerprint begins $fp")
         if [ -n "$code" ]; then
             lines+=("Setup code: $code")
         elif ! systemctl is-active -q "$UNIT"; then
             lines+=("The page is starting (the first start fetches it, a few minutes).")
         fi
-        block=
-        if [ -n "$addr" ] && [ -n "$code" ]; then
-            block=$(qr "https://$addr/") || block=
-            [ -n "$block" ] || state=      # the container is not there yet: try again
-        fi
-        [ -n "$block" ] && mapfile -t qrl <<< "$block" && lines+=("${qrl[@]}")
         show "${lines[@]}"
         last=$state
     fi

@@ -16,7 +16,7 @@ Tang server …); a service is one web address of an app. The control page has t
 | **Machines** | every machine in a table by site, with a filter; *Add machine*; *Update network* |
 | **Services** | every service in one table: its state and its availability over the last 90 days, its response time, its *Exposure* (VPN, Internet, Tor: the badge copies the address), and under its name **Settings** (what kiwi-server sets for it) and **Admin page** (the app's own admin page, for what is inside it) |
 | **A machine** | what it is, how busy and how full it is, what runs on it; Check now, Preview, Apply, each with what it does |
-| **Devices** | the devices on the VPN: phones, tablets, laptops and routers with a WireGuard config only. A phone with Kiwi gets its VPN through Kiwi: Kiwi makes the phone's WireGuard key and fetches its config from the control node. *Add device* gives a device without Kiwi a QR code for the WireGuard app and the config to download; *Split tunnel* sends only the network through the VPN (see [Joining the VPN](network.md#joining-the-vpn)) |
+| **Devices** | the devices on the VPN (phones, tablets, laptops and routers with a WireGuard config only), with *Change* (*Traffic through the VPN*: *Full tunnel*, or *Split tunnel* for only the network, see [Joining the VPN](network.md#joining-the-vpn)) and *Remove*; the desktops that report; *Add a phone or computer* ([below](#add-a-phone-or-computer)). A phone with Kiwi gets its VPN through Kiwi: Kiwi makes the phone's WireGuard key and fetches its config from the control node. A device without Kiwi gets a QR code for the WireGuard app and the config to download |
 | **Accounts** | with the accounts app: sign-up requests to accept or deny, invite codes, the accounts and their reset links, which services use them for single sign-on; XMPP's sign-up page too; [erase a person everywhere](#erase-a-person-everywhere) |
 | **Linked networks** | from Home: what linked networks (other Kiwi networks linked to this one) may reach here, and whether this network uses one of them as its exit to the Internet |
 | **Backups** | when each machine was last backed up and to which repository; *Restore* an app of a machine from a snapshot; *Download network backup*, or *Back up the network now* to the machines |
@@ -105,6 +105,30 @@ choose a password for the page. The page then shows the recovery key once: write
   unencrypted. Still, do the first-run setup at home, not over a network you do not own.
 - A control node that waits for `kiwi-server control push` shows the same page; a push
   from the controller the network was made on takes its place.
+
+### From Kiwi
+
+Kiwi, the Android app, runs the same first-run setup without a browser: it asks the page's
+questions itself and sends the answers as JSON. The page and Kiwi share one code path, so the
+checks, the setup code and its count of wrong tries are the same. The phone's own
+controller key becomes the secret store's first controller key, so the phone is a controller
+and manages the network at once, with no controller invite. These routes answer only while the machine waits for its first run:
+after it, and while another network's control node adopts the machine, they give 409 with
+`error`. None of them needs a login.
+
+| Route | What it does |
+|---|---|
+| `GET /api/setup` | the questions as the page asks them: `steps` (each question with `id`, `label`, `help`, `type`, `options`, `default`, `when`, `advanced`, and `fields` for the machines), `found` (what this machine found: its LAN, its default gateway, the time zone …), `free` (`addresses` that look free, `names` for machines), `starter`, `this_machine` (`{address, name}` on a machine started from the starter stick, else `null`) and `code_state`: `"waiting"`, or `{"locked_until": T}` (seconds since 1970) after five wrong setup codes. Nothing secret is in it |
+| `POST /api/setup` | `{code, answers, password, controller: {name, key}, hoster}` gives `{recovery_key, token, network: {domain, control_url, ca}, error}`. `answers` holds `{question id: answer}` and `nodes: [{preset, address, name, target, disk}]`; without `nodes`, the machines the page starts with. `controller.key` is the phone's age public key. The secret store gets classic keys unless `answers.store_keys` is `combined` (hybrid keys: classical and post-quantum combined), and a controller key of the other kind is refused before anything is made. `recovery_key` is shown this once (`Cache-Control: no-store`, never logged); `token` is a bearer token for that controller, like the one `POST /api/controller/hello` gives, good for ten minutes; `ca` is the network's CA certificate. Once the network is made, the answer is always 200 with `recovery_key`: if the token or the network's details could not be made, that one is `null` and `error` says what to do (log in on the control page with the password); else `error` is empty |
+| `POST /api/setup/hoster` | `{code, hoster}` (`netcup`) gives `{handle, url, user_code, state, error}`: the page's *Log in and pick it*. Kiwi opens `url` in a browser |
+| `GET /api/setup/hoster/{handle}` | how the login at the hosting provider goes: `state` (starting, signing-in, listed, failed), `url`, `user_code`, `error` and `servers: [{id, name, address}]` once listed; 404 for a handle it does not know. To use one, send `answers.provider_server` (its `id`), `answers.master_address` (its address) and `hoster` (the handle) with `POST /api/setup` |
+
+A wrong answer gives 400 with `{error, wrong: {field: why}}`, as `POST /api/settings` does:
+a question's `id`, `nodes.0.address`, `password`, `controller.name`, `controller.key` or `code`.
+A wrong setup code counts with the page's: the fifth from one address gives 429 with
+`locked_until` and `Retry-After`, and so does every try until the first of those five is ten
+minutes old. Kiwi trusts the page's own certificate by its fingerprint: see
+[design/starter.md](design/starter.md#from-kiwi).
 
 ### Then the machines
 
@@ -406,6 +430,49 @@ A stolen disk alone opens nothing; a thief would also need to reach the Tang ser
 on your network, the same trade NBDE makes for your encrypted disks. The control node
 dialog in Kiwi Server offers this as "After a power cut".
 
+## Add a phone or computer
+
+One button on Home and on Devices, **Add a phone or computer**, asks first what the
+new thing is, and then only what that kind needs. Kiwi Server has the same steps
+(Devices, *Add a phone or computer…*), and so has the API (`/api/add`, below).
+
+- **Smartphone.** Its name, its *Group* and *Controller*. A controller may manage the
+  network. Each group says what it may reach, in the words of *Access rules*.
+  *Controller* is ticked by itself for a group that reaches the admin services (the control
+  page is one of them), and only such a group may have it: a phone in another group could
+  not reach the control page over the VPN. When the page cannot read what a group reaches,
+  it makes no controller.
+  - Ticked: the page shows one QR code, and the same as a link, *Open in Kiwi*
+    (`kiwi://…`, for the phone itself). In Kiwi on the phone, *Join as controller*, scan
+    it. It makes the phone a VPN peer and joins it as a controller, in one go and from
+    anywhere. *Traffic through the VPN* is not asked: Kiwi changes it itself. The first
+    code needs a group of its own on the masters and the control node's machine
+    (`kiwi-join`, it reaches only the control page): the page makes it, applies them when
+    nothing else waits there, and asks you to make the code again when that is done. How
+    the one code works: [phone-vpn.md](design/phone-vpn.md#one-qr-code).
+  - Not ticked: *Traffic through the VPN* (*Full tunnel*, or *Split tunnel* for only the
+    network: for a laptop at home that keeps its own Internet), then the device's QR code.
+    In Kiwi on the phone: *More*, *VPN* (or *VPN* on its start screen), *Scan a device's
+    QR code*. A device without Kiwi (an iPhone, a laptop) uses the WireGuard app or the
+    WireGuard config file.
+- **PC or laptop**, then how it is looked after:
+  - *Desktop*: the machine agent on it keeps its VPN, the network's CA certificate, its
+    disk and its OS updates; its person is its admin. Then its enrolment code for *Kiwi
+    Agent*, as under [Desktops](machines.md#desktops). *Traffic through the VPN* starts at
+    *Split tunnel*, as for every desktop.
+  - *Managed desktop*: the same, but the network sets its settings, and its people log in
+    with the network's accounts.
+  - *Only its VPN*: its WireGuard config to import, and nothing else (a device).
+  - A desktop and a computer with only its VPN can also be a *Controller*: its page then
+    shows a controller invite for Kiwi Server on it, as below.
+
+The earlier ways stay: the device and desktop forms are the steps of this flow, and
+**Controllers**, **Add controller** still makes a controller invite for a computer that is
+on the VPN already. Several invites can be out at once. **Controllers**, *Invites out*
+lists them (for whom, made by whom, until when; never a code) with *Revoke*; a revoked
+phone code takes its one-time VPN peer with it. A wrong code costs its sender a wait
+before the next try is looked at; it voids nobody's invite.
+
 ## More controllers
 
 1. On the page: **Controllers**, **Add controller**. Copy the controller invite, a link
@@ -452,6 +519,10 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/devices/{name}` | a device's WireGuard config: `{name, config, split, sum}`. `config` holds its private key; `sum` changes with the config, so Kiwi sees when to fetch it again |
 | `PUT /api/devices/{name}` | `{split}`: a split tunnel (only the network through the device's VPN) or a full tunnel (everything), as *Change* in the Devices area; gives the same as `GET` |
 | `DELETE /api/devices/{name}` | takes a device off the VPN (a lost phone); the master forgets its public key at once |
+| `GET /api/invites` | the controller invites that are out: `{invites: [{id, for, by, made, expires, phone}]}`, never a code; `phone`: a phone's QR code with its one-time VPN peer |
+| `DELETE /api/invites/{id}` | revokes one, as *Revoke* on Controllers |
+| `GET /api/add` | what *Add a phone or computer* offers: `kinds` (phone, pc), `pc_ways` (desktop, managed, vpn), `groups` (`name`, `says`: what the group may reach in the words of *Access rules*, `admin`: it reaches the admin services, `default`), `default_group`, and `vpn` (the network has a master) |
+| `POST /api/add` | adds a phone or computer, as the page's flow: `{kind, name, group, manage, traffic, vpn}` with `kind` one of `phone`, `vpn` (a PC with only its VPN), `desktop`, `managed`; `manage: true` makes it a controller; `traffic` is `everything` (full tunnel) or `network` (split tunnel), and left out each kind's own (a desktop a split tunnel, the others a full tunnel). A phone with `manage: true` gives `{link, app_link, qr, until, vpn}`: its one QR code, and the same as a `kiwi://` link ([phone-vpn.md](design/phone-vpn.md#one-qr-code)). The first one can answer 400 with the reason that the masters take the group `kiwi-join` first. `phone` and `vpn` give `{config, qr, dns_search}` (the private key inside, shown this once); `desktop` and `managed` give `{join_code}`, the enrolment code; `manage: true` on `vpn` or `desktop` adds `{invite, invite_qr}`, the controller invite. `manage` needs a group that reaches the admin services (400 with the reason); a name that is taken gives 409 |
 | `GET /api/settings?host=NAME` | the settings form of a machine, or without `host` of *Settings for every machine*: its groups and fields as the page shows them (`name`, `type`, `label`, `value`, `inherited`, `set`, `options`, `help`); a secret field says only whether it is set |
 | `POST /api/settings` | `{host, values: {field: value}, clear: [secret fields], apply}` gives `{saved, job}`: the same checks as the page, only what changed is written, `""` puts a field back to the defaults, a module list is a list of names; with `apply: true` the machines the change reaches are applied as a job. A wrong value gives 400 with `wrong: {field: why}` |
 | `GET /api/access` | the access rules (who may reach what), as the Access rules area shows them: `master`, `who` (each group and linked network with `kind`, `reach`, `peers`, `internet`, `admin`), `machines` |

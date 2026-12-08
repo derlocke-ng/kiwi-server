@@ -189,7 +189,7 @@ A device is a phone, tablet or laptop on your VPN by a WireGuard config only.
 **By itself.** Nothing. It stays on your VPN until you remove it.
 
 **What you do.** Remove it. From that moment its WireGuard key no longer
-works, even with Kiwi, the Android app, or the WireGuard app still on it.
+works, even with its WireGuard config still in Kiwi or the WireGuard app on it.
 
 - In Kiwi Server: **Devices**, then **Remove** at the device.
 - On the control page: **Devices**, **Remove**.

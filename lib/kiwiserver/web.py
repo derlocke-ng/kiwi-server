@@ -664,7 +664,7 @@ nodes, then your phone{% endif %}.</p>{% endblock %}""",
 {% if carries %}<p class="small" style="margin:-8px 0 0">{{ carries }}.</p>{% endif %}{% endif %}
 {#- what wants a look, as Kiwi Server's: one boxed list, a row each with its dot, what it is, and the buttons on the right -#}
 {% set heed = (gone or []) or (leftover or []) or silent or emergencies or changed or machines|selectattr("engine")|rejectattr("engine.state", "equalto", "current")|list %}
-{% if heed %}<div class="list">
+{% if emergencies %}<span id="emergencies"></span>{% endif %}{% if heed %}<div class="list">
 {% for e in gone %}<div class="row"><span class="dot {{ "warn" if e.kind in ["waiting", "restarted", "unlocked"] else "bad" }}"></span>
 <span class="rt">{{ e.host }}<small>{{ e.text }}.</small>
 {% if e.kind == "waiting" %}<small>Nothing is done yet: a short break is normal.</small>
@@ -679,7 +679,7 @@ did not take it off ({{ x.said }}).{{ info("It is tried again by itself, later e
 {% for s in silent %}<div class="row"><span class="dot bad"></span><span class="rt">{{ s.label }}<small>It does not answer at {{ s.site }}, for {{ age(now - s.since) }}.
 {{- info("Its machine answers and may say that everything runs: the service itself was asked for a page and gave none. Apply again on the machine's page sets it up again; its Logs are under Details there.") }}</small></span>
 <span class="ra"><a class="btn" href="/hosts/{{ s.host }}">Open {{ s.host }}</a></span></div>{% endfor %}
-{% if emergencies %}<span id="emergencies"></span>{% endif %}{% for e in emergencies or [] %}<div class="row"><span class="dot bad"></span><span class="rt">Incident<small>{{ e.text }}</small>
+{% for e in emergencies or [] %}<div class="row"><span class="dot bad"></span><span class="rt">Incident<small>{{ e.text }}</small>
 <small>{% if e.by %}No more notifications.{% else %}Notifications go out on every channel that is set, and again every 15 minutes until someone acknowledges it.{% endif %}</small></span>
 <span class="ra">{% if e.by %}<span class="muted small">Acknowledged by {{ e.by }}</span>{% else %}<form class="inline" method="post" action="/ack">{{ tok }}
 <input type="hidden" name="key" value="{{ e.key }}"><button class="primary">Acknowledge</button></form>{% endif %}</span></div>{% endfor %}

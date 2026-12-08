@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **How long logs that name people are kept: `privacy:`** (proposal 1 of `docs/design/compliance.md`;
+  docs/security.md, How long logs are kept). Three keys in the defaults, the first two also per machine:
+  `logs_days` (each machine's journal, through a journald drop-in written by the role, which also starts
+  a new journal file every day; nginx's log files; what fail2ban remembers of banned addresses),
+  `dns_days` (Pi-hole's query log) and `audit_days` (the control node's audit log: older lines dropped
+  when a line is written, at most once an hour, while the fleet is open). Not set, every log is kept as
+  before. A new network from `init` or the first run gets 7, 7 and 365; the commented example too. The
+  page and the app show them under Settings → Privacy. The parts' days need kiwi-modules with
+  `dns.query_days`, `reverse-proxy.logs_days` and `fail2ban.logs_days` (its pull request of the same
+  name); kiwi-server fills them in where the module has them and the machine does not set them itself.
+  Days are 1 to 3650; `audit_days` on one machine is refused.
+
 - **A desktop's Internet goes through the master that answers** (agent 16; docs/design/two-masters.md).
   A desktop that sends everything through the VPN, with two masters: its second connection can carry the
   Internet but does not; every minute the agent asks each master through its own connection, moves the

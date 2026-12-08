@@ -14,6 +14,7 @@ it names every machine and may hold passwords. While the store is open, fleet.ya
 into RAM, as secrets/ is. What a job prints and what the machines said last stay in RAM too.
 """
 import contextlib
+import datetime
 import hashlib
 import hmac
 import json
@@ -281,6 +282,8 @@ class Control:
         self._accounts_kept = {}              # the Accounts page's reads: argv -> (until, answer); "down" -> (until, error)
         self._play_last = {}                  # the game page: (machine, container) -> when it was last clicked
         self._play_conf = (0, None)           # the accounts' OpenID configuration, as last asked: (until, conf)
+        self._audit_lock = threading.Lock()   # a line written, or the old ones dropped: one at a time
+        self._audit_looked = -1e9             # when the audit log was last looked through for old lines
 
     # ---- the password and the store ----------------------------------------------------
     @property
@@ -1072,11 +1075,64 @@ class Control:
         return new
 
     # ---- audit ----------------------------------------------------------------------
+    AUDIT_LOOK_EVERY = 3600     # seconds: how often a written line also looks for lines older than privacy.audit_days
+
     def audit(self, user, what, **more):
         line = dict({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "user": user, "what": what}, **more)
         path = os.path.join(self.dir, "audit.jsonl")
-        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as fh:
-            fh.write(json.dumps(line) + "\n")
+        with self._audit_lock:
+            with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as fh:
+                fh.write(json.dumps(line) + "\n")
+            self._audit_drop_old(path)
+
+    def _audit_days(self):
+        """privacy.audit_days of the fleet's defaults, or None: the audit log is kept for good, as
+        before. None too while the fleet is locked: then nothing is dropped."""
+        from . import privacy as privacymod
+        if self.locked():
+            return None
+        try:
+            data = yaml.safe_load(util.read_text(os.path.realpath(self.fleet_path))) or {}
+        except (OSError, ValueError, yaml.YAMLError):
+            return None
+        return privacymod.days((data.get("defaults") if isinstance(data, dict) else None) or {}, "audit_days")
+
+    def _audit_drop_old(self, path):
+        """The lines older than privacy.audit_days out of the audit log, at most once an hour: they
+        name people and the addresses they came from. A line that is no entry (cut off by a power
+        cut) goes with them; an entry whose time cannot be read stays."""
+        now = self.clock()
+        if now - self._audit_looked < self.AUDIT_LOOK_EVERY:
+            return
+        days = self._audit_days()
+        if not days:
+            return
+        self._audit_looked = now
+        cutoff, kept, dropped = now - days * 86400, [], 0
+        with open(path, errors="replace") as fh:
+            for x in fh:
+                when = self._audit_time(x)
+                if when is not None and when < cutoff:
+                    dropped += 1
+                else:
+                    kept.append(x if x.endswith("\n") else x + "\n")
+        if dropped:
+            self._put(path, "".join(kept))
+
+    @staticmethod
+    def _audit_time(line):
+        """When an audit line was written (seconds since 1970); None when its time cannot be read,
+        minus infinity for a line that is no entry at all."""
+        try:
+            d = json.loads(line)
+        except ValueError:
+            return float("-inf")
+        if not isinstance(d, dict):
+            return float("-inf")
+        try:
+            return datetime.datetime.strptime(str(d.get("time")), "%Y-%m-%dT%H:%M:%S%z").timestamp()
+        except ValueError:
+            return None
 
     def own_history(self, name, days=30):
         """What a machine itself remembers (kiwi-server history): [{time, what, kind}], None when it

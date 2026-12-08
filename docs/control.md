@@ -534,7 +534,9 @@ joined sees the same list in the app (menu, *Activity…*) or in a terminal:
 kiwi-server control activity ~/kiwi/fleet.yaml
 ```
 
-It holds names and times, no output and no secret.
+It holds names and times, no output and no secret. A login also notes the address it came
+from. `privacy: { audit_days: N }` drops the lines older than N days
+([How long logs are kept](security.md#how-long-logs-are-kept)); without it they are kept for good.
 
 `kiwi-server control watch ~/kiwi/fleet.yaml` prints a line whenever something
 there changes (a look, a job, the activity), until the stream ends. The app

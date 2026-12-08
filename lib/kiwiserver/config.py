@@ -230,6 +230,9 @@ DEFAULTS = {
         "heartbeat": "",
         "after": 10,
     },
+    # how many days the logs that name people are kept (privacy.py; docs/design/compliance.md).
+    # None: as before, each log as its program keeps it
+    "privacy": {"logs_days": None, "dns_days": None, "audit_days": None},
     "lan": {
         # groups of the home network: a subnet at home given what it may reach (docs/design/lans.md)
         "groups": {},
@@ -298,7 +301,8 @@ _KEY_PREFIXES = ("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-", "sk-ssh-ed25519@", "
 
 
 # the blocks whose keys are fixed: a misspelled one is an error, not a silently ignored line
-_FIXED_BLOCKS = ("admin", "network", "updates", "coreos", "ucore", "ram", "debian", "armbian", "unlock", "tls", "backup", "vps")
+_FIXED_BLOCKS = ("admin", "network", "updates", "coreos", "ucore", "ram", "debian", "armbian", "unlock", "tls", "backup", "vps",
+                 "privacy")
 
 
 def unknown_keys(block, roles, where):
@@ -407,7 +411,7 @@ def is_ssh_key(s):
 # (`network:` with its lines deleted or commented out) or written as one value (`unlock: away`) ended
 # validate, list and status in a Python error (2 Dec 2026). An empty one counts as not written; any
 # other kind is said in words. (The sections that took such a value without an error are left alone.)
-_SECTIONS = ("admin", "coreos", "debian", "network", "ucore", "unlock", "updates")
+_SECTIONS = ("admin", "coreos", "debian", "network", "privacy", "ucore", "unlock", "updates")
 _SECTIONS_KIND = _SECTIONS + ("install", "tls")
 
 
@@ -607,8 +611,9 @@ class Host:
             errs.append("install.over_vpn must be true or false")
         elif ov and self.target not in ("debian", "coreos", "ucore"):
             errs.append("install.over_vpn is for Debian, CoreOS and uCore machines")
-        from . import asleep as asleepmod
+        from . import asleep as asleepmod, privacy as privacymod
         errs += asleepmod.problems(c)
+        errs += privacymod.problems(self.overrides, machine=True)
         if not isinstance(n.get("wol", False), bool):
             errs.append("network.wol must be true or false")
         if n.get("mac") and not re.match(r"^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$", str(n["mac"])):
@@ -753,6 +758,8 @@ class Fleet:
                 raise ValueError
         except (TypeError, ValueError):
             self.errors.append("backup.keep must be a positive integer")
+        from . import privacy as privacymod
+        self.errors += privacymod.problems(self.defaults_raw)
         lan = (self.defaults.get("lan") or {}).get("groups") or {}
         if not isinstance(lan, dict):
             self.errors.append("lan.groups: a name per group, each with a subnet")

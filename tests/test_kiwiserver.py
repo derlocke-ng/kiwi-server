@@ -3779,6 +3779,8 @@ class TestSetup(Base):
                          made["master"]["vpn-server"]["groups"])
         data, _made = setupmod.make(dict(self.ANSWERS, admin_key="~/.ssh/x.pub", mesh="10.37.0.0/16"), self.tmp)
         self.assertEqual(data["defaults"]["master"]["mesh_subnet"], "10.37.0.0/16")
+        # a new network keeps the logs that name people a week, who did what a year (privacy.NEW)
+        self.assertEqual(data["defaults"]["privacy"], {"logs_days": 7, "dns_days": 7, "audit_days": 365})
         self.assertEqual(setupmod.check(dict(self.ANSWERS, mesh="10.8.1.0/24")).get("mesh"),
                          "Like 10.37.0.0/16: 10, a number from 1 to 254, then 0.0/16.")
         self.assertIn("home network", setupmod.check(dict(self.ANSWERS, mesh="10.5.0.0/16", lan_subnet="10.5.0.0/24"))["mesh"])
@@ -7402,6 +7404,26 @@ class TestForm(Base):
         self.assertIn("open.git.git.public", formmod.changes(found, {"open.git.git.public": "not a name!"})[1])
         # the defaults and a master offer none of it
         self.assertFalse([f for g in self.groups(data, None) for f in g["fields"] if f.get("open")])
+
+    def test_privacy_days_for_the_network_and_for_a_machine(self):
+        """Settings, Privacy: the days logs are kept. The audit log's only for every machine; empty
+        is as before (nothing inherited)."""
+        data = yaml.safe_load(yaml.safe_dump(self.FLEET))
+        found = self.groups(data, None)
+        g = next(g for g in found if g["title"] == "Privacy")
+        self.assertEqual([f["name"] for f in g["fields"]], ["privacy.logs_days", "privacy.dns_days", "privacy.audit_days"])
+        self.assertIsNone(self.field(found, "privacy.logs_days")["inherited"])
+        out, errors = formmod.changes(found, {"privacy.logs_days": "7", "privacy.audit_days": "365", "privacy.dns_days": ""})
+        self.assertEqual(errors, {})
+        self.assertEqual(out, {("privacy", "logs_days"): 7, ("privacy", "audit_days"): 365})
+        doc = formmod.Doc(data)
+        doc.apply(None, {".".join(k): v for k, v in out.items()})
+        mine = self.groups(doc.data, "papaya")
+        self.assertEqual([f["name"] for g in mine if g["title"] == "Privacy" for f in g["fields"]],
+                         ["privacy.logs_days", "privacy.dns_days"])
+        self.assertEqual(self.field(mine, "privacy.logs_days")["inherited"], 7)
+        self.assertIn("“Logs kept, in days” is a number of days",
+                      formmod.plain("papaya: privacy.logs_days is a number of days, 1 to 3650 (got 0)", mine, "papaya"))
 
     def test_the_app_and_the_page_have_the_same_base_fields(self):
         """The app (gui/kiwi-server-gui) still has its own copy of the base fields. Until it
@@ -12510,6 +12532,145 @@ class TestLogins(Base):
         self.assertEqual(modules["tor"], [])
         self.assertEqual(sorted(n for n, x in modules.items() if x), [
             "accounts", "ai", "btcpay", "cloud", "control", "dns", "downloader", "git", "immich", "opencloud", "paperless", "portainer", "sftp", "vault", "vpn-server", "xmpp"])
+
+
+class TestPrivacy(StoreBase):
+    """privacy: how many days the logs that name people are kept (docs/design/compliance.md, proposal 1).
+    Not set, each log is kept as before."""
+
+    def test_not_set_changes_nothing_and_wrong_days_are_said(self):
+        from kiwiserver import privacy
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare"}}})
+        self.assertEqual(f.hosts["x"].cfg["privacy"], {"logs_days": None, "dns_days": None, "audit_days": None})
+        script = self.render(f, "x")
+        self.assertIn("KS_LOGS_DAYS=''\n", script)
+        tail = script.split("# ---- hardware watchdog", 1)[1]
+        self.assertLess(tail.index("    ks_watchdog\n"), tail.index("    ks_journal_days\n"))
+        self.assertLess(tail.index("    ks_journal_days\n"), tail.index("    ks_role_apply_role\n"))
+        p = os.path.join(self.tmp, "x.role.sh")
+        write(p, script)
+        self.assertEqual(subprocess.run(["bash", "-n", p]).returncode, 0)
+        # the network's days, and a machine's own
+        f = self.fleet({"defaults": self.base_defaults(privacy={"logs_days": 7, "dns_days": 3, "audit_days": 365}),
+                        "hosts": {"x": {"role": "bare"}, "y": {"role": "bare", "privacy": {"logs_days": 30}}}})
+        self.assertEqual(f.validate(self.roles), [])
+        self.assertEqual(f.errors, [])
+        self.assertIn("KS_LOGS_DAYS=7\n", self.render(f, "x"))
+        self.assertIn("KS_LOGS_DAYS=30\n", self.render(f, "y"))
+        self.assertEqual(privacy.days(f.hosts["y"].cfg, "dns_days"), 3)
+        # what is wrong, said in words
+        for bad in (0, -1, "7", True, 5000):
+            f = self.fleet({"defaults": self.base_defaults(privacy={"logs_days": bad}), "hosts": {"x": {"role": "bare"}}})
+            self.assertEqual(f.errors, ["privacy.logs_days is a number of days, 1 to 3650 (got %r)" % (bad,)])
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare", "privacy": {"audit_days": 30}}}})
+        self.assertIn("x: privacy.audit_days is for the whole network: set it in the settings for every machine",
+                      f.validate(self.roles))
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare", "privacy": {"log_days": 7}}}})
+        self.assertIn("x: hosts.x.privacy: unknown key 'log_days' (did you mean logs_days?)", f.validate(self.roles))
+        with self.assertRaisesRegex(KiwiError, "defaults.privacy holds its settings on lines under it"):
+            self.fleet({"defaults": self.base_defaults(privacy=7), "hosts": {"x": {"role": "bare"}}})
+        f = self.fleet({"defaults": self.base_defaults(privacy=None), "hosts": {"x": {"role": "bare"}}})     # empty: not written
+        self.assertEqual(f.errors, [])
+
+    def test_the_journal_keeps_as_many_days_as_set(self):
+        """The role script's part, run with systemd's tools stood in for: the drop-in is written once,
+        journald restarted and the older lines deleted; taken away again when the days are."""
+        conf = os.path.join(self.tmp, "journald.conf.d", "50-kiwi-privacy.conf")
+        said = os.path.join(self.tmp, "said")
+        body = "\n".join(rolesmod.journal_lines()).replace("/etc/systemd/journald.conf.d/50-kiwi-privacy.conf", conf) \
+            .replace("install -d /etc/systemd/journald.conf.d", "install -d %s" % os.path.dirname(conf))
+        stubs = ("set -euo pipefail\nsystemctl() { echo \"systemctl $*\" >> %s; }\njournalctl() { echo \"journalctl $*\" >> %s; }\n"
+                 "ks_say() { echo \"say $*\" >> %s; }\n" % (said, said, said))
+        p = os.path.join(self.tmp, "journal.sh")
+
+        def run(days):
+            write(p, stubs + body + "\nKS_LOGS_DAYS=%s\nks_journal_days\n" % days)
+            r = subprocess.run(["bash", p], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out = util.read_text(said) if os.path.isfile(said) else ""
+            if os.path.isfile(said):
+                os.remove(said)
+            return out
+        out = run(7)
+        self.assertEqual(util.read_text(conf), "[Journal]\nMaxRetentionSec=7day\nMaxFileSec=1day\n")
+        self.assertEqual(out, "systemctl restart systemd-journald\njournalctl --rotate\njournalctl --vacuum-time=7d\n"
+                              "say the journal keeps 7 days\n")
+        self.assertEqual(run(7), "")                                        # as it is already: nothing restarted
+        self.assertIn("MaxRetentionSec=30day", (run(30), util.read_text(conf))[1])
+        out = run("''")                                                     # not set any more: as the system keeps it
+        self.assertFalse(os.path.exists(conf))
+        self.assertIn("systemctl restart systemd-journald", out)
+        self.assertNotIn("vacuum", out)
+        self.assertEqual(run("''"), "")
+
+    def test_the_parts_get_their_days_from_privacy(self):
+        """dns.query_days, reverse-proxy.logs_days, fail2ban.logs_days: filled in where the module has
+        the setting (kiwi-modules from 0.153) and the machine's block does not set it itself."""
+        from kiwiserver import privacy
+        host = types.SimpleNamespace(
+            cfg={"privacy": {"logs_days": 7, "dns_days": 3}},
+            role_settings_raw={"fail2ban": {"logs_days": 30}},
+            module_settings={"dns": {"query_days": 0}, "reverse-proxy": {"logs_days": 0}, "fail2ban": {"logs_days": 30},
+                             "vault": {}})
+        privacy.fill(host)
+        self.assertEqual(host.module_settings, {"dns": {"query_days": 3}, "reverse-proxy": {"logs_days": 7},
+                                                "fail2ban": {"logs_days": 30}, "vault": {}})
+        older = types.SimpleNamespace(cfg=host.cfg, role_settings_raw={}, module_settings={"dns": {"pihole_password": "p"}})
+        privacy.fill(older)                         # a module without the setting: nothing added
+        self.assertEqual(older.module_settings, {"dns": {"pihole_password": "p"}})
+        unset = types.SimpleNamespace(cfg={"privacy": {"logs_days": None}}, role_settings_raw={},
+                                      module_settings={"fail2ban": {"logs_days": 0}})
+        privacy.fill(unset)
+        self.assertEqual(unset.module_settings, {"fail2ban": {"logs_days": 0}})
+
+    @unittest.skipUnless(any(s.key == "query_days" for s in modmod.discover().get("dns").settings),
+                         "the vendored kiwi-modules has no dns.query_days yet")
+    def test_a_master_renders_the_days_into_its_parts(self):
+        f = self.fleet({"defaults": self.base_defaults(privacy={"logs_days": 7, "dns_days": 3}),
+                        "hosts": {"gate": {"role": "master", "target": "debian", "master": self.master(
+                            modules=["vpn-client", "vpn-server", "dns", "reverse-proxy", "fail2ban"])}}})
+        _script, bundle = self.full_script(f, "gate")
+        env = bundle.compose["services"]["km-pihole"]["environment"]
+        self.assertIn("FTLCONF_database_maxDBdays=3", env)
+        self.assertIn("FTLCONF_dns_queryLogging=false", env)
+        kept = [rel for rel in bundle.files if rel.endswith("fail2ban.d/kiwi.local")]
+        self.assertEqual(len(kept), 1)
+        self.assertIn("dbpurgeage = 7d", bundle.files[kept[0]][0])
+
+    def test_the_audit_log_drops_lines_older_than_audit_days(self):
+        now = [time.time()]
+        c = controlmod.Control(self.f.path, kiwi_cmd=[sys.executable, "-c", "pass"], clock=lambda: now[0],
+                               run_dir=os.path.join(self.tmp, "ram"))
+        path = os.path.join(c.dir, "audit.jsonl")
+        stamp = lambda days_ago: time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now[0] - days_ago * 86400))  # noqa: E731
+        lines = [json.dumps({"time": stamp(400), "user": "admin", "what": "login", "address": "192.0.2.7"}),
+                 '{"time": "2026-1',                                                       # cut off by a power cut
+                 json.dumps({"time": "some day", "user": "admin", "what": "kept: its time cannot be read"}),
+                 json.dumps({"time": stamp(10), "user": "admin", "what": "login", "address": "192.0.2.8"})]
+        write(path, "\n".join(lines) + "\n")
+        with mock.patch.object(c, "locked", lambda: False):
+            c.audit("admin", "first")                                   # not set: everything stays
+            self.assertEqual(len(util.read_text(path).splitlines()), 5)
+            write(self.f.path, yaml.safe_dump({"defaults": self.base_defaults(privacy={"audit_days": 30}),
+                                               "hosts": {"a": {}}}))
+            c.audit("admin", "second")
+            kept = util.read_text(path)
+            self.assertNotIn("192.0.2.7", kept)
+            self.assertNotIn("2026-1\n", kept)
+            self.assertEqual([e["what"] for e in c.audit_tail(10)], ["second", "first", "login", "kept: its time cannot be read"])
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            write(self.f.path, yaml.safe_dump({"defaults": self.base_defaults(privacy={"audit_days": 5}),
+                                               "hosts": {"a": {}}}))
+            now[0] += 1800
+            c.audit("admin", "within the hour")                         # looked half an hour ago: not again yet
+            self.assertIn("192.0.2.8", util.read_text(path))
+            now[0] += 1800
+            c.audit("admin", "an hour later")
+            self.assertNotIn("192.0.2.8", util.read_text(path))
+        with mock.patch.object(c, "locked", lambda: True):              # locked: the fleet cannot be read, nothing goes
+            now[0] += 400 * 86400
+            c.audit("admin", "locked")
+            self.assertIn("an hour later", util.read_text(path))
 
 
 class TestControl(StoreBase):

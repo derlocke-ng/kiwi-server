@@ -19,8 +19,12 @@ for tag in re.findall(r"<(?:input|select)[^>]*>", form_html):
     elif tag.startswith("<select"):
         sel = form_html[form_html.find(tag):]
         sel = sel[:sel.find("</select>")]
-        opt = re.search(r'<option[^>]*selected[^>]*value="([^"]*)"', sel) or re.search(r'<option[^>]*value="([^"]*)"', sel)
-        fields[n.group(1)] = opt.group(1) if opt else ""
+        # the option marked selected, wherever the attribute stands (8 Dec 2026: the page writes it after the
+        # value, and the walk took the first group, one with the admin pages); else the first, as a browser does
+        opts = re.findall(r"<option[^>]*>", sel)
+        opt = next((o for o in opts if re.search(r"\sselected\b", o)), opts[0] if opts else "")
+        v = re.search(r'value="([^"]*)"', opt)
+        fields[n.group(1)] = v.group(1) if v else ""
     else:
         v = re.search(r'value="([^"]*)"', tag)
         fields[n.group(1)] = v.group(1) if v else ""
@@ -30,6 +34,8 @@ print("sent:", {k: v for k, v in fields.items() if k != "csrf"})
 st, h, body = ask("/add/phone", fields, cookie)
 if st == 303:
     st, h, body = ask(h.get("location"), None, cookie)
-text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", re.sub(r"(?s)<(script|style)[^>]*>.*?</\1>", "", body)))
-print(st, "qr:", "<svg" in body, "join link:", "#join=" in body, "kiwi link:", "kiwi://" in body)
+# the page's own part (since the popup menus, 8 Dec 2026, the menus come first and hold icons drawn as <svg>)
+main = body[body.find("<main>"):body.find("</main>")] if "<main>" in body else body
+text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", re.sub(r"(?s)<(script|style)[^>]*>.*?</\1>", "", main)))
+print(st, "qr:", 'shape-rendering="crispEdges"' in main, "join link:", "#join=" in main, "kiwi link:", "kiwi://" in main)
 print(re.sub(r"#join=\S+|kiwi://\S+", "[link]", text)[:900])

@@ -24,7 +24,8 @@ VERBS = {"status": "Checked", "plan": "Previewed", "apply": "Applied", "check": 
          "reboot": "Restarted", "poweroff": "Switched off", "wake": "Woke", "move": "Moved a part", "move-gone": "Moved a part from a dead machine", "switch": "Gave a part to its standby",
          "mtu": "Measured the MTU", "rotate-ring": "Replaced the keys of an unlock ring",
          "window": "Let it open by itself for a while:", "ring-off": "Switched auto-unlock off:",
-         "ring-on": "Switched auto-unlock on:", "ring-window": "Let a machine unlock for a while:"}
+         "ring-on": "Switched auto-unlock on:", "ring-window": "Let a machine unlock for a while:",
+         "erase": "Erased a person everywhere"}
 # while it runs or waits (the control page's words since 2.200)
 DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "check": "Checking the names",
         "backup": "Saving the network", "watch": "Looking for restarted masters", "save": "Saving the data of",
@@ -36,11 +37,12 @@ DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "ch
         "ring-window": "Letting a machine unlock for a while:",
         "move": "Moving a part between", "move-gone": "Moving a part from its newest backup, between", "switch": "Giving a part to its standby, from",
         "start-new": "Starting a new backup history of", "prune": "Removing old snapshots on",
-        "doctor": "Checking the tools of this machine", "service": "Looking after a container on"}
+        "doctor": "Checking the tools of this machine", "service": "Looking after a container on",
+        "erase": "Erasing a person everywhere"}
 KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "change", "move-gone": "change", "switch": "change", "remove": "change",
            "adopt": "change", "rotate": "change", "rotate-seed": "change", "rotate-ring": "change", "update": "update",
            "backup": "backup", "save": "backup", "prune": "backup", "start-new": "backup", "reboot": "start", "wake": "start",
-           "poweroff": "start", "unlock": "start"}
+           "poweroff": "start", "unlock": "start", "erase": "change"}
 FILTERS = (("all", "All"), ("changes", "Changes"), ("backups", "Backups"), ("problems", "Problems"))
 SAME = 900          # seconds: the control node's record and the machine's own of one thing
 
@@ -92,6 +94,8 @@ def _logged(e):
     what = VERBS.get(a, a)
     if e.get("part"):
         what += " · %s" % e["part"]
+    if a == "erase" and e.get("name"):      # whom: the account's name, nothing more of the person
+        what += " · %s" % e["name"]
     return {"time": e.get("time") or "", "ts": _ts(e.get("time")), "what": what, "who": who, "part": e.get("part") or "",
             "kind": KIND_OF.get(a, "task"), "state": e.get("result") or "", "detail": "", "job": "", "source": "control",
             "action": a, "hosts": list(e.get("hosts") or [])}

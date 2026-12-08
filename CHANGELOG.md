@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- **A desktop's agent no longer logs "agent.want: No such file or directory" every minute** (the shell's
+  message for a file that is only there while a newer agent waits). It reaches desktops with the next agent.
+- **Every node stays every node when Access rules are saved.** A new network's guests reach `nodes`
+  (every node, also ones added later). Saving Access rules on the page or in the app wrote today's node
+  names in its place, so a node added later was out of the guests' reach (lab, 8 Dec 2026). The word now
+  stays in the field for what the ticks do not show, and stays in the fleet while every node is ticked;
+  with one unticked, the ticked ones are saved by name.
+- **A job waits to take a copy pushed over SSH, and never runs on the old one.** The first fix (#524) took the pushed
+  copy at a job's start only when nothing held the control node; right after a login its look did, and the
+  lab's apply rendered the machine from the old copy again. The job now waits for the lock (5 minutes at
+  most) and takes the copy first; if it cannot, it does nothing and says so.
+- **Erase a person everywhere** (GDPR Art. 17; proposal 8 of docs/design/compliance.md). *Erase
+  everywhere…* at an account, on the Accounts page and in the app: each part on each machine is asked
+  what it keeps of the account's name (Nextcloud, Paperless, Immich, Forgejo, Jabber, the sign-up
+  pages), the list shows it with a tick each, says that it cannot be undone and how long the backups
+  keep it, and a task erases the ticked parts and then the account. Paperless, and Nextcloud with a
+  company setting, are kept unless ticked (a duty to keep documents, Art. 17(3)(b)); so is a part's own
+  user of the same name, a request at Jabber's sign-up page, and each Jabber name on its own row; a
+  Forgejo user who owns organisations alone is kept, the organisations named (erasing purges them). A
+  part that fails or does not answer keeps the account; two users that fit are said, never guessed. The
+  audit log names the account and the parts, nothing more. *Erase someone deleted before* finds what
+  *Delete* left. `kiwi-server accounts FLEET where NAME`, `accounts FLEET erase NAME --yes [--only
+  PART@MACHINE,…]`, `POST /api/accounts/where`, `POST /api/accounts {op: erase}`. Not tried on a real machine yet;
+  *Download their data* (Art. 15/20) is not built. *Delete* stays as it was.
+
 - **Errors with names** (the review of 1 Dec 2026, item 7). The app and the control page told errors apart
   by searching their sentences, and a reworded message broke a feature without a failing test. An error they
   act on now has a name beside its sentence (`util.NamedError`, e.g. `store-locked`, `changed-both-sides`,

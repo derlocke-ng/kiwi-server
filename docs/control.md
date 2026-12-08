@@ -14,7 +14,7 @@ that booted. The page:
 | **Services** | every service in one table: whether it works and its last 90 days, how fast it answers, where it is open (VPN, Internet, Tor: the badge copies the address), and under its name **Settings** (what kiwi-server sets for it) and **Admin page** (the app's own, for what is inside it) |
 | **A machine** | what it is, how busy and how full it is, what runs on it; Check now, Preview, Apply, each with what it does |
 | **Devices** | add a phone or laptop to the VPN: a QR code for the WireGuard app and the config to download; *Only the network through the VPN* makes a split config (see [Joining the mesh](network.md#joining-the-mesh)) |
-| **Accounts** | with the accounts module: requests to accept or deny, invite codes, the accounts and their password links, which services sign people in with them; Jabber's sign-up page too |
+| **Accounts** | with the accounts module: requests to accept or deny, invite codes, the accounts and their password links, which services sign people in with them; Jabber's sign-up page too; [erase a person everywhere](#erase-a-person-everywhere) |
 | **Linked networks** | from Home: what other networks may reach here, and whether this network leaves to the Internet through one of them |
 | **Backups** | when each machine was last saved and where; bring a part of a machine back from a snapshot; fetch a copy of the network itself, or save one on the machines |
 | **Controllers** | the computers that may manage the network; add one with a link |
@@ -422,6 +422,8 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/modules` | `{op: add, update or remove, url, name, ref}` gives `{said}`: a module source, as on the Module sources page |
 | `GET /api/accounts` | with the accounts module: `people` (name, display name, admin, Jabber), `invites` (never a code: a code is shown once when made), `waiting` (requests to accept or deny), `jabber`, and `error` when the accounts machine did not answer |
 | `POST /api/accounts` | the Accounts page's buttons: `{op, name, hint, note, uses, days}` with `op` one of invite, accept, deny, revoke, create, link, delete, admins, games, connect (and `jabber-invite`, `jabber-accept`, `jabber-deny`, `jabber-revoke`) gives `{done, shown}`; `shown` is a new invite code or password link, given this once |
+| `POST /api/accounts/where` | `{name}`: what each part keeps of an account, as *Erase everywhere* lists it: `rows` (each with `part`, `label`, `machine`, `key`, `found`, `what`, `tick`, `why`, `error`, `blocks`), `backups` (`text`, `days`), `failing`, `error`. Posted, so the name is in no address |
+| `POST /api/accounts` with `{op: erase, name, parts}` | *Erase everywhere*'s button: the parts by their `key` (`cloud@papaya`), then the account; gives `{done, job}` |
 | `GET /api/hosts/{name}/logins` | a machine's logins with their passwords (`label`, `module`, `address`, `user`, `password`, `note`), never cached; the activity log says which computer was shown them |
 
 `/api/status`, `/api/machines` and `/api/v1/events` also answer the page's login,
@@ -546,6 +548,76 @@ A computer reads the control node's with every sync and sends what it did itself
 from this computer, `power off`) with the next one. So the app shows a machine as *Changes
 not applied yet* only when it really is behind, whoever applied it last. Only one sync of a
 fleet folder runs at a time; a second one waits for it.
+
+## Erase a person everywhere
+
+*Delete* on the Accounts page takes the account only. The person's files in
+Nextcloud, documents in Paperless, photos in Immich and repositories in Forgejo
+stay. *Erase everywhere…* at an account takes those too. It is for a person who
+asks to be erased (GDPR Art. 17).
+
+1. The page asks each part on each machine what it keeps of the account's name,
+   and lists it:
+
+   | Part | What it looks for | What erasing does |
+   |---|---|---|
+   | Accounts | the account | deletes it; always, and last |
+   | Sign-up page | the person's request, with the words they gave | deletes the request |
+   | Nextcloud | the user, with how much it stores | deletes the user with their files, calendars and contacts |
+   | Paperless | the user, with how many documents they own | deletes their documents, out of the trash too, and the user |
+   | Immich | the user, with how many photos and videos | marks the user deleted; Immich's nightly run removes it with the photos |
+   | Forgejo | the user, and the organisations they own alone | deletes the user with their repositories, and those organisations with theirs |
+   | Jabber | an address of that name, one row for each Jabber name | deletes the address with its contacts and stored messages |
+   | Jabber's sign-up page | a request of that name | deletes the request |
+   | Vaultwarden | not asked | its admin page lists and deletes users |
+
+2. What the accounts made is ticked. Two kinds are not:
+   - **kept: retention duty**: Paperless always, and Nextcloud when its company
+     settings are on. A legal duty to keep documents, tax law for example, comes
+     before erasing (GDPR Art. 17(3)(b)). Tick it to erase them anyway.
+   - **kept: its own user**: a Jabber address or request, or a Nextcloud, Forgejo
+     or Immich user that the accounts did not make. It has the same name, but it
+     may be someone else. Tick it if it is them.
+   - **kept: owns organisations**: a Forgejo user who is the only owner of
+     organisations. Erasing the user deletes those organisations with all their
+     repositories. The row names them. Hand them over to someone else in Forgejo
+     first, or tick it to delete them too. When the organisations change after
+     the list, the tick no longer counts and the user is kept.
+3. Below the list the page says what goes, that it cannot be undone, and how long
+   the backups keep it: as long as the backup servers keep snapshots (*Months to
+   keep*, six by default). Old snapshots go when [`kiwi-server prune`](backups.md#pruning)
+   runs.
+4. *Erase* runs a task. Each ticked part deletes what it keeps, then the account
+   goes. When a part fails or does not answer, the account stays and the task says
+   where. Erase again when the part answers. A Jabber service that does not
+   answer does not hold the account back, because its addresses are its own.
+   Two users that both fit the person (in Paperless or Immich) are not guessed
+   between: the list says so, and you settle it in that part first.
+
+*Activity* keeps one line: who erased, the account's name, and which parts erased,
+kept or failed. Nothing more of the person.
+
+For someone deleted before, *Erase someone deleted before* under the accounts
+takes the account's name and finds what the parts still keep. The app has the same
+under Accounts. From a terminal:
+
+```bash
+kiwi-server accounts ~/kiwi/fleet.yaml where alice
+kiwi-server accounts ~/kiwi/fleet.yaml erase alice --yes
+```
+
+`--only cloud@papaya,paperless@papaya` names the parts to erase, as `where` lists
+them; without it, the ticked ones. The account is always erased.
+
+Status: to try out. The tests run it against stand-ins of the parts; it has not
+run on a real machine yet. Known gaps:
+
+- Kanidm keeps a deleted account in its recycle bin for a while before it is gone
+  for good.
+- What the person shared with others in Nextcloud is gone with them; what others
+  shared with them stays with the others.
+- *Download their data* (GDPR Art. 15 and 20) is not built. Each part's own
+  download (Nextcloud, Immich, Paperless) is the way for now.
 
 ## What the control node did
 

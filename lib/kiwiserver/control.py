@@ -66,10 +66,11 @@ ACTIONS = {
     "move-gone": ("move", True),        # the same from a machine that is dead: the part from its newest backup
     "switch": ("switch", True),         # a part to the machine that keeps it ready: hosts [where it runs], module: the part
     "desk-build": ("client", True),     # a person's computer's install media (desk_media): hosts [it], module: its system
+    "erase": ("accounts", False),       # a person in every part that knows them (erase.py): at: the account's name, module: the parts chosen
 }
 CHANGES = {"apply", "backup", "update", "save", "rotate", "rotate-seed", "rotate-ring", "setup", "build", "desk-build", "restore", "unlock", "window",
            "ring-off", "ring-on", "ring-window", "remove",
-           "start-new", "prune", "service", "reboot", "poweroff", "move", "move-gone", "switch"}
+           "start-new", "prune", "service", "reboot", "poweroff", "move", "move-gone", "switch", "erase"}
 MODULE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?$")      # a snapshot's time, as `backups --porcelain` gives it     # these change machines or the fleet: the audit log says who
 
@@ -936,16 +937,17 @@ class Control:
             self._close()
         self.audit(user, "locked")
 
-    def reload_if_pushed(self, wait=True):
+    def reload_if_pushed(self, wait=True, timeout=None):
         """`control push` replaced the encrypted files under the open store: open the new ones.
         (The push refuses when this node changed its own since the last sync.) When the
         password changed with it, the old key opens nothing: locked until the new one logs in.
-        `wait=False`: only when nothing else holds the lock now (a job about to start)."""
+        `wait=False`: only when nothing else holds the lock now (a job about to start);
+        `timeout`: seconds to wait for it at most."""
         if self.locked() or not self._identity:
             return None
-        if not wait and not self._pushed():
+        if not self._pushed():
             return None
-        if not self.lock.acquire(blocking=wait):
+        if not self.lock.acquire(blocking=wait, timeout=timeout):
             return None
         try:
             if not self._pushed():
@@ -1222,6 +1224,12 @@ class Control:
             if not names:
                 raise KiwiError("no machine is set up yet, so there is nowhere to copy it to. \"Fetch a copy\" gives you the file")
             return argv + names
+        if action == "erase":               # at: the account's name; module: the parts chosen, part@machine,…
+            from . import erase as erasemod
+            keys = [k for k in (module or "").split(",") if k]
+            if not erasemod.NAME.match(at or "") or not all(erasemod.KEY.match(k) for k in keys):
+                raise KiwiError("whose data, in which parts?")
+            return list(self.kiwi) + ["accounts", self.fleet_path, "erase", at, "--yes", "--only", ",".join(keys)]
         if action == "service":             # module: the container's name, at: what to do with it
             from .cli import SERVICE_ACTIONS, SERVICE_NAME
             if len(hosts) != 1:
@@ -1388,6 +1396,8 @@ class Control:
                 more = {"part": "%s: %s" % (module.strip(), at.strip())}
             if action in ("move", "move-gone", "switch"):
                 more = {"part": module.strip()}
+            if action == "erase":           # the account's name and the parts chosen: nothing more of the person
+                more = {"name": at.strip(), "chosen": [k for k in module.strip().split(",") if k]}
             self.audit(user, action, hosts=list(hosts), job=jid, **more)
         t = threading.Thread(target=self._run, args=(meta, argv, secret), daemon=True)
         t.start()
@@ -1421,7 +1431,19 @@ class Control:
             return set(meta["hosts"])
         return EVERY
 
+    PUSHED_WAIT = 300       # seconds a job waits for the lock to take a copy pushed over SSH
+
     def _run(self, meta, argv, secret=None):
+        # a copy pushed over SSH since this node opened its own is the one the job works with: the job
+        # waits for what holds the node (the look after a login, lab 8 Dec 2026), and never runs on the old one
+        refuse = None
+        if self._pushed():
+            self.reload_if_pushed(timeout=self.PUSHED_WAIT)
+            if self.locked():
+                refuse = "the copy pushed to this control node opens only with its new password: log in again"
+            elif self._pushed():
+                refuse = ("a copy was pushed to this control node and it could not take it yet (busy for %d minutes): "
+                          "nothing was done; start it again" % (self.PUSHED_WAIT // 60))
         mine = self._machines_of(meta)
         with (self.lock if mine is EVERY else self.lock.machines(mine)), self._working_on(meta):
             meta.update(state="running", started=self.clock())
@@ -1430,8 +1452,13 @@ class Control:
             env = self._env()
             with open(os.open(log, os.O_WRONLY | os.O_CREAT, 0o600), "w") as fh:
                 try:
-                    feed = {"input": (secret + "\n").encode()} if secret is not None else {"stdin": subprocess.DEVNULL}
-                    rc = subprocess.run(argv, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=self.fleet_dir, **feed).returncode
+                    if refuse:
+                        fh.write(refuse + "\n")
+                        rc = 1
+                    else:
+                        feed = {"input": (secret + "\n").encode()} if secret is not None else {"stdin": subprocess.DEVNULL}
+                        rc = subprocess.run(argv, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=self.fleet_dir,
+                                            **feed).returncode
                 except OSError as e:
                     fh.write("could not start: %s\n" % e)
                     rc = 127
@@ -1452,6 +1479,8 @@ class Control:
                         self._note_applied(meta)
                     except (OSError, ValueError) as e:
                         util.warn("control: what waits for its apply was not written: %s" % e)
+                if meta["action"] == "erase":
+                    self._accounts_kept = {}        # the Accounts page asks anew
                 self._gen += 1          # whatever a job did: nothing that was read before it is kept
                 meta.update(state="ok" if rc == 0 else "failed", ended=self.clock(), rc=rc)
                 self._write(meta)
@@ -1463,7 +1492,8 @@ class Control:
                     if names:
                         self.audit(meta["user"], meta["action"], hosts=names, job=meta["id"], result=res)
             else:
-                self.audit(meta["user"], meta["action"], hosts=meta["hosts"], job=meta["id"], result=meta["state"])
+                self.audit(meta["user"], meta["action"], hosts=meta["hosts"], job=meta["id"], result=meta["state"],
+                           **(self._erase_said(meta) if meta["action"] == "erase" else {}))
         try:
             self.fleet_info(fresh=True)         # an apply changes what the next step is
         except (OSError, ValueError):
@@ -1474,6 +1504,24 @@ class Control:
                 os.remove(self.media(row["name"])[0])
         if meta["action"] in ("status", "apply", "save", "update", "setup", "restore", "unlock"):
             self.look()                         # what the pages show is what is true now
+
+    def _erase_said(self, meta):
+        """What an erase did, from its last words (`accounts erase` prints them as JSON): the account's
+        name and the parts by name, erased, kept, failed and left to their admin page. {} without."""
+        try:
+            with open(os.path.join(self.jobs_dir, meta["id"] + ".log")) as fh:
+                lines = fh.read()[-20000:].splitlines()
+        except OSError:
+            return {}
+        for line in reversed(lines):
+            if line.startswith('{"erase"'):
+                try:
+                    said = json.loads(line)
+                except ValueError:
+                    return {}
+                return {"name": str(said.get("erase") or ""), **{k: [str(x) for x in said.get(k) or []][:50]
+                                                                  for k in ("erased", "kept", "failed", "by_hand")}}
+        return {}
 
     def _failed_hosts(self, meta):
         """The machines a job of several names as failed (`failed: a, b`, its last words), or None."""
@@ -1772,12 +1820,16 @@ class Control:
         the activity list."""
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
-        r = subprocess.run(list(self.kiwi) + ["accounts", self.fleet_path] + [str(a) for a in argv], capture_output=True,
-                           text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=180)
+        words = [str(a) for a in argv if not str(a).startswith("--")]
+        try:        # where a person has data: every part on every machine is asked
+            r = subprocess.run(list(self.kiwi) + ["accounts", self.fleet_path] + [str(a) for a in argv], capture_output=True,
+                               text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(),
+                               timeout=300 if words[:1] == ["where"] else 180)
+        except subprocess.TimeoutExpired:
+            raise KiwiError("the machines did not answer in time")
         if r.returncode:
             raise KiwiError((r.stderr.strip().splitlines() or ["not done"])[-1].replace("error: ", ""))
-        words = [str(a) for a in argv if not str(a).startswith("--")]
-        if words and words[0] not in ("list", "invites", "requests"):
+        if words and words[0] not in ("list", "invites", "requests", "where"):
             self._accounts_kept = {}          # something changed: the page asks anew
         if words and words[0] in ("invite", "revoke", "accept", "deny", "create", "link", "delete", "jabber", "desktop", "connect", "member"):
             self.audit(user, "accounts: %s%s" % ("jabber " if "--jabber" in argv else "", words[0]),

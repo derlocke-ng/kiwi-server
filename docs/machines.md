@@ -180,8 +180,12 @@ question says what will happen on that machine:
 - Fedora CoreOS (`target: coreos`) restarts in its window for a new system only,
   so the firmware is finished at its next restart.
 
-The restart in the update window waits while fwupd writes a firmware update,
-for up to half an hour, and otherwise waits for the next window.
+While fwupd writes a firmware update, it holds a lock that blocks a shutdown.
+The restart in the update window waits for that lock, and only for fwupd's,
+until the window's end at the latest. If fwupd still holds it then, the
+restart moves to the next window, and the machine's page names fwupd as the
+cause. The restart never happens after the window's end, and a machine whose
+disk is opened by its rings asks them again right before it restarts.
 
 The Secure Boot warning about Microsoft's 2023 certificate carries the same
 button while fwupd offers the update of the Secure Boot Signature Database.

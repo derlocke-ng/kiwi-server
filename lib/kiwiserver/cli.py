@@ -7582,7 +7582,7 @@ def cmd_firmware(args):
         raise KiwiError("--only takes the tokens the page shows (DEVICE:SUM, comma-separated)")
     tgt = remote.reach(host, args.ssh)
     # before anything is written: its window's restart waits while fwupd writes (a machine set up before this)
-    script = (firmwaremod.prepare_script() if args.yes else "") + firmwaremod.LIST
+    script = (firmwaremod.prepare_script(host) if args.yes else "") + firmwaremod.LIST
     found, how, none = firmwaremod.found_in(remote.run(tgt, script, timeout=180).decode(errors="replace"))
     if none:
         raise KiwiError("fwupd, the firmware updater, is not on %s" % host.name)
@@ -7594,9 +7594,17 @@ def cmd_firmware(args):
         if found:
             util.say("nothing installed: add --yes to install them (--now: and restart it at once)")
         return
+
+    def keep(updates):                  # what fwupd said just now, for the page's next look (as the look keeps it)
+        try:
+            remote.run(tgt, firmwaremod.KEEP, firmwaremod.kept(updates).encode())
+        except KiwiError as e:
+            util.warn("%s: the list of firmware updates was not kept for the page: %s" % (host.name, e))
     if only:
+        offered_now = found
         found, gone = firmwaremod.chosen(found, only)
         if found is None:
+            keep(offered_now)               # the page shows what fwupd offers now, with the next look
             raise KiwiError("the firmware updates fwupd offers on %s changed since they were shown%s: nothing was "
                             "installed. Look at its page again, then install what it shows now"
                             % (host.name, " (%s)" % ", ".join(gone) if gone else ""))
@@ -7612,7 +7620,16 @@ def cmd_firmware(args):
     done, there = firmwaremod.results(said)
     if not there:
         raise KiwiError("fwupd, the firmware updater, is not on %s" % host.name)
-    got = firmwaremod.outcome(host.name, found, done)
+    # asked again: what fwupd no longer offers is installed, whatever its own exit code (a composite device's
+    # parts are updated together, the second then has nothing to do)
+    try:
+        after = firmwaremod.found_in(remote.run(tgt, firmwaremod.LIST, timeout=180).decode(errors="replace"))[0]
+        keep(after)
+        offered = {u["id"] for u in after}
+    except KiwiError as e:
+        util.warn("%s: fwupd was not asked again after the install: %s" % (host.name, e))
+        offered = None
+    got = firmwaremod.outcome(host.name, found, done, offered)
     for w in got["words"]:                  # what was installed, and what had nothing to install; the rest below
         if w.startswith(host.name + ": "):
             util.say(w)

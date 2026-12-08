@@ -73,6 +73,8 @@ if [ -n "$bt" ] && mkdir -p /run/kiwi-server 2>/dev/null && [ -w /run/kiwi-serve
     if read -r at by < /run/kiwi-server/clock-back 2>/dev/null; then kv clock_back "$(( $(cut -d. -f1 /proc/uptime) - at )) $by"; fi
 fi
 if [ -e /run/reboot-required ] || [ -e /run/ostree/staged-deployment ]; then kv reboot yes; fi
+# its update window's restart was held back to the window's end by fwupd's lock: when, and whose (targets.HELD_FILE)
+if [ -f /run/kiwi-server/restart-held ]; then kv restart_held "$(head -c 200 /run/kiwi-server/restart-held | tr '\n' ' ')"; fi
 kv failed "$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | tr '\n' ' ')"
 # bootupd holds the bootloader back when Secure Boot's db lacks Microsoft's 2023 UEFI CA (23 Nov 2026)
 kv secureboot_ca "$(systemctl is-failed -q bootloader-update.service 2>/dev/null && journalctl -b -u bootloader-update.service -o cat 2>/dev/null | grep -q 'UEFI CA 2023' && echo missing)"
@@ -459,6 +461,10 @@ def parse(data, local_now=None):
     out.update(out_extra)
     if raw.get("banned", "").isdigit():
         out["banned"] = int(raw["banned"])
+    held = raw.get("restart_held", "").split(" ", 1)
+    if held[0].isdigit():               # its window's restart was held back (targets.window_restart_sh): when, by whom
+        out["restart_held"] = {"age": remote_now - int(held[0]) if remote_now else None,
+                               "who": (held[1] if len(held) > 1 else "").strip()[:120]}
     if raw.get("fwupd") == "yes":       # fwupd is there: the firmware updates it offers (firmware.py), maybe none
         out["fwupd"] = True
         out["firmware"] = firmware_found
@@ -494,6 +500,8 @@ HINTS = {
                      "the firmware takes changes signed by its maker only (its KEK has no Microsoft key, an ASUS "
                      "board, 23 Nov 2026): in its setup, Secure Boot, Key Management, Restore Factory Keys after a "
                      "BIOS update, or append the certificate to db from a USB stick.",
+    "restart-held": "It restarts in its next update window. Sooner: Restart on its page once the firmware update "
+                    "is written.",
     "failed-units": "Their log and a restart are with the machine's services: Services, on its page or in the app.",
     "crash-loop": "Its log says why it stops (the machine's Services, Logs): a setting, a full disk or its data.",
     "disk-full": "Remove what is not needed there, or give the machine a bigger disk.",
@@ -635,6 +643,10 @@ def assess(f, quiet=(), now=None):
     if frag and now - frag["at"] < FRAGMENT_SHOWN:
         notes.append("packets were cut into pieces here (%d, last at %s): a tunnel's MTU is larger than its path carries; "
                      "kiwi-server mtu measures it" % (frag["count"], time.strftime("%H:%M", time.localtime(frag["at"]))))
+    held = f.get("restart_held")
+    if held and f.get("reboot"):        # never silent: who held its window's restart back, while the update still waits
+        problems.append(warn("its restart in the update window was held back until the window's end by %s: the update "
+                             "waits for the next window" % (held.get("who") or "a lock"), "restart-held"))
     if f.get("reboot"):
         notes.append("an update is waiting for a reboot")
     if f.get("firmware"):

@@ -12,7 +12,7 @@ updates the person was shown (--only, a token each: its device and versions); it
 installs those, device by device, or nothing when the list changed since. An installed update that
 needs a restart (fwupd says so per device) leaves /run/reboot-required, which the machine's update
 window takes as for a system update, or --now restarts it at once, as Restart does. The window's
-restart waits while fwupd writes (targets.HELD). A machine without fwupd says nothing and has no button.
+restart waits while fwupd writes (targets.window_restart_sh). A machine without fwupd says nothing and has no button.
 """
 import hashlib
 import json
@@ -133,21 +133,29 @@ echo "kiwi-firmware: listed"
 COMMAND = "fwupdmgr update -y --no-reboot-check %s" % FLAGS
 
 
-def prepare_script():
-    """Before the first install on a machine set up before this: its window's restart as kiwi-server writes it
-    now, so that it waits while fwupd writes (targets.HELD), and uCore's takes /run/reboot-required too."""
-    from .targets import coreos, debian
-    return ("f=%(script)s\n"
-            "if [ -f \"$f\" ] && ! grep -q systemd-inhibit \"$f\"; then\n"
-            "    cat > \"$f.new\" <<'KIWI_EOF'\n%(staged)sKIWI_EOF\n"
-            "    chmod 0755 \"$f.new\" && mv -f \"$f.new\" \"$f\"\n"
+def prepare_script(host):
+    """Before the first install on a machine set up before this: its update window's restart as kiwi-server
+    writes it now (targets.window_restart_sh: it waits while fwupd writes, never past the window's end, and
+    uCore's takes /run/reboot-required too). uCore: its staged-reboot.sh; Debian and Armbian: window-restart.sh,
+    and the unit that runs it. Nothing on a machine without them."""
+    from .targets import WINDOW_MARK, WINDOW_SCRIPT, coreos, debian, window_restart_sh
+    script = window_restart_sh(host)
+    return ("put() { cat > \"$1.new\" && chmod 0755 \"$1.new\" && mv -f \"$1.new\" \"$1\"; }\n"
+            "f=%(staged)s\n"
+            "if [ -f \"$f\" ] && ! grep -q '%(mark)s' \"$f\"; then\n"
+            "    put \"$f\" <<'KIWI_EOF'\n%(script)sKIWI_EOF\n"
             "fi\n"
             "u=/etc/systemd/system/kiwi-reboot-if-required.service\n"
-            "if [ -f \"$u\" ] && ! grep -q systemd-inhibit \"$u\"; then\n"
-            "    cat > \"$u.new\" <<'KIWI_EOF'\n%(unit)sKIWI_EOF\n"
-            "    mv -f \"$u.new\" \"$u\" && systemctl daemon-reload\n"
-            "fi\n") % {"script": coreos.STAGED_REBOOT_SCRIPT, "staged": coreos.STAGED_REBOOT_SH,
-                       "unit": debian.REBOOT_SERVICE}
+            "if [ -f \"$u\" ]; then\n"
+            "    if ! grep -q '%(mark)s' %(window)s 2>/dev/null; then\n"
+            "        put %(window)s <<'KIWI_EOF'\n%(script)sKIWI_EOF\n"
+            "    fi\n"
+            "    if ! grep -q %(window)s \"$u\"; then\n"
+            "        cat > \"$u.new\" <<'KIWI_EOF'\n%(unit)sKIWI_EOF\n"
+            "        mv -f \"$u.new\" \"$u\" && systemctl daemon-reload\n"
+            "    fi\n"
+            "fi\n") % {"staged": coreos.STAGED_REBOOT_SCRIPT, "mark": WINDOW_MARK, "script": script,
+                       "window": WINDOW_SCRIPT, "unit": debian.REBOOT_SERVICE}
 
 
 def install_script(ids):
@@ -161,6 +169,16 @@ def install_script(ids):
             "    echo \"kiwi-firmware: $id $?\"\n"
             "done\n"
             "rm -f %s\n") % (" ".join(ids), COMMAND, CACHE)
+
+
+# the list the job got from fwupd, kept as the look keeps it: the page shows it with the next look (stdin)
+KEEP = "mkdir -p /run/kiwi-server && cat > %(c)s.new && mv -f %(c)s.new %(c)s" % {"c": CACHE}
+
+
+def kept(found):
+    """The lines KEEP takes: the updates as the look writes them (at most 20)."""
+    return "".join("%s|%s|%s|%s|%s|%s\n" % (u["id"], u.get("plugin") or "-", "restart" if u.get("restart") else "-",
+                                             u.get("version", ""), u["to"], u["name"]) for u in found[:20])
 
 
 # after an install that needs a restart: as a system update leaves it, for the update window (or Update everything)
@@ -305,15 +323,19 @@ def results(text):
     return out, "kiwi-firmware: none" not in (text or "")
 
 
-def outcome(name, updates, done):
+def outcome(name, updates, done, offered=None):
     """What the install came to, per update: {installed, nothing, refused, failed: [updates], words: [sentences],
-    restart: whether an installed one needs a restart}. `done`: results()."""
+    restart: whether an installed one needs a restart}. `done`: results(). `offered`: the device IDs fwupd still
+    offers an update for afterwards (None: not asked); one it no longer offers is installed, whatever its own
+    exit code said: fwupd updates the devices of a composite device together (the second says nothing to do)."""
     by_id = {r["id"]: r for r in done}
     out = {"installed": [], "nothing": [], "refused": [], "failed": [], "words": []}
     for u in updates:
         r = by_id.get(u["id"])
         said = "\n".join((r or {}).get("said") or [])
-        if r is None or r["rc"] is None:
+        if offered is not None and u["id"] not in offered:
+            out["installed"].append(u)
+        elif r is None or r["rc"] is None:
             out["failed"].append(dict(u, why="it did not say how it went"))
         elif r["rc"] == 0:
             out["installed"].append(u)

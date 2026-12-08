@@ -14,31 +14,13 @@
   Secure Boot warning about Microsoft's 2023 certificate carries the button while fwupd offers the signature
   database's update. A firmware that refuses the write (Permission denied) is said in words, with what to do
   in its setup ([Firmware updates](docs/machines.md#firmware-updates)).
-- **The restart in the update window waits while fwupd writes a firmware update** (a lock that blocks a
-  shutdown; up to half an hour, then the next window), on Debian, Armbian and uCore. uCore's also restarts for
-  `/run/reboot-required`, as Debian's does. A machine set up before gets both with its first firmware install.
+- **The restart in the update window** is one script on Debian, Armbian and uCore. It waits while fwupd writes
+  a firmware update (fwupd's lock that blocks a shutdown, and no other), until the window's end by the clock;
+  then it leaves the restart to the next window, and the machine's page says who held it back. It never
+  restarts after the window's end, and asks the rings that open its disk again right before it restarts.
+  uCore's also restarts for `/run/reboot-required`, as Debian's does. A machine set up before gets it with its
+  first firmware install.
 
-- **What a machine's backups hold, for the Android app**: `GET /api/hosts/{name}/snapshots` gives
-  `{host, parts, missed}`, the snapshots by part as *Bring something back* shows them. It answers a
-  controller's token or the page's login, refuses a name that is not a machine's, and says so when the
-  backup machines give no answer. The app brings one part back to a chosen time with the restore job,
-  which takes `module` and `at` already.
-- **A phone's own WireGuard key** (docs/design/phone-vpn.md): `POST /api/devices` takes `public_key`,
-  the key the phone made, and `kiwi-server enroll FLEET NAME --public-key KEY` does the same. wg-easy 7
-  has no call for a public key alone, so the key goes into its state file, as the second master's copy
-  of a key does, with no private key beside it, on every master in use. The config that comes back has
-  an empty `PrivateKey =` line for the phone to fill in, and no QR code. A key another client has is
-  refused before anything is made; a client whose key could not be written is taken off again. The
-  page and the app show no QR code and no file for such a device, only "NAME made its own key; its
-  config is on the phone."
-- **A key given to wg-easy without a restart.** The phone's own key, and the key the first master made
-  that the second master gets (two masters), go into wg-easy's state file and onto the running VPN
-  server the way wg-easy 7 changes it itself (`wg0.conf`, then `wg syncconf` in its container). No other
-  peer notices; before, the VPN server was started again and every peer was gone for seconds. Only
-  when the live change fails is it started again, and `enroll` says so. wg-easy reads the file only
-  when it starts; until then a change through its API writes the old keys back from memory, so
-  `enroll` reads the file before each such change and gives those keys back right after.
-- The parity notes list what kiwi-app 0.1.75 uses (`notes/REVIEW-page-parity.md`).
 ## 2.337.2 — combined keys for a secret store are an option, not the default
 
 - **Combined keys for a secret store are an option, not the default.** 2.337.0 made every new store's keys

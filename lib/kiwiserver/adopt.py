@@ -26,7 +26,7 @@ from .targets import coreos, debian
 from .util import KiwiError
 
 # the files of a fresh install that matter on a running system
-_FILES = ("kiwi-reboot-if-required.service", "kiwi-reboot-if-required.timer", "sshd-kiwi.conf",
+_FILES = ("kiwi-reboot-if-required.service", "kiwi-reboot-if-required.timer", "window-restart.sh", "sshd-kiwi.conf",
           "sudoers-kiwi", "authorized_keys", "motd", "20auto-upgrades", "52kiwi-updates")
 
 _SCRIPT = r"""
@@ -59,6 +59,7 @@ install -m 0644 "$D/sshd-kiwi.conf" /etc/ssh/sshd_config.d/50-kiwi.conf
 [ -s "$D/motd" ] && install -m 0644 "$D/motd" /etc/motd
 install -m 0644 "$D/kiwi-reboot-if-required.service" "$D/kiwi-reboot-if-required.timer" /etc/systemd/system/
 install -d -m 0700 %(role_dir)s
+install -m 0755 "$D/window-restart.sh" %(role_dir)s/window-restart.sh
 %(updates)s
 %(lock_root)s
 %(network)s

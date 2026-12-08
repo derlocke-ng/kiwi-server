@@ -20377,6 +20377,12 @@ class TestFirstRunPage(StoreBase):
                                r'from 2011 to 2023\.[^"]*&#34;\)">\s*<input type="hidden" name="csrf" value="[^"]+">\s*'
                                r'<input type="hidden" name="action" value="firmware"><input type="hidden" name="host" value="%s">\s*'
                                r'<input type="hidden" name="at" value="%s">' % (node, node, firmware.tokens(f["firmware"])))
+        # the window's restart held back by fwupd's lock: a problem with who held it (never silent)
+        held = facts.parse("now=1000\napplied=x\nos=Debian\nclock=yes\nuptime=9999\nreboot=yes\n"
+                           "restart_held=900 fwupd (Updating System Firmware)\n", local_now=1000)
+        body = page(held, problems=facts.assess(held, now=1000)[1])
+        self.assertIn("its restart in the update window was held back until the window&#39;s end by fwupd (Updating System "
+                      "Firmware)", body)
         # a problem that names the button while nothing is on offer (an old look): never a button without its question
         body = page({"fwupd": True, "firmware": []}, problems=[dict(p, actions=[{"label": "Install firmware updates", "run": "firmware"}])])
         self.assertNotIn('value="firmware"', body)

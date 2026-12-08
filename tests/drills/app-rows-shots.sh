@@ -50,7 +50,8 @@ for after in sorted(glob.glob(os.path.join(out, "[0-9][0-9]-after-*.png"))):
     if not left:
         continue
     a, b = Image.open(left[0]).convert("RGB"), Image.open(after).convert("RGB")
-    h = max(a.size[1], b.size[1])
+    h = a.size[1]                       # as much of the page as Kiwi Server's window shows: two windows side by side
+    b = b.crop((0, 0, b.size[0], min(h, b.size[1])))
     sheet = Image.new("RGB", (a.size[0] + b.size[0] + 24, h + 28), "white")
     sheet.paste(a, (0, 28))
     sheet.paste(b, (a.size[0] + 24, 28))

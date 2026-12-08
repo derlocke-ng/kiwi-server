@@ -552,6 +552,8 @@ SCREEN_SH = r"""#!/bin/bash
 # Kiwi Server starter: the address, the setup code and a QR code of the address on the
 # screen (/etc/issue.d and every console). Written again when the address changes or the
 # control container starts anew: the code is read from the log of its current start only.
+# The QR code carries the page certificate's whole SHA-256 after a # (https://ADDR/#fp=<64 hex>):
+# a browser never sends it anywhere, and the Kiwi app trusts exactly that certificate.
 set -u
 ISSUE=@ISSUE@
 UNIT=kn-control.service
@@ -572,12 +574,12 @@ setup_code() {      # from this start of the container only: a code of an earlie
         sed -n 's/.*Its setup code: \([0-9a-f]\{4\}-[0-9a-f]\{4\}\).*/\1/p' | tail -n1
 }
 
-fingerprint() {     # the page's certificate of this start, as a browser shows it (the first 8 pairs)
+fingerprint() {     # the page's certificate of this start: its SHA-256, all 32 pairs, as the control image said it
     local id
     id=$(systemctl show -p InvocationID --value "$UNIT" 2>/dev/null)
     [ -n "$id" ] || return 0
     journalctl -q -o cat "_SYSTEMD_INVOCATION_ID=$id" 2>/dev/null |
-        sed -n "s/.*Its page's certificate: \([0-9A-F:]*\).*/\1/p" | tail -n1 | cut -d: -f1-8
+        sed -n "s/.*Its page's certificate: \([0-9A-F:]*\).*/\1/p" | tail -n1
 }
 
 qr() {  # the control image has kiwi-server's QR encoder; text blocks for a terminal
@@ -589,8 +591,10 @@ while :; do
     id=$(systemctl show -p InvocationID --value "$UNIT" 2>/dev/null)
     addr=$(address)
     code=$(setup_code)
-    fp=$(fingerprint)
-    state="$id|$addr|$code|$fp"
+    whole=$(fingerprint)
+    fp=$(printf '%s' "$whole" | cut -d: -f1-8)                  # as a browser shows it: the first 8 pairs
+    hex=$(printf '%s' "$whole" | tr -d : | tr 'A-F' 'a-f')     # all of it, for the QR code
+    state="$id|$addr|$code|$whole"
     if [ "$state" != "$last" ]; then
         lines=("Kiwi Server")
         if [ -z "$addr" ]; then
@@ -612,7 +616,9 @@ while :; do
         fi
         block=
         if [ -n "$addr" ] && [ -n "$code" ]; then
-            block=$(qr "https://$addr/") || block=
+            url="https://$addr/"
+            [ ${#hex} -eq 64 ] && url="https://$addr/#fp=$hex"
+            block=$(qr "$url") || block=
             [ -n "$block" ] || state=      # the container is not there yet: try again
         fi
         [ -n "$block" ] && mapfile -t qrl <<< "$block" && lines+=("${qrl[@]}")

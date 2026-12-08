@@ -89,11 +89,14 @@ class Netcup:
 
     # ---- login ----------------------------------------------------------------
 
-    def login(self, show):
-        """The device flow: `show` gets the page to open; returns once signed in."""
+    def login(self, show, code=None):
+        """The device flow: `show` gets the page to open (`code`, if given, the code that page shows); returns
+        once signed in."""
         status, d = self._form("/auth/device", client_id=CLIENT_ID, scope="offline_access openid")
         if status != 200:
             raise KiwiError("netcup refused the login: %d %s" % (status, d.get("error_description") or d.get("error")))
+        if code is not None:
+            code(str(d.get("user_code") or ""))
         show(d["verification_uri_complete"])
         interval = int(d.get("interval") or 5)
         deadline = time.time() + int(d.get("expires_in") or 600)

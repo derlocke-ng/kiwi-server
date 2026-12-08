@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- **Start a network from the Kiwi app** (docs/control.md, From the Kiwi app; docs/design/starter.md). A machine
+  that waits for its first run answers `GET /api/setup` with the page's questions (`steps`, `found`, `free`,
+  `this_machine`, `code_state`) and `POST /api/setup` `{code, answers, password, controller: {name, key}, hoster}`
+  with `{recovery_key, token, network: {domain, control_url, ca}}`. The page and the API share one code path; the
+  phone's controller key becomes the secret store's first controller, so the phone manages the network at once.
+  The store's keys are classic unless the answers choose hybrid keys (`store_keys: combined`), and a controller key
+  of the other kind is refused before anything is made. Wrong answers give 400 with `wrong: {field: why}`; wrong
+  setup codes count with the page's, and the fifth gives 429 with `locked_until`. The recovery key is sent with
+  `Cache-Control: no-store` and never logged.
+- **The hosting provider's sign-in for the app**: `POST /api/setup/hoster` `{code, hoster}` gives `{handle, url,
+  user_code}`, and `GET /api/setup/hoster/{handle}` gives `{state, servers: [{id, name, address}]}`, the same
+  sign-in as the page's *Sign in and pick it*. The page's own sign-in now also knows the code netcup shows.
+- **The starter's QR code carries the page certificate's whole fingerprint**: `https://ADDR/#fp=<64 hex>`, so the
+  Kiwi app trusts exactly that certificate. The fingerprint is now worked out from the certificate file the page
+  serves (a test compares it with the certificate a connection gets).
+- **A new network has its CA certificate at once**: the first-run setup makes the network's CA as the first apply
+  would (same folder, days and name constraints), so `GET /api/ca` answers right away. Without openssl the first
+  apply makes it, as before.
+
 ## 2.338.1 — the Unlock page's auto-unlock buttons work; the Android app manages computers, firmware and parts
 
 - **Move a part and keep it ready from the Android app.** `GET /api/hosts/{name}/move` gives the machine's parts,

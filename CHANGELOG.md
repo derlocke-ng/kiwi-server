@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.338.0 — firmware updates from the page; move a store to combined keys, if you choose; the app sees sites
 
 - **A classic secret store can move to combined keys, if you choose** (docs/security.md, Move a store to
   combined keys). The store's kind is shown as plain information: on the control page's Controllers ("Keys:

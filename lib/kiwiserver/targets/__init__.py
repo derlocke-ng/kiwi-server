@@ -9,6 +9,84 @@ ROLE_DIR = "/var/lib/kiwi-server"
 ROLE_SCRIPT = ROLE_DIR + "/role.sh"
 ROLE_MARKER = ROLE_DIR + "/role.done"
 
+# The update window's restart, the same script on Debian, Armbian (window-restart.sh, from
+# kiwi-reboot-if-required.timer) and uCore (staged-reboot.sh, from kiwi-staged-reboot.timer): into a staged
+# rpm-ostree deployment, or for an update that waits for a restart (/run/reboot-required). Never after the
+# window's end, by the clock (a machine asleep in between wakes past it). While fwupd writes a firmware
+# update it holds a lock that blocks a shutdown, and a restart asked by root would not wait for it: the
+# restart waits for that lock, and only that one (a session's lock that never goes would hold every
+# update back), until the window's end; then it leaves the restart to the next window and writes who held
+# it (HELD_FILE: the machine says so, a problem on its page). Not `systemctl reboot --check-inhibitors=yes`:
+# that also refuses for every lock and every session, kiwi-server's own SSH among them. Its rings are asked
+# again right before the restart: they may have gone while it waited.
+WINDOW_MARK = "kiwi-window-restart 2"       # what an older machine's copy lacks (firmware.prepare_script)
+WINDOW_SCRIPT = ROLE_DIR + "/window-restart.sh"
+HELD_FILE = "/run/kiwi-server/restart-held"
+RINGS_ANSWER = "/usr/local/sbin/kiwi-rings-answer"     # unlock.RINGS_ANSWER_PATH (a test keeps them the same)
+# logind's locks (busctl's answer: a(ssssuu) N "what" "who" "why" "mode" uid pid ...) read token by token:
+# the first that blocks a shutdown and is fwupd's, as "who (why)". Plain POSIX awk, no single quote.
+FWUPD_LOCK_AWK = r"""
+{ s = s $0 " " }
+END {
+    n = 0; i = 1; len = length(s)
+    while (i <= len) {
+        c = substr(s, i, 1)
+        if (c == "\"") {
+            if (!match(substr(s, i + 1), /^([^"\\]|\\.)*"/)) break
+            n++; tok[n] = substr(s, i + 1, RLENGTH - 1); i += RLENGTH + 1
+        } else if (c == " " || c == "\t") i++
+        else { match(substr(s, i), /^[^ \t]+/); n++; tok[n] = substr(s, i, RLENGTH); i += RLENGTH }
+    }
+    if (tok[1] != "a(ssssuu)") exit
+    for (j = 3; j + 5 <= n; j += 6) {
+        if (index(":" tok[j] ":", ":shutdown:") && tok[j + 3] == "block" && (tok[j + 1] == "fwupd" || tok[j + 1] == "fwupdmgr")) {
+            print tok[j + 1] " (" tok[j + 2] ")"
+            exit
+        }
+    }
+}"""
+WINDOW_RESTART = r'''#!/bin/sh
+# kiwi-server: the update window's restart (%(mark)s; targets/__init__.py). Its timer starts it at the window's
+# beginning. Never after the window's end; while fwupd writes a firmware update it waits, until that end at most.
+timer=${1:-kiwi-staged-reboot}
+why=""
+if command -v rpm-ostree >/dev/null 2>&1 && rpm-ostree status --json 2>/dev/null | grep -Eq '"staged" *: *true'; then
+    why="staged update found"
+elif [ -e /run/reboot-required ]; then
+    why="an update waits for a restart (/run/reboot-required)"
+fi
+if [ -z "$why" ]; then echo "no reboot required"; exit 0; fi
+# the window: its timer's own time (as it was installed), else the settings', and how long it lasts
+at=$(systemctl show -p TimersCalendar --value "$timer.timer" 2>/dev/null \
+     | sed -n 's/.*OnCalendar=[^;]* \([0-2][0-9]:[0-5][0-9]\):[0-5][0-9] ;.*/\1/p' | head -n 1)
+begin=$(date -d "today ${at:-%(time)s}" +%%s) || exit 0
+[ "$begin" -le "$(date +%%s)" ] || begin=$((begin - 86400))
+end=$((begin + %(minutes)d * 60))
+held() { busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListInhibitors 2>/dev/null | awk '%(awk)s'; }
+while who=$(held) && [ -n "$who" ]; do
+    if [ "$(date +%%s)" -ge $((end - 60)) ]; then
+        mkdir -p /run/kiwi-server && echo "$(date +%%s) $who" > %(held)s
+        echo "$why, but $who held the restart back until the window's end: the next window"
+        exit 0
+    fi
+    sleep 30
+done
+if [ "$(date +%%s)" -ge "$end" ]; then echo "$why, but its update window is over: the next window"; exit 0; fi
+# its rings, asked again now (0: none needed, or enough answer)
+if [ -x %(rings)s ] && ! %(rings)s; then echo "$why, but the rings that open its disk do not answer: a later window"; exit 0; fi
+rm -f %(held)s
+echo "$why, rebooting"
+mkdir -p /run/kiwi-server && echo "an update (its update window)" > /run/kiwi-server/going-down
+systemctl reboot
+'''
+
+
+def window_restart_sh(host):
+    """The update window's restart for this machine: its window's time and length from its settings."""
+    u = host.updates()
+    return WINDOW_RESTART % {"mark": WINDOW_MARK, "time": u["time"], "minutes": int(u["length_minutes"]),
+                             "awk": FWUPD_LOCK_AWK, "held": HELD_FILE, "rings": RINGS_ANSWER}
+
 
 def on_calendar(days, time_hhmm):
     """systemd OnCalendar= for 'these weekdays at HH:MM' (local time)."""

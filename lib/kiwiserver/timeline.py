@@ -21,7 +21,8 @@ VERBS = {"status": "Checked", "plan": "Previewed", "apply": "Applied", "check": 
          "restore": "Brought back data", "unlock": "Unlocked", "remove": "Removed", "rotate-seed": "Replaced the secrets inside the services",
          "tell-test": "Sent a test message", "start-new": "Started a new backup history", "prune": "Removed old snapshots",
          "doctor": "Checked the tools of the control node", "adopt": "Took in", "service": "Looked after a container",
-         "reboot": "Restarted", "poweroff": "Switched off", "wake": "Woke", "move": "Moved a part", "move-gone": "Moved a part from a dead machine", "switch": "Gave a part to its standby",
+         "reboot": "Restarted", "poweroff": "Switched off", "firmware": "Installed firmware updates",
+         "firmware-now": "Installed firmware updates and restarted", "wake": "Woke", "move": "Moved a part", "move-gone": "Moved a part from a dead machine", "switch": "Gave a part to its standby",
          "mtu": "Measured the MTU", "rotate-ring": "Replaced the keys of an unlock ring",
          "window": "Let it open by itself for a while:", "ring-off": "Switched auto-unlock off:",
          "ring-on": "Switched auto-unlock on:", "ring-window": "Let a machine unlock for a while:",
@@ -30,6 +31,7 @@ VERBS = {"status": "Checked", "plan": "Previewed", "apply": "Applied", "check": 
 DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "check": "Checking the names",
         "backup": "Saving the network", "watch": "Looking for restarted masters", "save": "Saving the data of",
         "update": "Updating every machine", "rotate": "Replacing the SSH keys", "setup": "Setting up", "build": "Making the install media of", "desk-build": "Making the install media of", "restore": "Bringing back on", "unlock": "Unlocking", "wake": "Waking", "remove": "Removing", "reboot": "Restarting", "poweroff": "Switching off",
+        "firmware": "Installing firmware updates on", "firmware-now": "Installing firmware updates and restarting",
         "rotate-seed": "Replacing the secrets inside the services", "tell-test": "Sending a test message",
         "rotate-ring": "Replacing the keys of an unlock ring",
         "window": "Letting it open by itself for a while:",
@@ -42,7 +44,7 @@ DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "ch
 KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "change", "move-gone": "change", "switch": "change", "remove": "change",
            "adopt": "change", "rotate": "change", "rotate-seed": "change", "rotate-ring": "change", "update": "update",
            "backup": "backup", "save": "backup", "prune": "backup", "start-new": "backup", "reboot": "start", "wake": "start",
-           "poweroff": "start", "unlock": "start", "erase": "change"}
+           "poweroff": "start", "unlock": "start", "erase": "change", "firmware": "update", "firmware-now": "update"}
 FILTERS = (("all", "All"), ("changes", "Changes"), ("backups", "Backups"), ("problems", "Problems"))
 SAME = 900          # seconds: the control node's record and the machine's own of one thing
 

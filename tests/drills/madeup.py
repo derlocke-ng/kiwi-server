@@ -55,6 +55,7 @@ MACHINES = [
     ("guava", "node", ["vpn-client", "reverse-proxy", "ai"], ["ai"], "asleep", [], {}),
 ]
 ASLEEP = "off: it runs only when someone starts it (on_demand; Wake starts it)"       # as cli.py's status says it
+UPDATES = {"enabled": True, "days": ["Sun"], "time": "03:30", "length_minutes": 90}  # each one's update window, as listed
 
 
 # a company's size (docs/design/ui.md): KIWI_PREVIEW_MANY=1 adds 72 machines at five sites
@@ -167,7 +168,8 @@ def answers():
         hosts.append({"name": name, "hostname": name + ".example", "role": role, "modules": modules, "phase": "applied",
                       "sites": ["%s.%s.example" % (s, name) for s in sites],
                       "site_labels": {"%s.%s.example" % (s, name): LABELS.get(s, s.capitalize()) for s in sites}, "vpn_ip": "10.9.0.%d" % (len(hosts) + 1),
-                      "next": "", "errors": [], "target": "ucore", "provider": "", "address": "192.168.1.%d" % (30 + len(hosts)), "logins": []})
+                      "next": "", "errors": [], "target": "ucore", "provider": "", "address": "192.168.1.%d" % (30 + len(hosts)), "logins": [],
+                      "updates": dict(UPDATES)})
         if f:           # what a machine that answers always says, from its parts
             f = dict(f, encryption="bound", tunnel={"container": "kn-vpn-client", "running": True, "mtu": 1376, "forward": True},
                      services=[{"name": "kn-" + m, "state": "active", "running": True, "status": "Up 4 days", "image": "",
@@ -186,6 +188,13 @@ def answers():
                                         "health": "", "stack": True},
                                        {"name": "kn-game-doom", "state": "inactive", "running": False, "asleep": True, "status": "", "image": "",
                                         "health": "", "stack": True}]
+    # kumquat's fwupd offers a firmware update (firmware.py): Install firmware updates on its page and in the app
+    for w in said:
+        if w["host"] == "kumquat":
+            w["facts"] = dict(w["facts"], fwupd=True, firmware_restart="window", firmware=[
+                {"id": "a45df35ac0e948ee180fe216a5f703f32dda163f", "plugin": "uefi_capsule", "restart": True,
+                 "name": "System Firmware", "version": "0.1.2", "to": "0.1.4"}])
+            w["notes"] = w["notes"] + ["fwupd offers 1 firmware update: System Firmware from 0.1.2 to 0.1.4"]
     # kumquat stands at a friend's (another site); sorbet has a standby; a second network is linked
     for h in hosts:
         h["site"] = "friend" if h["name"] == "kumquat" else "home"

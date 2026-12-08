@@ -30,6 +30,34 @@
   its VPN server without a pre-shared key. The link's private key in `start.sh` now sends that file into the
   secrets piece (it was counted as plain). docs/design/engine.md lists every tunnel and its key. CI runs the
   ML-KEM tests in the control image (OpenSSL 3.5), where they may not skip.
+- **Two masters: a warning for a control node on one of them only** (docs/design/two-masters.md). In the lab the
+  control node ran vpn-client, so it had a place on the first master only; a desktop whose tunnel to that master
+  did not start could not reach it for a corrected profile. With two masters in use, a machine with the control
+  part and vpn-client but no mesh part now gets a warning that names it and the master, says that desktops,
+  phones and people's browsers lose the control page when that master is gone, and says to give it the mesh
+  part instead of vpn-client. It is read from the parts as resolved (a part that needs vpn-client brings it).
+  Shown by `validate`, in the listing (the app shows it on the machine's Settings) and as a gap on Recovery
+  (page, app, `kiwi-server recovery`); with the mesh part, Recovery says it has a place on both. Nothing is
+  refused.
+- **New secret stores are post-quantum** (step 6 of docs/design/engine.md). A store made with age 1.3 or
+  later (`secrets init`, `init`, the control node's first run) uses age's combined keys, ML-KEM-768 with
+  X25519, for every way to open it: the recovery key, each computer's key, and the control node's password,
+  which makes a combined key from the same scrypt output. With an older age the store's keys stay classic,
+  and `secrets init` says so once. A store keeps its kind: a key added later (join, a new recovery key, a new
+  password) is made of the store's kind, and a key of the other kind is refused before anything changes. A
+  computer whose own age is older (Ubuntu 26.04 ships 1.2.1) runs age 1.3 from kiwi-server's toolchain
+  image, or from the control node's image, when podman or docker has one: no network, no log, nothing
+  pulled, the keys only on its stdin and stdout. Without either it says so and names `kiwi-server toolchain
+  build` (the app: the button in Help); the toolchain image now carries age. A copy brought back on such a
+  computer says the same instead of "that key does not open this copy". Existing classic stores work
+  unchanged; moving one is not built (engine.md says what it would take). The app and the copies take
+  post-quantum recovery keys and key lists; `secrets status` names the keys' kind. **Update every computer
+  and the control node's image before you make a new store**: an older release makes classic keys for a
+  post-quantum store, and age refuses them. A new recovery key there leaves a wrong copy-signing key
+  behind, a new control password removes the old one and fails to add the new one, and an older node
+  image answers "wrong password". A store carries no minimum version that older releases check, so this
+  note is the only guard. The tests run once more in the control image in CI (age 1.3.1), where a
+  skipped post-quantum test fails.
 - **A desktop's agent no longer logs "agent.want: No such file or directory" every minute** (the shell's
   message for a file that is only there while a newer agent waits). It reaches desktops with the next agent.
 - **Every node stays every node when Access rules are saved.** A new network's guests reach `nodes`

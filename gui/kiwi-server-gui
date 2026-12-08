@@ -380,6 +380,11 @@ def start_agent(cli):
         pass
 
 
+def app_words(said):
+    """The command line's advice in the app's words: the button in place of the command."""
+    return (said or "").replace("run kiwi-server toolchain build once", "in Help, check whether the build tools are here, and press Build toolchain image once")
+
+
 def run_cli(cli, args, timeout=120, input=None):
     if input is None and agent_reads(list(args)):
         got = agent_ask({"argv": [str(a) for a in args]}, timeout)
@@ -390,7 +395,7 @@ def run_cli(cli, args, timeout=120, input=None):
     try:
         r = subprocess.run([cli] + list(args), capture_output=True, text=True, timeout=timeout,
                            **({"input": input} if input is not None else {"stdin": subprocess.DEVNULL}))
-        return r.returncode, r.stdout, r.stderr
+        return r.returncode, r.stdout, app_words(r.stderr)
     except (OSError, subprocess.TimeoutExpired) as e:
         return 1, "", str(e)
 
@@ -3537,7 +3542,7 @@ class LockDialog(Adw.Dialog):
         def made():
             rc, out, err = run_cli(self.win.cli, ["secrets", "recovery", path, "--make"])
             key = out.strip()
-            GLib.idle_add(lambda: (self.show_new(key) if rc == 0 and key.startswith("AGE-SECRET-KEY-1") else
+            GLib.idle_add(lambda: (self.show_new(key) if rc == 0 and re.fullmatch(r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+", key) else
                                    self.win.alert("No new recovery key", (err or out).strip().replace("error: ", "")), False)[-1])
         threading.Thread(target=made, daemon=True).start()
 
@@ -3754,7 +3759,7 @@ class DoctorDialog(Adw.Dialog):
         sc = Gtk.ScrolledWindow(child=self.tv, vexpand=True)
         hb = Adw.HeaderBar()
         btn = Gtk.Button(label="Build toolchain image")
-        btn.set_tooltip_text("podman/docker image with butane, coreos-installer and xorriso — for desktops that do not have them")
+        btn.set_tooltip_text("podman/docker image with butane, coreos-installer, xorriso and age 1.3 — for desktops that do not have them")
         btn.connect("clicked", lambda *_: (self.close(), win.spawn(["toolchain", "build"], "Building the toolchain image…")))
         hb.pack_end(btn)
         tb = Adw.ToolbarView(content=sc)
@@ -5082,7 +5087,7 @@ class SetupWizard(Adw.Dialog):
         ok = rc == 0
         box.append(Gtk.Label(label="Your network is ready" if ok else "It was not made", xalign=0,
                              css_classes=["title-2"]))
-        key = re.search(r"AGE-SECRET-KEY-1[0-9A-Z]+", out) if ok else None
+        key = re.search(r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+", out) if ok else None
         if key:
             box.append(Gtk.Label(label="Write this recovery key down now, on paper or in a password manager. It is "
                                        "shown only once. If this computer is lost, it is the only way back to your "
@@ -9493,7 +9498,7 @@ class Window(Adw.ApplicationWindow):
 
         def done(rc, out, err):
             # whatever was opened or reloaded meanwhile: the key exists only in this output
-            key = re.search(r"AGE-SECRET-KEY-1[0-9A-Z]+", out) if rc == 0 else None
+            key = re.search(r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+", out) if rc == 0 else None
             if rc != 0 or not key:
                 self.alert("The keys were not protected", ((err or out).strip().replace("error: ", "").splitlines() or ["?"])[-1])
             else:

@@ -25,8 +25,10 @@
 # A machine's installer: `kiwi-server netboot FLEET NAME --out TAR`, then `put`; or the netboot node as a machine of the
 # lab's network (admin `debian`, its host key in its known_hosts) and `KIWI_SSH_JUMP=sh3 kiwi-server netboot FLEET NAME --yes`.
 # Tried 8 Dec 2026 (kiwi-modules PR 249): a CoreOS VM with BIOS installed itself, started from its disk and was
-# reinstalled by `kiwi-server netboot ... --yes` and a restart; a Debian VM with UEFI (the firmware's own PXE, iPXE
-# by TFTP) installed itself. QEMU's old iPXE ROM once ignored the proxy offer ("Nothing to boot"); a reset booted.
+# reinstalled twice by `kiwi-server netboot ... --yes` and a restart; a CoreOS VM and an encrypted Debian VM with UEFI
+# (the firmware's own PXE, iPXE by TFTP) installed themselves. QEMU's old iPXE ROM once ignored the proxy offer
+# ("Nothing to boot"); a reset booted. With the network first, UEFI waits minutes for its network boot options
+# (PXE and HTTP, IPv4 and IPv6) before it starts from the disk.
 set -u
 cmd=${1:?up, put, boot, watch, node, ssh, status or down}
 D=/mnt/nvme_2tb/share/virt/kpxe

@@ -455,9 +455,10 @@ kiwi-server netboot fleet.yaml papaya --yes
 - `kiwi-server netboot fleet.yaml` lists what waits on each netboot node and what happened lately;
   `--cancel` takes a machine off again.
 
-Status: *to try out*. Tested on virtual machines (`tests/drills/netboot-vm.sh`): a CoreOS machine with BIOS and
-a Debian machine with UEFI installed themselves. Not tested on real hardware. Secure Boot is not supported yet:
-iPXE is not signed for it.
+Status: *to try out*. Tested on virtual machines (`tests/drills/netboot-vm.sh`): CoreOS machines with BIOS and
+with UEFI, and an encrypted Debian machine with UEFI, installed themselves. Not tested on real hardware. Secure
+Boot is not supported yet: iPXE is not signed for it. A machine whose firmware tries the network first waits at
+every start until its network boot gives up; with the disk first, choose the network boot once in its boot menu.
 
 ## Suspended by day, awake for the backups
 

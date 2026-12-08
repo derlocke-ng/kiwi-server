@@ -8,7 +8,8 @@
   customize` (`iso.customize_args`, shared now), Debian's netboot installer with its preseed and files. Only the
   machine's own file goes to the netboot node, into RAM, once, for a day at most; the node fetches the shared
   files once. `--out FILE` writes it for a node by hand, `--cancel` takes it off, without a machine it lists
-  what waits. Tried on virtual machines (`tests/drills/netboot-vm.sh`): CoreOS with BIOS, Debian with UEFI.
+  what waits. Tried on virtual machines (`tests/drills/netboot-vm.sh`): CoreOS with BIOS and with UEFI, an
+  encrypted Debian with UEFI.
   Needs the kiwi-modules release with `netboot` vendored.
 - **The Kiwi Server app asks for Apply only when something is not applied** (the owner, 8 Dec 2026: "why always
   apply?"). A machine's view has one Apply, in its Actions: suggested, with the line *Changes not applied yet* under

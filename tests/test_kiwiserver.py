@@ -21265,6 +21265,32 @@ class TestFirstRunPage(StoreBase):
         with open(os.path.join(self.c.dir, "audit.jsonl")) as fh:
             self.assertIn("gave up applying %s by itself" % b, fh.read())
 
+    def test_the_control_nodes_own_machine_applying_itself_is_not_tried_again(self):
+        # 8 Dec 2026, lab: Apply of the control node's own machine (it applies itself, detached, and says so
+        # instead of "applied") left it in the book of waiting applies: the next looks applied it three more
+        # times, each restarting its proxy, and the audit log said "gave up applying ctl by itself"
+        self.made()
+        a, b = sorted(self.data()["hosts"])[:2]
+        script = ("import sys\n"
+                  "names = [x for x in sys.argv[2:] if x in %r]\n"
+                  "if sys.argv[1] == 'apply':\n"
+                  "    for h in names:\n"
+                  "        print(':: %%s: sending the role script to core@192.0.2.1' %% h)\n"
+                  "        if h == %r:\n"
+                  "            print(':: %%s: applying itself, detached (this page may drop for a moment); on the machine: '\n"
+                  "                  'journalctl -u kiwi-self-apply -f' %% h)\n"
+                  "        else:\n"
+                  "            print(':: %%s: it is applying itself already: nothing started a second time; on the machine: '\n"
+                  "                  'journalctl -u kiwi-self-apply -f' %% h)\n"
+                  % ([a, b], a))
+        self.c.kiwi = [sys.executable, "-c", script]
+        self.c.look = lambda: None
+        jid = self.c.start("apply", [a, b], user="admin", wait=True)
+        self.assertEqual(self.c.job(jid)["state"], "ok")
+        self.assertEqual(self.c.waiting(), {})
+        self.assertIsNone(self.c._apply_who_is_back({a: {"state": "ok"}, b: {"state": "ok"}}))
+        self.assertEqual([j["user"] for j in self.c.jobs()], ["admin"])
+
     def test_a_look_does_not_wait_for_a_job_on_another_machine(self):
         cookie, _csrf = self.made()
         a, b = sorted(self.data()["hosts"])[:2]

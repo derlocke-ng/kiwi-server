@@ -40,7 +40,8 @@ that is in the partner's file. So each master's DNS says it over the link. It an
 with the names from that partner's `share` (`-` when it opens nothing), and
 `_kiwi-master.<its domain>` with its own name. The partner's status asks both from its master
 (the master forwards the partner's domain to the partner's DNS already), and the picture of the
-network draws what the partner opens under the partner's box. These are names, not secrets: anyone
+network draws what the partner opens under the partner's box. The status page and the registry
+(`linked` in `/api/registry`) list its services under *Shared by* its name, like this network's own. These are names, not secrets: anyone
 on the partner's mesh who asks gets them.
 
 ## Names and certificates

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **What a linked network shares, in the Kiwi app and on the status page**: `GET /api/registry` (and
+  `/api/v1/registry`) has `linked`, one entry per linked network: `network`, `domain`, `ca` (its CA's certificate
+  when your devices may import it, else `null`) and `services` with the fields of the network's own. The names are
+  those its DNS tells the master for this network; `ok` and `uptime` are `null`, as this network does not check
+  them. The status page shows them under *Shared by* the network's name.
 - **Start a network from the Kiwi app** (docs/control.md, From the Kiwi app; docs/design/starter.md). A machine
   that waits for its first run answers `GET /api/setup` with the page's questions (`steps`, `found`, `free`,
   `this_machine`, `code_state`) and `POST /api/setup` `{code, answers, password, controller: {name, key}, hoster}`

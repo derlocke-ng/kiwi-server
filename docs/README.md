@@ -46,7 +46,7 @@ then sets up and maintains each machine over SSH. Its command is
 | [The starter image](design/starter.md) | a network from a phone: one image, the rest in a browser |
 | [Standing decisions](design/decisions.md) | what is decided, and where each is explained |
 | [Machines that keep themselves current](design/engine.md) | how a change reaches a machine without a person applying it (design, not built) |
-| [Names are asked, not copied](design/names.md) | one zone of the network's names, made on the control node and answered by the masters and a DNS server at each site (designed, not built) |
+| [Names are asked, not copied](design/names.md) | one zone of the network's names, made on the control node and answered by the masters and each site's gateway (designed, not built) |
 | [A network without a master](design/no-master.md) | one machine at home first, a master later |
 | [Keeping data across a reinstall](design/data-partition.md) | one-disk machines: a kept, encrypted data partition (not built; questions open) |
 | [Controllers](design/controllers.md) | several computers managing one fleet: join, sync, rotation |

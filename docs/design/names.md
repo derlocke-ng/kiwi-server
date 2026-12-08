@@ -3,8 +3,9 @@
 Step 3 of [engine.md](engine.md). Today every machine carries a copy of every name of the
 network, so one changed name or address means new pieces for nearly every machine. After this
 step the names are one file, the **zone**: the network's DNS records, made on the control node
-and fetched only by the machines that answer for names. Every other machine asks those machines.
-Designed, not built; it waits for the owner's word.
+and fetched only by the machines that answer for names, the masters and each site's gateway.
+Every other machine asks them. Designed, not built. The owner's answers of 8 December 2026 are
+worked in; it waits for his word.
 
 ## Why it is copied today
 
@@ -27,25 +28,40 @@ names of parts that can move, `dns.extra_records`, and the TXT records federatio
 address and site when the machine has a fixed address there, and whether the name answers on the
 mesh only. No secret is in it.
 
-**Every `dns` part (Pi-hole) answers the zone**: each master's, and the **site's DNS server**,
-which is the `dns` part of a node at that site. All of them get the same zone. Each one works
-out its own view of it (which address it answers with) on its own machine, and writes that into
-the names file dnsmasq reads already. dnsmasq reads the file again within a second; nothing
-restarts.
+**Every site has a gateway, and the gateway answers the site's names.** The gateway is a node
+with the `gateway` and `dns` parts (the `gateway` preset). It is how the devices at a site reach
+the VPN over the LAN without an app: they use it as their DNS server and as their way into the
+mesh ([routers.md](../routers.md), [using.md](../using.md)). Its Pi-hole is therefore the site's
+name server. A site is where machines stand: their `network.site` (`home` when none is written),
+or the place they report from (`machtable.where`). A master at a hoster is not a site.
+
+Each master's Pi-hole and each gateway's Pi-hole get the same zone. Each one works out its own
+view of it (which address it answers with) on its own machine, and writes that into the names
+file dnsmasq reads already. dnsmasq reads the file again within a second; nothing restarts.
 
 | Server | Answers a name with |
 |---|---|
 | Master A | the address in A's range |
 | Master B | the address in B's range |
-| The site's DNS server | the LAN address for a machine with a fixed address at its own site (not for a name that answers on the mesh only); else the mesh address, in the range of a master that answers now |
+| The site's gateway | the LAN address for a machine with a fixed address at its own site (not for a name that answers on the mesh only); else the mesh address, in the range of a master that answers now |
 
 - Every server answers the network's domain itself (`local=/home/`) and never sends it on. A
-  node's Pi-hole stops sending it to the master. Names of the Internet go as today.
-- Two nodes with the moving address ([basics-twice.md](basics-twice.md)) are one site's DNS
-  server that survives one of them.
-- A site with two or more machines and no `dns` part gets a warning in `validate` and on the
-  page, with the offer to add it to one node. A machine alone at its site asks the masters.
-- Answers carry a time to live (TTL) of 30 seconds: that is how long a resolver keeps one.
+  gateway's Pi-hole stops sending it to the master. Names of the Internet go as today.
+- A `dns` part on a node that is not the gateway sends the network's domain to its site's gateway.
+- Two gateways with the moving address ([basics-twice.md](basics-twice.md)) are one site's name
+  server that survives one of them. The moving address is already the devices' DNS server.
+- Answers carry a time to live (TTL) of 30 seconds: that is how long a resolver keeps one
+  (decided on 8 December).
+- With two masters, the gateway answers in the range of a master that answers now (decided on
+  8 December).
+
+## A site without a gateway
+
+A site needs a gateway anyway, so a missing one is an error, not a warning. Recovery shows it in
+red above its amber gaps (a level Recovery does not have yet), with **Add a gateway**: a new
+machine with the `gateway` preset at that site, or the `gateway` and `dns` parts added to a
+machine already there. It does not stop an apply. Until the gateway is there, the machines at
+that site ask the masters and get mesh addresses: slower, still reachable.
 
 ## Where the zone comes from, and how it travels
 
@@ -55,8 +71,8 @@ restarts.
   network, with one checksum. The control node's answer to a server's report carries a line of
   its own, `names SUM AT SIGNATURE`, signed with that machine's key as the `want` line is. An
   older agent passes over a line it does not know.
-- **Only servers fetch it**: masters and machines with `dns`. The agent checks the checksum,
-  keeps the zone on its disk beside the last one, and kiwi-stack writes the view.
+- **Only servers fetch it**: masters and gateways. The agent checks the checksum, keeps the zone
+  on its disk beside the last one, and kiwi-stack writes the view.
 - **A server's agent keeps one request open** for the zone (a long poll). The control node
   answers it when the zone changes, otherwise after a minute. A changed name is then answered
   everywhere within about a minute: seconds to the servers, then the 30 seconds of TTL. A switch
@@ -68,24 +84,26 @@ restarts.
 ## What a machine and a part ask
 
 - **A machine** asks through systemd-resolved, set up by kiwi-stack. Names under the network's
-  domain (`Domains=~home`) go to its own Pi-hole when it has one, then its site's DNS server
-  (the moving address, else the site's `dns` nodes), then the masters. Other names go as today.
-  On Debian and Armbian, which do not install systemd-resolved by default, kiwi-stack installs it
-  (Debian 12 packages it on its own).
+  domain (`Domains=~home`) go to its own Pi-hole when it has one, then its site's gateway (the
+  moving address when there are two), then the masters. Other names go as today. On Debian and
+  Armbian, which do not install systemd-resolved by default, kiwi-stack installs it (Debian 12
+  packages it on its own; decided on 8 December).
 - **A part** asks the stack's Pi-hole, as its containers do today, or the machine's resolver.
 - **The master's door for a node open to the Internet** (`exposed`, a public name sent on to a
   node) names the node instead of its address. nginx asks the master's own Pi-hole for it, so a
   node's new address changes nothing on the master.
-- **Desktops and phones** ask the masters over the VPN, as today.
+- **A desktop or phone at home** with its VPN on asks the site's gateway first and gets LAN
+  addresses; elsewhere it asks the masters, as today (decided on 8 December). A desktop puts the
+  gateway first while it reports from that site.
 
 ## When something is gone
 
 | Gone | What happens |
 |---|---|
 | The control node | Every server answers from the zone on its disk. Nothing changes until the control node is back. |
-| The master | The site's DNS server answers the whole zone; the machines at the site reach each other at their LAN addresses. The voters of a part's permission find each other by name there too. |
-| One of two masters | Peers ask the other one, as today; the site's DNS server answers in the other one's range. |
-| The site's DNS server | Its pair takes the moving address within seconds. Without a pair, machines ask the masters and get mesh addresses: slower, still reachable. |
+| The master | The site's gateway answers the whole zone; the machines at the site reach each other at their LAN addresses. The voters of a part's permission find each other by name there too. |
+| One of two masters | Peers ask the other one, as today; the gateway answers in the other one's range. |
+| The site's gateway | Its pair takes the moving address within seconds. Without a pair, machines ask the masters and get mesh addresses; the devices that use it lose names and the Internet until it is back. |
 
 Where a resolver can keep old answers when no server answers (systemd-resolved's
 `StaleRetentionSec=`, dnsmasq's `use-stale-cache`), kiwi-stack turns that on.
@@ -94,8 +112,8 @@ Where a resolver can keep old answers when no server answers (systemd-resolved's
 
 - **Linked networks**: a partner's names are never in this zone. Each master sends the partner's
   domain to the partner's DNS over the link, translated where the partner is seen under another
-  domain ([federation.md](federation.md)), as today. A site's DNS server sends partner domains to
-  the masters. A partner that renames something changes nothing here.
+  domain ([federation.md](federation.md)), as today. A gateway sends partner domains to the
+  masters. A partner that renames something changes nothing here.
 - **Public names** are not in the zone, as today: a public name resolves through the Internet's
   DNS to the master's public address, at home and on the VPN too. A part wanted both ways has two
   names, a public one and one under the network's domain.
@@ -105,8 +123,8 @@ Where a resolver can keep old answers when no server answers (systemd-resolved's
 1. The master's address or public name in each tunnel config (WireGuard's `Endpoint`): the tunnel
    comes before any name of the network can be asked. A master given by name is resolved on the
    machine's own Internet line, as today.
-2. The addresses of the DNS servers themselves: the masters' mesh addresses and the site's moving
-   address. A DNS server cannot be found by name.
+2. The addresses of the DNS servers themselves: the masters' mesh addresses and the gateway's LAN
+   address (the moving address when there are two). A DNS server cannot be found by name.
 3. The control node's name and address, in each machine's hosts file: the agent's way to its
    pieces and to the zone must not depend on the zone. When that address does not answer, the
    agent asks DNS for the name.
@@ -129,23 +147,24 @@ Where a resolver can keep old answers when no server answers (systemd-resolved's
 5. When every machine has moved, the copies go: the record lines of `fleet.hosts.j2`,
    `records_for_master`, the SSH push of `point_moving_name`, the full hosts block.
 
+## Open points for building
+
+- `gateway` requires `vpn-client` today (its `module.yaml`). With two masters a machine may run
+  the `mesh` part instead, and the gateway must work with that too.
+- A phone's WireGuard app takes one fixed list of DNS servers. How it asks the gateway only while
+  it is at home is still to be worked out.
+
 ## The lab proof
 
-On the engine lab (`tests/drills/engine-lab.sh`), with a second master and a site of two nodes
-with `dns` and a moving address:
+On the engine lab (`tests/drills/engine-lab.sh`), with a second master and a site with two
+gateways and a moving address:
 
 1. A part's name and a machine's address are changed on the control node. Within a minute every
    machine, a desktop and a phone's config answer with the new address. Only the zone changed: no
    machine's bundle got a new checksum, and nobody typed anything.
 2. Both masters are stopped. The machines at the site resolve each other at their LAN addresses
    and reach each other's parts.
-3. The control node is stopped and the site's DNS servers are restarted. Every name still answers.
+3. The control node is stopped and both gateways are restarted. Every name still answers.
 4. Master A is stopped. A desktop and a node at the site get addresses in B's range and connect.
-
-## Open questions for the owner
-
-1. A site with two or more machines and no `dns` part: a warning and an offer, or `dns` added by itself?
-2. systemd-resolved installed on Debian and Armbian machines, which lack it by default: yes?
-3. A TTL of 30 seconds for the network's names: right, or longer for fewer questions?
-4. With two masters, the site's DNS server answers in the range of a master that answers now: yes?
-5. A desktop or phone at home with its VPN on asks the site's DNS server first (LAN addresses): yes?
+5. Both gateways are removed from the fleet file. Recovery shows the site's error with
+   **Add a gateway**, and the machines there still reach each other through the masters.

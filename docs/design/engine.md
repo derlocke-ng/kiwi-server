@@ -107,7 +107,7 @@ Machines move one at a time; `apply` keeps working for those that have not moved
 |---|---|---|
 | 1 | The gates: secrets only onto encrypted disks; the role script removed after a failed run too; every image pinned | tests |
 | 2 | The pieces, the asking agent, the three steps that needed SSH; CoreOS, Debian and Armbian together | the four checks below, in the lab |
-| 3 | Names are asked, not copied: one zone on the master, a second server at each site ([names.md](names.md)) | the lab |
+| 3 | Names are asked, not copied: one zone, answered by the masters and each site's gateway ([names.md](names.md)) | the lab |
 | 4 | The control node's data is the truth ([authority.md](authority.md), 1b); the apps show the page | the lab |
 | 5 | Secrets as files; modules apart from releases; a testing and a stable line | tests |
 | 6 | Cryptography, combined: a classical and a post-quantum algorithm together wherever both exist (below); rotation of the CA and the VPN keys; AmneziaWG as an option | the lab |

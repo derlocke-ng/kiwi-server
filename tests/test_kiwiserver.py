@@ -14826,6 +14826,110 @@ class TestWeb(WebBase):
             self.assertNotIn(gone, self.ask(path)[1], path)
         self.assertIn("<dt>VPN address</dt><dd>10.8.0.5</dd>", self.ask("/hosts/fig")[1])
 
+    def test_a_controller_sees_where_each_machine_desktop_and_device_stands(self):
+        """The Android app shows a network of many machines at several sites as the page does: /api/machines
+        says where each machine is shown and whether it was carried there, /api/clients each desktop's site,
+        /api/devices each device's row, /api/machine-table the Machines table itself. The page's own
+        functions work them out (machtable.where and table, control.device_rows); what was there stays as it
+        was, and no answer holds a key or a config."""
+        import urllib.error
+        import urllib.request
+        from kiwiserver import clientagent
+
+        def get(path, token="tok"):
+            req = urllib.request.Request(self.url + path, headers={"Authorization": "Bearer " + token} if token else {})
+            try:
+                with urllib.request.urlopen(req) as r:
+                    text = r.read().decode()
+                    return r.status, json.loads(text or "{}"), text
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, {}, ""
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.wait_look()
+        # a made-up network at two sites: papaya and lime at home, kumquat at a friend's; lychee's settings say
+        # home, but it reports from the friend's router: carried there
+        hosts = [{"name": n, "hostname": n + ".home", "role": r, "site": s, "phase": "applied", "modules": [], "sites": [],
+                  "vpn_ip": "10.8.0.%d" % i, **({"wg_host": "vpn.example"} if r == "master" else {})}
+                 for i, (n, r, s) in enumerate((("sorbet", "master", "hoster"), ("papaya", "node", "home"), ("lime", "node-gw", "home"),
+                                                ("kumquat", "node", "friend"), ("lychee", "node", "home")), 1)]
+        places = {"sorbet": ("dc", "s"), "papaya": ("A", "p"), "lime": ("A", "L"), "kumquat": ("F", "k"), "lychee": ("F", "y")}
+        util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({
+            "domain": "home", "hosts": hosts, "groups": {"devices": "10.8.3.0/24", "guests": "10.8.4.0/24"}, "default_group": "devices"}))
+        util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time(), "hosts": [
+            {"host": n, "ok": n != "kumquat", "state": "down" if n == "kumquat" else "ok", "problems": [], "notes": [],
+             "facts": {"place": p, "here": h}} for n, (p, h) in places.items()]}))
+        # desktops: one at home on lime's network, one on the road, one that never joined
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {"annas-laptop": {}, "on-the-road": {}, "spare": {}}), 0o600)
+        clientagent.keep(self.c.reports_dir, "annas-laptop", b"os Fedora Linux\nplace L\nagent 18\n")
+        clientagent.keep(self.c.reports_dir, "on-the-road", b"os Bluefin\nplace train\nagent 18\n")
+        # devices: a phone that made its own key, a laptop whose key the master made (and a preshared key)
+        private, preshared = "aGVyZS1pcy1hLW1hZGUtdXAtcHJpdmF0ZS1rZXktb2s=", "cHJlc2hhcmVkLW1hZGUtdXAtZm9yLXRoZS10ZXN0LW9r"
+        ddir = os.path.join(self.c.fleet_dir, "secrets", "devices")
+        os.makedirs(ddir, exist_ok=True)
+        util.write_text(os.path.join(ddir, "annas-phone.conf"), "[Interface]\nPrivateKey =\nAddress = 10.8.3.2/32\n\n[Peer]\n"
+                        "AllowedIPs = 10.8.0.0/16\nEndpoint = vpn.example:51820\n", 0o600)
+        util.write_text(os.path.join(ddir, "laptop.conf"), "[Interface]\nPrivateKey = %s\nAddress = 10.8.4.7/32\n\n[Peer]\n"
+                        "PresharedKey = %s\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = vpn.example:51820\n" % (private, preshared), 0o600)
+        self.c._gen = getattr(self.c, "_gen", 0) + 1
+        routes = ("/api/machines", "/api/clients", "/api/devices", "/api/machine-table", "/api/v1/machine-table?q=site%3Afriend")
+        for route in routes:
+            self.assertEqual(get(route, None)[0], 401, route)                       # neither a login nor a token
+        with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None):
+            said = {route: get(route) for route in routes}
+        for route, (code, _out, text) in said.items():
+            self.assertEqual(code, 200, route)
+            for secret in ("PrivateKey", "PresharedKey", "AGE-SECRET-KEY", "[Interface]", "[Peer]", private, preshared):
+                self.assertNotIn(secret, text, route)
+        # machines: beside the written site, the site each is shown at and whether it was carried there
+        out = said["/api/machines"][1]
+        self.assertEqual([(h["name"], h["site"], h["where"], h["moved"]) for h in out["hosts"]],
+                         [("sorbet", "hoster", "hoster", False), ("papaya", "home", "home", False), ("lime", "home", "home", False),
+                          ("kumquat", "friend", "friend", False), ("lychee", "home", "friend", True)])
+        self.assertEqual([{k: v for k, v in h.items() if k not in ("where", "moved")} for h in out["hosts"]], hosts)   # as they were
+        # desktops: their site, "elsewhere" where no machine of the network stands
+        out = said["/api/clients"][1]
+        self.assertEqual([(r["name"], r["state"], r["where"]) for r in out["clients"]],
+                         [("annas-laptop", "on", "home"), ("on-the-road", "on", "elsewhere"), ("spare", "never", "elsewhere")])
+        self.assertEqual(out["clients"][0]["facts"]["os"], "Fedora Linux")             # what was there stays
+        # devices: the Devices page's rows beside the names
+        out = said["/api/devices"][1]
+        self.assertEqual((out["devices"], out["groups"], out["default_group"]), (["annas-phone", "laptop"], ["devices", "guests"], "devices"))
+        self.assertEqual(out["rows"], [
+            {"name": "annas-phone", "address": "10.8.3.2", "group": "devices", "master": "sorbet", "site": "hoster", "split": True,
+             "places": [], "internet": "", "own_key": True},
+            {"name": "laptop", "address": "10.8.4.7", "group": "guests", "master": "sorbet", "site": "hoster", "split": False,
+             "places": [], "internet": "", "own_key": False}])
+        # the Machines table, as the page shows it: the masters, each site's machines with its desktops under them
+        out = said["/api/machine-table"][1]
+        self.assertEqual((out["all"], out["shown"], out["filtered"], out["q"]), (5, 5, False, ""))
+        self.assertEqual(out["counts"], [{"key": "down", "words": "not reachable", "level": "bad", "n": 1},
+                                         {"key": "ok", "words": "fine", "level": "ok", "n": 4}])
+        self.assertEqual([(g["site"], g["masters"], [(m["name"], m["st"], m["kind"], m["site"], m["moved"]) for m in g["machines"]],
+                           [(d["name"], d["state"]) for d in g["desktops"]]) for g in out["groups"]],
+                         [("Masters", True, [("sorbet", "ok", "Master", "hoster", False)], []),
+                          ("friend", False, [("kumquat", "down", "Node", "friend", False), ("lychee", "ok", "Node", "friend", True)], []),
+                          ("home", False, [("lime", "ok", "Node (gateway)", "home", False), ("papaya", "ok", "Node", "home", False)],
+                           [("annas-laptop", "on")]),
+                          ("elsewhere", False, [], [("on-the-road", "on"), ("spare", "not joined")])])
+        out = said["/api/v1/machine-table?q=site%3Afriend"][1]
+        self.assertEqual((out["shown"], out["filtered"], out["q"], [g["site"] for g in out["groups"]]), (2, True, "site:friend", ["friend"]))
+        # the page says the same: lychee, and only lychee, moved here
+        page = self.ask("/machines")[1]
+        self.assertEqual(page.count(">moved here</span>"), 1)
+        self.assertRegex(page, r'<b>lychee</b></a> <span class="sm" title="lychee reports from friend; its settings say home">moved here</span>')
+        # a machine called table is still reached under its name; the table has a route of its own
+        hosts.append({"name": "table", "hostname": "table.home", "role": "node", "site": "home", "phase": "applied", "modules": [],
+                      "sites": [], "vpn_ip": "10.8.0.9"})
+        util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"domain": "home", "hosts": hosts}))
+        self.c._gen += 1
+        with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None):
+            for route in ("/api/machines/table", "/api/v1/machines/table"):
+                code, out, _text = get(route)
+                self.assertEqual((code, out["machine"]["name"], out["machine"]["hostname"]), (200, "table", "table.home"), route)
+            self.assertEqual(get("/api/machine-table")[1]["all"], 6)
+
     def test_a_machine_with_wake_on_lan_that_does_not_answer_can_be_woken(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         self.wait_look()                    # the look the login started writes these files too: after it
@@ -15683,7 +15787,8 @@ class TestWeb(WebBase):
                 mock.patch.object(self.c, "remove_device", lambda name, user="admin": gone.append((name, user))), \
                 mock.patch.object(self.c, "fleet_info", lambda fresh=False: info):
             code, out, _ = ask("GET", "/api/devices", "tok")
-            self.assertEqual((code, out), (200, {"devices": [], "groups": ["devices", "guests"], "default_group": "devices"}))
+            self.assertEqual((code, out), (200, {"devices": [], "groups": ["devices", "guests"], "default_group": "devices",
+                                                 "rows": []}))
             code, out, cache = ask("POST", "/api/devices", "tok", {"name": "Annas-Phone", "group": "devices", "split": True})
             self.assertEqual((code, out["name"], out["config"], cache), (200, "annas-phone", conf, "no-store"))
             self.assertIn("<svg", out["qr"])

@@ -6,6 +6,19 @@
   so instead of *applied*, so the control node kept it among the applies that wait and applied it again after
   the next three looks (each restarting its proxy), then wrote "gave up applying … by itself" into the audit log.
   Found in the lab on 8 Dec 2026.
+- **Add machine and install media from Kiwi** (the Android app): the control page's *Add machine* as JSON, on the
+  page's own functions. `GET /api/machines/add` gives every kind and install method with the fields of its form;
+  `POST /api/machines/add` does what that form does (a node with install media, the starter stick with its setup
+  code, a running Debian machine or board with its login's password, a bare machine, a board's disk image, a master
+  at netcup or elsewhere, a standby master, a desktop, a router), with `{error, wrong: {field: why}}` and 409 for a
+  taken name. Beside it `POST /api/machines/take-in`, `POST /api/machines/adopt` and `POST /api/routers`; a password
+  goes only to its job's input. A login at the hosting provider for a running network: `POST
+  /api/hosters/{provider}/login` and its state with the account's servers. Install media for a controller: `GET
+  /api/machines/{name}/media` and `/api/desktops/{name}/media` stream the file with its SHA-256 and `Range` (a phone
+  goes on where a download broke off), each download in the audit log; `?info=1` says whether they are there or
+  being made; `POST` makes or removes them. A desktop's install settings: `GET` and `PUT
+  /api/desktops/{name}/install`. `/api/steps` and `/api/machines` say each machine's install media; a `desk-build`
+  sent to `POST /api/jobs` is made with its enrolment code, as the desktop's page makes it.
 - **"Changes not applied yet" names only what is.** A machine is listed when what the network says for it
   (its settings and files, its data disks, its post script, what other machines give it) is another than at its
   last apply. A newer kiwi-server alone (its library, kiwi-stack, the role's steps, the control page's image of this

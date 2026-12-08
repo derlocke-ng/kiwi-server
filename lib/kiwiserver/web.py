@@ -749,7 +749,7 @@ document.querySelectorAll(".lookup-m").forEach(function (box) {
 <div class="actions"><button class="primary">Add it</button></div></form>
 {% elif w.form == "board" %}<form method="post" action="/machines/board" class="card">{{ tok }}
 <label for="b_board">Board</label><p class="muted" style="margin:0 0 4px">Its name at dl.armbian.com.</p>
-<input id="b_board" name="board" list="boards" placeholder="odroidm1" required><datalist id="boards">{% for x in ("odroidm1", "odroidn2", "odroidc4", "odroidhc4", "rockpi-e", "rockpi-4b", "rock-5b", "orangepi5", "rpi4b") %}<option value="{{ x }}">{% endfor %}</datalist>
+<input id="b_board" name="board" list="boards" placeholder="odroidm1" required><datalist id="boards">{% for x in boards %}<option value="{{ x }}">{% endfor %}</datalist>
 {{ picker() }}
 <label for="b_address">Static IP address</label><p class="muted" style="margin:0 0 4px">An address in your LAN
 that nothing else uses, like 192.168.1.30. Empty: DHCP (your router gives it one).</p><input id="b_address" name="address">
@@ -3625,6 +3625,24 @@ def make_app(control: Control):
                     up=sum(1 for t in everything if t["asked"] and not t["down"]), down=sum(1 for t in everything if t["down"]),
                     public=sum(1 for t in everything if t["public"]), tor=sum(1 for t in everything if t["onion"]))
 
+    def add_context():
+        """What Add machine's steps depend on, for the page and the API alike: (fleet info, the master's name or "",
+        the catalogue of roles and modules, the default gateway a machine of the network names: "" for none, "?"
+        when the fleet file could not be read)."""
+        from . import setup as setupmod
+        info = control.fleet_info() or {}
+        master = next((h["name"] for h in info.get("hosts") or [] if h.get("role") == "master" and not h.get("standby_of")), "")
+        try:
+            schema = control.schema() or {}
+        except (KiwiError, OSError, ValueError):
+            schema = {}
+        try:
+            import yaml
+            router = setupmod.router_on_record(yaml.safe_load(util.read_text(os.path.realpath(control.fleet_path))) or {})
+        except (OSError, ValueError, yaml.YAMLError):
+            router = "?"
+        return info, master, schema, router
+
     @app.get("/machines/add")
     def machines_add_page(request: Request):
         """Add a machine: what it is, how it gets its system, what it does and its name (addflow:
@@ -3633,24 +3651,13 @@ def make_app(control: Control):
         if not user(request):
             return login_page()
         q = request.query_params
-        info = control.fleet_info() or {}
-        hosts = info.get("hosts") or []
-        master = next((h["name"] for h in hosts if h.get("role") == "master" and not h.get("standby_of")), "")
+        info, master, schema, router = add_context()
         lone = not master
-        try:
-            schema = control.schema() or {}
-        except (KiwiError, OSError, ValueError):
-            schema = {}
         kind = q.get("kind") if q.get("kind") in [k for k, _t, _x in addflow.KINDS] else ""
         w = addflow.way(kind, q.get("way") or "", lone, master) if kind else None
-        try:
-            import yaml
-            router = setupmod.router_on_record(yaml.safe_load(util.read_text(os.path.realpath(control.fleet_path))) or {})
-        except (OSError, ValueError, yaml.YAMLError):
-            router = "?"
         return page("add.html", request, "/machines", kinds=addflow.KINDS, ask=addflow.ASK, kind=kind,
                     kind_title=next((t for k, t, _x in addflow.KINDS if k == kind), ""), ways=addflow.ways(kind, lone, master),
-                    w=w, error=q.get("error"), router=router,
+                    w=w, error=q.get("error"), router=router, boards=addflow.BOARDS,
                     part_groups=addflow.parts(schema.get("modules")), starts=addflow.starts(schema.get("roles")),
                     presets=setupmod.PRESETS, hosters={p.id: p.name for p in providersmod.PROVIDERS.values()},
                     groups=sorted(info.get("groups") or {}), default_group=info.get("default_group"),
@@ -3877,6 +3884,460 @@ def make_app(control: Control):
         control.audit(user(request), "install media fetched", hosts=[name], address=address(request))
         return FileResponse(m[0], media_type="application/x-iso9660-image", filename=os.path.basename(m[0]))
 
+    # ---- Add machine, install media and hosting providers for Kiwi (the Android app) -----------------------
+    # The page's flow as JSON, on the page's own functions: the same steps (addflow), the same fields, the same
+    # Control functions behind each form. A controller's token for what changes anything (audited under that
+    # controller by those functions); the page's login reads too. Install media hold a machine's keys: only a
+    # controller fetches them here, never kept by a browser or a proxy, each fetch in the audit log.
+    def provider_of(w):
+        """(id, name) of the hosting provider a way signs in at (the master's `netcup` way), or None."""
+        if w.get("form") != "master" or w.get("key") == "elsewhere":
+            return None
+        p = providersmod.PROVIDERS.get(w["key"]) or next(iter(providersmod.PROVIDERS.values()), None)
+        return (p.id, p.name) if p else None
+
+    def way_fields(kind, w, router, presets, groups, default_group):
+        return addflow.fields(w["form"], router, presets, groups if kind == "desktop" else (), default_group, provider_of(w))
+
+    def media_json(name, busy=None, sha=False, desktop=False):
+        """{state, size, kind, file, sha256, url}: a machine's or desktop's install media for the API."""
+        return dict(control.media_state(name, sha=sha, building=busy),
+                    url="/api/%s/%s/media" % ("desktops" if desktop else "machines", urllib.parse.quote(name)))
+
+    def next_step(name, busy=None):
+        """The machine's card under Setup steps (step_json), or None: what Kiwi shows after adding it."""
+        m = next((x for x in machines()[0] if x["name"] == name), None)
+        return step_json(m, busy) if m else None
+
+    def checked(body, flds, catalogue):
+        """(values, wrong) of a JSON body against a way's fields (addflow.fields): each value as its form sends it,
+        a field left out its default; wrong: {field: why}."""
+        by = {f["name"]: f for f in flds}
+        values, wrong = {}, {}
+        for k, v in body.items():
+            if k in ("kind", "way"):
+                continue
+            f = by.get(k)
+            if f is None:
+                wrong[k] = "There is no such field here."
+                continue
+            if v is None:
+                continue
+            values_of = [c["value"] for c in f.get("choices") or []]
+            if f["type"] == "check":
+                if not isinstance(v, bool):
+                    wrong[k] = "true or false."
+                    continue
+            elif f["type"] == "apps":
+                if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+                    wrong[k] = "A list of apps, by their module names."
+                    continue
+            elif isinstance(v, bool) and values_of == ["yes", "no"]:
+                v = "yes" if v else "no"
+            elif isinstance(v, bool) or not isinstance(v, (str, int)):
+                wrong[k] = "A text."
+                continue
+            else:
+                v = str(v).strip()
+                if v and values_of and v not in values_of:
+                    wrong[k] = "One of: %s." % ", ".join(values_of)
+                    continue
+            values[k] = v
+        for f in flds:
+            if f["name"] not in values and f.get("default") is not None:
+                values[f["name"]] = f["default"]
+            if f["required"] and values.get(f["name"]) in (None, "") and f["name"] not in wrong:
+                wrong[f["name"]] = "%s is needed." % f["label"]
+        if values.get("modules") is not None and "modules" not in wrong:
+            ok = addflow.picked(values["modules"], catalogue)
+            bad = [m for m in values["modules"] if m not in ok]
+            if bad:
+                wrong["modules"] = "Not an app a node runs here: %s." % ", ".join(bad)
+            values["modules"] = ok or None
+        return values, wrong
+
+    def add_by_way(kind, form, v, who, base):
+        """What the page's form of this way does (addflow.ROUTES), with the values checked: {kind, name, job, next}
+        (and `machine` for a machine, `join_code` for a desktop). KiwiError says why not."""
+        def text(k):
+            return str(v.get(k) or "").strip()
+        jid = None
+        if form == "stick":
+            jid = control.take_in(text("address"), text("code"), text("preset") or "cloud", text("name"), user=who,
+                                  gateway=text("gateway"), modules=v.get("modules"))
+            name = ((control.job(jid) or {}).get("hosts") or [""])[0]
+        elif form == "media":
+            name = control.add_machine(text("preset") or "cloud", text("address"), text("name"), text("target") or "ucore",
+                                       user=who, gateway=text("gateway"), modules=v.get("modules"))
+        elif form == "debian":
+            name, jid = control.adopt_debian(text("address"), text("login") or "root", str(v.get("password") or ""),
+                                             text("preset") or "cloud", text("name"), user=who, gateway=text("gateway"),
+                                             modules=v.get("modules"), arch="arm64" if kind == "board" else "",
+                                             accept_plain=v.get("plain") is True)
+        elif form == "bare":
+            name = control.add_bare(text("name"), text("target") or "ucore", user=who)
+        elif form == "master":
+            name, _moved = control.add_master(text("address"), text("name"), user=who, hoster=text("hoster"),
+                                              server=text("provider_server"))
+        elif form == "standby":
+            name = control.add_standby(text("address"), text("name"), user=who)
+        elif form == "board":
+            name = control.add_machine(text("preset") or "cloud", text("address"), text("name"), "armbian", user=who,
+                                       gateway=text("gateway"), modules=v.get("modules"), board=text("board").lower(),
+                                       accept_plain=v.get("plain") is True)
+        elif form == "router":
+            name, jid = control.router_apply(text("name") or "router", text("address"), str(v.get("password") or ""),
+                                             full=text("full") == "yes", user=who)
+            return {"kind": "device", "name": name, "job": jid, "next": None}
+        elif form == "desktop":
+            made = control.add_one("desktop", text("name"), text("group"), False, text("traffic") or None, who, base,
+                                   vpn=v.get("vpn") is not False)
+            return {"kind": "desktop", "name": made["name"], "join_code": made["join_code"], "job": None, "next": None}
+        else:
+            raise KiwiError("no such way")
+        return {"kind": "machine", "name": name, "machine": name, "job": jid, "next": next_step(name)}
+
+    # what refuses an add as things are (409): a name that is taken, a master that is there already or not yet
+    TAKEN = ("already a machine called", "exists already", "has a master already", "manages the network already",
+             "no master yet")
+
+    async def add_answer(request, kind, way, body, who):
+        """POST /api/machines/add and the routes of one way each: the checks, the page's function, the answer."""
+        info, master, schema, router = await run_in_threadpool(add_context)
+        w = addflow.way(kind, way, not master, master)
+        if kind not in [k for k, _t, _x in addflow.KINDS]:
+            why = "Which kind: %s." % ", ".join(k for k, _t, _x in addflow.KINDS)
+            return JSONResponse({"error": why, "wrong": {"kind": why}}, status_code=400)
+        if w is None:
+            keys = [x["key"] for x in addflow.ways(kind, not master, master)]
+            why = "%s: the install methods here are %s." % (next(t for k, t, _x in addflow.KINDS if k == kind), ", ".join(keys))
+            return JSONResponse({"error": why, "wrong": {"way": why}}, status_code=400)
+        groups = await run_in_threadpool(control.group_choices) if kind == "desktop" else []
+        flds = way_fields(kind, w, router, addflow.starts(schema.get("roles")), groups, info.get("default_group") or "")
+        values, wrong = checked(body, flds, schema.get("modules"))
+        if wrong:
+            return JSONResponse({"error": next(iter(wrong.values())), "wrong": wrong}, status_code=400)
+        try:
+            made = await run_in_threadpool(add_by_way, kind, w["form"], values, who, base_url(request))
+        except KiwiError as e:
+            field = addflow.wrong_field(e, [f["name"] for f in flds])
+            return JSONResponse({"error": str(e), "wrong": {field: str(e)} if field else {}},
+                                status_code=409 if util.named(e, ("device-exists", "computer-exists"), *TAKEN) else 400)
+        return JSONResponse(made, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/machines/add")
+    def api_add_machine_choices(request: Request):
+        """What Add machine offers, as its page asks it (addflow): `steps` (the three steps' words), `kinds` with their
+        `ways`, each way with the `fields` of its form; `apps` (the picker's categories), `presets`, `boards`,
+        `targets`, `providers` (with `login_kept`), `sites`, `groups`, `default_group`, `default_gateway`, `master`.
+        Only reads, as /api/machines."""
+        if not (bearer(request) or user(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        from . import config as configmod
+        info, master, schema, router = add_context()
+        presets = addflow.starts(schema.get("roles"))
+        groups = control.group_choices()
+        default_group = info.get("default_group") or ""
+        kinds = [{"kind": k, "title": t, "text": x,
+                  "ways": [{"way": w["key"], "title": w["title"], "text": w["text"], "form": w["form"],
+                            "fields": way_fields(k, w, router, presets, groups, default_group)}
+                           for w in addflow.ways(k, not master, master)]} for k, t, x in addflow.KINDS]
+        sites = sorted({str(m.get("site") or "home") for m in placed([])[0] if m.get("role") and m["role"] != "master"})
+        return {"steps": addflow.ASK, "kinds": kinds,
+                "apps": [{"category": g, "apps": xs} for g, xs in addflow.parts(schema.get("modules"))],
+                "presets": [{"preset": k, "title": t, "apps": ms} for k, t, ms in presets],
+                "boards": list(addflow.BOARDS),
+                "targets": [{"target": k, "text": x} for k, x in (schema.get("targets") or configmod.TARGETS).items()],
+                "providers": [{"provider": p.id, "name": p.name,
+                               "login_kept": os.path.isfile(os.path.join(control.fleet_dir, p.token_file()))}
+                              for p in providersmod.PROVIDERS.values()],
+                "sites": sites, "groups": groups, "default_group": default_group,
+                "default_gateway": router if router != "?" else "", "master": master}
+
+    @app.post("/api/machines/add")
+    async def api_add_machine(request: Request):
+        """{kind, way, field: value…} -> {kind, name, machine, job, next}: what the page's form of that way does (a
+        desktop: {kind, name, join_code}; a router: {kind: device, name, job}). 400 {error, wrong: {field: why}};
+        409: the name is taken, or the network has a master already / none yet."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {kind, way, field: value…}", "wrong": {}}, status_code=400)
+        return await add_answer(request, str(body.get("kind") or ""), str(body.get("way") or ""), body, who)
+
+    @app.post("/api/machines/take-in")
+    async def api_take_in(request: Request):
+        """{address, code, preset, modules, name, gateway} -> {machine, job, ...}: a machine the starter stick runs,
+        adopted with the setup code on its screen (the page's "It runs the starter stick")."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {address, code, preset, name}", "wrong": {}}, status_code=400)
+        return await add_answer(request, "home", "stick", body, who)
+
+    @app.post("/api/machines/adopt")
+    async def api_adopt_machine(request: Request):
+        """{kind: home, board or router, address, login, password, …} -> {kind, name, job, …}: a running machine
+        adopted with its login's password, given once (the page's "It runs Debian already"), or an OpenWrt router
+        onto the VPN with its root password (`full`: full tunnel). The password goes to the job's input only:
+        never on a command line, in a file, a log or the audit log."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {kind, address, login, password}", "wrong": {}}, status_code=400)
+        kind = str(body.get("kind") or "home")
+        return await add_answer(request, kind, "openwrt" if kind == "router" else "debian", body, who)
+
+    @app.post("/api/routers")
+    async def api_router(request: Request):
+        """{name, address, password, full} -> {kind: device, name, job}: an OpenWrt router onto the VPN, its script run
+        on it by a job with its root password given once (the page's Router). `full`: true or yes for a full tunnel."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {name, address, password, full}", "wrong": {}}, status_code=400)
+        return await add_answer(request, "router", "openwrt", body, who)
+
+    # a sign-in at a hosting provider, for a running network (the page's "Log in at netcup and pick it")
+    @app.post("/api/hosters/{provider}/login")
+    async def api_hoster_login(request: Request, provider: str):
+        """-> {handle, url, user_code, state, error}: a sign-in at the hosting provider started on the control node;
+        Kiwi opens `url`. GET /api/hosters/{provider}/login/{handle} then lists the account's servers."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        if provider not in providersmod.PROVIDERS:
+            return JSONResponse({"error": "Kiwi Server signs in at %s." % " or ".join(providersmod.PROVIDERS)}, status_code=404)
+        try:
+            handle = await run_in_threadpool(control.hoster_start, provider, "", address(request), who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        control.audit(who, "signing in at the hosting provider %s" % provider, address=address(request))
+        s = control.hoster_state(handle)
+        for _ in range(150):            # the page to open comes from the hosting provider: a moment
+            if s is None or s["state"] != "starting":
+                break
+            await asyncio.sleep(0.1)
+            s = control.hoster_state(handle)
+        s = s or {}
+        return JSONResponse({"handle": handle, "url": s.get("url") or "", "user_code": s.get("user_code") or "",
+                             "state": s.get("state") or "failed", "error": s.get("error") or ""},
+                            headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/hosters/{provider}/login/{handle}")
+    def api_hoster_login_state(request: Request, provider: str, handle: str):
+        """{provider, state (starting, signing-in, listed, failed), url, user_code, error, servers: [{id, name, address}]}.
+        To use a server: POST /api/machines/add {kind: rented, way, hoster: handle, provider_server: its id}."""
+        if not (bearer(request) or user(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        s = control.hoster_state(handle)
+        if s is None or s["provider"] != provider:
+            return JSONResponse({"error": "no such sign-in"}, status_code=404)
+        return JSONResponse({"provider": s["provider"], "state": s["state"], "url": s["url"], "user_code": s["user_code"],
+                             "error": s["error"],
+                             "servers": [{"id": r["id"], "name": r.get("name") or r.get("label") or "", "address": r["address"]}
+                                         for r in s["rows"]]}, headers={"Cache-Control": "no-store"})
+
+    # install media: a machine's ISO or disk image, a desktop's ISO
+    def is_desktop(name):
+        import yaml
+        try:
+            raw = (yaml.safe_load(util.read_text(os.path.realpath(control.fleet_path))) or {}).get("clients") or {}
+        except (OSError, ValueError, yaml.YAMLError):
+            return False
+        return isinstance(raw, dict) and name in raw
+
+    def is_machine(name):
+        return any(h.get("name") == name for h in (control.fleet_info() or {}).get("hosts") or [])
+
+    MEDIA_TYPES = {"iso": "application/x-iso9660-image", "img": "application/octet-stream", "img.xz": "application/x-xz"}
+
+    async def media_get(request, name, desktop):
+        """GET (and HEAD) …/media: the file, or with ?info=1 what it is. The file: a controller only, `Range` for a
+        download that goes on where it broke off, its SHA-256 in X-Content-SHA256, no-store, audited."""
+        who, u = bearer(request), user(request)
+        info_only = request.query_params.get("info") not in (None, "", "0")
+        if not (who or (u and info_only)):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        name = name.strip().lower()
+        if not (is_desktop(name) if desktop else is_machine(name)):
+            return JSONResponse({"error": "there is no %s called %s" % ("desktop" if desktop else "machine", name)}, status_code=404)
+        state = await run_in_threadpool(media_json, name, None, True, desktop)
+        if info_only:
+            return JSONResponse(state, headers={"Cache-Control": "no-store"})
+        if state["state"] != "ready":
+            why = "its install media are being made" if state["state"] == "building" else "it has no install media here"
+            return JSONResponse(dict(state, error=why), status_code=409 if state["state"] == "building" else 404,
+                                headers={"Cache-Control": "no-store"})
+        path = os.path.join(control.media_dir(), name, state["file"])
+        try:
+            fh = open(path, "rb")           # held open: removed meanwhile, it is still sent whole
+        except OSError:
+            return JSONResponse({"error": "it has no install media here", "state": "none"}, status_code=404)
+        size = os.fstat(fh.fileno()).st_size
+        span = media_range(request, size, state["sha256"])
+        headers = {"Cache-Control": "no-store", "X-Content-SHA256": state["sha256"], "ETag": '"%s"' % state["sha256"],
+                   "Accept-Ranges": "bytes", "Content-Disposition": 'attachment; filename="%s"' % state["file"]}
+        if span is None:
+            fh.close()
+            return Response(status_code=416, headers=dict(headers, **{"Content-Range": "bytes */%d" % size}))
+        start, end = span
+        headers["Content-Length"] = str(end - start)
+        if (start, end) != (0, size):
+            headers["Content-Range"] = "bytes %d-%d/%d" % (start, end - 1, size)
+        if request.method == "HEAD":
+            fh.close()
+            return Response(status_code=200 if (start, end) == (0, size) else 206, headers=headers,
+                            media_type=MEDIA_TYPES[state["kind"]])
+        said = request.headers.get("range")
+        control.audit(who, "install media fetched", hosts=[name], address=address(request),
+                      **({"range": said[:60]} if said and (start, end) != (0, size) else {}))
+
+        def chunks():
+            with fh:
+                fh.seek(start)
+                left = end - start
+                while left > 0:
+                    data = fh.read(min(1 << 20, left))
+                    if not data:
+                        break
+                    left -= len(data)
+                    yield data
+        from fastapi.responses import StreamingResponse
+        return StreamingResponse(chunks(), status_code=200 if (start, end) == (0, size) else 206,
+                                 media_type=MEDIA_TYPES[state["kind"]], headers=headers)
+
+    def media_range(request, size, sha):
+        """(start, end) of the file to send: all of it, or the one byte range asked for (`Range: bytes=A-B`, `A-`,
+        `-N`), for a download that goes on where it broke off. None: a range outside the file (416). A range is
+        sent only while `If-Range` names these media (their ETag, the SHA-256): media made anew come whole.
+        Several ranges at once are not served: the whole file comes (RFC 9110 lets a server ignore Range)."""
+        asked = (request.headers.get("range") or "").strip()
+        if_range = (request.headers.get("if-range") or "").strip()
+        m = re.fullmatch(r"bytes=(\d*)-(\d*)", asked.replace(" ", ""))
+        if not m or (not m.group(1) and not m.group(2)) or (if_range and if_range.strip('"') != sha):
+            return 0, size
+        if m.group(1):
+            start = int(m.group(1))
+            end = min(int(m.group(2)) + 1, size) if m.group(2) else size
+            if start >= size or end <= start:
+                return None
+            return start, end
+        n = int(m.group(2))
+        return (max(0, size - n), size) if n else None
+
+    @app.api_route("/api/machines/{name}/media", methods=["GET", "HEAD"])
+    async def api_machine_media(request: Request, name: str):
+        """A machine's install media (an ISO; a board's disk image), as its page's *Fetch the install media*;
+        ?info=1: {state (none, building, ready), size, kind (iso, img, img.xz), file, sha256, url}."""
+        return await media_get(request, name, False)
+
+    @app.api_route("/api/desktops/{name}/media", methods=["GET", "HEAD"])
+    async def api_desktop_media(request: Request, name: str):
+        """A desktop's install media (an ISO), as its page's; ?info=1 as for a machine."""
+        return await media_get(request, name, True)
+
+    async def media_post(request, name, desktop):
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        what = str((body or {}).get("what") or "")
+        if what not in ("make", "drop"):
+            return JSONResponse({"error": "a JSON object: {what: make or drop}", "wrong": {"what": "make or drop"}}, status_code=400)
+        name = name.strip().lower()
+        if not (is_desktop(name) if desktop else is_machine(name)):
+            return JSONResponse({"error": "there is no %s called %s" % ("desktop" if desktop else "machine", name)}, status_code=404)
+        try:
+            if what == "drop":
+                await run_in_threadpool(control.drop_media, name, who)
+                return {"job": None, "media": media_json(name, desktop=desktop)}
+            jid = await run_in_threadpool(control.desk_media if desktop else (lambda n, user: control.start("build", [n], user=user)),
+                                          name, who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {"job": jid, "media": media_json(name, desktop=desktop)}
+
+    @app.post("/api/machines/{name}/media")
+    async def api_machine_media_do(request: Request, name: str):
+        """{what: make or drop} -> {job, media}: its install media made by a job (`build`), or removed from here."""
+        return await media_post(request, name, False)
+
+    @app.post("/api/desktops/{name}/media")
+    async def api_desktop_media_do(request: Request, name: str):
+        """{what: make or drop} -> {job, media}: a desktop's install media made by a job (`desk-build`, with an enrolment
+        code that works once within 14 days), or removed from here."""
+        return await media_post(request, name, True)
+
+    def install_json(name):
+        """How a desktop is installed, every setting filled in; of its Wi-Fi only the name and whether a password is set."""
+        from . import clientiso
+        inst = dict(control.desk_install_now(name))
+        wifi = inst.get("wifi") if isinstance(inst.get("wifi"), dict) else None
+        inst["wifi"] = {"ssid": wifi.get("ssid") or "", "password_set": bool(wifi.get("password"))} if wifi else None
+        return {"desktop": name, "install": inst, "systems": [{"value": k, "label": t} for k, t in clientiso.LABELS]}
+
+    @app.get("/api/desktops/{name}/install")
+    def api_desktop_install(request: Request, name: str):
+        """{desktop, install: {system, keymap, timezone, lang, disk, disk_key, network, wifi, admin_key}, systems}: how its
+        next install media install it, as its Settings' Installation shows it. A Wi-Fi's password is never in it."""
+        if not (bearer(request) or user(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        name = name.strip().lower()
+        if not is_desktop(name):
+            return JSONResponse({"error": "there is no desktop called %s" % name}, status_code=404)
+        return JSONResponse(install_json(name), headers={"Cache-Control": "no-store"})
+
+    INSTALL_KEYS = ("system", "keymap", "timezone", "lang", "disk", "disk_key", "network", "wifi", "admin_key")
+    # machtable.desk_install's refusals, by the setting they are about
+    INSTALL_WRONG = (("operating system", "system"), ("keyboard", "keymap"), ("time zone", "timezone"), ("language", "lang"),
+                     ("luks password", "disk_key"), ("its disk", "disk"), ("dns servers", "network"), ("its network", "network"),
+                     ("wi-fi", "wifi"), ("ssh key", "admin_key"))
+
+    @app.put("/api/desktops/{name}/install")
+    async def api_desktop_install_put(request: Request, name: str):
+        """{system, keymap, timezone, lang, disk, disk_key, network, wifi, admin_key} -> as GET: saved as its Settings'
+        Installation saves it. A key left out stays as it is, "" puts it back to its default; `network` is dhcp or
+        {address, gateway, dns}; `wifi` {ssid, password} (an empty password keeps the one it has) or null for none."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {system, keymap, …}", "wrong": {}}, status_code=400)
+        name = name.strip().lower()
+        if not is_desktop(name):
+            return JSONResponse({"error": "there is no desktop called %s" % name}, status_code=404)
+        wrong = {k: "There is no such setting." for k in body if k not in INSTALL_KEYS}
+        changes = {k: body[k] for k in INSTALL_KEYS if k in body}
+        if "wifi" in changes and changes["wifi"] is None:
+            changes["wifi"] = {}                # none: back to no Wi-Fi
+        if wrong:
+            return JSONResponse({"error": next(iter(wrong.values())), "wrong": wrong}, status_code=400)
+        try:
+            await run_in_threadpool(lambda: desk_install_put(name, who, **changes))
+        except KiwiError as e:
+            field = next((k for words, k in INSTALL_WRONG if words in str(e).lower()), None)
+            return JSONResponse({"error": str(e), "wrong": {field: str(e)} if field else {}}, status_code=400)
+        return JSONResponse(install_json(name), headers={"Cache-Control": "no-store"})
+
+    def desk_install_put(name, u, wifi=None, **changes):
+        """How a desktop is installed, saved as its Settings' Installation saves it (control.set_desk_install), for the
+        page and the API: a Wi-Fi given with its name and an empty password keeps the password it has."""
+        if wifi and wifi.get("ssid") and not wifi.get("password"):
+            have = control.desk_install_now(name).get("wifi") or {}
+            if have.get("ssid") == wifi["ssid"] and have.get("password"):
+                wifi = dict(wifi, password=have["password"])
+        control.set_desk_install(name, user=u, wifi=wifi, **changes)
+
     def desktop_page(request, name, **kw):
         """A person's computer, as a machine is shown: who it is and how it is, Overview, Settings,
         History, and its menu (Join code, Install media, Remove)."""
@@ -3956,12 +4417,8 @@ def make_app(control: Control):
                 f = {k: str(form.get(k) or "").strip() for k in ("system", "keymap", "timezone", "lang", "disk", "disk_key",
                                                                  "net", "address", "gateway", "dns", "ssid", "wifi_pw", "admin_key")}
                 wifi = {"ssid": f["ssid"], "password": f["wifi_pw"]} if f["ssid"] else {}
-                if f["ssid"] and not f["wifi_pw"]:      # an empty password field keeps the one it has
-                    have = (control.desk_install_now(name).get("wifi") or {})
-                    if have.get("ssid") == f["ssid"] and have.get("password"):
-                        wifi["password"] = have["password"]
-                control.set_desk_install(
-                    name, user=u, system=f["system"], keymap=f["keymap"], timezone=f["timezone"], lang=f["lang"],
+                desk_install_put(
+                    name, u, system=f["system"], keymap=f["keymap"], timezone=f["timezone"], lang=f["lang"],
                     disk=f["disk"] if f["disk"] != "one" else str(form.get("disk_path") or "").strip(), disk_key=f["disk_key"],
                     network="dhcp" if f["net"] != "fixed" else {"address": f["address"], "gateway": f["gateway"], "dns": f["dns"]},
                     wifi=wifi, admin_key=f["admin_key"])
@@ -4587,8 +5044,16 @@ def make_app(control: Control):
         if action not in ACTIONS:
             return JSONResponse({"error": "unknown action"}, status_code=400)
         at, module = str(body.get("at") or ""), str(body.get("module") or "")
+        if action in ("adopt-debian", "router"):        # each needs a password, which only these routes carry
+            route = "/api/routers" if action == "router" else "/api/machines/adopt"
+            return JSONResponse({"error": "%s needs its password: POST %s" % (action, route)}, status_code=400)
         try:
-            jid = control.start(action, hosts, user=who, at=at if action in ("setup", "restore", "service", "firmware", "firmware-now") else "",
+            if action == "desk-build":      # a desktop's install media need its enrolment code: made as its page makes them
+                if len(hosts) != 1:
+                    raise KiwiError("which desktop?")
+                return {"job": await run_in_threadpool(control.desk_media, hosts[0], who)}
+            jid = control.start(action, hosts, user=who,
+                                at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "adopt") else "",
                                 module=module if action in ("restore", "service", "rotate-ring", "move", "move-gone", "switch", "ring-on", "ring-off", "ring-window") else "",
                                 only=bool(body.get("only")) and action == "setup")      # {"only": true}: set up, never install
         except KiwiError as e:
@@ -4816,18 +5281,23 @@ def make_app(control: Control):
         # beside its written `site`: the site it is shown at (`where`) and whether it was carried there
         # (`moved`), as the Machines page works them out (machtable.where)
         at = {m["name"]: m for m in placed([])[0]}
+        busy = control.building()
         out["hosts"] = [dict({k: v for k, v in h.items() if k not in ("dir", "iso")},
                              where=str((at.get(h.get("name")) or {}).get("site") or h.get("site") or "home"),
-                             moved=bool((at.get(h.get("name")) or {}).get("moved")))
+                             moved=bool((at.get(h.get("name")) or {}).get("moved")),
+                             media={k: v for k, v in control.media_state(h.get("name") or "", building=busy).items()
+                                    if k in ("state", "size")})
                         for h in info.get("hosts") or []]
         if "module_sources" in out:
             out["module_sources"] = [{k: v for k, v in x.items() if k != "path"} for x in out["module_sources"] or []]
         return out
 
-    def step_json(m):
+    def step_json(m, busy=None):
         """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
         has them: its sentences as plain text (one line per paragraph), each button as the job POST /api/jobs
-        takes for what the card's form posts to /run, or as a page to open. None: a machine with no card."""
+        takes for what the card's form posts to /run, or as a page to open. None: a machine with no card.
+        `media`: its install media as GET /api/machines/{name}/media?info=1 gives them (the SHA-256 once it was
+        taken: a build takes it); `busy`: control.building(), when asked for many cards."""
         name, ph, p = m["name"], m["phase"], m["provider"]
 
         def job(action, **more):
@@ -4887,7 +5357,8 @@ def make_app(control: Control):
         else:
             return None                             # set up, or a machine the fleet file no longer names
         return dict({"machine": name, "role": m["role"], "standby_of": m["standby_of"], "phase": ph, "title": title,
-                     "text": text, "actions": acts, "here": m["here"]}, **({"provider": p} if p else {}), **more)
+                     "text": text, "actions": acts, "here": m["here"], "media": media_json(name, busy)},
+                    **({"provider": p} if p else {}), **more)
 
     @app.get("/api/steps")
     def api_steps(request: Request, machine: str = ""):
@@ -4896,17 +5367,17 @@ def make_app(control: Control):
         again ("This machine is lost or was replaced", rebuild.html), marked `rebuild`. Only reads, as /api/machines."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
-        ms = machines()[0]
+        ms, busy = machines()[0], control.building()
         if not machine:
-            return {"steps": [s for s in map(step_json, ms) if s]}
+            return {"steps": [s for s in (step_json(m, busy) for m in ms) if s]}
         name = machine.strip().lower()
         m = next((x for x in ms if x["name"] == name), None)
         if m is None:
             return JSONResponse({"error": "there is no machine called %s" % name}, status_code=404)
         if m["phase"] == "applied":
             again = dict(m, phase="build" if m["provider"] or not m["media"] else "install")
-            return {"steps": [dict(step_json(again), rebuild=True)]}
-        s = step_json(m)
+            return {"steps": [dict(step_json(again, busy), rebuild=True)]}
+        s = step_json(m, busy)
         return {"steps": [s] if s else []}
 
     @app.get("/api/hosts/{name}/firmware")

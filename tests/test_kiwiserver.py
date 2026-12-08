@@ -15262,7 +15262,8 @@ class TestWeb(WebBase):
         self.assertEqual([(h["name"], h["site"], h["where"], h["moved"]) for h in out["hosts"]],
                          [("sorbet", "hoster", "hoster", False), ("papaya", "home", "home", False), ("lime", "home", "home", False),
                           ("kumquat", "friend", "friend", False), ("lychee", "home", "friend", True)])
-        self.assertEqual([{k: v for k, v in h.items() if k not in ("where", "moved")} for h in out["hosts"]], hosts)   # as they were
+        self.assertEqual([{k: v for k, v in h.items() if k not in ("where", "moved", "media")} for h in out["hosts"]], hosts)   # as they were
+        self.assertEqual({h["name"]: h["media"] for h in out["hosts"]}, {h["name"]: {"state": "none", "size": 0} for h in hosts})
         # desktops: their site, "elsewhere" where no machine of the network stands
         out = said["/api/clients"][1]
         self.assertEqual([(r["name"], r["state"], r["where"]) for r in out["clients"]],

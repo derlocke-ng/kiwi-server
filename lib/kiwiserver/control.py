@@ -597,6 +597,28 @@ class Control:
         self.audit(user, "fetched a copy of the network")
         return name, data
 
+    def audit_documents(self, lang, user="admin"):
+        """(file name, bytes) of the documents for audits as a zip (`kiwi-server compliance`,
+        compliance.py), in that language, written from this node's copy of the fleet. Drafts with
+        no secret in them; made in memory, nothing is kept here."""
+        from . import compliance
+        if self.locked():
+            raise KiwiError("the fleet is locked: log in")
+        if lang not in compliance.LANGS:
+            raise KiwiError("the documents are written in %s, not %r" % (" or ".join(compliance.LANGS), lang))
+        argv = list(self.kiwi) + ["compliance", self.fleet_path, "--lang", lang, "--zip", "-"]
+        try:
+            with self.lock:                   # after the running job, as a copy: it may be changing the fleet
+                r = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir,
+                                   env=self._env(), timeout=120)
+        except subprocess.TimeoutExpired:
+            raise KiwiError("writing them took too long")
+        if r.returncode != 0 or not r.stdout.startswith(b"PK"):
+            lines = [x for x in r.stderr.decode(errors="replace").strip().splitlines() if x.strip()]
+            raise KiwiError((lines[-1] if lines else "no answer").replace("error: ", "")[:300])
+        self.audit(user, "wrote the documents for audits", lang=lang)
+        return compliance.archive_name(lang), r.stdout
+
     def _open(self, identity):
         """The store into RAM, then the fleet files beside it; fleet.yaml becomes a link there."""
         self.store.unlock(identity)
@@ -914,13 +936,18 @@ class Control:
             self._close()
         self.audit(user, "locked")
 
-    def reload_if_pushed(self):
+    def reload_if_pushed(self, wait=True):
         """`control push` replaced the encrypted files under the open store: open the new ones.
         (The push refuses when this node changed its own since the last sync.) When the
-        password changed with it, the old key opens nothing: locked until the new one logs in."""
+        password changed with it, the old key opens nothing: locked until the new one logs in.
+        `wait=False`: only when nothing else holds the lock now (a job about to start)."""
         if self.locked() or not self._identity:
             return None
-        with self.lock:
+        if not wait and not self._pushed():
+            return None
+        if not self.lock.acquire(blocking=wait):
+            return None
+        try:
             if not self._pushed():
                 return None
             try:
@@ -931,6 +958,8 @@ class Control:
                 self._close()
                 self.audit("control", "locked: the pushed store does not open with the old password")
                 return "locked"
+        finally:
+            self.lock.release()
 
     # ---- controllers: the computers that can open the store ------------------------------
     # (design/controllers.md, step 1: every controller is fully trusted.) A controller is one
@@ -1336,6 +1365,9 @@ class Control:
     def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None):
         """A job in a thread; its id. The jobs wait for each other. `secret`: given to the command on
         its stdin and kept nowhere (a machine's login password for adopt)."""
+        # a copy pushed over SSH a moment ago is the one this job works with, not the one still open
+        # here (lab, 8 Dec 2026: an apply right after a push rendered the machine without its new part)
+        self.reload_if_pushed(wait=False)
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
         for h in hosts:
@@ -1637,12 +1669,15 @@ class Control:
         return self._read_once("access", read)
 
     def save_access(self, changes, new="", new_as="nothing", user="admin", new_lan=""):
-        """{who: {reach: [...], peers, internet, admin}} into the fleet file (a group) or
+        """{who: {reach: [...], peers, internet, admin, exit}} into the fleet file (a group) or
         federation.yaml (a linked network), through `kiwi-server access`, which says no to
         a name that is none. Only what differs from now is written. `new`: a group to make.
+        `exit` (two masters in use): the master a group's Internet goes through.
         Returns the names that changed."""
         from . import access as accessmod
-        now = {x["name"]: x for x in self.access()["who"]}
+        rules = self.access()
+        now = {x["name"]: x for x in rules["who"]}
+        in_use = list(rules.get("masters") or [rules.get("master")])
         todo = []
         if new:
             if not accessmod.NAME.match(new) or new in now:
@@ -1669,6 +1704,11 @@ class Control:
                 flags = [("--%s" % k, "yes" if c.get(k) else "no") for k in keys if bool(c.get(k)) != bool(x[k])]
                 if flags:
                     argv = (argv or [name, "--add"]) + [w for f in flags for w in f]
+            way = str(c.get("exit") or "")
+            if x["kind"] == "group" and way and len(in_use) > 1 and way != (x.get("exit") or in_use[0]):
+                if way not in in_use:
+                    raise KiwiError("%s: %s is not a master in use (there is: %s)" % (name, way, ", ".join(in_use)))
+                argv = (argv or [name, "--add"]) + ["--exit", way]
             if argv:
                 todo.append((name, argv))
         with self.lock:
@@ -3593,21 +3633,28 @@ class Control:
                 end = re.search(r"^\s*Endpoint\s*=\s*(\S+)", text, re.M)
                 at = masters.get(end.group(1).rsplit(":", 1)[0].strip("[]") if end else "", ("", ""))
                 addr, group = (m.group(1) if m else ""), ""
-                try:
-                    ip = ipaddress.ip_address(addr) if addr else None
-                    group = next((g for g, net in nets if ip is not None and ip in net), "")
-                except ValueError:
-                    pass
+                # with two masters its config has an address on each, its exit's first: the group is by the one
+                # in the groups' range
+                every = re.search(r"^\s*Address\s*=\s*(.*)$", text, re.M)
+                for a in [addr] + [x.strip().split("/")[0] for x in (every.group(1).split(",") if every else [])]:
+                    try:
+                        ip = ipaddress.ip_address(a) if a else None
+                        group = next((g for g, net in nets if ip is not None and ip in net), "")
+                    except ValueError:
+                        continue
+                    if group:
+                        break
                 row = {"name": n, "address": addr, "group": group, "master": at[0], "site": at[1],
                        "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1), "places": [], "internet": ""}
                 if two:         # a phone's one config has both; a computer's agent has a config per master
-                    more = []
+                    configs = {two[0]["name"]: text}
                     for x in two[1:]:
                         try:
-                            more.append(util.read_text(os.path.join(d, "%s@%s.conf" % (n, x["name"]))))
+                            configs[x["name"]] = util.read_text(os.path.join(d, "%s@%s.conf" % (n, x["name"])))
                         except OSError:
                             pass
-                    row.update(places=machtable.device_places([text] + more, two), internet=machtable.internet_master(text, two))
+                    row.update(places=machtable.device_places(list(configs.values()), two),
+                               internet=machtable.internet_of(configs, two, groups, info.get("exits")))
                 out.append(row)
             return out
         try:
@@ -3615,7 +3662,8 @@ class Control:
         except OSError:
             changed = 0
         return self._read_once("devices", read, also=(tuple(names), changed, tuple(sorted(groups.items())),
-                                                      tuple(sorted(masters.items())), json.dumps(two, sort_keys=True)))
+                                                      tuple(sorted(masters.items())), json.dumps(two, sort_keys=True),
+                                                      json.dumps(info.get("exits") or {}, sort_keys=True)))
 
     def device_config(self, name):
         """A device's WireGuard config (from the open store), or None."""

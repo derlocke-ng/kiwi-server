@@ -4,4 +4,6 @@
 # apps' wrong logins, which kn-f2b-tap fills
 mkdir -p /config/log/fail2ban
 touch /config/log/fail2ban/fail2ban.log
+# copies of that log beyond the image's seven, left from a time it kept them by days (privacy.logs_days)
+rm -f /config/log/fail2ban/fail2ban.log.[89] /config/log/fail2ban/fail2ban.log.[89].gz /config/log/fail2ban/fail2ban.log.[1-9][0-9]*
 true

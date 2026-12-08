@@ -37,6 +37,8 @@ templates:
   deny_action: kiwi-nginx-deny.conf.j2
   banned_path: nginx-banned.path.j2
   banned_service: nginx-banned.service.j2
+  kept_conf: kept.local.j2
+  kept_init: kept-init.sh.j2
 
 outputs:
   jail: { path: "{{ container_prefix }}-fail2ban/config/fail2ban/jail.d/kiwi.local", mode: 0644 }
@@ -57,6 +59,10 @@ outputs:
   deny_action: { path: "{{ container_prefix }}-fail2ban/config/fail2ban/action.d/kiwi-nginx-deny.conf", mode: 0644, when: f2b_behind }
   banned_path: { kind: host_unit, name: kn-nginx-banned.path, when: f2b_behind }
   banned_service: { kind: host_unit, name: kn-nginx-banned.service, when: f2b_behind }
+  # how long it remembers the addresses it banned and keeps its own log (privacy.logs_days); without
+  # a number of days, as the image has it: a day in its database, its log up to eight weeks
+  kept_conf: { path: "{{ container_prefix }}-fail2ban/config/fail2ban/fail2ban.d/kiwi.local", mode: 0644, when: f2b_days }
+  kept_init: { path: "{{ container_prefix }}-fail2ban/init/52-kiwi-kept", mode: 0755, when: f2b_days }
 
 derived:
   # public sites here, and whether they come through the master (only nginx knows the visitor then)
@@ -64,6 +70,10 @@ derived:
   f2b_behind: "{{ 'yes' if has_reverse_proxy and (module_config.get('reverse-proxy') or {}).get('public') and (module_config.get('reverse-proxy') or {}).get('via') else '' }}"
   f2b_own: "{{ 'yes' if has_vpn_server or f2b_behind else '' }}"
   f2b_tap: "{{ 'yes' if f2b_jails and has_reverse_proxy and (module_config.get('reverse-proxy') or {}).get('public') else '' }}"
+  f2b_days: "{{ logs_days | int if logs_days | int > 0 else '' }}"
+
+validate:
+  - { when: "logs_days | int < 0", error: "logs_days is a number of days, 1 or more (0: as the image has it, a day in its database, its log up to eight weeks)" }
 
 storage:
   bind_mounts:
@@ -109,6 +119,12 @@ settings:
     label: Never banned
     help: "Addresses or networks that are never banned, e.g. your home's public address. The mesh is never banned."
     default: []
+  - key: logs_days
+    type: int
+    group: Generated
+    label: Banned addresses kept, in days
+    help: "How long fail2ban remembers the addresses it banned (its database) and keeps its own log, which names them. kiwi-server fills it in from the fleet's privacy.logs_days. A ban that grows each time an address comes back looks back as far. An address it banned stays in its database these days plus three times its last ban, so up to three times the longest ban (bantime_max) plus these days; an address banned for good (a ban of -1) stays for good. 0: as the image has it, a day in its database and up to eight weeks of its log."
+    default: 0
   - key: image
     group: Advanced
     help: "The container image this module runs, pinned by tag. Change it to try another version or to pin a newer one."

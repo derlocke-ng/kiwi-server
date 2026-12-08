@@ -42,6 +42,8 @@ validate:
     error: "federation.yaml: a partner's name, endpoint, public_key, mesh, domain or dns holds a character that is not its own (an address or a name, and nothing behind it)"
   - when: "mullvad_socks and not mullvad_socks_url"
     error: "mullvad_socks_url is required while mullvad_socks is on"
+  - when: "query_days | int < 0"
+    error: "query_days is a number of days, 1 or more (0: Pi-hole's own, 91 days)"
 
 templates:
   compose: docker-compose.yml.j2
@@ -126,6 +128,12 @@ settings:
     label: Linked networks' domains
     help: "The domains of the networks linked to this one (federation.yaml; kiwi-server fills it in): a node's Pi-hole asks the master for them, which asks the partner."
     default: []
+  - key: query_days
+    type: int
+    group: Generated
+    label: Query log kept, in days
+    help: "How long Pi-hole keeps the names each device asked for (its query log) and its table of devices (address, MAC, host name). kiwi-server fills it in from the fleet's privacy.dns_days. Under 6, Pi-hole's text log (pihole.log) is not written either, neither the queries nor, with DHCP on, the leases: Pi-hole keeps that file about six days by itself. 0: Pi-hole's own, 91 days."
+    default: 0
   - key: pihole_password
     type: secret
     generate: true

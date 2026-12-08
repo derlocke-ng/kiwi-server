@@ -165,10 +165,15 @@ stays safe against a quantum computer as long as that key never travelled a clas
 The link's key lives in the secret store, `secrets/federation/psk`, and the master's vpn-server
 reads it from there (`federation_psk`, the file `fed.psk` beside `start.sh`). `federate A B`
 writes one key into both stores. Between two operators the key does not travel at all: each card
-carries the network's ML-KEM-768 public key, the side that takes a card encapsulates a key to it,
-and the ciphertext rides its own card back. A link made before has none until it is linked again;
-then both masters are applied, and the link is down between the two applies. A wg-easy client
-without a key (made before wg-easy made them) is named at every apply of its master.
+carries the network's ML-KEM-768 public key (derived from the fleet's seed, so nothing more is kept),
+the side that takes a card encapsulates a key to it, and the ciphertext rides its own card back with
+the time the key was made and a check value of it. ML-KEM never refuses a ciphertext made for
+another key: it gives other bytes, so a key counts only when it was made for the network's ML-KEM
+key as it is and its check agrees. A newer key replaces an older one, never the reverse, so an
+older card taken again changes nothing. Without ML-KEM (OpenSSL older than 3.5) the cards work as
+before and the link has no key. A link made before has none until it is linked again; then both
+masters are applied, and the link is down between the two applies. A wg-easy client without a key
+(made before wg-easy made them) is named at every apply of its master.
 
 Not combined, and said here so nobody assumes otherwise: certificates and their signatures (no
 browser accepts a combined certificate yet; the CA's key type becomes a setting that can be

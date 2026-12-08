@@ -6833,22 +6833,30 @@ def _alias_certs(signer, owner, seen, signer_name):
 
 
 def _take_psk(fleet, entry, them, theirs, kem, cts):
-    """The link's pre-shared key from a partner's card (federation.take), said in words. True when
-    this network's card carries one for the partner: the card is written again."""
+    """The link's pre-shared key after a partner's card (federation.take), said in words. True when
+    this network's card is written again: it carries a key the partner does not hold yet."""
     try:
-        how = fedmod.take(fleet.resolve_path, entry["public_key"], them, theirs["public_key"], kem, cts)
-    except KiwiError as e:
-        util.warn("the link with %s has no pre-shared key: %s" % (them, e))
-        return False
+        how, why = fedmod.take(fleet.resolve_path, fleet.seed(), entry["public_key"], them, theirs["public_key"], kem,
+                               (cts or {}).get(entry["public_key"]))
+    except (KiwiError, OSError) as e:          # (take itself never fails; the seed could)
+        how, why = "none", str(e)
     if how == "taken":
-        util.say("%s's card brought the link's pre-shared key: it holds once both masters are applied" % them)
+        util.say("%s's card brought a new pre-shared key for the link: it holds once both masters are applied" % them)
     elif how == "made":
-        util.say("this network's card now carries the link's pre-shared key for %s, encrypted so that only %s can open it "
+        if why:
+            util.say("%s's card: %s" % (them, why))
+        util.say("this network's card now carries a new pre-shared key for %s, encrypted so that only %s can open it "
                  "(ML-KEM-768): give %s this network's card again, and apply both masters once %s has taken it"
                  % (them, them, them, them))
-    elif how is None:
-        util.say("%s's card has no key for a pre-shared key (an older kiwi-server): the link has none" % them)
-    return how == "made"
+    elif how == "same":
+        util.say("%s holds the same pre-shared key for the link as this network" % them)
+    elif how == "differs":
+        util.say("%s holds an older pre-shared key for the link: it takes this network's card to have the newer one" % them)
+    elif how == "none":
+        util.say("the link with %s has no pre-shared key: %s" % (them, why))
+    elif why:
+        util.say("%s's card: %s; the link keeps its pre-shared key" % (them, why))
+    return how in ("made", "differs")
 
 
 def cmd_federate(args):
@@ -6887,10 +6895,9 @@ def cmd_federate(args):
             made = _take_psk(fleet, entry, them, theirs, kem, cts)
         out = args.invite or os.path.join(os.path.dirname(os.path.abspath(args.accept)), "%s.card.yaml" % name)
         if args.invite or made or not os.path.isfile(out):
-            keys = fedmod.card_keys(fleet.resolve_path, fedmod.partners(fleet.dir))
+            keys = fedmod.card_keys(fleet.resolve_path, fleet.seed(), entry["public_key"], fedmod.partners(fleet.dir))
             if not keys.get("kem"):
-                util.warn("this computer's OpenSSL has no ML-KEM (3.5 or newer has it): the card carries no key for the "
-                          "links' pre-shared keys")
+                util.warn("%s: the card carries no ML-KEM key, so a link made with it has no pre-shared key" % fedmod.NO_MLKEM)
             util.write_text(out, fedmod.card_text(name, entry, _alias_requests(fleet), keys), 0o644)
             util.say("%s's card: %s. The other network's operator takes it with: kiwi-server federate THEIR-FLEET --accept %s"
                      % (name, out, os.path.basename(out)))

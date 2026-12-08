@@ -25,6 +25,15 @@ jobs:
           shellcheck -S warning -s bash roles/common/lib.sh roles/common/kiwi-stack roles/*/apply.sh tests/check-version.sh
       - name: python compiles
         run: python3 -m py_compile gui/kiwi-server-gui lib/kiwiserver/*.py lib/kiwiserver/targets/*.py lib/kiwimodules/*.py tests/*.py
+      - name: the links' pre-shared keys through ML-KEM, in the control image (OpenSSL 3.5; the runner's 3.0 skips them)
+        env:
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/kiwi-server-control:2
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin >/dev/null 2>&1 || true
+          docker run --rm --network none -v "$PWD":/src -w /src -e KIWI_NEED_MLKEM=1 -e PYTHONDONTWRITEBYTECODE=1 --entrypoint python3 "$IMAGE" \
+            -m unittest tests.test_kiwiserver.TestFederation
       - name: version agrees everywhere
         run: bash tests/check-version.sh
       - name: the tree carries the pinned kiwi-modules and kiwi-stack releases

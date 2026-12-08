@@ -8,12 +8,20 @@
   two masters had none. `federate A B` now writes one key per partner into both secret stores
   (`secrets/federation/psk`), and the master hands it to the link from a file of its own (`fed.psk`, never
   in `start.sh`). Between two operators the key does not travel: each card carries the network's ML-KEM-768
-  public key, the side that takes a card encapsulates a key to it, and its card carries the ciphertext
-  back; `--accept` writes that card again and says to give it. A card from an older kiwi-server has no such
-  key, and the link stays without one. A link made before has none until it is linked again; then apply
-  both masters (the link is down between the two applies). The master's apply names a client of its VPN
-  server without a pre-shared key. The link's private key in `start.sh` now sends that file into the
-  secrets piece (it was counted as plain). docs/design/engine.md lists every tunnel and its key.
+  public key, derived from the fleet's seed (nothing more is kept), the side that takes a card encapsulates
+  a key to it, and its card carries the ciphertext back with the time the key was made and a check value of
+  it. A key counts only when it was made for this network's ML-KEM key as it is and its check agrees (ML-KEM
+  gives other bytes for a ciphertext made for another key, it never refuses one); else a new key is made.
+  A newer key replaces an older one, never the reverse: an older card taken again changes nothing.
+  `--accept` writes this network's card again and says to give it only when it carries a new key, and says
+  when both hold the same key. Without ML-KEM (an older kiwi-server, or OpenSSL older than 3.5, as on Debian
+  12 and Ubuntu 24.04) the cards work as before and the link has no key. A link made before has none until it
+  is linked again. **Update the control node's image first**: a control node of an older release renders the
+  master without `fed.psk` while a computer on this release wrote the key, and the link stays down until the
+  control node renders it. Then apply both masters; the link is down between the two applies. The master's
+  apply names a client of its VPN server without a pre-shared key. The link's private key in `start.sh` now
+  sends that file into the secrets piece (it was counted as plain). docs/design/engine.md lists every
+  tunnel and its key. CI runs the ML-KEM tests in the control image (OpenSSL 3.5), where they may not skip.
 
 - **Documents for audits** (proposal 3 of docs/design/compliance.md; waits for the owner's word).
   `kiwi-server compliance FLEET [--lang de|en] [--out DIR | --zip FILE]` writes drafts from the fleet

@@ -576,10 +576,12 @@ kiwi-server federate ~/kiwi/fleet.yaml --accept theirs.card.yaml # and you take 
 The pre-shared key does not travel between two operators. Each card also carries the
 network's ML-KEM-768 public key (a post-quantum key exchange). The side that takes a card makes
 the link's key and puts it on its own card, encrypted so that only the other network can open
-it. That is why the answer goes back: `--accept` says so when the card it writes carries a key.
-A partner whose kiwi-server is older sends a card without that key, and the link then has no
-pre-shared key. On the control page and in the app, *Download this network's card* gives the
-card with the key on it.
+it. That is why the answer goes back: `--accept` says so when the card it writes carries a new
+key. Each card also says which key its network holds, so `--accept` tells you when both hold the
+same one. A newer key replaces an older one, never the reverse: taking an older card again
+changes nothing. A partner whose kiwi-server is older, or whose OpenSSL is older than 3.5, sends
+a card without the ML-KEM key, and the link then has no pre-shared key. On the control page and
+in the app, *Download this network's card* gives the card with the key on it.
 
 ### A partner's certificates on your devices
 

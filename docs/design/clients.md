@@ -1,84 +1,86 @@
-# People's computers as clients (design, 28 Nov 2026)
+# Desktops and Kiwi Agent (design, 28 Nov 2026)
 
-Partly built: the agent reports (2.329.0); the Devices page shows each computer with the machine
-whose hardware it runs on; the profile (CA, VPN, DNS mode), the two orders and the one-time join
-command (next release). The unlock policy per client is designed, not built. What the owner asked for at the move (28 Nov): see which clients run, and push
-what they need. It builds on the servers' agent, the access manager, the unlock design
-([unlock.md](unlock.md), "Desktops and laptops"), and [ui.md](ui.md) ("Desktops and laptops as
-clients": managed through the control node's API, not by a second tool).
+Partly built: the machine agent on desktops reports (2.329.0; the machine agent is the background
+service that reports and runs jobs, on a desktop as on a machine); the Devices area shows each
+desktop with the machine whose hardware it runs on; the profile (CA, VPN, DNS mode), the two jobs
+and the one-time enrolment code (next release). The Clevis policy per desktop is designed, not
+built. What the owner asked for at the move (28 Nov): see which desktops run, and push what they
+need. It builds on the machine agent of the machines, the Access rules, the NBDE design
+([unlock.md](unlock.md), "Desktops"), and [ui.md](ui.md) ("Desktops": managed through the control
+node's API, not by a second tool).
 
-## What a client is
+## What a desktop is
 
-**The installed system, not the box.** This desktop's Bluefin, the workstation's Bluefin-DX, a
-pentest system on a portable SSD, a laptop's Debian. Each has a key of its own, made when it
-joins. A pentest SSD booted on the workstation shows as "pentest-1, on lemonaide's hardware";
-booted on a laptop, the same client on another box.
+**The installed system, not the hardware.** This PC's Bluefin, the workstation's Bluefin-DX, a
+pentest system on a portable SSD, a laptop's Debian. Each has a signing key of its own, made when it
+enrols. A pentest SSD booted on the workstation shows as "pentest-1, on lemonaide's hardware";
+booted on a laptop, the same desktop on other hardware.
 
-**The box** is known by a sum of its board's id (`/sys/class/dmi/id/product_uuid`, read as
+**The hardware** is known by a sum of its board's id (`/sys/class/dmi/id/product_uuid`, read as
 root), salted with the network's seed id, so the sum means nothing outside the network. The
-servers' agent reports the same sum. The control node puts the two together: which system runs
-on which hardware now.
+machine agent on the machines reports the same sum. The control node puts the two together: which
+system runs on which hardware now.
 
-## What its agent does
+## What its machine agent does
 
-A script and a systemd timer, as on the servers. Nothing listens on the client.
+A script and a systemd timer, as on the machines. Nothing listens on the desktop.
 
-- **Joins** with an invite link from the control page or the app, at home or over the VPN. The
-  same kind of link that adds another computer or a phone. It gets its name, its key, the
-  control node's address and the network's CA.
-- **Reports** every minute, signed with its key: the box's sum, its system and version, how
-  long it has run, whether its VPN is up and in which mode, whether its disk is bound to rings,
-  its pending updates. Offline (away, no VPN), it reports when it is back.
+- **Enrols** with a link from the control page or Kiwi Server, at home or over the VPN: the same
+  kind of link as a controller invite or a phone's. It gets its name, its signing key, the control
+  node's address and the network's CA.
+- **Reports** every minute, signed with its signing key: the hardware's sum, its system and
+  version, how long it has run, whether its VPN is up and in which mode, whether its disk is bound
+  to Tang servers, its pending updates. Offline (away, no VPN), it reports when it is back.
 - **Pulls its profile** from the control node and applies what changed: the CA in the system's
-  trust store, its VPN profile in NetworkManager, the DNS mode (DNS only, or all traffic
-  through the VPN; trusted networks with a kiwi gateway), its unlock policy. A profile is
-  signed with the client's key, as orders are.
-- **Takes orders**, as the servers' agent does: `update` (rpm-ostree on Bluefin and Silverblue,
-  apt on Debian and Kali), `profile` (apply the profile now).
+  trust store, its VPN connection in NetworkManager, the DNS mode (DNS only, or all traffic
+  through the VPN; trusted networks with a gateway node), its Clevis policy. A profile is
+  signed with the desktop's signing key, as jobs are.
+- **Takes jobs**, as the machine agent on the machines does: `update` (rpm-ostree on Bluefin and
+  Silverblue, apt on Debian and Kali), `profile` (apply the profile now).
 
 ## Pentest systems
 
-A pentest system is a client in a VPN group of its own (the access manager): out to the
-Internet, and nothing at home except what is allowed for it. Its disk never opens by itself: no
-auto-unlock ring, its passphrase only. A lost SSD: **Remove** on the page takes its VPN place
-and its key away.
+A pentest system is a desktop in a VPN group of its own (Access rules): out to the Internet, and
+nothing at home except what is allowed for it. Its disk is never unlocked automatically: no switch
+Tang server, its LUKS password only. A lost SSD: **Remove** on the control page takes its VPN peer
+and its signing key away.
 
-## On the page and in the app
+## On the control page and in Kiwi Server
 
-The Devices table gets the clients: name, the box it runs on now, its system, last report,
-VPN, updates. A client's page has **Update now** and **Apply its profile now**, both orders,
-and **Remove**.
+The Devices area gets a table of the desktops: name, the hardware it runs on now, its system, last
+report, VPN, updates. A desktop's page has **Update OS** and **Apply profile**, both jobs, and
+**Remove**.
 
-## Two kinds of computer (the owner, 28 Nov 2026)
+## Two kinds of desktop (the owner, 28 Nov 2026)
 
 - **Personal**: its person is its admin (in `wheel` or `sudo`), as on the owner's desktops and
   pentest systems. The network keeps its VPN, CA, disk and updates; the person decides the rest.
-- **Managed**: a company's computer. Its people log in with their own account and have no admin
-  rights; the network decides what is installed (a browser, office, the company's tools) and how
-  the desktop is set. `kind: managed` in the client's block.
+- **Managed**: a company's desktop (a managed desktop). Its people log in with their own account
+  and have no admin rights; the network decides what is installed (a browser, office, the
+  company's tools) and how the desktop is set. `kind: managed` in the desktop's block.
 
-Only a managed computer is restricted. On a person's own computer the network takes nothing
-away: its kill switch, for one, is its person's to set.
+Only a managed desktop is restricted. On a personal desktop the network takes nothing away: its
+kill switch, for one, is its person's to set.
 
-## Accounts, as a domain does (managed computers)
+## Accounts, as a domain does (managed desktops)
 
 What Windows does with its domain, and Fedora's world with FreeIPA: a person logs in to any of
-the company's computers with one account, and the network says who may log in where and who is
+the company's desktops with one account, and the network says who may log in where and who is
 an admin there.
 
-- The accounts are the network's own: Kanidm, which the `accounts` module runs already. On a
-  managed computer the agent sets up Kanidm's desktop part (`kanidm-unixd`: logins through PAM and
-  NSS, kept for when the computer is away from the network).
-- Kanidm's groups decide: members of the network's `admins` get sudo on its managed computers,
-  everyone else does not; a group per computer or site says who may log in there.
+- The accounts are the network's own: Kanidm, which the `accounts` app runs already. On a
+  managed desktop the machine agent sets up Kanidm's desktop component (`kanidm-unixd`: logins
+  through PAM and NSS, kept for when the desktop is away from the network).
+- Kanidm's account groups decide: members of the network's `admins` get sudo on its managed
+  desktops, everyone else does not; an account group per desktop or site says who may log in there.
 - FreeIPA was looked at: the standard on Fedora (SSSD, sudo rules held centrally, Fleet Commander
   for GNOME), but it brings its own directory, Kerberos and a second CA beside the network's.
   Kanidm is in the network already.
 
-## Policy, as group policy does (managed computers)
+## Policy, as group policy does (managed desktops)
 
-The profile carries the computer's policy, and the agent applies it as root, as it does the CA and
-the VPN:
+The profile carries the desktop's policy, and the machine agent applies it as root, as it does the
+CA and the VPN:
 
 - **Software**: the apps it has (Flatpak: a browser, LibreOffice, …) and that nothing else can be
   installed by its people (polkit: installing is for admins only); the network's own apps through
@@ -87,36 +89,38 @@ the VPN:
   screen lock, updates, extensions).
 - **The browser**: the network's CA, the start page, allowed extensions (Firefox's and Chromium's
   policy files).
-- The agent reports what differs from the policy; the Devices page shows it.
+- The machine agent reports what differs from the policy; the Devices area shows it.
 
 ## Install media
 
 `kiwi-server client iso FLEET NAME --system silverblue|bluefin|bluefin-dx`: Fedora's installer
-with a kickstart that installs the chosen image straight from its registry (`ostreecontainer`:
+with a kickstart that installs the chosen OS image straight from its registry (`ostreecontainer`:
 Silverblue from quay.io/fedora, Bluefin and Bluefin-DX from ghcr.io/ublue-os), on an encrypted
-disk. The person types the disk's passphrase at the install: it is never on the stick. The
-stick carries a one-time join code, which the first start spends: the agent, the profile, for a
-managed computer the accounts. The Silverblue drill (`tests/drills/desktop-silverblue-vm.sh`)
-installs the same way already. NixOS later: the agent as a NixOS module.
+disk. The person types the LUKS password at the install: it is never on the install media. The
+install media carries a one-time enrolment code, which the first start spends: the machine agent,
+the profile, for a managed desktop the accounts. The Silverblue drill
+(`tests/drills/desktop-silverblue-vm.sh`) installs the same way already. NixOS later: the machine
+agent as a NixOS module.
 
-## Where the parts live
+## Where the code lives
 
-- The agent (the script on the computer): kiwi-server's `clientagent.py`, served by the control
-  node. It moves to [kiwi-agent](https://github.com/derlocke-ng/kiwi-agent) and comes back into
-  kiwi-server vendored, as kiwi-stack does.
-- The app on the computer, *Kiwi Agent*: [kiwi-agent](https://github.com/derlocke-ng/kiwi-agent),
-  made from kiwi-template, installed and updated by kiwi-updater. It shows what the agent says
-  and offers its admins Join, Bind, Update and Leave.
+- The machine agent (the script on the desktop): kiwi-server's `clientagent.py`, served by the
+  control node. It moves to [kiwi-agent](https://github.com/derlocke-ng/kiwi-agent) and comes back
+  into kiwi-server vendored, as kiwi-stack does.
+- Kiwi Agent, the app on the desktop: [kiwi-agent](https://github.com/derlocke-ng/kiwi-agent),
+  made from kiwi-template, installed and updated by kiwi-updater. It shows what the machine agent
+  says and offers its admins Enrol, Bind, Update OS and Unenrol.
 
 ## Build order
 
-1. ~~The agent and the join on the VMs of the desktop drills.~~ (2.329.0-2.330.1)
-2. ~~The clients in the Devices table, with the box each one runs on.~~ (2.330.0)
-3. ~~The profile: CA, VPN, DNS mode; the orders.~~ (2.330.0)
-4. This desktop, Bluefin-DX on the workstation, one pentest SSD, the laptops.
-5. ~~The unlock policy per client~~ (2.331.0), proven on the Debian VM.
+1. ~~The machine agent and the enrolment on the VMs of the desktop drills.~~ (2.329.0-2.330.1)
+2. ~~The desktops in the Devices area, with the hardware each one runs on.~~ (2.330.0)
+3. ~~The profile: CA, VPN, DNS mode; the jobs.~~ (2.330.0)
+4. This PC, Bluefin-DX on the workstation, one pentest SSD, the laptops.
+5. ~~The Clevis policy per desktop~~ (2.331.0), proven on the Debian VM.
 6. The install media for Silverblue, Bluefin and Bluefin-DX.
-7. Managed computers: ~~the accounts (kanidm-unixd), the apps and who installs~~ (next release,
+7. Managed desktops: ~~the accounts (kanidm-unixd), the apps and who installs~~ (next release,
    tested against stand-ins), then on a Bluefin VM; then GNOME's settings and locks, a person's
    own installs (malcontent), the browser's policy.
-8. The agent's script into kiwi-agent; the page's switch for a computer's auto-unlock.
+8. The machine agent's script into kiwi-agent; the control page's switch for a desktop's automated
+   unlocking.

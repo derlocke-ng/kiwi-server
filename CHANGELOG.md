@@ -5,15 +5,26 @@
 - **"Changes not applied yet" names only what is.** A machine is listed when what the network says for it
   (its settings and files, its data disks, its post script, what other machines give it) is another than at its
   last apply. A newer kiwi-server alone (its library, kiwi-stack, the role's steps, the control page's image of this
-  release) is no longer a change: those machines are `newer_release` in `list --porcelain`, and Update everything
-  brings it to them. Before, every release with a new library listed every machine, and the control node's own
-  machine was listed after every Update everything. A machine last applied by an older release counts as before
-  until its next apply.
+  release) is no longer a change: those machines are `newer_release` in `list --porcelain`, and a network update
+  (*Update network*) brings it to them. Before, every release with a new library listed every machine, and the
+  control node's own machine was listed after every network update. A machine last applied by an older release
+  counts as before until its next apply.
 - **Certificates are renewed in the last third of their life when that is shorter than the usual window.** A Riseup
   certificate (ten days before it runs out) or a host certificate (`tls.cert_days` of 30 or fewer) that lived fewer
   days than that was fetched or issued anew by every render, and its machine had changes not applied yet, always.
   The control node also applies a machine whose Riseup certificate a render renewed after its last apply: it kept
   the old one until that ran out.
+- **What a linked network shares, in the Kiwi app and on the status page**: `GET /api/registry` (and
+  `/api/v1/registry`) has `linked`, one entry per linked network: `network`, `domain`, `ca` (its CA's certificate
+  when your devices may import it, else `null`) and `services` with the fields of the network's own. The names are
+  those its DNS tells the master for this network; `ok` and `uptime` are `null`, as this network does not check
+  them. The status page shows them under *Shared by* the network's name.
+- **Home's next steps for the Kiwi app**: `GET /api/steps` gives *Still to set up* as JSON, one step per card, with
+  the card's sentences as plain text and each button as the job `POST /api/jobs` takes (`only`, and `at` where the
+  card asks for the machine's address), or as a page to open. The page's questions before installing at a hoster and
+  before the page moves come along as `confirm`. `?machine=NAME` gives one machine's card, and on a machine that is
+  set up the steps of its first install again. A controller's key or the page's login; it only reads
+  (docs/control.md).
 - **Start a network from the Kiwi app** (docs/control.md, From the Kiwi app; docs/design/starter.md). A machine
   that waits for its first run answers `GET /api/setup` with the page's questions (`steps`, `found`, `free`,
   `this_machine`, `code_state`) and `POST /api/setup` `{code, answers, password, controller: {name, key}, hoster}`
@@ -81,6 +92,7 @@
   blocking means no network at all while the VPN is down).
 - **No browser keeps a page with a private key, an invite or a join code**: they are sent with
   `Cache-Control: no-store`.
+- The documentation uses the word list; docs/words.md.
 
 ## 2.338.1 — the Unlock page's auto-unlock buttons work; the Android app manages computers, firmware and parts
 
@@ -3185,7 +3197,7 @@ machine, both ways): `tests/drills/part-move.sh`, `tests/drills/part-standby.sh`
   network's CA. `?machine=NAME` for one machine; the public name gives the strangers' part.
 - **`/.well-known/kiwi`** at every machine's own name and at its address on the LAN leads
   there: kiwi-app's user side finds the network from a name typed in or by asking the LAN
-  (kiwi-modules 0.88.0). [control.md](docs/control.md#more-computers) has the fields.
+  (kiwi-modules 0.88.0). [control.md](docs/control.md#more-controllers) has the fields.
 - `tests/drills/offsite-vm.sh` waits longer, keeps a machine that failed a check, and reads
   what the machine itself says when it does not join; `status` that cannot reach it is a fail.
 
@@ -3408,7 +3420,7 @@ A dry run of `init` and `next` from nothing, as the getting-started guide says, 
 - **Over Tor** on the status page: each hidden service, its Tor address, and whether it answered
   when its machine last asked it through Tor (kiwi-modules 0.79.0: the onion part's self-check
   writes that down; `kiwi-server status` notes one that did not). The status page as a hidden
-  service itself: [control.md](docs/control.md#the-status-page-and-messages).
+  service itself: [control.md](docs/control.md#the-status-page-and-notifications).
 - **Jabber with `separate: true`**: the internal sign-up page was headed with the public name
   (xmpp.example.org); each page now says its own service's name, the one its addresses end in.
 
@@ -4243,7 +4255,7 @@ they are linked"):
   VPN address). Such names keep their VPN address now.
 - Tried on the test node, two services apart (`separate: true`): the public one from the
   Internet (5222, 5223, the page, its captcha) and through Tor; the internal one through
-  Tor and its page. [roles.md](docs/roles.md#jabber).
+  Tor and its page. [roles.md](docs/roles.md#xmpp-ejabberd).
 - New drill: `tests/drills/onion-sites.py` opens every hidden service through Tor and says
   whether the page and its files stay at the address.
 
@@ -4329,7 +4341,7 @@ they are linked"):
   (`xmpp_domain`) and Tor (`onion: { services: { jabber: {} } }`: the page and port 5222
   at the hidden address, and accounts `@<address>.onion`). Or two apart with
   `separate: true`: an internal and a public service that exchange no messages.
-  [roles.md](docs/roles.md#jabber).
+  [roles.md](docs/roles.md#xmpp-ejabberd).
 - Hidden services: what a page links to under its usual name leads back to the hidden
   address. `tests/drills/onion.py` also asks a Jabber hidden service on its own port.
 - Tried on the test master: login over the VPN, the captcha on the page and in the
@@ -4343,7 +4355,7 @@ they are linked"):
   shop. `https://pay.<machine>` on the VPN; with `onion: { services: { pay: {} } }` a
   hidden service for strangers. The node reaches the Bitcoin network through the VPN.
   The admin's login is in `kiwi-server logins`. `network: regtest` tries it on a chain
-  of one's own. [roles.md](docs/roles.md#payments-btcpay-server).
+  of one's own. [roles.md](docs/roles.md#btcpay-server).
 - Tried on the test network in regtest: the admin logs in over the VPN (the logins
   drill tries BTCPay's login now), an invoice was paid and settled, and the hidden
   service opened through Tor from the master (`tests/drills/onion.py`). Not tried:
@@ -4356,7 +4368,7 @@ they are linked"):
   Jabber (XMPP) server: chats, rooms, files, history across devices. For the VPN by
   default (`<name>@chat.<master>`); with a public name it is open to the Internet and
   reaches other servers. The admin's account is in `kiwi-server logins`; everyone else
-  comes by invitation from the admin's app. [roles.md](docs/roles.md#jabber).
+  comes by invitation from the admin's app. [roles.md](docs/roles.md#xmpp-ejabberd).
   Tried on the test master: the admin logs in from a device on the VPN (the logins
   drill now tries a Jabber login). Not tried: a public name, an app, rooms, files.
 - **Game servers were run through a fleet**: a Minecraft and a Zandronum server on a

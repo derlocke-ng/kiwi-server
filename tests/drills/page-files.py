@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Pages of the control page with the made-up network (madeup.py), each saved as an HTML file in the
+order given, for pictures taken without a network (tests/drills/add-shots.sh). No login is needed for
+/status; the others are asked logged in.
+
+    podman run --rm --network none -v "$PWD":/src:ro,z -v OUT:/out:z -w /src --entrypoint python3 \\
+        -e PYTHONPATH=/src/lib ghcr.io/derlocke-ng/kiwi-server-control:2 tests/drills/page-files.py /out /status [/federation …]
+    tests/drills/add-shots.sh OUT OUT
+
+OUT gets 01-status.html, 02-federation.html, … Nothing real is asked or changed: the stand-in for
+kiwi-server answers `list`, `status` and `access` from madeup.py, and the page listens on 127.0.0.1.
+"""
+import json
+import os
+import re
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.path.join(HERE, "..", "..", "lib"), os.path.join(HERE, ".."), HERE]
+import test_kiwiserver as t                                  # noqa: E402
+import madeup                                                # noqa: E402
+
+STAND_IN = r'''import json, sys
+sys.path.insert(0, %(here)r)
+import madeup
+what = sys.argv[1] if len(sys.argv) > 1 else ""
+if what == "access" and "--porcelain" in sys.argv:
+    print(json.dumps(madeup.access(json.loads(%(listed)r))))
+else:
+    print(%(listed)r if what == "list" else %(status)r if what == "status" else "ran " + " ".join(sys.argv[1:]))
+'''
+
+
+def main():
+    out, paths = sys.argv[1], sys.argv[2:] or ["/status"]
+    os.makedirs(out, exist_ok=True)
+    case = t.TestWeb("test_the_page_changes_its_password_and_replaces_the_keys")
+    case.setUp()
+    listed, status = madeup.answers()
+    stand_in = os.path.join(case.tmp, "stand-in.py")
+    with open(stand_in, "w") as fh:
+        fh.write(STAND_IN % {"here": HERE, "listed": json.dumps(listed), "status": json.dumps(status)})
+    case.c.kiwi = [sys.executable, stand_in]
+    case.ask("/login", {"password": case.PW})
+    case.c.refresh_status()
+    with open(case.c.health_file, "w") as fh:                # what the status checks would have kept
+        json.dump(madeup.health(time.time()), fh)
+    for n, path in enumerate(paths, 1):
+        code, body = case.ask(path)
+        name = "%02d-%s.html" % (n, re.sub(r"[^a-z0-9]+", "-", path.lower()).strip("-") or "home")
+        with open(os.path.join(out, name), "w") as fh:
+            fh.write(body)
+        print("wrote %s (%d)" % (name, code), flush=True)
+    case.doCleanups()
+    case.tearDown()
+
+
+if __name__ == "__main__":
+    main()

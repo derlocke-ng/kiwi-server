@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 718" role="img" aria-labelledby="s4-t s4-d">
-<title id="s4-t">Who may reach what</title>
+<title id="s4-t">Access rules</title>
 <desc id="s4-d">Three groups of devices and what passes. The devices group reaches everything. The guests group reaches cloud.papaya.home only: papaya's nginx refuses vault.papaya.home, and the master's firewall drops anything for lychee. The contractor group reaches port 22 of lychee only, and the master drops anything for papaya.</desc>
 <style>
 text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Cantarell,"Helvetica Neue",Arial,sans-serif;fill:#1e281b}
@@ -32,7 +32,7 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Ca
 <g id="s4-no"><circle class="no" r="9"/><path class="gl" d="M-3.5,-3.5 L3.5,3.5 M3.5,-3.5 L-3.5,3.5"/></g>
 </defs>
 <rect class="panel" x="1" y="1" width="958" height="716" rx="16"/>
-<text class="ttl" x="32" y="48">Who may reach what</text>
+<text class="ttl" x="32" y="48">Access rules</text>
 <text class="sub" x="32" y="73">Every device on the VPN belongs to a group. A group reaches what it is given, and nothing else.</text>
 
 <!-- column heads -->
@@ -62,7 +62,7 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Ca
 <path class="req" d="M260,170 H720" marker-end="url(#s4-ak)"/>
 <use href="#s4-ok" x="736" y="170"/>
 <text class="d" x="754" y="166">every machine and service,</text>
-<text class="d" x="754" y="184">other devices, admin pages</text>
+<text class="d" x="754" y="184">other devices, admin services</text>
 
 <!-- lane 2: guests -->
 <rect class="dv" x="24" y="250" width="236" height="122" rx="18"/>
@@ -95,7 +95,7 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Ca
 <path class="req" d="M260,436 H720" marker-end="url(#s4-ak)"/>
 <use href="#s4-ok" x="736" y="436"/>
 <text class="c" x="754" y="440">lychee port 22 (SSH)</text>
-<text class="lb" x="412" y="428">a port, not a web name: the firewall alone decides</text>
+<text class="lb" x="412" y="428">a port, not a web address: the firewall alone decides</text>
 <path class="req" d="M260,484 H344"/>
 <use href="#s4-no" x="354" y="484"/>
 <use href="#s4-no" x="736" y="484"/>
@@ -107,7 +107,7 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Ca
 <text class="d" x="42" y="560">A device outside every group reaches everything. The master is always reachable, because it answers the names.</text>
 <text class="d" x="42" y="580">A linked network is given access in the same words. To change what a group is given:</text>
 <text class="c" x="42" y="606">kiwi-server access ~/kiwi/fleet.yaml guests cloud.papaya</text>
-<text class="d" x="42" y="630">or "Who may reach what" on the control page, a tick per machine and service. The master gets the change with</text>
+<text class="d" x="42" y="630">or "Access rules" on the control page, a tick per machine and service. The master gets the change with</text>
 <text class="d" x="42" y="648">its next apply; a node too, when single services of it are named.</text>
 <!-- legend -->
 <line class="lgh" x1="24" y1="676" x2="936" y2="676"/>

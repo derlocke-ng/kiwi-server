@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **The inside of the control page looks like Kiwi Server's** (the owner, 8 Dec 2026: the page as an app, not a
+  website). Lists are libadwaita's boxed lists: rows of the same height with a line between them, what a row is or
+  does on the left with one grey line under it, its buttons on the right. A machine's *Actions*, its problems, Home's
+  notices and *Problems*, Controllers, NBDE, Backups, Recovery, the audit logs, Module sources and the restore
+  points are such rows; a group of settings is a list with a setting per row (its name on the left, its field on the
+  right) and the rarer groups are rows that open, in one list. Long explanations went behind an ⓘ beside the words
+  they explain. The numbers on Home, a machine, Services and Accounts are compact tiles: the number big, its words
+  small under it, without the bars. A machine's tabs are a view switcher in the middle with a drawing each, in Kiwi
+  Server's order (Overview, Services, Settings, Backups, Audit log); its settings show the same tabs, a desktop's
+  page its three. Colours, fonts, corners and buttons are libadwaita's, light and dark (Adwaita Sans where the
+  computer has it, the accent blue unless the network sets its own colour). The Devices and Desktops tables stay
+  tables, as the Machines table (ui.md). Nothing was taken away, every question before an action stays, and the
+  words are the same; it works without JavaScript and on a phone.
+
 - **The control page has Kiwi Server's header bar** (the owner, 8 Dec 2026: "the webui should look and work like an
   app and not like a website: '<- Home' looks like from a website"). Every page has one bar at the top: the back
   button (to the place above, as an icon with its name as tooltip) and *Check now* on the left, the place's name and

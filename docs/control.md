@@ -156,8 +156,8 @@ each with its next step as a button:
 | Give it a VPN peer | its entry on the VPN, for a node, once the master runs |
 | Set it up | when the machine is installed and on: applies it |
 
-A machine's page has tabs: Overview, Services (with the logins), Audit log (what was done to it
-and how it ended), Backups and Settings. Overview's *Actions* has *Check now*, *Preview*,
+A machine's page has tabs, as Kiwi Server's: Overview, Services (with the logins), Settings,
+Backups and Audit log (what was done to it and how it ended). Overview's *Actions* has *Check now*, *Preview*,
 *Settings*, *Apply* only while something waits to be applied, and *Install firmware
 updates* while fwupd, the firmware updater, offers one on the machine
 ([Firmware updates](machines.md#firmware-updates)). The ⋮ at the top right holds

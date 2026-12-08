@@ -14954,9 +14954,9 @@ class TestWeb(WebBase):
             self.c._gen = getattr(self.c, "_gen", 0) + 1
         look(two, down=["gate-b"])
         home = self.ask("/")[1]
-        self.assertIn("<strong>Masters", home)
-        self.assertRegex(home, r'<b>gate</b></a></td>\s*<td><code class="sm">10\.8\.0\.0/16</code></td><td><span class="badge ok">reachable</span>')
-        self.assertRegex(home, r'<b>gate-b</b></a></td>\s*<td><code class="sm">10\.9\.0\.0/16</code></td><td><span class="badge bad">unreachable</span>')
+        self.assertIn("<h2>Masters", home)
+        self.assertRegex(home, r'href="/hosts/gate"><span class="rt">gate<small><code>10\.8\.0\.0/16</code></small></span>\s*<span class="badge ok">reachable</span>')
+        self.assertRegex(home, r'href="/hosts/gate-b"><span class="rt">gate-b<small><code>10\.9\.0\.0/16</code></small></span>\s*<span class="badge bad">unreachable</span>')
         self.assertIn("gate-b is unreachable: gate carries the network until it is back.", home)
         table = self.ask("/machines")[1]
         self.assertRegex(table, r'<b>gate-b</b></a> <span class="sm" title="[^"]*">10\.9\.0\.0/16</span>')
@@ -15369,14 +15369,15 @@ class TestWeb(WebBase):
                          (303, "/machines"))                                     # only check, preview, apply
         # a machine's page in tabs, with its parts' state on top (after Foreman), and its history
         body = self.ask("/hosts/papaya")[1]
-        self.assertIn('<a href="/hosts/papaya" class="on">Overview</a>', body)
+        self.assertRegex(body, r'<nav class="tabs vs"><a href="/hosts/papaya" class="on" aria-current="page"><svg[^>]*>.*?</svg><span>Overview</span></a>')
+        self.assertIn('<a href="/hosts/papaya/settings"><svg', body)                # Settings is a tab, as in Kiwi Server
         self.assertIn('class="chip ok">backup 2 hours ago</span>', body)
         self.c.audit("admin", "apply", hosts=["papaya"], job="j1", result="failed")
         self.c.audit("admin", "apply", hosts=["sorbet"], job="j2", result="ok")
         body = self.ask("/hosts/papaya")[1]
         self.assertIn('class="chip bad">last apply: failed', body)
         body = self.ask("/hosts/papaya?tab=history")[1]
-        self.assertIn('class="on">Audit log</a>', body)
+        self.assertRegex(body, r'class="on" aria-current="page"><svg[^>]*>.*?</svg><span>Audit log</span></a>')
         self.assertIn("did not work", body)
         self.assertNotIn("j2", body)                                             # another machine's
         self.assertIn("show=problems", body)                                     # one list, with its filters
@@ -15385,7 +15386,7 @@ class TestWeb(WebBase):
         self.assertNotIn(failed, self.ask("/hosts/papaya?tab=history&show=backups")[1])
         self.assertNotIn("Changes nothing.", body)                               # the overview is its own tab
         self.assertIn("Back up now", self.ask("/hosts/papaya?tab=backups")[1])
-        self.assertIn('class="on">Overview</a>', self.ask("/hosts/papaya?tab=nonsense")[1])
+        self.assertRegex(self.ask("/hosts/papaya?tab=nonsense")[1], r'class="on" aria-current="page"><svg[^>]*>.*?</svg><span>Overview</span></a>')
         self.assertNotIn("Back up without restoring", self.ask("/backups")[1])                       # nothing waits
         self.assertNotIn("Prune now", self.ask("/backups")[1])                       # nor keeps backups
         util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time(), "hosts": [
@@ -16352,7 +16353,7 @@ if args[0] == "enroll":
         body = self.ask("/devices/show", {"name": "kids-phone", "csrf": tok})[1]
         self.assertIn("Open the Kiwi app on the phone: VPN", body)
         self.assertNotIn("Install the", body)
-        self.assertIn('href="/add"><b>Add smartphone or PC</b>', self.ask("/")[1])
+        self.assertIn('href="/add"><span class="rt">Add smartphone or PC<small>', self.ask("/")[1])
         self.assertIn("Add controller", self.ask("/controllers")[1])
 
     def test_a_phones_one_code_and_its_one_time_place(self):
@@ -19117,7 +19118,7 @@ class TestFirstRunPage(StoreBase):
         self.assertNotIn("timezone", before["hosts"][node])
         status, body, _ = self.ask(page, cookie=cookie)
         self.assertEqual(status, 200)
-        for said in ("Settings of " + node, "<h2 style=\"margin-top:0\">Machine</h2>", "<summary>Files (Nextcloud)</summary>", ">Save</button>",
+        for said in ("Settings of " + node, "<h2>Machine</h2>", "<summary>Files (Nextcloud)</summary>", ">Save</button>",
                      "Disk unlock", "Rings that open its disk", "Tagged VLANs"):
             self.assertIn(said, body)
         status, where, _ = self.change(page, cookie, {"f:timezone": "Europe/Vienna", "f:updates.time": "04:15"})
@@ -19243,7 +19244,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(status, 200)
         self.assertIn("Not saved: SSH port: a whole number is needed", body)
         self.assertIn('name="f:admin.ssh_port" value="abc"', body)
-        self.assertRegex(body, r'<details class="card"[^>]* open><summary>Admin user</summary>')      # where the mistake is
+        self.assertRegex(body, r'<details class="fold"[^>]* open><summary>Admin user</summary>')      # where the mistake is
         self.assertEqual(util.read_text(path), text)                                        # the file, to the letter
         self.assertEqual(util.sha256_file(os.path.join(self.dir, "fleet.yaml.age")), age)
         self.assertNotIn("settings changed", str(self.c.audit_tail(5)))

@@ -144,17 +144,24 @@ BASE = """{% set hb = bar if bar is defined else {} %}{% set hbn = namespace(tit
 """ + FAVICON + """
 <script>(function(){var t=document.cookie.match(/(?:^|; )kiwi_theme=(light|dark)/);if(t)document.documentElement.dataset.theme=t[1]})()</script>
 <style>
-:root{--bg:#f5f6f7;--fg:#16191b;--card:#fff;--line:#e4e7ea;--line2:#c9ced3;--muted:#667078;--accent:#13805c;--onaccent:#fff;--fed:#7a4fd0;
---tint:#e7f4ee;--hover:#f0f2f4;--off:#9aa2a8;
---ok:#13805c;--warn:#b26b00;--bad:#c4332b;--okbg:#e5f5ed;--warnbg:#fcf1de;--badbg:#fdeceb}
-@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0c0e0f;--fg:#e7e9ea;--card:#141719;--line:#23282b;--line2:#353b3f;--muted:#8a9297;--accent:#38c793;--onaccent:#06150e;--fed:#a98bf0;
---tint:#16251f;--hover:#1a1e21;--off:#5e666b;
---ok:#38c793;--warn:#f0a945;--bad:#f2665c;--okbg:#10241c;--warnbg:#2a2114;--badbg:#2c1715}}
-:root[data-theme=dark]{--bg:#0c0e0f;--fg:#e7e9ea;--card:#141719;--line:#23282b;--line2:#353b3f;--muted:#8a9297;--accent:#38c793;--onaccent:#06150e;--fed:#a98bf0;
---tint:#16251f;--hover:#1a1e21;--off:#5e666b;
---ok:#38c793;--warn:#f0a945;--bad:#f2665c;--okbg:#10241c;--warnbg:#2a2114;--badbg:#2c1715}
-{% if brand_accent %}:root{--accent:{{ brand_accent }}}{% endif %}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 Inter,system-ui,-apple-system,'Segoe UI',sans-serif;-webkit-font-smoothing:antialiased}
+/* libadwaita's named colours (1.6 and later), light and dark, as Kiwi Server shows them: one product (the owner, 8 Dec 2026) */
+:root{color-scheme:light;--bg:#fafafb;--fg:rgb(0 0 6/80%);--card:#fff;--side:#ebebed;--line:rgb(0 0 6/7%);--line2:rgb(0 0 6/15%);--muted:rgb(0 0 6/45%);
+--accent:#0461be;--accentbg:#3584e4;--onaccent:#fff;--fed:#7a4fd0;--tint:rgb(53 132 228/12%);--hover:rgb(0 0 6/4%);--btn:rgb(0 0 6/8%);--btnh:rgb(0 0 6/12%);--off:#9a9a9e;
+--ok:#007c3d;--warn:#905400;--bad:#c30000;--okfill:#2ec27e;--warnfill:#e5a50a;--badfill:#e01b24;
+--okbg:rgb(46 194 126/16%);--warnbg:rgb(229 165 10/18%);--badbg:rgb(224 27 36/12%);
+--shade:0 0 0 1px rgb(0 0 6/3%),0 1px 3px 1px rgb(0 0 6/7%),0 2px 6px 2px rgb(0 0 6/3%)}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#222226;--fg:#fff;--card:#343437;--side:#2e2e32;--line:rgb(0 0 6/36%);--line2:rgb(255 255 255/15%);--muted:rgb(255 255 255/55%);
+--accent:#81d0ff;--accentbg:#3584e4;--onaccent:#fff;--fed:#a98bf0;--tint:rgb(53 132 228/22%);--hover:rgb(255 255 255/5%);--btn:rgb(255 255 255/10%);--btnh:rgb(255 255 255/15%);--off:#77767b;
+--ok:#78e9ab;--warn:#ffc252;--bad:#ff938c;--okfill:#26a269;--warnfill:#cd9309;--badfill:#c01c28;
+--okbg:rgb(38 162 105/22%);--warnbg:rgb(205 147 9/22%);--badbg:rgb(192 28 40/25%);
+--shade:0 0 0 1px rgb(0 0 6/9%),0 1px 3px 1px rgb(0 0 6/12%),0 2px 6px 2px rgb(0 0 6/6%)}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#222226;--fg:#fff;--card:#343437;--side:#2e2e32;--line:rgb(0 0 6/36%);--line2:rgb(255 255 255/15%);--muted:rgb(255 255 255/55%);
+--accent:#81d0ff;--accentbg:#3584e4;--onaccent:#fff;--fed:#a98bf0;--tint:rgb(53 132 228/22%);--hover:rgb(255 255 255/5%);--btn:rgb(255 255 255/10%);--btnh:rgb(255 255 255/15%);--off:#77767b;
+--ok:#78e9ab;--warn:#ffc252;--bad:#ff938c;--okfill:#26a269;--warnfill:#cd9309;--badfill:#c01c28;
+--okbg:rgb(38 162 105/22%);--warnbg:rgb(205 147 9/22%);--badbg:rgb(192 28 40/25%);
+--shade:0 0 0 1px rgb(0 0 6/9%),0 1px 3px 1px rgb(0 0 6/12%),0 2px 6px 2px rgb(0 0 6/6%)}
+{% if brand_accent %}:root{--accent:{{ brand_accent }};--accentbg:{{ brand_accent }}}{% endif %}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:11pt/1.45 'Adwaita Sans',Cantarell,Inter,system-ui,-apple-system,'Segoe UI',sans-serif;-webkit-font-smoothing:antialiased}
 main{max-width:860px;margin:0 auto;padding:12px 16px 48px}
 .shell{display:grid;grid-template-columns:236px minmax(0,1fr);min-height:100vh}
 .shell main{max-width:1180px;width:100%;padding:10px 32px 64px}
@@ -176,21 +183,21 @@ details.pm>summary:focus-visible{outline:2px solid var(--accent);outline-offset:
 ::view-transition-old(side),::view-transition-old(top),::view-transition-old(bar){display:none}
 @media (prefers-reduced-motion:reduce){::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important}}
 .side{position:sticky;top:0;height:100vh;overflow-y:auto;display:flex;flex-direction:column;gap:2px;padding:14px 10px;
-border-right:1px solid var(--line);background:var(--card)}
+border-right:1px solid var(--line);background:var(--side)}
 .brand{display:flex;align-items:center;gap:10px;padding:4px 10px 14px;font-weight:700;font-size:1.05rem;color:var(--fg);text-decoration:none}
 .brand svg{width:26px;height:26px;flex:none}.brand small{font-weight:400;color:var(--muted);font-size:.8rem}
-.nav{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:6px;color:var(--fg);text-decoration:none;font-size:.9rem}
-.nav:hover{background:var(--hover)}.nav.on{background:var(--hover);color:var(--fg);font-weight:600;box-shadow:inset 2px 0 0 var(--accent)}
+.nav{display:flex;align-items:center;gap:12px;padding:8px 10px;border-radius:6px;color:var(--fg);text-decoration:none}
+.nav:hover{background:var(--hover)}.nav.on{background:var(--btn);color:var(--fg)}
 .ico{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.grp{display:block;margin:16px 10px 4px;font-size:.68rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
-.nav .ico{color:var(--muted)}.nav.on .ico{color:var(--accent)}.ico{width:17px;height:17px}.nav .count{margin-left:auto;font-size:.78rem;color:var(--muted);font-weight:400}
+.grp{display:block;margin:16px 10px 4px;font-size:.72em;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.ico{width:17px;height:17px}.nav .count{margin-left:auto;padding:0 4px;border:0;background:none;font-size:.8em;color:var(--muted);font-weight:400}
 .side .foot{margin-top:auto;padding-top:14px;display:flex;flex-direction:column;gap:8px}
-.health{border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:.85rem;display:grid;grid-template-columns:1fr auto;gap:2px 8px}
+.health{border-radius:8px;padding:8px 10px;font-size:.85em;display:grid;grid-template-columns:1fr auto;gap:2px 8px}
 .health b{text-align:right}.health .t{grid-column:1/3;color:var(--muted);font-size:.78rem}
 .side .foot .row2{display:flex;gap:6px}.side .foot button{padding:6px 10px;font-size:.88rem;flex:1}
 button.icon{display:inline-flex;align-items:center;justify-content:center;gap:6px}
 .top,.bar{display:none}
-@media (max-width:860px){.shell{display:block}.side{display:none}.shell main{padding:12px 16px 96px}
+@media (max-width:860px){.shell{display:block}.side{display:none}.shell main{padding:12px 12px 96px}
 .top{display:flex;align-items:center;gap:10px;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--card);position:sticky;top:0;z-index:3}
 .top .brand{padding:0;flex:1}.top button{padding:6px 9px}.top:has(+.hb){position:static}.hb{padding:6px 8px;gap:4px}
 .bar{display:grid;grid-template-columns:repeat(4,1fr);position:fixed;left:0;right:0;bottom:0;z-index:3;background:var(--card);
@@ -200,63 +207,65 @@ text-decoration:none;font-size:.74rem;list-style:none;cursor:pointer}.bar summar
 .bar .ico{width:22px;height:22px}.bar>a.on,.bar details[open] summary{color:var(--accent);font-weight:600}.bar details{margin:0}
 .sheet{position:fixed;left:8px;right:8px;bottom:calc(66px + env(safe-area-inset-bottom));background:var(--card);border:1px solid var(--line);
 border-radius:12px;padding:8px;box-shadow:0 8px 30px rgba(0,0,0,.25);max-height:70vh;overflow:auto}.sheet form{padding:6px 2px 2px}.sheet button{width:100%}}
-.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:.82rem;font-weight:600;border:1px solid var(--line)}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:999px;font-size:.8em;font-weight:700;border:1px solid transparent;background:var(--btn)}
 .pill.ok{color:var(--ok);background:var(--okbg);border-color:transparent}.pill.warn{color:var(--warn);background:var(--warnbg);border-color:transparent}
 .pill.bad{color:var(--bad);background:var(--badbg);border-color:transparent}
-h1{font-size:1.4rem;font-weight:650;margin:14px 0 2px;letter-spacing:-.015em}h2{font-size:.98rem;font-weight:650;margin:28px 0 8px}
-.sub{color:var(--muted);font-size:.9rem;margin:0 0 14px}p{margin:8px 0}
-a{color:var(--accent)}.muted{color:var(--muted);font-size:.92rem}.small{font-size:.85rem}
-.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin:10px 0}
+h1{font-size:1.4rem;font-weight:800;margin:14px 0 2px}h2{font-size:1em;font-weight:700;margin:26px 0 8px}h3{font-size:1em;font-weight:700}
+.sub{color:var(--muted);margin:0 0 14px}p{margin:8px 0}
+a{color:var(--accent)}.muted{color:var(--muted)}.small{font-size:.88em}
+.card{background:var(--card);border:0;border-radius:12px;box-shadow:var(--shade);padding:14px 16px;margin:10px 0}
 .info{position:relative;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;margin-left:6px;border:1.5px solid var(--muted);border-radius:50%;color:var(--muted);font:italic 700 12px/1 Georgia,serif;cursor:help;vertical-align:-3px}
-.info:hover::after,.info:focus::after{content:attr(data-tip);position:absolute;left:50%;top:1.6em;transform:translateX(-50%);z-index:9;width:max-content;max-width:min(320px,80vw);padding:7px 10px;border-radius:6px;background:var(--card);border:1px solid var(--line);color:var(--fg);font:400 .82rem/1.35 system-ui,sans-serif;white-space:normal;box-shadow:0 2px 8px rgba(0,0,0,.18)}
+.info:hover::after,.info:focus::after{content:attr(data-tip);position:absolute;left:50%;top:1.6em;transform:translateX(-50%);z-index:9;width:max-content;max-width:min(320px,80vw);padding:8px 11px;border-radius:12px;background:var(--card);border:1px solid var(--line2);color:var(--fg);font:400 .85rem/1.4 'Adwaita Sans',Cantarell,Inter,system-ui,sans-serif;font-style:normal;white-space:normal;text-align:left;box-shadow:0 1px 5px 1px rgb(0 0 6/9%),0 2px 14px 3px rgb(0 0 6/5%)}
+@media (max-width:600px){.info:hover::after,.info:focus::after{position:fixed;left:12px;right:12px;top:auto;bottom:calc(76px + env(safe-area-inset-bottom));transform:none;width:auto;max-width:none}}
 .jc{font-family:ui-monospace,monospace;margin:6px 0}.jc span{font-size:.85rem}.jc b{white-space:nowrap;letter-spacing:.04em;font-size:clamp(.8rem,4.1vw,1.35rem)}
 .row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
-.banner{border-radius:8px;padding:12px 16px;margin:12px 0;font-size:1rem;font-weight:600;border:1px solid transparent}
-.banner.ok{border-color:color-mix(in srgb,var(--ok) 35%,transparent)}.banner.bad{border-color:color-mix(in srgb,var(--bad) 35%,transparent)}.banner.warn{border-color:color-mix(in srgb,var(--warn) 35%,transparent)}
+.banner{border-radius:12px;padding:12px 16px;margin:12px 0;font-weight:600;border:0;background:var(--btn)}
 .banner.ok{background:var(--okbg);color:var(--ok)}.banner.warn{background:var(--warnbg);color:var(--warn)}
 .banner.bad{background:var(--badbg);color:var(--bad)}
 .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px;background:var(--off)}
-.dot.ok{background:var(--ok)}.dot.warn{background:var(--warn)}.dot.bad,.dot.down,.dot.failed{background:var(--bad)}
+.dot.ok{background:var(--okfill)}.dot.warn{background:var(--warnfill)}.dot.bad,.dot.down,.dot.failed{background:var(--badfill)}
 .dot.busy{animation:pulse 1.4s ease-in-out infinite}@keyframes pulse{50%{opacity:.35}}
 .tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:14px 0 6px;overflow-x:auto}
-.tabs a{padding:8px 12px;color:var(--muted);text-decoration:none;font-size:.92rem;border-bottom:2px solid transparent;white-space:nowrap}
-.tabs a.on{color:var(--fg);font-weight:600;border-bottom-color:var(--accent)}
-.chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 4px}.chip{border:1px solid var(--line);border-radius:999px;padding:2px 10px;font-size:.8rem}
-.chip.ok{border-color:color-mix(in srgb,var(--ok) 40%,transparent)}.chip.warn{border-color:color-mix(in srgb,var(--warn) 45%,transparent)}
-.chip.bad{border-color:color-mix(in srgb,var(--bad) 45%,transparent)}
+.tabs a{padding:8px 12px;color:var(--muted);text-decoration:none;font-size:.92em;border-bottom:2px solid transparent;white-space:nowrap}
+.tabs a.on{color:var(--fg);font-weight:700;border-bottom-color:var(--accentbg)}
+.tabs.vs{justify-content:center;gap:6px;border-bottom:0;margin:14px 0 10px;padding:2px}
+.tabs.vs a{display:inline-flex;align-items:center;gap:8px;padding:6px 14px;border:0;border-radius:6px;color:var(--fg);font-weight:700;font-size:1em}
+.tabs.vs a:hover{background:var(--hover)}.tabs.vs a.on{background:var(--btn)}.tabs.vs .ico{width:16px;height:16px}
+@media (max-width:600px){.tabs.vs{gap:2px}.tabs.vs a{flex:1 1 0;flex-direction:column;gap:2px;padding:6px 2px;font-size:.78em;min-width:60px}.tabs.vs .ico{width:20px;height:20px}}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 4px}
 .state{font-weight:600}.ok{color:var(--ok)}.warn{color:var(--warn)}.bad,.down,.failed{color:var(--bad)}
-button,.btn{font:inherit;font-size:.92rem;padding:8px 14px;border-radius:6px;border:1px solid var(--line);background:var(--card);
-color:var(--fg);cursor:pointer;text-decoration:none;display:inline-block}button:hover,.btn:hover{border-color:var(--line2)}
-button.primary,.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--onaccent);font-weight:600}
+button,.btn{font:inherit;font-weight:700;padding:6px 14px;border-radius:6px;border:0;background:var(--btn);
+color:var(--fg);cursor:pointer;text-decoration:none;display:inline-block;line-height:1.45}button:hover,.btn:hover{background:var(--btnh)}
+button.primary,.btn.primary{background:var(--accentbg);color:var(--onaccent)}button.primary:hover,.btn.primary:hover{background:color-mix(in srgb,var(--accentbg) 88%,#000)}
 form.inline{display:inline}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
-.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
-.tile{display:block;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;text-decoration:none;color:var(--fg)}
-.tile:hover,.mach:hover,a.stat:hover{border-color:var(--line2)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px}
+.tile{display:block;background:var(--card);border:0;border-radius:12px;box-shadow:var(--shade);padding:12px 14px;text-decoration:none;color:var(--fg)}
+.tile:hover,.mach:hover,a.stat:hover{background:color-mix(in srgb,var(--card) 96%,var(--fg))}
 .tile b{display:block}.tile span{color:var(--muted);font-size:.82rem;overflow-wrap:anywhere}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin:12px 0}
-.stat{display:flex;flex-direction:column;gap:2px;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;
-text-decoration:none;color:var(--fg);min-width:0}.stat .lbl{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:.68rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:12px 0}
+.stat{display:flex;flex-direction:column;background:var(--card);border:0;border-radius:12px;box-shadow:var(--shade);padding:12px 16px;
+text-decoration:none;color:var(--fg);min-width:0}.stat .lbl{color:var(--muted);font-size:.85em}
 .stat.ok b{color:var(--ok)}.stat.bad b{color:var(--bad)}.stat.warn b{color:var(--warn)}
-.stat .lbl .ico{width:15px;height:15px}.stat b{font-size:1.75rem;line-height:1.2;font-weight:600;letter-spacing:-.02em}
-.stat b small{font-size:1rem;font-weight:500;color:var(--muted)}.stat .cap{color:var(--muted);font-size:.82rem;overflow-wrap:anywhere}
-.stat .track{margin-top:6px}
-.counts{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}.count{border:1px solid var(--line);border-radius:8px;padding:5px 11px;text-decoration:none;color:var(--fg);background:var(--card);font-size:.88rem}.count:hover,.count.on{border-color:var(--accent)}.count.bad b{color:var(--bad)}.count.warn b{color:var(--warn)}.count.ok b{color:var(--ok)}
+.stat b{order:-1;font-size:1.7em;line-height:1.25;font-weight:700;font-variant-numeric:tabular-nums}
+.stat b small{font-size:.6em;font-weight:700}.stat .cap{color:var(--muted);font-size:.8em;line-height:1.3;overflow-wrap:anywhere}
+.counts{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}.count{border:0;border-radius:999px;padding:3px 13px;text-decoration:none;color:var(--fg);background:var(--btn);font-size:.88em;font-weight:600}.count:hover{background:var(--btnh)}.count.on{box-shadow:inset 0 0 0 2px var(--line2)}.count.bad{color:var(--bad);background:var(--badbg)}.count.warn{color:var(--warn);background:var(--warnbg)}.count.ok{color:var(--ok);background:var(--okbg)}
 .mfilter{display:flex;gap:8px;margin:0 0 10px}.mfilter input{flex:1;min-width:0;margin:0}
 details.site{margin:0 0 12px}details.site>summary{padding:6px 2px;cursor:pointer}.sitec{font-size:.85rem;margin-left:6px}.sitec .ok{color:var(--ok)}.sitec .bad{color:var(--bad)}.sitec .warn{color:var(--warn)}.sitec .plain{color:var(--muted)}
 .tbl.mt{table-layout:fixed}.tbl.mt th.cm{width:17%}.tbl.mt th.cs{width:156px}.tbl.mt th.cr{width:160px}.tbl.mt th.cd{width:112px}.mini{display:inline-block;width:26px;height:8px;border-radius:3px;background:var(--line);overflow:hidden;margin-right:4px;vertical-align:middle}.tbl.mt th.cb{width:118px}.tbl.mt td{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tbl.mt td,.tbl.mt th{padding-left:10px;padding-right:10px}.tbl.mt td.tick,.tbl.mt th.tick{width:30px;padding-right:0}.tbl.mt td{padding-top:8px;padding-bottom:8px}.tbl.mt .chip{margin-right:4px}.tbl.mt span.bad{color:var(--bad)}.tbl.mt span.warn{color:var(--warn)}
-.mbar{position:sticky;bottom:10px;display:flex;flex-wrap:wrap;align-items:center;gap:8px;background:var(--card);border:1px solid var(--accent);border-radius:10px;padding:8px 12px;margin-top:8px}.mbar[hidden]{display:none}
+.mbar{position:sticky;bottom:10px;display:flex;flex-wrap:wrap;align-items:center;gap:8px;background:var(--card);border:0;box-shadow:var(--shade),0 0 0 2px var(--accentbg);border-radius:12px;padding:8px 12px;margin-top:8px}.mbar[hidden]{display:none}
 .tbl.dt td{padding-top:7px;padding-bottom:7px}.tbl.dt td.acts{text-align:right;white-space:nowrap}.tbl.dt td.acts button{padding:4px 10px}
 @media(max-width:1400px){.tbl.mt .w4{display:none}}@media(max-width:1000px){.tbl.mt .w3,.tbl.dt .w3{display:none}}@media(max-width:600px){.tbl.dt .w2{display:none}}@media(max-width:860px){.mbar{bottom:76px}}@media(max-width:600px){.tbl.mt .w2{display:none}.tbl.mt th.cm{width:auto}.tbl.mt th.cs{width:170px}}
 .machines{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px}
-.mach{display:flex;flex-direction:column;gap:4px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;
+.mach{display:flex;flex-direction:column;gap:4px;background:var(--card);border:0;box-shadow:var(--shade);border-radius:12px;padding:12px 14px;
 text-decoration:none;color:var(--fg)}.mach .cap{color:var(--muted);font-size:.82rem}.mach .state{font-size:.88rem}
 .meter{display:grid;grid-template-columns:62px 1fr auto;align-items:center;gap:8px;font-size:.8rem;color:var(--muted)}.meter:first-of-type{margin-top:6px}
-.track{display:block;height:6px;border-radius:3px;background:var(--hover);overflow:hidden}
-.fill{display:block;height:100%;border-radius:3px;background:var(--accent)}.fill.warn{background:var(--warn)}.fill.bad{background:var(--bad)}
+.track{display:block;height:6px;border-radius:3px;background:var(--btn);overflow:hidden}
+.fill{display:block;height:100%;border-radius:3px;background:var(--accentbg)}.fill.warn{background:var(--warnfill)}.fill.bad{background:var(--badfill)}
 .svc{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;padding:9px 0;border-top:1px solid var(--line)}.svc:first-child{border-top:0}
 .svc .what{min-width:230px}.svc .tor{flex-basis:100%;overflow-wrap:anywhere;color:var(--muted)}
-.chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}.chip{font-size:.76rem;padding:1px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
-.partpick fieldset{border:1px solid var(--line);border-radius:8px;margin:6px 0;padding:4px 10px 6px}.partpick legend{font-size:.78rem;color:var(--muted);padding:0 4px}.partpick label{display:inline-flex;align-items:center;gap:5px;margin:3px 12px 3px 0;font-weight:400;cursor:pointer}.partpick input{width:auto;margin:0}
+.chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}.chip{font-size:.76em;font-weight:700;padding:1px 9px;border-radius:999px;border:0;background:var(--btn);color:var(--muted)}
+.chip.ok{color:var(--ok);background:var(--okbg)}.chip.warn{color:var(--warn);background:var(--warnbg)}.chip.bad{color:var(--bad);background:var(--badbg)}
+.partpick fieldset{border:1px solid var(--line2);border-radius:12px;margin:6px 0;padding:4px 10px 6px}.partpick legend{font-size:.78rem;color:var(--muted);padding:0 4px}.partpick label{display:inline-flex;align-items:center;gap:5px;margin:3px 12px 3px 0;font-weight:400;cursor:pointer}.partpick input{width:auto;margin:0}
 ol.steps{display:flex;gap:6px 14px;flex-wrap:wrap;padding:0;margin:2px 0 16px;list-style:none;counter-reset:s}ol.steps li{counter-increment:s;color:var(--muted);font-size:.86rem}ol.steps li::before{content:counter(s) ". "}ol.steps li.on{color:var(--fg);font-weight:600}
 .pic svg{display:block;width:100%;height:auto;margin:0 auto}.pic .narrow{display:none}
 @media (max-width:640px){.pic .wide{display:none}.pic .narrow{display:block}}
@@ -273,37 +282,39 @@ ol.steps{display:flex;gap:6px 14px;flex-wrap:wrap;padding:0;margin:2px 0 16px;li
 .pic path.fed{stroke:var(--fed);stroke-opacity:.7;stroke-width:1.6}.pic rect.zone.fz{stroke:var(--fed);stroke-opacity:.6}.pic circle.lk{fill:var(--fed)}.pic rect.zone.away{stroke-dasharray:7 5}
 .pic rect.chip{fill:var(--fed);stroke:none}.pic text.chip{fill:#fff;font:600 9.5px system-ui,sans-serif}
 .pic .x{transition:opacity .15s}.pic svg.focus .x:not(.hi){opacity:.15}.pic path.reach.hi{stroke-width:2.4}
-.pic circle{fill:var(--off)}.pic circle.ok{fill:var(--ok)}.pic circle.warn{fill:var(--warn)}.pic circle.bad,.pic circle.down{fill:var(--bad)}
+.pic circle{fill:var(--off)}.pic circle.ok{fill:var(--okfill)}.pic circle.warn{fill:var(--warnfill)}.pic circle.bad,.pic circle.down{fill:var(--badfill)}
 .what{display:grid;grid-template-columns:auto 1fr;gap:10px 14px;align-items:start;margin-top:8px}
 .what p{margin:0}ul{margin:6px 0;padding-left:20px}li{margin:3px 0}
-pre{white-space:pre-wrap;word-break:break-word;background:var(--card);border:1px solid var(--line);border-radius:10px;
+pre{white-space:pre-wrap;word-break:break-word;background:var(--card);border:0;box-shadow:var(--shade);border-radius:12px;
 padding:12px;font-size:.85rem;max-height:60vh;overflow:auto}
-input,select,textarea{font:inherit;padding:9px;border-radius:8px;border:1px solid var(--line);width:100%;background:var(--card);color:var(--fg)}
-input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-input[type=checkbox],input[type=radio]{width:auto;margin:0}.check{display:flex;gap:8px;align-items:baseline;font-weight:400;margin:8px 0}
+input,select,textarea{font:inherit;padding:7px 10px;border-radius:6px;border:0;width:100%;background:var(--btn);color:var(--fg)}
+input:focus,select:focus,textarea:focus{outline:2px solid color-mix(in srgb,var(--accentbg) 60%,transparent);outline-offset:-2px}
+button:focus-visible,a:focus-visible{outline:2px solid color-mix(in srgb,var(--accentbg) 60%,transparent);outline-offset:1px}
+input[type=checkbox],input[type=radio]{width:auto;margin:0;accent-color:var(--accentbg)}.check{display:flex;gap:8px;align-items:baseline;font-weight:400;margin:8px 0}
 details.card>summary{font-weight:600}
-label{display:block;margin:10px 0 4px;font-weight:600}details{margin:8px 0}summary{cursor:pointer;color:var(--accent)}
+label{display:block;margin:10px 0 4px;font-weight:600}label:has(>input[type=checkbox]),label:has(>input[type=radio]){font-weight:400}details{margin:8px 0}summary{cursor:pointer;color:var(--accent)}
 .qr{background:#fff;padding:10px;border-radius:10px;display:inline-block}.qr svg{display:block;width:260px;height:260px}
 dl{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:8px 0}dt{color:var(--muted)}dd{margin:0}
-.scroll{overflow-x:auto;border-radius:8px}.tbl{width:100%;border:1px solid var(--line);border-radius:8px;background:var(--card);border-collapse:separate;border-spacing:0;overflow:hidden}
-.tbl th{font-size:.68rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);text-align:left;padding:10px 14px;border-bottom:1px solid var(--line)}
-.tbl td{padding:11px 14px;border-bottom:1px solid var(--line);vertical-align:middle;font-size:.9rem}.tbl tr:last-child td{border-bottom:0}
+/* a table is a boxed list with columns: the box casts the shadow, since a scrolling box would cut it off */
+.scroll{overflow-x:auto;border-radius:12px;box-shadow:var(--shade);background:var(--card);margin:6px 0 12px}
+.tbl{width:100%;border:0;border-radius:12px;background:var(--card);box-shadow:var(--shade);border-collapse:separate;border-spacing:0;overflow:hidden}.scroll>.tbl{box-shadow:none}
+.tbl th{font-size:.7em;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);text-align:left;padding:10px 14px;border-bottom:1px solid var(--line)}
+.tbl td{padding:11px 14px;border-bottom:1px solid var(--line);vertical-align:middle}.tbl tr:last-child td{border-bottom:0}
 .tbl tbody tr:hover td{background:var(--hover)}.tbl .sm{color:var(--muted);font-size:.8rem}
-.tbl.mt th.cp{width:24%}.tbl.mt td.parts{text-overflow:clip}.pcw{display:flex;align-items:center;gap:4px;min-width:0}.pc{display:flex;flex-wrap:wrap;gap:4px;height:21px;overflow:hidden;min-width:0}.pm:empty{display:none}.part.pm{flex-shrink:0;max-width:none;overflow:visible}.part{display:inline-block;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;font:.74rem ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 6px;margin-right:4px;border-radius:5px;background:var(--hover);border:1px solid var(--line);color:var(--fg)}.part.more{background:none;border-color:transparent;color:var(--muted)}.pcs{display:inline-flex;flex-wrap:wrap;gap:4px;vertical-align:middle}.pcs .part{margin:0}
-.badge{display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border-radius:6px;font-size:.78rem;font-weight:600;border:1px solid var(--line);white-space:nowrap}
-.badge::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}.badge.plain::before{display:none}
-.badge.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 40%,transparent);background:var(--okbg)}
-.badge.bad{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 40%,transparent);background:var(--badbg)}
-.badge.warn{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 40%,transparent);background:var(--warnbg)}
-.spark{display:flex;align-items:flex-end;gap:2px;height:28px;min-width:120px}.spark span{flex:1;min-width:2px;border-radius:1px;background:var(--ok);opacity:.85}
-.spark span.none{background:var(--line);height:30%!important}.spark span.dip{background:color-mix(in srgb,var(--ok) 55%,var(--warn))}
-.spark span.part{background:var(--warn)}.spark span.down{background:var(--bad)}
+.tbl.mt th.cp{width:24%}.tbl.mt td.parts{text-overflow:clip}.pcw{display:flex;align-items:center;gap:4px;min-width:0}.pc{display:flex;flex-wrap:wrap;gap:4px;height:21px;overflow:hidden;min-width:0}.pm:empty{display:none}.part.pm{flex-shrink:0;max-width:none;overflow:visible}.part{display:inline-block;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;font:.76em/16px ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 6px;margin-right:4px;border-radius:6px;background:var(--btn);border:0;color:var(--fg)}
+.tbl a:has(>b:only-child){color:inherit;text-decoration:none}.tbl a:has(>b:only-child):hover{text-decoration:underline}.part.more{background:none;border-color:transparent;color:var(--muted)}.pcs{display:inline-flex;flex-wrap:wrap;gap:4px;vertical-align:middle}.pcs .part{margin:0}
+/* a state as Kiwi Server's pill: round, tinted, its word */
+.badge{display:inline-flex;align-items:center;gap:6px;padding:1px 9px;border-radius:999px;font-size:.78em;font-weight:700;border:0;background:var(--btn);white-space:nowrap}
+.badge.ok{color:var(--ok);background:var(--okbg)}.badge.bad{color:var(--bad);background:var(--badbg)}.badge.warn{color:var(--warn);background:var(--warnbg)}
+.spark{display:flex;align-items:flex-end;gap:2px;height:28px;min-width:120px}.spark span{flex:1;min-width:2px;border-radius:1px;background:var(--okfill);opacity:.85}
+.spark span.none{background:var(--btn);height:30%!important}.spark span.dip{background:color-mix(in srgb,var(--okfill) 55%,var(--warnfill))}
+.spark span.part{background:var(--warnfill)}.spark span.down{background:var(--badfill)}
 @media (max-width:1250px){.shell .tbl .wide2{display:none}}
 @media (max-width:700px){.tbl .wide{display:none}.tbl td,.tbl th{padding:10px}}
-details.pm{position:relative;display:inline-block;margin:0;vertical-align:middle}details.pm>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg)}
-details.pm>summary::-webkit-details-marker{display:none}details.pm>summary:hover,details.pm[open]>summary{border-color:var(--line2);background:var(--hover)}details.pm>summary .ico{width:18px;height:18px}
+details.pm{position:relative;display:inline-block;margin:0;vertical-align:middle}details.pm>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:6px;border:0;background:var(--btn);color:var(--fg)}
+details.pm>summary::-webkit-details-marker{display:none}details.pm>summary:hover,details.pm[open]>summary{background:var(--btnh)}details.pm>summary .ico{width:18px;height:18px}
 details.pm.flat>summary{border-color:transparent;background:none}details.pm.flat>summary:hover,details.pm.flat[open]>summary{background:var(--hover)}
-.pop{position:absolute;right:0;top:calc(100% + 6px);z-index:20;min-width:250px;max-width:min(340px,92vw);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:6px;box-shadow:0 10px 30px rgba(0,0,0,.18);text-align:left;white-space:normal}
+.pop{position:absolute;right:0;top:calc(100% + 6px);z-index:20;min-width:250px;max-width:min(340px,92vw);background:var(--card);border:1px solid var(--line2);border-radius:12px;padding:6px;box-shadow:0 10px 30px rgba(0,0,0,.18);text-align:left;white-space:normal}
 details.pm.start>.pop{left:0;right:auto}.pop form{display:block;margin:0}
 .mi{display:flex;align-items:center;gap:12px;width:100%;padding:8px 10px;border:0;border-radius:8px;background:none;color:var(--fg);text-decoration:none;font:inherit;text-align:left;cursor:pointer;list-style:none}
 .mi:hover,.mi:focus-visible,details.sub[open]>summary.mi{background:var(--hover)}.mi .ico{width:20px;height:20px;color:var(--muted)}.mi>span{display:flex;flex-direction:column;min-width:0;flex:1}
@@ -312,6 +323,39 @@ summary.mi::-webkit-details-marker{display:none}details.sub{margin:0}details.sub
 .sublist{margin:2px 0 4px 32px;border-left:2px solid var(--line);padding-left:4px}.pop .mh{margin:4px 10px 2px;font-size:.72rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
 .pop hr{border:0;border-top:1px solid var(--line);margin:4px 6px}.brandrow{display:flex;align-items:center;gap:6px}.brandrow .brand{flex:1;min-width:0}.side .brandrow{padding:0 0 6px}.side .brandrow .brand{padding-bottom:4px}
 details.later:not([open]):not(:target){display:none}
+/* a boxed list as libadwaita's (the owner, 8 Dec 2026: the page as the app): rows of the same height with a separator
+   between them, a title and one grey line on the left, what the row does on the right; a fold (details) is a row that opens */
+.list{background:var(--card);border-radius:12px;box-shadow:var(--shade);margin:10px 0 18px;padding:0}
+.list>*{margin:0}.list>*+*{border-top:1px solid var(--line)}
+.list>:first-child,.list>:first-child>summary{border-top-left-radius:12px;border-top-right-radius:12px}
+.list>:last-child,.list>details:last-child:not([open])>summary{border-bottom-left-radius:12px;border-bottom-right-radius:12px}
+.list>.row,.list>details>summary,.list .q{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:6px 12px;min-height:56px;padding:8px 12px 8px 14px}
+.row>.rt{flex:1 1 180px;min-width:0;overflow-wrap:anywhere}
+.rt small{display:block;margin-top:1px;color:var(--muted);font-size:.85em;line-height:1.35}.rt>b:first-child,.rt>strong:first-child{font-weight:400}
+.row>.ra{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:6px;margin-left:auto}
+.ra form,.ra .actions{display:inline-flex;flex-wrap:wrap;gap:6px;margin:0}.row>.dot{margin:0 2px 0 0;flex:none}
+.row>.full{flex:1 1 100%;min-width:0;margin:0}.row>.full details,.row>.full p{margin:2px 0}
+a.row{color:inherit;text-decoration:none}a.row:hover,.list>details>summary:hover{background:var(--hover)}
+a.row::after,.list>details>summary::after{content:"";flex:none;width:7px;height:7px;margin:0 4px 0 auto;border:solid var(--muted);border-width:0 2px 2px 0;transform:rotate(-45deg)}
+.list>details>summary{list-style:none;cursor:pointer;color:inherit}.list>details>summary::-webkit-details-marker{display:none}
+.list>details>summary::after{transform:rotate(45deg);margin-top:-4px}.list>details[open]>summary::after{transform:rotate(225deg);margin-top:4px}
+.list>details>.in{padding:2px 14px 12px}.list>div.in{padding:4px 14px 14px}.list p.in{padding:8px 14px;margin:0;font-size:.88em;border-top:1px solid var(--line)}
+details.list>summary{display:flex;align-items:center;gap:12px;min-height:56px;padding:8px 12px 8px 14px;list-style:none;cursor:pointer;color:inherit;border-radius:12px}
+details.list[open]>summary{border-radius:12px 12px 0 0}details.list>summary::-webkit-details-marker{display:none}details.list>summary:hover{background:var(--hover)}
+details.list>summary::after{content:"";flex:none;width:7px;height:7px;margin:-4px 4px 0 auto;border:solid var(--muted);border-width:0 2px 2px 0;transform:rotate(45deg)}
+details.list[open]>summary::after{transform:rotate(225deg);margin-top:4px}
+.ra label{display:inline;margin:0;font-weight:400}.ra select{width:auto}
+.row>.pwd{display:grid;gap:6px}.row>.pwd input{margin:0}.rt.dotted small{padding-left:18px}
+/* a setting as a row: its name and help on the left, the field on the right; long fields and lists of ticks under it */
+.list .q{display:grid;grid-template-columns:minmax(0,1fr) minmax(170px,42%);gap:0 16px;padding:10px 14px}
+.list .q>*{grid-column:1;margin:0}.list .q>label:first-child{font-weight:400;margin:0}.list .q>p.muted{font-size:.85em;line-height:1.35}
+.list .q>input:not([type=checkbox]):not([type=radio]),.list .q>select{grid-column:2;grid-row:1}
+.list .q>p.muted~input:not([type=checkbox]):not([type=radio]),.list .q>p.muted~select{grid-row:1/span 2}
+.list:not(:has(>:not([hidden]))){display:none}
+.list .q>.check{grid-column:2;margin:6px 0 0}.list .q>p.bad{grid-column:1/-1}
+.list .q.wide{display:block}.list .q.wide>textarea{margin-top:6px}.list .q.wide>.check{margin:6px 0}
+.list .q~.q{border-top:1px solid var(--line)}.list>details>.q{border-top:1px solid var(--line)}
+@media (max-width:600px){.list .q{display:block}.list .q>input,.list .q>select{margin-top:6px}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body>
 {% if nav %}{% set sh = shell %}{% macro links(items, cls) %}{% set seen = namespace(group="") %}{% for href, label, pic, group in items %}
@@ -612,49 +656,51 @@ nodes, then your phone{% endif %}.</p>{% endblock %}""",
 {% elif warn %}<div class="banner warn">Everything runs. {{ warn|length }} {{ "machine has a warning" if warn|length == 1 else "machines have warnings" }}.</div>
 {% else %}<div class="banner ok">All {{ machines|length }} machines are OK</div>{% endif %}
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-{% if stats %}<div class="stats">{% for x in stats %}<a class="stat" href="{{ x.href }}"><span class="lbl">{{ icon(x.pic) }}{{ x.label }}</span>
+{% if stats %}<div class="stats">{% for x in stats %}<a class="stat" href="{{ x.href }}"><span class="lbl">{{ x.label }}</span>
 <b class="{{ x.level }}">{{ x.value }}{% if x.of is defined %}<small> of {{ x.of }}</small>{% endif %}</b><span class="cap">{{ x.caption }}</span></a>{% endfor %}</div>{% endif %}
-{% if masters %}<div class="card"><strong>Masters{{ info("Each master has a VPN subnet of its own. Every machine and device has a VPN address on both: when one master is unreachable, the other carries the network.") }}</strong>
-<div class="scroll"><table class="tbl"><tbody>{% for x in masters %}<tr><td><a href="/hosts/{{ x.name }}"><b>{{ x.name }}</b></a></td>
-<td><code class="sm">{{ x.mesh }}</code></td><td><span class="badge {{ x.level }}">{{ x.words }}</span></td></tr>{% endfor %}</tbody></table></div>
-{% if carries %}<p class="small" style="margin:8px 0 0">{{ carries }}.</p>{% endif %}</div>{% endif %}
-{% for e in gone %}<div class="card"><div class="row"><strong><span class="dot {{ "warn" if e.kind in ["waiting", "restarted", "unlocked"] else "bad" }}"></span>{{ e.host }}</strong>
-<a class="btn" href="/hosts/{{ e.host }}">Open</a></div><p>{{ e.text }}.</p>
-{% if e.kind == "waiting" %}<p class="muted">Nothing is done yet: a short break is normal.</p>
-{% elif e.kind == "restarted" %}<p class="muted">It needs a few minutes to come back. The audit log says when it was done.</p>
-{% elif e.kind == "unlocked" %}<p class="muted">It needs a minute or two to start. The audit log says when it was done.</p>
-{% elif e.kind == "locked" %}<p class="muted">Open the machine's page: <em>Unlock disk</em> is there.</p>
-{% elif e.kind == "tell" %}<p class="muted">Nothing is done by itself here. <a href="/help#gone">What you can do, and the runbook that lets the control node reboot it.</a></p>{% endif %}</div>{% endfor %}
-
-{% for x in leftover or [] %}<div class="card"><div class="row"><strong><span class="dot warn"></span>{{ x.name }}</strong>
-<a class="btn" href="/devices">Devices</a></div><p>The one-time VPN that the QR code of {{ x["for"] }} brought along is still there: its time is up and a master
-did not take it off ({{ x.said }}).</p><p class="muted">It is tried again by itself, later each time; each master ends it by itself as well.</p></div>{% endfor %}
-{% for s in silent %}<div class="card"><div class="row"><strong><span class="dot bad"></span>{{ s.label }}</strong>
-<a class="btn" href="/hosts/{{ s.host }}">Open {{ s.host }}</a></div><p>It does not answer at {{ s.site }}, for {{ age(now - s.since) }}.</p>
-<p class="muted">Its machine answers and may say that everything runs: the service itself was asked for a page and gave none.
-<em>Apply again</em> on the machine's page sets it up again; its Logs are under Details there.</p></div>{% endfor %}
-{% if emergencies %}<span id="emergencies"></span>{% endif %}{% for e in emergencies or [] %}<div class="card"><div class="row"><strong><span class="dot bad"></span>Incident</strong>
-{% if e.by %}<span class="muted small">Acknowledged by {{ e.by }}</span>{% else %}<form class="inline" method="post" action="/ack">{{ tok }}
-<input type="hidden" name="key" value="{{ e.key }}"><button class="primary">Acknowledge</button></form>{% endif %}</div>
-<p>{{ e.text }}</p><p class="muted small">{% if e.by %}No more notifications.{% else %}Notifications go out on every channel that is set, and again every 15 minutes until someone acknowledges it.{% endif %}</p></div>{% endfor %}
-{% if changed %}<div class="card"><div class="row"><strong><span class="dot warn"></span>Changes not applied yet</strong>
-<form class="inline" method="post" action="/run-many" onsubmit="return confirm('Apply {{ changed|join(", ") }} now? Apps that changed restart for a moment.')">{{ tok }}
-<input type="hidden" name="action" value="apply">{% for h in changed %}<input type="hidden" name="host" value="{{ h }}">{% endfor %}
-<button class="primary">Apply {{ "it" if changed|length == 1 else "all " ~ changed|length }}</button></form></div>
-<p>{{ changed|join(", ") }}: {{ "its" if changed|length == 1 else "their" }} settings changed, a new kiwi-server release changes what {{ "it gets" if changed|length == 1 else "they get" }}, or something elsewhere that reaches
+{% if masters %}<h2>Masters{{ info("Each master has a VPN subnet of its own. Every machine and device has a VPN address on both: when one master is unreachable, the other carries the network.") }}</h2>
+<div class="list">{% for x in masters %}<a class="row" href="/hosts/{{ x.name }}"><span class="rt">{{ x.name }}<small><code>{{ x.mesh }}</code></small></span>
+<span class="badge {{ x.level }}">{{ x.words }}</span></a>{% endfor %}</div>
+{% if carries %}<p class="small" style="margin:-8px 0 0">{{ carries }}.</p>{% endif %}{% endif %}
+{#- what wants a look, as Kiwi Server's: one boxed list, a row each with its dot, what it is, and the buttons on the right -#}
+{% set heed = (gone or []) or (leftover or []) or silent or emergencies or changed or machines|selectattr("engine")|rejectattr("engine.state", "equalto", "current")|list %}
+{% if heed %}<div class="list">
+{% for e in gone %}<div class="row"><span class="dot {{ "warn" if e.kind in ["waiting", "restarted", "unlocked"] else "bad" }}"></span>
+<span class="rt">{{ e.host }}<small>{{ e.text }}.</small>
+{% if e.kind == "waiting" %}<small>Nothing is done yet: a short break is normal.</small>
+{% elif e.kind == "restarted" %}<small>It needs a few minutes to come back. The audit log says when it was done.</small>
+{% elif e.kind == "unlocked" %}<small>It needs a minute or two to start. The audit log says when it was done.</small>
+{% elif e.kind == "locked" %}<small>Open the machine's page: <em>Unlock disk</em> is there.</small>
+{% elif e.kind == "tell" %}<small>Nothing is done by itself here. <a href="/help#gone">What you can do, and the runbook that lets the control node reboot it.</a></small>{% endif %}</span>
+<span class="ra"><a class="btn" href="/hosts/{{ e.host }}">Open</a></span></div>{% endfor %}
+{% for x in leftover or [] %}<div class="row"><span class="dot warn"></span><span class="rt">{{ x.name }}<small>The one-time VPN that the QR code of {{ x["for"] }} brought along is still there: its time is up and a master
+did not take it off ({{ x.said }}).{{ info("It is tried again by itself, later each time; each master ends it by itself as well.") }}</small></span>
+<span class="ra"><a class="btn" href="/devices">Devices</a></span></div>{% endfor %}
+{% for s in silent %}<div class="row"><span class="dot bad"></span><span class="rt">{{ s.label }}<small>It does not answer at {{ s.site }}, for {{ age(now - s.since) }}.
+{{- info("Its machine answers and may say that everything runs: the service itself was asked for a page and gave none. Apply again on the machine's page sets it up again; its Logs are under Details there.") }}</small></span>
+<span class="ra"><a class="btn" href="/hosts/{{ s.host }}">Open {{ s.host }}</a></span></div>{% endfor %}
+{% if emergencies %}<span id="emergencies"></span>{% endif %}{% for e in emergencies or [] %}<div class="row"><span class="dot bad"></span><span class="rt">Incident<small>{{ e.text }}</small>
+<small>{% if e.by %}No more notifications.{% else %}Notifications go out on every channel that is set, and again every 15 minutes until someone acknowledges it.{% endif %}</small></span>
+<span class="ra">{% if e.by %}<span class="muted small">Acknowledged by {{ e.by }}</span>{% else %}<form class="inline" method="post" action="/ack">{{ tok }}
+<input type="hidden" name="key" value="{{ e.key }}"><button class="primary">Acknowledge</button></form>{% endif %}</span></div>{% endfor %}
+{% if changed %}<div class="row"><span class="dot warn"></span><span class="rt">Changes not applied yet
+<small>{{ changed|join(", ") }}: {{ "its" if changed|length == 1 else "their" }} settings changed, a new kiwi-server release changes what {{ "it gets" if changed|length == 1 else "they get" }}, or something elsewhere that reaches
 {{ "it" if changed|length == 1 else "them" }} (a new name the DNS must know, a public name the master hands on). Until applied,
-{{ "it keeps" if changed|length == 1 else "they keep" }} the old.</p></div>{% endif %}
-{% for m in machines if m.engine and m.engine.state != "current" %}<div class="card"><div class="row"><strong><span class="dot {{ "bad" if m.engine.state == "failed" else "warn" }}"></span>{{ m.name }}</strong>
-{% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now" onsubmit="return confirm('Restart {{ m.engine.held|join(", ") }} on {{ m.name }} now?')">{{ tok }}<button class="primary">Now</button></form>{% else %}{% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}<a class="btn" href="/hosts/{{ m.name }}">Open</a>{% endif %}</div>
-<p>{{ engine_words(m.engine) }}</p></div>{% endfor %}
-{% set todo = machines|selectattr("problems")|list %}{% if todo %}<h2>Problems</h2>
-{% for m in todo %}{% for p in m.problems %}<div class="card"><div class="row"><strong><span class="dot {{ p.level }}"></span>{{ m.name }}</strong>
-<a class="btn" href="/hosts/{{ m.name }}">Open</a></div><p>{{ p.text }}</p>
-{% set tip = p.hint or hint(p.text) %}{% if tip %}<p class="muted">{{ tip }}</p>{% endif %}
-{% from "acts.html" import acts with context %}{{ acts(m, p, tok) }}
+{{ "it keeps" if changed|length == 1 else "they keep" }} the old.</small></span>
+<form class="ra" method="post" action="/run-many" onsubmit="return confirm('Apply {{ changed|join(", ") }} now? Apps that changed restart for a moment.')">{{ tok }}
+<input type="hidden" name="action" value="apply">{% for h in changed %}<input type="hidden" name="host" value="{{ h }}">{% endfor %}
+<button class="primary">Apply {{ "it" if changed|length == 1 else "all " ~ changed|length }}</button></form></div>{% endif %}
+{% for m in machines if m.engine and m.engine.state != "current" %}<div class="row"><span class="dot {{ "bad" if m.engine.state == "failed" else "warn" }}"></span>
+<span class="rt">{{ m.name }}<small>{{ engine_words(m.engine) }}</small></span>
+<span class="ra">{% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now" onsubmit="return confirm('Restart {{ m.engine.held|join(", ") }} on {{ m.name }} now?')">{{ tok }}<button class="primary">Now</button></form>{% else %}{% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}<a class="btn" href="/hosts/{{ m.name }}">Open</a>{% endif %}</span></div>{% endfor %}
+</div>{% endif %}
+{% set todo = machines|selectattr("problems")|list %}{% if todo %}<h2>Problems</h2><div class="list">
+{% for m in todo %}{% for p in m.problems %}<div class="row"><span class="dot {{ p.level }}"></span>
+{% set tip = p.hint or hint(p.text) %}<span class="rt">{{ m.name }}<small>{{ p.text }}</small>{% if tip %}<small>{{ tip }}</small>{% endif %}</span>
+<span class="ra">{% from "acts.html" import acts with context %}{{ acts(m, p, tok) }}
 {% if p.level == "warn" and p.key in quietable %}<form class="inline" method="post" action="/hosts/{{ m.name }}/quiet">{{ tok }}
 <input type="hidden" name="key" value="{{ p.key }}"><button title="It stays as a note on the machine's page; Muted warnings in its settings bring it back">Mute</button></form>{% endif %}
-</div>{% endfor %}{% endfor %}{% endif %}
+<a class="btn" href="/hosts/{{ m.name }}">Open</a></span></div>{% endfor %}{% endfor %}</div>{% endif %}
 
 {% from "step.html" import step with context %}
 {% set fresh = machines|selectattr("phase", "in", ["enroll", "build", "install", "invalid", "bare"])|list %}
@@ -663,11 +709,11 @@ did not take it off ({{ x.said }}).</p><p class="muted">It is tried again by its
 
 {% if wide %}<h2>Network map</h2><div class="card pic"><div class="wide">{{ wide }}</div><div class="narrow">{{ narrow }}</div>
 <p class="muted small" style="margin:10px 0 0">Every machine holds a link to the master. A green line: the machine answers; a grey, broken one: it does not. Dashed: over the Internet, from another site. Violet dots: what a linked network may reach here; in violet below it, what it opens to you. Point at a machine or a network to see its lines.</p></div>{% endif %}
-<h2>Shortcuts</h2><div class="tiles">
-<a class="tile" href="/machines"><b>Machines</b><span>The state of each, add one, update the network</span></a>
-<a class="tile" href="/services"><b>Services</b><span>Open what runs on them, with its logins</span></a>
-<a class="tile" href="/add"><b>Add smartphone or PC</b><span>{% if alone %}Without a master: your services at home{% else %}A smartphone or a PC: its VPN, a desktop, or a controller{% endif %}</span></a>
-{% if not alone %}<a class="tile" href="/access"><b>Access rules</b><span>Which groups and linked networks reach which machine or service</span></a>{% endif %}</div>
+<h2>Shortcuts</h2><div class="list">
+<a class="row" href="/machines"><span class="rt">Machines<small>The state of each, add one, update the network</small></span></a>
+<a class="row" href="/services"><span class="rt">Services<small>Open what runs on them, with its logins</small></span></a>
+<a class="row" href="/add"><span class="rt">Add smartphone or PC<small>{% if alone %}Without a master: your services at home{% else %}A smartphone or a PC: its VPN, a desktop, or a controller{% endif %}</small></span></a>
+{% if not alone %}<a class="row" href="/access"><span class="rt">Access rules<small>Which groups and linked networks reach which machine or service</small></span></a>{% endif %}</div>
 {% endblock %}""",
     "machines.html": """{% extends "base.html" %}{% set bar = {"title": "Machines", "sub": checked_line(looked, looking),
 "tip": ("Checked " ~ ago(looked) ~ " ago.") if looked else ""} %}{% block main %}
@@ -915,8 +961,7 @@ and is enrolled at its first start, once, within 14 days.</p>
 <form class="inline" method="post" action="/desktops/{{ d.name }}/media-drop">{{ tok }}<button>Remove them from here</button></form></div></div>{% endif %}
 {% if takes %}<div class="actions"><form class="inline" method="post" action="/desktops/{{ d.name }}/update">{{ tok }}<button title="OS update, now: rpm-ostree or apt">Update OS</button></form>
 <form class="inline" method="post" action="/desktops/{{ d.name }}/profile">{{ tok }}<button title="The network's CA and its VPN connection, set up again">Apply profile</button></form></div>{% endif %}
-<nav class="tabs">{% for k, label in (("overview", "Overview"), ("settings", "Settings"), ("history", "Jobs")) %}
-<a href="/desktops/{{ d.name }}{{ '' if k == 'overview' else '?tab=' ~ k }}" class="{{ 'on' if tab == k }}">{{ label }}</a>{% endfor %}</nav>
+{% from "tabs.html" import desktop_tabs %}{{ desktop_tabs(d.name, tab) }}
 {% if tab == "overview" %}{% if luks_password %}<details class="card"><summary><b>LUKS password</b>{{ info("NBDE: its Tang servers unlock the disk at every boot by themselves. Where none answers, the disk asks for this password.") }}</summary>
 <p><code class="jc">{{ luks_password }}</code></p></details>{% endif %}
 <div class="card"><dl>
@@ -992,25 +1037,24 @@ no admins on it. The next Apply profile brings it.</p></form>
 {% if m.engine %}<p class="banner {{ "bad" if m.engine.state == "failed" else "warn" if m.engine.state != "current" else "" }}">{{ engine_words(m.engine) }}
 {% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now">{{ tok }}<button>Now</button></form>{% endif %}
 {% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}</p>{% endif %}
-<nav class="tabs">{% for t, label in (("overview", "Overview"), ("services", "Services"), ("history", "Audit log"), ("backups", "Backups")) %}
-<a href="/hosts/{{ m.name }}{{ '' if t == 'overview' else '?tab=' ~ t }}" class="{{ 'on' if tab == t }}">{{ label }}</a>{% endfor %}
-<a href="/hosts/{{ m.name }}/settings">Settings</a></nav>
+{% from "tabs.html" import machine_tabs %}{{ machine_tabs(m.name, tab) }}
 {% if tab == "overview" %}
 {% if m.bars %}<div class="stats">{% if m.facts.uptime is number and m.facts.uptime %}<div class="stat"><span class="lbl">Uptime</span>
 <b>{{ age(m.facts.uptime) }}</b><span class="cap">since its last boot</span></div>{% endif %}
 {% for b in m.bars %}<div class="stat"><span class="lbl">{{ b.label }}</span><b class="{{ b.level }}">{{ b.pct }}<small> %</small></b>
-<span class="cap">{{ b.more }}</span><span class="track"><span class="fill {{ b.level }}" style="width:{{ b.pct }}%"></span></span></div>{% endfor %}</div>{% endif %}
-{% if m.state == "asleep" %}<div class="card"><p>{{ (m.notes or ["Suspended"])[0] | capitalize }}.</p>
-{% if m.wol %}<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="wake">
-<input type="hidden" name="host" value="{{ m.name }}"><button>Power on</button></form>{% endif %}</div>{% endif %}
-{% for p in m.problems %}<div class="card"><p><span class="dot {{ p.level }}"></span>{{ p.text }}</p>
-{% set tip = p.hint or hint(p.text) %}{% if tip %}<p class="muted">{{ tip }}</p>{% endif %}
-{% from "acts.html" import acts with context %}{{ acts(m, p, tok) }}
+<span class="cap">{{ b.more }}</span></div>{% endfor %}</div>{% endif %}
+{% if m.state == "asleep" %}<div class="list"><div class="row"><span class="dot"></span><span class="rt">{{ (m.notes or ["Suspended"])[0] | capitalize }}.</span>
+{% if m.wol %}<form class="ra" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="wake">
+<input type="hidden" name="host" value="{{ m.name }}"><button>Power on</button></form>{% endif %}</div></div>{% endif %}
+{#- its problems as Kiwi Server's: one boxed list, a row each with its dot, what is wrong, what to do, and the buttons right -#}
+{% if m.problems %}<h2>Problems</h2><div class="list">{% for p in m.problems %}<div class="row"><span class="dot {{ p.level }}"></span>
+{% set tip = p.hint or hint(p.text) %}<span class="rt">{{ p.text }}{% if tip %}<small>{{ tip }}</small>{% endif %}
+{% if m.wol and p.key == "unreachable" %}<small>Another machine of its LAN sends it the wake-up signal (Wake-on-LAN).</small>{% endif %}</span>
+<span class="ra">{% from "acts.html" import acts with context %}{{ acts(m, p, tok) }}
 {% if p.level == "warn" and p.key in quietable %}<form class="inline" method="post" action="/hosts/{{ m.name }}/quiet">{{ tok }}
 <input type="hidden" name="key" value="{{ p.key }}"><button title="It stays as a note here; Muted warnings in its settings bring it back">Mute</button></form>{% endif %}
 {% if m.wol and p.key == "unreachable" %}<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="wake">
-<input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Power on</button></form>
-<p class="muted small">Another machine of its LAN sends it the wake-up signal (Wake-on-LAN).</p>{% endif %}</div>{% endfor %}
+<input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Power on</button></form>{% endif %}</span></div>{% endfor %}</div>{% endif %}
 {% if m.phase == "applied" and m.output and "resolve" in m.output %}<div class="card"><p><span class="dot bad"></span>Its name
 does not resolve from here, and no other address of it is on record. <span class="muted">Applied once over its IP address, the
 control node remembers that address.</span></p>
@@ -1022,23 +1066,24 @@ control node remembers that address.</span></p>
 {% if m.phase and m.phase != "applied" %}<h2>Setup steps</h2>{{ step(m, tok) }}
 {% elif not m.known %}<div class="card"><p>This machine has not reported yet.</p></div>{% endif %}
 
-<h2>Actions</h2><div class="card"><div class="what">
-{% if pending %}<form method="post" action="/run" onsubmit="return confirm('Apply to {{ m.name }} now? Apps that changed restart for a moment.')">{{ tok }}
-<input type="hidden" name="action" value="apply"><input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Apply</button></form>
-<p><strong>Changes not applied yet.</strong> <span class="muted">Apply brings them to {{ m.name }}; apps that changed restart for a moment.</span></p>{% endif %}
-<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="status"><input type="hidden" name="host" value="{{ m.name }}"><button>Check now</button></form>
-<p>A status check: asks the machine for its state. <span class="muted">Changes nothing.</span></p>
-<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="plan"><input type="hidden" name="host" value="{{ m.name }}"><button>Preview</button></form>
-<p>Shows what <em>Apply</em> would change on it. <span class="muted">Changes nothing.</span></p>
-<a class="btn" href="/hosts/{{ m.name }}/settings">Settings</a>
-<p>What this machine does and how: its apps, its IP address, its OS updates. <span class="muted">Saving a change there offers Apply.</span></p>
-{% if m.firmware %}<form method="post" action="/run" onsubmit="return confirm({{ m.firmware.ask|tojson|forceescape }})">{{ tok }}
-<input type="hidden" name="action" value="firmware"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="at" value="{{ m.firmware.only }}"><button>Install firmware updates</button></form>
-<p>fwupd, the firmware updater, offers {{ m.firmware.list }}. <span class="muted">{{ m.firmware.restart }}</span></p>
-{% if m.firmware.needs_restart %}<form method="post" action="/run" onsubmit="return confirm({{ m.firmware.ask_now|tojson|forceescape }})">{{ tok }}
-<input type="hidden" name="action" value="firmware-now"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="at" value="{{ m.firmware.only }}"><button>Install and reboot now</button></form>
-<p>The same, and it reboots at once to finish them. <span class="muted">{{ m.firmware.now }}</span></p>{% endif %}{% endif %}</div>
-<p class="muted small" style="margin:10px 0 0">Reboot, Power off, Apply again, Rebuild and Remove: under ⋮ at the top.</p></div>
+{#- its actions as Kiwi Server's: a row each, what it does on the left, its button on the right -#}
+<h2>Actions</h2><div class="list">
+{% if pending %}<form class="row" method="post" action="/run" onsubmit="return confirm('Apply to {{ m.name }} now? Apps that changed restart for a moment.')">
+<span class="rt">Changes not applied yet.<small>Apply brings them to {{ m.name }}; apps that changed restart for a moment.</small></span>
+<span class="ra">{{ tok }}<input type="hidden" name="action" value="apply"><input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Apply</button></span></form>{% endif %}
+<form class="row" method="post" action="/run"><span class="rt">A status check: asks the machine for its state.<small>Changes nothing.</small></span>
+<span class="ra">{{ tok }}<input type="hidden" name="action" value="status"><input type="hidden" name="host" value="{{ m.name }}"><button>Check now</button></span></form>
+<form class="row" method="post" action="/run"><span class="rt">Shows what <em>Apply</em> would change on it.<small>Changes nothing.</small></span>
+<span class="ra">{{ tok }}<input type="hidden" name="action" value="plan"><input type="hidden" name="host" value="{{ m.name }}"><button>Preview</button></span></form>
+<div class="row"><span class="rt">What this machine does and how: its apps, its IP address, its OS updates.<small>Saving a change there offers Apply.</small></span>
+<span class="ra"><a class="btn" href="/hosts/{{ m.name }}/settings">Settings</a></span></div>
+{% if m.firmware %}<form class="row" method="post" action="/run" onsubmit="return confirm({{ m.firmware.ask|tojson|forceescape }})">
+<span class="rt">fwupd, the firmware updater, offers {{ m.firmware.list }}.<small>{{ m.firmware.restart }}</small></span>
+<span class="ra">{{ tok }}<input type="hidden" name="action" value="firmware"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="at" value="{{ m.firmware.only }}"><button>Install firmware updates</button></span></form>
+{% if m.firmware.needs_restart %}<form class="row" method="post" action="/run" onsubmit="return confirm({{ m.firmware.ask_now|tojson|forceescape }})">
+<span class="rt">The same, and it reboots at once to finish them.<small>{{ m.firmware.now }}</small></span>
+<span class="ra">{{ tok }}<input type="hidden" name="action" value="firmware-now"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="at" value="{{ m.firmware.only }}"><button>Install and reboot now</button></span></form>{% endif %}{% endif %}</div>
+<p class="muted small" style="margin:-8px 0 18px">Reboot, Power off, Apply again, Rebuild and Remove: under ⋮ at the top.</p>
 
 {% endif %}{% if tab == "services" %}
 {% if tiles %}<h2>Services</h2><div class="tiles">{% for t in tiles %}<a class="tile" href="https://{{ t.site }}" target="_blank" rel="noopener">
@@ -1097,20 +1142,20 @@ onsubmit="return confirm('Switch over {{ l.part }} to {{ l.ready_on }} now? It s
 and what {{ m.name }} itself remembers of the last 30 days.</p>
 <nav class="tabs small">{% for k, label in show_filters %}<a href="?tab=history&show={{ k }}"{% if k == show %} class="on"{% endif %}>{{ label }}</a>{% endfor %}</nav>
 {% if own is none %}<p class="muted small">{{ m.name }} did not answer: what it remembers itself is not here.</p>{% endif %}
-{% for day, entries in days %}<h2>{{ day }}</h2>{% for i in entries[:150] %}<div class="card row"><span>
+{% for day, entries in days %}<h2>{{ day }}</h2><div class="list">{% for i in entries[:150] %}<div class="row"><span class="rt">
 {% if i.job %}<a href="/jobs/{{ i.job }}">{{ i.what }}</a>{% else %}{{ i.what }}{% endif %}{% if badge(i) %} <span class="state {{ i.state }}">{{ badge(i) }}</span>{% endif %}
-{% if i.detail %}<br><span class="muted small">{{ i.detail }}</span>{% endif %}</span>
-<span class="muted small">{{ clock(i) }}{% if i.who %} · {{ i.who }}{% endif %}</span></div>{% endfor %}
+{% if i.detail %}<small>{{ i.detail }}</small>{% endif %}</span>
+<span class="ra muted small">{{ clock(i) }}{% if i.who %} · {{ i.who }}{% endif %}</span></div>{% endfor %}</div>
 {% else %}<p class="muted">Nothing of this kind in the last 30 days.</p>{% endfor %}
 {% endif %}{% if tab == "backups" %}{% set b = m.facts.backup %}
-{% if "backup" in m.modules %}<div class="card"><div class="row"><strong>Backup</strong>
-{% if b and b.last %}<span class="state {{ 'ok' if b.age < 129600 else 'bad' }}">last backup {{ age(b.age) }} ago</span>{% else %}<span class="state warn">no backup seen yet</span>{% endif %}</div>
-{% if b and b.copies %}<p class="muted">Repositories: {% for c in b.copies %}{{ c.server }}{{ ", " if not loop.last }}{% endfor %}</p>{% endif %}
-<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="save"><input type="hidden" name="host" value="{{ m.name }}"><button>Back up now</button></form>
-<a class="btn" href="/backups/{{ m.name }}">Restore…</a></div>
-{% else %}<p class="muted">Nothing on {{ m.name }} is backed up. A machine with your data should have the <em>backup</em> app (Settings).</p>{% endif %}
-{% if m.facts.backup_store %}<div class="card"><p>Repositories: {% for r in m.facts.backup_store.repos %}{{ r.client }} ({{ r.snapshots }} snapshots){{ ", " if not loop.last }}{% endfor %}
-<span class="muted">· {{ size(m.facts.backup_store.free_kib) }} free</span></p></div>{% endif %}
+{% if "backup" in m.modules or m.facts.backup_store %}<div class="list">{% if "backup" in m.modules %}<div class="row"><span class="rt">Backup
+<small>{% if b and b.last %}<span class="state {{ 'ok' if b.age < 129600 else 'bad' }}">last backup {{ age(b.age) }} ago</span>{% else %}<span class="state warn">no backup seen yet</span>{% endif %}</small>
+{% if b and b.copies %}<small>Repositories: {% for c in b.copies %}{{ c.server }}{{ ", " if not loop.last }}{% endfor %}</small>{% endif %}</span>
+<span class="ra"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="save"><input type="hidden" name="host" value="{{ m.name }}"><button>Back up now</button></form>
+<a class="btn" href="/backups/{{ m.name }}">Restore…</a></span></div>{% endif %}
+{% if m.facts.backup_store %}<div class="row"><span class="rt">Repositories: {% for r in m.facts.backup_store.repos %}{{ r.client }} ({{ r.snapshots }} snapshots){{ ", " if not loop.last }}{% endfor %}
+<small>{{ size(m.facts.backup_store.free_kib) }} free</small></span></div>{% endif %}</div>{% endif %}
+{% if "backup" not in m.modules %}<p class="muted">Nothing on {{ m.name }} is backed up. A machine with your data should have the <em>backup</em> app (Settings).</p>{% endif %}
 <p class="muted small">Every machine's backups, and the network backup: <a href="/backups">Backups</a>.</p>
 {% endif %}{% if tab == "overview" %}
 {% if m.notes or m.facts %}<h2>Details</h2><div class="card"><dl>
@@ -1141,14 +1186,15 @@ is named first.</span></p>
 
     "settings.html": """{% extends "base.html" %}{% set bar = {"title": "Settings of " + host, "back": "/hosts/" + host, "to": host} if host
 else {"title": "Settings for every machine", "sub": "what a machine does not set itself"} %}{% block main %}
-{% macro field(f) %}{% set id = "f-" + f.name %}<div class="q">
+{% macro field(f) %}{% set id = "f-" + f.name %}<div class="q{{ ' wide' if f.type in ('modules', 'list', 'lines', 'map', 'text', 'object') }}">
 {% if f.type == "modules" %}<label>{{ f.label }}</label><p class="muted" style="margin:0 0 4px">{{ f.help }}</p>
 <input type="hidden" name="shown:{{ f.name }}" value="1">
 {% for o in f.options %}<label class="check"><input type="checkbox" name="f:{{ f.name }}" value="{{ o.value }}" onchange="var g=document.querySelector('[data-module=&quot;{{ o.value }}&quot;]');if(g){g.hidden=!this.checked;if(this.checked)g.open=true}"
 {%- if ((o.value in typed[f.name]) if f.name in typed else o.on) %} checked{% endif %}><span>{{ o.label }}
 <span class="muted small">{{ o.help }}{% if o.needs %} (needs {{ o.needs|join(", ") }}){% endif %}</span></span></label>{% endfor %}
-{% else %}<label for="{{ id }}">{{ f.label }}{% if host and f.set and not f.secret %} <span class="chip">set here</span>{% endif %}</label>
-{% if f.help %}<p class="muted" style="margin:0 0 4px">{{ f.help }}</p>{% endif %}
+{% else %}{% set long = f.help and f.help|length > 100 %}{#- a long help behind its ⓘ, as Kiwi Server's ? beside a setting -#}
+<label for="{{ id }}">{{ f.label }}{% if long %}{{ info(f.help) }}{% endif %}{% if host and f.set and not f.secret %} <span class="chip">set here</span>{% endif %}</label>
+{% if f.help and not long %}<p class="muted" style="margin:0 0 4px">{{ f.help }}</p>{% endif %}
 {% if host and f.name == "mounts" %}<p style="margin:0 0 6px"><a class="btn small" href="/hosts/{{ host }}/disks">Disks</a></p>{% endif %}
 {% if f.secret %}<input id="{{ id }}" type="password" name="f:{{ f.name }}" autocomplete="new-password"
 placeholder="{{ "set; leave empty to keep it" if f.set else "set for every machine; leave empty to keep it" if f.inherited_set else "" }}">
@@ -1166,6 +1212,7 @@ placeholder="{{ "set; leave empty to keep it" if f.set else "set for every machi
 {% endif %}{% endif %}{% if host and f.set and not f.secret and f.type != "modules" %}<label class="check"><input type="checkbox"
 name="reset:{{ f.name }}" value="1"><span>As for every machine{% if to_text(f.type, f.inherited) %} ({{ to_text(f.type, f.inherited)|truncate(60) }}){% endif %}</span></label>{% endif %}
 {% if wrong.get(f.name) %}<p class="bad">{{ wrong[f.name] }}</p>{% endif %}</div>{% endmacro %}
+{% if host %}{% from "tabs.html" import machine_tabs %}{{ machine_tabs(host, "settings") }}{% endif %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 {% if saved == "1" and host and running %}<p class="banner ok">Saved. Apply brings it to the machine.</p>
 <form method="post" action="/run" onsubmit="return confirm('Apply to {{ host }} now? Apps that changed restart for a moment.')">{{ tok }}
@@ -1182,30 +1229,32 @@ name="reset:{{ f.name }}" value="1"><span>As for every machine{% if to_text(f.ty
 {% else %}<b>Every setting</b> · <a href="/hosts/{{ host }}/settings?only=set">Only what {{ host }} sets itself</a>{% endif %}</p>{% endif %}
 <form method="post" action="{{ "/hosts/" + host + "/settings" if host else "/settings" }}" autocomplete="off">{{ tok }}
 {% for g in groups if not only or g.fields|selectattr("set")|list %}{% set more = g.fields|selectattr("more")|selectattr("set" if only else "more")|list %}
-{% if g.advanced %}<details class="card" id="s-{{ g.id|replace(':', '-') }}" style="scroll-margin-top:64px"{% if g.id in open %} open{% endif %}{% if g.module %} data-module="{{ g.module }}"{% endif %}{% if g.off %} hidden{% endif %}><summary>{{ g.title }}</summary>
-{% else %}<div class="card" id="s-{{ g.id|replace(':', '-') }}" style="scroll-margin-top:64px"><h2 style="margin-top:0">{{ g.title }}</h2>{% endif %}
-{% if g.help %}<p class="muted">{{ g.help }}</p>{% endif %}
-{% for f in g.fields if not f.more and (not only or f.set) %}{{ field(f) }}{% else %}{% if not more %}<p class="muted">{{ "Nothing set here." if only else "Nothing to set: it is on or off." }}</p>{% endif %}{% endfor %}
+{#- a group of settings as Kiwi Server's: its title over a boxed list, a setting per row; a rarer group is a row that opens -#}
+{% if g.advanced %}{% if not (loop.previtem and loop.previtem.advanced) %}<div class="list">{% endif %}<details class="fold" id="s-{{ g.id|replace(':', '-') }}" style="scroll-margin-top:64px"{% if g.id in open %} open{% endif %}{% if g.module %} data-module="{{ g.module }}"{% endif %}{% if g.off %} hidden{% endif %}><summary>{{ g.title }}</summary>
+{% if g.help %}<p class="muted in">{{ g.help }}</p>{% endif %}
+{% else %}<section id="s-{{ g.id|replace(':', '-') }}" style="scroll-margin-top:64px"><h2>{{ g.title }}</h2>
+{% if g.help %}<p class="muted">{{ g.help }}</p>{% endif %}<div class="list">{% endif %}
+{% for f in g.fields if not f.more and (not only or f.set) %}{{ field(f) }}{% else %}{% if not more %}<div class="row"><span class="rt muted">{{ "Nothing set here." if only else "Nothing to set: it is on or off." }}</span></div>{% endif %}{% endfor %}
 {% if more %}<details{% if more|selectattr("name", "in", touched)|list %} open{% endif %}><summary>More settings</summary>
 {% for f in more %}{{ field(f) }}{% endfor %}</details>{% endif %}
-{{ "</details>"|safe if g.advanced else "</div>"|safe }}{% endfor %}
+{% if g.advanced %}</details>{% if not (loop.nextitem and loop.nextitem.advanced) %}</div>{% endif %}{% else %}</div></section>{% endif %}{% endfor %}
 <div class="actions"><button name="then" value="">Save</button>
 <button class="primary" name="then" value="apply" title="Save, then apply {{ host or "every machine" }} and every other machine the change reaches">Save and apply</button></div></form>{% endif %}
 <script>(function(){var e=location.hash&&document.getElementById(location.hash.slice(1));if(e){if(e.tagName=="DETAILS")e.open=true;
 e.querySelectorAll("details").forEach(function(d){d.open=true});e.scrollIntoView();e.style.outline="2px solid var(--accent)"}})()</script>
-{% if not host %}<div class="card" id="documents" style="scroll-margin-top:64px"><h2 style="margin-top:0">Documents for audits</h2>
-<p>Drafts of what an audit asks for, written from what the network knows: the technical and organisational measures,
-the record of processing, the crypto and backup concepts, an outline of a Verfahrensdokumentation (GoBD), and the
-machines with their apps. <span class="muted">Your data protection officer, tax advisor or security officer checks
-them and fills in the blanks. They hold no password, key or address.</span></p>
+{% if not host %}<section id="documents" style="scroll-margin-top:64px"><h2>Documents for audits</h2>
 {% if documents_error %}<p class="banner bad">{{ documents_error }}</p>{% endif %}
-<form method="get" action="/settings/documents.zip"><label for="doc-lang">Language</label>
-<select id="doc-lang" name="lang" style="width:auto;display:inline-block;padding:3px 8px"><option value="de" selected>Deutsch</option>
-<option value="en">English</option></select> <button>Download</button></form></div>{% endif %}
-{% if not host %}<div class="card"><h2 style="margin-top:0">Notifications</h2><p>Sends one test notification to every channel set in the
-notification settings above (save first). <span class="muted">Real ones come when something has been wrong for a
-while, and when it is OK again. What everyone on your network sees without a login is <a href="/status">the status page</a>.</span></p>
-<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="tell-test"><button>Send test notification</button></form></div>{% endif %}
+<form class="list" method="get" action="/settings/documents.zip"><div class="row"><span class="rt">Drafts of what an audit asks for, written from what the network knows: the technical and organisational measures,
+the record of processing, the crypto and backup concepts, an outline of a Verfahrensdokumentation (GoBD), and the
+machines with their apps.<small>Your data protection officer, tax advisor or security officer checks
+them and fills in the blanks. They hold no password, key or address.</small></span>
+<span class="ra"><label for="doc-lang">Language</label>
+<select id="doc-lang" name="lang" style="width:auto;display:inline-block"><option value="de" selected>Deutsch</option>
+<option value="en">English</option></select> <button>Download</button></span></div></form></section>{% endif %}
+{% if not host %}<h2>Notifications</h2><form class="list" method="post" action="/run"><div class="row"><span class="rt">Sends one test notification to every channel set in the
+notification settings above (save first).<small>Real ones come when something has been wrong for a
+while, and when it is OK again. What everyone on your network sees without a login is <a href="/status">the status page</a>.</small></span>
+<span class="ra">{{ tok }}<input type="hidden" name="action" value="tell-test"><button>Send test notification</button></span></div></form>{% endif %}
 {% endblock %}""",
 
     "job.html": """{% extends "base.html" %}{% set bar = {"title": title, "back": back, "to": place_name(back)} %}{% block main %}
@@ -1334,34 +1383,36 @@ your network, even with its WireGuard config still in the Kiwi app or the WireGu
     "backups.html": """{% extends "base.html" %}{% block main %}
 <p class="muted">Two things are backed up: what is <strong>on</strong> each machine (your files, photos,
 passwords), every night, and the <strong>network backup</strong>: the network's own settings and keys.</p>
+{#- a machine a row, as Kiwi Server's Backups: its last backup and its repositories on the left, its buttons on the right -#}
 <h2>Your machines' data</h2>
-{% for m in machines %}{% set b = m.facts.backup %}<div class="card"><div class="row"><strong>{{ m.name }}</strong>
-{% if b and b.last %}<span class="state {{ 'ok' if b.age < 129600 else 'bad' }}">last backup {{ age(b.age) }} ago</span>
+{% if machines %}<div class="list">{% for m in machines %}{% set b = m.facts.backup %}<div class="row"><span class="rt">{{ m.name }}
+<small>{% if b and b.last %}<span class="state {{ 'ok' if b.age < 129600 else 'bad' }}">last backup {{ age(b.age) }} ago</span>
 {% elif "backup" in m.modules %}<span class="state warn">no backup seen yet</span>
-{% else %}<span class="muted">not backed up</span>{% endif %}</div>
-{% if "backup" in m.modules %}<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="save">
-<input type="hidden" name="host" value="{{ m.name }}"><button>Back up now</button></form>{% endif %}
-{% if "backup" in m.modules %}<a class="btn" href="/backups/{{ m.name }}">Restore…</a>{% endif %}
-{% if b and b.held %}<p class="banner warn">Rebuilt: its backups wait. {{ b.held }}</p>
+{% else %}not backed up{% endif %}</small>
+{% if b and b.copies %}<small>Repositories: {% for c in b.copies %}{{ c.server }}{{ ", " if not loop.last }}{% endfor %}</small>{% endif %}
+{% if "backup" not in m.modules %}<small>Nothing on this machine is backed up. Machines with your data should have the <em>backup</em> app.</small>{% endif %}
+{% if m.facts.backup_store %}<small>Repositories: {% for r in m.facts.backup_store.repos %}{{ r.client }} ({{ r.snapshots }} snapshots){{ ", " if not loop.last }}{% endfor %}
+· {{ size(m.facts.backup_store.free_kib) }} free</small>{% endif %}</span>
+{% if "backup" in m.modules or m.facts.backup_store %}<span class="ra">{% if "backup" in m.modules %}<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="save">
+<input type="hidden" name="host" value="{{ m.name }}"><button>Back up now</button></form>
+<a class="btn" href="/backups/{{ m.name }}">Restore…</a>{% endif %}
+{% if m.facts.backup_store %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Remove the old snapshots on {{ m.name }}? It keeps what its retention policy says.')">{{ tok }}
+<input type="hidden" name="action" value="prune"><input type="hidden" name="host" value="{{ m.name }}"><button>Prune now</button></form>{% endif %}</span>{% endif %}
+{% if b and b.held %}<div class="full"><p class="banner warn">Rebuilt: its backups wait. {{ b.held }}</p>
 <p class="muted small">"Restore…" fetches its data from its snapshots; "Back up without restoring" keeps what it has now and
 backs that up instead (the old snapshots stay until the retention policy prunes them).</p>
 <form class="inline" method="post" action="/run" onsubmit="return confirm('Back up {{ m.name }} without restoring? It keeps what it has now and backs that up; the old snapshots stay until pruned.')">{{ tok }}
-<input type="hidden" name="action" value="start-new"><input type="hidden" name="host" value="{{ m.name }}"><button>Back up without restoring</button></form>{% endif %}
-{% if b and b.copies %}<p class="muted">Repositories: {% for c in b.copies %}{{ c.server }}{{ ", " if not loop.last }}{% endfor %}</p>{% endif %}
-{% if "backup" not in m.modules %}<p class="muted small">Nothing on this machine is backed up. Machines with your data should have the <em>backup</em> app.</p>{% endif %}
-{% if m.facts.backup_store %}<p class="muted">Repositories: {% for r in m.facts.backup_store.repos %}{{ r.client }} ({{ r.snapshots }} snapshots){{ ", " if not loop.last }}{% endfor %}
-<span class="muted">· {{ size(m.facts.backup_store.free_kib) }} free</span></p>
-<form class="inline" method="post" action="/run" onsubmit="return confirm('Remove the old snapshots on {{ m.name }}? It keeps what its retention policy says.')">{{ tok }}
-<input type="hidden" name="action" value="prune"><input type="hidden" name="host" value="{{ m.name }}"><button>Prune now</button></form>{% endif %}
-</div>{% else %}<p class="muted">No machines yet.</p>{% endfor %}
-<h2>Network backup</h2><div class="card"><p>The network's settings and keys, as one encrypted file.
-<strong>A network backup and your recovery key are the whole network</strong>, so keep one somewhere else than on this machine:
-a USB stick, another computer.</p>
+<input type="hidden" name="action" value="start-new"><input type="hidden" name="host" value="{{ m.name }}"><button>Back up without restoring</button></form></div>{% endif %}
+</div>{% endfor %}</div>{% else %}<p class="muted">No machines yet.</p>{% endif %}
+<h2>Network backup</h2>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
-<div class="actions"><a class="btn primary" href="/backups/network.tar">Download network backup</a>
-<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="backup"><button>Back up the network now</button></form></div>
-<p class="muted">"Download network backup" gives you the file as it is now. "Back up the network now" puts one on each of your machines that is
-set up. Only the recovery key opens a network backup: the control page password does not.</p></div>
+<div class="list"><div class="row"><span class="rt">The network's settings and keys, as one encrypted file.
+<small><strong>A network backup and your recovery key are the whole network</strong>, so keep one somewhere else than on this machine:
+a USB stick, another computer.</small></span>
+<span class="ra"><a class="btn primary" href="/backups/network.tar">Download network backup</a>
+<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="backup"><button>Back up the network now</button></form></span></div></div>
+<p class="muted small" style="margin:-8px 0 0">"Download network backup" gives you the file as it is now. "Back up the network now" puts one on each of your machines that is
+set up. Only the recovery key opens a network backup: the control page password does not.</p>
 <details><summary>Restoring</summary><p class="muted">A file: open the service (Nextcloud, Immich…) and use its
 own trash or versions first. A whole app as it was on another day: "Restore…" at its machine above.
 A machine that was lost: rebuild it (Home lists the setup steps); it fetches its data by itself. The network: a new
@@ -1375,18 +1426,18 @@ snapshot: <strong>what it has now is replaced.</strong> The app stops for a mome
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 {% if snaps %}{% if snaps.missed %}<div class="card"><p><span class="dot warn"></span>Nothing found on {{ snaps.missed|join(", ") }}.
 <span class="muted">It is unreachable, or it holds no repository of this machine.</span></p></div>{% endif %}
-{% for part, times in snaps.parts.items() %}<h2>{{ part }}</h2><div class="card">
-{% for at, servers in times %}<div class="row" style="margin:6px 0"><span>{{ at[:16]|replace("T", " ") }}
-<span class="muted">· repository on {{ servers|join(", ") }}</span></span>
-<form class="inline" method="post" action="/run" onsubmit="return confirm('Restore {{ part }} on {{ host }} to {{ at[:16]|replace("T", " ") }}? What it has now is replaced.')">{{ tok }}
+{% for part, times in snaps.parts.items() %}<h2>{{ part }}</h2><div class="list">
+{% for at, servers in times %}<div class="row"><span class="rt">{{ at[:16]|replace("T", " ") }}
+<small>repository on {{ servers|join(", ") }}</small></span>
+<form class="ra" method="post" action="/run" onsubmit="return confirm('Restore {{ part }} on {{ host }} to {{ at[:16]|replace("T", " ") }}? What it has now is replaced.')">{{ tok }}
 <input type="hidden" name="action" value="restore"><input type="hidden" name="host" value="{{ host }}">
 <input type="hidden" name="module" value="{{ part }}"><input type="hidden" name="at" value="{{ at }}">
 <button>Restore</button></form></div>{% endfor %}</div>
 {% else %}<p class="muted">No snapshots yet. The first backup runs in the night, or with "Back up now" on the Backups page.</p>{% endfor %}
-{% if snaps.parts %}<h2>Restore all</h2><div class="card"><p>Every app of {{ host }} restored to its newest snapshot.</p>
-<form method="post" action="/run" onsubmit="return confirm('Restore everything on {{ host }} to the newest snapshot? What it has now is replaced.')">{{ tok }}
+{% if snaps.parts %}<h2>Restore all</h2><div class="list"><div class="row"><span class="rt">Every app of {{ host }} restored to its newest snapshot.</span>
+<form class="ra" method="post" action="/run" onsubmit="return confirm('Restore everything on {{ host }} to the newest snapshot? What it has now is replaced.')">{{ tok }}
 <input type="hidden" name="action" value="restore"><input type="hidden" name="host" value="{{ host }}">
-<button>Restore all</button></form></div>{% endif %}{% endif %}
+<button>Restore all</button></form></div></div>{% endif %}{% endif %}
 {% endblock %}""",
 
     "federation.html": """{% extends "base.html" %}{% block main %}
@@ -1407,8 +1458,8 @@ WireGuard key, the network's VPN subnet and the ending of its names.</p>
 {% if saved %}<p class="banner ok">Saved. Apply this network's master, and the machines that share something, to bring it there.</p>{% endif %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 {% if partners %}<form method="post" action="/federation">{{ tok }}
-{% for name, p in partners.items() %}<div class="card"><div class="row"><strong>{{ name }}</strong>
-<span class="muted">its names end in .{{ p.domain or "?" }} · VPN subnet {{ p.mesh }}</span></div>
+{% for name, p in partners.items() %}<div class="list"><div class="row"><span class="rt"><strong>{{ name }}</strong>
+<small>its names end in .{{ p.domain or "?" }} · VPN subnet {{ p.mesh }}</small></span></div><div class="in">
 <p>Shared with it: {{ p.share | join(", ") or "nothing" }}. <a href="/access">Access rules</a></p>
 {% set c = cas.get(name) %}{% if c and c.offered %}<p>CA certificate: <a href="/federation/{{ name }}/ca.pem" download>{{ name }}'s CA</a>
 <span class="muted">· fingerprint <code>{{ c.mark }}</code> · {{ c.why }}. Import it on your devices to open {{ name }}'s pages
@@ -1425,7 +1476,7 @@ their devices exit through {{ name }}, the others through your own master. Empty
 <label><input type="checkbox" name="internet.{{ name }}" style="width:auto"{% if p.internet %} checked{% endif %}>
 Allow as exit for {{ name }}</label><p class="muted" style="margin:0">Its devices' Internet traffic
 exits at your master. To the Internet only, never to your machines.</p>
-</div>{% endfor %}
+</div></div>{% endfor %}
 <div class="actions"><button class="primary">Save</button></div></form>
 {% else %}<p class="muted">This network is linked to no other.</p>{% endif %}
 {% endblock %}""",
@@ -1438,10 +1489,10 @@ The master is always reachable: it answers the names.</p>
 <button>Update network</button></form></div>{% endif %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 <form method="post" action="/access">{{ tok }}
-{% for w in who %}<div class="card"><div class="row"><strong>{{ w.name }}</strong>
-<span class="muted">{{ {"group": "VPN group", "lan": "LAN group"}.get(w.kind, "linked network") }} · {{ w.range }}{% if w.devices %} ·
-{{ w.devices | join(", ") }}{% endif %}</span></div>
-<p class="muted" style="margin:4px 0">Now: {{ w.says }}.</p>
+{#- a group a boxed list: its row (what it is, what it reaches now) over its ticks -#}
+{% for w in who %}<div class="list"><div class="row"><span class="rt"><strong>{{ w.name }}</strong>
+<small>{{ {"group": "VPN group", "lan": "LAN group"}.get(w.kind, "linked network") }} · {{ w.range }}{% if w.devices %} ·
+{{ w.devices | join(", ") }}{% endif %}</small><small>Now: {{ w.says }}.</small></span></div><div class="in">
 {% if w.kind in ("group", "lan") %}<label><input type="checkbox" name="all.{{ w.name }}" style="width:auto"{% if w.open.all %} checked{% endif %}>
 Everything on the VPN</label>
 <label><input type="checkbox" name="apps.{{ w.name }}" style="width:auto"{% if w.open.apps %} checked{% endif %}>
@@ -1468,7 +1519,7 @@ name="s.{{ w.name }}.{{ m.name }}.{{ s }}" style="width:auto"{% if s in o.servic
 wg-easy, backups. Without this tick a group does not open them, also not with Everything on the VPN, unless one is
 ticked above.</p></div>{% else %}<p class="muted" style="margin:6px 0 0">Allowed IPs and exit of {{ w.name }}:
 <a href="/federation">Linked networks</a>.</p>{% endif %}
-</div>{% endfor %}
+</div></div>{% endfor %}
 <div class="card"><label for="new">New group</label><p class="muted" style="margin:0 0 4px">A name like kids or
 work. A device goes into it under <a href="/add">Add smartphone or PC</a>.</p>
 <input id="new" name="new" placeholder="kids" pattern="[a-z0-9][a-z0-9-]*">
@@ -1519,17 +1570,17 @@ onclick="return confirm('A new address for {{ s }}.{{ m.name }}? The old one sto
 Each is held at one version: nothing of it changes until you update it.</p>
 {% if said %}<div class="banner ok" style="white-space:pre-line">{{ said }}</div>{% endif %}
 {% if error %}<div class="banner bad" style="white-space:pre-line">{{ error }}</div>{% endif %}
-{% for s in sources %}{% set new = news.get(s.name) %}<div class="card"><div class="row"><span><b>{{ s.name }}</b>
-{% if s.url %}<span class="muted small"> · <a href="{{ s.url }}" rel="noopener" target="_blank">{{ s.url.split("//", 1)[1] }}</a></span>{% endif %}</span>
-<span>{% if s.tag %}<span class="badge plain">{{ s.tag }}</span>{% elif s.commit %}<span class="badge plain">commit {{ s.commit[:12] }}</span>{% else %}<span class="badge plain">a folder</span>{% endif %}
-{% if new and new.tag and new.commit != s.commit %}<span class="badge warn">{{ new.tag }} is out</span>{% elif new and new.error %}<span class="badge plain" title="{{ new.error }}">check failed</span>{% elif new %}<span class="badge ok">newest</span>{% endif %}</span></div>
-<p class="muted small">{% if s.modules %}Modules: {{ s.modules|join(", ") }}{% else %}No modules found in it.{% endif %}{% if not s.url %} A folder on the controller that added it: this
-machine does not have it.{% endif %}</p>
-<div class="actions">{% if s.url %}<form class="inline" method="post" action="/modules/update">{{ tok }}<input type="hidden" name="name" value="{{ s.name }}">
+{% if sources %}<div class="list">{% endif %}{% for s in sources %}{% set new = news.get(s.name) %}<div class="row"><span class="rt">{{ s.name }}
+{% if s.url %}<span class="muted small"> · <a href="{{ s.url }}" rel="noopener" target="_blank">{{ s.url.split("//", 1)[1] }}</a></span>{% endif %}
+<small>{% if s.modules %}Modules: {{ s.modules|join(", ") }}{% else %}No modules found in it.{% endif %}{% if not s.url %} A folder on the controller that added it: this
+machine does not have it.{% endif %}</small></span>
+<span class="ra">{% if s.tag %}<span class="badge plain">{{ s.tag }}</span>{% elif s.commit %}<span class="badge plain">commit {{ s.commit[:12] }}</span>{% else %}<span class="badge plain">a folder</span>{% endif %}
+{% if new and new.tag and new.commit != s.commit %}<span class="badge warn">{{ new.tag }} is out</span>{% elif new and new.error %}<span class="badge plain" title="{{ new.error }}">check failed</span>{% elif new %}<span class="badge ok">newest</span>{% endif %}
+{% if s.url %}<form class="inline" method="post" action="/modules/update">{{ tok }}<input type="hidden" name="name" value="{{ s.name }}">
 <button{% if new and new.tag and new.commit != s.commit %} class="primary"{% endif %}>Update{% if new and new.tag and new.commit != s.commit %} to {{ new.tag }}{% endif %}</button></form>{% endif %}
 <form class="inline" method="post" action="/modules/remove" onsubmit="return confirm('Remove the module source {{ s.name }}?')">{{ tok }}
-<input type="hidden" name="name" value="{{ s.name }}"><button>Remove</button></form></div></div>
-{% else %}<div class="card"><p class="muted">None yet: only the built-in modules.</p></div>{% endfor %}
+<input type="hidden" name="name" value="{{ s.name }}"><button>Remove</button></form></span></div>
+{% else %}<div class="list"><div class="row"><span class="rt muted">None yet: only the built-in modules.</span></div>{% endfor %}</div>
 {% if sources %}<p class="small"><a href="/modules?check=1">Check for updates</a>{% if checked %} · checked just now{% endif %}</p>{% endif %}
 <h2>Add a module source</h2>
 <form method="post" action="/modules/add" class="card">{{ tok }}
@@ -1547,12 +1598,12 @@ Then a machine takes its modules in its settings, like the built-in ones.</p>
 {% if removed %}<p class="banner ok">{{ removed }} is removed: it gets nothing new. If it was lost or stolen, it still knows
 the secrets it saw: rotate them under <a href="#lost">Lost controller</a>.</p>{% endif %}
 <p class="muted">The computers and phones that manage this network with the Kiwi Server app or the Kiwi app. Each has its own controller key.</p>
-{% for name, key in ways %}<div class="card row"><span><strong>{{ name }}</strong>
-{% if controller_words.get(name) %}<span class="muted"> · {{ controller_words[name] }}</span>{% endif %}</span>
-{% if name not in ("control", "recovery") %}<details class="pm flat" data-menu="controller"><summary title="More for {{ name }}" aria-label="More for {{ name }}">{{ icon("dots") }}</summary>
+<div class="list">{% for name, key in ways %}<div class="row"><span class="rt"><strong>{{ name }}</strong>
+{% if controller_words.get(name) %}<small>{{ controller_words[name] }}</small>{% endif %}</span>
+{% if name not in ("control", "recovery") %}<span class="ra"><details class="pm flat" data-menu="controller"><summary title="More for {{ name }}" aria-label="More for {{ name }}">{{ icon("dots") }}</summary>
 <div class="pop" role="menu"><form method="post" action="/controllers/remove"
 onsubmit="return confirm('Remove {{ name }}? It can no longer open the secret store.')">{{ tok }}
-<input type="hidden" name="name" value="{{ name }}"><button class="mi" role="menuitem">{{ item("Remove…", "It can no longer open the secret store") }}</button></form></div></details>{% endif %}</div>{% endfor %}
+<input type="hidden" name="name" value="{{ name }}"><button class="mi" role="menuitem">{{ item("Remove…", "It can no longer open the secret store") }}</button></form></div></details></span>{% endif %}</div>{% endfor %}</div>
 <p class="muted small">Controller keys: {% if keys_pq %}hybrid{{ info("Classical and post-quantum combined.") }}{% else %}classic ·
 <a href="/controllers/move">Rekey to hybrid…</a>{% endif %}</p>
 {% if old_store %}<form method="post" action="/controllers/delete-old" class="muted small"
@@ -1567,9 +1618,8 @@ ticked, this in one go.</p>
 {% if invite_qr %}<div class="qr">{{ invite_qr }}</div><p class="muted small">The same controller invite as a QR code.</p>{% endif %}
 <button class="primary" onclick="navigator.clipboard.writeText(document.getElementById('inv').textContent);this.textContent='Copied'">Copy controller invite</button>
 <p class="muted small">It works once, for fifteen minutes. The controller must be on your VPN.</p></div>
-{% else %}<form method="post" action="/controllers/invite" class="card">{{ tok }}
-<p>Makes a controller invite. Pasted into the Kiwi Server app on another computer (or scanned with the Kiwi app), it makes that computer a controller: it gets the whole network to manage.</p>
-<button class="primary">Add controller</button></form>{% endif %}
+{% else %}<form method="post" action="/controllers/invite" class="list"><div class="row"><span class="rt">Makes a controller invite.<small>Pasted into the Kiwi Server app on another computer (or scanned with the Kiwi app), it makes that computer a controller: it gets the whole network to manage.</small></span>
+<span class="ra">{{ tok }}<button class="primary">Add controller</button></span></div></form>{% endif %}
 {% if invites %}<h3 id="invites">Open controller invites</h3><div class="scroll"><table class="tbl"><tbody>{% for i in invites %}<tr>
 <td>{{ i.for or "a controller" }}{% if i.phone %} <span class="sm">a phone's QR code, which brings the VPN along</span>{% endif %}</td>
 <td class="sm">made by {{ i.by or "?" }}, until {{ hhmm(i.expires) }}</td>
@@ -1577,60 +1627,57 @@ ticked, this in one go.</p>
 <button title="It no longer works{% if i.phone %}; the one-time VPN it brings goes with it{% endif %}">Revoke</button></form></td></tr>{% endfor %}</tbody></table></div>{% endif %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 <h2 id="lost">Lost controller</h2>
-<div class="card"><p>Removing it stops it from getting anything new. It still knows the secrets it saw.
+<p class="muted">Removing it stops it from getting anything new. It still knows the secrets it saw.
 Rotate them here, one after the other.</p>
-<p><strong>1. SSH keys</strong><br><span class="muted small">
+<div class="list"><div class="row"><span class="rt">1. SSH keys<small>
 {% if rot.pending %}Under way: {{ rot.pending|join(", ") }} still on the old SSH keys. Power them on, then press again.
 {% elif rot.last %}Last rotated {{ rot.last[:10] }}.{% else %}Never rotated.{% endif %}
-Every machine gets a new SSH key; the old one stops working when the last machine has changed. Nothing restarts.</span></p>
-<form method="post" action="/run" onsubmit="return confirm('Rotate the SSH keys on every machine now?')">{{ tok }}
+Every machine gets a new SSH key; the old one stops working when the last machine has changed. Nothing restarts.
+{{- info("Something outside this network that you gave the network's SSH key by hand (a PC, a NAS) is not reached: it needs the new SSH key.") }}</small></span>
+<span class="ra"><form method="post" action="/run" onsubmit="return confirm('Rotate the SSH keys on every machine now?')">{{ tok }}
 <input type="hidden" name="action" value="rotate"><button class="primary">Rotate SSH keys</button></form>
-{% for n in rot.pending %}<form class="inline" method="post" action="/run" style="margin-top:8px"
+{% for n in rot.pending %}<form class="inline" method="post" action="/run"
 onsubmit="return confirm('Skip {{ n }}? Its old SSH key stops working when the others are done. Only for a machine that is lost or will be rebuilt.')">{{ tok }}
 <input type="hidden" name="action" value="rotate"><input type="hidden" name="host" value="{{ n }}">
-<button>Skip {{ n }}</button></form>{% endfor %}
-<p class="muted small">Something outside this network that you gave the network's SSH key by hand (a PC, a NAS) is not
-reached: it needs the new SSH key.</p>
-<p style="margin-top:18px"><strong>2. Service secrets</strong><br><span class="muted small">
+<button>Skip {{ n }}</button></form>{% endfor %}</span></div>
+<div class="row"><span class="rt">2. Service secrets<small>
 {% if rot.seed_pending %}Under way: {{ rot.seed_pending|join(", ") }} still on the old ones. Power them on, then press again.
 {% elif rot.seed_last %}Last rotated {{ rot.seed_last[:10] }}.{% else %}Never rotated.{% endif %}
-The passwords your apps use among themselves, and the ones of Pi-hole's and wg-easy's admin pages. Each
-machine is updated; some apps restart for a moment and may ask you to log in again. Database and
-admin passwords of Nextcloud, Immich and the like stay as they are for now.</span></p>
-<form method="post" action="/run" onsubmit="return confirm('Rotate the service secrets on every machine now? Some apps restart.')">{{ tok }}
+The passwords your apps use among themselves, and the ones of Pi-hole's and wg-easy's admin pages.
+{{- info("Each machine is updated; some apps restart for a moment and may ask you to log in again. Database and admin passwords of Nextcloud, Immich and the like stay as they are for now.") }}</small></span>
+<span class="ra"><form method="post" action="/run" onsubmit="return confirm('Rotate the service secrets on every machine now? Some apps restart.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-seed"><button class="primary">Rotate service secrets</button></form>
-{% for n in rot.seed_pending %}<form class="inline" method="post" action="/run" style="margin-top:8px"
+{% for n in rot.seed_pending %}<form class="inline" method="post" action="/run"
 onsubmit="return confirm('Skip {{ n }}? It takes the new service secrets at its next update.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-seed"><input type="hidden" name="host" value="{{ n }}">
-<button>Skip {{ n }}</button></form>{% endfor %}
-{% if rot.rings %}<p style="margin-top:18px"><strong>3. Tang keys (NBDE)</strong><br><span class="muted small">
+<button>Skip {{ n }}</button></form>{% endfor %}</span></div>
+{% if rot.rings %}<div class="row"><span class="rt">3. Tang keys (NBDE)<small>
 Each Tang server makes new Tang keys; every disk bound to it gets a new Clevis binding, in place, and the old keys go when the last
-machine has changed. A machine that is off meanwhile still unlocks with the old ones: power it on, then press again.
-Nothing restarts.</span></p>
-{% for r in rot.rings %}<div style="margin:6px 0"><strong>{{ r.name }}</strong> <span class="muted small">·
-{% if r.pending %}under way: {{ r.pending|join(", ") }} still on the old Tang keys{% elif r.last %}last rotated {{ r.last[:10] }}{% else %}never rotated{% endif %}</span>
-<form class="inline" method="post" action="/run" onsubmit="return confirm('Rotate the Tang keys of {{ r.name }}, and bind every disk bound to it again?')">{{ tok }}
-<input type="hidden" name="action" value="rotate-ring"><input type="hidden" name="module" value="{{ r.name }}"><button class="small">Rotate</button></form>
+machine has changed.{{ info("A machine that is off meanwhile still unlocks with the old ones: power it on, then press again. Nothing restarts.") }}</small></span></div>
+{% for r in rot.rings %}<div class="row"><span class="rt">{{ r.name }}<small>
+{% if r.pending %}under way: {{ r.pending|join(", ") }} still on the old Tang keys{% elif r.last %}last rotated {{ r.last[:10] }}{% else %}never rotated{% endif %}</small></span>
+<span class="ra"><form class="inline" method="post" action="/run" onsubmit="return confirm('Rotate the Tang keys of {{ r.name }}, and bind every disk bound to it again?')">{{ tok }}
+<input type="hidden" name="action" value="rotate-ring"><input type="hidden" name="module" value="{{ r.name }}"><button>Rotate</button></form>
 {% for n in r.pending %}<form class="inline" method="post" action="/run"
 onsubmit="return confirm('Skip {{ n }}? It unlocks with the old Tang keys until they go, then only with its LUKS password.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-ring"><input type="hidden" name="module" value="{{ r.name }}"><input type="hidden" name="host" value="{{ n }}">
-<button class="small">Skip {{ n }}</button></form>{% endfor %}</div>{% endfor %}{% endif %}
-<p style="margin-top:18px"><strong>{{ 4 if rot.rings else 3 }}. Control page password</strong></p>
-<form method="post" action="/controllers/password">{{ tok }}
+<button>Skip {{ n }}</button></form>{% endfor %}</span></div>{% endfor %}{% endif %}
+<form class="row" method="post" action="/controllers/password"><span class="rt">{{ 4 if rot.rings else 3 }}. Control page password</span>
+<span class="full pwd">{{ tok }}
 <input type="password" name="old" placeholder="Current password" autocomplete="current-password" required>
 <input type="password" name="new" placeholder="New password (12 characters or more)" autocomplete="new-password" minlength="12" required>
-<input type="password" name="again" placeholder="New password again" autocomplete="new-password" minlength="12" required>
-<button>Change the password</button></form>
-<p class="muted small" style="margin-top:18px">Not rotated yet by the control page: database and admin passwords of the
-apps, and the WireGuard keys of the machines. That comes in a later version.</p></div>
+<input type="password" name="again" placeholder="New password again" autocomplete="new-password" minlength="12" required></span>
+<span class="ra"><button>Change the password</button></span></form></div>
+<p class="muted small" style="margin:-8px 0 0">Not rotated yet by the control page: database and admin passwords of the
+apps, and the WireGuard keys of the machines. That comes in a later version.</p>
 <details><summary>Removing a controller</summary><p class="muted">It can no longer open the secret store or get
 anything new. It still knows what it saw before; if that controller was lost or stolen, rotate the keys above.</p></details>
 <h2 id="ssh">SSH CA</h2>
-<div class="card">{% if not ca.made %}<p>With the network's SSH certificate authority (SSH CA), each machine shows a certificate for its
-SSH host key, and an SSH key you sign here opens every machine for as long as you said, then no more. Someone who helps
-you for a week gets a certificate for a week.</p>
-<form method="post" action="/controllers/sshca-init">{{ tok }}<button class="primary">Create SSH CA</button></form>
-{% else %}{% if ca_made %}<p class="banner ok">Created. Apply each machine (Machines) so that it takes it.</p>{% endif %}<p class="muted small">The network's SSH CA, fingerprint: <code>{{ ca.fingerprint }}</code></p>
+{% if not ca.made %}<form class="list" method="post" action="/controllers/sshca-init"><div class="row"><span class="rt">With the network's SSH certificate authority (SSH CA), each machine shows a certificate for its
+SSH host key, and an SSH key you sign here opens every machine for as long as you said, then no more.<small>Someone who helps
+you for a week gets a certificate for a week.</small></span>
+<span class="ra">{{ tok }}<button class="primary">Create SSH CA</button></span></div></form>
+{% else %}<div class="card">{% if ca_made %}<p class="banner ok">Created. Apply each machine (Machines) so that it takes it.</p>{% endif %}<p class="muted small">The network's SSH CA, fingerprint: <code>{{ ca.fingerprint }}</code></p>
 {% if cert %}<p class="banner ok">This certificate lets the SSH key in on every machine for {{ cert_days }} days. Save it next to the key, with
 <code>-cert.pub</code> at the end of the key's name (<code>id_ed25519-cert.pub</code> beside <code>id_ed25519.pub</code>): ssh finds it there.</p>
 <pre class="mono" id="cert" style="white-space:pre-wrap;word-break:break-all">{{ cert }}</pre>
@@ -1640,7 +1687,7 @@ you for a week gets a certificate for a week.</p>
 <label for="k">SSH public key (the contents of its .pub file)</label>
 <textarea id="k" name="key" rows="3" placeholder="ssh-ed25519 AAAA… name@computer" required></textarea>
 <label for="d">Valid for (days)</label><input id="d" name="days" type="number" min="1" max="365" value="30">
-<button>Sign SSH key</button></form>{% endif %}</div>
+<button>Sign SSH key</button></form></div>{% endif %}
 {% endblock %}""",
 
     "keysmove.html": """{% extends "base.html" %}{% set bar = {"title": "Rekey to hybrid", "back": "/controllers", "to": "Controllers"} %}{% block main %}
@@ -1673,9 +1720,9 @@ you for a week gets a certificate for a week.</p>
     "activity.html": """{% extends "base.html" %}{% block main %}
 <p class="muted">What was done here, by whom, newest first. A machine's own audit log is on its page.</p>
 <nav class="tabs small">{% for k, label in show_filters %}<a href="?show={{ k }}"{% if k == show %} class="on"{% endif %}>{{ label }}</a>{% endfor %}</nav>
-{% for day, items in days %}<h2>{{ day }}</h2>{% for i in items[:150] %}<div class="card row"><span>
+{% for day, items in days %}<h2>{{ day }}</h2><div class="list">{% for i in items[:150] %}<div class="row"><span class="rt">
 {% if i.job %}<a href="/jobs/{{ i.job }}">{{ i.what }}</a>{% else %}{{ i.what }}{% endif %} {{ i.hosts|join(", ") }}{% if badge(i) %} <span class="state {{ i.state }}">{{ badge(i) }}</span>{% endif %}</span>
-<span class="muted small">{{ clock(i) }}{% if i.who %} · {{ i.who }}{% endif %}</span></div>{% endfor %}
+<span class="ra muted small">{{ clock(i) }}{% if i.who %} · {{ i.who }}{% endif %}</span></div>{% endfor %}</div>
 {% else %}<p class="muted">Nothing of this kind since the secret store was last opened.</p>{% endfor %}
 <div class="actions"><form class="inline" method="post" action="/lock"
 onsubmit="return confirm('Close the secret store? Nothing is checked or done by itself until the next login.')">{{ tok }}<button>Close the secret store now</button></form></div>
@@ -2117,18 +2164,17 @@ itself, and what you do.</p>
 {% if rep %}{% set gaps = rep.checks|selectattr("ok", "sameas", false)|list %}<h2>Readiness</h2>
 {% if gaps %}<p class="banner warn">{{ gaps|length }} {{ "gap" if gaps|length == 1 else "gaps" }}: each says what to do.</p>
 {% else %}<p class="banner ok">No gaps found.</p>{% endif %}
-<div class="card">{% for c in rep.checks %}<div{% if not loop.first %} style="border-top:1px solid var(--line);margin-top:8px;padding-top:8px"{% endif %}>
-<p><span class="dot {{ 'ok' if c.ok else 'warn' if c.ok is sameas false else '' }}"></span>{{ c.text }}</p>
-{% if c.fix and c.ok is not sameas true %}<p class="muted small" style="margin-left:18px">{{ c.fix }}</p>{% endif %}</div>{% endfor %}
-<p class="muted small" style="margin-top:12px">Green: ready. Amber: a gap. Grey: the control page cannot tell.
-{% if rep.looked %}Last status check {{ ago(rep.looked) }} ago.{% endif %}</p></div>
-<h2>Scenarios</h2>
-{% for k in rep.cases %}<details class="card" id="{{ k.id }}"><summary>{{ k.title }}</summary>
+<div class="list">{% for c in rep.checks %}<div class="row"><span class="rt dotted"><span class="dot {{ 'ok' if c.ok else 'warn' if c.ok is sameas false else '' }}"></span>{{ c.text }}
+{% if c.fix and c.ok is not sameas true %}<small>{{ c.fix }}</small>{% endif %}</span></div>{% endfor %}</div>
+<p class="muted small" style="margin:-8px 0 0">Green: ready. Amber: a gap. Grey: the control page cannot tell.
+{% if rep.looked %}Last status check {{ ago(rep.looked) }} ago.{% endif %}</p>
+<h2>Scenarios</h2><div class="list">
+{% for k in rep.cases %}<details id="{{ k.id }}"><summary>{{ k.title }}</summary><div class="in">
 <p><strong>Automatic:</strong> {{ k.by_itself }}</p><p><strong>Your steps:</strong> {{ k.you }}</p>
 {% set links = k.how|selectattr("page")|list %}{% if links %}<div class="actions">{% for h in links
 if h.page.startswith("/") and not h.page.startswith("//") %}<a class="btn" href="{{ h.page }}">{{ h.label }}</a>{% endfor %}</div>{% endif %}
 {% set apps = k.how|rejectattr("page")|selectattr("app")|list %}{% if apps %}<p class="muted small">On a controller, in the Kiwi Server app:
-{% for h in apps %}<em>{{ {"restore-copy": "Restore network…"}.get(h.app, h.label) }}</em>{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}</details>{% endfor %}{% endif %}
+{% for h in apps %}<em>{{ {"restore-copy": "Restore network…"}.get(h.app, h.label) }}</em>{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}</div></details>{% endfor %}</div>{% endif %}
 {% endblock %}"""
 
 
@@ -2146,21 +2192,31 @@ onsubmit="return confirm({{ m.firmware.ask|tojson|forceescape }})"{% endif %}>{{
 {% elif a.page and a.page.startswith("/") and not a.page.startswith("//") %}<a class="btn" href="{{ a.page }}">{{ a.label }}</a>{% endif %}{% endfor %}
 </div>{% endif %}{% endmacro %}"""
 
+# a machine's and a desktop's tabs as Kiwi Server's view switcher (the owner, 8 Dec 2026: the page as the app): centred,
+# a picture and a word each, the open one shaded; on a phone the picture over the word
+TEMPLATES["tabs.html"] = """{% macro switcher(items, on) %}<nav class="tabs vs">{% for key, href, label, pic in items %}<a href="{{ href }}"
+{%- if on == key %} class="on" aria-current="page"{% endif %}>{{ icon(pic) }}<span>{{ label }}</span></a>{% endfor %}</nav>{% endmacro %}
+{% macro machine_tabs(name, on) %}{% set at = "/hosts/" ~ name %}{{ switcher((("overview", at, "Overview", "screen"),
+("services", at ~ "?tab=services", "Services", "grid"), ("settings", at ~ "/settings", "Settings", "gear"),
+("backups", at ~ "?tab=backups", "Backups", "disk"), ("history", at ~ "?tab=history", "Audit log", "clock")), on) }}{% endmacro %}
+{% macro desktop_tabs(name, on) %}{% set at = "/desktops/" ~ name %}{{ switcher((("overview", at, "Overview", "screen"),
+("settings", at ~ "?tab=settings", "Settings", "gear"), ("history", at ~ "?tab=history", "Jobs", "clock")), on) }}{% endmacro %}"""
+
 TEMPLATES["unlock.html"] = """{% extends "base.html" %}{% set bar = {"title": "NBDE",
 "info": "Network-Bound Disk Encryption: Clevis on each machine unlocks its LUKS disk at boot while its Tang servers answer."} %}{% block main %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 {% if said %}<p class="banner {{ 'ok' if said[0] == 'ok' else 'bad' }}">{{ said[1] }}</p>{% endif %}
-{% for m in machines %}<div class="card"><div class="row"><span><strong>{{ m.name }}</strong>
-{% if m.attention %}<span class="state warn">Waiting for unlock</span>{% endif %}<br>
-<span class="muted">{{ m.line or m.way }}</span></span>
-{% if m.switch %}<span>{% if not m.switch_on %}<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action"
+{#- each machine a row, as Kiwi Server's: what unlocks it, its switch on the right, its Clevis binding as a fold under it -#}
+{% if machines %}<div class="list">{% for m in machines %}<div class="row"><span class="rt"><strong>{{ m.name }}</strong>
+{% if m.attention %} <span class="badge warn">Waiting for unlock</span>{% endif %}<small>{{ m.line or m.way }}</small></span>
+{% if m.switch %}<span class="ra">{% if not m.switch_on %}<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action"
 value="ring-window"><input type="hidden" name="module" value="{{ m.switch }}"><button title="Its Tang server runs for the unlock window: reboot the machine
 right after, and if it waits at boot it unlocks within seconds">Unlock window: {{ m.window }} min</button></form>{% endif %}
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="{{ 'ring-off' if m.switch_on else 'ring-on' }}">
-<input type="hidden" name="module" value="{{ m.switch }}"><button>{{ "Automated unlocking off" if m.switch_on else "Automated unlocking on" }}</button></form></span>{% endif %}</div>
-{% if m.rings %}<details class="small muted"><summary>Bound to (Clevis binding)</summary><ul>{% for r in m.rings %}<li>{{ r.ring }} on {{ r.server or "nobody" }}{% if r.path != "the LAN" %}:
+<input type="hidden" name="module" value="{{ m.switch }}"><button>{{ "Automated unlocking off" if m.switch_on else "Automated unlocking on" }}</button></form></span>{% endif %}
+{% if m.rings %}<details class="full small muted"><summary>Bound to (Clevis binding)</summary><ul>{% for r in m.rings %}<li>{{ r.ring }} on {{ r.server or "nobody" }}{% if r.path != "the LAN" %}:
 {{ r.path }}{% endif %}</li>{% endfor %}{% if m.switch %}<li>its own Tang server {{ m.switch }} on {{ m.switch_server }}: {{ "running" if m.switch_on else "stopped" }}</li>{% endif %}</ul>
-{% if not m.switch %}To switch its automated unlocking: a Tang server of its own in its Settings (NBDE).{% endif %}</details>{% endif %}</div>{% endfor %}
+{% if not m.switch %}To switch its automated unlocking: a Tang server of its own in its Settings (NBDE).{% endif %}</details>{% endif %}</div>{% endfor %}</div>{% endif %}
 <p class="muted small">Automated unlocking off does not protect a machine that is off or stolen (a Tang server answers anyone who
 reaches it): rotating its Tang keys does (Controllers, <a href="/controllers#lost">Lost controller</a>). A machine's Tang servers are in its Settings (NBDE).</p>
 {% endblock %}"""

@@ -66,6 +66,13 @@ ICONS = {
     # the control page's header bar, as Kiwi Server's: back (go-previous) and Check now (view-refresh)
     "back": '<path d="M15 5l-7 7 7 7"/>',
     "refresh": '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/>',
+    # a machine's tabs, as Kiwi Server's view switcher: Settings (emblem-system), Backups (drive-harddisk), Audit log
+    # and Jobs (document-open-recent); Overview has "screen" (computer), Services "grid" (view-app-grid)
+    "gear": '<path d="M19.3 10.5L21.5 10.8L21.5 13.2L19.3 13.5L18.2 16.1L19.6 17.9L17.9 19.6L16.1 18.2L13.5 19.3L13.2 21.5L10.8 21.5'
+            'L10.5 19.3L7.9 18.2L6.1 19.6L4.4 17.9L5.8 16.1L4.7 13.5L2.5 13.2L2.5 10.8L4.7 10.5L5.8 7.9L4.4 6.1L6.1 4.4L7.9 5.8'
+            'L10.5 4.7L10.8 2.5L13.2 2.5L13.5 4.7L16.1 5.8L17.9 4.4L19.6 6.1L18.2 7.9z"/><circle cx="12" cy="12" r="3"/>',
+    "disk": '<rect x="3" y="13" width="18" height="7" rx="2"/><path d="M4.5 13.5L7.5 5h9l3 8.5"/><path d="M16.5 16.5h.01"/>',
+    "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
 }
 
 

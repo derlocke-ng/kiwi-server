@@ -21147,6 +21147,54 @@ class TestFirstRunPage(StoreBase):
         with self.assertRaises(KiwiError):
             self.c.argv("reboot", [])
 
+    def test_the_plus_and_a_machines_menu_are_popup_menus(self):
+        """The + in the corner is one menu of what to add (areas.ADD, the same in Kiwi Server), each to the flow that was
+        there; a machine's rarer actions are under its ⋮, each asking first as before; Check now, Preview and Settings stay
+        in sight (the owner, 8 Dec 2026). A machine whose name does not resolve is applied over its IP address."""
+        from kiwiserver import areas
+        cookie, _csrf = self.made()
+        node = self.node()
+        fleet = os.path.join(self.dir, "fleet.yaml")
+        home = self.ask("/", cookie=cookie)[1]
+        menu = home[home.index('data-menu="add"'):home.index('<a class="nav')]       # the sidebar's +, before the menu
+        self.assertEqual(re.findall(r"<b>([^<]+)</b>", menu)[:2], ["Smartphone or PC", "Machine"])
+        at = [menu.index("<b>%s</b>" % name) for _k, name, _l, _p in areas.ADD]
+        self.assertEqual(at, sorted(at))                                     # the list's order
+        for href in ("/add", "/machines/add", "/accounts#acc-name", "/federation#link", "/controllers#add"):
+            self.assertIn('href="%s"' % href, menu)
+        self.assertIn('href="/hosts/%s/settings#s-role"' % node, menu)        # App: which machine, then its apps
+        self.assertEqual(home.count('data-menu="add"'), 2)                   # the sidebar's, and a phone's header
+        body = self.ask("/hosts/%s" % node, cookie=cookie)[1]
+        top, actions = body.split("<h2>Actions</h2>", 1)
+        mine = top[top.index('data-menu="machine"'):]
+        for word in ('value="reboot"', 'value="poweroff"', 'value="mtu"', "Reboot…", "Power off…", "Measure the MTU",
+                     "Apply again…", 'href="#remove"', "Remove…"):
+            self.assertIn(word, mine)
+            self.assertNotIn(word, actions[:actions.index("under ⋮ at the top")])
+        self.assertIn("return confirm('Reboot %s?" % node, mine)                # every confirm stays
+        self.assertIn("return confirm('Apply %s again?" % node, mine)
+        for word in ('value="status"', 'value="plan"', 'href="/hosts/%s/settings">Settings' % node):
+            self.assertIn(word, actions)
+        self.assertIn('<details id="remove" class="later"', body)             # opened by its entry under ⋮
+        self.assertNotIn("does not resolve", body)
+        # its name does not resolve from the control node: applied over an IP address (apply --ssh, as Kiwi Server)
+        util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time(), "hosts": [
+            {"host": node, "ok": False, "state": "down", "notes": [], "facts": {}, "problems": [],
+             "output": "ssh: Could not resolve hostname %s.home: Name or service not known" % node}]}))
+        info = dict(self.c.fleet_info(), hosts=[dict(h, phase="applied") for h in self.c.fleet_info()["hosts"]])
+        with mock.patch.object(self.c, "fleet_info", lambda fresh=False: info):
+            body = self.ask("/hosts/%s" % node, cookie=cookie)[1]
+            self.assertIn("Its name\ndoes not resolve from here", body)
+            self.assertIn('name="at" required', body)
+            user = next(h for h in info["hosts"] if h["name"] == node)["admin_user"]
+            self.assertEqual(self.c.argv("apply", [node], "192.168.1.30")[-5:], ["apply", fleet, node, "--ssh", "%s@192.168.1.30" % user])
+            self.assertEqual(self.c.argv("apply", [node])[-3:], ["apply", fleet, node])
+            for bad in ("192.168.1.30; reboot", "-oProxyCommand=x", "papaya.home"):
+                with self.assertRaises(KiwiError):
+                    self.c.argv("apply", [node], bad)
+            with self.assertRaises(KiwiError):
+                self.c.argv("apply", [node, "sorbet"], "192.168.1.30")
+
     def test_firmware_updates_are_offered_only_while_fwupd_has_one(self):
         """The owner, 8 Dec 2026: a button that installs firmware updates, with a question, only when fwupd
         offers an update (firmware.py). Its question lists them and says what restarts the machine; the job

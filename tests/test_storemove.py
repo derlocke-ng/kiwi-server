@@ -183,6 +183,10 @@ class TestStoreMove(Moves, StoreBase):
         self.assertIsNone(store.keyring_get(sid))
         self.assertFalse([f for f in os.listdir(os.path.dirname(target)) if f != "laptop.txt"])
         self.assertEqual(store.key_in_file(keyfile, True), new)        # the file opens the store again
+        with mock.patch("sys.stdin", io.StringIO("\n%s\n" % new)):           # "-": from stdin (Kiwi Server's recovery key)
+            self.assertEqual(store.key_in_file("-"), new)
+        with mock.patch("sys.stdin", io.StringIO("nothing\n")), self.assertRaisesRegex(KiwiError, "stdin holds no age secret key"):
+            store.key_in_file("-")
         st.lock()
         rc, out, err = self.run_cli("secrets", "unlock", self.f.path, "--identity", keyfile)
         self.assertEqual(rc, 0, err)

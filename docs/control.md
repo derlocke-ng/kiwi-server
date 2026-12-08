@@ -35,6 +35,11 @@ light or dark setting, and the moon button switches it (kept in a cookie of that
 browser). Styles, drawings and the network map come from the node itself: nothing is
 fetched from anywhere else, so the page works when the Internet is down.
 
+The **+** beside the network's name opens one menu of what to add, the same as Kiwi
+Server's: *Smartphone or PC* (*Add smartphone or PC*), *Machine* (*Add machine*), *App*
+(which machine, then the apps in its settings), *Account*, *Linked network* and
+*Controller* (*Add controller*). Each opens the page that has that flow.
+
 Settings are changed on the page too: *Settings* in the menu or on a machine's page, and *Settings
 for every machine* on Home for what all of them inherit. They are the fields Kiwi Server
 shows, from one shared list. A change is checked before it is saved; *Apply* then
@@ -144,9 +149,14 @@ each with its next step as a button:
 | Set it up | when the machine is installed and on: applies it |
 
 A machine's page has tabs: Overview, Services (with the logins), Audit log (what was done to it
-and how it ended), Backups and Settings. Overview's *Actions* has *Install firmware
+and how it ended), Backups and Settings. Overview's *Actions* has *Check now*, *Preview*,
+*Settings*, *Apply* only while something waits to be applied, and *Install firmware
 updates* while fwupd, the firmware updater, offers one on the machine
-([Firmware updates](machines.md#firmware-updates)).
+([Firmware updates](machines.md#firmware-updates)). The ⋮ beside the machine's name holds
+the rarer actions, each asking first as before: *Reboot…*, *Power off…*, *Measure the MTU*
+(a node), *Apply again…*, *Rebuild…* and *Remove…*. A machine whose name does not
+resolve on the control node gets a field for its IP address and *Apply over IP address*
+(`apply --ssh`).
 
 A job that restarts the control page itself (an apply to the machine the page runs on) does
 not get lost: the page's view of the job and `kiwi-server control run` wait for the page to
@@ -219,10 +229,12 @@ Devices lists every device on the VPN in a table: its name, its group, its VPN a
 whether it uses a full tunnel (everything goes through the VPN) or a split tunnel (only the
 network goes through the VPN). With more than one group, the counts above the table filter by
 group on a click. The filter is text in the page's address, as on Machines: `group:staff`,
-some letters of a name, or the start of an address (`10.9.8`). Each row has *QR code* (shows
-the device's QR code and WireGuard config again) and *Remove*. *Change*, next to full or split
-tunnel, turns it the other way: the masters make the device's WireGuard config again and the
-page shows its new QR code. The device sends as before until it has the new config.
+some letters of a name, or the start of an address (`10.9.8`). Each row has a ⋮ with *Show QR
+code* (the device's QR code and WireGuard config again), *Change to split tunnel…* or *Change
+to full tunnel…* and *Remove…*. A change of tunnel makes the device's WireGuard config again
+at the masters, and the page shows its new QR code. The device sends as before until it has
+the new config. A desktop's row has a ⋮ too: *Update OS*, *Apply profile*, *Enrolment code…*
+and *Remove…*.
 
 **Add machine**, at the top of Machines, has three steps: *Kind* (a node, a rented server
 for a master, a board, a desktop, a router), *Install method* (how it gets its operating

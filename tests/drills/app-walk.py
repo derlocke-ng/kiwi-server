@@ -185,13 +185,22 @@ def script(win):
                 if key == "devices":                            # people's computers and how the control node sees them
                     said += [x.get_subtitle() or "" for x in walk(area) if isinstance(x, (Adw.ActionRow, Adw.ExpanderRow))]
                     said += [x.get_title() or "" for x in walk(area) if isinstance(x, Adw.ActionRow)]
-                    said += [x.get_label() or "" for x in walk(area) if isinstance(x, Gtk.Button)]   # a device's Change
+                    said += [x.get_label() or "" for x in walk(area) if isinstance(x, Gtk.Button)]
+                    # what a device and a desktop offer is under its row's ⋮ (the owner, 8 Dec 2026: popup menus)
+                    menus = [x for x in walk(area) if isinstance(x, Gtk.MenuButton) and getattr(x, "ks_for", "")]
+                    if {m.ks_for for m in menus} != {"device", "desktop"}:
+                        raise RuntimeError("Devices has no ⋮ on its device and desktop rows: %s" % [m.ks_for for m in menus])
+                    for m in menus:
+                        m.popup()
+                        yield 150
+                        said += [x.get_label() or "" for x in walk(m.get_popover()) if isinstance(x, Gtk.Label)]
+                        m.popdown()
                 for word in {"accounts": ("The accounts", "anna", "Sign-up requests", "emil"),
                              "access": ("family", "guests", "kiwi2", "annas-phone"),
                              "devices": ("Desktops", "annas-laptop", "reporting · Bluefin 43 · VPN kiwi-home · encrypted, bound to Tang servers",
                                          "VM host annas-laptop", "managed desktop · not enrolled",
-                                         "Add desktop…", "Update OS", "Apply profile", "Enrolment code", "Remove",
-                                         "through the VPN", "Change")}[key]:
+                                         "Add desktop…", "Update OS", "Apply profile", "Enrolment code…", "Remove…",
+                                         "through the VPN", "Change to", "Show QR code")}[key]:
                     if not any(word in s for s in said):
                         raise RuntimeError("the area %s does not show %r: %s" % (title, word, [s for s in said if s][:16]))
                 if key == "devices":
@@ -203,14 +212,14 @@ def script(win):
                     win.locked = lambda: True
                     try:
                         area.fill_people()
-                        rows = [x.get_subtitle() or "" for x in walk(area) if isinstance(x, Adw.ExpanderRow)]
+                        rows = [x.get_subtitle() or "" for x in walk(area) if getattr(x, "ks_desktop", None)]
                     finally:
                         win.locked = real_locked
                     if not any("secret store is closed" in s for s in rows):
                         raise RuntimeError("Devices with the secrets locked says %s" % rows)
                     win.render_current()
                     yield from settled(900)
-                    rows = [x.get_subtitle() or "" for x in walk(area) if isinstance(x, Adw.ExpanderRow)]
+                    rows = [x.get_subtitle() or "" for x in walk(area) if getattr(x, "ks_desktop", None)]
                     if not any(s.startswith("reporting · Bluefin") for s in rows):
                         raise RuntimeError("Devices after the secrets opened again says %s" % rows)
                     at("Devices: a desktop's enrolment code")
@@ -355,7 +364,7 @@ def script(win):
     win.host_stack.set_visible_child_name("overview")
 
     # Apply is a call to action only when the machine has something not applied (the owner, 8 Dec 2026: "WHY
-    # ALWAYS APPLY?"): the header's Apply and a suggested Apply in its Actions then, else Apply again there
+    # ALWAYS APPLY?"): a suggested Apply in its Actions then; Apply again under its ⋮ always, with the rarer actions
     if not FRESH:
         at("Apply only when something is not applied")
         for changed in ([], [node]):
@@ -369,10 +378,17 @@ def script(win):
             applies = [x for x in walk(win) if isinstance(x, Gtk.Button) and x.get_mapped()
                        and (x.get_label() or "").startswith("Apply") and x.get_label() != "Apply profile"]
             suggested = [x.get_label() for x in applies if "suggested-action" in x.get_css_classes()]
+            menu = [e[1] for e in win.machine_menu() if e]
             want = ("Apply" in rows, "Apply again" in rows, suggested)
-            if want != ((True, False, ["Apply"]) if changed else (False, True, [])):
+            if want != ((True, False, ["Apply"]) if changed else (False, False, [])):
                 raise RuntimeError("Apply with %s not applied: Apply %s, Apply again %s, suggested Apply buttons %s"
                                    % (changed or "nothing", *want))
+            # in sight: Check now, Preview, Settings (and Apply when it waits); the rarer ones under ⋮, in the page's order
+            if [r for r in rows if r not in ("Apply", "Install firmware updates")] != ["Check now", "Preview", "Settings"]:
+                raise RuntimeError("a machine's Actions are %s" % rows)
+            rarer = [n for k, n, _l in gui.areasmod.MACHINE_MENU if k != "mtu" or win.value_of(node, "role", "") == "node"]
+            if menu[:len(rarer)] != rarer:
+                raise RuntimeError("a machine's ⋮ offers %s" % menu)
         win.fleet_info["changed"] = []
         win.update_changes()
         yield 200
@@ -521,6 +537,24 @@ def script(win):
             raise RuntimeError("Needs attention ▸ %s leads to %r" % (label, win.current_scope))
     if not win.b_add.get_visible():
         raise RuntimeError("no + in the sidebar's header to add a machine with one click")
+    # the + is one menu of what to add, in the page's order and words (areas.ADD); App leads to a machine's apps
+    added = win.add_menu()
+    if [e[1] for e in added] != [name for _k, name, _l, _p in gui.areasmod.ADD]:
+        raise RuntimeError("the + offers %s" % [e[1] for e in added])
+    win.b_add.popup()
+    yield 300
+    win.b_add.get_popover().show_page("App")
+    yield 300
+    machines = [r.ks_name for r in walk(win.b_add.get_popover()) if isinstance(r, Gtk.ListBoxRow) and getattr(r, "ks_name", "") in hosts]
+    win.b_add.popdown()
+    if sorted(machines) != sorted(hosts):
+        raise RuntimeError("the + menu's App offers the machines %s" % machines)
+    app_entry = dict((e[1], e[3]) for e in added)["App"]
+    next(e for e in app_entry[1:] if e[1] == node)[3]()     # a machine of App: its Settings, at Add or remove
+    yield from settled(700)
+    if win.current_scope != node or win.host_stack.get_visible_child_name() != "settings" or win.settings_section != "parts":
+        raise RuntimeError("the + menu's App for %s leads to %r, %r" % (node, win.current_scope, win.host_stack.get_visible_child_name()))
+    win.host_stack.set_visible_child_name("overview")
     if not FRESH:           # Home's tiles lead to where their numbers come from
         win.select_scope(gui.FLEET)
         yield from settled(500)
@@ -637,7 +671,7 @@ def script(win):
             waited += 500
         yield from settled(900)
         area = win.area_bins["devices"].get_child()
-        rows = {x.get_title(): x.get_subtitle() for x in walk(area) if isinstance(x, Adw.ExpanderRow)}
+        rows = {x.get_title(): x.get_subtitle() for x in walk(area) if getattr(x, "ks_desktop", None)}
         if "walk-laptop" not in rows or "control node" not in rows["walk-laptop"]:
             raise RuntimeError("a computer added: the file has %s, Devices shows %s" % (win.doc.data.get("clients"), rows))
         area.remove_computer("walk-laptop")

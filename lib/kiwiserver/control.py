@@ -1681,6 +1681,18 @@ class Control:
             if len(hosts) != 1 or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}@[0-9.]+", at):
                 raise KiwiError("its login looks like root@192.168.1.30")
             return list(self.kiwi) + ["adopt", self.fleet_path, hosts[0], "--as", at, "--password-stdin", "--new-host-key"]
+        if action == "apply" and at:        # over its IP address, where its name does not resolve: `apply --ssh`, as Kiwi Server
+            import ipaddress
+            if len(hosts) != 1:
+                raise KiwiError("which machine?")
+            try:
+                ipaddress.ip_address(at)
+            except ValueError:
+                raise KiwiError("An IP address looks like 192.168.1.30.")
+            h = next((x for x in (self.fleet_info() or {}).get("hosts") or [] if x.get("name") == hosts[0]), None)
+            if h is None:
+                raise KiwiError("no such machine: %s" % hosts[0])
+            return list(self.kiwi) + ["apply", self.fleet_path, hosts[0], "--ssh", "%s@%s" % (h.get("admin_user") or "core", at)]
         if action == "setup":               # a machine's next step, as `kiwi-server next` takes it
             if len(hosts) != 1:
                 raise KiwiError("which machine?")

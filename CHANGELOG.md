@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Popup menus on the control page and in the Kiwi Server app** (the owner, 8 Dec 2026: "maybe use a nice popup
+  menu and then ppl can choose what to add"). The + beside the network's name opens one menu of what to add, each
+  entry a drawing, a name and one line, the same list in the same order on both: *Smartphone or PC*, *Machine*,
+  *App* (which machine, then the apps in its settings), *Account*, *Linked network*, *Controller*; each opens the
+  flow that was there. A machine's rarer actions (*Reboot…*, *Power off…*, *Measure the MTU*, *Apply again…*,
+  *Rebuild…*, *Remove…*) moved under its ⋮; *Check now*, *Preview*, *Settings*, and *Apply* while something waits
+  stay in sight. Device, desktop and controller rows have one ⋮ instead of a row of buttons. Nothing was taken away
+  and every question before an action stays.
+- **No "from the command line" in the Kiwi Server app**: a machine whose name does not resolve gets *Apply over IP
+  address…* (`apply --ssh`), and a secret store that does not open offers *Open with recovery key…*
+  (`secrets unlock --identity -`, a new form of `--identity` that reads the key from stdin, so it is never written
+  to a file). The control page offers *Apply over IP address* too; it had the recovery key already (*A new password
+  with the recovery key*).
+
 - **The Kiwi Server app asks for Apply only when something is not applied** (the owner, 8 Dec 2026: "why always
   apply?"). A machine's view has one Apply, in its Actions: suggested, with the line *Changes not applied yet* under
   its name, only when it is in the listing's changed machines, its own settings were saved after its last apply, or it runs

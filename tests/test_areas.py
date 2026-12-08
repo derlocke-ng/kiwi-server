@@ -41,6 +41,21 @@ class AreasTest(unittest.TestCase):
         mine = found["classes"] + found["drawn"] + ["home", "machines", "settings"]
         self.assertEqual(sorted(mine), sorted(k for k, *_ in areas.keys()))
 
+    def test_the_plus_and_a_machines_menu_are_one_list_for_page_and_app(self):
+        """The + in the corner and a machine's ⋮ (the owner, 8 Dec 2026): one list each, read by the page and the app;
+        every entry a name with one line, each with its drawing in the + menu."""
+        self.assertEqual([k for k, *_ in areas.ADD], ["device", "machine", "app", "account", "link", "controller"])
+        for key, name, line, picture in areas.ADD:
+            self.assertTrue(name[0].isupper() and line and not line.endswith("."), key)
+            self.assertIn(picture, areas.ICONS, key)
+        self.assertEqual([k for k, *_ in areas.MACHINE_MENU], ["reboot", "poweroff", "mtu", "apply", "rebuild", "remove"])
+        self.assertIn("plus", areas.ICONS)
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
+            gui = fh.read()
+        for word in ("areasmod.ADD", "areasmod.MACHINE_MENU", "areasmod.ADD_APP"):
+            self.assertIn(word, gui)
+        self.assertNotIn("from the command line", gui)      # a button or a dialog does it (codes, not commands)
+
     def test_a_machine_in_words(self):
         self.assertEqual(machtable.kind("node"), "Node")
         self.assertEqual(machtable.kind("master", "sorbet"), "Standby master of sorbet")

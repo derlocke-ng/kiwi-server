@@ -8658,7 +8658,7 @@ def build_parser():
     s.add_argument("--screen", metavar="on|off", help="autolock: close with the screen lock")
     s.add_argument("--password-stdin", action="store_true", help="open, password: the password(s) on stdin, one per line")
     s.add_argument("--off", action="store_true", help="password: the keyring alone opens the secret store again")
-    s.add_argument("--identity", metavar="FILE", help="open: a file with the controller key (an age secret key), instead of the keyring")
+    s.add_argument("--identity", metavar="FILE", help="open: a file with the controller key or the recovery key (an age secret key), instead of the keyring; - reads it from stdin")
     s.add_argument("--out", metavar="FILE", help="recovery: the new recovery key into this new file (0600), not on the screen")
     s.add_argument("--make", action="store_true", help=argparse.SUPPRESS)        # recovery, move-pq, for the app: a key, nothing else
     s.add_argument("--delete-old", action="store_true", help="rekey: delete the secret store as it was before the rekey to hybrid keys")

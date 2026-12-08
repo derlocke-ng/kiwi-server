@@ -1093,6 +1093,15 @@ name="reset:{{ f.name }}" value="1"><span>As for every machine{% if to_text(f.ty
 <button class="primary" name="then" value="apply" title="Save, then apply {{ host or "every machine" }} and every other machine the change reaches">Save &amp; apply</button></div></form>{% endif %}
 <script>(function(){var e=location.hash&&document.getElementById(location.hash.slice(1));if(e){if(e.tagName=="DETAILS")e.open=true;
 e.querySelectorAll("details").forEach(function(d){d.open=true});e.scrollIntoView();e.style.outline="2px solid var(--accent)"}})()</script>
+{% if not host %}<div class="card" id="documents" style="scroll-margin-top:64px"><h2 style="margin-top:0">Documents for audits</h2>
+<p>Drafts of what an audit asks for, written from what the network knows: the technical and organisational measures,
+the record of processing, the crypto and backup concepts, an outline of a Verfahrensdokumentation (GoBD), and the
+machines with their parts. <span class="muted">Your data protection officer, tax advisor or security officer checks
+them and fills in the blanks. They hold no password, key or address.</span></p>
+{% if documents_error %}<p class="banner bad">{{ documents_error }}</p>{% endif %}
+<form method="get" action="/settings/documents.zip"><label for="doc-lang">Language</label>
+<select id="doc-lang" name="lang" style="width:auto;display:inline-block;padding:3px 8px"><option value="de" selected>Deutsch</option>
+<option value="en">English</option></select> <button>Download</button></form></div>{% endif %}
 {% if not host %}<div class="card"><h2 style="margin-top:0">Try the messages</h2><p>Sends one test message to every place set under
 "Messages when something is wrong" (save first). <span class="muted">Real ones come when something has been wrong for a
 while, and when it is fine again. What everyone on your network sees without a login is <a href="/status">the status page</a>.</span></p>
@@ -1759,6 +1768,9 @@ share is under <a href="/settings">Settings for every machine</a>. Then <em>Appl
 <dt>…bring something back that broke?</dt><dd><a href="/recovery">Recovery</a> says what happens by
 itself and what to press: for a service's data, a lost machine, the master, a lost phone or computer. It also says
 now whether you could.</dd>
+<dt>…hand an auditor the documents about the network?</dt><dd><a href="/settings#documents">Settings for every
+machine</a>, <em>Documents for audits</em>: drafts of the measures, the record of processing, the crypto and backup
+concepts, for your data protection officer or tax advisor to check and complete.</dd>
 <dt>…add a machine?</dt><dd><a href="/machines/add">Add a machine</a>, at the top of <a href="/machines">Machines</a>: what it is, how it gets its system, what it does.</dd>
 <dt id="gone" style="scroll-margin-top:64px">…get a machine back that stopped answering?</dt><dd>Check that it is on and has a
 connection. A rented server: restart it in its provider's panel. This machine can do that by itself: under
@@ -3529,7 +3541,7 @@ def make_app(control: Control):
         return Response(text, media_type="text/plain; charset=utf-8", headers={"Cache-Control": "no-store"})
 
     # ---- settings: a machine's, and the defaults every machine inherits (form.py) -----------
-    def settings_page(request, host, typed=None, wrong=None, error=None, touched=()):
+    def settings_page(request, host, typed=None, wrong=None, error=None, touched=(), documents_error=None):
         rows = {h["name"]: h for h in (control.fleet_info() or {}).get("hosts") or []}
         if host is not None and host not in rows:
             return RedirectResponse("/", status_code=303)
@@ -3543,7 +3555,7 @@ def make_app(control: Control):
                     error=error, touched=list(touched), running=running, saved=request.query_params.get("saved"),
                     only=bool(host) and request.query_params.get("only") == "set",
                     open=[g["id"] for g in groups if any(f["name"] in touched for f in g["fields"])],
-                    same="as inherited" if host else "the usual")
+                    same="as inherited" if host else "the usual", documents_error=documents_error)
 
     def settings_change(host, groups, typed, secrets, u, apply=False):
         """Values against the form's fields (form.changes): only what changed is written; with `apply`,
@@ -3625,6 +3637,21 @@ def make_app(control: Control):
     @app.post("/settings")
     async def settings_do(request: Request):
         return await settings_post(request, None)
+
+    @app.get("/settings/documents.zip")
+    def audit_documents(request: Request, lang: str = "de"):
+        """The documents for audits as a zip (compliance.py): drafts from this node's copy of the
+        fleet, with no secret in them. Made in memory, nothing kept here."""
+        u = user(request)
+        if not u:
+            return login_page()
+        try:
+            name, data = control.audit_documents(lang, u)
+        except KiwiError as e:
+            return settings_page(request, None, documents_error="Nothing was written: %s" % e)
+        name = "".join(c if c.isalnum() or c in "._-" else "_" for c in name)
+        return Response(data, media_type="application/zip", headers={
+            "Content-Disposition": 'attachment; filename="%s"' % name, "Cache-Control": "no-store"})
 
     @app.get("/hosts/{name}/disks")
     def host_disks(request: Request, name: str):

@@ -1,0 +1,65 @@
+{% import "words.j2" as w %}
+{% set outside = f.processors|selectattr("kind", "in", ["exit", "resolver"])|list %}
+# Verzeichnis von Verarbeitungstätigkeiten (Art. 30 DSGVO)
+
+{{ w.draft(f) }}
+
+## Der Verantwortliche
+
+| | |
+|---|---|
+| Name und Kontaktdaten des Verantwortlichen | {{ w.BLANK }} |
+| Gemeinsam Verantwortliche, Vertreter in der EU | {{ w.BLANK }} |
+| Datenschutzbeauftragter | {{ w.BLANK }} |
+
+## Auftragsverarbeiter und andere Empfänger außerhalb des Netzwerks
+
+Diese erhalten Daten aus dem Netzwerk oder betreiben, worauf es läuft. Ob jeder davon
+Auftragsverarbeiter ist (ein Vertrag nach Art. 28) oder ein Empfänger anderer Art, entscheidet
+Ihr Datenschutzbeauftragter.
+
+| Wer | Was er tut | Vertrag |
+|---|---|---|
+{% for p in f.processors %}
+| {{ w.processor(p)|cell }} | {{ w.does(p)|cell }} | {{ w.BLANK }} |
+{% else %}
+| Keiner in der Fleet-Datei gefunden | | |
+{% endfor %}
+{% for p in f.partners %}
+| Verbundenes Netzwerk {{ p }} | Ein anderes Netzwerk, das mit diesem verbunden ist. Es erreicht, was mit ihm geteilt ist (Zugriffsregeln). | {{ w.BLANK }} |
+{% endfor %}
+
+Übermittlung in Länder außerhalb der EU (Art. 44 ff.), durch einen von ihnen: {{ w.BLANK }}
+
+## Die Tätigkeiten
+
+Eine Tätigkeit je Teil, der personenbezogene Daten hält. Jeder läuft auf einer Maschine; der
+Standort sagt, wo diese Maschine steht. Die Maßnahmen für alle stehen in {{ files.tom }}.
+
+{% for a in f.activities %}
+{% set d = w.DATA[a.part] %}
+### {{ loop.index }}. {{ d.name }}
+
+| | |
+|---|---|
+| Teil und Maschine | `{{ a.part if a.part not in ("vpn", "control") else ("vpn-server" if a.part == "vpn" else "control") }}` auf {{ a.machine }} ({{ w.site(a.site) }}) |
+| Zweck | {{ w.BLANK }} (zum Beispiel: {{ d.purpose }}) |
+| Rechtsgrundlage (Art. 6, und Art. 9, wo er gilt) | {{ w.BLANK }} |
+| Betroffene Personen | {{ d.who }} |
+| Personenbezogene Daten | {{ d.data }}{% if a.faces %}. Gesichter, die maschinelles Lernen erkennt: biometrische Daten, wenn sie zur Identifizierung von Personen dienen (Art. 9){% endif %} |
+| Anmeldung | {{ d.signin if d.signin is defined else ("mit den Konten des Netzwerks" if a.accounts else "eigene Konten") }} |
+| Empfänger | Die Personen, die der Verantwortliche zulässt{% if a.backup and a.backup.servers %}; seine Sicherungen auf {{ a.backup.servers|names("und") }}{% endif %}{% if a.backup and a.backup.offsite %}; verschlüsselt, die Kopie bei {{ a.backup.offsite|names("und") }}{% endif %}{% if a.site == "hoster" %}; der Hoster von {{ a.machine }}{% endif %}{% if a.part == "vpn" and outside %}; {{ outside|map(attribute="name")|reject("equalto", "")|list|names("und") or "der Ausgangs-Anbieter" }}{% endif %} |
+| Aufbewahrt | {% for k, v in a.kept %}{{ w.kept(k, v) }}. {% else %}{{ w.OPEN }}: kiwi-server setzt keine Grenze; die Daten bleiben, bis jemand sie löscht. {% endfor %}{% if a.backup and a.backup.months %}Gelöschte Daten bleiben bis zu {{ a.backup.months }} Monate in den Sicherungen.{% endif %} |
+| Löschung auf Antrag (Art. 17) | {{ w.BLANK }} |
+
+{% else %}
+Kein Teil dieses Netzwerks hält personenbezogene Daten, von denen kiwi-server weiß. Tätigkeiten
+anderer Software: {{ w.BLANK }}
+{% endfor %}
+
+## Bekannte Lücken
+
+- kiwi-server löscht eine Person noch nicht in allen Teilen auf einmal. Eine Person, die aus
+  den Konten entfernt wurde, behält ihre Daten in Nextcloud, Paperless und Immich, bis jemand
+  sie dort löscht.
+- Die Aufbewahrung der Protokolle setzt kiwi-server noch nicht (siehe {{ files.tom }}, *Protokolle*).

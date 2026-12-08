@@ -1,0 +1,104 @@
+{% import "words.j2" as w %}
+# Backup concept
+
+{{ w.draft(f) }}
+
+Two things are saved: each machine's data, every night, and the network itself (its fleet
+file and its keys), after every change.
+
+## The machines' data
+
+| Machine | Parts saved | Databases also dumped | Saved to | Every night at |
+|---|---|---|---|---|
+{% for b in f.backups if b.parts %}
+| {{ b.machine }} | {{ b.parts|join(", ") }} | {{ b.dumped|join(", ") or "none" }} | {{ ((b.servers|names("and") ~ (" (itself)" if b.itself else "")) or "**no backup machine**") if b.backed else "**not saved: no backup part**" }} | {{ b.at or "–" }} |
+{% else %}
+| No machine keeps data yet | | | | |
+{% endfor %}
+
+How it is done:
+
+- **restic** saves each part's folders and volumes. A part with a database is paused while
+  it is read, so the files are as they were at one moment; a PostgreSQL database is also
+  dumped (`pg_dumpall`) just before.
+- **Encrypted on the machine** before anything leaves it, with a password of that machine. It
+  goes over HTTPS to each backup machine, and each of them keeps a full copy.
+- **Only added to:** a machine can add to its backups but not delete them. Only the
+  operator removes old snapshots: "Prune now" on the control page's Backups.
+- **A run that fails** tries again an hour later, three more times. A backup that is late is
+  shown on the control page, and sent as a message where messages are set up.
+
+## Where they are kept
+
+| Backup machine | Site | Keeps the newest snapshot of | Copy at another place |
+|---|---|---|---|
+{% for s in f.stores %}
+| {{ s.machine }} | {{ w.site(s.site) }} | {{ s.kept.daily }} days, {{ s.kept.weekly }} weeks, {{ s.kept.monthly }} months | {{ ((s.offsite.name or s.offsite.host or w.BLANK) ~ ", every night at " ~ s.offsite.time ~ ", encrypted once more before it leaves (" ~ ("SFTP" if s.offsite.kind == "sftp" else "WebDAV over HTTPS") ~ ")") if s.offsite else "none" }} |
+{% else %}
+| No machine keeps backups (backup-server part) | | | |
+{% endfor %}
+
+{% set home = f.backups|selectattr("together")|map(attribute="machine")|list %}
+{% set itself = f.backups|selectattr("itself")|map(attribute="machine")|list %}
+{% if itself %}
+**Gap:** {{ itself|names("and") }} keep{{ "s" if itself|length == 1 }} {{ "its" if itself|length == 1 else "their" }} backups only on {{ "itself" if itself|length == 1 else "themselves" }}. If such a machine is lost, its backups on it are lost too.
+
+{% endif %}
+Three copies, one of them at another place (3-2-1):
+{{ "every machine with data keeps a copy at another site or at another place." if not home else "**gap:** every copy of " ~ home|names("and") ~ " is at the same site as the machine. A fire or a theft there takes both." }}
+
+## The network itself
+
+- **A copy of the network** holds its fleet file and its secret store, encrypted with age
+  for the store's keys and signed. The recovery key opens it.
+- **Kept on:** {{ f.netcopy.hosts|names("and") ~ ", after every change; each keeps the newest " ~ f.netcopy.keep if f.netcopy.hosts else "the machines that are set up, when someone saves it (\"Save it now\" on the Backups page), and wherever a copy is fetched to (\"Fetch a copy\")" }}.
+- **The newest copy noted here:** {{ f.netcopy.last or "none" }}.
+- **The recovery key** opens every copy. Keep it apart from the copies: {{ w.BLANK }}
+
+## For how long
+
+- The backups keep what each backup machine's settings say (above). Data deleted on a
+  machine stays in the backups for up to that many months, then it is gone.
+- **The backups are not an archive.** They keep months, not the 6, 8 or 10 years of § 147 AO,
+  and they can be pruned. Documents that have to be kept that long: {{ w.BLANK }}
+
+## Second machines
+
+{% if not f.standbys and not f.ready %}
+None. A lost machine comes back from its backups once it is installed anew.
+{% endif %}
+{% for a, b in f.standbys %}
+- {{ b }} stands by for the master {{ a }}.
+{% endfor %}
+{% for r in f.ready %}
+- {{ r.on }} keeps the part {{ r.part }} of {{ r.machine }} ready, a minute behind. This is not a
+  backup: what is deleted on {{ r.machine }} is deleted on {{ r.on }} a minute later.
+{% endfor %}
+
+## Restore
+
+1. **One file:** in the service first. Nextcloud, Immich and the others keep their own trash
+   and versions.
+2. **A part as it was on an earlier day:** the control page's *Backups*, *Bring something back*
+   at its machine, then the time and *Bring back*. What the part has now is replaced. In the
+   app: the machine's page, its backups.
+3. **A machine that is lost:** its page, *This machine is lost or was replaced*: install it anew
+   under the same name. Once it is set up it finds itself in its backups and brings its data
+   back by itself.
+4. **A part of a lost machine, needed at once:** *Move a part* on that machine's page, with
+   *… is dead*. It comes from the newest backup; what came after is lost.
+5. **The network itself:** a new control node asks on its first page (*I already have a
+   network*); on a computer, the app's *Restore a network from a copy*. Both need a copy and
+   the recovery key.
+6. **A whole site:** first the network itself, then the machines in this order:
+   {{ f.order|join(", ") }}. Each one whose backups are left brings its data back by itself.
+
+The control page's *Recovery* shows the same, with what is missing for each case.
+
+## Tests
+
+**Gap:** kiwi-server does not test a restore by itself yet. Restores tried by hand:
+
+| Date | What was restored | Result | By |
+|---|---|---|---|
+| {{ w.BLANK }} | | | |

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Documents for audits** (proposal 3 of docs/design/compliance.md; waits for the owner's word).
+  `kiwi-server compliance FLEET [--lang de|en] [--out DIR | --zip FILE]` writes drafts from the fleet
+  file, in German (the default) or English: the technical and organisational measures (GDPR Art. 32),
+  the record of processing (Art. 30) with the hoster, the exit provider, the DNS resolver and the
+  offsite place, the crypto concept with notes on BSI TR-02102, the backup concept with the restore
+  steps by the page's buttons, an outline of a Verfahrensdokumentation (GoBD) and the machines with
+  their parts. Each file says it is a draft and marks its blanks. No password, key, token, e-mail
+  address or IP address goes in, and every document is compared with the network's secret values
+  before it is written. On the control page: Settings for every machine, *Documents for audits*,
+  *Download* (a zip, made on the control node); in the app the same place, *Save the documents…*.
 - **A desktop's Internet goes through the master that answers** (agent 16; docs/design/two-masters.md).
   A desktop that sends everything through the VPN, with two masters: its second connection can carry the
   Internet but does not; every minute the agent asks each master through its own connection, moves the

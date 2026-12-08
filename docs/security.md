@@ -294,3 +294,42 @@ them on the machine that runs them.
     to the key. In the app: SSH certificates… in the menu.
   - `admin.ssh_keys` keep working beside it; the unlock at boot keeps its own
     key.
+
+## Documents for audits
+
+An audit asks for documents that describe the network: how data is protected (the technical
+and organisational measures of GDPR Art. 32), which personal data is processed where (the
+record of processing of Art. 30), which algorithms are used, and how the backups work.
+kiwi-server writes drafts of them from the fleet file, in German or in English:
+
+| Document | What it holds |
+|---|---|
+| Technical and organisational measures | The encryption of each machine's disk and of what travels between machines; who reaches what (VPN groups, accounts, the control page, SSH); backups, copies at another place, standbys; restore; updates and their windows; the logs. Blanks for the organisational part. |
+| Record of processing | One activity per part with personal data (Nextcloud, Paperless, Immich, the accounts, Jabber, the VPN, the control page and others): the data, the people concerned, the machine and site, how long it is kept where a setting says so. The hoster from `vps.provider`, the exit provider, the DNS resolver and the place of the offsite copy. |
+| Crypto concept | The algorithms in use, each with a note on BSI TR-02102. |
+| Backup concept | What each machine saves, when, to which machines, for how long (`keep_daily`, `keep_weekly`, `keep_monthly`), the copy at another place, and how each kind of loss is restored with the page's buttons. |
+| Verfahrensdokumentation | An outline after GoBD Rz. 151 ff. for the parts where tax-relevant documents commonly are (Paperless, Nextcloud). |
+| Machines and parts | Every machine with its kind, system, site and whether its disk is encrypted, and the parts of each. |
+
+On the control page they are under *Settings for every machine*, *Documents for audits*:
+choose the language, then *Download*. In the app they are in the same place, with *Save the
+documents…*. Both give one zip file. From a terminal:
+
+```bash
+kiwi-server compliance ~/kiwi/fleet.yaml --lang en --out ~/audit-documents
+kiwi-server compliance ~/kiwi/fleet.yaml --lang de --zip ~/pruefunterlagen.zip
+```
+
+- **They are drafts.** Every file says so. Your data protection officer, tax advisor or
+  security officer checks them and fills in what the network cannot know: who is
+  responsible, the purpose and legal basis of each activity, contracts, rooms and people.
+  Each blank is marked `_[to be filled in]_` (in German `_[auszufüllen]_`). Nothing in them is
+  legal advice.
+- **They are written from the fleet file.** A machine whose settings changed and that was not
+  applied since is described as the file says. kiwi-server asks no machine for them.
+- **They hold no secret:** no password, key, token, e-mail address or IP address. Of a place
+  at another provider they name the company or its host name only. Before anything is
+  written, each document is compared with every secret value of the network, the generated
+  ones included. A document that would show one is not written at all.
+- **They name the known gaps:** what kiwi-server does not do yet, such as a retention time
+  for its logs, a test of a restore by itself, or an archive that cannot be changed.

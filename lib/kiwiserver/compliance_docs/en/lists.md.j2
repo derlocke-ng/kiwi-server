@@ -1,0 +1,31 @@
+{% import "words.j2" as w %}
+# Machines and parts
+
+{{ w.draft(f) }}
+
+## Machines
+
+| Machine | Name in the network | Kind | System | Site | Disk encrypted |
+|---|---|---|---|---|---|
+{% for m in f.machines %}
+| {{ m.name }} | {{ m.hostname }} | {{ w.kind(m) }} | {{ w.SYSTEM.get(m.system, m.system) }} | {{ w.where(m) }} | {{ w.DISK[m.disk] }} |
+{% endfor %}
+
+## Parts per machine
+
+A part is one service on a machine, named after its module. In brackets its title, as
+kiwi-server shows it.
+
+| Machine | Parts |
+|---|---|
+{% for m in f.machines %}
+| {{ m.name }} | {% for p in m.parts %}`{{ p }}` ({{ f.titles.get(p, p)|cell }}){{ ", " if not loop.last }}{% else %}none{% endfor %} |
+{% endfor %}
+
+## Sites
+
+| Site | Machines | Address of the site |
+|---|---|---|
+{% for s, names in f.sites|dictsort %}
+| {{ w.site(s) }} | {{ names|names("and") }} | {{ w.BLANK }} |
+{% endfor %}

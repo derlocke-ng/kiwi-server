@@ -1,0 +1,111 @@
+{% import "words.j2" as w %}
+# Datensicherungskonzept
+
+{{ w.draft(f) }}
+
+Zwei Dinge werden gesichert: die Daten jeder Maschine, jede Nacht, und das Netzwerk selbst
+(seine Fleet-Datei und seine Schlüssel), nach jeder Änderung.
+
+## Die Daten der Maschinen
+
+| Maschine | Gesicherte Teile | Datenbanken zusätzlich als Dump | Gesichert auf | Jede Nacht um |
+|---|---|---|---|---|
+{% for b in f.backups if b.parts %}
+| {{ b.machine }} | {{ b.parts|join(", ") }} | {{ b.dumped|join(", ") or "keine" }} | {{ ((b.servers|names("und") ~ (" (sich selbst)" if b.itself else "")) or "**keine Sicherungsmaschine**") if b.backed else "**nicht gesichert: kein backup-Teil**" }} | {{ b.at or "–" }} |
+{% else %}
+| Noch keine Maschine hält Daten | | | | |
+{% endfor %}
+
+So geschieht es:
+
+- **restic** sichert die Ordner und Volumes jedes Teils. Ein Teil mit Datenbank wird angehalten,
+  während er gelesen wird, damit die Dateien den Stand eines Augenblicks haben; von einer
+  PostgreSQL-Datenbank wird kurz vorher zusätzlich ein Dump erstellt (`pg_dumpall`).
+- **Verschlüsselt auf der Maschine**, bevor irgendetwas sie verlässt, mit einem Passwort dieser
+  Maschine. Es geht über HTTPS an jede Sicherungsmaschine, und jede hält eine vollständige Kopie.
+- **Nur ergänzt:** eine Maschine kann ihren Sicherungen etwas hinzufügen, aber nichts löschen.
+  Nur der Betreiber entfernt alte Stände: „Prune now“ unter Backups auf der Kontrollseite.
+- **Ein Lauf, der scheitert,** versucht es eine Stunde später erneut, noch dreimal. Eine
+  Sicherung, die überfällig ist, zeigt die Kontrollseite an und meldet sie, wo Meldungen
+  eingerichtet sind.
+
+## Wo sie liegen
+
+| Sicherungsmaschine | Standort | Hält den neuesten Stand von | Kopie an einem anderen Ort |
+|---|---|---|---|
+{% for s in f.stores %}
+| {{ s.machine }} | {{ w.site(s.site) }} | {{ s.kept.daily }} Tagen, {{ s.kept.weekly }} Wochen, {{ s.kept.monthly }} Monaten | {{ ((s.offsite.name or s.offsite.host or w.BLANK) ~ ", jede Nacht um " ~ s.offsite.time ~ ", vor dem Versand noch einmal verschlüsselt (" ~ ("SFTP" if s.offsite.kind == "sftp" else "WebDAV über HTTPS") ~ ")") if s.offsite else "keine" }} |
+{% else %}
+| Keine Maschine hält Sicherungen (Teil backup-server) | | | |
+{% endfor %}
+
+{% set home = f.backups|selectattr("together")|map(attribute="machine")|list %}
+{% set itself = f.backups|selectattr("itself")|map(attribute="machine")|list %}
+{% if itself %}
+**Lücke:** {{ itself|names("und") }} {{ "hält ihre" if itself|length == 1 else "halten ihre" }} Sicherungen nur auf sich selbst. Geht eine solche Maschine verloren, sind ihre Sicherungen darauf mit verloren.
+
+{% endif %}
+Drei Kopien, eine davon an einem anderen Ort (3-2-1):
+{{ "jede Maschine mit Daten hat eine Kopie an einem anderen Standort oder an einem anderen Ort." if not home else "**Lücke:** jede Kopie von " ~ home|names("und") ~ " liegt am selben Standort wie die Maschine. Ein Brand oder ein Diebstahl dort nimmt beide." }}
+
+## Das Netzwerk selbst
+
+- **Eine Kopie des Netzwerks** enthält seine Fleet-Datei und seinen Geheimnisspeicher,
+  verschlüsselt mit age für die Schlüssel des Speichers, und signiert. Der
+  Wiederherstellungsschlüssel öffnet sie.
+- **Liegt auf:** {{ f.netcopy.hosts|names("und") ~ ", nach jeder Änderung; jede hält die neuesten " ~ f.netcopy.keep if f.netcopy.hosts else "den Maschinen, die eingerichtet sind, wenn jemand sie speichert („Save it now“ unter Backups), und dort, wohin eine Kopie geholt wird („Fetch a copy“)" }}.
+- **Die neueste hier vermerkte Kopie:** {{ f.netcopy.last or "keine" }}.
+- **Der Wiederherstellungsschlüssel** öffnet jede Kopie. Bewahren Sie ihn getrennt von den
+  Kopien auf: {{ w.BLANK }}
+
+## Wie lange
+
+- Die Sicherungen halten, was die Einstellungen jeder Sicherungsmaschine sagen (oben). Was auf
+  einer Maschine gelöscht wird, bleibt höchstens so viele Monate in den Sicherungen, dann ist
+  es fort.
+- **Die Sicherungen sind kein Archiv.** Sie halten Monate, nicht die 6, 8 oder 10 Jahre nach
+  § 147 AO, und sie können ausgedünnt werden. Unterlagen, die so lange aufzubewahren sind:
+  {{ w.BLANK }}
+
+## Zweite Maschinen
+
+{% if not f.standbys and not f.ready %}
+Keine. Eine verlorene Maschine kommt aus ihren Sicherungen zurück, sobald sie neu installiert ist.
+{% endif %}
+{% for a, b in f.standbys %}
+- {{ b }} steht für den Master {{ a }} bereit.
+{% endfor %}
+{% for r in f.ready %}
+- {{ r.on }} hält den Teil {{ r.part }} von {{ r.machine }} bereit, eine Minute hinterher. Das ist
+  keine Sicherung: was auf {{ r.machine }} gelöscht wird, ist eine Minute später auch auf {{ r.on }} gelöscht.
+{% endfor %}
+
+## Wiederherstellung
+
+1. **Eine Datei:** zuerst im Dienst selbst. Nextcloud, Immich und die anderen haben eigene
+   Papierkörbe und Versionen.
+2. **Ein Teil, wie er an einem früheren Tag war:** auf der Kontrollseite *Backups*, bei seiner
+   Maschine *Bring something back*, dann die Zeit und *Bring back*. Was der Teil jetzt hat,
+   wird ersetzt. In der App: die Seite der Maschine, ihre Sicherungen.
+3. **Eine Maschine, die verloren ist:** ihre Seite, *This machine is lost or was replaced*:
+   sie unter demselben Namen neu installieren. Sobald sie eingerichtet ist, findet sie sich in
+   ihren Sicherungen und holt ihre Daten von selbst zurück.
+4. **Ein Teil einer verlorenen Maschine, sofort gebraucht:** *Move a part* auf der Seite dieser
+   Maschine, mit *… is dead*. Er kommt aus der neuesten Sicherung; was danach kam, ist verloren.
+5. **Das Netzwerk selbst:** ein neuer Control-Node fragt auf seiner ersten Seite (*I already
+   have a network*); auf einem Computer die App mit *Restore a network from a copy*. Beide
+   brauchen eine Kopie und den Wiederherstellungsschlüssel.
+6. **Ein ganzer Standort:** zuerst das Netzwerk selbst, dann die Maschinen in dieser
+   Reihenfolge: {{ f.order|join(", ") }}. Jede, deren Sicherungen noch da sind, holt ihre Daten
+   von selbst zurück.
+
+*Recovery* auf der Kontrollseite zeigt dasselbe, mit dem, was für jeden Fall fehlt.
+
+## Tests
+
+**Lücke:** kiwi-server testet eine Wiederherstellung noch nicht von selbst. Von Hand
+versuchte Wiederherstellungen:
+
+| Datum | Was wiederhergestellt wurde | Ergebnis | Von |
+|---|---|---|---|
+| {{ w.BLANK }} | | | |

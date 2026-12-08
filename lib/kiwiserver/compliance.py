@@ -1,0 +1,503 @@
+"""Documents for audits (docs/design/compliance.md, proposal 3): drafts of what an audit asks for,
+written from what the fleet knows. `kiwi-server compliance <fleet>`; "Documents for audits" on the
+control page's Settings for every machine and in the app's do the same and give a zip.
+
+Seven files: a note on what they are, the technical and organisational measures (GDPR Art. 32),
+the record of processing (Art. 30), the crypto concept, the backup concept, an outline of a
+Verfahrensdokumentation (GoBD Rz. 151 ff.) and the lists of machines and parts. In German or
+English: one folder of templates per language (compliance_docs/<lang>/), the facts from one place
+(gather). Each file says that it is a draft for the operator's data protection officer, tax
+advisor or security officer, and has blanks for what the network cannot know.
+
+Nothing secret goes in. The facts hold names, kinds, numbers and switches: no password, key,
+token, e-mail address or IP address, and of a place at another provider only its host name.
+Before anything is written, every document is checked against the fleet's secret values
+(leaks): a document that shows one is not written at all.
+
+It reads what is on this computer (the fleet file, its state file) and contacts no machine.
+"""
+import datetime
+import io
+import ipaddress
+import os
+import re
+import urllib.parse
+import zipfile
+
+import jinja2
+
+from . import VERSION, atrest, config, providers, recovery, util
+from .util import KiwiError
+
+LANGS = ("de", "en")
+TEXTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "compliance_docs")
+DOCS = ("readme", "tom", "processing", "crypto", "backup", "procedure", "lists")
+FILES = {
+    "de": {"readme": "00-lies-mich.md", "tom": "01-technische-und-organisatorische-massnahmen.md",
+           "processing": "02-verzeichnis-von-verarbeitungstaetigkeiten.md", "crypto": "03-kryptokonzept.md",
+           "backup": "04-datensicherungskonzept.md", "procedure": "05-verfahrensdokumentation.md",
+           "lists": "06-maschinen-und-teile.md"},
+    "en": {"readme": "00-read-me.md", "tom": "01-technical-and-organisational-measures.md",
+           "processing": "02-record-of-processing.md", "crypto": "03-crypto-concept.md",
+           "backup": "04-backup-concept.md", "procedure": "05-verfahrensdokumentation.md",
+           "lists": "06-machines-and-parts.md"},
+}
+FOLDER = {"de": "pruefunterlagen", "en": "audit-documents"}
+
+# the parts that hold personal data, each an activity of the record of processing (Art. 30);
+# their words are in the templates. "vpn" (a master's VPN and its name lookups) and "control"
+# (the control page) are activities of their own.
+PERSONAL = ("accounts", "cloud", "opencloud", "paperless", "immich", "xmpp", "vault", "git", "firefox-sync",
+            "authenticator", "paste", "nostr-relay", "btcpay")
+# the parts that commonly hold documents the tax office may ask for (GoBD)
+TAX = ("paperless", "cloud", "opencloud", "btcpay")
+# parts whose database is dumped with pg_dumpall before each backup (docs/backups.md)
+DUMPED = ("cloud", "immich", "paperless", "firefox-sync", "btcpay")
+PIHOLE_DAYS = 91            # Pi-hole's own default for its query log (FTL database.maxDBdays)
+NEXTCLOUD_ACTIVITY_DAYS = 365   # Nextcloud's own default (activity_expire_days)
+
+# how people call an exit provider or a resolver gluetun knows by its word
+NAMES = {"mullvad": "Mullvad", "protonvpn": "Proton VPN", "airvpn": "AirVPN", "ivpn": "IVPN",
+         "windscribe": "Windscribe", "nordvpn": "NordVPN", "surfshark": "Surfshark", "expressvpn": "ExpressVPN",
+         "private internet access": "Private Internet Access", "cyberghost": "CyberGhost", "torguard": "TorGuard",
+         "cloudflare": "Cloudflare", "google": "Google", "quad9": "Quad9", "quad9 unfiltered": "Quad9",
+         "libredns": "LibreDNS", "cira family": "CIRA", "opendns": "OpenDNS"}
+# an offsite place by its host name
+PLACES = ((r"(^|\.)sd2dav\.1und1\.de$", "1&1 (SmartDrive)"), (r"(^|\.)your-storagebox\.de$", "Hetzner (Storage Box)"),
+          (r"(^|\.)your-backup\.de$", "Hetzner (Storage Box)"))
+
+# keys in the fleet file whose values must never show up in a document
+_SECRET_KEY = re.compile(r"password|passphrase|secret|token|private_key|preshared_key|(^|_)key$|email|hash", re.I)
+_MAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+# keys whose value is an address that may carry a secret in its path or its user: an ntfy topic, a webhook
+_SECRET_URL = re.compile(r"(^|_)url$|^heartbeat$|webhook", re.I)
+_MIN = 8                    # shorter values are words, not secrets worth a check
+
+
+# ---- the facts --------------------------------------------------------------------------
+def _host_of(url):
+    """The host name of an address, nothing else: no user, no path, no port."""
+    try:
+        return (urllib.parse.urlsplit(str(url or "")).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _is_address(text):
+    try:
+        ipaddress.ip_address(str(text))
+        return True
+    except ValueError:
+        return False
+
+
+def _place_name(url):
+    host = _host_of(url)
+    if not host or _is_address(host):       # an address is not named: the place is a blank to fill in
+        return "", ""
+    for pattern, name in PLACES:
+        if re.search(pattern, host):
+            return name, host
+    return "", host
+
+
+def _named(word):
+    w = str(word or "").strip()
+    return NAMES.get(w.lower(), w)
+
+
+def _site(h, roles):
+    """Where a machine stands: "hoster" for a master at a hoster, else its network.site."""
+    return recovery._place(h, roles)
+
+
+def _disk(h):
+    """encrypted, ram, accepted (plain, accepted by a person) or plain: as the network writes it."""
+    if h.target == "coreos-ram":
+        return "ram"
+    if atrest.written(h):
+        return "encrypted"
+    return "accepted" if atrest.accepted(h) else "plain"
+
+
+def _data_disks(h):
+    try:
+        mounts = config.mounts_of(h.cfg)
+    except KiwiError:
+        return []
+    return [{"at": at, "state": ("encrypted" if enc else "plain") if fmt else "as-found"} for _d, at, fmt, enc in mounts]
+
+
+def _set(h, module):
+    return h.module_settings.get(module) or {}
+
+
+def _kept(h):
+    s = _set(h, "backup-server")
+    out = {}
+    for k, default in (("keep_daily", 7), ("keep_weekly", 4), ("keep_monthly", 6)):
+        try:
+            out[k[5:]] = int(s.get(k) if s.get(k) is not None else default)
+        except (TypeError, ValueError):
+            out[k[5:]] = default
+    return out
+
+
+def _keeps_data(ms, m):
+    try:
+        return recovery.keeps_data(ms.get(m))
+    except (KiwiError, AttributeError, KeyError):
+        return False
+
+
+def gather(fleet, roles, ms, now=None, hosts=None):
+    """What the documents say, from the fleet alone: names, kinds, numbers and switches. `hosts`:
+    the machines with their parts and settings resolved (recovery._resolved), when made already."""
+    from . import cli, control as controlmod, federation, partstandby, sshca, store as storemod
+    now = now if now is not None else datetime.datetime.now()
+    hosts = hosts if hosts is not None else recovery._resolved(fleet, roles, ms)
+    titles = {}
+    for h in hosts.values():
+        for m in h.modules:
+            try:
+                titles[m] = ms.get(m).title or m
+            except (KiwiError, AttributeError, KeyError):
+                titles[m] = m
+
+    def kind(h):
+        if h.standby_of:
+            return "standby"
+        return h.role if h.role in ("master", "node", "bare") else ("node" if h.role.startswith("node") else h.role)
+
+    machines = []
+    for h in sorted(fleet.hosts.values(), key=lambda x: (kind(x) not in ("master", "standby"), x.name)):
+        r = hosts.get(h.name)
+        u = h.updates()
+        unlock = h.cfg.get("unlock") or {}
+        provider = (h.cfg.get("vps") or {}).get("provider")
+        machines.append({
+            "name": h.name, "hostname": h.hostname, "kind": kind(h), "standby_of": h.standby_of or "",
+            "role": h.role, "system": h.target, "site": _site(h, roles),
+            "provider": providers.get(provider).name if provider in providers.PROVIDERS else "",
+            "disk": _disk(h), "data_disks": _data_disks(h),
+            "rings": len(unlock.get("rings") or []), "opens": str(unlock.get("opens") or "by-itself"),
+            "leash": bool(unlock.get("leash")),
+            "parts": list(r.modules) if r is not None else [],
+            "updates": {"enabled": bool(u.get("enabled", True)), "days": list(u.get("days") or []),
+                        "time": str(u.get("time") or ""), "minutes": int(u.get("length_minutes") or 0)},
+            "proxy": bool(r is not None and "reverse-proxy" in r.modules),
+            "public": bool(r is not None and "reverse-proxy" in r.modules and _set(r, "reverse-proxy").get("public")),
+            "hsts": bool(r is not None and "reverse-proxy" in r.modules and _set(r, "reverse-proxy").get("hsts", True) is not False),
+            "ssh_password": bool((h.cfg.get("admin") or {}).get("ssh_password_auth")),
+        })
+    by_name = {m["name"]: m for m in machines}
+    sites = {}
+    for m in machines:
+        sites.setdefault(m["site"], []).append(m["name"])
+
+    # backups: who sends what where, and what the stores keep
+    backups, stores = [], []
+    for h in sorted(hosts.values(), key=lambda x: x.name):
+        keeps = [m for m in h.modules if _keeps_data(ms, m)]
+        if "backup-server" in h.modules:
+            s = _set(h, "backup-server")
+            name, host = _place_name(s.get("offsite_url"))
+            stores.append({"machine": h.name, "site": by_name[h.name]["site"], "kept": _kept(h),
+                           "offsite": {"name": name, "host": host, "time": str(s.get("offsite_time") or "05:30"),
+                                       "kind": "sftp" if str(s.get("offsite_url") or "").startswith("sftp:") else "webdav"}
+                           if s.get("offsite_url") else None})
+        if not keeps and "backup" not in h.modules:
+            continue
+        servers = [x for x in dict.fromkeys(recovery._server_host(fleet, u) for u in recovery._servers(h))] \
+            if "backup" in h.modules else []
+        backups.append({"machine": h.name, "site": by_name[h.name]["site"], "parts": keeps,
+                        "dumped": [m for m in keeps if m in DUMPED], "backed": "backup" in h.modules,
+                        "servers": servers, "elsewhere": [s for s in servers if s in by_name and by_name[s]["site"] != by_name[h.name]["site"]],
+                        "at": str(_set(h, "backup").get("at") or "03:00") if "backup" in h.modules else "",
+                        "restore": str(_set(h, "backup").get("restore") or "auto")})
+    kept_by = {s["machine"]: s for s in stores}
+    for b in backups:
+        months = [kept_by[s]["kept"]["monthly"] for s in b["servers"] if s in kept_by]
+        b["months"] = max(months) if months else None
+        b["offsite"] = list(dict.fromkeys(kept_by[s]["offsite"]["name"] or kept_by[s]["offsite"]["host"] or ""
+                                          for s in b["servers"] if s in kept_by and kept_by[s]["offsite"]))
+        b["together"] = bool(b["backed"] and b["parts"] and b["servers"] and not b["elsewhere"] and not b["offsite"])
+        b["itself"] = bool(b["backed"] and b["servers"] and all(x == b["machine"] for x in b["servers"]))
+
+    # the network's own copy
+    try:
+        state = cli.fleet_state(fleet)
+    except (OSError, ValueError, KiwiError):
+        state = {}
+    rec = state.get("copy") or {}
+    times = [t for t in (rec.get("hosts") or {}).values()] + [x for x in ((rec.get("local") or {}).get("time"),
+                                                                       rec.get("fetched")) if x]
+    b = fleet.defaults.get("backup") or {}
+    st = storemod.Store.for_fleet(fleet.path)
+    store_exists = st.exists()
+    computers = [n for n, _k in st.ways() if n != "recovery"] if store_exists else []
+    copy = {"hosts": [str(x) for x in b.get("hosts") or []], "keep": int(b.get("keep") or 10),
+            "last": datetime.datetime.fromtimestamp(max(times), datetime.timezone.utc).strftime("%Y-%m-%d") if times else "",
+            "store": store_exists, "computers": len(computers), "control": "control" in computers}
+
+    # access
+    masters = [h for h in fleet.masters()]
+    first = hosts.get(masters[0].name) if masters else None
+    groups = []
+    vs = _set(first, "vpn-server") if first is not None else {}
+    for name, g in sorted((vs.get("groups") or {}).items()):
+        if not isinstance(g, dict):
+            continue
+        reach = g.get("reach", ["all"])
+        reach = [str(x) for x in (reach if isinstance(reach, list) else [reach])]
+        groups.append({"name": str(name), "reach": reach, "admin": bool(g.get("admin")),
+                       "peers": g.get("peers", True) is not False, "internet": g.get("internet", True) is not False})
+    accounts = None
+    for h in hosts.values():
+        if "accounts" in h.modules:
+            s = _set(h, "accounts")
+            accounts = {"machine": h.name, "second_factor": bool(s.get("second_factor")), "signup": bool(s.get("signup", True)),
+                        "min_length": int(s.get("password_min_length") or 12)}
+            break
+    signed_in = sorted({m for h in hosts.values() for m in h.modules if _set(h, m).get("accounts_client")})
+    control = None
+    for h in hosts.values():
+        if "control" in h.modules:
+            s = _set(h, "control")
+            control = {"machine": h.name, "hours": controlmod.SESSION_HOURS, "idle": controlmod.SESSION_IDLE_MINUTES,
+                       "min_password": controlmod.MIN_PASSWORD, "status_page": bool(s.get("status_page", True)),
+                       "more": bool(s.get("allow_from"))}
+            break
+    keys = set()
+    for h in fleet.hosts.values():
+        try:
+            keys.update(" ".join(k.split()[:2]) for k in h.ssh_keys())
+        except KiwiError:
+            pass
+    key_kinds = {}
+    for k in keys:                          # how many of each kind; the keys themselves stay out
+        key_kinds[k.split()[0]] = key_kinds.get(k.split()[0], 0) + 1
+
+    # who else takes part: the hosters, the exit, the resolver, the offsite places, Let's Encrypt, messages
+    processors = []
+    for h in masters + [x for x in fleet.hosts.values() if x.standby_of]:
+        m = by_name[h.name]
+        if m["site"] == "hoster":
+            processors.append({"kind": "hoster", "name": m["provider"], "machine": h.name})
+        r = hosts.get(h.name)
+        if r is None or h.standby_of:
+            continue
+        vc = _set(r, "vpn-client")
+        if "vpn-client" in r.modules:
+            p = str(vc.get("vpn_provider") or "custom")
+            processors.append({"kind": "exit", "name": "" if p == "custom" else _named(p), "machine": h.name})
+            processors.append({"kind": "resolver", "name": _named(vc.get("dot_providers") or "cloudflare"), "machine": h.name})
+    for s in stores:
+        if s["offsite"]:
+            processors.append({"kind": "offsite", "name": s["offsite"]["name"], "host": s["offsite"]["host"],
+                               "machine": s["machine"]})
+    if any(m["public"] for m in machines):
+        processors.append({"kind": "acme", "name": "Let's Encrypt (ISRG)", "machine": ", ".join(m["name"] for m in machines if m["public"])})
+    n = fleet.defaults.get("notify") or {}
+    for what, url in (("mail", "smtp://" + str((n.get("mail") or {}).get("host") or "") if (n.get("mail") or {}).get("host") else ""),
+                      ("ntfy", (n.get("ntfy") or {}).get("url")), ("webhook", (n.get("webhook") or {}).get("url")),
+                      ("heartbeat", n.get("heartbeat"))):
+        host = _host_of(url)
+        if host and not _is_address(host):
+            processors.append({"kind": "notify", "name": host, "how": what, "machine": ""})
+    try:
+        partners = sorted(federation.partners(fleet.dir))
+    except KiwiError:
+        partners = []
+
+    # the activities of the record of processing
+    activities = []
+    for h in sorted(hosts.values(), key=lambda x: x.name):
+        for mod in h.modules:
+            if mod not in PERSONAL:
+                continue
+            s = _set(h, mod)
+            kept = []
+            if mod == "xmpp":
+                kept = [("history_days", s.get("history_days", 365)), ("file_days", s.get("file_days", 30))]
+            elif mod == "paste":
+                kept = [("paste_expire", str(s.get("default_expire") or "1week"))]
+            elif mod == "nostr-relay":
+                kept = [("keep_days", s.get("keep_days", 0))]
+            elif mod == "cloud":
+                kept = [("nextcloud_activity", NEXTCLOUD_ACTIVITY_DAYS)]
+            activities.append({"part": mod, "title": titles.get(mod, mod), "machine": h.name, "site": by_name[h.name]["site"],
+                               "kept": kept, "accounts": mod in signed_in, "faces": mod == "immich" and s.get("machine_learning", True) is not False,
+                               "ocr": str(s.get("ocr_language") or "eng") if mod == "paperless" else "",
+                               "backup": next((x for x in backups if x["machine"] == h.name and x["backed"]), None)})
+    for h in masters:
+        r = hosts.get(h.name)
+        if r is not None and "vpn-server" in r.modules:
+            activities.append({"part": "vpn", "title": "VPN", "machine": h.name, "site": by_name[h.name]["site"],
+                               "kept": [("pihole_days", PIHOLE_DAYS)] if "dns" in r.modules else [], "accounts": False,
+                               "faces": False, "ocr": "", "backup": None})
+    if control:
+        activities.append({"part": "control", "title": titles.get("control", "control"), "machine": control["machine"],
+                           "site": by_name[control["machine"]]["site"], "kept": [("audit", None)], "accounts": False,
+                           "faces": False, "ocr": "", "backup": next((x for x in backups if x["machine"] == control["machine"] and x["backed"]), None)})
+
+    # the logs that hold addresses or names of people
+    logs = [{"kind": "journal", "machines": [m["name"] for m in machines]}]
+    for kind_, mod in (("pihole", "dns"), ("nginx", "reverse-proxy"), ("fail2ban", "fail2ban"), ("nextcloud", "cloud"),
+                       ("xmpp", "xmpp")):
+        on = [h.name for h in sorted(hosts.values(), key=lambda x: x.name) if mod in h.modules]
+        if on:
+            logs.append({"kind": kind_, "machines": on})
+    if control:
+        logs.append({"kind": "audit", "machines": [control["machine"]]})
+
+    tls = fleet.defaults.get("tls") or {}
+    return {
+        "date": now.strftime("%Y-%m-%d"), "version": VERSION, "domain": str(fleet.defaults.get("domain") or ""),
+        "machines": machines, "by": by_name, "sites": sites, "titles": titles,
+        "masters": [h.name for h in masters], "standbys": [(h.standby_of, h.name) for h in fleet.hosts.values() if h.standby_of],
+        "ready": [{"machine": a, "part": p, "on": m} for a, p, m in partstandby.links(fleet)],
+        "backups": backups, "stores": stores, "netcopy": copy,
+        "groups": groups, "admin_from_mesh": vs.get("admin_from_mesh", True) is not False if vs else None,
+        "accounts": accounts, "signed_in": signed_in, "control": control,
+        "ssh": {"kinds": key_kinds, "ca": sshca.exists(fleet), "password": [m["name"] for m in machines if m["ssh_password"]]},
+        "tls": {"ca_days": int(tls.get("days") or 3650), "cert_days": int(tls.get("cert_days") or 825),
+                "constraints": bool(tls.get("name_constraints")), "auto": tls.get("auto", True) is not False},
+        "processors": processors, "partners": partners, "activities": activities, "logs": logs,
+        "tax": [a for a in activities if a["part"] in TAX],
+        "onion": sorted(h.name for h in hosts.values() if "onion" in h.modules),
+        "fail2ban": sorted(h.name for h in hosts.values() if "fail2ban" in h.modules),
+        "order": [h.name for h in recovery.rebuild_order(fleet, roles, hosts)],
+        "rings": sorted({r for h in hosts.values() if "tang" in h.modules for r in (_set(h, "tang").get("rings") or {})}),
+        "ring_machines": sorted(h.name for h in hosts.values() if "tang" in h.modules),
+        "ring_plain": sorted(h.name for h in hosts.values() if "tang" in h.modules and by_name[h.name]["disk"] in ("plain", "accepted")),
+    }
+
+
+# ---- the documents ----------------------------------------------------------------------
+def _env(lang):
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(os.path.join(TEXTS, lang)), undefined=jinja2.StrictUndefined,
+                             autoescape=False, trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
+    env.filters["cell"] = lambda v: str(v if v is not None else "").replace("|", "/").replace("\n", " ")
+    env.filters["names"] = lambda items, word=",": _join(items, word)
+    return env
+
+
+def _join(items, last):
+    items = [str(x) for x in items]
+    if len(items) < 2:
+        return "".join(items)
+    return ", ".join(items[:-1]) + " " + last + " " + items[-1]
+
+
+def write(facts, lang):
+    """{file name: Markdown} of every document, in that language."""
+    if lang not in LANGS:
+        raise KiwiError("the documents are written in %s, not %r" % (" or ".join(LANGS), lang))
+    env = _env(lang)
+    out = {}
+    for doc in DOCS:
+        text = env.get_template(doc + ".md.j2").render(f=facts, files=FILES[lang])
+        out[FILES[lang][doc]] = re.sub(r"\n{3,}", "\n\n", text).strip() + "\n"
+    return out
+
+
+def secret_values(fleet, hosts, ms):
+    """{value: where} of everything that must never be in a document: every setting of a secret
+    kind (generated ones too), and every value of the fleet file under a key that names a secret
+    or holds an e-mail address."""
+    out = {}
+
+    def walk(node, path):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if isinstance(v, (str, int)) and not isinstance(v, bool) and _SECRET_KEY.search(str(k)) and len(str(v)) >= _MIN:
+                    out.setdefault(str(v), ".".join(path + [str(k)]))
+                if isinstance(v, str) and _SECRET_URL.search(str(k)):
+                    try:
+                        u = urllib.parse.urlsplit(v)
+                    except ValueError:
+                        continue
+                    for part in (u.path.strip("/"), u.query, u.username or "", u.password or ""):
+                        if len(part) >= _MIN:
+                            out.setdefault(part, ".".join(path + [str(k)]))
+                walk(v, path + [str(k)])
+        elif isinstance(node, list):
+            for i, v in enumerate(node):
+                if isinstance(v, str) and path and _SECRET_KEY.search(path[-1]) and len(v) >= _MIN:
+                    out.setdefault(v, ".".join(path))
+                walk(v, path + [str(i)])
+        elif isinstance(node, str):
+            for mail in _MAIL.findall(node):
+                if len(mail) >= _MIN:
+                    out.setdefault(mail, ".".join(path))
+    walk(fleet.raw, [])
+    for h in hosts.values():
+        for m in h.modules:
+            try:
+                settings = ms.get(m).settings
+            except (KiwiError, AttributeError, KeyError):
+                continue
+            for s in settings:
+                v = (h.module_settings.get(m) or {}).get(s.key)
+                if s.type == "secret" and isinstance(v, str) and len(v) >= _MIN:
+                    out.setdefault(v, "%s.%s.%s" % (h.name, m, s.key))
+    return out
+
+
+def leaks(docs, secrets):
+    """[(file, where the value comes from)] of every secret value a document shows."""
+    return [(name, where) for name, text in sorted(docs.items()) for value, where in secrets.items() if value in text]
+
+
+def make(fleet, roles, ms, lang, now=None):
+    """{file name: Markdown}, checked: a document that would show a secret is never made."""
+    hosts = recovery._resolved(fleet, roles, ms)
+    docs = write(gather(fleet, roles, ms, now, hosts), lang)
+    found = leaks(docs, secret_values(fleet, hosts, ms))
+    if found:
+        raise KiwiError("a document would show a secret (%s in %s): nothing was written. This is a fault of "
+                        "kiwi-server; please report it" % (found[0][1], found[0][0]))
+    return docs
+
+
+def zipped(docs, folder):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, text in sorted(docs.items()):
+            info = zipfile.ZipInfo("%s/%s" % (folder, name), date_time=(2026, 1, 1, 0, 0, 0))
+            info.external_attr = 0o644 << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(info, text.encode())
+    return buf.getvalue()
+
+
+def archive_name(lang, now=None):
+    now = now or datetime.datetime.now()
+    return "%s-%s-%s.zip" % (FOLDER[lang], now.strftime("%Y-%m-%d"), lang)
+
+
+def cmd(args):
+    """`kiwi-server compliance <fleet> [--lang de|en] [--out DIR | --zip FILE]`."""
+    import sys
+    from . import cli
+    fleet, roles, ms = cli.load(args)
+    lang = args.lang or "de"
+    docs = make(fleet, roles, ms, lang)
+    if args.zip:
+        data = zipped(docs, archive_name(lang)[:-4])
+        if args.zip == "-":
+            sys.stdout.buffer.write(data)
+            sys.stdout.flush()
+            return 0
+        util.write_bytes(args.zip, data, 0o644)
+        util.say("%d documents for audits in %s: drafts, for your data protection officer, tax advisor or "
+                 "security officer to check and complete" % (len(docs), util.shown_path(os.path.abspath(args.zip))))
+        return 0
+    out = os.path.abspath(args.out or FOLDER[lang])
+    os.makedirs(out, exist_ok=True)
+    for name, text in docs.items():
+        util.write_text(os.path.join(out, name), text, 0o644)
+    util.say("%d documents for audits in %s: drafts, for your data protection officer, tax advisor or "
+             "security officer to check and complete" % (len(docs), util.shown_path(out)))
+    return 0

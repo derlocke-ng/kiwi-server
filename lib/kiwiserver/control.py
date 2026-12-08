@@ -594,6 +594,27 @@ class Control:
         self.audit(user, "fetched a copy of the network")
         return name, data
 
+    def audit_documents(self, lang, user="admin"):
+        """(file name, bytes) of the documents for audits as a zip (`kiwi-server compliance`,
+        compliance.py), in that language, written from this node's copy of the fleet. Drafts with
+        no secret in them; made in memory, nothing is kept here."""
+        from . import compliance
+        if self.locked():
+            raise KiwiError("the fleet is locked: log in")
+        if lang not in compliance.LANGS:
+            raise KiwiError("the documents are written in %s, not %r" % (" or ".join(compliance.LANGS), lang))
+        argv = list(self.kiwi) + ["compliance", self.fleet_path, "--lang", lang, "--zip", "-"]
+        try:
+            r = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(),
+                               timeout=120)
+        except subprocess.TimeoutExpired:
+            raise KiwiError("writing them took too long")
+        if r.returncode != 0 or not r.stdout.startswith(b"PK"):
+            lines = [x for x in r.stderr.decode(errors="replace").strip().splitlines() if x.strip()]
+            raise KiwiError((lines[-1] if lines else "no answer").replace("error: ", "")[:300])
+        self.audit(user, "wrote the documents for audits", lang=lang)
+        return compliance.archive_name(lang), r.stdout
+
     def _open(self, identity):
         """The store into RAM, then the fleet files beside it; fleet.yaml becomes a link there."""
         self.store.unlock(identity)

@@ -178,7 +178,7 @@ tabs, the same as on the control page:
 | Disk unlock | which machine opens whose disk, and what happens after a power cut |
 | Controllers | the computers that manage the network: add one, a synced folder, the control node; *Sync now* and *Compare with the other copy*; this computer's *Locking*; a lost or stolen computer; SSH certificates |
 | Activity | what was done, by whom |
-| Settings | what every machine takes unless it sets its own |
+| Settings | what every machine takes unless it sets its own; *Documents for audits* (see [Security](security.md#documents-for-audits)) |
 | Module sources | where modules come from besides kiwi-server's own |
 | Help | the documentation, and whether this computer has the tools to make install media |
 

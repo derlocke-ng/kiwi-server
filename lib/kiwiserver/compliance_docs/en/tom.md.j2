@@ -1,0 +1,231 @@
+{% import "words.j2" as w %}
+{% set encrypted = f.machines|selectattr("disk", "in", ["encrypted", "ram"])|list %}
+{% set plain = f.machines|rejectattr("disk", "in", ["encrypted", "ram"])|list %}
+{% set hsts_off = f.machines|selectattr("proxy")|rejectattr("hsts")|list %}
+# Technical and organisational measures (GDPR Art. 32)
+
+{{ w.draft(f) }}
+
+| | |
+|---|---|
+| Controller | {{ w.BLANK }} |
+| Data protection officer | {{ w.BLANK }} |
+| Valid from | {{ w.BLANK }} |
+| Checked and signed by | {{ w.BLANK }} |
+
+## 1. What this covers
+
+The network `{{ f.domain }}` has {{ f.machines|length }} machines. They stand at these sites:
+{{ f.sites.keys()|map("replace", "hoster", "a hoster")|list|names("and") }}. The machines and their parts are listed in
+{{ files.lists }}, the processing activities in {{ files.processing }}.
+
+## 2. Encryption (Art. 32(1)(a))
+
+### Data at rest
+
+kiwi-server encrypts the system disk of every machine with LUKS2, unless a person chose
+otherwise for that machine. No password or key goes to a machine whose disk is not
+encrypted: kiwi-server refuses it, unless a person accepted that disk for that machine.
+{{ encrypted|length }} of {{ f.machines|length }} machines are written with an encrypted disk or keep nothing on a disk.
+
+| Machine | Disk encrypted | Opened at start by | Data disks |
+|---|---|---|---|
+{% for m in f.machines %}
+| {{ m.name }} | {{ w.DISK[m.disk] }} | {{ w.opens(m) }} | {{ w.disks(m) }} |
+{% endfor %}
+
+{% if plain %}
+**Not encrypted:** {{ plain|map(attribute="name")|list|names("and") }}. Reason and measures instead: {{ w.BLANK }}
+{% endif %}
+
+The network's own secrets (the passwords in its fleet file, the keys of its machines, its
+certificate authority) {% if f.netcopy.store %}are kept in an encrypted store (age). It opens with the recovery key and with the
+keys of {{ f.netcopy.computers }} computer{{ "s" if f.netcopy.computers != 1 }} that manage the network.{% else %}are plain files in the network's folder on the computer that manages it. **Gap:** move them into the encrypted store (the app: Protect).{% endif %}
+
+
+Backups and copies of the network are encrypted before they leave a machine; see
+{{ files.backup }}. The algorithms are in {{ files.crypto }}.
+
+### Data in transit
+
+- **Between machines and devices:** WireGuard. Every node and every device of the network
+  reaches the others through these encrypted tunnels (the mesh).
+- **Web pages:** HTTPS (TLS 1.2 and 1.3) by nginx on every machine with web pages.
+  Certificates come from the network's own certificate authority for names in the network,
+  and from Let's Encrypt for public names. HSTS (browsers use HTTPS only): {{ "on" if not hsts_off else "on, except on " ~ hsts_off|map(attribute="name")|list|names("and") }}.
+- **Backups:** encrypted on the machine, then sent over HTTPS to the backup machines.
+- **The way to the Internet:** the master sends the network's traffic through the exit
+  provider's WireGuard tunnel; name lookups leave by DNS over TLS.
+- **Administration:** SSH with keys; the machines' host keys are pinned.
+- **The machines' reports** to the control node: HTTPS with the network's certificates,
+  each report signed.
+{% if f.onion %}
+- **Hidden services (Tor)** on {{ f.onion|names("and") }}: Tor's own encryption, through the VPN to the master.
+{% endif %}
+
+## 3. Confidentiality: who reaches what
+
+### Access to the network
+
+- Only the master{{ "s" if f.masters|length > 1 }} ({{ f.masters|names("and") or w.BLANK }}) can be reached from the Internet.
+  Everything else answers the VPN only, unless a part has a public name.
+{% if f.groups %}
+- Devices on the VPN are in groups. Each group reaches only what is set for it:
+
+| Group | Reaches | Admin pages | Other devices of the group | Internet |
+|---|---|---|---|---|
+{% for g in f.groups %}
+| {{ g.name }} | {{ w.reach(g) }} | {{ "yes" if g.admin else "no" }} | {{ "yes" if g.peers else "no" }} | {{ "yes" if g.internet else "no" }} |
+{% endfor %}
+
+- The VPN server's and Pi-hole's own pages on the master: {{ "for every device on the VPN" if f.admin_from_mesh else "only for groups with admin pages" }}.
+{% endif %}
+{% if f.partners %}
+- Linked networks ({{ f.partners|names("and") }}) reach only what is shared with them (Access rules).
+{% endif %}
+
+### Logins to the services
+
+{% if f.accounts %}
+- People sign in with one account (Kanidm), on {{ f.accounts.machine }}. A second factor (a passkey,
+  or a code from an authenticator app) is {{ "required" if f.accounts.second_factor else "not required; people may add one" }}.
+  A password has at least {{ f.accounts.min_length }} characters.
+- New accounts: {{ "with an invite code, or a request that someone accepts" if f.accounts.signup else "made only by the people who run the network" }}.
+- Parts that sign people in with these accounts: {{ f.signed_in|names("and") or "none yet" }}. The others keep their own accounts.
+{% else %}
+- The network has no accounts part: each service keeps its own accounts. How they are given and taken away: {{ w.BLANK }}
+{% endif %}
+
+### Running the network
+
+{% if f.control %}
+- **The control page** on {{ f.control.machine }} answers the VPN only{{ " and one more network set in its settings" if f.control.more }}.
+  A login lasts {{ f.control.hours }} hours at most and ends after {{ f.control.idle }} minutes unused; the password has
+  at least {{ f.control.min_password }} characters. What is done there is written to its audit log, with the time.
+- **Gap:** the control page has one password for everyone who manages the network, without a
+  second factor, and its audit log can be changed by whoever runs that machine.
+{% endif %}
+- **Computers that manage the network** open its secret store each with a key of its own. A
+  lost one is removed on the control page (Controllers) or in the app; then its keys are replaced.
+- **SSH** to the machines: with keys only{{ "" if not f.ssh.password else ", except " ~ f.ssh.password|names("and") ~ " (password logins on)" }}.
+  Admin keys: {% for k, n in f.ssh.kinds|dictsort %}{{ n }} × {{ k }}{{ ", " if not loop.last }}{% else %}none{% endfor %}.
+{% if f.ssh.ca %}
+  An SSH certificate authority signs the machines' host keys.
+{% endif %}
+{% if f.fail2ban %}
+  fail2ban bans addresses that keep failing to log in, on {{ f.fail2ban|names("and") }}.
+{% endif %}
+- People with admin rights, and how they are chosen: {{ w.BLANK }}
+
+### Separation
+
+- Each part runs in its own containers. Each machine's backups are in a repository of their
+  own, with their own password: a machine reaches only its own.
+- Separation of data of different purposes or clients: {{ w.BLANK }}
+
+## 4. Integrity
+
+- **Backups only grow:** a machine can add to its backups but cannot delete them. Only the
+  operator removes old ones ("Prune now").
+- **Copies of the network are signed** with a key from the recovery key; a copy that is not
+  the network's own is refused.
+- **The machines' reports are signed**, each machine with its own key. A machine takes no
+  orders from the answer.
+- **Changes to the network** are changes to its fleet file. {{ "The control page writes who did what in its audit log." if f.control else "" }}
+- What the services themselves record about changes (input control): {{ w.BLANK }}
+
+## 5. Availability and resilience (Art. 32(1)(b))
+
+{% set withdata = f.backups|selectattr("parts")|list %}
+{% set without = withdata|rejectattr("backed")|list %}
+- **Backups:** {{ withdata|length - without|length }} of {{ withdata|length }} machines with data save it every night; details in {{ files.backup }}.
+{% if without %}
+  **Gap:** {{ without|map(attribute="machine")|list|names("and") }} keep{{ "s" if without|length == 1 }} data without a backup.
+{% endif %}
+{% for s in f.stores if s.offsite %}
+- **A copy at another place:** {{ s.machine }} copies every backup it keeps to {{ s.offsite.name or s.offsite.host }}, every night.
+{% endfor %}
+{% if f.standbys %}
+- **Standby machines** for the master: {% for a, b in f.standbys %}{{ b }} for {{ a }}{{ ", " if not loop.last }}{% endfor %}.
+{% endif %}
+{% if f.masters|length > 1 %}
+- **Two masters** in use ({{ f.masters|names("and") }}): each device and machine has a place on each.
+{% endif %}
+{% if f.ready %}
+- **Parts kept ready** on a second machine: {% for r in f.ready %}{{ r.part }} of {{ r.machine }} on {{ r.on }}{{ ", " if not loop.last }}{% endfor %}.
+{% endif %}
+{% if f.ring_machines %}
+- **Disks open by themselves** after a power cut through the rings on {{ f.ring_machines|names("and") }}.
+{% endif %}
+{% if f.control %}
+- **Watched:** the control node checks every machine every ten minutes and sends messages
+  when something is wrong.
+{% endif %}
+- Power, cooling and the internet line at each site: {{ w.BLANK }}
+
+## 6. Restore in time (Art. 32(1)(c))
+
+How each kind of loss is restored is in {{ files.backup }}, section *Restore*. A part, a
+machine and the network itself come back from the page's buttons and the app.
+Restore times the operator commits to: {{ w.BLANK }}
+
+## 7. Regular testing (Art. 32(1)(d))
+
+- The control page's *Recovery* says whether the backups, the copies of the network and the
+  rings would bring the network back, and what is missing. It reads the network's files only.
+- **Gap:** kiwi-server does not test a restore by itself yet.
+
+| Date | What was tested | Result | By |
+|---|---|---|---|
+| {{ w.BLANK }} | | | |
+
+## 8. Updates
+
+| Machine | System | How it updates | Restarts in |
+|---|---|---|---|
+{% for m in f.machines %}
+| {{ m.name }} | {{ w.SYSTEM.get(m.system, m.system) }} | {{ w.UPDATES.get(m.system, w.BLANK) }} | {{ w.window(m) }} |
+{% endfor %}
+
+The parts run as containers whose images kiwi-server pins by version. They change with a new
+version of kiwi-server, which the machines take over by themselves.
+
+## 9. Logging
+
+| Log | On | What it holds | Kept |
+|---|---|---|---|
+{% for l in f.logs %}
+{% if l.kind == "journal" %}
+| The system journal (journald) | every machine | services, logins, errors | as journald limits it by size; kiwi-server sets no limit |
+{% elif l.kind == "pihole" %}
+| Pi-hole's query log | {{ l.machines|names("and") }} | the names each device looks up, with its address | 91 days (Pi-hole's default) |
+{% elif l.kind == "nginx" %}
+| nginx's access log | {{ l.machines|names("and") }} | the requests to the web pages, with addresses | rotated by size, not by days |
+{% elif l.kind == "fail2ban" %}
+| fail2ban | {{ l.machines|names("and") }} | addresses that were banned | as fail2ban keeps them |
+{% elif l.kind == "nextcloud" %}
+| Nextcloud's activity list | {{ l.machines|names("and") }} | what each user did to which file | 365 days (Nextcloud's default) |
+{% elif l.kind == "xmpp" %}
+| Jabber's message history | {{ l.machines|names("and") }} | messages, for new devices | as its settings say |
+{% elif l.kind == "audit" %}
+| The control page's audit log | {{ l.machines|names("and") }} | who did what on the page, when | until someone deletes it |
+{% endif %}
+{% endfor %}
+
+**Gap:** kiwi-server sets no retention of its own for these logs yet. How long each is kept:
+{{ w.OPEN }}
+
+## 10. Organisational measures
+
+| Measure | How it is done |
+|---|---|
+{% for s, names in f.sites|dictsort %}
+| Physical access, {{ w.site(s) }} ({{ names|names("and") }}) | {{ w.BLANK }} |
+{% endfor %}
+| Who may administer the network, and how that is decided | {{ w.BLANK }} |
+| Confidentiality and training of these people | {{ w.BLANK }} |
+| Contracts with processors (Art. 28), see {{ files.processing }} | {{ w.BLANK }} |
+| Handling a data breach: who notices, who reports within 72 hours (Art. 33) | {{ w.BLANK }} |
+| Deleting data at the end of its period, and of people who leave | {{ w.BLANK }} |
+| Where the recovery key is kept, and who can reach it | {{ w.BLANK }} |
+| Review of this document: how often, by whom | {{ w.BLANK }} |

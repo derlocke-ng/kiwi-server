@@ -1,0 +1,44 @@
+{% import "words.j2" as w %}
+# Prüfunterlagen
+
+{{ w.draft(f) }}
+
+Diese Dateien beschreiben das Netzwerk mit der Domain `{{ f.domain }}`, wie kiwi-server es am
+{{ f.date }} sieht: {{ f.machines|length }} Maschinen an {{ f.sites|length }} Standort{{ "en" if f.sites|length != 1 }}.
+
+| Datei | Was sie ist | Wer sie prüft |
+|---|---|---|
+| {{ files.tom }} | Die technischen und organisatorischen Maßnahmen (Art. 32 DSGVO) | Datenschutzbeauftragte, IT-Sicherheitsbeauftragte |
+| {{ files.processing }} | Das Verzeichnis von Verarbeitungstätigkeiten (Art. 30 DSGVO): eine Tätigkeit je Teil mit personenbezogenen Daten | Datenschutzbeauftragte |
+| {{ files.crypto }} | Das Kryptokonzept: die verwendeten Verfahren, mit Hinweisen zur BSI TR-02102 | IT-Sicherheitsbeauftragte |
+| {{ files.backup }} | Das Datensicherungskonzept: was gesichert wird, wann, wo, wie lange, und wie es zurückkommt | IT-Sicherheitsbeauftragte |
+| {{ files.procedure }} | Eine Gliederung der Verfahrensdokumentation (GoBD Rz. 151 ff.) für die Teile mit steuerlich relevanten Unterlagen | Steuerberatung |
+| {{ files.lists }} | Die Maschinen und ihre Teile | alle |
+
+## Was diese Dokumente sind
+
+- **Entwürfe.** kiwi-server schreibt, was die Fleet-Datei des Netzwerks sagt. Eine Maschine,
+  deren Einstellungen sich geändert haben und die seitdem nicht angewendet wurde, ist so
+  beschrieben, wie die Datei es sagt, nicht wie sie läuft.
+- **Ohne Geheimnisse.** Sie enthalten kein Passwort, keinen Schlüssel, kein Token, keine
+  E-Mail-Adresse und keine IP-Adresse. Von einem Anbieter nennen sie die Firma oder ihren
+  Hostnamen.
+- **Mit Lücken.** Was das Netzwerk nicht wissen kann, bleibt frei: wer verantwortlich ist,
+  wozu Daten verarbeitet werden, Verträge, Räume, Personen. Jede Lücke ist mit {{ w.BLANK }}
+  markiert.
+- **Keine Rechtsberatung.** Ob die Maßnahmen für Ihren Fall reichen, entscheiden Menschen:
+  Ihr Datenschutzbeauftragter, eine Rechtsanwältin, Ihre Steuerberatung.
+- **Nach einer Änderung neu geschrieben.** Sie zeigen das Netzwerk, wie es am Tag des
+  Schreibens ist. Bewahren Sie jede geprüfte und unterschriebene Fassung auf.
+
+Einige Wörter des Netzwerks, die in allen Dateien vorkommen:
+
+- **Master:** die einzige Maschine, die aus dem Internet erreichbar ist. Sie betreibt den
+  VPN-Server.
+- **Node:** eine Maschine zu Hause oder im Büro, die Dienste betreibt.
+- **Teil:** ein Dienst auf einer Maschine, etwa `cloud` (Nextcloud) oder `paperless`.
+- **Standort:** wo Maschinen stehen: ein Zuhause, ein Büro, ein Hoster.
+- **Ring:** ein kleiner Server (Tang) auf einer anderen Maschine, der die verschlüsselte
+  Festplatte einer Maschine beim Start öffnet.
+
+Was kiwi-server noch nicht tut, steht dort, wo es zählt, markiert mit **Lücke** oder unter *Bekannte Lücken*.

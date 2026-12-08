@@ -331,7 +331,7 @@ class Doc:
         if host is None:
             return self.data["defaults"]
         if host not in self.data["hosts"]:
-            raise KiwiError("no such machine: %s" % host)
+            raise util.NamedError("no-such-machine", "no such machine: %s" % host)
         if not isinstance(self.data["hosts"][host], dict):
             self.data["hosts"][host] = {}
         return self.data["hosts"][host]

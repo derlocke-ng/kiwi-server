@@ -6,6 +6,8 @@
   Secure Boot certificate (`sudo fwupdmgr …`, seen on core1's page in the lab, 8 Dec 2026), failed units and a
   service that keeps stopping (`kiwi-server service FLEET MACHINE NAME logs`). They name the place instead;
   a test keeps every hint free of commands.
+- **kiwi-modules 0.154.0 vendored**: a part whose copy holds no bytes (a Pastebin nobody used yet) gets
+  *untested* from the weekly restore test, with the reason, not *failed* (lab, 8 Dec 2026).
 - **Two masters: a warning for a control node on one of them only** (docs/design/two-masters.md). In the lab the
   control node ran vpn-client, so it had a place on the first master only; a desktop whose tunnel to that master
   did not start could not reach it for a corrected profile. With two masters in use, a machine with the control
@@ -59,6 +61,15 @@
   PART@MACHINE,…]`, `POST /api/accounts/where`, `POST /api/accounts {op: erase}`. Not tried on a real machine yet;
   *Download their data* (Art. 15/20) is not built. *Delete* stays as it was.
 
+- **Errors with names** (the review of 1 Dec 2026, item 7). The app and the control page told errors apart
+  by searching their sentences, and a reworded message broke a feature without a failing test. An error they
+  act on now has a name beside its sentence (`util.NamedError`, e.g. `store-locked`, `changed-both-sides`,
+  `host-key-changed`), and so do the few outcomes the app acts on (`set-up-in-a-minute`, `sign-in-page`).
+  With `KIWI_NAMES=1`, which the app sets, kiwi-server adds a line `kiwi-error: NAME` (or `kiwi-note: NAME`)
+  on stderr; the app decides by it and does not show it. In a terminal nothing changes. The sentence still
+  counts beside the name (an older kiwi-server gives none), so every earlier decision stays. The resident
+  agent gives the name lines only to an app that asks for them. `tests/test_names.py` makes every name the
+  app and the page use happen.
 - **A TLS profile after BSI TR-02102-2** (kiwi-modules, with its next release; `docs/security.md`, TLS):
   `reverse-proxy.tls_profile: bsi` takes AES-GCM only, the curves the guideline lists after P-256 and P-384
   combined with ML-KEM, and RSA-PSS or ECDSA signatures, for every site of the machine. The default

@@ -10,7 +10,8 @@ change) still runs as a command of its own, as before.
     kiwi-server agent [--parent PID]
 
 It listens on a socket only its user may open ($XDG_RUNTIME_DIR/kiwi-server-agent.sock); one
-JSON line in, {"argv": [...]} or {"forget": true}, one JSON line out, {"rc", "out", "err"}. It ends
+JSON line in, {"argv": [...]} or {"forget": true}, one JSON line out, {"rc", "out", "err"}; with
+"names": true in the question, err keeps the lines with names (util.tell, KIWI_NAMES). It ends
 when the app it came with ends (--parent), or after half an hour without a question.
 """
 import contextlib
@@ -22,7 +23,7 @@ import sys
 import threading
 import time
 
-from . import VERSION
+from . import VERSION, util
 
 READS = {("list",), ("logins",), ("version",), ("names",), ("validate",), ("secrets", "status"), ("sources", "list")}
 IDLE = 1800
@@ -78,10 +79,12 @@ class Agent:
         key = tuple(argv)
         stamp = _stamp(argv) if argv[0] == "list" else None
         if stamp and key in self.cache and self.cache[key][0] == stamp:
-            return self.cache[key][1]
+            return self.cache[key][1] if request.get("names") else self.without_names(self.cache[key][1])
         with self.lock:                 # the CLI keeps a little state in its modules: one at a time
             out, err = io.StringIO(), io.StringIO()
             cwd = os.getcwd()
+            asked = os.environ.get(util.NAMES_ASKED)
+            os.environ[util.NAMES_ASKED] = "1"          # its names, kept; given only to who asks for them
             try:
                 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                     try:
@@ -90,10 +93,20 @@ class Agent:
                         rc = e.code if isinstance(e.code, int) else 1
             finally:
                 os.chdir(cwd)
+                if asked is None:
+                    os.environ.pop(util.NAMES_ASKED, None)
+                else:
+                    os.environ[util.NAMES_ASKED] = asked
         result = {"rc": rc, "out": out.getvalue(), "err": err.getvalue()}
         if stamp and rc == 0:
             self.cache[key] = (_stamp(argv), result)
-        return result
+        return result if request.get("names") else self.without_names(result)
+
+    @staticmethod
+    def without_names(result):
+        """The answer without the lines with names: an app that did not ask for them (an older one, on
+        the same socket) would show "kiwi-error: store-locked" as what went wrong."""
+        return dict(result, err=str(util.said(result["err"])))
 
 
 def serve(parent=None):

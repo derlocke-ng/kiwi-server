@@ -226,7 +226,7 @@ def load(path):
     from . import names as namesmod, roles as rolesmod, sources as sourcesmod, store as storemod
     st = storemod.Store.for_fleet(path)
     if st.locked() and not os.environ.get("KIWI_SECRETS_DIR"):
-        raise KiwiError("the secret store is locked: open it first")
+        raise util.NamedError("store-locked", "the secret store is locked: open it first")
     fleet = config.Fleet.load(path)
     fleet.make_seed = False
     extra = []

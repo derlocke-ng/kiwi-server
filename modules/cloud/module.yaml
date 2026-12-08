@@ -127,7 +127,7 @@ backup:
 fail2ban:
   - name: cloud
     container: nextcloud-aio-nextcloud
-    file: /mnt/ncdata/nextcloud.log
+    file: /var/www/html/data/nextcloud.log     # AIO sets logfile there (its entrypoint), not in the data folder
     match: "Login failed"
     failregex: '"remoteAddr":"<HOST>".*"message":"Login failed'
 

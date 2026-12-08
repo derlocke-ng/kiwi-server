@@ -294,3 +294,45 @@ them on the machine that runs them.
     to the key. In the app: SSH certificates… in the menu.
   - `admin.ssh_keys` keep working beside it; the unlock at boot keeps its own
     key.
+
+## Vulnerabilities, fixes and the SBOM
+
+This part is about kiwi-server itself: how to report a security problem in it,
+which versions get fixes, and what each release tells you about its parts.
+
+### Report a vulnerability
+
+Report it privately, never in a public issue. The
+[security policy](https://github.com/derlocke-ng/kiwi-server/blob/main/SECURITY.md)
+says how, and how fast you get an answer.
+
+### Which versions get security fixes
+
+Only the newest release. A fix comes as a new release, so update to it. The
+control image `ghcr.io/derlocke-ng/kiwi-server-control:2` is rebuilt with every
+change to kiwi-server's code on `main`, so it has the newest fixes of
+kiwi-server.
+
+### The SBOM of a release
+
+An SBOM (software bill of materials) lists every component a piece of software
+is made of, with its version. You need it to see whether a newly published
+vulnerability affects you. Each release has two SBOMs attached, as CycloneDX
+JSON files that Syft makes:
+
+| File | What it lists |
+|---|---|
+| `kiwi-server-<version>.cdx.json` | the source tree at the release tag, with the kiwi-modules, kiwi-stack and kiwi-template releases it carries |
+| `kiwi-server-control-<version>.cdx.json` | the control image of that version: its Fedora packages and Python packages |
+
+They are made by the workflow `.github/workflows/sbom.yml`, after the release's
+control image is pushed.
+
+### Scans of the control image
+
+Trivy, a vulnerability scanner, checks the control image for known
+vulnerabilities once a week and after each release. It only reports: a finding
+does not stop a release. The findings with a medium, high or critical severity
+are in the repository's **Security** tab, under code scanning. The run's
+summary lists the high and critical ones. The workflow is
+`.github/workflows/image-scan.yml`.

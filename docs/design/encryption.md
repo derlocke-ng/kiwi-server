@@ -113,7 +113,7 @@ Tang server `away` (port 7501) when there is a first machine at home; that machi
 it: a master is usually rented and holds nothing that unlocks the home's disks unless its owner
 wants that. Without it the first machine at home is unlocked with its LUKS password.) On the master
 the Tang server runs in the VPN server's namespace, which publishes its port behind the gate of the
-Tang port forward: only the addresses the machines' VPN peers last connected from get through, so
+Tang port forward: only the addresses the machines last connected to the VPN from get through, so
 the home's own address does and a machine carried elsewhere does not. A RAM master keeps the Tang
 server's Tang keys with the network data (`targets/ram.py`, KEPT). A standby master serves no Tang
 server. Tried on kiwi2: crumble serves it, damson (a Debian VM at home) is unlocked by it after a

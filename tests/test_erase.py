@@ -252,7 +252,7 @@ class TestErase(unittest.TestCase):
         # the sign-up page forgets the request with the person's words; the others' stay, and Jabber's too (kept)
         self.assertEqual(self.requests("kn-signup"), ["emil"])
         self.assertEqual(self.requests("kn-xmpp-join"), ["dora"])
-        self.assertIn("Paperless on lychee: kept (retention duty)", said)
+        self.assertIn("Documents (Paperless) on lychee: kept (retention duty)", said)
         self.assertIn("XMPP (jabber.lychee.kiwi) on lychee: kept (a user of its own with the same name)", said)
         self.assertNotIn("made-up words", json.dumps(got) + " ".join(said))          # nothing of the person but the name
 
@@ -393,7 +393,7 @@ class TestErase(unittest.TestCase):
         got = self.erase(said=said)
         self.assertIn("signup@lychee", got["erased"])
         self.assertNotIn("accounts@lychee", got["erased"])
-        self.assertIn("Accounts on lychee: no account dora (deleted before)", said)
+        self.assertIn("Accounts (Kanidm) on lychee: no account dora (deleted before)", said)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "deleted")))     # no account to delete
         self.parts.update(cloud={}, paperless={}, immich={}, git={}, xmpp={})
         self.signup = {"kn-signup": [], "kn-xmpp-join": []}

@@ -42,8 +42,8 @@ A script and a systemd timer, as on the machines. Nothing listens on the desktop
 
 A pentest system is a desktop in a VPN group of its own (Access rules): out to the Internet, and
 nothing at home except what is allowed for it. Its disk is never unlocked automatically: no switch
-Tang server, its LUKS password only. A lost SSD: **Remove** on the control page takes its VPN peer
-and its signing key away.
+Tang server, its LUKS password only. A lost SSD: **Remove** on the control page takes it off the VPN
+and takes its signing key away.
 
 ## On the control page and in Kiwi Server
 

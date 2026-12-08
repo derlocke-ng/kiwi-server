@@ -4110,7 +4110,7 @@ class Control:
             try:
                 data = json.loads(r.stdout)
                 from . import health as healthmod
-                healthmod.register(data.get("pages"))      # the modules' own names of their pages
+                healthmod.register(data.get("pages"))      # what each site is called, from its module
             except ValueError:
                 return None
             self._put(path, r.stdout)

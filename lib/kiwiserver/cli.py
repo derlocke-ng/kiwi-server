@@ -1564,7 +1564,8 @@ def cmd_list(args):
     rows = []
     r = Renderer(fleet, roles, out_dir, None, ms)
     domain, master_ip, mesh, _mtu = fleet_facts(fleet, roles, ms, r)
-    healthmod.register({k: v for m in r.ms.modules.values() for k, v in (getattr(m, "pages", None) or {}).items()})
+    pages = healthmod.sites_of(r.ms)       # what each site is called, from its module (and a source's modules)
+    healthmod.register(pages)
     r.scan()                        # the fleet-wide facts the rows below read
     masters = masters_seen(fleet)   # two masters in use: each with its range (docs/design/two-masters.md)
     own_ip = {x["name"]: x["address"] for x in masters} if len(masters) > 1 else {}
@@ -1644,9 +1645,10 @@ def cmd_list(args):
                           # machines with changes not applied yet (what the network says for them is another now),
                           # and the ones this release has only newer steps for (Update everything brings them)
                           "changed": changed, "newer_release": newer,
-                          # the modules' own names of their pages, and the modules that sign people in
-                          # with the network's accounts beyond the built-in ones (module.yaml)
-                          "pages": {k: v for m in r.ms.modules.values() for k, v in (getattr(m, "pages", None) or {}).items()},
+                          # what each site is called (its module's title, or its module's own `pages:`),
+                          # and the modules that sign people in with the network's accounts beyond the
+                          # built-in ones (module.yaml)
+                          "pages": pages,
                           "connectable": sorted({(m.name, m.accounts["label"]) for m in r.ms.modules.values()
                                                  if getattr(m, "accounts", None) and m.name not in CONNECTABLE}),
                           # modules beyond the built-in ones, and which source each came from

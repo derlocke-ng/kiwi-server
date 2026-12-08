@@ -14,8 +14,8 @@
 #   two-masters-lab.sh phone-check     a name from there with both on, A's VPN server stopped, then B's
 #   two-masters-lab.sh phone-back      A's VPN server started again: how long until A's range answers again
 #   two-masters-lab.sh phone-off       the namespace gone
-#   two-masters-lab.sh desk-exit [reset]  desk1 sending everything through the VPN: A's VPN server stopped, its
-#                                      Internet moves to B by itself; A started, it comes back (agent 16)
+#   two-masters-lab.sh desk-exit [reset]  desk1 sending everything through the VPN: its exit's VPN server stopped, its
+#                                      Internet moves to the other master by itself; started again, it comes back (EXIT=, EXIT_VPN=: the exit)
 #   (master-b, node and desktop are the hand-made proof; since step 2 of the design, gateb is a master of the lab
 #   network, deb2 runs the mesh part and desk1's agent makes the second connection: only `check` is needed)
 #
@@ -155,7 +155,9 @@ echo "A started again: pastebin.lab -> $a, HTTP $c after $(( $(date +%s) - t0 ))
 PROBE
     ;;
 desk-exit)
-    look() { desk 'printf "%s %s %s\n" "$(ip route get 1.1.1.1 | grep -o "dev [a-z0-9-]*" | cut -c5-)" "$(ping -c 2 -W 2 1.1.1.1 >/dev/null 2>&1 && echo ok || echo none)" "$(sudo ping -c 1 -W 2 -I kiwi-lab 10.59.0.1 >/dev/null 2>&1 && echo up || echo down)"' 2>/dev/null; }
+    # the exit: A by default; a group's exit on B (walks/group-exit.py): EXIT=192.168.122.251 EXIT_VPN=10.60.0.1
+    ex=${EXIT:-192.168.122.250} exv=${EXIT_VPN:-10.59.0.1}
+    look() { desk "printf '%s %s %s\\n' \"\$(ip route get 1.1.1.1 | grep -o 'dev [a-z0-9-]*' | cut -c5-)\" \"\$(ping -c 2 -W 2 1.1.1.1 >/dev/null 2>&1 && echo ok || echo none)\" \"\$(sudo ping -c 1 -W 2 -I kiwi-lab $exv >/dev/null 2>&1 && echo up || echo down)\"" 2>/dev/null; }
     wait_for() {    # WANT (a pattern of "DEVICE PING A") SECONDS: how long until it is so
         local t0=$SECONDS r
         # shellcheck disable=SC2254   # WANT is a pattern on purpose
@@ -167,11 +169,11 @@ desk-exit)
     fi
     say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
     say "before: $(wait_for 'kiwi-lab ok up' 180)"
-    bash "$here/engine-lab.sh" on 192.168.122.250 'sudo systemctl stop km-vpn-server.service' >/dev/null 2>&1 || true
-    say "A's VPN server stopped: $(wait_for 'kiwi-lab-b ok *' 240)"
+    bash "$here/engine-lab.sh" on "$ex" 'sudo systemctl stop km-vpn-server.service' >/dev/null 2>&1 || true
+    say "the exit's VPN server stopped: $(wait_for 'kiwi-lab-b ok *' 240)"
     sleep 30
-    bash "$here/engine-lab.sh" on 192.168.122.250 'sudo systemctl start km-vpn-server.service' >/dev/null 2>&1 || true
-    say "A's VPN server started: $(wait_for 'kiwi-lab ok up' 300)" ;;
+    bash "$here/engine-lab.sh" on "$ex" 'sudo systemctl start km-vpn-server.service' >/dev/null 2>&1 || true
+    say "the exit's VPN server started: $(wait_for 'kiwi-lab ok up' 300)" ;;
 phone-off)
     bash "$here/engine-lab.sh" on "$CTL" 'sudo ip netns del ph 2>/dev/null; echo gone' ;;
 *) sed -n '2,19p' "$0"; exit 2 ;;

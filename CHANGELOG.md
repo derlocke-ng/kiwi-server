@@ -49,6 +49,48 @@
   desktop's ⋮ sit at the bar's right end. Pages change without a flash where the browser can (view transitions),
   the menu keeps where it was scrolled to, and a long page no longer shifts the content sideways. Without JavaScript
   every part works as a plain page.
+- **More of the page for Kiwi (the Android app), as JSON on the page's own functions.** `GET /api/store` says what
+  *Rekey to hybrid* would do (`can`, `why`, `join_again`; the controller asking keeps its access). A machine's
+  *History* and the *Audit log* with their filters: `GET /api/machines/{name}/history?show=` (`own_answered`: false
+  when the machine did not answer) and `GET /api/timeline?show=`; `/api/activity` stays. Controllers' forms:
+  `POST /api/control/password` (the control page's password, the form's checks), `GET`/`POST /api/sshca` and
+  `POST /api/sshca/sign` (`{certificate, days}`), and `POST /api/store/lock` (*Close the secret store now*). A
+  change needs a controller's token and is written in the audit log under that controller; a read takes the page's
+  login too. Passwords go into no log, audit line or answer.
+- **Rekey to hybrid no longer says the Kiwi app cannot join again.** Since kiwi-app 0.1.113 it makes a key of the
+  secret store's kind, a hybrid one included, and joins again with a controller invite like any controller; the
+  page, Kiwi Server and docs/security.md say so.
+- **Kiwi (the Android app) can remove a desktop and link a network by its link file**, on the page's own functions:
+  `DELETE /api/desktops/{name}` is a desktop's *Remove…*; `POST /api/federation/invite` gives this network's link
+  file as *Download link file* does, and `POST /api/federation/accept` takes the other network's as *Link network*
+  does. A network linked already answers 409 unless `again: true` takes its link file again. Removing and taking
+  are written in the audit log under the controller. Also: linking a network again (its link file taken again, or
+  `kiwi-server link A B`) made it the exit of every group where it had been the exit of some groups only (*Only
+  these VPN groups*); those groups stay now. An error about a pasted link file no longer names the file it was put
+  in for the command, and the page no longer says to hand on a file of this network that was gone already
+  (*Download link file* gives it).
+- **Settings say one name per thing** (page and Kiwi Server, the word list of 8 Dec 2026). The section *Disk
+  unlock* is *NBDE*: *Clevis binding*, *Switch Tang server*, *Automated unlocking*, *Unlock window (minutes)*,
+  *Threshold*, *Tang URLs*, *SSH in the initramfs*, *Tang servers for the secret store*, *Leash (minutes)*; *Open a
+  disk that waits at boot* is *Remote unlock*. Elsewhere *Host name*, *Operating system*, *Muted warnings*, *Suspend
+  from*, *Install over VPN*, *App naming*, *Warm standby*, *Preset*, *Its apps*; the sections *Local admin user*
+  (*Console password*), *LAN* (*Static IP address*, *Default gateway*, *Network interface*, *…its MAC address*,
+  *Static address pool*), *OS updates* (*Automatic OS updates*, *Maintenance window days*, *start*, *length*) and
+  *Notifications* (*Incidents also to*); *OS image*, Debian's *LUKS password*, *Units to enable*. No help text names
+  a command any more: each says which button does it (*Unlock disk*, *Power on*, *Unlock window*). Kiwi Server's
+  Wake-on-LAN button is *Power on*, as on the page. Only words changed: every setting and its key are as they were.
+- **The message of the day reaches the machine.** `motd` was written only by the install: a change was saved,
+  did not count as a change and never reached the machine. The role script now writes `/etc/motd` from it at
+  every apply, so a change counts and applies. Not set: the file is left as it is, unless it still holds the
+  message the network wrote last, which is then taken back. A machine with a message counts as changed once
+  after this release.
+- **Documents for audits: the machines and their apps.** The lists are `06-machines-and-apps.md` and
+  `06-maschinen-und-apps.md` (before: `…-and-parts`, `…-und-teile`); the German documents say *App* and
+  *Tang-Server*, both glossaries *App* and *Tang server*. A folder written before keeps its old file beside the
+  new one: nothing on disk is renamed.
+- The control page's *Services* says plainly what *Settings* and *Admin page* are; a yes/no setting's "As for
+  every machine" says *yes* or *no*, not *True* or *False*.
+
 - **A service is called by its module's title, read from the module** (the word list of 8 Dec 2026). The status
   page, the start pages, the Machines table, Kiwi Server's lists, the messages, `kiwi-server status`, the list
   of where a person's data is (Erase) and the English compliance documents no longer keep their own copy of the
@@ -266,6 +308,9 @@
 - **No browser keeps a page with a private key, an invite or a join code**: they are sent with
   `Cache-Control: no-store`.
 - The documentation uses the word list; docs/words.md.
+- The tests of the rekey to hybrid keys (tests/test_storemove.py) order their steps by events, not by sleeps and short
+  timeouts: two failed now and then under load (locking while a rekey is under way; a control node slower than the
+  controller's patience).
 
 ## 2.338.1 — the Unlock page's auto-unlock buttons work; the Android app manages computers, firmware and parts
 

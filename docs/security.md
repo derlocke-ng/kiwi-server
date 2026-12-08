@@ -79,8 +79,8 @@ What happens:
   keeps its password; the password makes a new hybrid key with a new salt.
 - Every other controller can no longer open the secret store. Each one joins
   again as controller with a controller invite and gets a hybrid key then. Kiwi,
-  the Android app, makes classic keys only and cannot join a secret store with
-  hybrid keys yet.
+  the Android app, does the same: it makes a key of the secret store's kind
+  (`pq` in `GET /api/ca`), a hybrid one included.
 - Everything is made and checked before a file is replaced. If something fails
   on the way, the old files are put back and nothing has changed. A rekey cut
   off by a crash or a power cut is finished the next time the secret store

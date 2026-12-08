@@ -7790,7 +7790,7 @@ class TestForm(Base):
     def test_a_form_for_a_machine_and_for_the_defaults(self):
         data = yaml.safe_load(yaml.safe_dump(self.FLEET))
         found = self.groups(data, "papaya")
-        self.assertEqual([g["id"] for g in found if not g["advanced"]], ["base:Machine", "role", "base:Network", "base:Updates"])
+        self.assertEqual([g["id"] for g in found if not g["advanced"]], ["base:Machine", "role", "base:LAN", "base:OS updates"])
         ids = [g["id"] for g in found]
         self.assertIn("mod:cloud", ids)                             # one group per module it runs
         self.assertIn("mod:vpn-client", ids)
@@ -7895,7 +7895,7 @@ class TestForm(Base):
 
     def test_an_error_names_the_field(self):
         found = self.groups(yaml.safe_load(yaml.safe_dump(self.FLEET)), "papaya")
-        self.assertEqual(formmod.plain("papaya: updates.time must be HH:MM (24h)", found, "papaya"), "“Reboot time” must be HH:MM (24h)")
+        self.assertEqual(formmod.plain("papaya: updates.time must be HH:MM (24h)", found, "papaya"), "“Maintenance window start” must be HH:MM (24h)")
         self.assertEqual(formmod.plain("papaya: node.wg_mtu must be an integer", found, "papaya"), "“WireGuard MTU” must be an integer")
         self.assertEqual(formmod.plain("gate: something else", found, "papaya"), "gate: something else")
 
@@ -14043,6 +14043,68 @@ class TestPrivacy(StoreBase):
         self.assertNotIn("192.0.2.9", util.read_text(path))
 
 
+class TestMotd(StoreBase):
+    """motd, the message of the day: written at every apply, the same file the install writes (/etc/motd). Until
+    8 Dec 2026 only the install wrote it: a change was saved, did not count as a change and never reached the
+    machine."""
+
+    def test_the_role_script_carries_the_message_and_a_change_counts(self):
+        def script(motd=None, name="x"):
+            host = {"role": "bare"} if motd is None else {"role": "bare", "motd": motd}
+            return self.render(self.fleet({"defaults": self.base_defaults(), "hosts": {name: host}}), name)
+        plain = script()
+        self.assertNotIn("KS_MOTD=", plain)                          # none set: nothing to write
+        self.assertEqual(rolesmod.data_print_of(script("")), rolesmod.data_print_of(plain))
+        two = script("two lines\nof text\n")
+        self.assertIn("KS_MOTD='two lines\nof text'\n", two)
+        tail = two.split("# ---- hardware watchdog", 1)[1]
+        self.assertLess(tail.index("    ks_journal_days\n"), tail.index("    ks_motd\n"))
+        self.assertLess(tail.index("    ks_motd\n"), tail.index("    ks_role_apply_role\n"))
+        p = os.path.join(self.tmp, "x.role.sh")
+        write(p, two)
+        self.assertEqual(subprocess.run(["bash", "-n", p]).returncode, 0)
+        if have("shellcheck"):
+            r = subprocess.run(["shellcheck", "-S", "warning", p], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout)
+        # a changed message changes what the network says for the machine, not only its script: it is applied
+        self.assertTrue(rolesmod.data_print_of(two))
+        self.assertNotEqual(rolesmod.data_print_of(two), rolesmod.data_print_of(plain))
+        self.assertNotEqual(rolesmod.data_print_of(two), rolesmod.data_print_of(script("another")))
+        self.assertEqual(rolesmod.data_print_of(two), rolesmod.data_print_of(script("two lines\nof text")))
+
+    def test_the_message_is_written_changed_and_taken_back(self):
+        """The role script's part, run with lib.sh: written when it differs, left alone when the setting is
+        empty and the file is not the network's, emptied when the network's message was taken out."""
+        lib = os.path.join(ROOT, "roles", "common", "lib.sh")
+        state, motd = os.path.join(self.tmp, "state"), os.path.join(self.tmp, "etc", "motd")
+        body = "\n".join(rolesmod.motd_lines())
+
+        # (cmp, from diffutils, is on every machine; the control image lacks it: the same by checksum there)
+        same = "" if have("cmp") else 'cmp() { shift 2; [[ $(sha256sum < "$1") == "$(sha256sum < "$2")" ]]; }; '
+
+        def run(text):
+            line = ('set -euo pipefail; source "$1"; ks_say() { echo "say $*"; }; ' + same +
+                    'KS_STATE_DIR=$2; KS_MOTD_FILE=$3; KS_MOTD=$4; KS_MOTD_OWNER="$(id -un):$(id -gn)"\n' + body + "\nks_motd\n")
+            r = subprocess.run(["bash", "-c", line, "_", lib, state, motd, text], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout
+        write(motd, "the system's own\n")
+        self.assertEqual(run(""), "")                                # none set: the system's own stays
+        self.assertEqual(util.read_text(motd), "the system's own\n")
+        self.assertEqual(run("two lines\nof text"), "say message of the day written\n")
+        self.assertEqual(util.read_text(motd), "two lines\nof text\n")
+        self.assertEqual(os.stat(motd).st_mode & 0o777, 0o644)
+        self.assertEqual(run("two lines\nof text"), "")               # as it is already: not written again
+        self.assertEqual(run("another"), "say message of the day written\n")
+        self.assertEqual(util.read_text(motd), "another\n")
+        self.assertEqual(run(""), "say message of the day taken back: none is set\n")
+        self.assertEqual(util.read_text(motd), "")
+        self.assertFalse(os.path.exists(os.path.join(state, "motd.sum")))
+        write(motd, "written by someone\n")
+        self.assertEqual(run(""), "")                                # not the network's: left alone
+        self.assertEqual(util.read_text(motd), "written by someone\n")
+
+
 class TestControl(StoreBase):
     """The control node's login is the store's key: no password hash, no key file on disk."""
     PW = "a long enough password"
@@ -14128,13 +14190,13 @@ class TestControl(StoreBase):
                          ("anna", "settings changed", ["a"], ["timezone", "admin.password"]))
         self.assertNotIn("s3cr3t", util.read_text(os.path.join(c.dir, "audit.jsonl")))     # which setting, never its value
         saved = util.read_text(self.f.path)
-        with self.assertRaisesRegex(KiwiError, "Reboot time.*HH:MM"):
+        with self.assertRaisesRegex(KiwiError, "Maintenance window start.*HH:MM"):
             c.save_settings("a", {("updates", "time"): "25:00"})
         self.assertEqual(util.read_text(self.f.path), saved)
         # a mistake that was there before is not this change's: the file can be put right step by step
         write(self.f.path, saved + "  b:\n    updates:\n      time: '26:00'\n")
         self.assertEqual(c.save_settings("a", {("keyboard",): "de"}), ["keyboard"])
-        with self.assertRaisesRegex(KiwiError, "Reboot days"):
+        with self.assertRaisesRegex(KiwiError, "Maintenance window days"):
             c.save_settings("a", {("updates", "days"): ["Funday"]})
         self.assertEqual(c.save_settings("b", {("updates", "time"): None}), ["updates.time"])
         self.assertEqual([f["name"] for f in c.settings()["groups"][0]["fields"]][:2], ["target", "role"])
@@ -19383,7 +19445,7 @@ class TestFirstRunPage(StoreBase):
         status, body, _ = self.ask(page, cookie=cookie)
         self.assertEqual(status, 200)
         for said in ("Settings of " + node, "<h2>Machine</h2>", "<summary>Files (Nextcloud)</summary>", ">Save</button>",
-                     "Disk unlock", "Rings that open its disk", "Tagged VLANs"):
+                     "NBDE", "Clevis binding", "Tang servers for the secret store", "Tagged VLANs"):
             self.assertIn(said, body)
         status, where, _ = self.change(page, cookie, {"f:timezone": "Europe/Vienna", "f:updates.time": "04:15"})
         self.assertEqual((status, where), (303, page + "?saved=1"))
@@ -19498,7 +19560,7 @@ class TestFirstRunPage(StoreBase):
         # the fleet's own check says no
         status, body, _ = self.change(page, cookie, {"f:updates.time": "25:00", "f:keyboard": "fr", "f:admin.password": "typed-s3cr3t"})
         self.assertEqual(status, 200)
-        self.assertIn('<p class="banner bad">Not saved: “Reboot time” must be HH:MM (24h)</p>', body)
+        self.assertIn('<p class="banner bad">Not saved: “Maintenance window start” must be HH:MM (24h)</p>', body)
         self.assertIn('name="f:updates.time" value="25:00"', body)                         # what was typed stays
         self.assertIn('name="f:keyboard" value="fr"', body)
         self.assertNotIn("typed-s3cr3t", body)                                              # but never a secret
@@ -19508,7 +19570,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(status, 200)
         self.assertIn("Not saved: SSH port: a whole number is needed", body)
         self.assertIn('name="f:admin.ssh_port" value="abc"', body)
-        self.assertRegex(body, r'<details class="fold"[^>]* open><summary>Admin user</summary>')      # where the mistake is
+        self.assertRegex(body, r'<details class="fold"[^>]* open><summary>Local admin user</summary>')      # where the mistake is
         self.assertEqual(util.read_text(path), text)                                        # the file, to the letter
         self.assertEqual(util.sha256_file(os.path.join(self.dir, "fleet.yaml.age")), age)
         self.assertNotIn("settings changed", str(self.c.audit_tail(5)))

@@ -194,6 +194,14 @@ def nbde():
     return rows
 
 
+def nbde_settings():
+    """quince's and papaya's NBDE settings, as nbde() shows them: for pictures of Settings, NBDE (page and
+    Kiwi Server: tests/drills/settings-section-files.py, settings-section-app-shots.py)."""
+    return {"quince": {"rings": ["lychee-tang"], "switch": "quince-own", "window": 10,
+                       "via": {"lychee-tang": "http://10.9.0.4:7501"}, "ssh": True},
+            "papaya": {"rings": ["lychee-tang", "lime-tang"], "switch": "papaya-own", "control": ["lime-tang"], "leash": 15}}
+
+
 def move_plan(part, src, dst):
     """What `move FLEET PART FROM TO --porcelain` says, made up: the plan the Move page shows. A part
     the machine does not have is stopped, as the real plan stops it."""

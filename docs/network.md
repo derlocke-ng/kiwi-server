@@ -284,7 +284,7 @@ or the machine comes onto the VPN by itself first (*Install over VPN* in its set
 ```yaml
 hosts:
   medlar:
-    install: { over_vpn: true }      # or "It stands at another site" in its settings
+    install: { over_vpn: true }      # or "Install over VPN" in its settings
 ```
 
 `kiwi-server build` then puts a one-time VPN key on the master (a WireGuard key and VPN

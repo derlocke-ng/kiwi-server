@@ -9,11 +9,11 @@ Diese Dateien beschreiben das Netzwerk mit der Domain `{{ f.domain }}`, wie kiwi
 | Datei | Was sie ist | Wer sie prüft |
 |---|---|---|
 | {{ files.tom }} | Die technischen und organisatorischen Maßnahmen (Art. 32 DSGVO) | Datenschutzbeauftragte, IT-Sicherheitsbeauftragte |
-| {{ files.processing }} | Das Verzeichnis von Verarbeitungstätigkeiten (Art. 30 DSGVO): eine Tätigkeit je Teil mit personenbezogenen Daten | Datenschutzbeauftragte |
+| {{ files.processing }} | Das Verzeichnis von Verarbeitungstätigkeiten (Art. 30 DSGVO): eine Tätigkeit je App mit personenbezogenen Daten | Datenschutzbeauftragte |
 | {{ files.crypto }} | Das Kryptokonzept: die verwendeten Verfahren, mit Hinweisen zur BSI TR-02102 | IT-Sicherheitsbeauftragte |
 | {{ files.backup }} | Das Datensicherungskonzept: was gesichert wird, wann, wo, wie lange, und wie es zurückkommt | IT-Sicherheitsbeauftragte |
-| {{ files.procedure }} | Eine Gliederung der Verfahrensdokumentation (GoBD Rz. 151 ff.) für die Teile mit steuerlich relevanten Unterlagen | Steuerberatung |
-| {{ files.lists }} | Die Maschinen und ihre Teile | alle |
+| {{ files.procedure }} | Eine Gliederung der Verfahrensdokumentation (GoBD Rz. 151 ff.) für die Apps mit steuerlich relevanten Unterlagen | Steuerberatung |
+| {{ files.lists }} | Die Maschinen und ihre Apps | alle |
 
 ## Was diese Dokumente sind
 
@@ -36,9 +36,9 @@ Einige Wörter des Netzwerks, die in allen Dateien vorkommen:
 - **Master:** die einzige Maschine, die aus dem Internet erreichbar ist. Sie betreibt den
   VPN-Server.
 - **Node:** eine Maschine zu Hause oder im Büro, die Dienste betreibt.
-- **Teil:** ein Dienst auf einer Maschine, etwa `cloud` (Nextcloud) oder `paperless`.
+- **App:** was auf einer Maschine läuft, etwa `cloud` (Nextcloud) oder `paperless`.
 - **Standort:** wo Maschinen stehen: ein Zuhause, ein Büro, ein Hoster.
-- **Ring:** ein kleiner Server (Tang) auf einer anderen Maschine, der die verschlüsselte
-  Festplatte einer Maschine beim Start öffnet.
+- **Tang-Server:** ein kleiner Server auf einer anderen Maschine, der die verschlüsselte
+  Festplatte einer Maschine beim Start entsperrt (NBDE).
 
 Was kiwi-server noch nicht tut, steht dort, wo es zählt, markiert mit **Lücke** oder unter *Bekannte Lücken*.

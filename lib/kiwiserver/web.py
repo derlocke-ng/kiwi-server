@@ -961,7 +961,7 @@ open to the Internet or to Tor says so.</p>
 <div class="stat"><span class="lbl">Onion services</span><b>{{ tor }}</b></div></div>
 <div class="scroll"><table class="tbl"><thead><tr><th>Service</th><th class="wide">Machine</th><th>State</th><th class="wide">Last 90 days</th><th>Availability</th><th class="wide wide2">Response time</th><th class="wide">Exposure</th></tr></thead><tbody>
 {% for t in everything %}<tr><td><b>{{ t.label }}</b><br><a class="sm" href="https://{{ t.site }}" target="_blank" rel="noopener">{{ t.site }}</a>
-<br><span class="sm">{% if t.module %}<a href="/hosts/{{ t.machine }}/settings#s-mod-{{ t.module }}" title="What kiwi-server sets: web addresses, registration, sizes, switches">Settings</a>{% endif %}
+<br><span class="sm">{% if t.module %}<a href="/hosts/{{ t.machine }}/settings#s-mod-{{ t.module }}" title="What the network sets for the app: web addresses, registration, sizes, switches">Settings</a>{% endif %}
 {% if t.admin %} · <a href="https://{{ t.site }}{{ t.admin }}" target="_blank" rel="noopener" title="{{ t.label }}'s own admin page: users, rooms, repositories">Admin page</a>{% endif %}
 {% if t.login %} · <a href="/hosts/{{ t.machine }}?tab=services#logins">login</a>{% endif %}</span></td>
 <td class="wide"><a href="/hosts/{{ t.machine }}">{{ t.machine }}</a></td>
@@ -974,8 +974,8 @@ open to the Internet or to Tor says so.</p>
 {% if t.onion %} <span class="badge plain" title="http://{{ t.onion.address }}{% if t.onion.clients %} — only {{ t.onion.clients|join(", ") }}{% endif %}" style="cursor:copy"
 onclick="navigator.clipboard.writeText('http://{{ t.onion.address }}');this.textContent='copied'">Tor{% if t.onion.clients %} (client authorization){% endif %}</span>{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p class="muted">No services yet: they come with the machines.</p>{% endif %}
-<p class="muted small"><b>Settings</b> is what kiwi-server sets for the service (its web addresses, registration, sizes, switches);
-<b>Admin page</b> is the program's own, for what is inside it (users, rooms, repositories): its admin login is under the machine's Logins.<br>
+<p class="muted small"><b>Settings</b>: what the network sets for the app (its web addresses, registration, sizes, switches).
+<b>Admin page</b>: the app's own, for what is inside it (users, rooms, repositories); its admin login is under the machine's Logins.<br>
 90 days ago on the left, today on the right. A Tor badge copies the onion address: it opens in Tor Browser,
 without your VPN. <a href="/access#tor">Onion services and client authorization</a> · <a href="/status">Status page</a></p>
 {% endblock %}""",
@@ -1261,7 +1261,7 @@ placeholder="{{ "set; leave empty to keep it" if f.set else "set for every machi
 {% else %}<input id="{{ id }}" name="f:{{ f.name }}" value="{{ typed[f.name] if f.name in typed else to_text(f.type, f.value) }}"
 {%- if f.type == "int" %} inputmode="numeric"{% endif %} placeholder="{{ to_text(f.type, f.inherited) or (f.placeholder and "e.g. " + f.placeholder) }}">
 {% endif %}{% endif %}{% if host and f.set and not f.secret and f.type != "modules" %}<label class="check"><input type="checkbox"
-name="reset:{{ f.name }}" value="1"><span>As for every machine{% if to_text(f.type, f.inherited) %} ({{ to_text(f.type, f.inherited)|truncate(60) }}){% endif %}</span></label>{% endif %}
+name="reset:{{ f.name }}" value="1"><span>As for every machine{% set as_all = yesno(f.inherited) if f.type == "bool" else to_text(f.type, f.inherited) %}{% if as_all %} ({{ as_all|truncate(60) }}){% endif %}</span></label>{% endif %}
 {% if wrong.get(f.name) %}<p class="bad">{{ wrong[f.name] }}</p>{% endif %}</div>{% endmacro %}
 {% if host %}{% from "tabs.html" import machine_tabs %}{{ machine_tabs(host, "settings") }}{% endif %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
@@ -1754,7 +1754,7 @@ anything new. It still knows what it saw before; if that controller was lost or 
 (ML-KEM-768): the secret store stays closed while either holds.</p>
 <ul><li>You get a new recovery key to keep offline. The old one opens only the network backups made before.</li>
 <li>{% if plan.join_again %}These can no longer open the secret store and join again as controller with a controller invite:
-<strong>{{ plan.join_again|join(", ") }}</strong>. The Kiwi app on a phone makes classic keys only and cannot join again yet.
+<strong>{{ plan.join_again|join(", ") }}</strong>. On a phone, the Kiwi app joins again the same way.
 {% else %}No controller has to join again.{% endif %}</li>
 <li>The control page password stays the same.</li>
 <li>The secret store as it is stays beside the new one until you delete it.</li></ul>
@@ -4680,8 +4680,7 @@ def make_app(control: Control):
             return RedirectResponse("/", status_code=303)
         tab = request.query_params.get("tab", "overview")
         tab = tab if tab in ("overview", "services", "history", "backups") else "overview"
-        mine = [e for e in control.audit_tail(600) if name in (e.get("hosts") or [])]
-        jobs = [j for j in control.jobs(40) if name in (j.get("hosts") or [])][:10]
+        mine, jobs = history_sources(name)
         standby = standby_on(m) if tab == "services" else []
         own = control.own_history(name) if tab == "history" else None     # what the machine itself remembers
         show = request.query_params.get("show", "all")
@@ -5440,6 +5439,13 @@ def make_app(control: Control):
             return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 403)
         return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
 
+    def desktop_rows():
+        """The desktops with their last reports, each with `where` it stands as the Machines page lists it (a site, or
+        "elsewhere"): GET /api/desktops, and what is left after DELETE /api/desktops/{name}."""
+        rows = control.clients()
+        at = {d["name"]: d.get("site") or "" for d in placed(rows)[3]}
+        return [dict(r, where=at.get(r["name"], "")) for r in rows]
+
     @app.get("/api/clients")
     @app.get("/api/desktops")          # the word list of 8 Dec 2026; the old name stays
     def api_clients(request: Request):
@@ -5447,12 +5453,26 @@ def make_app(control: Control):
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
         try:
-            rows = control.clients()
+            return {"clients": desktop_rows()}
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        # where each one stands, as the Machines page lists it: a site, or "elsewhere"
-        at = {d["name"]: d.get("site") or "" for d in placed(rows)[3]}
-        return {"clients": [dict(r, where=at.get(r["name"], "")) for r in rows]}
+
+    @app.delete("/api/desktops/{name}")
+    def api_desktop_remove(request: Request, name: str):
+        """Remove a desktop, as *Remove…* in its ⋮ on the page (control.remove_computer, `desktop remove`): its reports
+        are refused from now on and it goes off the VPN; the audit log names the controller asking. {removed, desktops},
+        `desktops` as GET /api/desktops lists them. 404: no desktop of that name; 400: the page's refusals, said."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        name = name.strip().lower()
+        if not control.locked() and not is_desktop(name):      # (closed, the store says so itself)
+            return JSONResponse({"error": "there is no desktop called %s" % name}, status_code=404)
+        try:
+            control.remove_computer(name, who)
+            return {"removed": name, "desktops": desktop_rows()}
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
 
     @app.post("/api/orders")
     async def api_order(request: Request):
@@ -6317,17 +6337,21 @@ def make_app(control: Control):
 
     FED_KEYS = ("domain", "mesh", "share", "from", "exit", "internet")
 
+    def fed_rows():
+        """{name: {domain, mesh, share, from, exit, internet, ca, ca_mark, ca_why}}: the linked networks as Linked
+        networks shows them; its CA (PEM) only when this network's devices may import it, else why not."""
+        cas = control.partner_cas()
+        return {n: dict({k: e.get(k) for k in FED_KEYS}, ca=cas[n]["pem"], ca_mark=cas[n]["mark"], ca_why=cas[n]["why"])
+                for n, e in control.federation().items()}
+
     @app.get("/api/federation")
     def api_federation(request: Request):
-        """The linked networks: {name: {domain, mesh, share, from, exit, internet}}. Linking one needs
-        both fleets: that stays with `kiwi-server federate`."""
+        """The linked networks: {name: {domain, mesh, share, from, exit, internet, ca, ca_mark, ca_why}}. Linking a
+        new one by its link file: POST /api/federation/invite and /api/federation/accept."""
         if not bearer(request) and not user(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         try:
-            cas = control.partner_cas()
-            # its CA (PEM) only when this network's devices may import it; else why not
-            return {n: dict({k: e.get(k) for k in FED_KEYS}, ca=cas[n]["pem"], ca_mark=cas[n]["mark"], ca_why=cas[n]["why"])
-                    for n, e in control.federation().items()}
+            return fed_rows()
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
 
@@ -6358,6 +6382,87 @@ def make_app(control: Control):
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"saved": True}
+
+    # Link a new network, as Linked networks does it: this network's link file for the other one, theirs taken here
+    # (control.federation_card and control.take_card, `link --invite` and `link --accept`)
+    @app.post("/api/federation/invite")
+    async def api_federation_invite(request: Request):
+        """{} -> {card, qr, until}: this network's link file, as *Download link file* gives it. `card` is the text the
+        other network's admin pastes under *Link a new network*; `qr` the same as a QR code (SVG), "" when it is too
+        long for one (a link file that carries the network's CA certificate is); `until` is null: a link file holds
+        nothing secret and does not run out. Nothing changes. 409: this network cannot be linked as it is (no master,
+        the secret store closed), said."""
+        if not bearer(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request) if (await request.body()).strip() else {}      # (no body: as {})
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {}", "wrong": {}}, status_code=400)
+        if body:            # the page's link file has no fields: the other network names this one by its own name
+            wrong = {k: "There is no such field: a link file has none." for k in body}
+            return JSONResponse({"error": next(iter(wrong.values())), "wrong": wrong}, status_code=400)
+        try:
+            card = await run_in_threadpool(control.federation_card)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        return JSONResponse({"card": card, "qr": control.qr_svg(card), "until": None}, headers={"Cache-Control": "no-store"})
+
+    def card_of(text):
+        """(the network's name, the link file as read) of a pasted link file, or of the certificates a linked
+        network sent back (`by`); ("", {}) for anything else: taking it says what is wrong."""
+        import yaml
+        try:
+            raw = yaml.safe_load(text)
+        except yaml.YAMLError:
+            raw = None
+        if not isinstance(raw, dict):
+            return "", {}
+        return str(raw.get("by") if raw.get("federation-signed") == 1 else raw.get("name") or ""), raw
+
+    @app.post("/api/federation/accept")
+    async def api_federation_accept(request: Request):
+        """{card, again} -> {network, domain, mesh, share, from, exit, internet, ca, ca_mark, ca_why, said, again}: the
+        other network's link file taken, as *Link network* under *Link a new network* takes it, audited under the
+        controller. `network` is the name it is linked under here, the rest its row as GET /api/federation gives it
+        (nothing is shared with it yet), `said` the page's lines about it. A network linked already: 409 with
+        `network`, unless `again` is true, which takes its link file again (its new address, link key or CA, as the
+        page does). 409 too when another linked network has its VPN subnet. 400 {error, wrong: {card}}: not a link
+        file, or one that is not taken, said. The certificates a linked network sends back are taken the same way."""
+        from . import federation as fedmod
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {card}", "wrong": {"card": "Paste the other network's link file."}},
+                                status_code=400)
+        wrong = {k: "There is no such field." for k in body if k not in ("card", "again")}
+        text = body.get("card")
+        if not isinstance(text, str) or not text.strip():
+            wrong["card"] = "Paste the other network's link file: its whole text."
+        if wrong:
+            return JSONResponse({"error": next(iter(wrong.values())), "wrong": wrong}, status_code=400)
+        name, raw = card_of(text)
+        try:
+            had = control.federation()
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        signed = raw.get("federation-signed") == 1
+        linked = None if signed or not name else fedmod.linked_as(had, name, raw)
+        if linked and body.get("again") is not True:
+            return JSONResponse({"error": "%s is a linked network already: taking its link file again brings in what "
+                                          "changed in it." % linked, "network": linked}, status_code=409)
+        clash = not linked and not signed and any(x.get("mesh") == raw.get("mesh") for x in had.values())
+        try:
+            said = await run_in_threadpool(control.take_card, text, who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e), "wrong": {"card": str(e)}}, status_code=409 if clash else 400)
+        try:
+            network = name if signed else fedmod.linked_as(control.federation(), name, raw) or name
+            rows = fed_rows()
+        except KiwiError:           # taken; its row comes with GET /api/federation
+            network, rows = name, {}
+        return JSONResponse(dict(rows.get(network) or {}, network=network, said=said, again=bool(linked)),
+                            headers={"Cache-Control": "no-store"})
 
     @app.get("/federation/{name}/ca.pem")
     def federation_ca(request: Request, name: str):
@@ -6487,13 +6592,12 @@ def make_app(control: Control):
             return login_page()
         show = request.query_params.get("show", "all")
         show = show if show in dict(timeline.FILTERS) else "all"
-        items = timeline.merge(jobs=control.jobs(40), log=control.audit_tail(200))
         if not classic(request):
             net, _ms, _st, _info = page_net()
-            place = uimod.audit_log(items, show)
+            place = uimod.audit_log(timeline.merge(jobs=control.jobs(40), log=control.audit_tail(200)), show)
             body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/activity"))
             return page("ui.html", request, "/activity", live=True, adw=True, place=place, body=body, said="")
-        days = timeline.by_day(timeline.keep(items, show))
+        show, days = audit_days(show)
         return page("activity.html", request, "/activity", live=True, days=days, show=show, show_filters=timeline.FILTERS,
                     badge=timeline.badge, clock=timeline.clock)
 
@@ -7010,12 +7114,102 @@ def make_app(control: Control):
 
     @app.get("/api/store")
     def api_store(request: Request):
-        """{keys: classic or combined, old: [files]}: the store's kind, and the files from before a move to
-        combined keys that this node still keeps."""
-        if not (user(request) or bearer(request)):
+        """{keys: classic or combined, old: [files], can, why, join_again}: the store's kind, the files from before
+        a move to combined keys that this node still keeps, and what *Rekey to hybrid* would do (keys_move_plan, as
+        the page's Rekey to hybrid shows it): `can` it be done here, `why` not, the controllers that `join_again`
+        after it. The controller asking is not among them: it keeps its access with its new key (POST /api/store/move)."""
+        who = bearer(request)
+        if not (who or user(request)):
             return JSONResponse({"error": "who?"}, status_code=401)
         plan = control.keys_move_plan()
-        return {"keys": plan["keys"], "old": plan["old"]}
+        return {"keys": plan["keys"], "old": plan["old"], "can": plan["can"], "why": plan["why"],
+                "join_again": [n for n in plan["join_again"] if n != who]}
+
+    @app.post("/api/store/lock")
+    @app.post("/api/store/close")          # the word list's verb (the secret store: open, close)
+    def api_store_lock(request: Request):
+        """-> {closed: true}: *Close the secret store now*, as the page's button (POST /lock): after the running job,
+        audited under the controller asking. Nothing is checked or done by itself until the next login."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        control.lock_store(who)
+        return {"closed": True}
+
+    # ---- Controllers' forms as JSON (Kiwi): the page's own functions, checks and words ------------------------
+    @app.post("/api/control/password")
+    async def api_control_password(request: Request):
+        """{old, new, again?} -> {changed: true}: the control page's password, as Controllers' *Change the password*
+        (control.change_password: the same checks and words; `again`, when given, must be `new`). Audited under the
+        controller asking; neither password goes into a log, the audit log or an answer."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None or not all(isinstance(body.get(k, ""), str) for k in ("old", "new", "again")):
+            return JSONResponse({"error": "a JSON object: {old, new}"}, status_code=400)
+        new = body.get("new") or ""
+        if "again" in body and body["again"] != new:
+            return JSONResponse({"error": "the two new passwords are not the same"}, status_code=400)
+        if control.locked():
+            return JSONResponse({"error": "the secret store is closed: log in"}, status_code=409)
+        try:
+            await run_in_threadpool(control.change_password, body.get("old") or "", new, who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {"changed": True}
+
+    @app.get("/api/sshca")
+    def api_sshca(request: Request):
+        """{made, fingerprint}: the network's SSH CA, as Controllers shows it (`made` false while the store is closed)."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return control.sshca()
+
+    @app.post("/api/sshca")
+    def api_sshca_create(request: Request):
+        """-> {made, fingerprint}: Controllers' SSH CA *Create…* (control.sshca_init), audited under the controller
+        asking. Each machine takes it at its next apply. 409: there is one already, or the store is closed."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        if control.locked():
+            return JSONResponse({"error": "the secret store is closed: log in"}, status_code=409)
+        if control.sshca()["made"]:
+            return JSONResponse({"error": "the network has an SSH CA already"}, status_code=409)
+        try:
+            control.sshca_init(who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        return control.sshca()
+
+    @app.post("/api/sshca/sign")
+    async def api_sshca_sign(request: Request):
+        """{public_key, days} -> {certificate, days}: Controllers' *Sign SSH key* (control.sshca_sign): a certificate
+        that lets the SSH key in on every machine as the network's admin user for `days` days (1 to 365, the page's
+        30 when left out), audited under the controller asking. 400: not one line of a public SSH key, or `days`
+        outside the form's 1 to 365. 409: no SSH CA yet, or the store is closed."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {public_key, days}"}, status_code=400)
+        days = body.get("days", 30)
+        if isinstance(days, str) and days.strip().isdigit():
+            days = int(days)
+        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 365:     # the form's min and max
+            return JSONResponse({"error": "days: a whole number from 1 to 365"}, status_code=400)
+        if control.locked():
+            return JSONResponse({"error": "the secret store is closed: log in"}, status_code=409)
+        if not control.sshca()["made"]:
+            return JSONResponse({"error": "the network has no SSH CA yet: create it first"}, status_code=409)
+        key = body.get("public_key", body.get("key"))       # `key`: the page's field
+        try:
+            cert = await run_in_threadpool(control.sshca_sign, key if isinstance(key, str) else "", days, who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"certificate": cert, "days": days}, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/store/delete-old")
     def api_store_delete_old(request: Request):
@@ -7132,6 +7326,55 @@ def make_app(control: Control):
         return {"jobs": [{k: j.get(k) for k in keep} for j in control.jobs(15)], "entries": control.audit_tail(40)}
 
     EVENT_QUIET = 20            # seconds: a comment then, so that no proxy closes a quiet stream
+
+    # ---- a machine's History and the Audit log as JSON (Kiwi): the page's sources, timeline's merge and filters --
+    def history_sources(name):
+        """What a machine's History tab merges besides what the machine remembers itself: the audit log's lines
+        about it and its newest jobs. One for the page and the API."""
+        return ([e for e in control.audit_tail(600) if name in (e.get("hosts") or [])],
+                [j for j in control.jobs(40) if name in (j.get("hosts") or [])][:10])
+
+    def merged_days(show, **sources):
+        """(filter, [(day, entries)]): the sources merged (timeline), kept by the filter (another key: all), by day."""
+        show = show if show in dict(timeline.FILTERS) else "all"
+        return show, timeline.by_day(timeline.keep(timeline.merge(**sources), show))
+
+    def audit_days(show):
+        """The Audit log page's days: the jobs and the audit log, merged. One for the page and the API."""
+        return merged_days(show, jobs=control.jobs(40), log=control.audit_tail(200))
+
+    def days_json(show, days):
+        """The days as the page draws them: each entry's words, how it ended (`badge`, the page's word or ""), its
+        time of day (`clock`) and who; at most 150 a day, as the page."""
+        return {"show": show, "filters": [list(f) for f in timeline.FILTERS],
+                "days": [{"day": day, "items": [{"what": i["what"], "detail": i.get("detail") or "", "job": i.get("job") or "",
+                                                  "state": i.get("state") or "", "badge": timeline.badge(i),
+                                                  "clock": timeline.clock(i), "who": i.get("who") or "",
+                                                  "hosts": list(i.get("hosts") or []), "time": i.get("time") or ""}
+                                                 for i in items[:150]]} for day, items in days]}
+
+    @app.get("/api/hosts/{name}/history")
+    @app.get("/api/machines/{name}/history")
+    def api_history(request: Request, name: str, show: str = "all"):
+        """A machine's History tab: {show, filters: [[key, label]], days: [{day, items}], own_answered}. `own_answered`
+        is false when the machine did not answer, and what it remembers itself is not in it (the page says so).
+        It asks the machine, so it takes a moment. 409 while the secret store is closed."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        if control.locked():
+            return JSONResponse({"error": "the secret store is closed: log in"}, status_code=409)
+        if not any(h.get("name") == name for h in (control.fleet_info() or {}).get("hosts") or []):
+            return JSONResponse({"error": "no such machine"}, status_code=404)
+        mine, jobs = history_sources(name)
+        own = control.own_history(name)                 # what the machine itself remembers
+        return dict(days_json(*merged_days(show, own=own, jobs=jobs, log=mine)), own_answered=own is not None)
+
+    @app.get("/api/timeline")
+    def api_timeline(request: Request, show: str = "all"):
+        """The Audit log page: {show, filters, days} as a machine's History has them, for the whole network."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return days_json(*audit_days(show))
 
     @app.get("/api/v1/events")
     async def api_events(request: Request):

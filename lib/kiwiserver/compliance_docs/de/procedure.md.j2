@@ -6,11 +6,11 @@
 
 Die GoBD verlangen von einem Unternehmen eine Beschreibung, wie seine steuerlich relevanten
 Unterlagen eingehen, aufbewahrt und wiedergefunden werden. Diese Gliederung enthält, was das
-Netzwerk über die Teile weiß, in denen solche Unterlagen üblicherweise liegen. Der Rest ist
+Netzwerk über die Apps weiß, in denen solche Unterlagen üblicherweise liegen. Der Rest ist
 Sache des Unternehmens und seiner Steuerberatung.
 
 {% if not f.tax %}
-Dieses Netzwerk hat keinen Teil, in dem steuerlich relevante Unterlagen üblicherweise liegen
+Dieses Netzwerk hat keine App, in der steuerlich relevante Unterlagen üblicherweise liegen
 (Paperless, Nextcloud, OpenCloud, BTCPay). Wo es solche Unterlagen trotzdem hält: {{ w.BLANK }}
 {% endif %}
 
@@ -23,7 +23,7 @@ Dieses Netzwerk hat keinen Teil, in dem steuerlich relevante Unterlagen übliche
 | Wie lange jede Art aufbewahrt wird (§ 147 AO: Bücher 10 Jahre, Buchungsbelege 8 Jahre, Handels- und Geschäftsbriefe 6 Jahre) | {{ w.BLANK }} |
 
 {% if f.tax %}
-| Teil | Maschine | Standort | System | Festplatte verschlüsselt |
+| App | Maschine | Standort | System | Festplatte verschlüsselt |
 |---|---|---|---|---|
 {% for a in f.tax %}
 | {{ w.DATA[a.part].name }} | {{ a.machine }} | {{ w.site(a.site) }} | {{ w.SYSTEM.get(by[a.machine].system, by[a.machine].system) }} | {{ w.DISK[by[a.machine].disk] }} |
@@ -44,14 +44,14 @@ Dieses Netzwerk hat keinen Teil, in dem steuerlich relevante Unterlagen übliche
 - **{{ w.DATA[a.part].name }} auf {{ a.machine }}:** Rechnungen und Zahlungen entstehen im Shop.
 {% endif %}
 {% endfor %}
-- Anmeldung: {{ ("ein Konto je Person (Kanidm); die Teile " ~ f.signed_in|names("und") ~ " melden Personen damit an") if f.accounts and f.signed_in else "jeder Teil hat eigene Konten" }}.
+- Anmeldung: {{ ("ein Konto je Person (Kanidm); die Apps " ~ f.signed_in|names("und") ~ " melden Personen damit an") if f.accounts and f.signed_in else "jede App hat eigene Konten" }}.
 - Wer Unterlagen hinzufügen, ändern und löschen darf: {{ w.BLANK }}
 - Papier scannen und danach vernichten (ersetzendes Scannen, GoBD Rz. 136 ff.): wie, wer prüft: {{ w.BLANK }}
 
 ## 3. Technische Systemdokumentation
 
-- Die Maschinen und ihre Teile: {{ files.lists }}. Verschlüsselung: {{ files.crypto }}.
-- kiwi-server {{ f.version }} schreibt die Systeme und Teile der Maschinen. Die Teile laufen
+- Die Maschinen und ihre Apps: {{ files.lists }}. Verschlüsselung: {{ files.crypto }}.
+- kiwi-server {{ f.version }} schreibt die Systeme und Apps der Maschinen. Die Apps laufen
   als Container, deren Images auf eine Version festgelegt sind.
 - Die Versionen im Einsatz am Tag der Unterschrift: {{ w.BLANK }}
 - Schnittstellen zu anderer Software (Buchhaltung, Export): {{ w.BLANK }}
@@ -67,7 +67,7 @@ Dieses Netzwerk hat keinen Teil, in dem steuerlich relevante Unterlagen übliche
 | Kontrolle | Wie |
 |---|---|
 | Wer prüft, dass Unterlagen vollständig und rechtzeitig erfasst sind | {{ w.BLANK }} |
-| Wer Einstellungen der Teile oben ändern darf | {{ w.BLANK }} |
+| Wer Einstellungen der Apps oben ändern darf | {{ w.BLANK }} |
 | Wie Änderungen festgehalten werden | {{ w.BLANK }} |
 
 ## 6. Bekannte Lücken (Rz. 58, 107–111, 134)

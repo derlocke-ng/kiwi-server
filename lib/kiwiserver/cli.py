@@ -7387,8 +7387,7 @@ def _seen_as(fleet, entry, them, theirs):
     from . import setup as setupmod
     found = fedmod.partners(fleet.dir)
     # the same network under the name it had (its folder renamed): its endpoint or link key is
-    seen_before = next((n for n, x in found.items() if n != them and x.get("mesh") == theirs.get("mesh") and
-                        (x.get("endpoint") == theirs.get("endpoint") or x.get("public_key") == theirs.get("public_key"))), None)
+    seen_before = next((n for n, x in found.items() if n != them and fedmod.same_network(x, theirs)), None)
     others = {n: x for n, x in found.items() if n not in (them, seen_before)}
     had = (found.get(them) or found.get(seen_before) or {}).get("seen_as") or {}
     for n, x in others.items():

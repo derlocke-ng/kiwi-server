@@ -103,9 +103,8 @@ app registers `kiwi://` and takes it straight into joining.
   that apply when nothing else waits on those machines, and otherwise asks you to apply
   them first. No code is made until every master and that machine are known to have
   its rules: that apply ended well for each, or each was applied since the group was
-  made. The group is never offered as a choice. Known gap: on the master itself the
-  group, like every group, reaches every port the master's VPN address listens on
-  (SSH, Tor's SOCKS port), not only DNS ([network.md](../network.md#who-may-reach-what)).
+  made. The group is never offered as a choice. Of the master itself it reaches only
+  the names (DNS) and ping ([network.md](../network.md#who-may-reach-what)).
 - **Its name.** A device name ending in `-join` is a one-time place's: no device or
   computer of its own may have one.
 - **Its time.** It is noted before it is made, so that a place made only in part is

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **kiwi-modules 0.158.0 vendored** (with 0.157.0). The apps and their settings have the names of the word list:
+  *DNS server (Pi-hole)*, *VPN server (wg-easy)*, *Tang server (NBDE)*, *Control node (kiwi-server)*, *Host name*,
+  *Data directory* and so on; the logins carry the same names. Of the master itself a VPN group now reaches only
+  the names (DNS) and ping, Tor's SOCKS port when it may use the Internet, XMPP when it has every app or every
+  node, the admin pages with its admin switch, and what is named for it (`all`, the master's name, `gate:22`).
+  Before, it reached every port the master listens on at its VPN address, SSH and Tor too (docs/network.md, Who
+  may reach what).
 - **Start a network from the Kiwi app** (docs/control.md, From the Kiwi app; docs/design/starter.md). A machine
   that waits for its first run answers `GET /api/setup` with the page's questions (`steps`, `found`, `free`,
   `this_machine`, `code_state`) and `POST /api/setup` `{code, answers, password, controller: {name, key}, hoster}`
@@ -45,8 +52,7 @@
   through wg-easy's API (keys given meanwhile given again), and tries again when that fails; an apply sets the
   timer again, or ends the place when its end has passed. Its note stays until every master took it off; one that
   is left over is a problem on Home and Devices. A device name ending in `-join` is reserved for these places. The
-  Kiwi app's side is not built yet. Known gap, for every group (docs/network.md): on the master itself a group
-  reaches every port its VPN address listens on, not only DNS.
+  Kiwi app's side is not built yet.
 - **Controller** is the checkbox's word (with an info mark: it may manage the network), and **Add controller**
   the Controllers page's button. It is ticked by itself only on a phone in a group that opens the admin pages,
   never without groups; only such a group may have it, and when the page cannot read what a group reaches it

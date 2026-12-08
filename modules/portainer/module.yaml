@@ -2,7 +2,7 @@ schema_version: "1.0"
 
 module:
   name: portainer
-  title: Containers (Portainer)
+  title: Portainer
   version: 1.0.0
   description: "Portainer CE — a web UI for the containers on this machine; local port 9443, and portainer.<hostname> behind the reverse proxy"
   category: system
@@ -36,7 +36,7 @@ urls:
   - "Portainer: https://{{ portainer_hostname or 'portainer.' ~ hostname }} or https://127.0.0.1:9443 on the machine"
 
 logins:
-  - label: Containers (Portainer)
+  - label: Portainer
     user: admin
     password: admin_password
     note: "This password was set when Portainer first started. If someone changed it inside Portainer, the new one is not known here."
@@ -66,13 +66,13 @@ settings:
     type: secret
     generate: true
     label: Admin password
-    help: "Set at the first start (user admin), so the first-run page never waits open on an unattended machine. Empty: generated from the fleet's seed."
+    help: "Set at the first start (user admin), so the first-run page never waits open on an unattended machine. Empty: generated from the network's seed."
     default: ""
   - key: portainer_hostname
-    label: Hostname
+    label: Host name
     help: "Empty: portainer.<hostname>."
     default: ""
   - key: image
     group: Advanced
-    help: "The container image this module runs, pinned by tag. Change it to try another version or to pin a newer one."
+    help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one."
     default: docker.io/portainer/portainer-ce:lts

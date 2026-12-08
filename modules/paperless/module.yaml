@@ -27,7 +27,7 @@ templates:
   accounts_service: kn-paperless-accounts.service.j2
 
 outputs:
-  # the network's accounts sign people in here (kiwi-server accounts connect): Paperless trusts the fleet's CA for it
+  # the network's accounts sign people in here (kiwi-server accounts connect): Paperless trusts the network's CA for it
   ca_bundle: { path: "{{ container_prefix }}-paperless/init/10-kiwi-ca.sh", mode: 0755, when: accounts_client }
   # and puts the people who come that way in the group "accounts", which it makes
   accounts_script: { path: "kiwi/paperless-accounts.sh", mode: 0700, when: accounts_client }
@@ -67,7 +67,7 @@ nginx:
   server_name: "{{ paperless_host }}"
   # its name on the VPN stays, and sends the browser on to the name it was given
   alias: "{{ 'paperless.' ~ hostname if paperless_domain else '' }}"
-  # usable as a hidden service: its page and its login form were tried through Tor (it is told its address)
+  # usable as an onion service: its page and its login form were tried through Tor (it is told its address)
   onion: true
   proxy_pass: "http://paperless"
   websocket: true
@@ -95,7 +95,7 @@ fail2ban:
 
 settings:
   - key: paperless_domain
-    label: Name
+    label: Host name
     help: "Empty: paperless.<hostname>."
     default: ""
     pattern: '[a-z0-9.-]*'
@@ -110,12 +110,12 @@ settings:
     default: eng
     pattern: '[a-z_]+(\+[a-z_]+)*'
   - key: store_dir
-    label: Storage directory
-    help: "Where documents and the search index live, e.g. a big disk mounted at /mnt/data/paperless. Empty: under the stack directory."
+    label: Data directory
+    help: "Where documents and the search index live, e.g. a big disk mounted at /mnt/data/paperless. Empty: under the Compose project's directory."
     default: ""
   - key: consume_dir
     label: Consume folder
-    help: "Files put here are imported and removed: point a scanner or a share at it. Empty: consume under the storage directory."
+    help: "Files put here are imported and removed: point a scanner or a share at it. Empty: consume under the data directory."
     default: ""
   - key: office_documents
     type: bool
@@ -130,14 +130,14 @@ settings:
     type: int
     group: Advanced
     label: User and group ID
-    help: "Paperless runs as this ID and owns its folders with it. 33 lets it share a folder with Nextcloud on this host (cloud.shared_folders)."
+    help: "Paperless runs as this ID and owns its folders with it. 33 lets it share a folder with Nextcloud on this machine (cloud.shared_folders)."
     default: 1000
   - key: secret_key
     type: secret
     generate: true
     rotate: restart
     group: Generated
-    help: "Signs Paperless's login sessions; a new one signs everybody out. Empty: generated from the fleet's seed."
+    help: "Signs Paperless's login sessions; a new one logs everybody out. Empty: generated from the network's seed."
   - key: db_password
     type: secret
     generate: true
@@ -145,7 +145,7 @@ settings:
       in: paperless-db
       run: psql -v ON_ERROR_STOP=1 -U paperless -d paperless -c "ALTER USER paperless WITH PASSWORD '$NEW'"
     group: Generated
-    help: "The password of Paperless's database, used only between its containers. Empty: generated from the fleet's seed."
+    help: "The password of Paperless's database, used only between its containers. Empty: generated from the network's seed."
   - key: extra_env
     type: map
     group: Advanced
@@ -174,20 +174,20 @@ settings:
     default: docker.io/apache/tika:3.3.1.0
   - key: accounts_client
     group: Generated
-    help: "Set by kiwi-server when the network's accounts sign people in here (kiwi-server accounts <fleet> connect <host> paperless): the client's name in Kanidm."
+    help: "Set by kiwi-server when the network's accounts log people in here (kiwi-server accounts <network> connect <machine> paperless): the client's name in Kanidm."
     default: ""
   - key: accounts_issuer
     group: Generated
-    help: "Set by kiwi-server with accounts_client: where Paperless asks Kanidm about the person signing in."
+    help: "Set by kiwi-server with accounts_client: where Paperless asks Kanidm about the person logging in."
     default: ""
   - key: accounts_secret
     type: secret
     group: Generated
-    help: "Set by kiwi-server with accounts_client: the client's secret, from the fleet's store."
+    help: "Set by kiwi-server with accounts_client: the client's secret, from the network's secret store."
     default: ""
   - key: onion
     type: object
     group: Generated
-    label: Hidden-service addresses
-    help: "Filled in by kiwi-server when the onion module publishes this service: site -> its .onion address. A login sent from that address is then taken."
+    label: Onion addresses
+    help: "Filled in by kiwi-server when the onion app publishes this service: service -> its .onion address. A login sent from that address is then taken."
     default: {}

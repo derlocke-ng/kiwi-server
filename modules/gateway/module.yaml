@@ -2,9 +2,9 @@ schema_version: "1.0"
 
 module:
   name: gateway
-  title: Home gateway
+  title: Gateway (policy routing)
   version: 1.1.0
-  description: "Policy routing on the host: LAN clients that use this machine as their default gateway leave through the VPN client; they can reach the mesh but not the docker network"
+  description: "Policy routing on the machine: LAN hosts that use this machine as their default gateway leave through the VPN client; they can reach the VPN but not the container network"
   category: network
   node_types: [node]
 
@@ -42,14 +42,14 @@ host_integration:
 
 settings:
   - key: vpn_subnet
-    label: Mesh subnet LAN clients may reach
-    help: "Empty: the stack's mesh_subnet."
+    label: VPN subnet the LAN may reach
+    help: "Empty: the VPN subnet (mesh_subnet)."
     default: ""
   - key: lan_groups
     group: Generated
     type: list
-    label: Groups of the home network
-    help: "Filled in by kiwi-server from the fleet's lan.groups (docs/design/lans.md there): what each group of the home network may reach in the mesh through this gateway, as 'SUBNET all', 'SUBNET to ADDRESS PORTS' (PORTS any or tcp:443,tcp:22 …) and 'SUBNET drop'. Without groups the whole home network reaches the mesh, as before."
+    label: LAN groups
+    help: "Filled in by kiwi-server from lan.groups in the fleet file (docs/design/lans.md there): what each LAN group may reach on the VPN through this gateway, as 'SUBNET all', 'SUBNET to ADDRESS PORTS' (PORTS any or tcp:443,tcp:22 …) and 'SUBNET drop'. Without LAN groups the whole LAN reaches the VPN, as before."
     default: []
   - key: lan_subnet
     label: LAN subnet

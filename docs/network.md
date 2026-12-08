@@ -350,16 +350,19 @@ only with its admin switch on, or when one is named for it. "Everything" without
 the switch is everything but those. A linked network opens an admin page only
 when it is named. `kiwi-server access` lists the admin pages of your network.
 
-A device outside every group reaches everything. The master is always
-reachable: it answers the names.
+A device outside every group reaches everything.
 
-Known gap: the master itself is reached by every group on every port its VPN
-address listens on, not only on DNS (53). Its admin pages are closed to a group
-without the admin switch, but its SSH port and Tor's SOCKS port (9050) are open,
-and through Tor's SOCKS port a group reaches the Internet also when its
-*Internet through the VPN* is off. The fix belongs to the master's VPN server
-module (kiwi-modules, `vpn-server`): only DNS for a group that has nothing else
-on the master. Found in review on 8 December 2026; not fixed yet.
+The master itself: a group with `all`, the master's name or its VPN address
+reaches all of it, its admin pages only with the admin switch. Every other group
+reaches of the master only
+
+- the names (DNS) and ping,
+- Tor's SOCKS port (9050), when it may use the Internet through the VPN,
+- XMPP (5222, 5223), when the master runs it and the group has `apps` or `nodes`,
+- the admin pages, with its admin switch,
+- a port named for it, such as `gate:22`.
+
+SSH on the master, too, is closed to a group that is not given it.
 
 A phone's one-time place on the VPN is in a group of its own, `kiwi-join`, made
 when the first phone code needs it ([phone-vpn.md](design/phone-vpn.md#the-one-time-place)).

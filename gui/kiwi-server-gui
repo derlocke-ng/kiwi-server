@@ -7982,6 +7982,7 @@ class Window(Adw.ApplicationWindow):
         elif key in self.area_columns:
             if key == "controllers":
                 self._sshca_asked = False       # each visit asks for its SSH certificates again
+                self._controllers_asked = False     # ...and for the controllers the control node knows
             self.render_area(key)
             self.pages.set_visible_child_name(key)
         elif key in self.area_bins:
@@ -8455,12 +8456,15 @@ class Window(Adw.ApplicationWindow):
         heads.append(caption(" · ".join(x for x in (row.get("kind"), f.get("os"), "at " + row.get("site", machtable.ELSEWHERE),
                                                      row.get("line")) if x)))
         top.append(heads)
-        menu = Gio.Menu()
-        menu.append("Install media…", "win.desk-media")
-        menu.append("Enrolment code…", "win.desk-join")
-        menu.append("Remove…", "win.desk-remove")
-        top.append(Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu, valign=Gtk.Align.CENTER,
-                                  tooltip_text="Install media, enrolment code, remove it"))
+        # its ⋮, as on the control page's desktop page: each entry with its line
+        more = menu_button(lambda: [
+            (None, "Enrolment code…", "A new one-time code for Kiwi Agent on it", self.desk_join),
+            (None, "Make install media…", "An encrypted install that enrols it, about 1.3 GB", self.desk_media),
+            (None, "Install settings", "What its install media install", lambda: self.open_desk_tab("settings")),
+            (None, "Remove…", "Its reports are refused, and it goes off the VPN", self.desk_remove)],
+            "More for %s" % name)
+        more.ks_for = "desktop-page"
+        top.append(more)
         page.append(top)
         acts = Gtk.Box(spacing=8)
         for label, what, tip in (("Update OS", "update", "Its OS update, now: rpm-ostree or apt"),
@@ -8654,6 +8658,7 @@ class Window(Adw.ApplicationWindow):
                 GLib.idle_add(show)
             threading.Thread(target=work, daemon=True).start()
         stack.set_visible_child_name(self.desk_tab if self.desk_tab in ("overview", "settings", "history") else "overview")
+        self.desk_stack = stack             # (its ⋮'s Install settings opens Settings)
         stack.connect("notify::visible-child-name", lambda st, _p: setattr(self, "desk_tab", st.get_visible_child_name()))
         self.desk_bin.set_child(Gtk.ScrolledWindow(child=Adw.Clamp(child=page, maximum_size=900), hscrollbar_policy=Gtk.PolicyType.NEVER))
 
@@ -8676,6 +8681,13 @@ class Window(Adw.ApplicationWindow):
         area = self.devices_area()
         if self.desk_now() and area is not None:
             area.ask_remove_computer(self.desk_now())
+
+    def open_desk_tab(self, tab):
+        """A desktop's page at one of its tabs (Overview, Settings, History)."""
+        self.desk_tab = tab
+        stack = getattr(self, "desk_stack", None)
+        if stack is not None:
+            stack.set_visible_child_name(tab)
 
     def desk_media(self, *_a):
         """Install media for this desktop: Fedora's installer (fetched once) with what its settings say (its
@@ -9058,6 +9070,7 @@ class Window(Adw.ApplicationWindow):
         elif key in AREA_STILL:
             if key == "controllers":
                 self._sshca_asked = False
+                self._controllers_asked = False
             self.render_area(key)
         elif self.is_host():
             self.history_scope = None       # its History is asked again too
@@ -9181,8 +9194,12 @@ class Window(Adw.ApplicationWindow):
     def controllers_parts(self):
         parts = []
         g = Adw.PreferencesGroup(title="Controllers",
-                                 description="The computers that can manage this network with the Kiwi Server app. Each way "
-                                             "keeps the network data in sync; Kiwi Server syncs by itself.")
+                                 description="The computers and phones that manage this network with the Kiwi Server app or the "
+                                             "Kiwi app. Each has its own controller key.")
+        self.controller_list(g)             # first, as on the control page
+        parts.append(g)
+        g = Adw.PreferencesGroup(title="Add controller",
+                                 description="Each way keeps the network data in sync; Kiwi Server syncs by itself.")
         self.go_row(g, "Add controller", "a controller invite for a computer that should manage this network too", "Add…",
                     self.move_dialog)
         self.go_row(g, "Controller invites", "the controller invites not used yet: who each is for, until when; revoke one", "Show…",
@@ -9207,6 +9224,97 @@ class Window(Adw.ApplicationWindow):
                     "Open…", self.rotate_dialog)
         parts.append(g)
         return parts + self.sshca_groups()
+
+    def controller_list(self, g):
+        """The controllers the control node knows, as its page lists them (`control controllers`, GET /api/controllers):
+        each with its note, this controller marked, and a ⋮ with Remove…, never on this controller, the control node's
+        own key or the recovery key (the page's and the API's refusals). Without a control node: the names that open
+        this secret store, to read."""
+        path = self.doc.path
+        known = getattr(self, "_controllers", None)
+        if known is None or known[0] != path or not getattr(self, "_controllers_asked", False):
+            self._controllers_asked = True
+            ask = known is None or known[0] != path
+
+            def work():
+                rc, out, err = run_cli(self.cli, ["control", "controllers", path, "--porcelain"], timeout=120)
+                try:
+                    rows = json.loads(out)["controllers"] if rc == 0 else None
+                except (ValueError, KeyError, TypeError):
+                    rows = None
+                said = (err.strip().replace("error: ", "").splitlines() or ["the control node did not answer"])[-1]
+                if told(err, said, "not-joined", "join it first"):
+                    said = ""               # no control node: the names this copy's secret store opens with
+
+                def done():
+                    was = getattr(self, "_controllers", None)
+                    self._controllers = (path, rows, said)
+                    if was != self._controllers and self.doc.path == path and self.area_of(self.current_scope) == "controllers":
+                        self.render_area("controllers")
+                    return False
+                GLib.idle_add(done)
+            threading.Thread(target=work, daemon=True).start()
+            if ask:
+                self._controllers = known = (path, None, None)
+        _path, rows, said = known
+        if rows is None and said is None:
+            g.add(plain_row("Asking the control node…"))
+            return
+        if rows is None:                    # not asked of a control node: what opens this copy's secret store
+            rows = [{"name": n, "words": areasmod.CONTROLLER_WORDS.get(n, ""), "me": False, "removable": False}
+                    for n in (self.store or {}).get("opens_with") or []]
+            if said:
+                g.add(plain_row("The control node did not answer", said))
+            elif not rows:
+                g.add(plain_row("No list of controllers here", "The control node keeps it, and this network has none yet."))
+        for c in rows:
+            words = " · ".join(x for x in (c.get("words") or "", "this controller" if c.get("me") else "") if x)
+            row = Adw.ActionRow(use_markup=False, title=c["name"], subtitle=words)
+            row.ks_controller = c["name"]
+            if c.get("removable"):
+                more = menu_button(lambda n=c["name"]: [(None, "Remove…", "It can no longer open the secret store",
+                                                         lambda: self.ask_remove_controller(n))],
+                                   "More for %s" % c["name"], css_classes=["flat"])
+                more.ks_for = "controller"
+                row.add_suffix(more)
+            g.add(row)
+
+    def ask_remove_controller(self, name):
+        """Remove a controller at the control node, as its page's Remove: asked first with the page's words."""
+        path = self.doc.path
+        dlg = Adw.AlertDialog(heading="Remove %s?" % name, body="It can no longer open the secret store.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("remove", "Remove")
+        dlg.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+
+        def resp(_d, r):
+            if r != "remove":
+                return
+
+            def work():
+                rc, out, err = run_cli(self.cli, ["control", "controllers", path, "--remove", name, "--porcelain"], timeout=120)
+                GLib.idle_add(done, rc, out, (err.strip().replace("error: ", "").splitlines() or [""])[-1])
+            threading.Thread(target=work, daemon=True).start()
+
+        def done(rc, out, said):
+            if self.doc.path != path:
+                return False
+            if rc != 0:
+                self.alert("%s was not removed" % name, said)
+                return False
+            try:
+                self._controllers = (path, json.loads(out)["controllers"], "")
+            except (ValueError, KeyError, TypeError):
+                self._controllers = None
+            self.toast("%s is removed: it gets nothing new. If it was lost or stolen, it still knows the secrets it saw: "
+                       "Lost controller, Rotate its keys" % name)
+            self.sync(False)                # the secret store changed there
+            if self.area_of(self.current_scope) == "controllers":
+                self.render_area("controllers")
+            return False
+        dlg.connect("response", resp)
+        dlg.present(self)
 
     def sshca_groups(self):
         """SSH certificates, where the control page has them: the network's SSH certificate authority,

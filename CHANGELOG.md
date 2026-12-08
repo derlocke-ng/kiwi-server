@@ -8,8 +8,11 @@
   *App* (which machine, then the apps in its settings), *Account*, *Linked network*, *Controller*; each opens the
   flow that was there. A machine's rarer actions (*Reboot…*, *Power off…*, *Measure the MTU*, *Apply again…*,
   *Rebuild…*, *Remove…*) moved under its ⋮; *Check now*, *Preview*, *Settings*, and *Apply* while something waits
-  stay in sight. Device, desktop and controller rows have one ⋮ instead of a row of buttons. Nothing was taken away
-  and every question before an action stays.
+  stay in sight. Device, desktop and controller rows have one ⋮ instead of a row of buttons, and so has a desktop's
+  own page. Nothing was taken away and every question before an action stays.
+- **Kiwi Server lists the controllers**, as the control page does: each with its note, this controller marked, and
+  a ⋮ with *Remove…* (never this controller, the control node's own key or the recovery key), through the control
+  node (`kiwi-server control controllers NETWORK [--remove NAME]`, GET and DELETE `/api/controllers`).
 - **No "from the command line" in the Kiwi Server app**: a machine whose name does not resolve gets *Apply over IP
   address…* (`apply --ssh`), and a secret store that does not open offers *Open with recovery key…*
   (`secrets unlock --identity -`, a new form of `--identity` that reads the key from stdin, so it is never written

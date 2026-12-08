@@ -12,7 +12,7 @@ entries in the same order and words on the page and in the app. Device and deskt
 
 | Who lacks it | What | Where it is |
 |---|---|---|
-| The app | The list of controllers, each with *Remove…* (the page's Controllers, one ⋮ per row) | the page; the app's *Lost controller* sends there |
+| ~~The app~~ | ~~The list of controllers, each with *Remove…*~~ | done: Controllers lists them through the control node |
 | The page | *Install media* and *Inspect* under a machine's ⋮ (the page has *The role script* and the install media on the machine's page) | the app |
 | ~~The page~~ | ~~Apply over an IP address~~ | done: the card on a machine's page whose name does not resolve |
 

@@ -22,7 +22,7 @@ VERBS = {"status": "Checked", "plan": "Previewed", "apply": "Applied", "check": 
          "tell-test": "Sent a test notification", "start-new": "Backed up without restoring", "prune": "Removed old snapshots",
          "doctor": "Checked the tools of the control node", "adopt": "Adopted", "service": "Restarted, stopped or started a container",
          "reboot": "Rebooted", "poweroff": "Powered off", "firmware": "Installed firmware updates",
-         "firmware-now": "Installed firmware updates and rebooted", "wake": "Woke", "move": "Moved an app", "move-gone": "Moved an app from an unreachable machine", "switch": "Switched over to a warm standby",
+         "firmware-now": "Installed firmware updates and rebooted", "wake": "Powered on", "move": "Moved an app", "move-gone": "Moved an app from an unreachable machine", "switch": "Switched over to a warm standby",
          "mtu": "Measured the MTU", "rotate-ring": "Rotated the Tang keys of a Tang server",
          "window": "Opened an unlock window:", "ring-off": "Turned automated unlocking off:",
          "ring-on": "Turned automated unlocking on:", "ring-window": "Opened an unlock window:",
@@ -30,7 +30,7 @@ VERBS = {"status": "Checked", "plan": "Previewed", "apply": "Applied", "check": 
 # while it runs or waits (the control page's words since 2.200)
 DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "check": "Checking the names",
         "backup": "Backing up the network", "watch": "Checking for rebooted masters", "save": "Backing up",
-        "update": "Updating the network", "rotate": "Rotating the SSH keys", "setup": "Setting up", "build": "Making the install media of", "desk-build": "Making the install media of", "restore": "Restoring on", "unlock": "Unlocking", "wake": "Waking", "remove": "Removing", "reboot": "Rebooting", "poweroff": "Powering off",
+        "update": "Updating the network", "rotate": "Rotating the SSH keys", "setup": "Setting up", "build": "Making the install media of", "desk-build": "Making the install media of", "restore": "Restoring on", "unlock": "Unlocking", "wake": "Powering on", "remove": "Removing", "reboot": "Rebooting", "poweroff": "Powering off",
         "firmware": "Installing firmware updates on", "firmware-now": "Installing firmware updates and rebooting",
         "rotate-seed": "Rotating the service secrets", "tell-test": "Sending a test notification",
         "rotate-ring": "Rotating the Tang keys of a Tang server",

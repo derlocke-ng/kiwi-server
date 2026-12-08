@@ -847,7 +847,7 @@ open to the Internet or to Tor says so.</p>
 <div class="stat"><span class="lbl">Onion services</span><b>{{ tor }}</b></div></div>
 <div class="scroll"><table class="tbl"><thead><tr><th>Service</th><th class="wide">Machine</th><th>State</th><th class="wide">Last 90 days</th><th>Availability</th><th class="wide wide2">Response time</th><th class="wide">Exposure</th></tr></thead><tbody>
 {% for t in everything %}<tr><td><b>{{ t.label }}</b><br><a class="sm" href="https://{{ t.site }}" target="_blank" rel="noopener">{{ t.site }}</a>
-<br><span class="sm">{% if t.module %}<a href="/hosts/{{ t.machine }}/settings#s-mod-{{ t.module }}" title="What kiwi-server sets: web addresses, registration, sizes, switches">Settings</a>{% endif %}
+<br><span class="sm">{% if t.module %}<a href="/hosts/{{ t.machine }}/settings#s-mod-{{ t.module }}" title="What the network sets for the app: web addresses, registration, sizes, switches">Settings</a>{% endif %}
 {% if t.admin %} · <a href="https://{{ t.site }}{{ t.admin }}" target="_blank" rel="noopener" title="{{ t.label }}'s own admin page: users, rooms, repositories">Admin page</a>{% endif %}
 {% if t.login %} · <a href="/hosts/{{ t.machine }}?tab=services#logins">login</a>{% endif %}</span></td>
 <td class="wide"><a href="/hosts/{{ t.machine }}">{{ t.machine }}</a></td>
@@ -860,8 +860,8 @@ open to the Internet or to Tor says so.</p>
 {% if t.onion %} <span class="badge plain" title="http://{{ t.onion.address }}{% if t.onion.clients %} — only {{ t.onion.clients|join(", ") }}{% endif %}" style="cursor:copy"
 onclick="navigator.clipboard.writeText('http://{{ t.onion.address }}');this.textContent='copied'">Tor{% if t.onion.clients %} (client authorization){% endif %}</span>{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p class="muted">No services yet: they come with the machines.</p>{% endif %}
-<p class="muted small"><b>Settings</b> is what kiwi-server sets for the service (its web addresses, registration, sizes, switches);
-<b>Admin page</b> is the program's own, for what is inside it (users, rooms, repositories): its admin login is under the machine's Logins.<br>
+<p class="muted small"><b>Settings</b>: what the network sets for the app (its web addresses, registration, sizes, switches).
+<b>Admin page</b>: the app's own, for what is inside it (users, rooms, repositories); its admin login is under the machine's Logins.<br>
 90 days ago on the left, today on the right. A Tor badge copies the onion address: it opens in Tor Browser,
 without your VPN. <a href="/access#tor">Onion services and client authorization</a> · <a href="/status">Status page</a></p>
 {% endblock %}""",
@@ -1134,7 +1134,7 @@ placeholder="{{ "set; leave empty to keep it" if f.set else "set for every machi
 {% else %}<input id="{{ id }}" name="f:{{ f.name }}" value="{{ typed[f.name] if f.name in typed else to_text(f.type, f.value) }}"
 {%- if f.type == "int" %} inputmode="numeric"{% endif %} placeholder="{{ to_text(f.type, f.inherited) or (f.placeholder and "e.g. " + f.placeholder) }}">
 {% endif %}{% endif %}{% if host and f.set and not f.secret and f.type != "modules" %}<label class="check"><input type="checkbox"
-name="reset:{{ f.name }}" value="1"><span>As for every machine{% if to_text(f.type, f.inherited) %} ({{ to_text(f.type, f.inherited)|truncate(60) }}){% endif %}</span></label>{% endif %}
+name="reset:{{ f.name }}" value="1"><span>As for every machine{% set as_all = yesno(f.inherited) if f.type == "bool" else to_text(f.type, f.inherited) %}{% if as_all %} ({{ as_all|truncate(60) }}){% endif %}</span></label>{% endif %}
 {% if wrong.get(f.name) %}<p class="bad">{{ wrong[f.name] }}</p>{% endif %}</div>{% endmacro %}
 <p><a href="{{ "/hosts/" + host if host else "/" }}">← {{ host or "Home" }}</a></p>
 <h1>{{ "Settings of " + host if host else "Settings for every machine" }}</h1>

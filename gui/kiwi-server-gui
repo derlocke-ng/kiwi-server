@@ -2805,7 +2805,7 @@ class ActivityDialog(Area):
              "rotate-seed": "Rotated the service secrets", "tell-test": "Sent a test notification",
              "start-new": "Backed up without restoring", "prune": "Removed old snapshots on",
              "doctor": "Checked the build tools of the control node", "adopt": "Adopted",
-             "service": "Restarted, stopped or started a container on", "reboot": "Rebooted", "poweroff": "Powered off", "wake": "Woke",
+             "service": "Restarted, stopped or started a container on", "reboot": "Rebooted", "poweroff": "Powered off", "wake": "Powered on",
              "firmware": "Installed firmware updates on", "firmware-now": "Installed firmware updates and rebooted",
              "move": "Moved an app between", "switch": "Switched an app over, from", "mtu": "Measured the MTU of",
              "rotate-ring": "Rotated the keys of a Tang server"}
@@ -9910,8 +9910,8 @@ class Window(Adw.ApplicationWindow):
     def wake_group(self, name):
         """A machine at home that is off, with Wake-on-LAN on (network.wol): another of its LAN wakes it."""
         g = Adw.PreferencesGroup(title="Powered off?")
-        row = plain_row("Wake it", "Another machine of its LAN sends it the wake-up signal (Wake-on-LAN)")
-        row.add_suffix(self.action_button("Wake", ["wake", self.doc.path, name], "Waking %s…" % name))
+        row = plain_row("Power on", "Another machine of its LAN sends it the Wake-on-LAN signal")
+        row.add_suffix(self.action_button("Power on", ["wake", self.doc.path, name], "Powering on %s…" % name))
         g.add(row)
         return g
 
@@ -10157,8 +10157,8 @@ class Window(Adw.ApplicationWindow):
         g.add(info_row("Install media", "made" if built.get("iso") else "scripts rendered" if built.get("script") else "nothing built yet"))
         up = st.get("updates") or {}
         if up:
-            g.add(info_row("Automatic updates", "off" if not up.get("enabled", True) else
-                           "on, reboots %s at %s" % ("/".join(up.get("days") or []) or "any day", up.get("time", "?"))))
+            g.add(info_row("Automatic OS updates", "off" if not up.get("enabled", True) else
+                           "on, maintenance window %s at %s" % ("/".join(up.get("days") or []) or "any day", up.get("time", "?"))))
         return g
 
     # ---- the secret store ----

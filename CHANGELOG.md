@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **The Unlock page's *Auto-unlock on/off* and *For N min* work.** Since 2.308.0 the page sent the ring's name, but
+  the step that starts the job dropped it, so each press failed with "which ring?". The app's `POST /api/jobs` passes
+  it now too (`module` for `ring-on`, `ring-off`, `ring-window`). A test presses the buttons.
+
 ## 2.338.0 — firmware updates from the page; move a store to combined keys, if you choose; the app sees sites
 
 - **A classic secret store can move to combined keys, if you choose** (docs/security.md, Move a store to

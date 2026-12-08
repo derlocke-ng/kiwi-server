@@ -4,7 +4,7 @@ _kiwi_server() {
     local cur prev cmds opts
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    cmds="init add names backups sshca preview plan check link federate validate list show render build script ca openwrt apply next adopt take-in serve accounts signup control ram-watch watch status runbook gone remove connect logins ssh-config device enroll desktop client qr secrets mtu vps backup restore prune recovery compliance access onion rotate nbde unlock wake power firmware move renumber warm-standby standby parts switchover switch container service history ai ring disks roles modules sources targets toolchain doctor version help"
+    cmds="init add names backups sshca preview plan check link federate validate list show render build script ca openwrt apply next adopt take-in serve accounts signup control ram-watch watch status runbook gone remove connect logins ssh-config device enroll desktop client qr secrets mtu vps backup restore prune recovery compliance access onion rotate nbde unlock wake netboot power firmware move renumber warm-standby standby parts switchover switch container service history ai ring disks roles modules sources targets toolchain doctor version help"
     opts="--output-dir --cache --toolchain --image --porcelain --quiet --verbose -o -v --help --version --wireguard --full --via --name --domain --no-backup --offline --self-contained --local --ssh --passphrase-file --luks-password-file --backup-passphrase-file --dry-run --keep-daily --keep-weekly --keep-monthly --from --from-machine --list --into --no-run --group --address --split --existing --reuse-peer --master --qr --example --questions --answers --preset --target --os --now --new --restore --at --time --action --days --user --known-hosts --lines --here"
 
     if [[ $cur == -* ]]; then
@@ -38,7 +38,7 @@ _kiwi_server() {
     done
     case "$verb" in
         "")  mapfile -t COMPREPLY < <(compgen -W "$cmds" -- "$cur") ;;
-        validate|list|show|preview|plan|check|link|federate|render|build|script|ca|openwrt|backup|backups|prune|nbde|unlock|wake|move|renumber|warm-standby|standby|parts|switchover|switch|apply|adopt|take-in|status|enroll|ram-watch|watch|remove|logins|ssh-config|disks|next|container|service|history|power|firmware)
+        validate|list|show|preview|plan|check|link|federate|render|build|script|ca|openwrt|backup|backups|prune|nbde|unlock|wake|netboot|move|renumber|warm-standby|standby|parts|switchover|switch|apply|adopt|take-in|status|enroll|ram-watch|watch|remove|logins|ssh-config|disks|next|container|service|history|power|firmware)
             if [[ -z $fleet ]]; then
                 mapfile -t COMPREPLY < <(compgen -f -X '!*.y*ml' -- "$cur")
             elif [[ -f $fleet ]]; then

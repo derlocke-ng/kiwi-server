@@ -1,0 +1,32 @@
+# netboot — proxy DHCP, TFTP, HTTP and HTTPS on the host's network, answering on the LAN interface only.
+# What waits for a reinstall is in RAM (/run/netboot); the installers' shared files on the disk (/data).
+{# Pi-hole's DHCP on this machine: Pi-hole answers the network boot (dns app), this app writes who waits #}
+{% set pihole = 'dns' in modules and (module_config.get('dns') or {}).get('dhcp_enabled') %}
+services:
+  {{ container_prefix }}-netboot:
+    image: {{ image }}
+    container_name: {{ container_prefix }}-netboot
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+      - NET_BIND_SERVICE
+    environment:
+      TZ: "{{ timezone }}"
+      NETBOOT_INTERFACE: "{{ interface }}"
+      NETBOOT_PORT: "{{ http_port }}"
+      NETBOOT_HTTPS_PORT: "{{ https_port }}"
+{% if pihole %}
+      NETBOOT_DHCP: pihole
+      NETBOOT_HOSTS_DIR: /data/dhcp
+{% endif %}
+    tmpfs:
+      # noswap: its pages never go to a swap device (kernel 6.4 and newer; podman takes it, rootful)
+      - /run/netboot:mode=0700{{ ',noswap' if runtime == 'podman' and noswap else '' }}
+    volumes:
+      - {{ docker_dir }}/{{ container_prefix }}-netboot:/data:z
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m

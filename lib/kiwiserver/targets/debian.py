@@ -25,7 +25,9 @@ def _netmask(cidr):
     return str(ipaddress.ip_interface(cidr).network.netmask)
 
 
-def preseed(host, version):
+def preseed(host, version, poweroff=None):
+    """poweroff: whether the installer switches the machine off when it is done; None: as install.on_done says
+    (netboot: never, nobody has a stick to take out)."""
     c = host.cfg
     d = c["debian"]
     a = host.admin
@@ -148,7 +150,9 @@ def preseed(host, version):
         "d-i finish-install/reboot_in_progress note",
         "d-i cdrom-detect/eject boolean true",
     ]
-    if (c.get("install") or {}).get("on_done", "poweroff") == "poweroff":
+    if poweroff is None:
+        poweroff = (c.get("install") or {}).get("on_done", "poweroff") == "poweroff"
+    if poweroff:
         # the machine turns off when the install is done: remove the stick or
         # the provider's ISO, then power it on — media left first in the boot
         # order would reinstall on every boot (install.on_done: reboot keeps the reboot)

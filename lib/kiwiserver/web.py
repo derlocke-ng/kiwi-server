@@ -5080,8 +5080,8 @@ def make_app(control: Control):
                     raise KiwiError("which desktop?")
                 return {"job": await run_in_threadpool(control.desk_media, hosts[0], who)}
             jid = control.start(action, hosts, user=who,
-                                at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "adopt") else "",
-                                module=module if action in ("restore", "service", "rotate-ring", "move", "move-gone", "switch", "ring-on", "ring-off", "ring-window") else "",
+                                at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "adopt", "netboot") else "",
+                                module=module if action in ("restore", "service", "rotate-ring", "move", "move-gone", "switch", "ring-on", "ring-off", "ring-window", "netboot") else "",
                                 only=bool(body.get("only")) and action == "setup")      # {"only": true}: set up, never install
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
@@ -5128,6 +5128,19 @@ def make_app(control: Control):
                                            h.get("x-kiwi-sign") or "", kind)
         if got is None:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
+        blob, sign = got
+        return Response(content=blob, media_type="application/octet-stream", headers={"X-Kiwi-Sign": sign})
+
+    @app.get("/api/netboot/{mac}")
+    async def agent_netboot(request: Request, mac: str):
+        """A netboot node fetches the installer of a machine that waits for its reinstall (netboot.py). No
+        login: the request is signed with the netboot node's own key; the answer is sealed and signed with it."""
+        h = request.headers
+        got, why = await run_in_threadpool(control.netboot_fetch, h.get("x-kiwi-host") or "", h.get("x-kiwi-time") or "",
+                                           h.get("x-kiwi-sign") or "", mac)
+        if got is None:
+            return JSONResponse({"error": why}, status_code=503 if why.endswith("store is closed") else
+                                404 if why.startswith("no installer") else 403)
         blob, sign = got
         return Response(content=blob, media_type="application/octet-stream", headers={"X-Kiwi-Sign": sign})
 

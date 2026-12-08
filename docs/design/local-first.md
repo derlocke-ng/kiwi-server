@@ -45,6 +45,31 @@ images with the machine's Ignition, Debian's netboot installer with its preseed)
 into the cache. A machine whose disk failed reinstalls itself, unlocks its disk, applies and
 restores, with nobody carrying install media to it.
 
+Built as a first slice (8 December 2026, tried on virtual machines only): kiwi-modules' `netboot` (dnsmasq
+in proxy mode with TFTP, HTTP and HTTPS servers on the LAN address; what waits is in RAM, the machine's own
+file goes once and only to the address of its MAC), `kiwi-server netboot` (the installer made by the functions
+of the install media: `coreos-installer pxe customize` with the ISO's options, Debian's preseed and files). The
+flag is no key in the fleet file: a machine waits for its reinstall while the netboot node holds its installer,
+at most a day. Decided the same evening (the owner's rules: secrets at rest, machines pull, encryption for all):
+
+- Secure Boot stays possible: UEFI machines start through their distribution's signed chain, shim and GRUB
+  (Fedora's out of Fedora CoreOS's root file system, Debian's from its netboot installer); iPXE only for BIOS.
+- The machine's own file never travels over plain HTTP: the loaders fetch public files only, the installer
+  fetches its own file over HTTPS with the network's CA (Ignition's `config.merge` with the CA and the file's
+  checksum in a public initrd; Debian's installer with `url=` and the CA among its certificates). No iPXE of
+  our own build per network.
+- Pi-hole as the LAN's DHCP server on the netboot node answers the network boot itself (its dnsmasq reads the
+  waiting machines from a file of the netboot app); else proxy DHCP.
+- With a control node, the control node makes the installer and the netboot node's machine agent fetches it
+  (signed like the pieces); without one, kiwi-server pushes it over SSH.
+- A running UEFI machine gets a one-time BootNext to its network boot, so its disk stays first.
+- A netboot node holds other machines' installers (their passwords and keys) for up to a day: its disk must be
+  encrypted and bound to Tang servers. A plain disk accepted for the machine itself is not enough (8 December
+  2026, after a review: secrets enforced, encryption for all). Its swap too: zram, encrypted or none; its RAM for
+  the installers is `noswap` where the system takes it (after a re-review, same day).
+
+Not built: a button on the page and in the app, the files through the LAN's cache, ARM machines.
+
 Raspberry Pis do not PXE boot like PCs (their firmware netboots from TFTP on its own terms);
 a Pi starts from a disk image on an SD card.
 

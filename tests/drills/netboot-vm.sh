@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
 # Netboot in a lab on a VM host (docs/design/local-first.md, 2): the netboot module on a Debian VM answers
 # the network boot (PXE) of empty VMs, which install themselves from it. Virtual machines only: nothing of
-# it is on the home LAN, no DHCP or PXE answer ever reaches br0.
+# it is on the home LAN, no DHCP or PXE answer ever reaches br0. UEFI VMs start through their operating
+# system's signed shim and GRUB (uefi-sb: Secure Boot on, Microsoft's keys enrolled); a machine's own file
+# goes over HTTPS, checked against the lab network's CA.
 #
 #   kpxe          a libvirt network of its own, 10.81.0.0/24, NAT like `default`. libvirt's DHCP hands out
 #                 .100-.199 there, as a home router does: the netboot node hands out no addresses
 #   kpxe-node     Debian 13 at 10.81.0.10, the netboot module's container: its image built there from
 #                 kiwi-modules' images/netboot, its quadlet rendered by kiwi-modules (KIWI_MODULES, a checkout)
 #   kpxe-NAME     an empty VM that starts from the network: bios (the NIC's iPXE), uefi (the firmware's own
-#                 PXE, which gets iPXE by TFTP first: as on a PC without iPXE)
+#                 PXE: shim and GRUB by TFTP, as on a PC), uefi-sb (the same with Secure Boot on)
 #
 #   netboot-vm.sh up [VMHOST]
 #   netboot-vm.sh put MAC TAR [VMHOST]            a machine's installer (kiwi-server netboot ... --out TAR) onto the node
-#   netboot-vm.sh boot NAME bios|uefi MAC [VMHOST] an empty VM with that MAC that starts from the network
+#   netboot-vm.sh tls CHAIN KEY [VMHOST]         the netboot app's certificate (the lab network's CA) onto the node
+#   netboot-vm.sh boot NAME bios|uefi|uefi-sb MAC [VMHOST] an empty VM with that MAC that starts from the network
+#   netboot-vm.sh firmware NAME [VMHOST]          its firmware's Secure Boot state, as the installed system says it
 #   netboot-vm.sh watch NAME TEXT [SECONDS] [VMHOST]  waits until its console shows TEXT
 #   netboot-vm.sh node COMMAND [VMHOST]           a command as root on the node
 #   netboot-vm.sh ssh ADDRESS COMMAND [VMHOST]    a command on an installed machine (core@, the lab key)
@@ -24,11 +28,13 @@
 # ipxe, python3) inside the node; the installers' files by the node itself, each once.
 # A machine's installer: `kiwi-server netboot FLEET NAME --out TAR`, then `put`; or the netboot node as a machine of the
 # lab's network (admin `debian`, its host key in its known_hosts) and `KIWI_SSH_JUMP=sh3 kiwi-server netboot FLEET NAME --yes`.
-# Tried 8 Dec 2026 (kiwi-modules PR 249): a CoreOS VM with BIOS installed itself, started from its disk and was
-# reinstalled twice by `kiwi-server netboot ... --yes` and a restart; a CoreOS VM and an encrypted Debian VM with UEFI
-# (the firmware's own PXE, iPXE by TFTP) installed themselves. QEMU's old iPXE ROM once ignored the proxy offer
-# ("Nothing to boot"); a reset booted. With the network first, UEFI waits minutes for its network boot options
-# (PXE and HTTP, IPv4 and IPv6) before it starts from the disk.
+# Tried 8 Dec 2026 (kiwi-modules PR 249), first round: a CoreOS VM with BIOS installed itself, started from its disk
+# and was reinstalled twice by `kiwi-server netboot ... --yes` and a restart; a CoreOS VM and an encrypted Debian VM
+# with UEFI installed themselves. Second round (the same evening): with Secure Boot on (uefi-sb), a CoreOS VM through
+# Fedora's shim and GRUB and an encrypted Debian VM through Debian's, each fetching its own file over HTTPS; the
+# installed CoreOS says "Secure boot enabled". With the network first, UEFI waits minutes for its network boot
+# options (PXE and HTTP, IPv4 and IPv6) before it starts from the disk: netboot-pull.sh's BootNext avoids that.
+# With a control node and BootNext: tests/drills/netboot-pull.sh; Pi-hole as the DHCP server: netboot-pihole.sh.
 set -u
 cmd=${1:?up, put, boot, watch, node, ssh, status or down}
 D=/mnt/nvme_2tb/share/virt/kpxe
@@ -39,8 +45,8 @@ IMAGE=${NETBOOT_IMAGE:-ghcr.io/derlocke-ng/netboot:1-kiwi1}
 V="virsh -c qemu:///system"
 say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 case $cmd in
-put) VMHOST=${4:-sh3} ;; boot) VMHOST=${5:-sh3} ;; watch) VMHOST=${5:-sh3} ;; node) VMHOST=${3:-sh3} ;;
-ssh) VMHOST=${4:-sh3} ;; *) VMHOST=${2:-sh3} ;;
+put|tls) VMHOST=${4:-sh3} ;; boot) VMHOST=${5:-sh3} ;; watch) VMHOST=${5:-sh3} ;; node) VMHOST=${3:-sh3} ;;
+ssh|firmware) VMHOST=${4:-sh3} ;; *) VMHOST=${2:-sh3} ;;
 esac
 on() { ssh -o BatchMode=yes -o ConnectTimeout=15 "$VMHOST" "$@"; }
 to() {  # ssh to a lab machine through the VM host, the lab's own key and known hosts
@@ -54,6 +60,15 @@ mkdir -p "$L" && chmod 0700 "$L"
 case $cmd in
 node) to "root@$NODE" "${2:?a command}"; exit $? ;;
 ssh) to "core@${2:?its address}" "${3:?a command}"; exit $? ;;
+firmware)
+    on "$V dumpxml kpxe-${2:?its name} | grep -E '<loader|<nvram|secure'" ; exit $? ;;
+tls)
+    chain=${2:?its certificate chain}; key=${3:?its key}
+    { cat "$chain"; printf '\n--KEY--\n'; cat "$key"; } | to "root@$NODE" "set -e; umask 077; mkdir -p /srv/kiwi/kn-netboot/tls; cd /srv/kiwi/kn-netboot/tls
+        awk '/^--KEY--\$/{k=1; next} { if (k) print > \"privkey.pem\"; else print > \"fullchain.pem\" }'
+        chmod 0644 fullchain.pem; chmod 0600 privkey.pem; systemctl restart kn-netboot.service; sleep 3
+        podman logs kn-netboot 2>&1 | grep 'HTTP at' | tail -n 1"
+    exit $? ;;
 put)
     mac=${2:?its MAC}; tar=${3:?the tar kiwi-server made}
     to "root@$NODE" "podman exec -i kn-netboot python3 /usr/local/bin/netboot.py put $mac" < "$tar"
@@ -81,7 +96,9 @@ boot)
     bios) boot="network,hd,bios.useserial=on"; rom="" ;;
     uefi) boot="uefi,firmware.feature0.name=secure-boot,firmware.feature0.enabled=no,firmware.feature1.name=enrolled-keys,firmware.feature1.enabled=no,network,hd"
           rom=",rom.bar=off" ;;  # no iPXE in the NIC: the firmware's own PXE, as a PC has
-    *) echo "bios or uefi" >&2; exit 2 ;;
+    uefi-sb) boot="uefi,firmware.feature0.name=secure-boot,firmware.feature0.enabled=yes,firmware.feature1.name=enrolled-keys,firmware.feature1.enabled=yes,network,hd"
+          rom=",rom.bar=off" ;;  # Secure Boot on, Microsoft's keys enrolled (OVMF_CODE_4M.ms.fd / OVMF_VARS_4M.ms.fd)
+    *) echo "bios, uefi or uefi-sb" >&2; exit 2 ;;
     esac
     on "set -e; mkdir -p $D; cd $D
         $V destroy kpxe-$name >/dev/null 2>&1 || true

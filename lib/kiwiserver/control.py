@@ -70,10 +70,12 @@ ACTIONS = {
     "switch": ("switch", True),         # a part to the machine that keeps it ready: hosts [where it runs], module: the part
     "desk-build": ("client", True),     # a person's computer's install media (desk_media): hosts [it], module: its system
     "erase": ("accounts", False),       # a person in every part that knows them (erase.py): at: the account's name, module: the parts chosen
+    "netboot": ("netboot", True),       # a machine reinstalls itself over the network: hosts [it]; at: hours; module: restart|cancel|""
 }
 CHANGES = {"apply", "backup", "update", "save", "rotate", "rotate-seed", "rotate-ring", "setup", "build", "desk-build", "restore", "unlock", "window",
            "ring-off", "ring-on", "ring-window", "remove",
-           "start-new", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase"}
+           "start-new", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
+           "netboot"}
 MODULE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?$")      # a snapshot's time, as `backups --porcelain` gives it     # these change machines or the fleet: the audit log says who
 
@@ -1725,6 +1727,21 @@ class Control:
                 raise KiwiError("which firmware updates? Look at the machine's page again")
             return (list(self.kiwi) + ["firmware", self.fleet_path, hosts[0], "--yes", "--only", at]
                     + (["--now"] if action == "firmware-now" else []))
+        if action == "netboot":             # its installer made here, kept in RAM for its netboot node to fetch
+            if len(hosts) != 1:
+                raise KiwiError("which machine?")
+            try:
+                hours = float(at or 24)
+            except ValueError:
+                hours = 0
+            if not 0 < hours <= 168:
+                raise KiwiError("how many hours it waits: 1 to 168")
+            argv = list(self.kiwi) + ["netboot", self.fleet_path, hosts[0], "--queue", self.netboot_dir, "--hours", "%g" % hours]
+            if module == "cancel":
+                return argv + ["--cancel"]
+            if module not in ("", "restart"):
+                raise KiwiError("netboot: restart, cancel or nothing")
+            return argv + ["--yes"] + (["--restart"] if module == "restart" else [])
         if action == "wake":                # Wake-on-LAN, from a machine of its LAN
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -3544,6 +3561,45 @@ class Control:
                     out[line[4:].strip()] = name
         return out
 
+    # ---- netboot (docs/design/local-first.md, 2): installers wait here, in RAM, for their netboot node -------
+    @property
+    def netboot_dir(self):
+        return os.path.join(self.run, "netboot")
+
+    def _netboot_nodes(self):
+        return {h["name"] for h in (self.fleet_info() or {}).get("hosts") or [] if "netboot" in (h.get("modules") or [])}
+
+    def netboot_answer(self, name, body):
+        """For a netboot node whose report was just taken: what it said of the installers it holds (one its
+        machine fetched is gone from here), and the line that names what waits for it now."""
+        from . import netboot as netbootmod
+        if name not in self._netboot_nodes():
+            return []
+        for mac, host, what in netbootmod.told(self.netboot_dir, name, body, self.clock):
+            if what == "fetched":
+                self.audit("control", "%s fetched its installer from %s (%s): it installs itself" % (host, name, mac), host=host)
+        key = self._agent_keys().get(name)
+        return [netbootmod.answer_line(key, name, self.netboot_dir, self.clock)] if key else []
+
+    def netboot_fetch(self, name, when, sign, mac):
+        """(the installer sealed for the netboot node that asks, its signature), or (None, why not)."""
+        from . import machineagent as agent, netboot as netbootmod, pieces
+        if self.locked():
+            return None, "the control node's secret store is closed"
+        if not HOST.match(name or "") or not netbootmod.MAC.match(mac or ""):
+            return None, "no such machine"
+        key = self._agent_keys().get(name)
+        if not key:
+            return None, "no such machine"
+        why = agent.check_netboot_fetch(key, name, when, sign, mac, self.clock())
+        if why:
+            return None, why
+        data = netbootmod.fetch(self.netboot_dir, name, mac, self.clock)
+        if data is None:
+            return None, "no installer waits for %s here" % mac
+        blob = pieces.seal(key, data)
+        return (blob, pieces.signature(key, blob)), None
+
     # ---- orders for the machines' agents (docs/design/scale.md, "Takes orders") ----------------
     # A person asks (POST /api/orders); the machine's agent gets the order with the answer to its
     # next report, signed with its own key, runs it, and says what came of it in the report after.
@@ -3606,10 +3662,15 @@ class Control:
         if body.startswith(b"kiwi-last "):
             return []
         try:
-            return self._orders_out(name, body)
+            out = self._orders_out(name, body)
         except (KiwiError, OSError, ValueError) as e:       # the report stays taken; the orders wait
             util.warn("control: the jobs for %s: %s" % (name, e))
-            return []
+            out = []
+        try:
+            out += self.netboot_answer(name, body)
+        except (KiwiError, OSError, ValueError) as e:
+            util.warn("control: the installers for %s: %s" % (name, e))
+        return out
 
     def _orders_out(self, name, body, client=False):
         """For a machine (or a person's computer) whose report was just taken: what came of its

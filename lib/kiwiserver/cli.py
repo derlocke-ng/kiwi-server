@@ -455,6 +455,26 @@ class Renderer:
     def fill_ai(self, host):
         fill_ai(host)
 
+    def fill_netboot(self, host):
+        """The netboot app: its LAN address, and a certificate of the network's CA for it. The installers fetch a
+        machine's own file from that address over HTTPS and check the certificate against the CA."""
+        ns = host.module_settings["netboot"]
+        lan = netbootmod.lan_address(host)
+        if not lan:
+            raise KiwiError("%s: the netboot app needs this machine's static LAN address (network.address): the installers "
+                            "fetch from it, and its certificate names it" % host.name)
+        ns["address"] = lan
+        tls = host.cfg.get("tls") or {}
+        if "netboot/tls_fullchain" in host.module_files or not tls.get("auto", True):
+            return
+        key, full = certs.ensure_names_cert(self.ca_dir(host), "%s.netboot" % host.hostname, [lan, host.hostname],
+                                            days=int(tls.get("cert_days") or certs.CERT_DAYS),
+                                            ca_days=int(tls.get("days") or certs.DAYS),
+                                            name_constraints=tls.get("name_constraints") or [])
+        host.module_files["netboot/tls_fullchain"] = util.read_bytes(full)
+        host.module_files["netboot/tls_privkey"] = util.read_bytes(key)
+        ns["tls_fullchain"], ns["tls_privkey"] = "fullchain.pem", "privkey.pem"
+
     def standby_endpoints(self):
         """address:WireGuard port:SSH port of the master, then of each of its standbys; [] without one."""
         master = next((h for h in self.fleet.hosts.values() if h.role in self.roles and not h.standby_of
@@ -813,6 +833,8 @@ class Renderer:
             self.fill_vip(host)     # the site's moving address: its pair, password, checks (basics-twice.md)
         if "ai" in host.modules:
             self.fill_ai(host)      # who reaches the local AI: its LAN, the VPN (docs/design/ai.md)
+        if "netboot" in host.modules:
+            self.fill_netboot(host)     # its LAN address and its certificate (the installers fetch over HTTPS)
         if "backup-server" in host.modules:
             host.module_settings["backup-server"]["clients"] = backup_clients_of(host)
         if role.node_type != "master" and "reverse-proxy" in host.modules:
@@ -7948,8 +7970,15 @@ def cmd_wake(args):
 def cmd_netboot(args):
     """Reinstall over the network (docs/design/local-first.md, 2): the netboot app of the machine's site
     answers its next network boot (PXE) with its installer, the one its install media carry, made the same
-    way; once fetched, the machine waits no more and starts from its disk. Without a machine: what waits."""
+    way; once fetched, the machine waits no more and starts from its disk. Without a machine: what waits.
+
+    With a control node (this folder joined to it) the control node makes the installer and the netboot
+    node's machine agent fetches it from there (machines pull); without one kiwi-server hands it to the
+    netboot node over SSH. A running UEFI machine gets a one-time BootNext to its network boot."""
+    from . import controlsync
     fleet, roles, ms = load(args)
+    fleet_path = os.path.abspath(args.fleet)
+    fleet_dir = os.path.dirname(fleet_path)
 
     def modules_of(h):
         if h.role in roles:
@@ -7976,10 +8005,27 @@ def cmd_netboot(args):
     mac = netbootmod.mac_of(fleet, host, args.mac)
     if args.out and args.cancel:
         raise KiwiError("--cancel goes to the netboot app, --out to a file: one of them")
-    via = None if args.out else netbootmod.nodes(fleet, host, modules_of, args.via)[0]
+    queue = getattr(args, "queue", None)
+    if not queue and not args.out and (args.yes or args.cancel) and controlsync.remote_of(fleet_dir):
+        # the control node makes it, the netboot node's machine agent fetches it from there (machines pull)
+        key = None
+        if getattr(args, "identity", None):
+            st_here = store.Store.for_fleet(fleet_path)
+            key = store.key_in_file(args.identity, st_here.pq() if st_here.exists() else None)
+        if not controlsync.run_api(fleet_dir, os.path.basename(fleet_path), "netboot", [host.name], key,
+                                   module="cancel" if args.cancel else "restart" if args.restart else "",
+                                   at="%g" % args.hours):
+            sys.exit(1)
+        return
+    via = netbootmod.nodes(fleet, host, modules_of, args.via)[0]
     if args.cancel:
-        netbootmod.drop(remote.reach(via), mac)
-        util.say("%s (%s): waits for no reinstall on %s" % (host.name, mac, via.name))
+        if queue:
+            netbootmod.unqueue(queue, mac)
+            util.say("%s (%s): waits for no reinstall: the control node tells %s with its next report" % (host.name, mac, via.name))
+        else:
+            netbootmod.drop(remote.reach(via), mac)
+            util.say("%s (%s): waits for no reinstall on %s" % (host.name, mac, via.name))
+        netbootmod.boot_next(host, mac, False)
         return
     if not host.cfg.get("disk"):
         raise KiwiError("%s: disk: is required (auto, or the disk its installer wipes)" % host.name)
@@ -7987,6 +8033,7 @@ def cmd_netboot(args):
         util.say("%s (%s): at its next network boot (PXE) %s installs it again: its disk is wiped. Nothing done: add --yes"
                  % (host.name, mac, via.name))
         return
+    https = netbootmod.https_of(via)
     make_bare(fleet, [host], util.say)          # as its install media: the role and its secrets come with apply
     check(fleet, roles, ms, [host])
     tc = make_tc(args)
@@ -7994,21 +8041,35 @@ def cmd_netboot(args):
     cache = cache_dir_for(args)
     isomod.LAN_CACHE = lan_cache(fleet, roles, ms, cache)
     o, _ = r.render(host)
+    ca = r.ca_cert(host)
+    if not ca:
+        raise KiwiError("%s: the network has no CA (tls.auto is off): the installer could not check the netboot node's "
+                        "certificate, and its own file goes over HTTPS only" % host.name)
     if host.target == "debian":
-        piece = netbootmod.debian_piece(tc, host, debian_t.preseed(host, VERSION, poweroff=False), o.files, cache, mac)
+        piece = netbootmod.debian_piece(tc, host, debian_t.preseed(host, VERSION, poweroff=False), o.files, cache, mac, https, ca)
     else:
         if not os.path.isfile(o.ign):
             raise KiwiError("%s: no Ignition config: butane is needed (see kiwi-server doctor)" % host.name)
-        piece = netbootmod.coreos_piece(tc, host, o.ign, cache, mac)
-    data = netbootmod.tar(host, piece, args.hours)
+        piece = netbootmod.coreos_piece(tc, host, o.ign, cache, mac, https, ca)
+    data = netbootmod.tar(host, piece, args.hours, mac=mac, via=via.name)
     if args.out:
         util.write_bytes(args.out, data, 0o600)
-        util.say("%s (%s): its installer in %s (it holds its secrets: hand it on, then delete it)" % (host.name, mac, args.out))
+        util.say("%s (%s): its installer for %s in %s (it holds its secrets: hand it on, then delete it)"
+                 % (host.name, mac, via.name, args.out))
         return
-    util.say("%s: its installer to the netboot app on %s (it fetches the installer's own files once)" % (host.name, via.name))
-    netbootmod.put(remote.reach(via), mac, data)
-    util.say("%s (%s) waits for its reinstall on %s for %g hours: start it from the network (Wake it, or its firmware's "
-             "network boot); its disk is wiped then" % (host.name, mac, via.name, args.hours))
+    if queue:
+        pid = netbootmod.enqueue(queue, mac, data)
+        util.say("%s (%s): its installer waits on the control node; %s fetches it with its next report (within a minute)"
+                 % (host.name, mac, via.name))
+        if args.restart and not netbootmod.wait_fetched_by_node(queue, mac, pid):
+            raise KiwiError("%s did not fetch the installer within %d minutes (is its machine agent reporting?): %s is not "
+                            "restarted; it still waits for its reinstall" % (via.name, netbootmod.NODE_WAIT // 60, host.name))
+    else:
+        util.say("%s: its installer to the netboot app on %s (it fetches the installer's own files once)" % (host.name, via.name))
+        netbootmod.put(remote.reach(via), mac, data)
+    util.say("%s (%s) waits for its reinstall on %s for %g hours: its disk is wiped at its next network boot"
+             % (host.name, mac, via.name, args.hours))
+    netbootmod.boot_next(host, mac, True, restart=args.restart)
 
 
 def cmd_power(args):
@@ -9033,6 +9094,10 @@ def build_parser():
     s.add_argument("--cancel", action="store_true", help="it waits for no reinstall any more")
     s.add_argument("--hours", type=float, default=netbootmod.HOURS, help="how long it waits for its reinstall (default %(default)s)")
     s.add_argument("--out", metavar="FILE", help="its installer as the netboot app takes it, into FILE (a tar), handed to nobody")
+    s.add_argument("--restart", action="store_true", help="restart it now (a UEFI machine starts from the network once, "
+                   "its disk stays first)")
+    s.add_argument("--identity", metavar="FILE", help="this controller's key, where the keyring has none (with a control node)")
+    s.add_argument("--queue", metavar="DIR", help=argparse.SUPPRESS)       # the control node's job: its installer into DIR
     s = sub("container", cmd_service, aliases=["service"]); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("name", help="the container, e.g. kn-nginx")
     s.add_argument("action", choices=["restart", "stop", "start", "logs"])

@@ -7,6 +7,7 @@ all of them. No test touches the network.
 import calendar
 import contextlib
 import http.server
+import base64
 import gzip
 import hashlib
 import io
@@ -2090,13 +2091,25 @@ class TestIso(Base):
 
 class TestNetboot(Base):
     """Netboot (docs/design/local-first.md, 2): a machine's installer for the netboot app, made by the
-    functions its install media are made with; only its own part goes to the netboot node."""
+    functions its install media are made with. Only public files over HTTP; its own file over HTTPS, the
+    netboot node's certificate checked against the network's CA."""
 
     STREAM = {"architectures": {"x86_64": {"artifacts": {"metal": {"release": "45.1", "formats": {"pxe": {
         k: {"location": "https://builds.example/45.1/fcos-live-%s" % k, "sha256": "%s-sha" % k}
         for k in ("kernel", "initramfs", "rootfs")}}}}}}}
+    HTTPS = "https://10.81.0.10:8443"
 
-    def fake_tc(self, stock, tail, calls, sums=""):
+    def ca(self):
+        if not have("openssl"):
+            self.skipTest("no openssl")
+        d = os.path.join(self.tmp, "ca")
+        os.makedirs(d, exist_ok=True)
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "2",
+                        "-subj", "/CN=kiwi test CA", "-keyout", os.path.join(d, "k"), "-out", os.path.join(d, "c")],
+                       check=True, capture_output=True)
+        return util.read_bytes(os.path.join(d, "c"))
+
+    def fake_tc(self, stock, tail, calls, sums="", own=b'{"ignition": {"version": "3.4.0"}}'):
         stream = json.loads(json.dumps(self.STREAM))
         stream["architectures"]["x86_64"]["artifacts"]["metal"]["formats"]["pxe"]["initramfs"]["sha256"] = \
             hashlib.sha256(stock).hexdigest()
@@ -2115,44 +2128,66 @@ class TestNetboot(Base):
                 elif argv[:3] == ["coreos-installer", "pxe", "customize"]:
                     with open(argv[argv.index("-o") + 1], "wb") as fh:
                         fh.write(stock + tail)
+                elif argv[:4] == ["coreos-installer", "pxe", "ignition", "unwrap"]:
+                    assert util.read_bytes(argv[4]) == tail
+                    ok.stdout = own.decode()
+                elif argv[:4] == ["coreos-installer", "pxe", "ignition", "wrap"]:
+                    calls.append(["stub", util.read_text(argv[argv.index("-i") + 1])])
+                    with open(argv[argv.index("-o") + 1], "wb") as fh:
+                        fh.write(b"WRAPPED STUB")
                 return ok
         return TC()
 
-    def test_a_coreos_machine_gets_its_install_medias_installer_without_the_power_off(self):
+    def test_a_coreos_machine_fetches_its_own_ignition_over_https_and_the_rest_is_public(self):
         from kiwiserver import netboot
+        ca = self.ca()
         f = self.fleet({"defaults": self.base_defaults(target="coreos", disk="auto", coreos={"console": "ttyS0,115200n8"}),
                         "hosts": {"a": {"network": {"mac": "52:54:00:81:00:21"}}}})
         h = f.hosts["a"]
         ign = os.path.join(self.tmp, "o", "a.ign")
         write(ign, "{}")
         calls = []
-        piece = netboot.coreos_piece(self.fake_tc(b"stock initramfs", b"ITS OWN", calls), h, ign,
-                                     os.path.join(self.tmp, "cache"), "52:54:00:81:00:21")
-        self.assertEqual(piece["config.img"], b"ITS OWN")             # only what customize added goes to the node
+        own = b'{"ignition": {"version": "3.4.0"}, "passwd": {"users": [{"name": "core"}]}}'
+        piece = netboot.coreos_piece(self.fake_tc(b"stock initramfs", b"ITS OWN", calls, own=own), h, ign,
+                                     os.path.join(self.tmp, "cache"), "52:54:00:81:00:21", self.HTTPS, ca)
+        self.assertEqual(piece["secret"], {"live.ign": own})          # its live Ignition: over HTTPS only
+        self.assertEqual(piece["public"], {"stub.img": b"WRAPPED STUB"})
+        stub = json.loads(next(c[1] for c in calls if c[0] == "stub"))
+        merge = stub["ignition"]["config"]["merge"][0]
+        self.assertEqual(merge["source"], self.HTTPS + "/m/52:54:00:81:00:21/live.ign")
+        self.assertEqual(merge["verification"]["hash"], "sha512-" + hashlib.sha512(own).hexdigest())
+        cas = stub["ignition"]["security"]["tls"]["certificateAuthorities"]
+        self.assertEqual(base64.b64decode(cas[0]["source"].split(",", 1)[1]), ca)
+        self.assertNotIn("core", json.dumps(stub))                     # nothing of its own in the public part
         cust = next(c for c in calls if c[:3] == ["coreos-installer", "pxe", "customize"])
         self.assertEqual(cust[cust.index("--dest-ignition") + 1], ign)
         self.assertNotIn("--dest-device", cust)                       # disk: auto, as on the media
-        self.assertNotIn("--live-karg-append", cust)                  # pxe customize has none; the script has the kernel line
         self.assertTrue(cust[cust.index("--live-ignition") + 1].endswith("a.live.ign"))
         post = util.read_text(cust[cust.index("--post-install") + 1])
         self.assertIn(iso.MARK, post)                                 # the mark, as from the media
         self.assertNotIn("systemctl poweroff", post)                  # but no power-off: it starts from its disk
         self.assertIn(piece["id"], util.read_text(cust[cust.index("--pre-install") + 1]))   # the guard knows this installer
+        args = ("coreos.live.rootfs_url=@BASE@/files/builds.example/45.1/fcos-live-rootfs ignition.firstboot "
+                "ignition.platform.id=metal console=tty0 console=ttyS0,115200n8")
         s = piece["boot.ipxe"]
         self.assertTrue(s.startswith("#!ipxe\n"))
-        self.assertIn("kernel @BASE@/files/builds.example/45.1/fcos-live-kernel initrd=main initrd=config "
-                      "coreos.live.rootfs_url=@BASE@/files/builds.example/45.1/fcos-live-rootfs ignition.firstboot "
-                      "ignition.platform.id=metal console=tty0 console=ttyS0,115200n8", s)
+        self.assertIn("kernel @BASE@/files/builds.example/45.1/fcos-live-kernel initrd=main initrd=stub " + args, s)
         self.assertIn("initrd --name main @BASE@/files/builds.example/45.1/fcos-live-initramfs", s)
-        self.assertIn("initrd --name config @BASE@/m/52:54:00:81:00:21/config.img", s)
+        self.assertIn("initrd --name stub @BASE@/m/52:54:00:81:00:21/stub.img", s)
+        g = piece["grub.cfg"]                                          # UEFI: Fedora's shim and GRUB, then this
+        self.assertIn("linux @GRUB@/files/builds.example/45.1/fcos-live-kernel " + args, g)
+        self.assertIn("initrd @GRUB@/files/builds.example/45.1/fcos-live-initramfs @GRUB@/m/52:54:00:81:00:21/stub.img", g)
+        self.assertEqual((piece["loader"], piece["efi"]), ("fedora", {"rootfs": "https://builds.example/45.1/fcos-live-rootfs"}))
         self.assertEqual([x["url"].rsplit("-", 1)[1] for x in piece["fetch"]], ["kernel", "initramfs", "rootfs"])
-        self.assertFalse(os.path.exists(os.path.join(self.tmp, "o", "a.pxe-initramfs.img")))   # its whole initramfs: gone
+        for x in ("a.pxe-initramfs.img", "a.pxe-own.img", "a.pxe-stub.ign", "a.pxe-stub.img"):
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "o", x)), x)
         with self.assertRaisesRegex(KiwiError, "changed the initramfs itself"):
             netboot.coreos_piece(self.fake_tc(b"stock initramfs", b"", calls), h, ign, os.path.join(self.tmp, "cache2"),
-                                 "52:54:00:81:00:21")
+                                 "52:54:00:81:00:21", self.HTTPS, ca)
 
-    def test_a_debian_machine_gets_the_netboot_installer_with_its_preseed_and_files_in_the_initrd(self):
+    def test_a_debian_machine_fetches_its_preseed_and_files_over_https_with_the_networks_ca(self):
         from kiwiserver import netboot
+        ca = self.ca()
         f = self.fleet({"defaults": self.base_defaults(target="debian", debian={"kernel_arguments": ["console=ttyS0,115200n8"]},
                                                        install={"on_done": "poweroff"}),
                         "hosts": {"b": {"network": {"mac": "52:54:00:81:00:22"}}}})
@@ -2164,22 +2199,37 @@ class TestNetboot(Base):
         self.assertIn("exit/poweroff boolean true", debian_t.preseed(h, VERSION))
         pre = debian_t.preseed(h, VERSION, poweroff=False)
         self.assertNotIn("exit/poweroff", pre)                       # nobody has a stick to take out
-        sums = ("aaa  ./netboot/debian-installer/amd64/linux\nbbb  ./netboot/debian-installer/amd64/initrd.gz\n"
-                "ccc  ./netboot/netboot.tar.gz\n")
+        d = "./netboot/debian-installer/amd64/"
+        sums = "aaa  %slinux\nbbb  %sinitrd.gz\nccc  %sbootnetx64.efi\nddd  %sgrubx64.efi\neee  ./netboot/netboot.tar.gz\n" % (d, d, d, d)
         calls = []
-        piece = netboot.debian_piece(self.fake_tc(b"", b"", calls, sums), h, pre, files, self.tmp, "52:54:00:81:00:22")
+        piece = netboot.debian_piece(self.fake_tc(b"", b"", calls, sums), h, pre, files, self.tmp, "52:54:00:81:00:22",
+                                     self.HTTPS, ca)
         self.assertEqual(calls[0][-1], "https://deb.debian.org/debian/dists/trixie/main/installer-amd64/current/images/SHA256SUMS")
         base = "deb.debian.org/debian/dists/trixie/main/installer-amd64/current/images/netboot/debian-installer/amd64/"
         self.assertEqual(piece["fetch"], [{"url": "https://" + base + "linux", "sha256": "aaa"},
-                                          {"url": "https://" + base + "initrd.gz", "sha256": "bbb"}])
-        s = piece["boot.ipxe"]
-        self.assertIn("kernel @BASE@/files/%slinux initrd=initrd initrd=config auto=true priority=critical "
-                      "console=ttyS0,115200n8 ---" % base, s)
-        self.assertIn("initrd --name config @BASE@/m/52:54:00:81:00:22/config.img", s)
-        # the initrd: the preseed at its root (read before the first question), the ISO's folder where the
-        # late command and the guard read it, and this installer's own id
-        cpio = gzip.decompress(piece["config.img"])
-        names, pos, got = [], 0, {}
+                                          {"url": "https://" + base + "initrd.gz", "sha256": "bbb"},
+                                          {"url": "https://" + base + "bootnetx64.efi", "sha256": "ccc"},
+                                          {"url": "https://" + base + "grubx64.efi", "sha256": "ddd"}])
+        self.assertEqual((piece["loader"], piece["efi"]), ("debian", {"shim": "https://" + base + "bootnetx64.efi",
+                                                                      "grub": "https://" + base + "grubx64.efi"}))
+        url = "url=%s/m/52:54:00:81:00:22/preseed.cfg" % self.HTTPS
+        self.assertIn("kernel @BASE@/files/%slinux initrd=initrd initrd=stub auto=true priority=critical %s "
+                      "console=ttyS0,115200n8 ---" % (base, url), piece["boot.ipxe"])
+        self.assertIn("initrd --name stub @BASE@/m/52:54:00:81:00:22/stub.img", piece["boot.ipxe"])
+        self.assertIn("linux @GRUB@/files/%slinux auto=true priority=critical %s" % (base, url), piece["grub.cfg"])
+        # its own: the preseed, which fetches the ISO's folder first and sets up the network again as it says
+        own = piece["secret"]["preseed.cfg"].decode()
+        self.assertTrue(own.startswith(pre.rstrip("\n")))
+        self.assertIn("d-i preseed/early_command string mkdir -p /cdrom/kiwi-server && fetch-url %s/m/52:54:00:81:00:22/"
+                      "kiwi-server.tar /tmp/kiwi-server.tar && tar -xf /tmp/kiwi-server.tar -C /cdrom/kiwi-server" % self.HTTPS, own)
+        self.assertIn("kill-all-dhcp; netcfg", own)
+        with tarfile.open(fileobj=io.BytesIO(piece["secret"]["kiwi-server.tar"])) as t:
+            names = t.getnames()
+            self.assertIn("late.sh", names)
+            self.assertEqual(t.extractfile("media-id").read().decode(), piece["id"] + "\n")   # its own id, not the media's
+        # public: only the network's CA, where the installer's wget looks for certificates
+        cpio = gzip.decompress(piece["public"]["stub.img"])
+        got, pos = {}, 0
         while True:
             head = cpio[pos:pos + 110]
             self.assertEqual(head[:6], b"070701")
@@ -2190,24 +2240,19 @@ class TestNetboot(Base):
             pos = start + size + (-size % 4)
             if name == "TRAILER!!!":
                 break
-            names.append(name)
-        self.assertEqual(names[:3], ["preseed.cfg", "cdrom", "cdrom/kiwi-server"])
-        self.assertEqual(got["preseed.cfg"].decode(), pre)
-        self.assertIn("cdrom/kiwi-server/late.sh", names)
-        self.assertEqual(got["cdrom/kiwi-server/media-id"].decode(), piece["id"] + "\n")     # its own id, not the media's
-        self.assertEqual(debian_t.CDROM_DIR, "/cdrom/kiwi-server")
-        if have("cpio"):
-            r = subprocess.run(["cpio", "-t"], input=cpio, capture_output=True)
-            self.assertEqual(r.returncode, 0)
-            self.assertIn(b"cdrom/kiwi-server/guard.sh", r.stdout)
+        h8 = netboot.ca_hash(ca)
+        self.assertEqual(got["etc/ssl/certs/%s.0" % h8], ca)
+        self.assertEqual(sorted(got), sorted(["etc", "etc/ssl", "etc/ssl/certs", "etc/ssl/certs/%s.0" % h8, "TRAILER!!!"]))
         with self.assertRaisesRegex(KiwiError, "names no netboot installer"):
-            netboot.debian_piece(self.fake_tc(b"", b"", [], "ccc  ./netboot/netboot.tar.gz\n"), h, pre, files, self.tmp,
-                                 "52:54:00:81:00:22")
+            netboot.debian_piece(self.fake_tc(b"", b"", [], "eee  ./netboot/netboot.tar.gz\n"), h, pre, files, self.tmp,
+                                 "52:54:00:81:00:22", self.HTTPS, ca)
 
     def test_its_mac_its_netboot_node_and_what_the_node_takes(self):
         from kiwiserver import netboot
         f = self.fleet({"defaults": self.base_defaults(),
-                        "hosts": {"a": {"network": {"mac": "52:54:00:81:00:21"}}, "b": {}, "c": {}, "d": {"network": {"site": "office"}}}})
+                        "hosts": {"a": {"network": {"mac": "52:54:00:81:00:21"}}, "b": {},
+                                  "c": {"network": {"dhcp": False, "address": "10.81.0.10/24", "gateway": "10.81.0.1"}},
+                                  "d": {"network": {"site": "office"}}}})
         self.assertEqual(netboot.mac_of(f, f.hosts["a"]), "52:54:00:81:00:21")
         self.assertEqual(netboot.mac_of(f, f.hosts["b"], "52-54-00-81-00-2A"), "52:54:00:81:00:2a")
         with self.assertRaisesRegex(KiwiError, "its MAC address is not known"):
@@ -2221,16 +2266,88 @@ class TestNetboot(Base):
             netboot.nodes(f, f.hosts["d"], lambda h: mods.get(h.name, []) if h.name == "c" else [])
         with self.assertRaisesRegex(KiwiError, "does not run the netboot app"):
             netboot.nodes(f, f.hosts["a"], of, via="b")
-        data = netboot.tar(f.hosts["a"], {"boot.ipxe": "#!ipxe\n", "config.img": b"secret", "id": "abc",
-                                          "fetch": [{"url": "https://x/k", "sha256": "s"}]}, hours=2, clock=lambda: 1000)
+        self.assertEqual(netboot.https_of(f.hosts["c"]), "https://10.81.0.10:8443")
+        with self.assertRaisesRegex(KiwiError, "static LAN address"):
+            netboot.https_of(f.hosts["b"])
+        piece = {"boot.ipxe": "#!ipxe\n", "grub.cfg": "boot\n", "id": "abc", "loader": "fedora", "https": self.HTTPS,
+                 "efi": {"rootfs": "https://x/r"}, "public": {"stub.img": b"ca"}, "secret": {"live.ign": b"secret"},
+                 "fetch": [{"url": "https://x/k", "sha256": "s"}]}
+        data = netboot.tar(f.hosts["a"], piece, hours=2, clock=lambda: 1000, mac="52:54:00:81:00:21", via="c")
         with tarfile.open(fileobj=io.BytesIO(data)) as t:
-            self.assertEqual(t.getnames(), ["boot.ipxe", "piece.json", "config.img"])
+            self.assertEqual(t.getnames(), ["boot.ipxe", "grub.cfg", "piece.json", "stub.img", "live.ign"])
             self.assertTrue(all(m.mode == 0o600 for m in t.getmembers()))
             meta = json.load(t.extractfile("piece.json"))
-        self.assertEqual((meta["once"], meta["files"], meta["expires"], meta["kind"]), (["config.img"], ["config.img"], 8200, "ucore"))
+        self.assertEqual((meta["secret"], meta["public"], meta["expires"], meta["kind"], meta["via"], meta["loader"]),
+                         (["live.ign"], ["stub.img"], 8200, "ucore", "c", "fedora"))
+        self.assertEqual(netboot.meta_of(data)["id"], "abc")
         ran = []
         netboot.put("core@c", "52:54:00:81:00:21", data, run=lambda tgt, script, data=None: ran.append((tgt, script, data)))
         self.assertEqual(ran, [("core@c", "podman exec -i kn-netboot python3 /usr/local/bin/netboot.py put 52:54:00:81:00:21", data)])
+
+    def test_with_a_control_node_the_netboot_node_fetches_the_installer_and_says_when_its_machine_took_it(self):
+        from kiwiserver import machineagent as agent, netboot, pieces
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}, "c": {}}})
+        q = os.path.join(self.tmp, "run", "netboot")
+        piece = {"boot.ipxe": "#!ipxe\n", "grub.cfg": "boot\n", "id": "abc", "public": {}, "secret": {"live.ign": b"s"},
+                 "fetch": []}
+        data = netboot.tar(f.hosts["a"], piece, hours=1, clock=lambda: 1000, mac="52:54:00:81:00:21", via="c")
+        self.assertEqual(netboot.enqueue(q, "52:54:00:81:00:21", data), "abc")
+        self.assertEqual(oct(os.stat(os.path.join(q, "52:54:00:81:00:21.tar")).st_mode & 0o777), "0o600")
+        sha = hashlib.sha256(data).hexdigest()
+        line = netboot.answer_line("k", "c", q, clock=lambda: 2000)
+        self.assertEqual(line, "netboot 2000 %s 52:54:00:81:00:21=%s" % (agent.netboot_signature("k", "c", 2000, "52:54:00:81:00:21=" + sha), sha))
+        self.assertTrue(netboot.answer_line("k", "other", q, clock=lambda: 2000).endswith(" -"))   # not its node's
+        self.assertIsNone(netboot.fetch(q, "other", "52:54:00:81:00:21", clock=lambda: 2000))
+        self.assertEqual(netboot.fetch(q, "c", "52:54:00:81:00:21", clock=lambda: 2000), data)
+        # the node's report: it holds it (a restart may go on), then its machine took it (gone from here)
+        self.assertFalse(netboot.wait_fetched_by_node(q, "52:54:00:81:00:21", "abc", seconds=0))
+        self.assertEqual(netboot.told(q, "c", b"kiwi-netboot waits 52:54:00:81:00:21 abc a\n", clock=lambda: 2000),
+                         [("52:54:00:81:00:21", "a", "waits")])
+        self.assertTrue(netboot.wait_fetched_by_node(q, "52:54:00:81:00:21", "abc", seconds=0))
+        self.assertEqual(netboot.told(q, "c", b"kiwi-netboot waits 52:54:00:81:00:21 old a\n", clock=lambda: 2000), [])
+        self.assertEqual(netboot.told(q, "c", b"kiwi-netboot fetched 52:54:00:81:00:21 abc a 1990\n", clock=lambda: 2000),
+                         [("52:54:00:81:00:21", "a", "fetched")])
+        self.assertEqual(netboot.queued(q, clock=lambda: 2000), {})
+        netboot.enqueue(q, "52:54:00:81:00:21", data)
+        self.assertEqual(netboot.queued(q, clock=lambda: 5000), {})               # past its time: gone
+        self.assertFalse(os.path.exists(os.path.join(q, "52:54:00:81:00:21.tar")))
+        # the request: signed by the netboot node, of now
+        s = agent.netboot_fetch_signature("k", "c", "2000", "52:54:00:81:00:21")
+        self.assertIsNone(agent.check_netboot_fetch("k", "c", "2000", s, "52:54:00:81:00:21", 2000))
+        self.assertIn("not this machine's", agent.check_netboot_fetch("k", "c", "2000", s, "52:54:00:81:00:22", 2000))
+        self.assertIn("5 minutes", agent.check_netboot_fetch("k", "c", "2000", s, "52:54:00:81:00:21", 2400))
+        self.assertIn("netboot()", agent.SCRIPT)
+        self.assertIn("/api/netboot/$mac", agent.SCRIPT)
+        self.assertEqual(pieces.unseal("k", pieces.seal("k", data)), data)
+
+    def test_a_running_uefi_machine_starts_from_the_network_once(self):
+        from kiwiserver import netboot
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}})
+        script = netboot.boot_next_script("52:54:00:81:00:21")
+        self.assertIn("MAC(525400810021", script)
+        self.assertIn("efibootmgr --bootnext", script)
+        self.assertIn("--delete-bootnext", netboot.boot_next_script("52:54:00:81:00:21", on=False))
+        said, ran = [], []
+
+        def run(tgt, script, data=None, timeout=None):
+            ran.append(script)
+            return b"kiwi-bootnext 0003\n" if "efibootmgr" in script else b""
+        self.assertEqual(netboot.boot_next(f.hosts["a"], "52:54:00:81:00:21", run=run, say=said.append, restart=True), "0003")
+        self.assertIn("BootNext Boot0003", said[0])
+        self.assertEqual(ran[-1], "systemctl reboot --no-block")
+        if have("sh"):
+            # the script as it runs, with an efibootmgr that lists what OVMF lists
+            d = os.path.join(self.tmp, "bin")
+            write(os.path.join(d, "efibootmgr"), "#!/bin/sh\nif [ \"$1\" = -v ]; then cat <<'EOF'\nBootCurrent: 0004\n"
+                  "Boot0001* UEFI HTTPv4 (MAC:525400810021)\tPciRoot(0x0)/Pci(0x1,0x0)/MAC(525400810021,1)/IPv4(0.0.0.0,0,DHCP)/Uri()\n"
+                  "Boot0002* UEFI PXEv4 (MAC:525400810022)\tPciRoot(0x0)/Pci(0x2,0x0)/MAC(525400810022,1)/IPv4(0.0.0.0,0,DHCP)\n"
+                  "Boot0003* UEFI PXEv4 (MAC:525400810021)\tPciRoot(0x0)/Pci(0x1,0x0)/MAC(525400810021,1)/IPv4(0.0.0.0,0,DHCP)\n"
+                  "EOF\nelse echo \"$@\" > %s/called; fi\n" % d)
+            os.chmod(os.path.join(d, "efibootmgr"), 0o755)
+            body = script.replace("[ -d /sys/firmware/efi ] ||", "true ||")
+            r = subprocess.run(["sh", "-c", body], capture_output=True, text=True, env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]))
+            self.assertEqual(r.stdout.strip(), "kiwi-bootnext 0003")
+            self.assertEqual(util.read_text(os.path.join(d, "called")).strip(), "--bootnext 0003")
 
 
 class TestModules(Base):

@@ -5,12 +5,27 @@
 - **Reinstall over the network** (`kiwi-server netboot`, docs/design/local-first.md, 2): the `netboot` app of a
   node (kiwi-modules) installs a machine of its site at its next network boot (PXE), with the installer its
   install media carry, made by the same functions: Fedora CoreOS's live PXE system with the options of `iso
-  customize` (`iso.customize_args`, shared now), Debian's netboot installer with its preseed and files. Only the
-  machine's own file goes to the netboot node, into RAM, once, for a day at most; the node fetches the shared
-  files once. `--out FILE` writes it for a node by hand, `--cancel` takes it off, without a machine it lists
-  what waits. Tried on virtual machines (`tests/drills/netboot-vm.sh`): CoreOS with BIOS and with UEFI, an
-  encrypted Debian with UEFI.
-  Needs the kiwi-modules release with `netboot` vendored.
+  customize` (`iso.customize_args`, shared now), Debian's netboot installer with its preseed and files.
+  - **Secure Boot can stay on**: UEFI machines start through their distribution's signed shim and GRUB, BIOS
+    machines through iPXE.
+  - **The machine's own file over HTTPS only**: the loaders fetch public files over HTTP (the kernel, the initrd
+    and a small initrd with the network's CA and where the file is); Ignition (`config.merge`, with the file's
+    checksum) or Debian's installer (`url=`) fetches the machine's own file over HTTPS from the netboot node and
+    checks its certificate, which kiwi-server issues for the node's LAN address at render (`netboot.address`,
+    `tls_fullchain`, `tls_privkey`; names certificates take IP addresses now). The node keeps it in RAM and gives
+    it once, to its MAC only, for a day at most.
+  - **Machines pull**: with a control node (this folder joined to it) `--yes` is a job there (`netboot`): the
+    control node makes the installer and keeps it in RAM, the netboot node's machine agent learns of it with the
+    answer to its report (signed), fetches it from `GET /api/netboot/MAC` (signed request, sealed and signed
+    answer) and hands it to the app; when the machine took it, the control node drops it and writes it in the
+    audit log. Without a control node kiwi-server hands it over over SSH, as before.
+  - **BootNext**: a running UEFI machine gets a one-time boot from its network boot entry (efibootmgr), so its disk
+    stays first; `--restart` restarts it at once (with a control node: once the netboot node holds the installer).
+  - Pi-hole as the LAN's DHCP server on the netboot node answers the network boot itself (kiwi-modules).
+  `--out FILE` writes it for a node by hand, `--cancel` takes it off, without a machine it lists what waits. Tried on
+  virtual machines (`tests/drills/netboot-vm.sh`, `netboot-pull.sh`, `netboot-pihole.sh`): CoreOS and an encrypted
+  Debian with Secure Boot on, CoreOS with BIOS through the control node, a CoreOS reinstall by BootNext with its
+  disk first, CoreOS through Pi-hole's DHCP. Needs the kiwi-modules release with `netboot` vendored.
 - **The Kiwi Server app asks for Apply only when something is not applied** (the owner, 8 Dec 2026: "why always
   apply?"). A machine's view has one Apply, in its Actions: suggested, with the line *Changes not applied yet* under
   its name, only when it is in the listing's changed machines, its own settings were saved after its last apply, or it runs

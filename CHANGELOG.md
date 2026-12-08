@@ -12,6 +12,17 @@
   master's VPN address in the listing is its own now (it was the first master's). The app no longer lists a
   device's second-master config (`NAME@MASTER.conf`) as a device of its own. The made-up network of the
   previews has a second master with `KIWI_PREVIEW_TWO=1` (or `failover`: the first does not answer).
+
+## 2.336.0 — two masters in use; desktops installed from the page; buttons instead of commands
+
+- **A board's encrypted image is built by the network itself** (the owner, 7 Dec 2026: every image built
+  in). `armbian.builder: control` builds on the control node's machine, a machine's name on that
+  machine, as root and with Docker or Podman; an SSH name as before. The framework's checkout is made
+  inside the build container, as the folder's owner (CoreOS has no git). Tried: the preparation on the
+  existing sh3 builder; a whole build on a machine of the fleet not yet.
+- **The app's devices: Change, and no command.** Each phone or laptop under Devices says what goes through
+  its VPN and has *Change*, as on the control page; a split config's hint names *Add a computer* instead of
+  an `nmcli` line.
 - **A desktop's Internet goes through the master that answers** (agent 16; docs/design/two-masters.md).
   A desktop that sends everything through the VPN, with two masters: its second connection can carry the
   Internet but does not; every minute the agent asks each master through its own connection, moves the

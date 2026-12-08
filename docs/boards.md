@@ -73,12 +73,14 @@ systemd-networkd's that comes before netplan's, or the card's connection in Netw
 
 A board's disk is encrypted when its image was built that way: with Armbian's build framework
 (`CRYPTROOT_ENABLE=yes`), which makes the separate `/boot` and the boot system a locked root
-needs. kiwi-server builds that image on a machine with Docker that you name, the builder:
+needs. kiwi-server builds that image on a machine of your network, the builder: `control` is the
+machine of your control node, or name any machine of the network. A computer of your own with Docker
+works too, by its SSH name:
 
 ```yaml
 rockpi:
   target: armbian
-  armbian: { board: rockpi-e, encrypt: true, builder: sh3 }
+  armbian: { board: rockpi-e, encrypt: true, builder: control }
   network: { dhcp: false, address: 192.168.2.67/16, gateway: 192.168.2.1 }
   unlock: { ssh: true }
 ```
@@ -87,9 +89,12 @@ rockpi:
 kiwi-server build ~/kiwi/fleet.yaml rockpi
 ```
 
-- `builder` is the machine's SSH name as your computer's `ssh` knows it. There kiwi-server
-  keeps a checkout of Armbian's framework (`builder_dir`, default `/var/tmp/kiwi-armbian-build`,
-  at `build_ref`, default `main`) and one privileged container of its own, `kiwi-armbian-build`.
+- `builder`: `control`, a machine's name of the network (reached as every apply reaches it, the
+  build runs as root there, with Docker or Podman), or an SSH name as your computer's `ssh` knows it.
+  There kiwi-server keeps a checkout of Armbian's framework (`builder_dir`, default
+  `/var/tmp/kiwi-armbian-build`, at `build_ref`, default `main`; made inside the container, so the
+  machine needs no git) and one privileged container of its own, `kiwi-armbian-build`. The build takes
+  some GB of disk there.
   Armbian's own Docker mode is not used: it prunes the machine's images. Nothing on the builder
   is removed; the images stay in `output/images` there.
 - The builder gets the board's one-time disk key on a tmpfs in the container, removed after the

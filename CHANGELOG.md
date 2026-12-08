@@ -11,6 +11,11 @@
   computer whose age is too old for a post-quantum store is told to install age 1.3 or later. Existing
   classic stores work unchanged; moving one is not built (engine.md says what it would take). The app and
   the copies take post-quantum recovery keys and key lists; `secrets status` names the keys' kind.
+- **kiwi-modules 0.153.0 vendored**: the reverse proxy's TLS profile after BSI TR-02102-2 (`tls_profile: bsi`),
+  Nextcloud for a company (`cloud.company`), restore tests that run by themselves (`backup.restore_test`), how
+  long logs with addresses are kept (`privacy:` days for dns, reverse-proxy and fail2ban), and a security
+  policy, SBOM and image scan in kiwi-modules. fail2ban's start file also removes copies of its log beyond
+  the image's seven, so fail2ban restarts once on the next apply.
 - **Documents for audits** (proposal 3 of docs/design/compliance.md; waits for the owner's word).
   `kiwi-server compliance FLEET [--lang de|en] [--out DIR | --zip FILE]` writes drafts from the fleet
   file, in German (the default) or English: the technical and organisational measures (GDPR Art. 32),

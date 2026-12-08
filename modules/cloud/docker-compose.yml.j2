@@ -168,7 +168,7 @@ services:
       - FULLTEXTSEARCH_INDEX=nextcloud-aio
       - PHP_MAX_TIME={{ max_time }}
       - TRUSTED_CACERTS_DIR={{ '/usr/local/share/ca-certificates' if ca_cert_dir else '' }}
-      - STARTUP_APPS={{ startup_apps }}
+      - STARTUP_APPS={{ (startup_apps.split() | reject('equalto', 'end_to_end_encryption') | join(' ')) if company else startup_apps }}
       - ADDITIONAL_APKS={{ additional_apks }}
       - ADDITIONAL_PHP_EXTENSIONS={{ additional_php_extensions }}
       - INSTALL_LATEST_MAJOR={{ 'yes' if install_latest_major else 'no' }}

@@ -1,0 +1,431 @@
+"""Erase a person everywhere (erase.py): each part's own script, run for real with `sh`, against a
+stand-in for the container tool that answers as Nextcloud, Paperless, Immich, Forgejo, ejabberd
+and the sign-up pages would. The people are made up."""
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+from kiwiserver import erase as erasemod        # noqa: E402
+from kiwiserver.util import KiwiError           # noqa: E402
+
+# the container tool: `container inspect` says what runs, `exec` answers as the part in that container
+FAKE_RT = r'''#!@PY@
+import json, os, subprocess, sys
+state = os.environ["FAKE_STATE"]
+parts = json.load(open(os.path.join(state, "parts.json")))
+a = sys.argv[1:]
+with open(os.path.join(state, "calls.log"), "a") as fh:
+    fh.write(json.dumps(a) + "\n")
+if a[:2] == ["container", "inspect"]:
+    if a[-1] in parts["running"]:
+        print("true")
+    elif a[-1] in parts.get("stopped", []):
+        print("false")
+    else:
+        sys.exit(1)
+    sys.exit(0)
+i, env = 1, {}
+while a[i].startswith("-"):
+    if a[i] in ("-e", "--user", "-w"):
+        if a[i] == "-e":
+            k, _, v = a[i + 1].partition("=")
+            env[k] = v
+        i += 2
+    else:
+        i += 1
+c, cmd = a[i], a[i + 1:]
+said = lambda what: open(os.path.join(state, "done.log"), "a").write(json.dumps(what) + "\n")
+if cmd[:3] == ["php", "/var/www/html/occ", "user:info"]:
+    u = parts["cloud"].get(cmd[-1])
+    if parts.get("cloud_error"):
+        print(parts["cloud_error"])
+        sys.exit(1)
+    if u is None:
+        print("user not found")
+        sys.exit(1)
+    print(json.dumps(u, indent=2))
+elif cmd[:3] == ["php", "/var/www/html/occ", "user:delete"]:
+    said(["cloud", c, cmd[3]])
+    print("The specified user was deleted")
+elif cmd[:3] == ["python3", "manage.py", "shell"]:
+    code = cmd[4]
+    if "empty_trash" in code:
+        said(["paperless", c, env["KIWI_REF"]])
+        print("KIWI {\"documents\": 3}")
+    else:
+        print("KIWI " + json.dumps(parts["paperless"].get(env["KIWI_NAME"]) or {}))
+elif cmd[:1] == ["psql"]:
+    sql = sys.stdin.read()
+    v = dict(x.split("=", 1) for x in cmd if "=" in x and not x.startswith("ON_"))
+    if "select 'KIWI '" in sql:
+        fit = [u for k, u in parts["immich"].items() if k.lower() == v["mail"].lower()]
+        print("KIWI " + json.dumps({"count": len(fit), "user": fit[0] if fit else None}))
+    else:
+        said(["immich", c, v["ref"], " ".join(sql.split())])
+elif cmd[:4] == ["forgejo", "admin", "user", "list"]:
+    print("ID   Username Email                IsActive IsAdmin 2FA")
+    for n, (uid, mail) in enumerate(parts["git"].items()):
+        print("%d    %s %s true false false" % (n + 1, uid, mail))
+elif cmd[:4] == ["forgejo", "admin", "user", "delete"]:
+    said(["git", c, cmd[cmd.index("--username") + 1]])
+elif cmd[:2] == ["sh", "-c"]:
+    # Forgejo's own shell, its admin in its environment, its API behind the stand-in curl
+    r = subprocess.run(cmd, env=dict(os.environ, KIWI_ADMIN_USER="admin", KIWI_ADMIN_PASSWORD='pa"ss\\word',
+                                     PATH=os.path.join(state, "bin") + os.pathsep + os.environ["PATH"]))
+    sys.exit(r.returncode)
+elif cmd[:1] == ["su"]:
+    line, rest = cmd[5], cmd[6:]
+    if "registered_vhosts" in line:
+        print("\n".join(parts["xmpp"].get(c, {}).get("vhosts", [])))
+    elif "check_account" in line:
+        sys.exit(0 if "%s@%s" % tuple(rest) in parts["xmpp"].get(c, {}).get("at", []) else 1)
+    elif "unregister" in line:
+        said(["xmpp", c, "%s@%s" % tuple(rest)])
+elif cmd[:2] == ["python3", "-c"]:
+    # the sign-up page's own file, here per container: the real code, run as it would be
+    code = cmd[2].replace("/state/signup.json", os.path.join(state, c + "-signup.json"))
+    r = subprocess.run([sys.executable, "-c", code] + cmd[3:], env=dict(os.environ, **env))
+    sys.exit(r.returncode)
+else:
+    print("no such command: %r" % cmd, file=sys.stderr)
+    sys.exit(2)
+'''
+
+# Forgejo's API: what it answers for each path, compact as Forgejo writes it; the config comes on the input
+FAKE_CURL = r'''#!@PY@
+import json, os, sys
+state = os.environ["FAKE_STATE"]
+api = json.load(open(os.path.join(state, "parts.json"))).get("git_api", {})
+with open(os.path.join(state, "curl.log"), "a") as fh:
+    fh.write(json.dumps({"argv": sys.argv[1:], "input": sys.stdin.read()}) + "\n")
+path = sys.argv[-1].split("/api/v1/", 1)[1]
+if path not in api:
+    print("curl: (22) The requested URL returned error: 404", file=sys.stderr)
+    sys.exit(22)
+print(json.dumps(api[path], separators=(",", ":")))
+'''
+
+ACCOUNTS_SH = r'''#!/bin/sh
+case $1 in
+    list) cat "$FAKE_STATE/people.json" ;;
+    delete) echo "$2" >> "$FAKE_STATE/deleted"; printf '{"name": "%s", "deleted": true}\n' "$2" ;;
+esac
+'''
+
+UUID = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+
+def org(name):
+    return {"id": len(name), "name": name, "full_name": "", "email": "", "avatar_url": "", "description": "",
+            "website": "", "location": "", "visibility": "public", "repo_admin_change_team_access": False, "username": name}
+
+
+def team(tid, name, of):
+    return {"id": tid, "name": name, "description": "", "organization": org(of), "includes_all_repositories": True,
+            "permission": "owner" if name == "Owners" else "write", "units": ["repo.code"], "units_map": {"repo.code": "write"},
+            "can_create_org_repo": True}
+
+
+class TestErase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kiwi-erase-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        os.makedirs(os.path.join(self.tmp, "bin"))
+        self.rt, self.sh = os.path.join(self.tmp, "rt"), os.path.join(self.tmp, "accounts.sh")
+        for path, text in ((self.rt, FAKE_RT), (self.sh, ACCOUNTS_SH), (os.path.join(self.tmp, "bin", "curl"), FAKE_CURL)):
+            with open(path, "w") as fh:
+                fh.write(text.replace("@PY@", sys.executable))
+            os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+        self.parts = {
+            "running": ["kn-signup", "nextcloud-aio-nextcloud", "kn-paperless", "kn-immich-db", "kn-git", "kn-xmpp", "kn-xmpp-join"],
+            "cloud": {"dora": {"user_id": "dora", "backend": "user_oidc", "storage": {"used": 3 * 1024 ** 3}}},
+            "paperless": {"dora": {"id": 7, "theirs": True, "documents": 3}},
+            "immich": {"dora@id.lychee.kiwi": {"id": UUID, "theirs": True, "assets": 120, "gone": False},
+                       "dora@example.org": {"id": "1" * 36, "theirs": False, "assets": 1, "gone": False}},
+            "git": {"dora": "dora@id.lychee.kiwi", "emil": "emil@example.org"},
+            "git_api": {"users/dora/orgs?limit=50&page=1": []},
+            "xmpp": {"kn-xmpp": {"vhosts": ["jabber.lychee.kiwi"], "at": ["dora@jabber.lychee.kiwi"]}}}
+        self.people = [{"name": ["dora"], "displayname": ["Dora"]}, {"name": ["emil"]}]
+        self.signup = {"kn-signup": [{"name": "dora", "why": "made-up words of a made-up person", "state": "accepted"},
+                                     {"name": "emil", "why": "someone else", "state": "waiting"}],
+                       "kn-xmpp-join": [{"name": "dora", "why": "a Jabber address please", "state": "waiting"}]}
+        self.reached = []
+        self.save()
+
+    def save(self):
+        for name, data in (("parts.json", self.parts), ("people.json", self.people)):
+            with open(os.path.join(self.tmp, name), "w") as fh:
+                json.dump(data, fh)
+        for c, reqs in self.signup.items():
+            with open(os.path.join(self.tmp, c + "-signup.json"), "w") as fh:
+                json.dump({"invites": [], "requests": reqs, "asked": {}}, fh)
+
+    def run_here(self, tgt, script, data=None, timeout=None):
+        """remote.run, but here: the script as the machine would run it, accounts.sh where the stand-in is."""
+        self.reached.append(tgt)
+        script = script.replace("/home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh", self.sh)
+        r = subprocess.run(["sh", "-c", script], input=data, capture_output=True, env=dict(os.environ, FAKE_STATE=self.tmp))
+        if r.returncode:
+            raise KiwiError("%s: %s" % (tgt, (r.stderr.decode().strip().splitlines() or ["failed"])[-1]))
+        return r.stdout
+
+    def machines(self, cloud=None, backup=True):
+        def host(name, modules, settings=None):
+            return types.SimpleNamespace(name=name, hostname="%s.kiwi" % name, modules=modules,
+                                         module_settings=settings or {}, role_settings={"runtime": self.rt})
+        acc = host("lychee", ["accounts", "cloud", "paperless", "immich", "git", "xmpp", "vault"] + (["backup"] if backup else []),
+                   {"accounts": {}, "cloud": cloud or {}})
+        store = host("quince", ["backup-server"], {"backup-server": {"keep_daily": 7, "keep_weekly": 4, "keep_monthly": 6}})
+        ms = [erasemod.machine(h, "kn", acc) for h in (acc, store)]
+        return ms, ms[0]
+
+    def where(self, **kw):
+        self.reached = []
+        ms, acc = self.machines(**kw)
+        return erasemod.where(ms, acc, "dora", run=self.run_here, reach=lambda h, o=None: "core@" + h.name)
+
+    def rows(self, **kw):
+        return {r["key"]: r for r in self.where(**kw)["parts"]}
+
+    def erase(self, only=None, said=None, **kw):
+        ms, acc = self.machines(**kw)
+        return erasemod.erase(ms, acc, "dora", only=only, run=self.run_here, reach=lambda h, o=None: h.name,
+                              say=(said.append if said is not None else lambda s: None))
+
+    def text(self, name):
+        with open(os.path.join(self.tmp, name)) as fh:
+            return fh.read()
+
+    def requests(self, container):
+        """What a sign-up page's file holds now: the names of its requests."""
+        return [r["name"] for r in json.loads(self.text(container + "-signup.json"))["requests"]]
+
+    def done(self):
+        path = os.path.join(self.tmp, "done.log")
+        return [json.loads(x) for x in self.text("done.log").splitlines()] if os.path.isfile(path) else []
+
+    def test_each_part_is_asked_what_it_keeps(self):
+        got = self.where()
+        rows = {r["key"]: r for r in got["parts"]}
+        self.assertEqual(got["parts"][0]["key"], "accounts@lychee")                 # the account first
+        self.assertEqual((rows["accounts@lychee"]["found"], rows["accounts@lychee"]["tick"]), (True, True))
+        self.assertEqual((rows["signup@lychee"]["tick"], rows["signup@lychee"]["ref"]), (True, {"signup": 1}))
+        self.assertEqual((rows["cloud@lychee"]["tick"], rows["cloud@lychee"]["what"]),
+                         (True, "their user, files, calendars and contacts (3.0 GB)"))
+        # Paperless keeps documents under a duty to keep them: kept unless ticked
+        self.assertEqual((rows["paperless@lychee"]["tick"], rows["paperless@lychee"]["why"]), (False, "retention"))
+        self.assertEqual(rows["paperless@lychee"]["what"], "their user and 3 documents")
+        # Immich: the user with the accounts' address, not the one with another address of the same name
+        self.assertEqual((rows["immich@lychee"]["tick"], rows["immich@lychee"]["ref"]), (True, UUID))
+        self.assertEqual((rows["git@lychee"]["tick"], rows["git@lychee"]["ref"]), (True, "dora"))
+        # Jabber keeps its own addresses: one row per name, none ticked
+        self.assertEqual((rows["xmpp:jabber.lychee.kiwi@lychee"]["tick"], rows["xmpp:jabber.lychee.kiwi@lychee"]["why"]), (False, "own"))
+        self.assertEqual(rows["xmpp:jabber.lychee.kiwi@lychee"]["label"], "Jabber (jabber.lychee.kiwi)")
+        self.assertEqual((rows["xmpp-join@lychee"]["tick"], rows["xmpp-join@lychee"]["why"]), (False, "own"))
+        self.assertEqual((rows["vault@lychee"]["found"], rows["vault@lychee"]["why"]), (None, "by hand"))
+        self.assertEqual(got["backups"], {"days": 186, "text": "up to 6 months"})
+        self.assertEqual(self.reached, ["core@lychee"])        # one look per machine; the backup machine keeps no part
+        self.assertEqual(self.done(), [])                      # asking erases nothing
+        self.assertTrue(all(erasemod.KEY.match(k) for k in rows), list(rows))
+
+    def test_the_ticked_parts_are_erased_then_the_account(self):
+        said = []
+        got = self.erase(said=said)
+        self.assertEqual(got, {"erase": "dora", "erased": ["cloud@lychee", "git@lychee", "immich@lychee", "signup@lychee", "accounts@lychee"],
+                               "kept": ["paperless@lychee", "xmpp-join@lychee", "xmpp:jabber.lychee.kiwi@lychee"], "failed": [],
+                               "by_hand": ["vault@lychee"]})
+        done = self.done()
+        self.assertIn(["cloud", "nextcloud-aio-nextcloud", "dora"], done)
+        self.assertIn(["git", "kn-git", "dora"], done)
+        immich = next(d for d in done if d[0] == "immich")
+        self.assertEqual(immich[2], UUID)
+        self.assertIn("status = 'deleted'", immich[3])
+        self.assertFalse([d for d in done if d[0] in ("paperless", "xmpp")])      # kept
+        self.assertEqual(self.text("deleted").split(), ["dora"])
+        # the sign-up page forgets the request with the person's words; the others' stay, and Jabber's too (kept)
+        self.assertEqual(self.requests("kn-signup"), ["emil"])
+        self.assertEqual(self.requests("kn-xmpp-join"), ["dora"])
+        self.assertIn("Paperless on lychee: kept (retention duty)", said)
+        self.assertIn("Jabber (jabber.lychee.kiwi) on lychee: kept (a user of its own with the same name)", said)
+        self.assertNotIn("made-up words", json.dumps(got) + " ".join(said))          # nothing of the person but the name
+
+    def test_a_part_ticked_by_hand_is_erased_and_one_left_out_is_kept(self):
+        rows = self.rows(cloud={"company": True})               # the company settings (another PR): a duty to keep
+        self.assertEqual((rows["cloud@lychee"]["tick"], rows["cloud@lychee"]["why"]), (False, "retention"))
+        got = self.erase(only=["paperless@lychee", "xmpp:jabber.lychee.kiwi@lychee", "git@lychee"], cloud={"company": True})
+        self.assertEqual(sorted(got["erased"]), ["accounts@lychee", "git@lychee", "paperless@lychee", "xmpp:jabber.lychee.kiwi@lychee"])
+        self.assertEqual(sorted(got["kept"]), ["cloud@lychee", "immich@lychee", "signup@lychee", "xmpp-join@lychee"])
+        done = self.done()
+        self.assertIn(["paperless", "kn-paperless", "7"], done)
+        self.assertIn(["xmpp", "kn-xmpp", "dora@jabber.lychee.kiwi"], done)
+        self.assertEqual(self.requests("kn-xmpp-join"), ["dora"])                # its own tick, not given
+
+    def test_each_jabber_service_is_its_own_row(self):
+        """The VPN's Jabber and the public one may hold the same name for two people: one tick erases one."""
+        self.parts["running"].append("kn-xmpp-public")
+        self.parts["xmpp"]["kn-xmpp-public"] = {"vhosts": ["chat.example.org"], "at": ["dora@chat.example.org"]}
+        self.save()
+        rows = self.rows()
+        self.assertIn("xmpp:chat.example.org@lychee", rows)
+        got = self.erase(only=["xmpp:chat.example.org@lychee"])
+        self.assertEqual([d for d in self.done() if d[0] == "xmpp"], [["xmpp", "kn-xmpp-public", "dora@chat.example.org"]])
+        self.assertIn("xmpp:jabber.lychee.kiwi@lychee", got["kept"])
+
+    def test_organisations_they_own_alone_are_named_and_never_purged_by_themselves(self):
+        self.parts["git_api"] = {
+            "users/dora/orgs?limit=50&page=1": [org("acme"), org("band")], "users/dora/orgs?limit=50&page=2": [],
+            "orgs/acme/teams?limit=50": [team(8, "Helpers", "acme"), team(7, "Owners", "acme")],
+            "teams/7/members?limit=50": [{"id": 5, "login": "dora", "full_name": "Dora"}],
+            "orgs/band/teams?limit=50": [team(9, "Owners", "band")],
+            "teams/9/members?limit=50": [{"id": 5, "login": "dora"}, {"id": 6, "login": "emil"}]}
+        self.save()
+        rows = self.rows()
+        git = next(r for k, r in rows.items() if k.startswith("git"))
+        self.assertEqual((git["tick"], git["why"], git["orgs"]), (False, "orgs", ["acme"]))        # band has another owner
+        self.assertIn("the organisation acme, which they own alone, with all its repositories", git["what"])
+        self.assertRegex(git["key"], r"^git:[0-9a-f]{8}@lychee$")
+        self.assertTrue(erasemod.KEY.match(git["key"]))
+        self.assertIn("git:", " ".join(self.erase()["kept"]))                     # not by itself
+        self.assertIn(git["key"], self.erase(only=["git@lychee"])["kept"])         # nor by a tick given without them
+        self.assertFalse([d for d in self.done() if d[0] == "git"])
+        self.assertIn(git["key"], self.erase(only=[git["key"]])["erased"])         # ticked as listed: purged knowingly
+        self.assertEqual([d for d in self.done() if d[0] == "git"], [["git", "kn-git", "dora"]])
+        for call in (json.loads(x) for x in self.text("curl.log").splitlines()):     # the password on curl's input only
+            self.assertNotIn("word", " ".join(call["argv"]))
+            self.assertEqual(call["input"], 'user = "admin:pa\\"ss\\\\word"\n')
+        # Forgejo's API refuses: not known, so nothing is erased there and the account waits
+        self.parts["git_api"] = {}
+        self.save()
+        git = next(r for k, r in self.rows().items() if k.startswith("git"))
+        self.assertEqual((git["found"], git["blocks"]), (None, True))
+        self.assertIn("404", git["error"])
+
+    def test_a_part_that_does_not_answer_keeps_the_account(self):
+        self.parts["running"].remove("kn-immich-db")
+        self.save()
+        said = []
+        got = self.erase(said=said)
+        self.assertEqual(got["failed"], ["immich@lychee"])
+        self.assertNotIn("accounts@lychee", got["erased"])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "deleted")))             # the account stays
+        self.assertIn("cloud@lychee", got["erased"])                                     # the rest is done
+        self.assertTrue(any("stays until every part is done" in s for s in said), said)
+        # a Jabber that is stopped: its addresses are its own, so the account does not wait for it
+        self.parts["running"] = [c for c in self.parts["running"] if not c.startswith("kn-xmpp")] + ["kn-immich-db"]
+        self.parts["stopped"] = ["kn-xmpp", "kn-xmpp-join"]
+        self.save()
+        rows = self.rows()
+        self.assertEqual((rows["xmpp:kn-xmpp@lychee"]["error"], rows["xmpp:kn-xmpp@lychee"]["blocks"]), ("kn-xmpp does not run", False))
+        self.assertEqual(rows["xmpp-join@lychee"]["blocks"], False)
+        got = self.erase()
+        self.assertEqual(got["failed"], [])
+        self.assertIn("accounts@lychee", got["erased"])
+
+    def test_a_stopped_sign_up_page_is_said_not_skipped(self):
+        self.parts["running"].remove("kn-signup")
+        self.parts["stopped"] = ["kn-signup"]
+        self.save()
+        rows = self.rows()
+        self.assertEqual((rows["signup@lychee"]["found"], rows["signup@lychee"]["blocks"]), (None, True))
+        got = self.erase()
+        self.assertIn("signup@lychee", got["failed"])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "deleted")))             # the account waits for it
+        ms, _acc = self.machines()                                                       # and forgetting on a stopped page fails
+        with self.assertRaisesRegex(KiwiError, "the sign-up page does not run"):
+            self.run_here("lychee", erasemod.erase_script("signup", ms[0], "dora", {"signup": 1}))
+        self.parts["stopped"] = []                                                       # no sign-up page at all: no row
+        self.save()
+        self.assertNotIn("signup@lychee", self.rows())
+
+    def test_an_answer_that_is_not_occs_own_is_a_failure(self):
+        """Only occ's exact "user not found" means no user; "Class … not found" is Nextcloud failing."""
+        self.parts["cloud_error"] = "Class \"OC\\\\Core\\\\Command\\\\User\\\\Info\" not found"
+        self.save()
+        row = self.rows()["cloud@lychee"]
+        self.assertEqual((row["found"], row["blocks"]), (None, True))
+        got = self.erase()
+        self.assertIn("cloud@lychee", got["failed"])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "deleted")))
+        self.parts["cloud_error"] = ""
+        self.parts["cloud"] = {}
+        self.save()
+        self.assertEqual(self.rows()["cloud@lychee"]["found"], False)
+
+    def test_users_the_accounts_did_not_make_are_not_ticked(self):
+        self.parts["cloud"]["dora"]["backend"] = "Database"                  # Nextcloud's own user of that name
+        self.parts["git"]["dora"] = "dora@example.org"                       # Forgejo's own, another address
+        self.parts["immich"]["dora@id.lychee.kiwi"]["theirs"] = False        # the address, but not from a sign-in
+        self.save()
+        rows = self.rows()
+        for k in ("cloud@lychee", "git@lychee", "immich@lychee"):
+            self.assertEqual((rows[k]["found"], rows[k]["tick"], rows[k]["why"]), (True, False, "own"), k)
+
+    def test_more_than_one_that_fits_is_said_never_guessed(self):
+        self.parts["paperless"]["dora"] = {"several": 2}
+        self.parts["immich"]["Dora@id.lychee.kiwi"] = {"id": "2" * 36, "theirs": True, "assets": 0, "gone": False}
+        self.save()
+        rows = self.rows()
+        self.assertIn("2 Paperless users fit dora", rows["paperless@lychee"]["error"])
+        self.assertIn("2 Immich users have the address dora@id.lychee.kiwi", rows["immich@lychee"]["error"])
+        self.assertTrue(rows["immich@lychee"]["blocks"])
+
+    def test_an_empty_list_of_accounts_is_no_answer(self):
+        """accounts.sh lists [] when Kanidm's list fails: not taken for "no account"."""
+        self.people = []
+        self.save()
+        row = self.rows()["accounts@lychee"]
+        self.assertEqual((row["found"], row["blocks"]), (None, True))
+        self.assertIn("accounts@lychee", self.erase()["failed"])
+
+    def test_someone_deleted_before_and_someone_nobody_knows(self):
+        self.people = [{"name": ["emil"]}]
+        self.save()
+        rows = self.rows()
+        self.assertEqual((rows["accounts@lychee"]["found"], rows["signup@lychee"]["found"]), (False, True))
+        said = []
+        got = self.erase(said=said)
+        self.assertIn("signup@lychee", got["erased"])
+        self.assertNotIn("accounts@lychee", got["erased"])
+        self.assertIn("Accounts on lychee: no account dora (deleted before)", said)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "deleted")))     # no account to delete
+        self.parts.update(cloud={}, paperless={}, immich={}, git={}, xmpp={})
+        self.signup = {"kn-signup": [], "kn-xmpp-join": []}
+        self.save()
+        got = self.where()
+        self.assertFalse([r for r in got["parts"] if r.get("found")])
+        self.assertEqual(got["backups"], {"days": 0, "text": ""})            # nothing found: no backup holds it
+
+    def test_the_scripts_take_the_trash_too_and_check_what_they_get(self):
+        ms, acc = self.machines()
+        self.assertIn("global_objects", erasemod.find_script("paperless", ms[0], "dora"))
+        self.assertIn("global_objects", erasemod.erase_script("paperless", ms[0], "dora", "7"))
+        for bad in ("Dora", "d", "dora;rm", "../x", ""):
+            with self.assertRaisesRegex(KiwiError, "2-32 lowercase"):
+                erasemod.where(ms, acc, bad, run=self.run_here, reach=lambda h, o=None: h.name)
+        with self.assertRaisesRegex(KiwiError, "not a part on a machine"):
+            erasemod.erase(ms, acc, "dora", only=["cloud"], run=self.run_here, reach=lambda h, o=None: h.name)
+        with self.assertRaisesRegex(KiwiError, "not an Immich user"):
+            erasemod.erase_script("immich", ms[0], "dora", "1; drop table")
+        with self.assertRaisesRegex(KiwiError, "not a Jabber address"):
+            erasemod.erase_script("xmpp", ms[0], "dora", {"container": "kn-xmpp", "domain": "x; rm -rf /"})
+
+    def test_how_long_the_backups_keep_it(self):
+        h = types.SimpleNamespace
+        server = h(name="quince", modules=["backup-server"], module_settings={"backup-server": {"keep_monthly": 0, "keep_weekly": 8}})
+        data = h(name="lychee", modules=["cloud", "backup"], module_settings={})
+        self.assertEqual(erasemod.backups([data, server], {"lychee"}), {"days": 56, "text": "up to 8 weeks"})
+        server.module_settings["backup-server"].update(keep_monthly=12, offsite_url="sftp://box.example.org:23/kiwi")
+        self.assertEqual(erasemod.backups([data, server], {"lychee"})["text"], "up to 12 months, the copy at another place too")
+        data.modules = ["cloud"]                                            # that machine is not backed up
+        self.assertEqual(erasemod.backups([data, server], {"lychee"})["days"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

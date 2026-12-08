@@ -271,6 +271,21 @@ BASE_GROUPS = [
         dict(path=("notify", "team", "ntfy"), type="string", label="Emergencies also to (ntfy)", scope="defaults", default="",
              help="A topic of ntfy for that team"),
     ]),
+    ("Privacy", [
+        dict(path=("privacy", "logs_days"), type="int", label="Logs kept, in days", default=None,
+             help="How many days a machine keeps its logs, which name the addresses of people and devices: the system "
+                  "journal (with podman, the parts' output too), nginx's log files, the addresses fail2ban banned. "
+                  "7 is common. Empty: as before, the journal without a limit",
+             doc="docs/security.md"),
+        dict(path=("privacy", "dns_days"), type="int", label="DNS queries kept, in days", default=None,
+             help="How many days Pi-hole keeps which device asked for which name (its query log), and its list of "
+                  "devices. Empty: Pi-hole's own 91 days",
+             doc="docs/security.md"),
+        dict(path=("privacy", "audit_days"), type="int", label="Audit log kept, in days", scope="defaults", default=None,
+             help="How many days the control node keeps its audit log: who did what on its page, and from which "
+                  "address. Empty: for good",
+             doc="docs/security.md"),
+    ]),
     ("uCore", [
         dict(path=("ucore", "image"), type="string", label="Image", default="ghcr.io/ublue-os/ucore:stable",
              help="ucore-minimal, ucore, ucore-hci — with -nvidia / -zfs variants; :stable or :testing"),
@@ -3225,6 +3240,17 @@ class AccountsDialog(Area):
                 gone = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Delete the account", valign=Gtk.Align.CENTER,
                                   css_classes=["flat"])
                 gone.connect("clicked", lambda _b, n=name: self.confirm_delete(n))
+                # behind a menu at the row, as a service's actions are: the row fits a narrow window (480 px)
+                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=4, margin_bottom=4,
+                              margin_start=4, margin_end=4)
+                pop = Gtk.Popover(child=box)
+                erase = Gtk.Button(label="Erase everywhere…", halign=Gtk.Align.FILL, css_classes=["flat"],
+                                   tooltip_text="Their data in every part that knows them, then the account")
+                erase.connect("clicked", lambda _b, n=name, p=pop: (p.popdown(), EraseDialog(self, n).present(self)))
+                box.append(erase)
+                wipe = Gtk.MenuButton(icon_name="view-more-symbolic", popover=pop, valign=Gtk.Align.CENTER,
+                                      css_classes=["flat"], tooltip_text="Erase everywhere…")
+                wipe.update_property([Gtk.AccessibleProperty.LABEL], ["More for %s: erase everywhere" % name])
                 play = got.get("play") or {}
                 if play.get("group"):           # who may use the game page: its group, by a switch
                     inside = any(str(x).startswith(play["group"] + "@") for x in p_.get("memberof") or [])
@@ -3245,8 +3271,16 @@ class AccountsDialog(Area):
                 row.add_suffix(Gtk.Label(label="Admin", css_classes=["dim-label"]))
                 row.add_suffix(sw2)
                 row.add_suffix(link)
+                row.add_suffix(wipe)
                 row.add_suffix(gone)
                 g.add(row)
+            # Delete takes the account only: what someone deleted before keeps in the parts, found by the name
+            before = Adw.EntryRow(title="Erase someone deleted before: their account's name")
+            before.set_show_apply_button(True)
+            before.add_suffix(help_button("Delete takes the account only: their files, documents and photos stay in the parts. "
+                                       "This finds them by the account's name.", DOCS + "docs/control.md#erase-a-person-everywhere"))
+            before.connect("apply", lambda e: e.get_text().strip() and EraseDialog(self, e.get_text().strip().lower()).present(self))
+            g.add(before)
             page.add(g)
         connectable = [(h["name"], m, label) for h in got.get("hosts") or [] for m, label in self.CONNECTABLE
                        if m in (h.get("modules") or [])]
@@ -3305,6 +3339,108 @@ class AccountsDialog(Area):
         d.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
         d.connect("response", lambda _d, r: r == "delete" and self.act(["delete", name], "%s deleted" % name))
         d.present(self)
+
+
+class EraseDialog(Adw.Dialog):
+    """Erase everywhere, as the control page's: each part asked what it keeps of the account
+    (`kiwi-server accounts FLEET where NAME`), the list with a tick each, then what it means and
+    the button; the erase itself is `accounts erase NAME --yes --only …`. A part with a duty to
+    keep its documents, and a user of a part's own with the same name, are not ticked by themselves."""
+    WHY = {"retention": ("kept: retention duty", "A legal duty to keep these documents comes first (GDPR Art. 17(3)(b)). "
+                                                 "Tick it to erase them anyway."),
+           "own": ("kept: its own user", "Not made by the accounts, only the same name: it may be someone else. "
+                                         "Tick it if it is them."),
+           "orgs": ("kept: owns organisations", "Erasing them in Forgejo deletes the organisations they own alone, with all "
+                                                "their repositories. Hand them over to someone else in Forgejo first, or "
+                                                "tick it to delete them too.")}
+
+    def __init__(self, area, name):
+        super().__init__(title="Erase %s everywhere" % name, content_width=640, content_height=680)
+        self.area, self.win, self.name, self.ticks = area, area.win, name, {}
+        self.tb = Adw.ToolbarView(content=Adw.StatusPage(title="Asking every part…", child=Adw.Spinner()))
+        self.tb.add_top_bar(Adw.HeaderBar())
+        self.set_child(self.tb)
+        run_cli_then(self.win.cli, ["accounts", self.win.doc.path, "where", name], self.show, timeout=300)
+
+    def show(self, rc, out, err):
+        try:
+            got = json.loads(out.strip().splitlines()[-1]) if rc == 0 and out.strip() else None
+        except (ValueError, IndexError):
+            got = None
+        if got is None:
+            self.tb.set_content(Adw.StatusPage(title="The parts could not be asked", description=(
+                (err.strip().splitlines() or ["no answer"])[-1].replace("error: ", ""))))
+            return
+        rows = sorted(got.get("parts") or [], key=lambda r: r.get("found") is False)
+        anything = any(r.get("found") or r.get("error") for r in rows)
+        page = Adw.PreferencesPage()
+        g = Adw.PreferencesGroup(title="What each part keeps of %s" % self.name,
+                                 description="The ticked parts delete it, then the account goes." if anything
+                                 else "No part knows %s." % self.name)
+        for r in rows:
+            if r.get("error"):
+                sub = "did not answer"
+            elif r.get("found") is False:
+                sub = "nothing"
+            else:
+                sub = r.get("what") or ""
+            row = Adw.ActionRow(use_markup=False, title="%s on %s" % (r["label"], r["machine"]), subtitle=sub)
+            if r.get("found") and r["part"] != "accounts":
+                tick = Gtk.CheckButton(active=bool(r.get("tick")), valign=Gtk.Align.CENTER)
+                tick.update_property([Gtk.AccessibleProperty.LABEL], ["Erase in %s on %s" % (r["label"], r["machine"])])
+                row.add_prefix(tick)
+                row.set_activatable_widget(tick)
+                self.ticks[r["key"]] = tick
+            if r.get("found") and r.get("why") in self.WHY:
+                word, tip = self.WHY[r["why"]]
+                row.add_suffix(Gtk.Label(label=word, css_classes=["dim-label"]))
+                row.add_suffix(help_button(tip))
+            g.add(row)
+        page.add(g)
+        if anything:
+            b = got.get("backups") or {}
+            failing = ["%s on %s" % (r["label"], r["machine"]) for r in rows if r.get("error") and r.get("blocks")]
+            text = ("It deletes what the ticked parts keep of %s, and the account. This cannot be undone. %s "
+                    "The audit log keeps the account's name and what was done." % (
+                        self.name, "The backups keep it until they age out: %s (the backup settings)." % b["text"]
+                        if b.get("text") else "No backup holds it."))
+            if failing:
+                text += " %s did not answer: the account stays until they do." % ", ".join(failing)
+            g2 = Adw.PreferencesGroup(description=text)
+            go = Adw.ButtonRow(title="Erase %s" % self.name, css_classes=["destructive-action"])
+            go.connect("activated", lambda *_: self.confirm())
+            g2.add(go)
+            page.add(g2)
+        self.tb.set_content(page)
+
+    def confirm(self):
+        d = Adw.AlertDialog(heading="Erase %s?" % self.name,
+                            body="The ticked parts delete what they keep of %s, then the account goes. This cannot be undone." % self.name)
+        d.add_response("cancel", "Keep it")
+        d.add_response("erase", "Erase")
+        d.set_response_appearance("erase", Adw.ResponseAppearance.DESTRUCTIVE)
+        d.connect("response", lambda _d, r: r == "erase" and self.erase())
+        d.present(self)
+
+    def erase(self):
+        chosen = [k for k, t in self.ticks.items() if t.get_active()]
+        self.tb.set_content(Adw.StatusPage(title="Erasing %s…" % self.name, child=Adw.Spinner()))
+
+        def done(rc, out, err):
+            try:
+                said = json.loads(next(x for x in reversed(out.strip().splitlines()) if x.startswith('{"erase"')))
+            except (ValueError, StopIteration):
+                said = {}
+            if rc == 0:
+                n = len(said.get("erased") or [])
+                self.win.toast("%s is erased: %d part%s" % (self.name, n, "" if n == 1 else "s"))
+            else:
+                why = ", ".join(said.get("failed") or []) or (err.strip().splitlines() or ["not done"])[-1].replace("error: ", "")
+                self.win.toast("Not erased everywhere: %s" % why)
+            self.close()
+            self.area.load()
+        run_cli_then(self.win.cli, ["accounts", self.win.doc.path, "erase", self.name, "--yes", "--only", ",".join(chosen)],
+                     done, timeout=3600)
 
 
 class LockDialog(Adw.Dialog):

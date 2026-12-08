@@ -2,30 +2,36 @@
 
 kiwi-server sets up and looks after your own private network: a few machines
 of your own with your files, photos and passwords on them, reachable from
-anywhere over your own VPN. It is the network part of
+anywhere over your own VPN. It covers the network in
 [Kiwi Network](https://kiwi-network.eu), for people who want to run this
 themselves and know what an IP address is, or will look it up.
 
-You describe the network once, in one file (the *fleet file*): which machines
-there are and what each one does. kiwi-server then makes install media for
-every machine that install it without asking, sets it up over SSH, and keeps
-it going: updates in a window you choose, a backup every night, an encrypted
-disk that opens at boot, and a way back when a machine is lost.
+You describe the network once, by answering a few questions (the first-run
+setup): which machines there are and what each one does. kiwi-server keeps the
+answers as the network data, and a *fleet file* holds them as a plain file.
+Once you have a control node, it keeps the network data and every change goes
+through it. kiwi-server then makes install media for every machine that
+install it without asking, sets it up over SSH, and keeps it going: updates in
+a maintenance window you choose, a backup every night, an encrypted disk that
+unlocks at boot, and a way back when a machine is lost.
 
-- **A master and nodes**: the *master* is the one machine reachable from the
-  Internet, usually a small rented server. It only passes traffic on and keeps
-  none of your data. The *nodes* at home run your services; you reach them
-  over your VPN.
+- **A master and nodes**: the *master* is the only machine reachable from the
+  Internet, usually a small rented server. By default it only passes traffic
+  on and keeps none of your data. The *nodes* run your apps, at home, at a
+  friend's or in an office; you reach them over your VPN.
 - **What a node can run**: Nextcloud, Immich, Paperless, Vaultwarden, Forgejo,
-  an ad blocker, a gateway for your home network, Jabber, game servers and
-  more, each as a *module* ([Roles and modules](docs/roles.md)).
-- **Systems**: Fedora CoreOS, uCore or Debian stable on a PC or a rented
-  server; Armbian on a board such as an Odroid ([Boards](docs/boards.md)).
-- **Three ways to work**: the desktop app (**Kiwi Server**), the command line
-  (`kiwi-server`), and a page on one of your machines for the phone
-  ([The control node](docs/control.md)).
-- **No root on your computer**: installed into `~/.local`; the tools that make
-  install media run in a container when they are missing.
+  a DNS server that blocks ads (Pi-hole), a gateway for your home network,
+  XMPP, game servers and more, each as an *app* built from a *module*
+  ([Roles and modules](docs/roles.md)).
+- **Operating systems**: Fedora CoreOS, uCore or Debian stable on a PC or a
+  rented server; Armbian on a board such as an Odroid ([Boards](docs/boards.md)).
+- **One interface**: the control page on your control node
+  ([The control node](docs/control.md)). **Kiwi Server**, the desktop app, and
+  **Kiwi**, the Android app, offer the same, and the command line
+  (`kiwi-server`) does everything too.
+- **No root on your computer**: installed into `~/.local`; the build tools that
+  make install media run in a container when they are missing.
+- **The words**: each thing has one name, listed in [Words](docs/words.md).
 
 ## Install
 
@@ -36,19 +42,20 @@ kiwi catalog add https://github.com/derlocke-ng/kiwi-catalog.git   # once per ma
 kiwi install kiwi-server
 ```
 
-Or from the checkout: `./install.sh install`. What it needs, and the ISO
+Or from the checkout: `./install.sh install`. What it needs, and the build
 tools: [docs/install.md](docs/install.md).
 
 ## Quick start
 
-Take the way that fits what you have. All three ask the same questions and lead
-through the same steps: the master first, then one machine after the other.
+Take the way that fits what you have. All three ask the same questions (the
+first-run setup) and lead through the same steps: the master first, then one
+machine after the other.
 
 | You have | Start with |
 |---|---|
 | a Linux desktop | **Kiwi Server** in the app grid (`kiwi-server-gui`): *Start a new network* |
 | a terminal | `kiwi-server init`, then `kiwi-server next` until it says that every machine is set up |
-| only a phone or a Windows PC | the [starter stick](docs/getting-started.md#without-a-linux-computer-the-starter-stick): a machine started from it shows a page that asks the questions |
+| only a phone or a Windows PC | the [starter stick](docs/getting-started.md#without-a-linux-computer-the-starter-stick): a machine started from it shows a page that asks the same questions |
 
 ```bash
 kiwi-server init                             # a new network: a few questions, into ~/kiwi
@@ -63,18 +70,19 @@ What the machines need, and each step: [docs/getting-started.md](docs/getting-st
 
 | | |
 |---|---|
-| [Install](docs/install.md) | kiwi or the checkout, what it needs, the ISO toolchain |
-| [Getting started](docs/getting-started.md) | a new fleet, the first ISO, apply, offline media, netcup servers |
-| [Example setups](docs/examples.md) | pictures of possible networks and what each part does |
+| [Install](docs/install.md) | kiwi or the checkout, what it needs, the build tools |
+| [Getting started](docs/getting-started.md) | a new network, the first install media, apply, offline media, netcup servers |
+| [Example setups](docs/examples.md) | pictures of possible networks and what each machine and app does |
 | [The fleet file](docs/fleet.md) | the settings, the role block, names and the domain |
-| [Roles and modules](docs/roles.md) | master and node, presets, a public hub, Jabber, [accounts](docs/roles.md#accounts), the LAN cache, writing a role |
-| [The network](docs/network.md) | joining the mesh, DNS, names by service, the MTU, machines at another site, federation, [routers](docs/routers.md) |
-| [Machines](docs/machines.md) | targets, the output, first boot, updates, a master in RAM, Wake-on-LAN, asleep by day |
-| [The control node](docs/control.md) | kiwi-server on a home node, with a page for the phone; the agent on every machine; the start page, the status page and the front page for strangers |
+| [Roles and modules](docs/roles.md) | master and node, presets, a public hub, XMPP, [accounts](docs/roles.md#accounts), the LAN cache, writing a role |
+| [The network](docs/network.md) | joining the VPN, DNS, app naming, the MTU, machines at another site, linked networks, [routers](docs/routers.md) |
+| [Machines](docs/machines.md) | operating systems, the output, first boot, updates, a master in RAM, Wake-on-LAN, suspended by day |
+| [The control node](docs/control.md) | kiwi-server on a node, with the control page; the machine agent on every machine; the start page, the status page and the front page for strangers |
 | [Boards](docs/boards.md) | Odroid and other arm64 boards: `kiwi-server adopt` |
-| [Backups](docs/backups.md) | the fleet directory, each machine's data, restore, moving a part, a standby for a part |
-| [Security](docs/security.md) | the secret store, encrypted disks, unlock at boot, SSH |
-| [The desktop app](docs/gui.md) | Kiwi Server |
+| [Backups](docs/backups.md) | the network backup, each machine's data, restore, moving an app, a warm standby for an app |
+| [Security](docs/security.md) | the secret store, encrypted disks, NBDE (unlocking at boot), SSH |
+| [Kiwi Server](docs/gui.md) | the desktop app |
+| [Words](docs/words.md) | one name per thing, with its standard source |
 | [Development](docs/development.md) | tests, kiwi-modules and kiwi-stack, [the module reference](docs/modules.md) |
 
 Plans and design: [docs/ROADMAP.md](docs/ROADMAP.md) and

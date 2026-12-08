@@ -2,9 +2,9 @@ schema_version: "1.0"
 
 module:
   name: nostr-relay
-  title: Relay (nostr)
+  title: Nostr relay (strfry)
   version: 1.1.0
-  description: "strfry, a nostr relay, behind the reverse proxy at relay.<hostname>: the relay a hub built on kiwi-framework keeps its events on. Reachable through the mesh (TLS from the fleet CA); public when the host publishes 443 under a public name with a certificate for it"
+  description: "strfry, a nostr relay, behind the reverse proxy at relay.<hostname>: the relay a hub built on kiwi-framework keeps its events on. Reachable through the VPN (TLS from the network's CA); public when the machine publishes 443 under a public name with a certificate for it"
   category: network
   node_types: [master, node]
 
@@ -56,7 +56,7 @@ nginx:
     name: strfry
     server: "{{ container_prefix }}-nostr-relay:7777"
   server_name: "{{ relay_host }}"
-  # usable as a hidden service: its page was tried through Tor
+  # usable as an onion service: its page was tried through Tor
   onion: true
   proxy_pass: "http://strfry"
   websocket: true
@@ -71,8 +71,8 @@ backup:
 
 settings:
   - key: relay_domain
-    label: Name
-    help: "The name clients connect to, wss://<name>. Empty: relay.<hostname>, a mesh name (the fleet's DNS resolves it, the fleet CA signs it). A public relay is a public name here, the host's 443 reachable from the internet, and a certificate for the name under reverse-proxy."
+    label: Host name
+    help: "The name clients connect to, wss://<name>. Empty: relay.<hostname>, a name on the VPN (the network's DNS resolves it, the network's CA signs it). A public relay is a public name here, the machine's 443 reachable from the internet, and a certificate for the name under reverse-proxy."
     default: ""
     pattern: '[a-z0-9.-]*'
   - key: write_pubkeys
@@ -82,19 +82,19 @@ settings:
     default: []
   - key: members
     type: enum
-    label: Who may post from the internet
-    help: "After proving their key (NIP-42). approved: the keys on the list an admin signs; an account alone can only read. registered: anyone with an account on this hub, made with proof of work against spam. The mesh may always post."
+    label: Write access
+    help: "After proving their key (NIP-42). approved: the keys on the list an admin signs; an account alone can only read. registered: anyone with an account on this hub, made with proof of work against spam. The VPN may always post."
     options: [approved, registered]
     default: approved
   - key: open_writes
     type: bool
     group: Advanced
-    label: Anyone may post
+    label: Open writes
     help: "No limit on who posts. On a public relay that means strangers can fill the disk."
     default: false
   - key: relay_name
     label: Relay name (NIP-11)
-    help: "Shown by clients. Empty: the host's name."
+    help: "Shown by clients. Empty: the machine's name."
     default: ""
   - key: relay_description
     type: text
@@ -117,11 +117,13 @@ settings:
     help: "kiwi-framework's sealed events stay well under 256 KiB; photos go to a media server, not the relay."
     default: 262144
   - key: max_filter_limit
+    label: Max events per query
     type: int
     group: Limits
     help: "The most events one query returns, however many a client asks for."
     default: 500
   - key: max_subs_per_connection
+    label: Max subscriptions per connection
     type: int
     group: Limits
     help: "How many subscriptions one connection may keep open at once; a client asking for more is refused."
@@ -157,10 +159,10 @@ settings:
   - key: config_path
     group: Advanced
     label: Config path in the image
-    help: "Where strfry in the image reads its configuration; the module's strfry.conf is mounted there. Change it only for an image that looks elsewhere."
+    help: "Where strfry in the image reads its configuration; the app's strfry.conf is mounted there. Change it only for an image that looks elsewhere."
     default: /etc/strfry.conf
   - key: db_path
     group: Advanced
     label: Database path in the image
-    help: "Where strfry in the image keeps its database, which lives on the host in the stack directory. Change it only for an image that looks elsewhere."
+    help: "Where strfry in the image keeps its database, which lives on the machine in the Compose project's directory. Change it only for an image that looks elsewhere."
     default: /app/strfry-db

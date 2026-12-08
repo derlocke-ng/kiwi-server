@@ -1,0 +1,283 @@
+"""GET /api/steps: Home's "Setup steps" cards as JSON for the Kiwi app, which does the first run itself and
+then offers the same next steps as buttons. Every branch of the STEP macro, each read against the card the page
+itself shows: the same sentences, the same buttons, and each button's job doing what the card's form does."""
+import contextlib
+import html
+import json
+import os
+import re
+import sys
+import unittest
+import urllib.error
+import urllib.request
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+
+from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
+
+MB = 1048576
+
+
+def row(name, role="node", phase="applied", **more):
+    return dict({"name": name, "hostname": name + ".home", "role": role, "phase": phase, "modules": [], "sites": []}, **more)
+
+
+# the master is not set up yet: its own media (an ISO for the hoster, no address asked), a node that waits for it
+FIRST = {"hosts": [row("sorbet", "master", "install", address="dhcp"), row("kiwi", phase="enroll")]}
+# the master is set up: every other branch
+LATER = {"hosts": [
+    row("sorbet", "master", "applied"),
+    row("kumquat", phase="applied", provider="netcup"),
+    row("papaya", phase="applied"),
+    row("bad", phase="invalid", next="fix the fleet file: bad: disk is not set"),
+    row("empty", "bare", "bare"),
+    row("fig", phase="enroll"),
+    row("vps", phase="build", provider="netcup"),
+    row("plain", phase="build"),
+    row("mango", phase="install", here=True),
+    row("lime", phase="install", address="dhcp", on_done="reboot"),
+    row("pear", phase="install", address="192.168.1.40", standby_of="lime"),
+]}
+SIZES = {"sorbet": 812 * MB, "lime": 1500 * MB + 1}
+
+
+def plain(text):
+    """What a card says, without its tags and without any white space (the page breaks its lines anywhere)."""
+    return re.sub(r"\s+", "", html.unescape(re.sub(r"<[^>]+>", "", text)))
+
+
+def cards(body):
+    """{machine: its card's HTML} under "Setup steps"."""
+    body = body.split("<h2>Setup steps</h2>", 1)[1]
+    body = body.split("<h2>", 1)[0]
+    out = {}
+    for piece in body.split('<div class="card"><div class="row"><strong>')[1:]:
+        name, rest = piece.split("</strong>", 1)
+        out[name] = rest
+    return out
+
+
+@contextlib.contextmanager
+def patched(patches):
+    """Several patches in one `with`."""
+    with contextlib.ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        yield
+
+
+def page_actions(name, card):
+    """The card's buttons and links, as /api/steps should give them: {label: action}."""
+    out = {}
+    for m in re.finditer(r'<form([^>]*)>(.*?)</form>|<a [^>]*href="([^"]+)"[^>]*>([^<]+)</a>', card, re.S):
+        if m.group(3):
+            out[m.group(4)] = {"label": m.group(4), "href": m.group(3)}
+            continue
+        tag, inner = m.group(1), m.group(2)
+        label = re.search(r"<button[^>]*>([^<]+)</button>", inner).group(1)
+        to = re.search(r'action="([^"]+)"', tag).group(1)
+        if to == "/hosts/%s/media/drop" % name:
+            out[label] = {"label": label, "href": "/hosts/%s" % name}       # the machine's page: no route of the API drops them
+            continue
+        if to == "/hosts/%s/media/make" % name:
+            out[label] = {"label": label, "job": {"action": "build", "hosts": [name]}}
+            continue
+        assert to == "/run", to
+        hidden = dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)">', inner))
+        hidden.pop("csrf")
+        a = {"label": label, "job": dict({"action": hidden.pop("action"), "hosts": [hidden.pop("host")]},
+                                         **({"only": True} if hidden.pop("only", "") else {}))}
+        assert not hidden, hidden
+        asked = re.search(r"confirm\('([^']*)'\)", tag)
+        if asked:
+            a["confirm"] = html.unescape(asked.group(1))
+        if 'name="at"' in inner:
+            a["needs"] = ["at"]
+        out[label] = a
+    return out
+
+
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
+class TestSteps(WebBase):
+    def get(self, path, token=None):
+        headers = {"Authorization": "Bearer " + token} if token else {}
+        if self.cookie and not token:
+            headers["Cookie"] = self.cookie
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.url + path, headers=headers)) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+    def network(self, info):
+        media = (lambda name: ("/ram/media/%s/%s.iso" % (name, name), SIZES[name]) if name in SIZES else None)
+        return [mock.patch.object(self.c, "fleet_info", lambda *a, **kw: info), mock.patch.object(self.c, "media", media),
+                mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None)]
+
+    def steps(self, info, path="/api/steps"):
+        """(the steps by a controller's token, the same by the page's login, Home's page)."""
+        with patched(self.network(info)):
+            status, by_token = self.get(path, "tok")
+            self.assertEqual(status, 200, by_token)
+            self.assertEqual(self.get(path)[1], by_token)                   # the page's login: the same answer
+            home = self.ask("/")[1]
+        return {s["machine"]: s for s in by_token["steps"]}, [s["machine"] for s in by_token["steps"]], home
+
+    def login(self):
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+
+    def same_as_the_page(self, steps, home):
+        shown = cards(home)
+        self.assertEqual(sorted(shown), sorted(steps))                      # one step per card, no more
+        for name, s in steps.items():
+            card = shown[name]
+            said = plain(card)
+            self.assertIn(plain(s["title"]), said, name)
+            for line in s["text"].split("\n"):
+                self.assertIn(plain(line), said, name)
+            for a in s["actions"]:
+                for word in (a.get("ask") or {}).get("at", {}).values():
+                    self.assertIn(plain(word), said, name)
+            self.assertNotIn("<", s["title"] + s["text"])                    # plain text
+            self.assertNotIn("kiwi-server ", s["title"] + s["text"])         # no command to paste
+            want = page_actions(name, card)
+            got = {a["label"]: {k: v for k, v in a.items() if k != "ask"} for a in s["actions"]}
+            self.assertEqual(got, want, name)
+
+    def test_no_login_no_steps(self):
+        with patched(self.network(LATER)):
+            self.assertEqual(self.get("/api/steps"), (401, {"error": "log in"}))
+            self.assertEqual(self.get("/api/steps", "not-a-token"), (401, {"error": "log in"}))
+            self.assertEqual(self.get("/api/v1/steps")[0], 401)
+
+    def test_before_the_master_is_set_up(self):
+        self.login()
+        steps, order, home = self.steps(FIRST)
+        self.assertEqual(order, ["sorbet", "kiwi"])
+        self.assertEqual(steps["kiwi"], {"machine": "kiwi", "role": "node", "standby_of": "", "phase": "enroll",
+                                         "title": "Its turn comes when the master is set up.", "text": "", "actions": [],
+                                         "here": False})
+        # the master's media: an ISO for its hoster; started from them, it switches itself off; no address asked
+        self.assertEqual(steps["sorbet"], {
+            "machine": "sorbet", "role": "master", "standby_of": "", "phase": "install",
+            "title": "1. Fetch its install media (812 MB) and upload them as an ISO at your hosting provider (a master at home: "
+                     "write them to a USB stick).",
+            "text": "Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's secrets: delete it from "
+                    "your computer afterwards.\n2. Start the machine from them. It erases its disk, installs itself and powers "
+                    "itself off: take the USB stick out and power it on again.\n3. When it is on again:",
+            "actions": [{"label": "Fetch the install media", "href": "/hosts/sorbet/media"},
+                        {"label": "Remove them from here", "href": "/hosts/sorbet"},
+                        {"label": "Set it up", "job": {"action": "setup", "hosts": ["sorbet"], "only": True}}],
+            "media_mb": 812, "here": False})
+        self.same_as_the_page(steps, home)
+
+    def test_every_other_branch_as_the_page_has_it(self):
+        self.login()
+        steps, order, home = self.steps(LATER)
+        self.assertEqual(order, ["bad", "empty", "fig", "vps", "plain", "mango", "lime", "pear"])   # Home's: set up ones not
+        phases = {n: s["phase"] for n, s in steps.items()}
+        self.assertEqual(phases, {"bad": "invalid", "empty": "bare", "fig": "enroll", "vps": "build", "plain": "build",
+                                  "mango": "install", "lime": "install", "pear": "install"})
+        self.assertEqual((steps["bad"]["title"], steps["bad"]["text"]),
+                         ("Its settings are not complete", "fix the fleet file: bad: disk is not set"))
+        self.assertEqual(steps["bad"]["actions"], [{"label": "Open its settings", "href": "/hosts/bad/settings"}])
+        self.assertEqual(steps["empty"]["actions"], [{"label": "Open its settings", "href": "/hosts/empty/settings"}])
+        self.assertEqual(steps["fig"]["actions"], [{"label": "Give it its VPN",
+                                                    "job": {"action": "setup", "hosts": ["fig"]}}])
+        # a rented server: installed there, after the question the page asks
+        self.assertEqual(steps["vps"]["provider"], "netcup")
+        self.assertEqual(steps["vps"]["actions"], [{"label": "Install it at netcup", "job": {"action": "setup", "hosts": ["vps"]},
+                                                    "confirm": "Install vps at netcup now? EVERYTHING ON THAT SERVER IS ERASED."}])
+        self.assertEqual(steps["plain"]["actions"], [{"label": "Make its install media", "job": {"action": "build", "hosts": ["plain"]}}])
+        self.assertNotIn("provider", steps["plain"])
+        # the machine this page runs on: set up in place, and the page moves to its control name
+        mango = steps["mango"]
+        self.assertEqual((mango["here"], mango["moves_to"]), (True, "https://control.mango.home"))
+        self.assertEqual(mango["actions"][0], {"label": "Set it up", "job": {"action": "setup", "hosts": ["mango"], "only": True},
+                                               "confirm": "Set up mango now? The control page moves to https://control.mango.home, on "
+                                                          "your VPN."})
+        self.assertNotIn("moves_to", steps["lime"])
+        self.assertNotIn("media_mb", mango)
+        # a node the router gives its address: its stick, a restart, and its address asked for at Set it up
+        lime = steps["lime"]
+        self.assertEqual(lime["media_mb"], 1500)
+        self.assertIn("2. Start the machine from the USB stick. It erases its disk, installs itself and reboots.", lime["text"])
+        self.assertEqual(lime["title"], "1. Fetch its install media (1500 MB) and write them to a USB stick.")
+        self.assertEqual(lime["actions"][-1], {
+            "label": "Set it up", "job": {"action": "setup", "hosts": ["lime"], "only": True}, "needs": ["at"],
+            "ask": {"at": {"label": "IP address",
+                           "help": "The router's page lists it under the name lime."}}})
+        # its media gone: Set it up at its fixed address, or the media made again
+        pear = steps["pear"]
+        self.assertEqual((pear["standby_of"], pear["title"], pear["text"]),
+                         ("lime", "Its install media are not here any more (they are kept in memory only).",
+                          "When the machine is installed and on:"))
+        self.assertEqual(pear["actions"], [{"label": "Set it up", "job": {"action": "setup", "hosts": ["pear"], "only": True}},
+                                           {"label": "Make the install media again", "job": {"action": "build", "hosts": ["pear"]}}])
+        self.same_as_the_page(steps, home)
+
+    def test_one_machine_and_one_that_was_lost(self):
+        self.login()
+        with patched(self.network(LATER)):
+            self.assertEqual(self.get("/api/steps?machine=nobody", "tok"), (404, {"error": "there is no machine called nobody"}))
+            status, one = self.get("/api/v1/steps?machine=Fig", "tok")
+            self.assertEqual((status, [s["machine"] for s in one["steps"]]), (200, ["fig"]))
+            # set up: the first install's steps again, as "This machine is lost or was replaced" has them
+            sorbet = self.get("/api/steps?machine=sorbet", "tok")[1]["steps"]
+            kumquat = self.get("/api/steps?machine=kumquat", "tok")[1]["steps"]
+            papaya = self.get("/api/steps?machine=papaya", "tok")[1]["steps"]
+            page = self.ask("/hosts/kumquat")[1]
+        self.assertEqual([(s["phase"], s["rebuild"], s["actions"][0]["label"]) for s in sorbet],
+                         [("install", True, "Fetch the install media")])             # its media are made already
+        self.assertEqual([(s["phase"], s["rebuild"], s["actions"][0]["label"]) for s in papaya],
+                         [("build", True, "Make its install media")])
+        self.assertEqual([(s["phase"], s["rebuild"], s["actions"][0]["label"]) for s in kumquat],
+                         [("build", True, "Install it at netcup")])
+        self.assertIn(">Install it at netcup</button>", page.split('<details id="rebuild"', 1)[1])
+
+    def test_each_button_starts_what_the_cards_form_starts(self):
+        """Every job of /api/steps posted to POST /api/jobs starts what the card's form on Home starts at /run."""
+        self.login()
+        started = []
+        steps, _order, home = self.steps(LATER)
+        first, _o, home_first = self.steps(FIRST)
+        csrf = re.search(r'name="csrf" value="([^"]+)"', home).group(1)
+
+        def start(action, hosts=(), **kw):
+            started.append((action, list(hosts), kw.get("at") or "", bool(kw.get("only")), kw.get("module") or ""))
+            return "j1"
+        tried = 0
+        for info, got, body in ((LATER, steps, home), (FIRST, first, home_first)):
+            shown = cards(body)
+            for name, s in got.items():
+                forms = re.findall(r'<form([^>]*)>(.*?)</form>', shown[name], re.S)
+                for a in s["actions"]:
+                    if "job" not in a:
+                        continue
+                    form = next((tag, inner) for tag, inner in forms if ">%s</button>" % a["label"] in inner)
+                    to = re.search(r'action="([^"]+)"', form[0]).group(1)
+                    fields = dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)">', form[1]), csrf=csrf)
+                    body = dict(a["job"])
+                    if "at" in a.get("needs", []):
+                        fields["at"] = body["at"] = "192.168.1.77"
+                    del started[:]
+                    with patched(self.network(info) + [mock.patch.object(self.c, "start", start)]):
+                        self.assertEqual(self.ask(to, fields)[0], 303, (name, a["label"]))
+                        req = urllib.request.Request(self.url + "/api/jobs", data=json.dumps(body).encode(), method="POST",
+                                                     headers={"Content-Type": "application/json", "Authorization": "Bearer tok"})
+                        with urllib.request.urlopen(req) as r:
+                            self.assertEqual(json.loads(r.read()), {"job": "j1"})
+                    self.assertEqual(len(started), 2, started)
+                    self.assertEqual(started[0], started[1], (name, a["label"]))
+                    tried += 1
+        self.assertEqual(tried, 8)            # fig, vps, plain, mango, lime, pear's two, and the master's in the first
+
+    def test_the_docs_name_the_route(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "control.md"), encoding="utf-8") as fh:
+            self.assertIn("| `GET /api/steps` |", fh.read())
+
+
+if __name__ == "__main__":
+    unittest.main()

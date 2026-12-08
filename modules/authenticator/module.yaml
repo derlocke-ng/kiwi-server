@@ -28,7 +28,7 @@ derived:
 
 validate:
   - when: "auth_hostname and not (auth_hostname ~ '.').endswith('.' ~ domain ~ '.')"
-    error: "authenticator.auth_hostname: a name inside the fleet's domain. The secrets of your logins do not belong on a page the Internet reaches"
+    error: "authenticator.auth_hostname: a name inside the network's domain. The secrets of your logins do not belong on a page the Internet reaches"
 
 storage:
   bind_mounts:
@@ -54,15 +54,15 @@ backup:
 
 settings:
   - key: auth_hostname
-    label: Name
+    label: Host name
     help: "Empty: auth.<hostname>. A name on the VPN only: this page holds the secrets of your logins."
     default: ""
     pattern: '[a-z0-9.-]*'
   - key: app_key
     type: secret
     generate: true
-    label: Key
-    help: "What the service encrypts its sessions and, when you switch that on in its settings, the secrets with. Empty: generated from the fleet's seed. A change signs everyone out, and encrypted secrets can no longer be read: keep it."
+    label: App key
+    help: "What 2FAuth encrypts its sessions and, when you switch that on in its settings, the secrets with. Empty: generated from the network's seed. A change logs everyone out, and encrypted secrets can no longer be read: keep it."
   - key: title
     label: Title
     help: "What the page calls itself."
@@ -70,5 +70,5 @@ settings:
   - key: image
     group: Advanced
     label: Image
-    help: "2FAuth's own image, pinned by version."
+    help: "2FAuth's own container image, pinned by version."
     default: docker.io/2fauth/2fauth:9.0.1

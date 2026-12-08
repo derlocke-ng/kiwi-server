@@ -23,11 +23,11 @@ from .util import KiwiError
 from kiwimodules.util import deep_merge as _deep_merge
 
 TARGETS = {
-    "coreos": "Fedora CoreOS, stable stream — Zincati applies updates in your window",
+    "coreos": "Fedora CoreOS, stable stream — Zincati applies updates in your maintenance window",
     "ucore":  "uCore — Fedora CoreOS that rebases itself onto a ghcr.io/ublue-os/ucore image",
     "debian": "Debian stable (trixie) netinst with a preseed — unattended-upgrades",
-    "armbian": "Armbian on a board (Odroid, Banana Pi): the board's own image with the first boot written in",
-    "coreos-ram": "Fedora CoreOS live, in RAM: every boot starts from the image, the state on one partition (masters)",
+    "armbian": "Armbian on a board (Odroid, Banana Pi): the board's own disk image with the first boot written in",
+    "coreos-ram": "Fedora CoreOS live, in RAM: every boot starts from the OS image, the state on one partition (masters)",
 }
 
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -276,14 +276,14 @@ def domain_advice(domain):
                          "server for it; use .home (the default), .internal, .corp or .mail" % d)
     if tld == "lan":
         return ("warning", "domain %r: .lan is what OpenWrt and many routers use for their own LAN names; "
-                           "such a router answers *.lan itself and never forwards the fleet's names to the "
+                           "such a router answers *.lan itself and never forwards the network's names to the "
                            "master unless its local domain is changed" % d)
     if tld in PUBLIC_TLDS or len(tld) == 2:
-        return ("warning", "domain %r: .%s is a public top-level domain — a lookup that escapes the mesh "
+        return ("warning", "domain %r: .%s is a public top-level domain — a lookup that escapes the VPN "
                            "reaches its registry, and anyone can register %s with a browser-trusted "
                            "certificate; .home, .internal, .corp and .mail can never be delegated" % (d, tld, d))
     return ("warning", "domain %r: .%s is not reserved for private use — if it is ever delegated as a "
-                       "public TLD the fleet's names can leak or be registered by others; .home, .internal, "
+                       "public TLD the network's names can leak or be registered by others; .home, .internal, "
                        ".corp and .mail are safe" % (d, tld))
 
 # Lists where a host ADDS to the defaults instead of replacing them.
@@ -498,7 +498,7 @@ class Host:
                 continue
             p = self.fleet.resolve_path(str(k))
             if not os.path.isfile(p):
-                raise KiwiError("admin.ssh_keys entry is neither a key nor a readable file: %s" % k)
+                raise KiwiError("admin.ssh_keys entry is neither an SSH key nor a readable file: %s" % k)
             for line in util.read_text(p).splitlines():
                 if is_ssh_key(line):
                     out.append(line.strip())
@@ -543,14 +543,14 @@ class Host:
         from .facts import QUIETABLE
         quiet = c.get("quiet") or []
         if not isinstance(quiet, list) or any(q not in QUIETABLE for q in quiet):
-            errs.append("quiet: warnings to leave out, from %s (got %r)" % (", ".join(sorted(QUIETABLE)), quiet))
+            errs.append("quiet: warnings to mute, from %s (got %r)" % (", ".join(sorted(QUIETABLE)), quiet))
         if not self.role:
             errs.append("role is missing")
         elif roles is not None and self.role not in roles:
             errs.append("unknown role %r (known: %s)" % (self.role, ", ".join(sorted(roles))))
         elif roles is not None and self.target in TARGETS and \
                 self.target not in roles[self.role].targets:
-            errs.append("role %s does not support target %s" % (self.role, self.target))
+            errs.append("role %s does not support the operating system %s" % (self.role, self.target))
         for label in self.hostname.split("."):
             if not _LABEL.match(label):
                 errs.append("hostname %r is not a valid DNS name" % self.hostname)
@@ -593,9 +593,9 @@ class Host:
         ct = uc.get("control_threshold", 1)
         from .unlock import control_rings as _control_rings
         if not isinstance(ct, int) or isinstance(ct, bool) or ct < 1:
-            errs.append("unlock.control_threshold is a number, 1 or more: how many of its rings must answer")
+            errs.append("unlock.control_threshold is a number, 1 or more: how many of its Tang servers must answer")
         elif _control_rings(self) and ct > len(_control_rings(self)):
-            errs.append("unlock.control_threshold is %d, but unlock.control names %d ring(s)" % (ct, len(_control_rings(self))))
+            errs.append("unlock.control_threshold is %d, but unlock.control names %d Tang server(s)" % (ct, len(_control_rings(self))))
         op = uc.get("openers")
         if op is not None:
             if not isinstance(op, list) or not all(isinstance(x, str) for x in op):
@@ -603,7 +603,7 @@ class Host:
             else:
                 for x in op:
                     if x not in self.fleet.hosts:
-                        errs.append("unlock.openers: %s is no machine of this fleet" % x)
+                        errs.append("unlock.openers: %s is no machine of this network" % x)
                     elif x == self.name:
                         errs.append("unlock.openers: a machine cannot open the way for itself")
         ov = (c.get("install") or {}).get("over_vpn", False)
@@ -654,13 +654,13 @@ class Host:
             elif ab.get("builder") and not re.fullmatch(r"[A-Za-z0-9._@-]+", str(ab["builder"])):
                 errs.append("armbian.builder is `control`, a machine of the network, or an SSH name like sh3 or user@sh3")
             elif ab.get("builder") and not ab.get("encrypt"):
-                errs.append("armbian.builder builds an encrypted image: armbian.encrypt: true, or no builder")
+                errs.append("armbian.builder builds an encrypted disk image: armbian.encrypt: true, or no builder")
             elif (c["unlock"].get("rings") or []) and not ab.get("encrypt"):
-                errs.append("unlock.rings: this board's disk is not encrypted (armbian.encrypt: true says its image was "
+                errs.append("unlock.rings: this board's disk is not encrypted (armbian.encrypt: true says its disk image was "
                             "built encrypted)")
         elif not self.cfg.get("disk"):
             if self.target != "coreos-ram":     # it touches no disk
-                self.warnings.append("no disk: set — configs render, but an ISO cannot be built")
+                self.warnings.append("no disk: set — configs render, but no install media can be built")
         if self.target == "coreos-ram":
             from .targets import ram
             errs += ram.problems(self)
@@ -670,25 +670,25 @@ class Host:
         if d.get("arch") not in ("amd64", "arm64"):
             errs.append("debian.arch must be amd64 or arm64")
         if (d.get("encrypt") or d.get("partitioning") == "crypto") and d.get("passphrase"):
-            self.warnings.append("debian.passphrase is in the fleet file and on every ISO, and nothing replaces it: "
-                                 "without it kiwi-server makes a one-time key and replaces it at the first apply")
+            self.warnings.append("debian.passphrase is a LUKS password in the fleet file and on all install media, and nothing replaces it: "
+                                 "without it kiwi-server makes a one-time LUKS password and replaces it at the first apply")
         if d.get("reencrypt") not in (None, True, False):
             errs.append("debian.reencrypt must be true or false")
         u = c["unlock"]
         if not isinstance(u.get("rings"), list):
-            errs.append("unlock.rings must be a list of ring names")
+            errs.append("unlock.rings must be a list of Tang server names")
         if u.get("opens", "by-itself") not in ("by-itself", "by-a-person"):
             errs.append("unlock.opens is by-itself or by-a-person")
         if u.get("switch"):
             if not isinstance(u["switch"], str) or not re.fullmatch(r"[a-z0-9-]+", u["switch"]):
-                errs.append("unlock.switch is the name of one ring")
+                errs.append("unlock.switch is the name of one Tang server")
             elif u["switch"] in (u.get("rings") or []):
-                errs.append("unlock.switch is a ring of its own, not one of unlock.rings")
+                errs.append("unlock.switch is a Tang server of its own, not one of unlock.rings")
             elif not u.get("rings"):
-                errs.append("unlock.switch needs unlock.rings: its disk is unlocked by those and its own ring")
+                errs.append("unlock.switch needs unlock.rings: its disk is unlocked by those and its own Tang server")
         elif u["rings"]:
             if not isinstance(u.get("threshold"), int) or not 1 <= u["threshold"] <= len(u["rings"]):
-                errs.append("unlock.threshold must be between 1 and the number of rings")
+                errs.append("unlock.threshold must be between 1 and the number of Tang servers")
             if self.target == "debian" and not (d.get("encrypt") or d.get("partitioning") == "crypto"):
                 errs.append("unlock.rings is set but debian.encrypt is off: there is no disk to bind")
             if u.get("ssh_from") and self.target == "debian":
@@ -716,9 +716,9 @@ def control_on_one_words(on, others, name=""):
     """(what, what to do) for a control node with a place on one master only (Fleet.control_on_one): the machine's
     warning says it without its name, the recovery report with it."""
     who = "%s, the control node," % name if name else "the control node"
-    return ("%s has a place on %s only: when %s is gone, desktops, phones and people's browsers lose the control page"
+    return ("%s is on the VPN of %s only: when %s is unreachable, desktops, devices and people's browsers lose the control page"
             % (who, on, on),
-            "give %s the mesh part instead of vpn-client, so it has a place on %s too" % (name or "it", " and ".join(others)))
+            "give %s the `mesh` app instead of `vpn-client`, so it is on the VPN of %s too" % (name or "it", " and ".join(others)))
 
 
 class Fleet:
@@ -734,13 +734,13 @@ class Fleet:
         self.defaults_raw = data.get("defaults") or {}
         hosts = data.get("hosts")
         if not isinstance(hosts, dict) or not hosts:
-            raise KiwiError("%s: hosts: must be a mapping with at least one host" % path)
+            raise KiwiError("%s: hosts: must be a mapping with at least one machine" % path)
         # False: a missing seed is an error instead of being made (what only reads the fleet, compliance.py)
         self.make_seed = True
         self.hosts = {}
         for name, over in hosts.items():
             if not _LABEL.match(str(name)):
-                raise KiwiError("host name %r must be a plain DNS label (letters, digits, dashes)" % name)
+                raise KiwiError("machine name %r must be a plain DNS label (letters, digits, hyphens)" % name)
             self.hosts[str(name)] = Host(self, str(name), over or {})
         for primary in list(self.hosts.values()):
             for sname, sover in (primary.overrides.get("standby") or {}).items():
@@ -759,11 +759,11 @@ class Fleet:
         self.warnings += self._groups_on_one()
         b = self.defaults.get("backup") or {}
         if not isinstance(b.get("hosts") or [], list):
-            self.errors.append("backup.hosts must be a list of host names")
+            self.errors.append("backup.hosts must be a list of machine names")
         else:
             for h in b.get("hosts") or []:
                 if str(h) not in self.hosts:
-                    self.errors.append("backup.hosts: no such host %r" % h)
+                    self.errors.append("backup.hosts: no such machine %r" % h)
         keep = b.get("keep")
         try:
             if int(10 if keep is None else keep) < 1:
@@ -790,7 +790,7 @@ class Fleet:
         if not _LABEL.match(name):
             raise KiwiError("%s.standby: %r must be a plain DNS label" % (primary.name, name))
         if name in self.hosts:
-            raise KiwiError("%s.standby: %s is a machine of the fleet already" % (primary.name, name))
+            raise KiwiError("%s.standby: %s is a machine of the network already" % (primary.name, name))
         if not isinstance(over, dict):
             raise KiwiError("%s.standby.%s must be a mapping" % (primary.name, name))
         base = {k: v for k, v in primary.overrides.items() if k not in self.STANDBY_OWN}
@@ -849,12 +849,12 @@ class Fleet:
             try:
                 net = ipaddress.ip_network(self.mesh_of(h), strict=False)
             except ValueError:
-                out.append("%s: master.mesh_subnet %r is not a range like 10.9.0.0/16" % (h.name, self.mesh_of(h)))
+                out.append("%s: master.mesh_subnet %r is not a VPN subnet like 10.9.0.0/16" % (h.name, self.mesh_of(h)))
                 continue
             for other, onet in seen:
                 if net.overlaps(onet):
-                    out.append("%s and %s are both masters in use, and their mesh ranges overlap (%s, %s): give one "
-                               "a range of its own (hosts.%s.master.mesh_subnet, like 10.9.0.0/16)"
+                    out.append("%s and %s are both masters in use, and their VPN subnets overlap (%s, %s): give one "
+                               "a VPN subnet of its own (hosts.%s.master.mesh_subnet, like 10.9.0.0/16)"
                                % (other, h.name, onet, net, h.name))
             seen.append((h.name, net))
         return out
@@ -969,12 +969,12 @@ class Fleet:
             if st.exists() and not st.is_open() and not os.environ.get("KIWI_SECRETS_DIR"):
                 # never a new seed beside a locked store: every generated secret would differ
                 # (found: a watch run whose store was locked under it made one in a plain secrets/)
-                raise util.NamedError("store-locked", "the secret store is locked: kiwi-server secrets unlock %s" % util.typed_path(self.path))
+                raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open %s" % util.typed_path(self.path))
             os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
             util.write_bytes(p, os.urandom(32), 0o600)
             # stderr: `script` and --porcelain keep stdout for their payload
             print(":: made %s — the generated secrets (database passwords and the like) derive from it; "
-                  "it is in the fleet backup, and a different seed means different secrets" % p, file=sys.stderr)
+                  "it is in the network backup, and a different seed means different secrets" % p, file=sys.stderr)
         data = util.read_bytes(p)
         if len(data) < 16:
             raise KiwiError("%s is too short to be a seed — remove it to make a new one" % p)
@@ -1026,7 +1026,7 @@ class Fleet:
             if n not in self.hosts:
                 import difflib
                 near = difflib.get_close_matches(n, list(self.hosts), n=1, cutoff=0.7)
-                raise KiwiError("no such host in %s: %s%s (have: %s)" % (
+                raise KiwiError("no such machine in %s: %s%s (have: %s)" % (
                     os.path.basename(self.path), n, " — did you mean %s?" % near[0] if near else "",
                     ", ".join(self.hosts)))
             out.append(self.hosts[n])

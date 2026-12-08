@@ -2,9 +2,9 @@ schema_version: "1.0"
 
 module:
   name: btcpay
-  title: Payments (BTCPay)
+  title: BTCPay Server
   version: 1.1.0
-  description: "BTCPay Server: take Bitcoin payments yourself, with its own Bitcoin node, invoices, a point-of-sale page as a shop. At pay.<hostname> for the mesh; with the onion module, a hidden service for strangers. The Bitcoin node talks to the world through the VPN, not through the machine's own line"
+  description: "BTCPay Server: take Bitcoin payments yourself, with its own Bitcoin node, invoices, a point-of-sale page as a shop. At pay.<hostname> for the VPN; with the onion app, an onion service for strangers. The Bitcoin node talks to the world through the VPN, not through the machine's own line"
   category: productivity
   node_types: [node]
 
@@ -53,7 +53,7 @@ urls:
   - "BTCPay Server: https://{{ pay_host }} — {{ admin_address }}, the btcpay.admin_password setting ({{ network }})"
 
 logins:
-  - label: Payments (BTCPay Server)
+  - label: BTCPay Server
     site: pay
     user: "{{ admin_address }}"
     password: admin_password
@@ -68,7 +68,7 @@ nginx:
   server_name: "{{ pay_host }}"
   # its name on the VPN stays, and sends the browser on to the name it was given
   alias: "{{ 'pay.' ~ hostname if pay_hostname else '' }}"
-  # usable as a hidden service: its pages, its login and a payment were tried through Tor
+  # usable as an onion service: its pages, its login and a payment were tried through Tor
   onion: true
   site: pay
   proxy_pass: "http://{{ container_prefix }}-vpn-client:49392"
@@ -94,7 +94,7 @@ settings:
     default: mainnet
   - key: prune_mb
     type: int
-    label: Keep this much of the chain (MB)
+    label: Prune target (MB)
     help: "The Bitcoin node checks the whole chain once (days on a small machine, and about 700 GB pass through) and keeps the newest part: 5000 MB is about two weeks. 0: keep all of it."
     default: 5000
   - key: data_dir
@@ -102,17 +102,18 @@ settings:
     help: "Where the chain and the database go. Empty: <docker dir>/kn-btcpay. The chain wants a disk with room: about 20 GB with the default above."
     default: ""
   - key: pay_hostname
-    label: Hostname
+    label: Host name
     help: "Empty: pay.<hostname>."
     default: ""
   - key: admin_email
-    label: Admin's address
+    label: Admin email
     help: "BTCPay Server logs in by mail address; no mail is sent to it. Empty: admin@<hostname>."
     default: ""
   - key: admin_password
+    label: Admin password
     type: secret
     generate: true
-    help: "The admin's first password. Empty: generated from the fleet's seed."
+    help: "The admin's first password. Empty: generated from the network's seed."
   - key: image
     group: Advanced
     label: Image

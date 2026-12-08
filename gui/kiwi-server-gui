@@ -266,7 +266,7 @@ def message_kind(text):
     low = text.lower()
     if re.search(r"\b(fail\w*|could not|did not|cannot|can't|error|refused|not saved|wrong|lost|unreachable)\b", low):
         return "bad"
-    if re.search(r"\b(first|needs?|waits?|locked|closed|left out|muted|newer)\b", low):
+    if re.search(r"\b(first|needs?|waits?|locked|closed|left out|muted|skipped|newer)\b", low):
         return "warn"
     if re.search(r"\b(done|saved|holds|sent|added|removed|updated|copied|ready|fine again|ok again|in step|in sync|applied|backed up|adopted)\b", low):
         return "ok"
@@ -8329,7 +8329,8 @@ class Window(Adw.ApplicationWindow):
         who.append(caption(d["kind"]))
         state = Gtk.Box(valign=Gtk.Align.CENTER)
         state.set_size_request(112, -1)
-        state.append(pill("secret store closed" if self.locked() else d["state"], "dim" if self.locked() else d["level"],
+        state.append(pill("secret store closed" if self.locked() else machtable.DESKTOP_WORDS.get(d["state"], d["state"]),
+                          "dim" if self.locked() else d["level"],
                           d["line"] or None))
         system = caption(d["system"] or "–")
         system.set_max_width_chars(40)

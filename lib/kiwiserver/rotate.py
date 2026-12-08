@@ -86,8 +86,8 @@ def begin(fleet, why=""):
         return state
     keys = fleet_keys(fleet)
     if not keys and not sshca.exists(fleet):
-        raise KiwiError("this fleet holds no SSH key of its own (admin.ssh_keys are keys of yours): "
-                        "replace those by hand, then apply")
+        raise KiwiError("this network holds no SSH key of its own (admin.ssh_keys are SSH keys of yours): "
+                        "rotate those by hand, then apply")
     for priv in map(fleet.resolve_path, keys):
         comment = (util.read_text(priv + ".pub").split(None, 2) + [""] * 3)[2].strip() or "kiwi admin"
         os.replace(priv, priv + OLD)
@@ -168,7 +168,7 @@ def host(fleet, h, tgt, state, runner=subprocess.run):
         old, new = _blob(priv + OLD + ".pub"), " ".join(util.read_text(priv + ".pub").split())
         remote.run(tgt, _script(_ADD, user, old, new), runner=runner)
         if not _opens(tgt, priv, runner):
-            raise KiwiError("%s: the new key does not open it: the old one stays" % h.name)
+            raise KiwiError("%s: the new SSH key does not open it: the old one stays" % h.name)
         remote.run(tgt, _script(_DROP, user, old), runner=runner)
     if state["ssh"].get("ca") and sshca.exists(fleet):
         sshca.install(fleet, h, tgt)
@@ -206,7 +206,7 @@ def ssh(fleet, names=(), waive=(), why="", reach=None, say=util.say, runner=subp
             raise KiwiError("no such machine: %s" % n)
         if n not in state["ssh"]["done"]:
             state["ssh"]["done"].append(n)
-            say("%s: left out (it keeps the old key until it is installed anew)" % n)
+            say("%s: skipped (it keeps the old SSH key until it is installed anew)" % n)
     _save(fleet, state)
     for n in (names or pending(fleet, state)):
         if n not in fleet.hosts:
@@ -222,17 +222,17 @@ def ssh(fleet, names=(), waive=(), why="", reach=None, say=util.say, runner=subp
             continue
         state["ssh"]["done"].append(n)
         _save(fleet, state)
-        say("%s: takes the new key%s" % (n, " and the new SSH CA" if state["ssh"].get("ca") else ""))
+        say("%s: takes the new SSH key%s" % (n, " and the new SSH CA" if state["ssh"].get("ca") else ""))
     left = pending(fleet, state)
     if left:
-        say("still on the old keys: %s. Run this again when they are on; the old keys work until then. "
-            "A machine that is gone or will be installed anew: Leave out on the page, or --waive NAME" % ", ".join(left))
+        say("still on the old SSH keys: %s. Run this again when they are reachable; the old SSH keys work until then. "
+            "A machine that is lost or will be installed anew: Skip on the page, or --skip NAME" % ", ".join(left))
     else:
         keys = state["ssh"]["keys"]
         finish(fleet, state)
         say("the old SSH keys are gone")
         if keys:                # (found: a desktop VM that had the fleet's key by hand was locked out)
-            say("anything outside the fleet that you gave the fleet's key by hand (a desktop, a NAS) needs the new "
+            say("anything outside the network that you gave the network's SSH key by hand (a PC, a NAS) needs the new "
                 "one in its authorized_keys: %s" % ", ".join(k + ".pub" for k in keys))
     return left
 
@@ -262,7 +262,7 @@ def seed_begin(fleet, ms, why=""):
     if state.get("seed"):
         return state
     if not fleet.has_seed():
-        raise KiwiError("this fleet has no seed: no secret of it is generated")
+        raise KiwiError("this network has no seed: no secret of it is generated")
     pins = fleet.pins()
     for hostname, module, s in generated(fleet, ms):
         key = "%s/%s/%s" % (hostname, module, s.key)
@@ -328,7 +328,7 @@ def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None
     for n in waive:
         if n not in state["seed"]["done"]:
             state["seed"]["done"].append(n)
-            say("%s: left out (its next apply brings the new secrets)" % n)
+            say("%s: skipped (its next apply brings the new service secrets)" % n)
     _save(fleet, state)
     todo = [n for n in (names or seed_pending(fleet, state)) if n not in state["seed"]["done"]]
     me = os.environ.get("KIWI_CONTROL_HOST")        # this node last: its apply may restart what runs this
@@ -340,11 +340,11 @@ def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None
             continue
         state["seed"]["done"].append(n)
         _save(fleet, state)
-        say("%s: runs with the new secrets" % n)
+        say("%s: runs with the new service secrets" % n)
     left = seed_pending(fleet, state)
     if left:
-        say("still on the old secrets: %s. Run this again when they are on. "
-            "A machine that is gone or will be installed anew: Leave out on the page, or --waive NAME" % ", ".join(left))
+        say("still on the old service secrets: %s. Run this again when they are reachable. "
+            "A machine that is lost or will be installed anew: Skip on the page, or --skip NAME" % ", ".join(left))
     else:
         old = fleet.resolve_path("secrets/seed") + OLD
         if os.path.isfile(old):
@@ -352,7 +352,7 @@ def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None
         state.setdefault("last", {}).update(seed=time.strftime("%Y-%m-%dT%H:%M:%S"), seed_from=state["seed"]["from"])
         state["seed"] = None
         _save(fleet, state)
-        say("every machine runs with the new secrets; the old seed is gone")
+        say("every machine runs with the new service secrets; the old seed is gone")
     return left
 
 
@@ -377,7 +377,7 @@ def ring(fleet, name, servers, rebind, names=(), waive=(), why="", say=util.say)
     binds one machine's disk again (unlock.bind, forced). The names left."""
     from . import unlock as unlockmod
     if name not in servers or isinstance(servers[name][0], unlockmod.OperatorRing):
-        raise KiwiError("no machine of the fleet serves the ring %s" % name)
+        raise KiwiError("no machine of the network runs the Tang server %s" % name)
     server = servers[name][0]
     state = load(fleet)
     rings = state.setdefault("rings", {})
@@ -386,13 +386,13 @@ def ring(fleet, name, servers, rebind, names=(), waive=(), why="", say=util.say)
         unlockmod.rotate_ring(server, name)
         rings[name] = {"pending": disks, "begun": time.strftime("%Y-%m-%dT%H:%M:%S"), "why": why}
         _save(fleet, state)
-        say("the ring %s on %s has new keys; the old ones open what was bound to them until every machine has changed"
+        say("the Tang server %s on %s has new Tang keys; the old ones unlock what was bound to them until every machine has changed"
             % (name, server.name))
     entry = rings[name]
     for n in waive:
         if n in entry["pending"]:
             entry["pending"].remove(n)
-            say("%s left out: it opens with the old keys until they go, then by its key at the console" % n)
+            say("%s skipped: it unlocks with the old Tang keys until they go, then by its LUKS password at the console" % n)
     for n in [x for x in entry["pending"] if not names or x in names]:
         try:
             rebind(fleet.hosts[n])
@@ -401,20 +401,20 @@ def ring(fleet, name, servers, rebind, names=(), waive=(), why="", say=util.say)
             continue
         entry["pending"].remove(n)
         _save(fleet, state)
-        say("%s: bound to the new keys of %s" % (n, name))
+        say("%s: bound to the new Tang keys of %s" % (n, name))
     _save(fleet, state)
     if entry["pending"]:
-        say("still on the old keys: %s. kiwi-server rotate <fleet> ring %s again when they are up"
+        say("still on the old Tang keys: %s. kiwi-server rotate <network> ring %s again when they are reachable"
             % (", ".join(entry["pending"]), name))
         return list(entry["pending"])
     unlockmod.finish_ring(server, name)
     state.setdefault("last", {})["ring:" + name] = time.strftime("%Y-%m-%dT%H:%M:%S")
     rings[name] = None
     _save(fleet, state)
-    say("every machine of %s is on the new keys: the old ones are gone" % name)
+    say("every machine of %s is on the new Tang keys: the old ones are gone" % name)
     if control:
-        say("the control node (%s) binds its key to the new keys with the next login on its page; until then it "
-            "waits for a login after a restart" % ", ".join(control))
+        say("the control node (%s) binds its secret store to the new Tang keys with the next login on its page; until then "
+            "it waits for a login after a reboot" % ", ".join(control))
     return []
 
 
@@ -428,29 +428,29 @@ def plan(fleet, control_ways=(), ms=None):
     if left:
         rows.append(("SSH keys of the machines", "under way: %s still on the old ones" % ", ".join(left), "rotate ssh"))
     elif fleet_keys(fleet) or sshca.exists(fleet):
-        rows.append(("SSH keys of the machines", "replaced %s" % last["ssh"][:10] if last.get("ssh") else "never replaced", "rotate ssh"))
+        rows.append(("SSH keys of the machines", "rotated %s" % last["ssh"][:10] if last.get("ssh") else "never rotated", "rotate ssh"))
     if fleet_keys(fleet):
-        rows.append(("The fleet's key on machines outside the fleet", "not reached by rotate ssh",
+        rows.append(("The network's SSH key on machines outside the network", "not reached by rotate ssh",
                      "by hand: the new %s into their authorized_keys" % ", ".join(k + ".pub" for k in fleet_keys(fleet))))
     for k in other_keys(fleet):
         rows.append(("SSH key %s" % (k if not config.is_ssh_key(k) else " ".join(k.split()[2:]) or k.split()[1][-12:]),
-                     "a key of yours", "by hand: change admin.ssh_keys, then apply"))
+                     "an SSH key of yours", "by hand: change admin.ssh_keys, then apply"))
     if "control" in control_ways:
-        rows.append(("The control page's password", "", "on the page: Computers, Change the password"))
+        rows.append(("The control page's password", "", "on the page: Controllers, Change the password"))
     if ms is not None and fleet.has_seed():
         gen = generated(fleet, ms)
         waits = seed_pending(fleet, state)
         follow = sorted({"%s.%s" % (m, x.key) for _h, m, x in gen if getattr(x, "rotate", "")})
         stay = sorted({"%s.%s" % (m, x.key) for _h, m, x in gen if not getattr(x, "rotate", "")})
         when = ("under way: %s still on the old ones" % ", ".join(waits) if waits
-                else "replaced %s" % last["seed"][:10] if last.get("seed") else "never replaced")
+                else "rotated %s" % last["seed"][:10] if last.get("seed") else "never rotated")
         if follow:
-            rows.append(("Secrets inside the services (%d kinds)" % len(follow), when, "rotate seed"))
+            rows.append(("Service secrets (%d kinds)" % len(follow), when, "rotate seed"))
         admin = [x for x in stay if x.endswith(".admin_password")]
         rest = [x for x in stay if x not in admin]
         if admin:
-            rows.append(("Admin logins of the services (%d)" % len(admin), "kept as they are",
-                         "yours: change the password in the service itself (%s)" % ", ".join(a.split(".")[0] for a in admin)))
+            rows.append(("Admin logins of the apps (%d)" % len(admin), "kept as they are",
+                         "yours: change the password in the app itself (%s)" % ", ".join(a.split(".")[0] for a in admin)))
         if rest:
             rows.append(("Other generated secrets (%d kinds)" % len(rest), "kept as they are",
                          "not built yet: %s" % ", ".join(rest)))
@@ -467,11 +467,11 @@ def plan(fleet, control_ways=(), ms=None):
     for r in sorted(set(served) | (named - {"operator"})):
         waits = ring_pending(fleet, r, state)
         when = ("under way: %s still on the old keys" % ", ".join(waits) if waits or (state.get("rings") or {}).get(r)
-                else "replaced %s" % last["ring:" + r][:10] if last.get("ring:" + r) else "never replaced")
-        rows.append(("The keys of the unlock ring %s" % r, when, "rotate ring %s" % r))
-    rows.append(("The certificate authority", "not built yet", "a later release; every device imports the new one"))
-    outside = [(n, w) for n, w in (("secrets/netcup.token", "the hoster's API token"),)
+                else "rotated %s" % last["ring:" + r][:10] if last.get("ring:" + r) else "never rotated")
+        rows.append(("The Tang keys of the Tang server %s" % r, when, "rotate ring %s" % r))
+    rows.append(("The network's CA certificate", "not built yet", "a later release; every device imports the new one"))
+    outside = [(n, w) for n, w in (("secrets/netcup.token", "the hosting provider's API token"),)
                if os.path.isfile(fleet.resolve_path(n))]
     for _n, what in outside:
-        rows.append((what[0].upper() + what[1:], "kept outside", "by hand, at the provider"))
+        rows.append((what[0].upper() + what[1:], "kept outside", "by hand, at the hosting provider"))
     return rows

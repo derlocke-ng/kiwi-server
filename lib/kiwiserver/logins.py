@@ -46,9 +46,9 @@ def console(host):
         pw = str((host.cfg.get("admin") or {}).get("password") or "")
     if not pw:
         return []
-    return [{"module": "console", "label": "The machine's screen", "address": "", "user": host.admin["user"], "password": pw,
-             "has_password": True, "note": "At the machine's own screen and keyboard. Over SSH the admin user signs in "
-                                           "with its key, never with this."}]
+    return [{"module": "console", "label": "Console password", "address": "", "user": host.admin["user"], "password": pw,
+             "has_password": True, "note": "At the machine's console (its screen and keyboard). Over SSH the local admin "
+                                           "user logs in with its SSH key, never with this."}]
 
 
 def disk(host):
@@ -62,7 +62,7 @@ def disk(host):
     if not key:
         return []
     return [{"module": "disk", "label": "LUKS password", "address": "", "user": "", "password": key, "has_password": True,
-             "note": "Typed at the machine's screen when it starts and nothing opens its disk by itself. "
+             "note": "Typed at the machine's console when it starts and nothing unlocks its disk automatically. "
                      "Write it down and keep it away from the machine."}]
 
 
@@ -74,13 +74,13 @@ def at_home(host, role):
         return []
     ip = str(net["address"]).split("/")[0]
     if "gateway" in host.modules:
-        label, note = "Your home through this machine", (
-            "Not a page. A device that uses %s as its DNS server and as its gateway is on your network without an app, "
-            "has the ad blocker, and reaches the Internet through the VPN. Set both on the device, or in your router "
+        label, note = "Gateway node", (
+            "Not a page. A device that uses %s as its DNS server and as its default gateway is on your network without an "
+            "app, has ads blocked, and reaches the Internet through the VPN. Set both on the device, or in your router "
             "for the whole home." % ip)
     elif "dns" in host.modules:
-        label, note = "The ad blocker for your home", (
-            "Not a page. A device that uses %s as its DNS server has the ad blocker and finds your network's names. "
+        label, note = "DNS server (Pi-hole)", (
+            "Not a page. A device that uses %s as its DNS server has ads blocked and finds your network's names. "
             "Set it on the device, or in your router for the whole home." % ip)
     else:
         return []

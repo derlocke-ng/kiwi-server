@@ -539,7 +539,8 @@ def script(win):
         win.m_filter.set_text("")
         yield 300
         lines = [b for b in walk(win.side_counts) if isinstance(b, Gtk.Button)]     # the sidebar's counts by state lead there too
-        down = [b for b in lines if any(isinstance(c, Gtk.Label) and c.get_label() == gui.machtable.WORDS["down"] for c in walk(b))]
+        word = next(many for key, _one, many, _lvl in gui.machtable.STATES if key == "down")    # the word the app shows
+        down = [b for b in lines if any(isinstance(c, Gtk.Label) and c.get_label() == word for c in walk(b))]
         if not down:
             raise RuntimeError("the sidebar's foot has no line for the machine that is not reachable (%d lines)" % len(lines))
         win.select_scope(gui.FLEET)
@@ -745,8 +746,8 @@ def script(win):
             lychee = next(x for x in walk(win.m_body.widget) if getattr(x, "ks_host", None) == "lychee")
             if not any("moved here" in (x.get_label() or "") for x in walk(lychee) if isinstance(x, Gtk.Label)):
                 raise RuntimeError("lychee reports from the friend's and its settings say home: its row does not say it moved")
-        if not FRESH and not ("Managed desktop" in said["office-pc"] and "not joined" in said["office-pc"]
-                              and "Desktop" in said["annas-laptop"] and "Bluefin 43" in said["annas-laptop"] and "on" in said["annas-laptop"]):
+        if not FRESH and not ("Managed desktop" in said["office-pc"] and "not enrolled" in said["office-pc"]
+                              and "Desktop" in said["annas-laptop"] and "Bluefin 43" in said["annas-laptop"] and "reporting" in said["annas-laptop"]):
             raise RuntimeError("the desktops' rows say %s" % said)
         first = sorted(raw)[0]
         for text, want in (("state:down", []), ("role:node", []), (first, [first]), ("role:desktop", sorted(raw)), ("", sorted(raw))):

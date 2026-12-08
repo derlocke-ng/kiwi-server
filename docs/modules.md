@@ -1,12 +1,15 @@
 # Modules
 
-A module is one service of a Kiwi Network machine: the VPN client, the
-WireGuard server, Pi-hole, the reverse proxy, Nextcloud … A **role** picks a
-set of modules (`master`, `node-gw`, `node-cloud`), kiwi-server renders them
-for one host into a *stack* — a `docker-compose.yml`, the module config files,
-the host units — and the host's role script unpacks and starts it on first
-boot. The machine needs docker and nothing else; all templating happens on
-the machine that runs `kiwi-server`.
+A module is the package of one app of a Kiwi Network machine: the VPN client,
+the VPN server, Pi-hole, the reverse proxy, Nextcloud … An app is what runs on
+a machine; its module is the folder that describes it. A **role** picks a set
+of modules (`master`, `node-gw`, `node-cloud`), kiwi-server renders
+them for one machine into a *stack* — a `docker-compose.yml`, the module config
+files, the machine's systemd units — and the machine's role script unpacks and
+starts it on first boot. The machine needs a container runtime and nothing
+else: its containers run as podman quadlets by default, and `runtime: docker`
+keeps docker compose. All templating happens on the machine that runs
+`kiwi-server`.
 
 The module format is kiwi-v2's (`kiwi-network-docker/kiwi-v2/modules`), with
 the gaps its to-do list named filled in and a few keys added so a module can say
@@ -22,24 +25,24 @@ modules/<name>/
 └── *.j2                     any config file it ships (nginx.conf, post-rules.txt, gw.sh, torrc …)
 ```
 
-Templates are Jinja2. Every template sees the **host context**:
+Templates are Jinja2. Every template sees the **machine context**:
 
 | variable | meaning |
 |---|---|
-| `hostname`, `node_type` | the host; `master` or `node` |
+| `hostname`, `node_type` | the machine's name; `master` or `node` |
 | `container_prefix`, `network_name` | `km` / `knet-master` on a master, `kn` / `knet-node` on a node |
-| `container_ip`, `container_ips` | this module's address on the stack network, and everyone's |
+| `container_ip`, `container_ips` | this app's address on the stack network, and every app's |
 | `docker_subnet`, `docker_subnet_base`, `docker_gateway`, `bridge_mtu` | the stack network |
-| `wg_mtu` | the tunnels' MTU: gluetun's, wg-easy's `wg0` and the client configs it issues |
+| `wg_mtu` | the tunnels' MTU: gluetun's, wg-easy's `wg0` and the WireGuard configs it issues |
 | `docker_dir`, `service_user`, `timezone` | the stack directory and its owner |
-| `master_ip`, `mesh_subnet`, `mesh_via`, `domain` | the master's mesh address, the mesh, the container the host routes it through, the fleet's domain |
+| `master_ip`, `mesh_subnet`, `mesh_via`, `domain` | the master's VPN address, the VPN subnet, the container the machine routes it through, the network's domain |
 | `runtime` | `podman` (quadlets) or `docker` (compose) — the compose fragment is the source either way |
-| `vpn_ip`, `pub_iface` | the host's mesh address and LAN interface |
+| `vpn_ip`, `pub_iface` | the machine's VPN address and LAN interface |
 | `proxy_ip`, `vpn_client_ip`, `dns_ip` | the reverse proxy's, VPN client's and Pi-hole's addresses (empty when absent) |
 | `has_<module>` | `has_cloud`, `has_reverse_proxy` … for every enabled module |
 | `module_config` | every enabled module's resolved settings, by module name |
-| `dns_records`, `mesh_ips` | the fleet's `(address, name)` records and the mesh addresses in them |
-| `enable_vpn_dnat`, `module_rules` | whether mesh traffic on 80/443 is forwarded to the proxy, and the iptables rules other modules add to the VPN client |
+| `dns_records`, `mesh_ips` | the network's `(address, name)` records and the VPN addresses in them |
+| `enable_vpn_dnat`, `module_rules` | whether VPN traffic on 80/443 is forwarded to the reverse proxy, and the iptables rules other modules add to the VPN client |
 | `upstreams`, `servers` | the reverse proxy's aggregated blocks |
 | `<file setting>_present` | `wireguard_config_present` — whether that file setting was given |
 
@@ -49,7 +52,7 @@ defaults of its module.yaml.
 Addresses follow the v1 plan so a migrated machine keeps them: vpn-client
 `.2`, vpn-server `.3`, dns `.4`, reverse-proxy `.5`, cloud `.6`, vault `.7`,
 tor `.8`, downloader `.9`, gateway `.10`, portainer `.250`, sftp `.251`; any
-other module counts up from `.100`. A host overrides one with
+other module counts up from `.100`. A machine overrides one with
 `container_ip:` in that module's block.
 
 ## module.yaml
@@ -138,7 +141,7 @@ settings:                        # the user-facing settings (see below)
 
 `validate:` lists checks over the module's context — `- { when: "collabora and
 onlyoffice", error: "..." }` — that fail the render with that message. A
-`secret` setting with `generate: true` is derived from the fleet's
+`secret` setting with `generate: true` is derived from the network's
 `secrets/seed` when the fleet file leaves it empty, the same at every render.
 
 Under `runtime: podman` the compose fragment is translated to quadlets: the
@@ -147,17 +150,18 @@ keys `image`, `container_name`, `environment`, `volumes`, `networks` with
 `cap_drop`, `sysctls`, `devices`, `restart`, `security_opt` (`label:disable`),
 `init`, `read_only`, `tmpfs`, `user`, `shm_size`, `stop_grace_period`,
 `hostname`, `command`, `depends_on` and `healthcheck`. Anything else is a
-render error, so a module stays runnable on both runtimes. Images must be
+render error, so a module stays runnable on both runtimes. Container images must be
 fully qualified (`docker.io/...`): podman never guesses a registry.
 
-**A service says whether it works.** Give every service a `healthcheck` in its compose
-fragment: a command inside the container that ends with 0 while the service does its job (its
+**A container says whether it works.** Give every container a `healthcheck` in its compose
+fragment: a command inside the container that ends with 0 while the app does its job (its
 page answers, its port takes connections, its own check tool passes). Podman does not take over
-a health check the image brings, so one that is not written here does not exist. The status
-(`kiwi-server status`, the page, the app) names a service that reports unhealthy, the runbook's
-`part-down` acts on it, and a careful apply stops at it. Try the command first with `podman
+a health check the container image brings, so one that is not written here does not exist.
+The status (`kiwi-server status`, the control page, the desktop app Kiwi Server) names a
+container that reports unhealthy, the runbook's `part-down` acts on it, and a careful apply
+stops at it. Try the command first with `podman
 exec` in the running container, on every machine that runs it: a check that is wrong reports a
-working service as broken.
+working app as broken.
 
 `${VAR}` in module.yaml strings is the v2 convention and resolves against the
 context (`${VPN_IP}` → `vpn_ip`, `${DOCKERDIR}` → `docker_dir`,
@@ -168,7 +172,7 @@ error, not an empty string.
 ### settings
 
 The same schema roles use (`roles/<role>/role.yaml`). It validates the fleet
-file and builds the GUI form:
+file and builds the settings form in Kiwi Server:
 
 ```yaml
 settings:
@@ -194,7 +198,7 @@ template gets the dict and checks its shape itself.
 embedded into the role script and written to `outputs.<key>`. `secret`
 settings are masked by `kiwi-server show`.
 
-In the fleet file a host sets them under the role, then the module:
+In the fleet file a machine sets them under the role, then the module:
 
 ```yaml
 hosts:
@@ -245,15 +249,15 @@ nginx:
       extra_locations: [{ path: /api/, config: "proxy_pass http://x/api/;" }]
 ```
 
-Every announced name goes into the fleet's DNS records at the host's mesh
-address, so a Pi-hole anywhere in the fleet resolves it.
+Every announced name goes into the network's DNS records at the machine's VPN
+address, so a Pi-hole anywhere in the network resolves it.
 
 ### logins
 
-A module that has something a person signs in to lists it here.
-`kiwi-server logins`, the control page and the desktop app show the list with
+A module whose app has something a person logs in to lists it here.
+`kiwi-server logins`, the control page and Kiwi Server show the list with
 each machine's own values
-([Sign in to a service](machines.md#sign-in-to-a-service)):
+([Log in to a service](machines.md#log-in-to-a-service)):
 
 ```yaml
 logins:
@@ -270,9 +274,9 @@ logins:
     when: jdownloader                # a setting, a derived value or has_<module>: listed only while it is set
 ```
 
-`user`, `address` and `note` are Jinja over the module's settings. The address
-of a site is `https://<site><path>`. A machine without the reverse proxy
-serves no sites, so such a login has no address there.
+`user`, `address` and `note` are Jinja over the module's settings. The web
+address of a login is `https://<site><path>`. A machine without the reverse
+proxy has no web addresses, so such a login has no address there.
 
 The entries are checked when the modules are read. An unknown key, a
 `password` that is not a secret setting of the module, a `site` that no nginx
@@ -282,8 +286,8 @@ they are written.
 
 ### fail2ban
 
-A module that has a login strangers may reach says what a wrong login looks
-like in its log. On a machine with public sites, fail2ban bans an address
+A module whose app has a login strangers may reach says what a wrong login looks
+like in its log. On a machine with public services, fail2ban bans an address
 that keeps getting it wrong. It never bans an address for loading a page, and
 never the addresses the network's own machines come from. On a node behind the
 master the ban is nginx's, as only nginx knows the visitor's address there:
@@ -306,12 +310,12 @@ Forgejo `REVERSE_PROXY_TRUSTED_PROXIES`). Prove a new entry with
 
 ### preflight
 
-A service that does not start with a wrong config says how to ask it before. On the machine,
+A container that does not start with a wrong config says how to ask it before. On the machine,
 before an apply writes anything of the stack, the command runs with `sh -c` in a throwaway
-container made like the service's new one: its image, its mounts and its names, without a
-network. The files the apply brings are mounted from a copy, folders from the machine with
-nothing written back. A command that fails stops the apply with its output, and every service
-runs as before:
+container made like the container's new one: its container image, its mounts and its names,
+without a network. The files the apply brings are mounted from a copy, folders from the machine
+with nothing written back. A command that fails stops the apply with its output, and every
+container runs as before:
 
 ```yaml
 preflight:
@@ -320,14 +324,14 @@ preflight:
 ```
 
 Both values are templates; an entry that renders to nothing is left out. The command sees
-`KIWI_CHECK=1`. For an image without a shell write `run: "exec PROGRAM ARGS"`: the program
-runs directly, its words split at spaces. The last lines the command prints go into the
+`KIWI_CHECK=1`. For a container image without a shell write `run: "exec PROGRAM ARGS"`: the
+program runs directly, its words split at spaces. The last lines the command prints go into the
 apply's output and the machine's role log, so do not ask a program that prints a config with
-secrets in it. It is not asked when the image is not on the machine yet (a first apply), or
-when neither the service's files nor its unit change. A question that fails by itself (podman,
-a timeout of 90 seconds, no `sh` in the image) is a warning, not a stop. Podman only.
-The reverse proxy and the accounts use it; `tests/drills/preflight.sh` proves both with a
-broken template.
+secrets in it. It is not asked when the container image is not on the machine yet (a first
+apply), or when neither the container's files nor its unit change. A question that fails by
+itself (podman, a timeout of 90 seconds, no `sh` in the container image) is a warning, not a
+stop. Podman only. The reverse proxy and the accounts (Kanidm) use it;
+`tests/drills/preflight.sh` proves both with a broken template.
 
 ## Rendering
 
@@ -336,9 +340,9 @@ the context, renders every compose fragment, **parses it as YAML** and merges
 the `services`, `volumes` and `networks` maps (a duplicate service name is an
 error), then renders the other templates and file settings into the bundle.
 The bundle also carries the directories to create (from `bind_mounts` and
-every file's parent), the host ports to open, the sysctls, kernel modules and
-host units. `docker compose config` validates the result when the plugin is
-installed.
+every file's parent), the ports to open on the machine, the sysctls, kernel
+modules and the machine's systemd units. `docker compose config` validates the
+result when the plugin is installed.
 
 `output/<host>/<host>.stack/` holds the bundle for review; the role script
 carries the same files and, on first boot, `ks_stack_apply` from
@@ -348,18 +352,19 @@ carries the same files and, on first boot, `ks_stack_apply` from
    modules, applies sysctls, turns off systemd-resolved's stub listener when
    the dns module is present;
 2. unpacks the bundle into the stack directory (owned by the service user,
-   compose file 0600), installs the host units;
+   compose file 0600), installs the machine's systemd units;
 3. installs `/usr/local/bin/kiwi-stack` (`start|stop|restart|update|status|logs|vpn-restart`)
    and `/etc/kiwi-server/stack.env`;
 4. opens the ports in firewalld or ufw;
 5. enables `kiwi-stack.service` (compose up at boot), the daily VPN restart
-   and weekly update timers the stack settings ask for, and the host units.
+   and weekly update timers the stack settings ask for, and the machine's
+   systemd units.
 
-## Rendering one machine without a fleet: kiwi-modules
+## Rendering one machine without a fleet file: kiwi-modules
 
 The renderer is its own package, `lib/kiwimodules` (kiwi-server imports it;
 `kiwiserver.modules`, `.quadlet` and `.schema` are aliases of it). It renders
-a bundle from a one-machine file, with no fleet, no CA, no ISO:
+a bundle from a one-machine file, with no fleet file, no CA, no install media:
 
 ```sh
 python3 -m kiwimodules render sh3.yaml -o sh3.bundle   # files, host-units/, quadlets/, stack.sh
@@ -386,9 +391,9 @@ seed: secrets/seed              # 32 random bytes; generated secrets derive from
 ```
 
 Paths are relative to the file; `secrets/<hostname>.conf` is the WireGuard
-config fallback as in a fleet. The seed and the hostname decide every
+config fallback as in a fleet file. The seed and the hostname decide every
 generated secret, so the same machine file and seed render the same bundle
-kiwi-server renders for that host (tests/test_golden.py checks this against
+kiwi-server renders for that machine (tests/test_golden.py checks this against
 the golden sh3). Without a seed every secret-typed setting must be given.
 `kiwi-stack apply DIR` on the machine (installed by any kiwi-server role
 script, or from the kiwi-stack repository) does what the role script's
@@ -409,25 +414,25 @@ copies pinned in `VENDORED`: `tools/vendor.sh` brings a release in,
   lands in a `.container` quadlet (readable through `systemctl show`): it goes
   into `kiwi/env/<service>.env`, root-only, referenced by `EnvironmentFile=`.
   The compose file keeps it inline and is 0600 itself.
-- **The host's own names inside the containers** (`extra_hosts`, `AddHost=`)
+- **The machine's own names inside the containers** (`extra_hosts`, `AddHost=`)
   point at the reverse proxy's address on the stack network, not at the
-  host's loopback (podman copies `/etc/hosts`) and not at the mesh address
+  machine's loopback (podman copies `/etc/hosts`) and not at the VPN address
   (a hairpin the VPN client rejects); Nextcloud reaches Collabora and Talk
   through its own URL this way.
 - **The containers' resolver** (`dns`, `DNS=`) is this stack's Pi-hole when
-  the dns module is on the host, a public resolver behind it, for every container on the
+  the machine has the dns module, a public resolver behind it, for every container on the
   stack network except Pi-hole and the VPN client. Without it podman would
-  hand the containers a public resolver whenever the host's own is a loopback
-  address.
-- **The fleet CA** is written to `kiwi/ca/kiwiCA.crt` when the fleet has one;
-  a module mounts it where its software expects CA certificates (the cloud
-  module does, `ca_cert_dir` in the context).
-- **Images** are listed for the role script (`KS_STACK_IMAGES`), which pulls
+  hand the containers a public resolver whenever the machine's own is a
+  loopback address.
+- **The network's CA certificate** is written to `kiwi/ca/kiwiCA.crt` when the
+  network has a CA; a module mounts it where its software expects CA
+  certificates (the cloud module does, `ca_cert_dir` in the context).
+- **Container images** are listed for the role script (`KS_STACK_IMAGES`), which pulls
   them one by one with retries before the first start and then checks that
   every container runs (`kiwi-stack verify`); a stack that is not up fails
   the apply instead of being reported as applied.
 - **Two MTUs, not one.** `wg_mtu` (1376) is the tunnels': gluetun's
-  `WIREGUARD_MTU`, wg-easy's `WG_MTU` for the client configs, and the
+  `WIREGUARD_MTU`, wg-easy's `WG_MTU` for the WireGuard configs, and the
   server's own `wg0`, which `start.sh` sets (left alone, wg-quick sizes it
   from the bridge). `bridge_mtu` (1500) is the stack network's, which carries
   the tunnels' *encrypted* packets — 60 bytes bigger over IPv4, 80 over IPv6.
@@ -441,14 +446,14 @@ copies pinned in `VENDORED`: `tools/vendor.sh` brings a release in,
   `wg_mtu`, with a warning, and refused when it does not fit (the usual 1412).
 - **The MSS is set, not clamped to the path.** The WireGuard server's
   `start.sh`, and the VPN client's post-rules where `mss_clamp` is on (a
-  master, and by default a node with the gateway module, whose LAN clients
-  advertise MSS 1460), set every forwarded SYN to `wg_mtu - 40` with
+  master, and by default a node with the gateway module, where connections
+  from the LAN advertise MSS 1460), set every forwarded SYN to `wg_mtu - 40` with
   `--set-mss`, which never raises a smaller MSS. `--clamp-mss-to-pmtu` reads
   only the interface a SYN leaves by: on the v1 master the way back (wg0,
   1352) was wider than the exit tunnel (1344), and every connection's first
   full-size upload segment bounced.
 - **Port ranges** are accepted as `A-B/proto` in `extra_dnat_rules`,
-  `open_ports` and `ports:` (host firewall, DNAT and the collision check
+  `open_ports` and `ports:` (the machine's firewall, DNAT and the collision check
   understand them; gluetun's own input port list takes single ports only).
 
 ## SELinux
@@ -456,7 +461,7 @@ copies pinned in `VENDORED`: `tools/vendor.sh` brings a release in,
 Fedora CoreOS and uCore run podman (and docker under `runtime: docker`) with
 SELinux enabled, so every bind mount of a config file or data directory in
 the templates carries the `:z` label (`ro,z` for read-only ones): the runtime
-relabels the host path so the container may read it. The label is ignored on
+relabels the path on the machine so the container may read it. The label is ignored on
 Debian. A mount of the podman or docker socket or of `/lib/modules` must never
 be labelled: under podman the quadlet converter emits
 `SecurityLabelDisable=true` for those containers.
@@ -464,8 +469,8 @@ be labelled: under podman the quadlet converter emits
 ## Adding a module
 
 Create `modules/<name>/module.yaml` and `docker-compose.yml.j2`, add the
-module to a role's `modules:` (or to a host's `modules:` override), render a
-host and read `output/<host>/<host>.stack/`. The unit tests render every
+module to a role's `modules:` (or to a machine's `modules:` override), render
+a machine and read `output/<host>/<host>.stack/`. The unit tests render every
 preset; add yours to `tests/test_kiwiserver.py` the same way.
 `KIWI_SERVER_MODULES=/path/to/modules` points kiwi-server at another module
 tree — a checkout of kiwi-v2, for instance.
@@ -473,8 +478,9 @@ tree — a checkout of kiwi-v2, for instance.
 ## Modules from elsewhere
 
 A module that is not built in comes from a **module source**: a git repository with a folder per
-module in `modules/`, or a folder on this computer while you write one. Sources are listed by
-hand in the fleet file; kiwi-server never finds one by itself.
+module in `modules/`, or, while you write one, a folder on your controller (the computer that
+manages the network). Sources are listed by hand in the fleet file; kiwi-server never finds one
+by itself.
 
 ```bash
 kiwi-server sources ~/kiwi/fleet.yaml add https://github.com/derlocke-ng/kiwi-modules-community
@@ -485,9 +491,9 @@ kiwi-server sources ~/kiwi/fleet.yaml add --path ~/src/my-modules --name mine
 kiwi-server sources ~/kiwi/fleet.yaml --check             # and each one's newest version
 ```
 
-The same without a terminal: *Module sources* on the control page (under More) and
-*Module sources…* in the app's menu list them with their modules, add one by its link, look for
-new versions, update and remove. A folder on this computer is for the terminal only.
+The same without a terminal: *Module sources* on the control page and in Kiwi Server (under
+More) lists them with their modules, adds one by its link, checks for updates, updates and
+removes. A folder on your controller is for the terminal only.
 
 `add` pins the repository to its newest version tag (`v0.2.0`), or to the commit its default
 branch is at when it has none; `--ref` takes a branch or tag instead. A source made with
@@ -502,12 +508,13 @@ module_sources:
     tag: v0.1.0                     # what the commit is, for people
 ```
 
-Whatever renders the fleet fetches that commit into its cache (`~/.cache/kiwi-server/module-sources`):
-this computer, another one, the control node. Nothing of the source changes until `update`,
+Whatever renders the network fetches that commit into its cache (`~/.cache/kiwi-server/module-sources`):
+this controller, another one, the control node. Nothing of the source changes until `update`,
 which says which modules changed their version. Then a module of the source goes into a
-machine's modules like a built-in one, in the fleet file, the app or the page; `list`, the app
-and the page say which source it is from. A source's module never takes the name of a built-in
-module or of another source's; `remove` refuses while a machine uses one of its modules.
+machine's modules like a built-in one, in the fleet file, Kiwi Server or the control page;
+`list`, Kiwi Server and the control page say which source it is from. A source's module
+never takes the name of a built-in module or of another source's; `remove` refuses while a
+machine uses one of its modules.
 
 **Their templates and scripts run as root on your machines.** Add only sources you trust, and
 read what `update` brings.

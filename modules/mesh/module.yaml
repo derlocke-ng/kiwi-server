@@ -2,9 +2,9 @@ schema_version: "1.0"
 
 module:
   name: mesh
-  title: Mesh (the machine's own WireGuard)
+  title: WireGuard interfaces
   version: 0.2.0
-  description: "The machine's place on each master in use, by the kernel's WireGuard (systemd-networkd): an interface per master, the address and route of its range. For a network with two masters in use (docs/design/two-masters.md)."
+  description: "The machine's VPN peer on each master in use, by the kernel's WireGuard (systemd-networkd): an interface per master, with its VPN address and the route of its VPN subnet. For a network with two masters in use (docs/design/two-masters.md)."
   category: network
   node_types: [node]
 
@@ -35,14 +35,14 @@ settings:
     help: "The config the first master's wg-easy issued (kiwi-server enroll). Empty: secrets/<hostname>.conf"
     fallback_file: "secrets/{hostname}.conf"
   - key: mesh_a
-    label: The first master's mesh range
-    help: "Filled in by kiwi-server from the fleet."
+    label: The first master's VPN subnet
+    help: "Filled in by kiwi-server from the network data."
     default: "10.8.0.0/16"
   - key: config_b
     type: file
     label: WireGuard config of the second master
     help: "Filled in by kiwi-server: secrets/<hostname>@<master>.conf"
   - key: mesh_b
-    label: The second master's mesh range
-    help: "Filled in by kiwi-server from the fleet."
+    label: The second master's VPN subnet
+    help: "Filled in by kiwi-server from the network data."
     default: ""

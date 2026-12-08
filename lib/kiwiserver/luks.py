@@ -156,7 +156,7 @@ def install_key(host):
     if not key:
         key = _make(path, ONCE_LENGTH)
         # stderr: `script` and --porcelain keep stdout for their payload
-        print(":: made %s — %s's disk asks for this key at its first boot; the first apply replaces it"
+        print(":: made %s — %s's disk asks for this LUKS password at its first boot; the first apply replaces it"
               % (path, host.name), file=sys.stderr)
     return key
 
@@ -235,12 +235,12 @@ def swap(host, tgt):
     if os.path.isfile(seen_path):
         os.remove(seen_path)
     if state not in ("swapped", "already"):
-        raise KiwiError("no disk on the machine opens with %s or the key on record — installed from an older ISO? "
-                        "Build a new one, or remove that file if the key was changed by hand" % once_file(host))
+        raise KiwiError("no disk on the machine opens with %s or the LUKS password on record — installed from older install media? "
+                        "Build new install media, or remove that file if the LUKS password was changed by hand" % once_file(host))
     if wants_reencrypt(host):
         util.say("%s: giving the disk a new volume key, this takes some minutes" % host.name)
         remote.run(tgt, REENCRYPT_SCRIPT, ("%s\n%s\n" % (new, words[1])).encode())
     os.replace(next_path, key_path)
     os.remove(once_file(host))
-    util.say("%s: the one-time disk key is replaced; the machine asks for the key in %s at every boot until it is bound to Tang"
+    util.say("%s: the one-time LUKS password is replaced; the machine asks for the LUKS password in %s at every boot until it has a Clevis binding"
              % (host.name, key_path))

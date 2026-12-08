@@ -110,7 +110,7 @@ class TestDocuments(Base):
                                                  ("tom", "processing", "crypto", "backup", "procedure", "lists"))
         # encryption at rest per machine, the plain one with the mark a person set
         self.assertIn("| sorbet | yes (LUKS2) | its LUKS password | none |", tom)
-        self.assertIn("| papaya | yes (LUKS2) | 1 ring (Tang) by itself, else its LUKS password | none |", tom)
+        self.assertIn("| papaya | yes (LUKS2) | 1 Tang server automatically (NBDE), else its LUKS password | none |", tom)
         self.assertIn("| lychee | no, accepted by a person |", tom)
         self.assertIn("**Not encrypted:** lychee.", tom)
         self.assertIn("A second factor (a passkey,\n  or a code from an authenticator app) is required.", tom)
@@ -119,7 +119,7 @@ class TestDocuments(Base):
         self.assertIn("| sorbet | Debian | unattended-upgrades | Sun at 03:30, 90 minutes |", tom)
         # the record: processors from vps.provider, the exit, the offsite place; activities per part
         for who in ("| netcup |", "| Mullvad |", "| Cloudflare |", "| Hetzner (Storage Box) |",
-                    "| example.org | Gets the network's messages by mail"):
+                    "| example.org | Gets the network's notifications by mail"):
             self.assertIn(who, rec)
         self.assertNotIn("smtp.example.org", rec)                      # the registrable domain only
         for title in ("Files (Nextcloud)", "Documents (Paperless)", "Photos (Immich)", "Accounts (Kanidm)",
@@ -127,7 +127,7 @@ class TestDocuments(Base):
             self.assertRegex(rec, r"### \d\. %s\n" % re.escape(title))
         self.assertIn("Faces recognised by machine learning", rec)
         self.assertIn("Deleted data stays in the backups until they are pruned; pruned, for up to 12 months.", rec)
-        self.assertIn("Recipients | The people the controller lets in; the hoster of sorbet; Mullvad and Cloudflare |", rec)
+        self.assertIn("Recipients | The people the controller lets in; the hosting provider of sorbet; Mullvad and Cloudflare |", rec)
         self.assertIn("Name lookups with the device's address: 91 days", rec)
         # the crypto concept with its TR-02102 notes
         self.assertIn("RSA 4096 bit", crypto)
@@ -143,20 +143,20 @@ class TestDocuments(Base):
         self.assertIn("a timer that prunes is **not** set up. The last prune noted here: none.", backup)
         # no secret store in this fleet: the copies are openssl's, with a passphrase, and not signed
         self.assertIn("openssl (AES-256) with a passphrase, and not signed", backup)
-        self.assertIn("**The passphrase** opens every copy", backup)
+        self.assertIn("**The backup passphrase** opens every network backup", backup)
         self.assertNotIn("recovery key", backup + crypto)
         self.assertIn("PBKDF2 (HMAC-SHA-256, 600,000 rounds); not signed", crypto)
-        self.assertIn("**Gap:** copies of the network are locked with a passphrase and not signed", tom)
+        self.assertIn("**Gap:** network backups are locked with a backup passphrase and not signed", tom)
         self.assertIn("On uCore and Fedora CoreOS kiwi-server encrypts it unless a person switched that off", tom)
         self.assertIn("provider's VPN tunnel (WireGuard)", tom)
-        self.assertIn("*Bring something back*", backup)
+        self.assertIn("*Backups*, *Restore*", backup)
         self.assertIn("sorbet, lychee, papaya", backup)
         # the Verfahrensdokumentation for the parts with tax-relevant documents
         self.assertIn("| Documents (Paperless) | papaya | home | uCore (Fedora CoreOS) | yes (LUKS2) |", proc)
         self.assertIn("OCR, language `deu+eng`", proc)
         self.assertIn("**Nextcloud:**", proc)
         # the lists
-        self.assertIn("| sorbet | sorbet.home | Master | Debian | at a hoster (netcup) | yes (LUKS2) |", lists)
+        self.assertIn("| sorbet | sorbet.home | Master | Debian | at a hosting provider (netcup) | yes (LUKS2) |", lists)
         self.assertIn("| lychee | lychee.home | Node | uCore (Fedora CoreOS) | site friend | no, accepted by a person |", lists)
         self.assertIn("`immich` (Photos (Immich))", lists)
         de = self.make("de")
@@ -192,7 +192,7 @@ class TestDocuments(Base):
 
     def test_a_network_without_personal_data_still_gets_every_document(self):
         data = {"defaults": dict(FLEET["defaults"]), "hosts": {"quince": {}}}
-        for lang, nothing in (("en", "No part of this network holds personal data"),
+        for lang, nothing in (("en", "No app of this network holds personal data"),
                               ("de", "Kein Teil dieses Netzwerks hält personenbezogene Daten")):
             docs = self.make(lang, data)
             self.assertEqual(len(docs), len(compliance.DOCS))
@@ -254,7 +254,7 @@ class TestReview(Base):
         data = self.fleet_with(hosts__papaya__node__modules=["vpn-client", "cloud", "paperless", "backup", "nosuchpart"])
         with self.assertRaises(KiwiError) as said:
             self.make("en", data)
-        self.assertIn("the parts of papaya could not be worked out", str(said.exception))
+        self.assertIn("the apps of papaya could not be worked out", str(said.exception))
         self.assertIn("nosuchpart", str(said.exception))
         # the command says so and writes nothing
         path = os.path.join(self.tmp, "fleet.yaml")
@@ -290,7 +290,7 @@ class TestReview(Base):
                                                ("openssl", "passphrase")),
                                               (True, False, ("none yet: the store has no signing key",
                                                              "**gap:** it is not signed yet"), ("openssl",)),
-                                              (False, False, ("openssl", "The passphrase of the copies"), ("recovery key",))):
+                                              (False, False, ("openssl", "The backup passphrase"), ("recovery key",))):
             f["netcopy"].update(store=store, signed=signed, computers=2)
             docs = compliance.write(f, "en")
             joined = docs[compliance.FILES["en"]["crypto"]] + docs[compliance.FILES["en"]["backup"]]
@@ -314,7 +314,7 @@ class TestReview(Base):
     def test_a_token_in_a_host_name_stays_out(self):
         data = self.fleet_with(defaults__notify__webhook={"url": "https://eo1a2b3c4d5e6f7a8.m.pipedream.net/hook"})
         rec = self.make("en", data)[compliance.FILES["en"]["processing"]]
-        self.assertIn("| pipedream.net | Gets the network's messages through a webhook", rec)
+        self.assertIn("| pipedream.net | Gets the network's notifications through a webhook", rec)
         self.assertNotIn("eo1a2b3c4d5e6f7a8", rec)
         fleet, roles, ms = self.load(data)
         from kiwiserver import recovery
@@ -357,8 +357,8 @@ class TestReview(Base):
         self.assertIn("The network has no master", tom)
         self.assertNotIn("Only the master", tom)
         self.assertNotIn("The way to the Internet", tom)
-        self.assertIn("**People's computers** the network looks after: annas-laptop and ben.", tom)
-        self.assertIn("| annas-laptop | managed: its logins come from the network's accounts |", docs[compliance.FILES["en"]["lists"]])
+        self.assertIn("**Desktops** the network looks after: annas-laptop and ben.", tom)
+        self.assertIn("| annas-laptop | managed desktop: its logins come from the network's accounts |", docs[compliance.FILES["en"]["lists"]])
         self.assertIn("| ben | gehört seiner Person |", self.make("de", data)[compliance.FILES["de"]["lists"]])
 
     def test_the_vpn_names_each_recipient_once(self):

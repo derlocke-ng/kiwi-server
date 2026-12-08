@@ -132,7 +132,7 @@ class Builder:
         if name == "control":
             found = [h for h in fleet.hosts.values() if "control" in _modules(h)]
             if len(found) != 1:
-                raise KiwiError("%s: armbian.builder: control, but %s" % (host.name, "no machine has the control part"
+                raise KiwiError("%s: armbian.builder: control, but %s" % (host.name, "no machine has the control app"
                                 if not found else "several have it: name one"))
             machine = found[0]
         elif name in fleet.hosts:
@@ -212,7 +212,7 @@ def image(host, out_img):
     cfg = host.cfg["armbian"]
     builder, wdir = Builder(host), str(cfg.get("builder_dir") or "/var/tmp/kiwi-armbian-build")
     if not cfg.get("board"):
-        raise KiwiError("%s: armbian.board is needed to build its image" % host.name)
+        raise KiwiError("%s: armbian.board is needed to build its disk image" % host.name)
     q = {"dir": shlex.quote(wdir), "ref": shlex.quote(str(cfg.get("build_ref") or "main")), "c": CONTAINER,
          "image": IMAGE}
     util.say("%s: preparing Armbian's build framework on %s (%s)" % (host.name, builder.name, wdir))
@@ -231,8 +231,8 @@ def image(host, out_img):
     r = subprocess.run(builder.run("$(command -v docker || command -v podman) exec -i %s sh -c 'umask 077; cat > /secret/pass'"
                                    % CONTAINER), input=key.encode(), capture_output=True)
     if r.returncode != 0:
-        raise KiwiError("%s: the key did not reach the build container on %s" % (host.name, builder.name))
-    util.say("%s: building its encrypted image on %s (minutes; the kernel comes from Armbian's cache)" % (host.name, builder.name))
+        raise KiwiError("%s: the one-time LUKS password did not reach the build container on %s" % (host.name, builder.name))
+    util.say("%s: building its encrypted disk image on %s (minutes; the kernel comes from Armbian's cache)" % (host.name, builder.name))
     rc, _ = _ssh(builder, BUILD % {"c": CONTAINER, "args": compile_args(cfg)}, stream=True)
     if rc != 0:
         raise KiwiError("%s: Armbian's build failed on %s (its log: %s/output/logs)" % (host.name, builder.name, wdir))
@@ -241,16 +241,16 @@ def image(host, out_img):
                    % (shlex.quote(wdir), board.replace("'", "")))
     src = out.strip().splitlines()[-1] if rc == 0 and out.strip() else ""
     if not src:
-        raise KiwiError("%s: no encrypted image of %s in %s/output/images" % (host.name, board, wdir))
+        raise KiwiError("%s: no encrypted disk image of %s in %s/output/images" % (host.name, board, wdir))
     util.say("%s: fetching %s" % (host.name, os.path.basename(src)))
     os.makedirs(os.path.dirname(out_img), exist_ok=True)
     with open(out_img + ".part", "wb") as fh:          # read as the builder's user (root on a machine of the fleet)
         r = subprocess.run(builder.run("cat %s" % shlex.quote(src)), stdout=fh)
     if r.returncode != 0:
-        raise KiwiError("%s: the image could not be fetched from %s" % (host.name, builder.name))
+        raise KiwiError("%s: the disk image could not be fetched from %s" % (host.name, builder.name))
     os.chmod(out_img + ".part", 0o600)
     os.replace(out_img + ".part", out_img)
-    util.say("%s: %s. Flash it; at its first start its boot system asks for the key in %s: "
-             "kiwi-server unlock <fleet> %s --manual, then kiwi-server adopt and apply"
+    util.say("%s: %s. Flash it; at its first start its initramfs asks for the LUKS password in %s: "
+             "kiwi-server unlock <network> %s --manual, then kiwi-server adopt and apply"
              % (host.name, out_img, luks.once_file(host), host.name))
     return out_img

@@ -13,9 +13,9 @@ NAV = (("/", "Home", "home", ""), ("/machines", "Machines", "server", ""), ("/se
        ("/access", "Access rules", "shield", "Access"),
        ("/federation", "Linked networks", "link", "Access"),
        ("/backups", "Backups", "box", "Safety"), ("/recovery", "Recovery", "buoy", "Safety"),
-       ("/unlock", "Disk unlock", "lock", "Safety"),
+       ("/unlock", "NBDE", "lock", "Safety"),
        ("/controllers", "Controllers", "screen", "Safety"),
-       ("/activity", "Activity", "pulse", "More"), ("/settings", "Settings", "sliders", "More"),
+       ("/activity", "Audit log", "pulse", "More"), ("/settings", "Settings", "sliders", "More"),
        ("/modules", "Module sources", "stack", "More"), ("/help", "Help", "help", "More"))
 # line drawings, 24 by 24, drawn here: nothing is fetched from anywhere
 ICONS = {

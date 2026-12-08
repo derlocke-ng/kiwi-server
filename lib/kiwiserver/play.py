@@ -144,7 +144,7 @@ def finish(conf, client, secret, code, verifier, back, ca, group, opener=None):
     if not NAME.match(name):
         raise KiwiError("the accounts named nobody")
     if group not in groups:
-        raise KiwiError("%s is not in the group %s: the people who run the network can add you" % (name, group))
+        raise KiwiError("%s is not in the account group %s: the people who run the network can add you" % (name, group))
     return name
 
 

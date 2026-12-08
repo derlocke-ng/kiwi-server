@@ -2,9 +2,9 @@ schema_version: "1.0"
 
 module:
   name: backup
-  title: Backups
+  title: Backup (restic)
   version: 1.2.0
-  description: "This machine's data with restic, encrypted, to a node running backup-server: every night, and with kiwi-stack backup. What is kept is what each module declares in its backup: block. With restore_test: weekly, one part's newest copy is restored into a scratch folder each week and checked."
+  description: "This machine's data with restic, encrypted, to a backup server: every night, and with kiwi-stack backup. What is backed up is what each app declares in its backup: block. With restore_test: weekly, one app's newest snapshot is restored into a scratch folder each week and checked."
   category: storage
 
 dependencies:
@@ -43,7 +43,7 @@ settings:
   - key: servers
     type: list
     label: Backup servers
-    help: "https://backup.<node> of each node running backup-server whose clients list has this machine's full name. Each gets a full copy of its own; a restore takes the freshest."
+    help: "https://backup.<node> of each backup server whose backup clients include this machine's full name. Each keeps a repository of its own; a restore takes the newest snapshot."
     placeholder: https://backup.lychee.home
     pattern: 'https://[a-z0-9.-]+(:[0-9]+)?'
     default: []
@@ -57,16 +57,16 @@ settings:
     type: enum
     options: [auto, hold]
     default: auto
-    label: A rebuilt machine
-    help: "auto: a machine that finds itself in the backups but has made none of them (a rebuild) restores every module by itself, then backs up as before. hold: it waits for kiwi-stack restore or kiwi-stack backup --new."
+    label: Restore after rebuild
+    help: "auto: a machine that finds itself in the backups but has made none of them (a rebuild) restores every app by itself, then backs up as before. hold: it waits for kiwi-stack restore or kiwi-stack backup --new."
   - key: restore_test
     type: enum
     options: ["off", weekly]
     default: "off"
     label: Restore test
-    help: "weekly: once a week this machine restores the newest backup of one of its parts into a scratch folder, checks it and deletes it again. Its own data is not touched and nothing stops. The parts take turns. The Recovery report says when the last test ran and what it found. off: no test."
+    help: "weekly: once a week this machine restores the newest snapshot of one of its apps into a scratch folder, checks it and deletes it again. Its own data is not touched and nothing stops. The apps take turns. The Recovery report says when the last test ran and what it found. off: no test."
   - key: at
-    label: Time of day
+    label: Backup time
     help: "When the nightly run starts, within a quarter of an hour."
     default: "03:00"
     pattern: '([01][0-9]|2[0-3]):[0-5][0-9]'
@@ -74,14 +74,14 @@ settings:
     type: secret
     generate: true
     group: Generated
-    help: "Encrypts this machine's backups. Empty: generated from the fleet's seed, so the seed brings them back."
+    help: "Encrypts this machine's backups. Empty: generated from the network's seed, so the seed brings them back."
   - key: server_password
     type: secret
     generate: true
     rotate: restart
     group: Generated
-    help: "Signs this machine in at its backup servers. Leave it empty: generated from the fleet's seed, from which the servers derive the same password; one set by hand is not known to them."
+    help: "Logs this machine in at its backup servers. Leave it empty: generated from the network's seed, from which the servers derive the same password; one set by hand is not known to them."
   - key: image
     group: Advanced
-    help: "The container image this module runs, pinned by tag. Change it to try another version or to pin a newer one."
+    help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one."
     default: docker.io/restic/restic:0.19.1

@@ -68,7 +68,7 @@ def settle(host, tgt, say=util.say, warn=util.warn, wait=WAIT, sleep=time.sleep)
         return tgt
     was = remote.address_of(tgt)
     if not gateway:
-        warn("%s has %s and the fleet file says %s: it needs network.gateway (your router's address) to change it"
+        warn("%s has %s and the fleet file says %s: it needs network.gateway (the default gateway) to change it"
              % (host.name, ", ".join(has) or "no address", address))
         return tgt
     try:
@@ -99,5 +99,5 @@ def settle(host, tgt, say=util.say, warn=util.warn, wait=WAIT, sleep=time.sleep)
     except KiwiError:
         pass
     warn("%s did not take %s%s" % (host.name, address, ": " + why if why else
-                                   " and does not answer at %s either: look at it" % was))
+                                   " and is unreachable at %s too: look at it" % was))
     return tgt

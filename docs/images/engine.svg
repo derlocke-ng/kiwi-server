@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 470" width="860" height="470" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" role="img" aria-labelledby="t d">
   <title id="t">How a change reaches a machine</title>
-  <desc id="d">The control node keeps a bundle and a secrets bundle for each machine. The machine's agent reports every minute, is told which checksums it should run, fetches what is new over the VPN, applies it and reports what it runs.</desc>
+  <desc id="d">The control node keeps a bundle and a secrets bundle for each machine. The machine agent reports every minute, is told which checksums it should run, fetches what is new over the VPN, applies it and reports what it runs.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#33506b"/></marker>
   </defs>
@@ -16,7 +16,7 @@
   <text x="170" y="155" text-anchor="middle" font-size="12.5" fill="#4a5f73">what a person decided</text>
 
   <line x1="170" y1="174" x2="170" y2="208" stroke="#33506b" stroke-width="1.5" marker-end="url(#a)"/>
-  <text x="182" y="196" font-size="12" fill="#4a5f73">a change makes new pieces</text>
+  <text x="182" y="196" font-size="12" fill="#4a5f73">changes make new bundles</text>
 
   <rect x="45" y="212" width="250" height="198" rx="7" fill="#ffffff" stroke="#8aa1b6"/>
   <text x="170" y="236" text-anchor="middle" font-size="14" font-weight="600" fill="#17293a">For each machine</text>
@@ -33,7 +33,7 @@
   <text x="690" y="87" text-anchor="middle" font-size="12.5" fill="#4a5f73">CoreOS, Debian or Armbian · encrypted disk</text>
 
   <rect x="565" y="108" width="250" height="66" rx="7" fill="#ffffff" stroke="#8aa1b6"/>
-  <text x="690" y="134" text-anchor="middle" font-size="14" font-weight="600" fill="#17293a">Agent</text>
+  <text x="690" y="134" text-anchor="middle" font-size="14" font-weight="600" fill="#17293a">Machine agent</text>
   <text x="690" y="155" text-anchor="middle" font-size="12.5" fill="#4a5f73">asks every minute</text>
 
   <line x1="690" y1="174" x2="690" y2="208" stroke="#33506b" stroke-width="1.5" marker-end="url(#a)"/>
@@ -42,12 +42,12 @@
   <rect x="565" y="212" width="250" height="110" rx="7" fill="#ffffff" stroke="#8aa1b6"/>
   <text x="690" y="236" text-anchor="middle" font-size="14" font-weight="600" fill="#17293a">kiwi-stack</text>
   <text x="690" y="259" text-anchor="middle" font-size="12.5" fill="#1f3d24">names, addresses, certificates: at once</text>
-  <text x="690" y="280" text-anchor="middle" font-size="12.5" fill="#5a3c10">a part restarts: in the update window</text>
+  <text x="690" y="280" text-anchor="middle" font-size="12.5" fill="#5a3c10">apps restart: in the maintenance window</text>
   <text x="690" y="301" text-anchor="middle" font-size="12.5" fill="#4a5f73">a failed run keeps what it had</text>
 
   <line x1="690" y1="322" x2="690" y2="346" stroke="#33506b" stroke-width="1.5" marker-end="url(#a)"/>
   <rect x="565" y="350" width="250" height="60" rx="7" fill="#ffffff" stroke="#8aa1b6"/>
-  <text x="690" y="376" text-anchor="middle" font-size="14" font-weight="600" fill="#17293a">Its parts</text>
+  <text x="690" y="376" text-anchor="middle" font-size="14" font-weight="600" fill="#17293a">Its apps</text>
   <text x="690" y="396" text-anchor="middle" font-size="12.5" fill="#4a5f73">start from the disk, without the control node</text>
 
   <!-- arrows between -->

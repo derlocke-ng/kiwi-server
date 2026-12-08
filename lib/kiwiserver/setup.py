@@ -28,9 +28,9 @@ MASTERS = ["sorbet", "crumble", "trifle", "parfait", "compote", "pavlova", "stru
 NODES = ["papaya", "lychee", "mango", "quince", "guava", "damson", "medlar", "loquat", "feijoa",
          "rambutan", "longan", "pomelo", "tamarind", "salak", "jujube", "cherimoya"]
 PRESETS = {         # what a machine at home does, in the words the wizard shows; the first is the suggestion
-    "cloud": "Keep my files, photos and passwords (Nextcloud and a password manager)",
-    "gateway": "Be my home's ad blocker, VPN gateway and download station (it takes over DNS and DHCP at home)",
-    "minimal": "Nothing yet: only its place on the VPN",
+    "cloud": "Files and passwords (Nextcloud and a password manager)",
+    "gateway": "Gateway (DNS server, VPN gateway and downloads; it takes over DNS and DHCP at home)",
+    "minimal": "VPN only (on the VPN, no apps yet)",
 }
 
 
@@ -56,9 +56,9 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
     import ipaddress
     import yaml
     if preset not in PRESETS:
-        raise KiwiError("what should it do?")
+        raise KiwiError("which preset? cloud, gateway or minimal")
     if target not in ("", "ucore", "debian", "coreos", "armbian"):
-        raise KiwiError("the system is ucore or debian")
+        raise KiwiError("the operating system is ucore or debian")
     if target == "armbian" and not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,40}", board or ""):
         raise KiwiError("which board? Its name at dl.armbian.com, like odroidm1 or rockpi-e")
     data = yaml.safe_load(util.read_text(path)) or {}
@@ -70,7 +70,7 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
         try:
             typed = str(ipaddress.ip_address(typed))
         except ValueError:
-            raise KiwiError("Your router's address looks like 192.168.1.1.")
+            raise KiwiError("A default gateway looks like 192.168.1.1.")
     gateway = typed or next((str(n["gateway"]) for n in nets if n.get("gateway")), "")     # as the machines it has
     like = next((str(n["address"]) for n in nets if "/" in str(n.get("address") or "")), "")
     address = (address or "").strip()
@@ -95,23 +95,23 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
             else:
                 home = None
         if not gateway:         # (it was written without one, and the network no longer validated)
-            raise KiwiError("A fixed address needs your router's address, and no machine of this network names it "
-                            "yet: give it too, like 192.168.1.1. Or leave the address empty: your router gives the "
-                            "machine one.")
+            raise KiwiError("A static IP address needs the default gateway (your router's address), and no machine of this "
+                            "network names it yet: give it too, like 192.168.1.1. Or leave the address empty: your router "
+                            "gives the machine one.")
         # the prefix of the machines the file has, where this one is in their network: a machine at another
         # place (behind another router) got theirs (/16 at home for a lab of /24, 2 Dec 2026)
         near = like and ip.ip in ipaddress.ip_interface(like).network
         prefix = ip.network.prefixlen if "/" in address else int(like.rsplit("/", 1)[1]) if near else home.prefixlen if home else 24
         if typed and ipaddress.ip_address(typed) not in ipaddress.ip_interface("%s/%d" % (ip.ip, prefix)).network:
-            raise KiwiError("The router's address %s is not in the machine's network %s. (A larger home network: "
+            raise KiwiError("The default gateway %s is not in the machine's network %s. (A larger home network: "
                             "write the machine's address with its size, like %s/16.)" % (
                                 typed, ipaddress.ip_interface("%s/%d" % (ip.ip, prefix)).network, ip.ip))
         net = "{ dhcp: false, address: %s/%d, gateway: %s }" % (ip.ip, prefix, gateway)
     if alone(data):         # no master: off the VPN, so its address at home is where it answers
         if not net:
-            raise KiwiError("Without a master, a machine needs its fixed address at home: its services answer there.")
+            raise KiwiError("Without a master, a machine needs its static IP address at home: its services answer there.")
         if preset == "gateway":
-            raise KiwiError("A gateway leads your home into the VPN: it comes with a master.")
+            raise KiwiError("A gateway node leads your home into the VPN: it comes with a master.")
     more = [] if target in ("coreos", "armbian") or as_is else ["    disk: auto"]    # a starter's system is installed already
     if target == "armbian":         # an image written to its card, made for its board (docs/boards.md)
         more.append("    armbian: { board: %s }" % board)
@@ -152,7 +152,7 @@ def add_standby(path, address, name=""):
     try:
         ip = str(ipaddress.ip_address((address or "").strip()))
     except ValueError:
-        raise KiwiError("Its address on the Internet looks like 203.0.113.8.")
+        raise KiwiError("A public IP address looks like 203.0.113.8.")
     data = yaml.safe_load(util.read_text(path)) or {}
     hosts = data.get("hosts") or {}
     master = next((n for n, h in hosts.items() if isinstance(h, dict) and h.get("role") == "master"), None)
@@ -163,12 +163,12 @@ def add_standby(path, address, name=""):
     if name in taken:
         raise KiwiError("there is already a machine called %s" % name)
     if not config._LABEL.match(name):
-        raise KiwiError("%r is not a machine name: lowercase letters, digits and dashes" % name)
+        raise KiwiError("%r is not a machine name: lowercase letters, digits and hyphens" % name)
     have = dict((hosts[master] or {}).get("standby") or {})
     have[name] = {"endpoint": ip}
     text = fleettext.put(util.read_text(path), ["hosts", master, "standby"], have)
     if text is None:
-        raise KiwiError("the network's file could not be changed in place: add standby: {%s: {endpoint: %s}} to %s"
+        raise KiwiError("the fleet file could not be changed in place: add standby: {%s: {endpoint: %s}} to %s"
                         % (name, ip, master))
     util.write_text(path, text, 0o600)
     return name
@@ -192,7 +192,7 @@ def remove_host(path, name):
     start = next((i for i, x in enumerate(lines) if x.rstrip() == "  %s:" % name or x.startswith("  %s: " % name)), None)
     data = yaml.safe_load(text) or {}
     if not isinstance(data, dict) or not isinstance(data.get("hosts") or {}, dict) or name not in (data.get("hosts") or {}):
-        raise KiwiError("there is no host called %s in %s" % (name, path))
+        raise KiwiError("there is no machine called %s in %s" % (name, path))
     if start is None:       # its name in quotes, indented otherwise, or hosts: on one line
         raise KiwiError("%s is written in %s in a way it cannot be taken out as text: remove its block by hand"
                         % (name, path))
@@ -215,7 +215,7 @@ def remove_host(path, name):
     want = {k: v for k, v in (data.get("hosts") or {}).items() if k != name}
     rest = lambda d: {k: v for k, v in d.items() if k != "hosts"}       # noqa: E731
     if not isinstance(left, dict) or (left.get("hosts") or {}) != want or rest(left) != rest(data):
-        raise KiwiError("%s could not be taken out of %s as text without touching another host: remove its block by hand"
+        raise KiwiError("%s could not be taken out of %s as text without touching another machine: remove its block by hand"
                         % (name, path))
     if not want:                                # hosts: with nothing under it is not a mapping any more
         kept = new.split("\n")
@@ -283,7 +283,7 @@ def onto_the_vpn(path):
                 util.say("%s's VPN provider (%s) is the exit of %s now, for the whole network" % (name, own["vpn_provider"], m))
             else:
                 util.warn("%s's VPN provider (%s) is not used any more: the network leaves through its master's exit; "
-                          "its key may go back to the provider" % (name, own["vpn_provider"]))
+                          "its WireGuard key may go back to the VPN provider" % (name, own["vpn_provider"]))
         edits += [(["hosts", name, "node", "vpn"], True),
                   (["hosts", name, "node", "vpn-client"], {"wireguard_config": "secrets/%s.%s.conf" % (name, domain)})]
         if isinstance(node.get("modules"), list) and "vpn-client" not in node["modules"]:
@@ -312,9 +312,9 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
         raise KiwiError("hosts: in %s does not hold machines by name; write it as\nhosts:\n  NAME:\n    role: node" % path)
     off = alone(data)       # a network without a master: a new node is off the VPN too
     if name in (data.get("hosts") or {}):
-        raise KiwiError("there is already a host called %s" % name)
+        raise KiwiError("there is already a machine called %s" % name)
     if not config._LABEL.match(name):
-        raise KiwiError("%r is not a machine name: lowercase letters, digits and dashes" % name)
+        raise KiwiError("%r is not a machine name: lowercase letters, digits and hyphens" % name)
     lines = ["  %s:" % name, "    role: %s" % role]
     if target:
         lines.append("    target: %s" % target)
@@ -329,7 +329,7 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
         if modules is not None:
             lines.append("      modules: [%s]" % ", ".join(m for m in modules if m != "vpn-client"))
         if network:         # the caller writes its own
-            lines += ["    network:", "      dhcp: false", '      address: ""        # its fixed address at home, like 192.168.1.31/24']
+            lines += ["    network:", "      dhcp: false", '      address: ""        # its static IP address at home, like 192.168.1.31/24']
     elif role == "node":
         domain = (data.get("defaults") or {}).get("domain") or "home"
         lines += ["    node:", "      preset: %s" % (preset or "minimal"),
@@ -557,20 +557,20 @@ def questions(found=None):
     the app's More settings). `check()` says what is wrong with an answer."""
     found = found or detect()
     have_lan = bool(found["subnet"] and found["gateway"])
-    keys = [{"value": "generate", "label": "Make a new key for this network (recommended)"}]
+    keys = [{"value": "generate", "label": "Make a new SSH key for this network (recommended)"}]
     if found["ssh_key"]:
-        keys.append({"value": found["ssh_key"], "label": "My own key, %s" % found["ssh_key"].replace(os.path.expanduser("~"), "~", 1)})
+        keys.append({"value": found["ssh_key"], "label": "My own SSH key, %s" % found["ssh_key"].replace(os.path.expanduser("~"), "~", 1)})
     lan = ("your home network %s behind the router %s" % (found["subnet"], found["gateway"]) if have_lan
            else "no home network (this computer has no connection right now)")
     return [
-        {"step": "Before you start", "id": "start",
+        {"step": "Requirements", "id": "start",
          "intro": "Kiwi Server builds your own private network: your files, photos and passwords on machines of your "
                   "own, reachable from anywhere through your own VPN. You need three things.",
          "notes": ["A master: the one machine that is reachable from the Internet and that everything connects to. A "
-                   "small rented server for a few euros a month is the usual choice. None of your data is kept on it. "
+                   "small rented server for a few euros a month is the usual choice. Your files are kept at home, not on it. "
                    "It can come later: until then your services open at home only.",
-                   "A machine at home that stays on, for your files: a mini PC or an old laptop. It can come later.",
-                   "A USB stick (4 GB or more) for each machine at home, and about an hour.",
+                   "A node: a machine at home that stays on, for your files: a mini PC or an old laptop. It can come later.",
+                   "A USB stick (4 GB or more) for the install media of each machine at home, and about an hour.",
                    "Found on this computer: time zone %s, keyboard %s, %s."
                    % (found["timezone"], found["keyboard"], lan)],
          "questions": [
@@ -582,24 +582,24 @@ def questions(found=None):
             {"id": "domain", "label": "Name ending", "default": "home", "advanced": True,
              "help": "Your machines are called <name>.home. Keep home unless you know you need another; internal, corp "
                      "and mail are the other safe ones (not local)."},
-            {"id": "mesh", "label": "The VPN's addresses", "default": free_mesh(found["subnet"]), "advanced": True,
+            {"id": "mesh", "label": "VPN subnet", "default": free_mesh(found["subnet"]), "advanced": True,
              "help": "10.X.0.0/16, X chosen at random: a network you link with one day needs another one. "
                      "Change it only if X is in use where you are."},
-            {"id": "admin_key", "label": "Key to your machines", "type": "choice", "options": keys, "default": "generate",
+            {"id": "admin_key", "label": "Admin SSH key", "type": "choice", "options": keys, "default": "generate",
              "advanced": True,
-             "help": "This computer reaches your machines with a key file instead of a password. One of the network's "
-                     "own travels with it when you later use another computer."},
+             "help": "This controller reaches your machines with an SSH key instead of a password. The network's own "
+                     "SSH key travels with it when you later add another controller."},
             {"id": "store_keys", "label": "Keys of the secret store", "type": "choice", "default": "classic", "advanced": True,
              "options": [{"value": "classic", "label": "Classic (X25519)"},
-                         {"value": "combined", "label": "Combined: classic and post-quantum (X25519 with ML-KEM-768)"}],
-             "help": "Combined keys stay safe if one of the two is broken one day, a quantum computer included. Every "
-                     "computer that opens the network then needs age 1.3 or later. Classic is what age has always used."},
+                         {"value": "combined", "label": "Hybrid: classical and post-quantum combined (X25519 with ML-KEM-768)"}],
+             "help": "Hybrid keys stay safe if one of the two is broken one day, a quantum computer included. Every "
+                     "controller that opens the secret store then needs age 1.3 or later. Classic is what age has always used."},
             {"id": "lan_subnet", "label": "Your home network", "default": found["subnet"], "advanced": have_lan,
              "help": "Like 192.168.1.0/24. Your router's settings page shows it."},
-            {"id": "lan_gateway", "label": "Your router's address", "default": found["gateway"], "advanced": have_lan,
-             "help": "Like 192.168.1.1."}]},
+            {"id": "lan_gateway", "label": "Default gateway", "default": found["gateway"], "advanced": have_lan,
+             "help": "Your router's address, like 192.168.1.1."}]},
         {"step": "The master", "id": "master",
-         "intro": "The master is the machine in the middle. It only passes your connections on. Where does it run?",
+         "intro": "The master is the machine reachable from the Internet that every other machine connects to over the VPN. Where does it run?",
          "questions": [
             {"id": "master_where", "label": "Where it runs", "type": "choice", "default": next(iter(providers.PROVIDERS)),
              "options": [{"value": p.id, "label": "A rented server at %s (Kiwi Server installs it for you)" % p.name}
@@ -610,10 +610,10 @@ def questions(found=None):
             {"id": "provider_server", "label": "Your server there", "type": "lookup", "lookup": "master_where",
              "when": "master_where in %s" % ",".join(providers.PROVIDERS),
              "names": {p.id: p.name for p in providers.PROVIDERS.values()},
-             "help": "Sign in at the hoster in your browser. Kiwi Server then lists your servers and takes the address "
+             "help": "Log in at the hosting provider in your browser. Kiwi Server then lists your servers and takes the address "
                      "of the one you pick; nothing is changed there yet. Without it, type the address below."},
-            {"id": "master_address", "label": "Its address on the Internet", "required": True, "when": "master_where in %s" % ",".join(list(providers.PROVIDERS) + ["vps", "home"]),
-             "help": "A rented server: the IPv4 address your hoster shows for it, like 203.0.113.7. At home: a name "
+            {"id": "master_address", "label": "Public IP address", "required": True, "when": "master_where in %s" % ",".join(list(providers.PROVIDERS) + ["vps", "home"]),
+             "help": "A rented server: the IPv4 address your hosting provider shows for it, like 203.0.113.7. At home: a name "
                      "from a dynamic DNS service that points at your router, like myhome.example.org. Your phones and "
                      "machines connect to it."},
             {"id": "exit", "label": "How your devices reach the Internet on the VPN", "type": "choice", "default": "riseup", "when": "master_where in %s" % ",".join(list(providers.PROVIDERS) + ["vps", "home"]),
@@ -624,44 +624,44 @@ def questions(found=None):
             {"id": "exit_key", "label": "WireGuard private key", "secret": True, "required": True, "when": "exit in mullvad,protonvpn,nordvpn,surfshark,airvpn,windscribe,ivpn,fastestvpn,custom",
              "help": "The PrivateKey line of a WireGuard config from your provider: Mullvad at mullvad.net, Proton at "
                      "account.proton.me, NordVPN in your Nord Account, the others on their account's WireGuard or manual "
-                     "setup page. It is kept encrypted with your other keys."},
+                     "setup page. It is kept in the secret store."},
             {"id": "exit_address", "label": "Tunnel address", "required": True, "when": "exit in mullvad,surfshark,airvpn,windscribe,ivpn,fastestvpn,custom",
              "help": "The Address line of the same config, its IPv4 part, like 10.66.1.2/32."},
-            {"id": "exit_psk", "label": "Preshared key", "secret": True, "when": "exit in airvpn,windscribe,custom",
+            {"id": "exit_psk", "label": "Pre-shared key", "secret": True, "when": "exit in airvpn,windscribe,custom",
              "help": "The PresharedKey line of the same config. AirVPN and Windscribe have one; another provider's config may."},
             {"id": "exit_peer", "label": "Server public key", "required": True, "when": "exit == 'custom'",
              "help": "The PublicKey line under [Peer] in the same config."},
             {"id": "exit_endpoint", "label": "Server address and port", "required": True, "when": "exit == 'custom'",
              "help": "The Endpoint line under [Peer], like 185.65.135.1:51820. An address, not a name."},
             {"id": "exit_country", "label": "Exit country", "default": "Germany", "when": "exit in mullvad,protonvpn,nordvpn,surfshark,airvpn,windscribe,ivpn,fastestvpn"},
-            {"id": "master_name", "label": "Its name", "default": random.choice(MASTERS), "advanced": True, "when": "master_where in %s" % ",".join(list(providers.PROVIDERS) + ["vps", "home"])},
+            {"id": "master_name", "label": "Name", "default": random.choice(MASTERS), "advanced": True, "when": "master_where in %s" % ",".join(list(providers.PROVIDERS) + ["vps", "home"])},
             {"id": "master_disk", "label": "Its disk", "default": "auto", "advanced": True, "when": "master_where in %s" % ",".join(list(providers.PROVIDERS) + ["vps", "home"]),
              "help": "auto: the install finds the machine's one disk. A device like /dev/vda when it has several. "
                      "Everything on it is erased."}]},
         {"step": "At home", "id": "home",
-         "intro": ("The machines at your place. This machine is the first: it keeps your files. More can come later."
+         "intro": ("The machines at home. This machine is the first: it keeps your files. More can come later."
                    if found.get("this") else
-                   "The machines at your place. Add the one that will keep your files; more can come later."),
+                   "The machines at home. Add the one that will keep your files; more can come later."),
          "questions": [
             {"id": "nodes", "label": "Machines at home", "type": "machines", "default": [],
-             "add": "Add a machine",
-             "none": "Without a machine at home you get the VPN and the ad blocker, and no place for your files yet.",
-             "fields": [{"id": "preset", "label": "What it does", "type": "choice", "default": "cloud",
+             "add": "Add machine",
+             "none": "Without a machine at home you get the VPN and the DNS server (Pi-hole), and no place for your files yet.",
+             "fields": [{"id": "preset", "label": "Preset", "type": "choice", "default": "cloud",
                          "options": [{"value": k, "label": v} for k, v in PRESETS.items()]},
-                        {"id": "address", "label": "Its address at home", "default_from": "suggest",
-                         "help": "A fixed address in your home network. The one suggested does not answer right now, "
+                        {"id": "address", "label": "Static IP address", "default_from": "suggest",
+                         "help": "A static IP address in your home network. The one suggested does not answer right now, "
                                  "so it looks free. Empty: your router gives it one."},
                         {"id": "name", "label": "Name", "default_from": "fruits", "advanced": True},
-                        {"id": "target", "label": "System", "type": "choice", "default": "ucore", "advanced": True,
+                        {"id": "target", "label": "Operating system", "type": "choice", "default": "ucore", "advanced": True,
                          "options": [{"value": "ucore", "label": "uCore (updates itself, rolls back)"},
                                      {"value": "debian", "label": "Debian 13"}]},
                         {"id": "disk", "label": "Its disk", "default": "auto", "advanced": True,
                          "help": "auto: the install finds the machine's one disk. A device like /dev/nvme0n1 when it has "
                                  "several. Everything on it is erased."}]}]},
-        {"step": "Your keys", "id": "keys",
-         "intro": "Kiwi Server now makes every key and password of your network and keeps them encrypted on this "
-                  "computer. You get a recovery key, shown once: write it down. It is the way back in if this "
-                  "computer is lost.",
+        {"step": "Keys", "id": "keys",
+         "intro": "Kiwi Server now makes every key and password of your network and keeps them in the secret store on "
+                  "this controller. You get a recovery key, shown once: write it down. It opens the secret store if "
+                  "this controller is lost.",
          "notes": ["After that you get a list of steps, one machine after the other: the master first (if there is one), "
                    "then the machines at home, then your phone."],
          "questions": []},
@@ -685,7 +685,7 @@ def master_problem(addr):
         ip = ipaddress.ip_address(addr)
         if any(ip in ipaddress.ip_network(n) for n in _AT_HOME if ip.version == 4) or ip.is_loopback or ip.is_link_local:
             return ("%s is an address inside a home network: nothing on the Internet can reach it. "
-                    "Give the address your hoster shows, or a dynamic DNS name for a master at home." % addr)
+                    "Give the public IP address your hosting provider shows, or a dynamic DNS name for a master at home." % addr)
     except ValueError:
         if not re.fullmatch(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", addr.lower()):
             return "That is neither an address like 203.0.113.7 nor a name like vpn.example.org."
@@ -698,7 +698,7 @@ def check(a):
     bad = {}
     d = str(a.get("domain") or "home").strip(".").lower()
     if not d or not all(config._LABEL.match(x) for x in d.split(".")):
-        bad["domain"] = "The name ending is made of letters, digits and dashes, like home or my.corp."
+        bad["domain"] = "The name ending is made of letters, digits and hyphens, like home or my.corp."
     else:
         adv = config.domain_advice(d)
         if adv and adv[0] == "error":
@@ -722,10 +722,10 @@ def check(a):
                             "Its services answer there.")
         for i, n in enumerate(a.get("nodes") or []):
             if not n.get("address"):
-                bad["nodes.%d.address" % i] = "Without a master, each machine needs its fixed address at home."
+                bad["nodes.%d.address" % i] = "Without a master, each machine needs its static IP address at home."
             if n.get("preset") == "gateway":
-                bad["nodes.%d.preset" % i] = ("A gateway leads your home into the VPN and out through it: it comes "
-                                              "with a master. Take cloud for now.")
+                bad["nodes.%d.preset" % i] = ("A gateway node leads your home into the VPN and out through it: it comes "
+                                              "with a master. Take Files and passwords for now.")
     elif master_problem(addr):
         bad["master_address"] = master_problem(addr)
     if a.get("exit") in EXITS:
@@ -754,7 +754,7 @@ def check(a):
     if a.get("master_where") != "none":
         names.append(a.get("master_name") or "")
         if not _name_ok(names[0]):
-            bad["master_name"] = "A name is made of lowercase letters, digits and dashes."
+            bad["master_name"] = "A name is made of lowercase letters, digits and hyphens."
     net = None
     try:
         net = ipaddress.ip_network(str(a.get("lan_subnet") or ""))
@@ -765,20 +765,20 @@ def check(a):
         try:
             ipaddress.ip_address(str(a["lan_gateway"]))
         except ValueError:
-            bad["lan_gateway"] = "Your router's address looks like 192.168.1.1."
+            bad["lan_gateway"] = "A default gateway looks like 192.168.1.1."
     if not a.get("lan_gateway"):
         # (a machine with a fixed address and no gateway was written, and the file did not validate)
         for i, n in enumerate(a.get("nodes") or []):
             if n.get("address"):
-                bad.setdefault("lan_gateway", "Your router's address is needed for a machine with a fixed address, like 192.168.1.1.")
+                bad.setdefault("lan_gateway", "The default gateway is needed for a machine with a static IP address, like 192.168.1.1.")
                 if a.get("master_where") != "none":
-                    bad.setdefault("nodes.%d.address" % i, "A fixed address needs your router's address, and that one is empty. "
+                    bad.setdefault("nodes.%d.address" % i, "A static IP address needs the default gateway, and that one is empty. "
                                                            "Leave this empty: your router gives the machine an address.")
     seen = set()
     for i, n in enumerate(a.get("nodes") or []):
         name = n.get("name") or ""
         if not _name_ok(name):
-            bad["nodes.%d.name" % i] = "A name is made of lowercase letters, digits and dashes."
+            bad["nodes.%d.name" % i] = "A name is made of lowercase letters, digits and hyphens."
         elif name in names:
             bad["nodes.%d.name" % i] = "Two machines are called %s." % name
         names.append(name)
@@ -791,7 +791,7 @@ def check(a):
                 if net is not None and iface.ip not in net:
                     bad["nodes.%d.address" % i] = "%s is not in your home network %s." % (iface.ip, net)
                 elif str(iface.ip) == str(a.get("lan_gateway") or ""):
-                    bad["nodes.%d.address" % i] = "%s is your router's address." % iface.ip
+                    bad["nodes.%d.address" % i] = "%s is the default gateway." % iface.ip
                 elif str(iface.ip) in seen:
                     bad["nodes.%d.address" % i] = "Two machines have the address %s." % iface.ip
                 seen.add(str(iface.ip))
@@ -950,8 +950,8 @@ def make(answers, fleet_dir):
 
 
 def write(path, data):
-    head = ("# A Kiwi Network fleet, made by `kiwi-server init`. Every machine is a host below;\n"
-            "# what a host does not set comes from defaults. kiwi-server validate checks it,\n"
+    head = ("# A Kiwi Network fleet file, made by `kiwi-server init`. Every machine is under hosts: below;\n"
+            "# what a machine does not set comes from defaults. kiwi-server validate checks it,\n"
             "# kiwi-server list says what each machine needs next. Docs: README.md, docs/modules.md\n")
     import yaml
     util.write_text(path, head + yaml.safe_dump(data, sort_keys=False, default_flow_style=False), 0o600)
@@ -964,7 +964,7 @@ def next_steps(fleet_path):
             "  kiwi-server next %s" % fleet_path,
             "",
             "It does the next step and says what it did. Run it again until it says everything runs.",
-            "In the Kiwi Server app the same steps are buttons."]
+            "In Kiwi Server the same steps are buttons."]
 
 
 def _wrap(text, indent=""):
@@ -1071,7 +1071,7 @@ def ask(found=None, read=input, show=print, everything=False, lookup=None):
             if kind == "machines":
                 nodes = answers[q["id"]] = []
                 taken = {answers.get("master_name")}
-                while yes("\n%s? [%s]: " % (q.get("add", "Add a machine"), "Y/n" if not nodes else "y/N"), not nodes):
+                while yes("\n%s? [%s]: " % (q.get("add", "Add machine"), "Y/n" if not nodes else "y/N"), not nodes):
                     node = {}
                     nodes.append(node)
                     free = [x for x in found.get("addresses") or [] if x not in [m.get("address") for m in nodes]]
@@ -1100,7 +1100,7 @@ def ask(found=None, read=input, show=print, everything=False, lookup=None):
                 if q.get("help"):
                     show(_wrap(q["help"], "   "))
                 who = providers.get(answers[q["lookup"]])
-                if not yes("Sign in to %s now and pick your server from a list? [Y/n]: " % who.name, True):
+                if not yes("Log in to %s now and pick your server from a list? [Y/n]: " % who.name, True):
                     continue
                 try:
                     rows, token = lookup(who.id, show)

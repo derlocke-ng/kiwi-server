@@ -1,0 +1,126 @@
+# sbom — a software bill of materials (SBOM) with every release: the list of the components a
+# release is made of, as CycloneDX JSON, attached to the GitHub Release (docs/security.md):
+#   kiwi-server-<version>.cdx.json          this tree at the release tag, with the kiwi-modules,
+#                                           kiwi-stack and kiwi-template releases it carries (VENDORED)
+#   kiwi-server-control-<version>.cdx.json  the control image of that version (amd64; arm64 has the
+#                                           same packages): its Fedora and Python packages
+# Made by Syft. It runs once the control image is pushed, as starter.yml does; the release workflow
+# makes the GitHub Release. A release that has the files already is left alone.
+name: sbom
+
+on:
+  workflow_run:
+    workflows: ["control image"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write     # the release's files
+  packages: read      # the control image
+
+concurrency:
+  group: sbom
+  cancel-in-progress: false
+
+jobs:
+  sbom:
+    # only after a push to this repository's main: the control image workflow also runs for pull
+    # requests, from forks too, and their code must never run here with the right to write
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - id: v
+        name: the version, checked before anything uses it
+        run: |
+          v=$(sed -n 's/^VERSION=//p' kiwi.manifest | head -1)
+          if ! [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::VERSION is not a version: refusing"; exit 1; fi
+          git rev-parse -q --verify "refs/tags/v$v" >/dev/null || { echo "::error::no tag v$v on main"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+      - id: has
+        name: the release, and whether it has its SBOM already
+        run: |
+          for i in $(seq 1 30); do gh release view "${{ steps.v.outputs.tag }}" >/dev/null 2>&1 && break; sleep 20; done
+          gh release view "${{ steps.v.outputs.tag }}" >/dev/null || { echo "no release ${{ steps.v.outputs.tag }}"; exit 1; }
+          if gh release view "${{ steps.v.outputs.tag }}" --json assets -q '.assets[].name' \
+                  | grep -qx "kiwi-server-${{ steps.v.outputs.version }}.cdx.json"; then
+              echo "done=1" >> "$GITHUB_OUTPUT"
+          fi
+      - id: syft
+        if: steps.has.outputs.done != '1'
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          syft-version: v1.57.2
+      - name: the tree at the release tag
+        if: steps.has.outputs.done != '1'
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+          V: ${{ steps.v.outputs.version }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          git checkout -q --detach "v$V"
+          mkdir -p "$RUNNER_TEMP/sbom"
+          out="$RUNNER_TEMP/sbom/kiwi-server-$V.cdx.json"
+          "$SYFT" scan dir:. --source-name kiwi-server --source-version "$V" \
+              --exclude './.git/**' --exclude './tests/**' --exclude './notes/**' \
+              -o "cyclonedx-json=$out"
+          # the releases of the other kiwi repositories this tree carries (VENDORED): Syft cannot see them
+          python3 - "$out" <<'PY'
+          import json, os, re, sys
+          path, owner = sys.argv[1], os.environ["OWNER"]
+          bom = json.load(open(path))
+          root = bom.get("metadata", {}).get("component", {}).get("bom-ref")
+          refs = []
+          for line in open("VENDORED"):
+              m = re.match(r"^([A-Za-z0-9._-]+)=(v?[0-9][0-9.]*)\s*$", line)
+              if not m:
+                  continue
+              name, tag = m.groups()
+              ref = f"pkg:github/{owner}/{name}@{tag}"
+              bom.setdefault("components", []).append({
+                  "bom-ref": ref, "type": "library", "name": name, "version": tag, "purl": ref,
+                  "externalReferences": [{"type": "vcs", "url": f"https://github.com/{owner}/{name}"}]})
+              refs.append(ref)
+          if root and refs:
+              deps = bom.setdefault("dependencies", [])
+              entry = next((d for d in deps if d.get("ref") == root), None)
+              if entry is None:
+                  entry = {"ref": root}
+                  deps.append(entry)
+              entry["dependsOn"] = sorted(set(entry.get("dependsOn", [])) | set(refs))
+          json.dump(bom, open(path, "w"), indent=2)
+          print(f"{len(bom.get('components', []))} components, {len(refs)} of them vendored")
+          PY
+      - name: the control image of the release
+        if: steps.has.outputs.done != '1'
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+          V: ${{ steps.v.outputs.version }}
+          SYFT_REGISTRY_AUTH_AUTHORITY: ghcr.io
+          SYFT_REGISTRY_AUTH_USERNAME: ${{ github.actor }}
+          SYFT_REGISTRY_AUTH_PASSWORD: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${{ github.repository_owner }}/kiwi-server-control:$V"
+          "$SYFT" scan "registry:$image" --platform linux/amd64 \
+              --source-name kiwi-server-control --source-version "$V" \
+              -o "cyclonedx-json=$RUNNER_TEMP/sbom/kiwi-server-control-$V.cdx.json"
+      - name: attach them to the release
+        if: steps.has.outputs.done != '1'
+        run: |
+          ls -l "$RUNNER_TEMP/sbom"
+          gh release upload "${{ steps.v.outputs.tag }}" "$RUNNER_TEMP"/sbom/*.cdx.json --clobber

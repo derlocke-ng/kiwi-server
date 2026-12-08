@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 758" role="img" aria-labelledby="s6-t s6-d">
 <title id="s6-t">A service for strangers</title>
-<desc id="s6-d">A hidden service on papaya. papaya's Tor runs in its VPN client's network, so its connections go through the WireGuard tunnel to the master sorbet and leave there, through Mullvad or from sorbet's own address. A stranger's Tor Browser and papaya's Tor meet at a relay of the Tor network. Tor hands the connection to nginx on port 8043, which answers as cloud.papaya only. The home's Internet provider sees only WireGuard to sorbet.</desc>
+<desc id="s6-d">An onion service on papaya. papaya's Tor runs in its VPN client's network, so its connections go through the WireGuard tunnel to the master sorbet and leave there, through Mullvad or from sorbet's own address. A stranger's Tor Browser and papaya's Tor meet at a relay of the Tor network. Tor hands the connection to nginx on port 8043, which answers as cloud.papaya only. The home's Internet provider sees only WireGuard to sorbet.</desc>
 <style>
 text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Cantarell,"Helvetica Neue",Arial,sans-serif;fill:#1e281b}
 .panel{fill:#fafbf7;stroke:#d3d9cd;stroke-width:1.5}
@@ -42,7 +42,7 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Ca
 <rect class="panel" x="1" y="1" width="958" height="756" rx="16"/>
 <text class="ttl" x="32" y="48">A service for strangers</text>
 <rect class="tag" x="282" y="30" width="96" height="24" rx="12"/><text class="tg" x="330" y="47" text-anchor="middle">from 2.96.0</text>
-<text class="sub" x="32" y="73">A hidden service (a Tor onion service) gives one service an address that anyone opens with Tor Browser.</text>
+<text class="sub" x="32" y="73">An onion service gives one service a Tor address that anyone opens with Tor Browser.</text>
 
 <!-- regions -->
 <rect class="reg" x="24" y="100" width="152" height="340" rx="12"/>
@@ -50,7 +50,7 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Ca
 <rect class="inet" x="192" y="100" width="164" height="340" rx="12"/>
 <text class="rl" x="208" y="124">TOR NETWORK</text>
 <rect class="hst" x="372" y="100" width="200" height="340" rx="12"/>
-<text class="rl" x="388" y="124">AT A HOSTER</text>
+<text class="rl" x="388" y="124">AT A HOSTING PROVIDER</text>
 <rect class="reg" x="620" y="100" width="316" height="340" rx="12"/>
 <text class="rl" x="636" y="124">HOME</text>
 
@@ -67,7 +67,7 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Ca
 <text class="d" x="48" y="252">Tor Browser,</text>
 <text class="c" x="48" y="272">http://….onion</text>
 
-<!-- hoster -->
+<!-- hosting provider -->
 <rect class="dv" x="392" y="132" width="160" height="38" rx="6"/>
 <text class="d" x="472" y="156" text-anchor="middle">Mullvad (optional)</text>
 <rect class="ms" x="388" y="196" width="168" height="140" rx="10"/>
@@ -145,7 +145,7 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Ca
 <text class="d" x="532" y="634">answers as cloud.papaya and nothing else of the</text>
 <text class="d" x="532" y="652">machine. The service's own login still applies.</text>
 <text class="c" x="32" y="696">kiwi-server onion ~/kiwi/fleet.yaml cloud.papaya --client anna</text>
-<text class="m" x="520" y="696">--client: only for people who have a key</text>
+<text class="m" x="520" y="696">--client: only for people who have a client authorization key</text>
 <!-- legend -->
 <line class="lgh" x1="24" y1="716" x2="936" y2="716"/>
 <path class="tun" d="M36,732 h28"/><path class="tunc" d="M36,732 h28"/>

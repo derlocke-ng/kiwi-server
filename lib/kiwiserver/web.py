@@ -1656,6 +1656,7 @@ the people who run this network to unlock it.</div>
 <td>{% if s.uptime is none %}<span class="sm">not yet</span>{% else %}<span class="badge plain {{ "ok" if s.uptime >= 99 else "warn" if s.uptime >= 90 else "bad" }}">{{ "%.2f"|format(s.uptime) if s.uptime < 100 else "100" }} %</span>{% endif %}</td>
 <td class="wide">{% if s.ms is not none %}{{ s.ms }} <span class="sm">ms</span>{% else %}<span class="sm">–</span>{% endif %}</td></tr>{% endfor %}</tbody></table>
 <p class="muted small">90 days ago on the left, today on the right: green worked all day, yellow had gaps, red was down most of the day.</p>{% endif %}
+{% if linked %}{% include "shared.html" %}{% endif %}
 {% if games %}<h2 id="games">Game servers</h2>
 <div class="scroll"><table class="tbl"><thead><tr><th>Server</th><th>Now</th><th class="wide">Where to connect</th></tr></thead><tbody>
 {% for g in games %}<tr><td><b>{{ g.title or g.name }}</b>{% if g.title %}<br><span class="sm">{{ g.name }}</span>{% endif %}</td>
@@ -1860,6 +1861,16 @@ a restart closes them again. A thief with this machine's disk gets nothing reada
 <dt>Computer</dt><dd>A computer with the Kiwi Server app that may manage the network.</dd></dl></div>
 {% endblock %}""",
 }
+
+# what each linked network shares with this one, on the status page: the rows of this network's own services
+TEMPLATES["shared.html"] = """{% for n in linked if n.services %}<h2>Shared by {{ n.network }}</h2>
+<p class="muted small">What {{ n.network }}, a linked network, shares with this one.</p>
+<table class="tbl"><thead><tr><th>Service</th><th>Now</th><th class="wide">The last 90 days</th><th>Worked</th><th class="wide">Answers in</th></tr></thead><tbody>
+{% for s in n.services %}<tr><td><b>{{ s.label }}</b>{% if s.about %}<br><span class="about">{{ s.about }}</span>{% endif %}<br><a class="sm" href="https://{{ s.site }}" rel="noopener">{{ s.site }}</a></td>
+<td>{% if s.ok is none %}<span class="badge plain">not checked here</span>{% else %}<span class="badge {{ "ok" if s.ok else "bad" }}">{{ "Up" if s.ok else "Down" }}</span>{% if s.since %}<br><span class="sm">for {{ age(now - s.since) }}</span>{% endif %}{% endif %}</td>
+<td class="wide"><div class="spark" role="img" aria-label="{{ s.label }}: each of the last 90 days">{% for b in s.bars %}<span class="{% if b.pct is none %}none{% elif b.pct >= 99.9 %}up{% elif b.pct >= 99 %}dip{% elif b.pct >= 90 %}part{% else %}down{% endif %}" style="height:{{ 100 if b.pct is none or b.pct >= 99.9 else [b.pct, 25]|max|int }}%" title="{{ b.day }}: {% if b.pct is none %}not checked{% else %}{{ "%.1f"|format(b.pct) }} % worked{% if b.ms is not none %}, {{ b.ms }} ms{% endif %}{% endif %}"></span>{% endfor %}</div></td>
+<td>{% if s.uptime is none %}<span class="sm">not yet</span>{% else %}<span class="badge plain {{ "ok" if s.uptime >= 99 else "warn" if s.uptime >= 90 else "bad" }}">{{ "%.2f"|format(s.uptime) if s.uptime < 100 else "100" }} %</span>{% endif %}</td>
+<td class="wide">{% if s.ms is not none %}{{ s.ms }} <span class="sm">ms</span>{% else %}<span class="sm">–</span>{% endif %}</td></tr>{% endfor %}</tbody></table>{% endfor %}"""
 
 
 # the fields every way of adding a device shares (addone.py): its group, with what that group may reach in
@@ -2335,6 +2346,40 @@ ANDROID_APPS = {"cloud": "com.nextcloud.client", "vault": "com.x8bit.bitwarden",
                 "authenticator": "", "git": "", "paste": ""}
 
 
+def shared_with_us(linked, hosts, state, now, cas=None):
+    """What each linked network shares with this one, in rows like this network's own services
+    (health.public): [{network, domain, ca, services: [{site, label, about, ok, since, bars, uptime, ms,
+    android}]}], one per network of `linked` (list --porcelain's). The names are what its DNS tells the
+    masters for this network's mesh (their facts' `opened`, docs/design/federation.md); only a service
+    (cloud.papaya), not a whole machine or a port, under its domain as this network reaches it. Whether it
+    works only where this network's checks know it (`state`), else None. `cas`: control.partner_cas():
+    a CA only where this network's devices may import it."""
+    from . import federation as fedmod
+    said = {}
+    for x in hosts or []:
+        for name, names in ((x.get("facts") or {}).get("opened") or {}).items():
+            if names is not None:           # None: it did not say
+                said.setdefault(name, names)
+    known = {s.get("site"): s for s in (state or {}).get("services") or []}
+    out = []
+    for n in linked or []:
+        dom, rows = str(n.get("domain") or ""), {}
+        for e in said.get(n["name"]) or []:
+            e = str(e).strip().lower()
+            if not dom or "." not in e or not all(fedmod.LABEL.fullmatch(p) for p in e.split(".")):
+                continue                    # a whole machine, a port, or not a name: nothing to open
+            site = "%s.%s" % (e, dom)
+            bars, uptime = healthmod.history(state or {}, site, now)
+            s = known.get(site) or {}
+            rows[site] = {"site": site, "label": healthmod.label(site), "about": healthmod.about(site), "ok": s.get("ok"),
+                          "since": s.get("since"), "bars": bars, "uptime": uptime,
+                          "ms": next((b["ms"] for b in reversed(bars) if b["ms"] is not None), None),
+                          "android": ANDROID_APPS.get(SITE_MODULE.get(e.split(".")[0], ""), "")}
+        out.append({"network": n["name"], "domain": dom, "ca": ((cas or {}).get(n["name"]) or {}).get("pem") or None,
+                    "services": sorted(rows.values(), key=lambda r: (r["label"], r["site"]))})
+    return out
+
+
 def ca_mark(pem):
     """The CA's mark: the first eight hex digits of its certificate's SHA-256, as an invite link ends
     with. A person compares it with what an app shows before trusting that app's network."""
@@ -2617,8 +2662,21 @@ def make_app(control: Control):
             one = {"name": machine, "state": (said or {}).get("state") or ("down" if said and not said.get("ok") else "unknown")}
             found = [g for g in found if g["machine"] == machine]
         return page("status.html", h=h, now=now, tor=tor_checks(), games=found, play_host=PLAY_HOST, one=one,
+                    linked=[] if one else linked_shares(now),
                     mark=ca_mark(control.ca_pem() or ""), stale=bool(h["checked"]) and now - h["checked"] > 45 * 60,
                     **status_frame(h, play=PLAY_HOST, games=bool(found)))
+
+    def linked_shares(now, ca=False):
+        """shared_with_us for this network: its linked networks, what the masters last heard each share,
+        and with `ca` each one's CA where this network's devices may import it."""
+        linked = (control.fleet_info() or {}).get("linked") or []
+        cas = {}
+        if linked and ca:
+            try:
+                cas = control.partner_cas()
+            except KiwiError:
+                pass
+        return shared_with_us(linked, (control.status() or {}).get("hosts"), control.health(), now, cas) if linked else []
 
     def registry(request, strangers=False, machine=""):
         """The network as a person on it uses it, as data for an app (kiwi-app's user side): its name,
@@ -2647,7 +2705,13 @@ def make_app(control: Control):
                               "uptime": x.get("uptime"), "onion": x.get("onion") or "",
                               "android": ANDROID_APPS.get(SITE_MODULE.get(x["site"].split(".", 1)[0], ""), "")}
                              for x in h["services"] if not x["site"].startswith("status.")],
-                "games": [{"name": g["name"], "title": g["title"], "address": g["address"], "state": g["state"]} for g in found]}
+                "games": [{"name": g["name"], "title": g["title"], "address": g["address"], "state": g["state"]} for g in found],
+                # what each linked network shares with this one, its services in the same fields
+                "linked": [] if strangers or one else [
+                    {"network": n["network"], "domain": n["domain"], "ca": n["ca"],
+                     "services": [{"label": x["label"], "about": x["about"], "url": "https://%s/" % x["site"], "ok": x["ok"],
+                                   "uptime": x["uptime"], "onion": "", "android": x["android"]} for x in n["services"]]}
+                    for n in linked_shares(now, ca=True)]}
 
     @app.get("/api/registry")
     def api_registry(request: Request, machine: str = ""):
@@ -4703,6 +4767,91 @@ def make_app(control: Control):
         if "module_sources" in out:
             out["module_sources"] = [{k: v for k, v in x.items() if k != "path"} for x in out["module_sources"] or []]
         return out
+
+    def step_json(m):
+        """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
+        has them: its sentences as plain text (one line per paragraph), each button as the job POST /api/jobs
+        takes for what the card's form posts to /run, or as a page to open. None: a machine with no card."""
+        name, ph, p = m["name"], m["phase"], m["provider"]
+
+        def job(action, **more):
+            return dict({"action": action, "hosts": [name]}, **more)
+        settings = {"label": "Open its settings", "href": "/hosts/%s/settings" % name}
+        setup = {"label": "Set it up", "job": job("setup", only=True)}
+        if m["address"] == "dhcp" and m["role"] != "master":       # the card's field "Its address right now"
+            setup.update(needs=["at"], ask={"at": {"label": "Its address right now", "help": "Your router gave it one; "
+                                                   "the router's page lists it under the name %s." % name}})
+        more = {}
+        if ph == "invalid":
+            title, text, acts = "Its settings are not complete", m["next"], [settings]
+        elif ph == "bare":
+            title, text, acts = "It has no job yet.", "Give it one in its settings, under Role.", [settings]
+        elif ph == "enroll" and not m["master_ready"]:
+            title, text, acts = "Its turn comes when the master is set up.", "", []
+        elif ph == "enroll":
+            title, text = "First it gets its place on your VPN.", ""
+            acts = [{"label": "Give it its place on the VPN", "job": job("setup")}]
+        elif ph == "build" and p:
+            title = "It is a rented server at %s: Kiwi Server makes its install media and installs it there by itself." % p
+            text = "Everything on that server is erased. The first time, the task shows a page of %s to sign in at." % p
+            acts = [{"label": "Install it at %s" % p, "job": job("setup"),
+                     "confirm": "Install %s at %s now? EVERYTHING ON THAT SERVER IS ERASED." % (name, p)}]
+        elif ph == "build":
+            title, text = "Next: its install media, a file of about 1 GB.", "Making it takes a few minutes."
+            acts = [{"label": "Make its install media", "job": job("build")}]
+        elif ph == "install" and m["here"]:
+            more["moves_to"] = to = "https://control.%s" % m["hostname"]
+            title = "It is the machine this page runs on: nothing is installed again."
+            text = ("Setting it up takes a few minutes; it downloads what it runs.\nThis page moves then. Like every service of "
+                    "your network it opens on your VPN only, at %s: put the phone or computer you hold on the VPN first "
+                    "(Devices), and log in there again when the machine is set up." % to)
+            acts = [{"label": "Set it up", "job": job("setup", only=True),
+                     "confirm": "Set up %s now? This page moves to %s, on your VPN." % (name, to)},
+                    {"label": "Devices", "href": "/devices"}]
+        elif ph == "install" and m["media"]:
+            more["media_mb"] = mb = int(round(m["media"] / 1048576))
+            master = m["role"] == "master"
+            title = "1. Fetch its install media (%d MB) %s" % (mb, "and upload them as an ISO at your hoster (a master at "
+                                                              "home: write them to a USB stick)." if master
+                                                              else "and write them to a USB stick.")
+            text = "\n".join([
+                "Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's keys: delete it from your "
+                "computer afterwards.",
+                "2. Start the machine from %s. It erases its disk, installs itself and %s." % (
+                    "them" if master else "the stick",
+                    "turns itself off: take the stick out and switch it on again" if m["on_done"] != "reboot" else "restarts"),
+                "3. When it is on again:"])
+            # Remove them from here: no route of the API drops them, so the machine's page, where the card has the button
+            acts = [{"label": "Fetch the install media", "href": "/hosts/%s/media" % name},
+                    {"label": "Remove them from here", "href": "/hosts/%s" % name}, setup]
+        elif ph == "install":
+            title = "Its install media are not here any more (they are kept in memory only)."
+            text = "When the machine is installed and on:"
+            acts = [setup, {"label": "Make the install media again", "job": job("build")}]     # /hosts/NAME/media/make: a build
+        else:
+            return None                             # set up, or a machine the fleet file no longer names
+        return dict({"machine": name, "role": m["role"], "standby_of": m["standby_of"], "phase": ph, "title": title,
+                     "text": text, "actions": acts, "here": m["here"]}, **({"provider": p} if p else {}), **more)
+
+    @app.get("/api/steps")
+    def api_steps(request: Request, machine: str = ""):
+        """Home's "Still to set up" (step_json, one per card), for the Kiwi app after its own first run. With
+        ?machine=NAME that machine's card as its page shows it; on one that is set up, the first install's steps
+        again ("This machine is lost or was replaced", rebuild.html), marked `rebuild`. Only reads, as /api/machines."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        ms = machines()[0]
+        if not machine:
+            return {"steps": [s for s in map(step_json, ms) if s]}
+        name = machine.strip().lower()
+        m = next((x for x in ms if x["name"] == name), None)
+        if m is None:
+            return JSONResponse({"error": "there is no machine called %s" % name}, status_code=404)
+        if m["phase"] == "applied":
+            again = dict(m, phase="build" if m["provider"] or not m["media"] else "install")
+            return {"steps": [dict(step_json(again), rebuild=True)]}
+        s = step_json(m)
+        return {"steps": [s] if s else []}
 
     @app.get("/api/hosts/{name}/firmware")
     @app.get("/api/v1/hosts/{name}/firmware")

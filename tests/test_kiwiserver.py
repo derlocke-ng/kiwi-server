@@ -10274,7 +10274,7 @@ class TestManage(Base):
             self.assertEqual(rc, 0, err)
             self.assertIn("== sh3 (core@sh3.kiwi)", out)
             self.assertIn("   uptime: up 3 days", out)
-            self.assertIn("   ! Web addresses (nginx): kn-nginx is not running (inactive)", out)     # named under its part
+            self.assertIn("   ! Reverse proxy (nginx): kn-nginx is not running (inactive)", out)     # named under its part
         # a role script that fails is reported, not swallowed
         with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "run_stream", lambda *a, **k: 7):
             rc, out, err = self.run_cli("apply", f.path, "sh3")
@@ -12433,6 +12433,39 @@ class TestOpened(unittest.TestCase):
         self.assertIn("_kiwi-share.$pd", facts.PROBE)                 # asked through the master's own DNS, over the link
         self.assertIn("_kiwi-master.$pd", facts.PROBE)
 
+    def test_what_a_linked_network_shares_comes_in_rows_like_our_own(self):
+        """web.shared_with_us: per linked network the services its DNS says it shares with this one, under the
+        name they have here; whether one works only where this network's own checks know it."""
+        from kiwiserver import facts, web
+        now = time.time()
+        said = facts.parse("opened=kiwi2 cloud.papaya lychee papaya:22 vault.papaya Evil.com/x <b> a..b \n"
+                           "opened=gate-b git.damson \nopened=quiet \nopened=stranger cloud.fig \n")
+        hosts = [{"host": "sorbet", "facts": said}, {"host": "papaya", "facts": {}}]
+        linked = [{"name": "kiwi2", "domain": "internal", "reach": ["photos.lime"]},
+                  {"name": "gate-b", "domain": "gate-b.home", "reach": []},           # translated: its name here
+                  {"name": "quiet", "domain": "quiet", "reach": ["lime"]}]
+        today = time.strftime("%Y-%m-%d", time.localtime(now))
+        state = {"services": [{"site": "vault.papaya.internal", "ok": True, "since": now - 600}],
+                 "days": {"vault.papaya.internal": {today: [4, 3, 400, 3]}}}
+        cas = {"kiwi2": {"offered": True, "pem": "PEM-KIWI2"}, "gate-b": {"offered": False, "pem": ""}}
+        out = web.shared_with_us(linked, hosts, state, now, cas)
+        self.assertEqual([n["network"] for n in out], ["kiwi2", "gate-b", "quiet"])
+        k2, gate, quiet = out
+        self.assertEqual([s["site"] for s in k2["services"]], ["cloud.papaya.internal", "vault.papaya.internal"])
+        files, vault = k2["services"]
+        self.assertEqual((files["label"], files["android"], files["ok"], files["uptime"], files["ms"]),
+                         ("Files (Nextcloud)", "com.nextcloud.client", None, None, None))       # not checked here
+        self.assertEqual((vault["label"], vault["ok"], vault["uptime"], vault["ms"]), ("Passwords (Vaultwarden)", True, 75.0, 133))
+        self.assertTrue(files["about"])
+        self.assertEqual((k2["domain"], k2["ca"]), ("internal", "PEM-KIWI2"))
+        self.assertEqual(([s["site"] for s in gate["services"]], gate["services"][0]["label"], gate["ca"]),
+                         (["git.damson.gate-b.home"], "Git (Forgejo)", None))                    # its CA not offered
+        self.assertEqual((quiet["services"], quiet["ca"]), ([], None))                           # it did not say
+        text = json.dumps(out)
+        for never in ("stranger", "cloud.fig", "photos.lime", "lychee.internal", "evil", "<b>"):   # ours to them, unlinked, bad names
+            self.assertNotIn(never, text)
+        self.assertEqual(web.shared_with_us([], hosts, state, now, cas), [])
+
 
 class TestPicture(unittest.TestCase):
     """Where things stand in the picture of the network (picture.layout): the page and the app draw it."""
@@ -13232,30 +13265,30 @@ class TestLogins(Base):
         self.assertEqual([x["module"] for x in hosts["lab"]["logins"]], ["console"])   # a bare machine: its screen only
         rows = {n: [(x["module"], x["label"], x["address"], x["user"]) for x in h["logins"] if x["module"] != "console"]
                 for n, h in hosts.items()}
-        self.assertEqual(rows["gate"], [("vpn-server", "VPN devices (wg-easy)", "https://wg.gate.kiwi", ""),
-                                        ("dns", "Ad blocker (Pi-hole)", "https://pihole.gate.kiwi/admin", "")])
-        self.assertEqual(rows["m1"], [("dns", "Ad blocker (Pi-hole)", "https://pihole.m1.kiwi/admin", ""),
+        self.assertEqual(rows["gate"], [("vpn-server", "VPN server (wg-easy)", "https://wg.gate.kiwi", ""),
+                                        ("dns", "DNS server (Pi-hole)", "https://pihole.gate.kiwi/admin", "")])
+        self.assertEqual(rows["m1"], [("dns", "DNS server (Pi-hole)", "https://pihole.m1.kiwi/admin", ""),
                                       ("downloader", "Downloads (Transmission)", "https://dl.m1.kiwi", "user"),
                                       ("downloader", "Downloads (JDownloader)", "https://jd.m1.kiwi", "user"),
-                                      ("portainer", "Containers (Portainer)", "https://portainer.m1.kiwi", "admin"),
+                                      ("portainer", "Portainer", "https://portainer.m1.kiwi", "admin"),
                                       ("sftp", "File transfer (SFTP)", "sftp://m1.kiwi:2224", "user")])
         self.assertEqual(rows["sh3"], [("cloud", "Files (Nextcloud)", "https://cloud.sh3.kiwi", "admin"),
                                        ("vault", "Passwords (Vaultwarden)", "https://vault.sh3.kiwi", ""),
-                                       ("portainer", "Containers (Portainer)", "https://portainer.sh3.kiwi", "admin")])
+                                       ("portainer", "Portainer", "https://portainer.sh3.kiwi", "admin")])
         # the passwords are the ones the machines' settings resolve to, written down or from the seed
         want = {n: self.settings(f.path, n) for n in ("gate", "m1", "sh3")}
         got = {n: {x["label"]: x["password"] for x in h["logins"] if x["module"] != "console"} for n, h in hosts.items()}
-        self.assertEqual(got["gate"], {"VPN devices (wg-easy)": want["gate"]["vpn-server"]["wg_password"],
-                                       "Ad blocker (Pi-hole)": want["gate"]["dns"]["pihole_password"]})
-        self.assertEqual(got["m1"], {"Ad blocker (Pi-hole)": want["m1"]["dns"]["pihole_password"],
+        self.assertEqual(got["gate"], {"VPN server (wg-easy)": want["gate"]["vpn-server"]["wg_password"],
+                                       "DNS server (Pi-hole)": want["gate"]["dns"]["pihole_password"]})
+        self.assertEqual(got["m1"], {"DNS server (Pi-hole)": want["m1"]["dns"]["pihole_password"],
                                      "Downloads (Transmission)": want["m1"]["downloader"]["transmission_password"],
                                      "Downloads (JDownloader)": want["m1"]["downloader"]["transmission_password"],
-                                     "Containers (Portainer)": want["m1"]["portainer"]["admin_password"],
+                                     "Portainer": want["m1"]["portainer"]["admin_password"],
                                      "File transfer (SFTP)": want["m1"]["sftp"]["sftp_password"]})
         self.assertEqual(got["sh3"], {"Files (Nextcloud)": want["sh3"]["cloud"]["admin_password"], "Passwords (Vaultwarden)": "",
-                                      "Containers (Portainer)": want["sh3"]["portainer"]["admin_password"]})
+                                      "Portainer": want["sh3"]["portainer"]["admin_password"]})
         self.assertEqual(len(got["sh3"]["Files (Nextcloud)"]), 32)       # generated
-        self.assertNotEqual(got["sh3"]["Containers (Portainer)"], got["m1"]["Containers (Portainer)"])
+        self.assertNotEqual(got["sh3"]["Portainer"], got["m1"]["Portainer"])
         for h in hosts.values():
             for x in h["logins"]:
                 self.assertEqual(sorted(x), ["address", "has_password", "label", "module", "note", "password", "user"])
@@ -13298,7 +13331,7 @@ class TestLogins(Base):
         self.assertEqual(row.split(), ["Downloads", "(Transmission)", "https://dl.m1.kiwi", "user", "t"])
         self.assertEqual((row.index("https://"), row.index(" user ") + 1, row.rindex("t")),
                          (head.index("ADDRESS"), head.index("USER NAME"), head.index("PASSWORD")))          # in columns
-        pihole = next(i for i, x in enumerate(lines[at:]) if "Ad blocker (Pi-hole)" in x) + at
+        pihole = next(i for i, x in enumerate(lines[at:]) if "DNS server (Pi-hole)" in x) + at
         self.assertEqual(lines[pihole].split()[-2:], ["-", "p"])                                          # no user name
         self.assertEqual(lines[pihole + 1].strip(), "Pi-hole asks for the password only.")
         vault = next(x for x in lines if "Passwords (Vaultwarden)" in x)
@@ -13328,7 +13361,7 @@ class TestLogins(Base):
                           if x["module"] != "console"], [
             ("Files (Nextcloud)", "https://cloud.sh3.kiwi", "admin", True),
             ("Passwords (Vaultwarden)", "https://vault.sh3.kiwi", "", False),
-            ("Containers (Portainer)", "https://portainer.sh3.kiwi", "admin", True)])
+            ("Portainer", "https://portainer.sh3.kiwi", "admin", True)])
         self.assertEqual([x["module"] for x in hosts["lab"]["logins"]], ["console"])
         for h in hosts.values():
             for x in h["logins"]:
@@ -15697,6 +15730,56 @@ class TestWeb(WebBase):
         self.assertIn("It does not answer at cloud.papaya.home", body)
         self.assertIn('href="/status">What everyone sees: the status page</a>', body)
         self.assertIn("Send a test message", self.ask("/settings")[1])
+
+    def test_what_a_linked_network_shares_is_in_the_registry_and_on_the_status_page(self):
+        """The owner, 8 Dec 2026: services a linked network shares with us show in Kiwi like our own, under
+        its name. The names come from what its DNS told our master; its CA only where our devices may import it."""
+        now = time.time()
+        os.makedirs(self.c.dir, exist_ok=True)
+        util.write_text(self.c.health_file, json.dumps({"checked": now - 60, "machines": {"on": 1, "of": 1}, "services": [
+            {"site": "cloud.papaya.kiwi", "label": "Files (Nextcloud)", "host": "papaya", "admin": False, "ok": True,
+             "since": now - 600}]}))
+        self.assertEqual(json.loads(self.ask("/api/registry")[1])["linked"], [])     # locked: no linked network known
+        self.ask("/login", {"password": self.PW})
+        self.wait_look()
+        here = os.path.dirname(self.f.path)
+        pems = {}
+        for name, limit in (("kiwi2", ["internal"]), ("wide", [])):     # wide's CA could sign any name
+            _k, pem = certs.ensure_ca(os.path.join(self.tmp, "ca-" + name), name_constraints=limit)
+            pems[name] = util.read_text(pem)
+        write(os.path.join(here, "federation.yaml"), yaml.safe_dump({
+            "kiwi2": {"endpoint": "198.51.100.9", "public_key": "cGFydG5lci1wdWJsaWMta2V5LW5vdC1yZWFsLTAwMDA9",
+                      "mesh": "10.10.0.0/16", "domain": "internal", "share": ["vault.papaya"], "ca": pems["kiwi2"]},
+            "wide": {"endpoint": "198.51.100.10", "public_key": "d2lkZS1wdWJsaWMta2V5LW5vdC1yZWFsLTAwMDAwMDA9",
+                     "mesh": "10.11.0.0/16", "domain": "wide", "ca": pems["wide"]}}))
+        util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"domain": "kiwi", "hosts": [
+            {"name": "papaya", "hostname": "papaya.kiwi", "role": "node", "modules": [], "sites": ["cloud.papaya.kiwi"], "phase": "applied"}],
+            "linked": [{"name": "kiwi2", "mesh": "10.10.0.0/16", "domain": "internal", "reach": ["vault.papaya"]},
+                       {"name": "wide", "mesh": "10.11.0.0/16", "domain": "wide", "reach": []}]}))
+        util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": now, "hosts": [
+            {"host": "sorbet", "state": "ok", "facts": {"opened": {"kiwi2": ["cloud.papaya", "lychee", "papaya:22"], "wide": [],
+                                                                   "stranger": ["git.fig"]}}},
+            {"host": "papaya", "state": "ok", "facts": {}}]}))
+        reg = json.loads(self.ask("/api/registry")[1])
+        self.assertEqual([n["network"] for n in reg["linked"]], ["kiwi2", "wide"])
+        k2, wide = reg["linked"]
+        self.assertEqual(k2["services"], [{"label": "Files (Nextcloud)", "about": "Your files, calendars and contacts, on every device",
+                                           "url": "https://cloud.papaya.internal/", "ok": None, "uptime": None, "onion": "",
+                                           "android": "com.nextcloud.client"}])     # not the machine, the port, or what we share
+        self.assertEqual(set(k2["services"][0]), set(reg["services"][0]))           # the fields of our own
+        self.assertEqual((k2["domain"], k2["ca"]), ("internal", pems["kiwi2"]))     # its own CA, limited to .internal
+        self.assertEqual((wide["services"], wide["ca"]), ([], None))                # shares nothing; its CA is not offered
+        self.assertNotIn("stranger", json.dumps(reg))
+        self.assertEqual(json.loads(self.ask("/api/v1/registry")[1])["linked"], reg["linked"])
+        self.assertEqual(json.loads(self.ask("/api/registry?machine=papaya")[1])["linked"], [])
+        self.assertEqual(json.loads(self.ask("/api/registry/public")[1])["linked"], [])
+        body = self.ask("/status")[1]
+        for words in ("Shared by kiwi2", "What kiwi2, a linked network, shares with this one.", "https://cloud.papaya.internal",
+                      "not checked here"):
+            self.assertIn(words, body)
+        self.assertNotIn("Shared by wide", body)
+        for path in ("/status?machine=papaya", "/status/public"):
+            self.assertNotIn("Shared by", self.ask(path)[1])
 
     def test_the_documents_for_audits_are_a_zip_from_settings(self):
         """Settings for every machine, "Documents for audits": a language and Download give a zip of
@@ -19290,8 +19373,8 @@ class TestFirstRunPage(StoreBase):
         status, body, _ = self.ask("/hosts/%s?tab=services" % master, cookie=cookie)
         self.assertEqual(status, 200)
         self.assertIn('<h2 id="logins" style="scroll-margin-top:64px">Logins</h2>', body)
-        self.assertIn('<a href="https://wg.%s" target="_blank" rel="noopener">VPN devices (wg-easy)</a>' % host.hostname, body)
-        self.assertIn('<a href="https://pihole.%s/admin" target="_blank" rel="noopener">Ad blocker (Pi-hole)</a>' % host.hostname, body)
+        self.assertIn('<a href="https://wg.%s" target="_blank" rel="noopener">VPN server (wg-easy)</a>' % host.hostname, body)
+        self.assertIn('<a href="https://pihole.%s/admin" target="_blank" rel="noopener">DNS server (Pi-hole)</a>' % host.hostname, body)
         self.assertEqual(body.count(">Show password</button>"), 2)
         self.assertIn("/logins", body)                                          # where the button asks
         for secret in (wg, pihole):
@@ -19310,8 +19393,8 @@ class TestFirstRunPage(StoreBase):
         answer = json.loads(said)
         self.assertEqual(answer["host"], master)
         self.assertEqual([(x["label"], x["address"], x["user"], x["password"]) for x in answer["logins"]], [
-            ("VPN devices (wg-easy)", "https://wg." + host.hostname, "", wg),
-            ("Ad blocker (Pi-hole)", "https://pihole.%s/admin" % host.hostname, "", pihole)])
+            ("VPN server (wg-easy)", "https://wg." + host.hostname, "", wg),
+            ("DNS server (Pi-hole)", "https://pihole.%s/admin" % host.hostname, "", pihole)])
         # the audit says that they were shown, and of which machine: nothing else
         last = self.c.audit_tail(1)[0]
         self.assertEqual(sorted(last), ["hosts", "time", "user", "what"])
@@ -21034,8 +21117,8 @@ class TestFirstRunPage(StoreBase):
         util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time(), "hosts": [
             {"host": node, "ok": True, "state": "ok", "notes": ["certificates good for 60 days"], "facts": {}, "problems": []}]}))
         body = self.ask("/hosts/%s" % node, cookie=cookie)[1]
-        self.assertRegex(body, r'<dt>Parts</dt><dd><span class="pcs"><span class="part" title="VPN connection">vpn-client</span>')
-        self.assertNotIn("VPN connection vpn-client", re.sub(r"<[^>]+>", "", body))
+        self.assertRegex(body, r'<dt>Parts</dt><dd><span class="pcs"><span class="part" title="VPN client \(gluetun\)">vpn-client</span>')
+        self.assertNotIn("VPN client (gluetun) vpn-client", re.sub(r"<[^>]+>", "", body))
 
     def test_a_problem_shows_what_to_do_as_buttons_and_links(self):
         cookie, _csrf = self.made()

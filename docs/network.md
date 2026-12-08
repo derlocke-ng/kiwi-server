@@ -89,8 +89,9 @@ choose the provider's servers.
 Riseup gives anyone a client certificate for its OpenVPN servers, with no account
 and nothing to type. The computer that applies fetches one from riseup.net into
 the fleet's secrets (`secrets/riseup/<machine>.ovpn`, sealed with the other keys)
-and renews it when fewer than ten days are left of its five weeks; the control
-node looks every six hours and applies the machine whose certificate runs out. It picks the first of Riseup's servers that answers, in the
+and renews it when fewer than ten days are left of its five weeks (one that lives
+shorter: in the last third of its life); the control node looks every six hours and applies
+the machine whose certificate runs out, or was renewed after its last apply. It picks the first of Riseup's servers that answers, in the
 city of `server_cities` when one is given. A node without a master can use it as
 its exit too (`vpn: false`). Without a `vpn-client` block the master is its
 own exit. A second network can be the exit too

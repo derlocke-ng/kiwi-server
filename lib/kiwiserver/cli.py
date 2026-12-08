@@ -1,6 +1,7 @@
 """The command line. bin/kiwi-server execs this; kiwi-server-gui calls it
 with --porcelain and parses JSON, so the CLI stays the single source of truth."""
 import argparse
+import base64
 import copy
 import calendar
 import concurrent.futures
@@ -973,7 +974,7 @@ class Renderer:
                                      key=machineagent.key(self.fleet, host))
         made = piecesmod.make(host, role, b, VERSION, self.ms, whole)
         made["parts"] = dict(b.service_modules)     # container -> the part it is of: what the page names
-        made["print"], made["system"] = _fingerprint(full), _system_print(full)
+        made["print"], made["system"], made["data"] = _fingerprint(full), _system_print(full), _data_note(full)
         return made
 
     def write_stack(self, o, bundle, host, role):
@@ -1498,7 +1499,7 @@ def cmd_remove(args):
     if aside:
         store.Store.for_fleet(fleet.path).sync()                # into secrets.age at once
     def forget(state):
-        for key in ("applied", "backup_clients", "rendered", "rendered_system", "hold", "hold_parts", "off", "installed_media"):
+        for key in ("applied", "backup_clients", "rendered", "rendered_system", "rendered_data", "hold", "hold_parts", "off", "installed_media"):
             (state.get(key) or {}).pop(name, None)
     try:
         change_state(fleet, forget)
@@ -1627,10 +1628,12 @@ def cmd_list(args):
             c = (h.module_settings or {}).get("control") or {}
             if "control" in (h.modules or []) and c.get("play_page") and not play:
                 play = {"host": h.name, "site": c.get("play_hostname") or "play." + h.hostname, "group": c.get("play_group") or "games"}
+        changed, newer = since_apply(fleet, roles, r)
         print(json.dumps({"fleet": fleet.path, "output_dir": out_dir, "domain": domain, "mesh": mesh,
                           "default_group": default_group, "play": play,
-                          # machines with changes not applied yet (their role script is another now)
-                          "changed": changed_since_apply(fleet, roles, r),
+                          # machines with changes not applied yet (what the network says for them is another now),
+                          # and the ones this release has only newer steps for (Update everything brings them)
+                          "changed": changed, "newer_release": newer,
                           # the modules' own names of their pages, and the modules that sign people in
                           # with the network's accounts beyond the built-in ones (module.yaml)
                           "pages": {k: v for m in r.ms.modules.values() for k, v in (getattr(m, "pages", None) or {}).items()},
@@ -1980,6 +1983,62 @@ def _fingerprint(script):
                                                      text).encode()).hexdigest()
 
 
+# what render_script puts around kiwi-server's own code: the library, the role's steps and the steps it adds
+# itself come between the first two marks; the data disks' lines between the second pair; the wrapper that
+# runs the role, the post script and the end after the last
+_LIB_MARK = "\n# ---- common library (roles/common/lib.sh) "
+_RUN_MARK = "\nks_role_apply() {\n    ks_watchdog\n    ks_journal_days\n"
+_MOUNT_DATA = re.compile(r"^    done <<'KS_MOUNTS'\n(.*?)^KS_MOUNTS$", re.M | re.S)
+_TOOL_LINES = re.compile(r"^KS_FILES\[kiwi-stack(?:-lib)?\]=.*$\n?", re.M)       # kiwi-stack and its library
+_FILE_LINES = re.compile(r"^(KS_FILES\[[^\]]+\]=')([A-Za-z0-9+/=]*)'$", re.M)
+
+
+def _control_tag(text):
+    """The control page's image named by this release or by its major tag (Renderer.bundle): the same
+    image, the control node's own update names it by the one, every other apply by the other."""
+    repo, major = CONTROL_IMAGE_MAJOR.rsplit(":", 1)
+    tag = re.compile(r"(%s):(?:%s|%s)(?![0-9A-Za-z.])" % (re.escape(repo.rsplit("/", 1)[-1]), re.escape(VERSION), re.escape(major)))
+
+    def file(m):
+        try:
+            raw = base64.b64decode(m.group(2), validate=True).decode()
+        except (ValueError, UnicodeDecodeError):
+            return m.group(0)
+        if repo.rsplit("/", 1)[-1] + ":" not in raw:
+            return m.group(0)
+        return m.group(1) + tag.sub(r"\1:<release>", raw) + "'"
+    return tag.sub(r"\1:<release>", _FILE_LINES.sub(file, text))
+
+
+def _data_print(script):
+    """What the network says for a machine, without what kiwi-server brings itself: its role script's
+    settings and files and its data disks and post script, without the version, kiwi-stack and its
+    library, the role's steps, the steps kiwi-server adds and the control page's image tag of this release.
+    The same, and the script is another: a newer release alone made it so ("d1:"). A script of another
+    shape counts whole."""
+    text = script.decode(errors="replace") if isinstance(script, bytes) else script
+    at = text.find(_LIB_MARK)
+    end = text.find(_RUN_MARK, at) if at >= 0 else -1
+    if end >= 0:
+        disks = _MOUNT_DATA.search(text, at, end)
+        text = _TOOL_LINES.sub("", text[:at]) + "\n" + (disks.group(1) if disks else "") + text[end:]
+    text = _VERSION_LINES.sub(lambda m: (m.group(1) or "") + (m.group(2) or "") + (m.group(3) or ""), text)
+    return "d1:" + hashlib.sha256(_control_tag(text).encode()).hexdigest()
+
+
+def _data_note(script):
+    """The data print as the network remembers it after an apply: with the start of the script's own
+    fingerprint, so that it counts only beside the fingerprint it was taken with (an older release that
+    applies notes the one and not the other)."""
+    return "%s/%s" % (_data_print(script), _fingerprint(script)[3:19])
+
+
+def _told_data(told, note):
+    """The data print of a note (_data_note) taken with this fingerprint, else ""."""
+    data, _sl, of = str(note or "").partition("/")
+    return data if of and str(told or "").startswith("v2:") and told[3:19] == of else ""
+
+
 def _same_as_told(script, told):
     """The fingerprint told after the last apply, and the one of this script: the same? One told
     before "v2:" holds the version that made it: the script with that version in its place."""
@@ -2021,14 +2080,19 @@ def stack_only(fleet, name, script):
 
 def record_rendered(fleet, name, script):
     """What a machine got with its last apply, as a fingerprint of its role script (the same
-    settings render the same script, byte for byte), and of the script without the stack's lines."""
+    settings render the same script, byte for byte), of the script without the stack's lines, and
+    of what the network says in it (_data_print)."""
     def note(state):
         state.setdefault("rendered", {})[name] = _fingerprint(script)
         state.setdefault("rendered_system", {})[name] = _system_print(script)
+        state.setdefault("rendered_data", {})[name] = _data_note(script)
     try:
         change_state(fleet, note)
     except OSError:
         pass
+
+
+RENDERED_NOTES = ("applied", "rendered", "rendered_system", "rendered_data")     # what an apply notes: no input of a render
 
 
 def inputs_key(fleet, ms, hosts=True):
@@ -2059,7 +2123,7 @@ def inputs_key(fleet, ms, hosts=True):
                 continue
             with open(os.path.join(folder, f), "rb") as fh:
                 put("file", f, hashlib.sha256(fh.read()).hexdigest())
-    put("state", json.dumps({k: v for k, v in fleet_state(fleet).items() if k not in ("applied", "rendered", "rendered_system")}, sort_keys=True))
+    put("state", json.dumps({k: v for k, v in fleet_state(fleet).items() if k not in RENDERED_NOTES}, sort_keys=True))
     tree("secrets", os.environ.get("KIWI_SECRETS_DIR") or fleet.resolve_path("secrets"))
     tree("roles", rolesmod.roles_dir())
     for name, path in sorted({(m.name, m.dir) for m in ms.modules.values()}):
@@ -2144,10 +2208,22 @@ def refuse_names_left_out(fleet, r, hosts):
 
 
 def changed_since_apply(fleet, roles, r, skip=()):
-    """Machines whose role script is another now than the one their last apply sent: a setting of
-    theirs changed, or one elsewhere that reaches them (a new name the DNS machines must know, a
-    public name the master hands on, a new client of a backup server). A machine this computer
-    never applied with this release is not judged.
+    """Machines whose role script is another now than the one their last apply sent, in what the
+    network says for them: a setting of theirs changed, or one elsewhere that reaches them (a new name
+    the DNS machines must know, a public name the master hands on, a new client of a backup server).
+    A newer release alone is not such a change (since_apply). A machine this computer never applied
+    is not judged."""
+    return since_apply(fleet, roles, r, skip)[0]
+
+
+def since_apply(fleet, roles, r, skip=()):
+    """(changed, newer) since each machine's last apply. `changed`: what the network says for it is
+    another now (changed_since_apply). `newer`: only kiwi-server's own part is another (its library,
+    kiwi-stack, the role's steps, the control page's image of this release): this release has newer
+    steps for it, which an apply brings and Update everything brings to every machine. Both were one
+    list until 8 Dec 2026, and every release listed every machine as having changes not applied yet
+    (the owner: "IS THERE STH TO APPLY?"). A machine last applied by an older release has no
+    fingerprint of its data: any difference counts as a change until its next apply.
 
     A machine is rendered again only when what its script is made from changed (the owner, 20 Nov
     2026: "why all machines, and not just what changed?!"): its fingerprint (host_print) holds what
@@ -2155,7 +2231,8 @@ def changed_since_apply(fleet, roles, r, skip=()):
     parts (reach.py). Kept beside the output for an hour at most (rendering also renews what runs
     out). A render that changed what scripts are made from (a new certificate) has every machine
     judged once more. KIWI_RENDER_ALWAYS=1 renders every time, as before."""
-    told = fleet_state(fleet).get("rendered") or {}
+    st = fleet_state(fleet)
+    told, told_data = st.get("rendered") or {}, st.get("rendered_data") or {}
     always = os.environ.get("KIWI_RENDER_ALWAYS") == "1"
     state = None
     if not always:
@@ -2168,52 +2245,61 @@ def changed_since_apply(fleet, roles, r, skip=()):
     if not always:
         try:
             got = json.loads(util.read_text(_judged_path(r)))
-            memo = (got.get("hosts") or {}) if got.get("v") == 2 else {}
+            memo = (got.get("hosts") or {}) if got.get("v") == 3 else {}
         except (OSError, ValueError, AttributeError):
             memo = {}
 
+    def verdict(name, same, data):
+        """None: as applied; "newer": kiwi-server's own part only; "changed"."""
+        if same:
+            return None
+        was = _told_data(told[name], told_data.get(name))
+        return "newer" if was and was == data else "changed"
+
     def judge(state, memo):
-        out, kept, dirty = [], {}, False
+        out, newer, kept, dirty = [], [], {}, False
         shared, pre = state if state else (None, {})
         for h in fleet.hosts.values():
             if h.name in skip or h.name not in told or h.role not in roles or h.validate(roles):
                 continue
             m = memo.get(h.name) or {}
             reads = {tuple(x) for x in m.get("reads") or []}
-            if (shared and told[h.name].startswith("v2:") and m.get("print")
+            if (shared and told[h.name].startswith("v2:") and m.get("print") and m.get("data")
                     and 0 <= time.time() - (m.get("time") or 0) < KEPT_FOR       # each rendered within the hour
                     and m.get("key") == host_print(pre, h.name, shared, reads)):
                 kept[h.name] = m
-                if m["print"] != told[h.name]:
-                    out.append(h.name)
-                continue
-            try:
-                script, _b = r.script(h)
-            except KiwiError:
-                continue
-            reads = r.reads.get(h.name) or set()
-            kept[h.name], dirty = {"print": _fingerprint(script), "reads": sorted(reads), "time": int(time.time()),
-                                   "key": host_print(pre, h.name, shared, reads) if shared else ""}, True
-            if not _same_as_told(script, told[h.name]):
+                said = verdict(h.name, m["print"] == told[h.name], m["data"])
+            else:
+                try:
+                    script, _b = r.script(h)
+                except KiwiError:
+                    continue
+                reads = r.reads.get(h.name) or set()
+                kept[h.name], dirty = {"print": _fingerprint(script), "data": _data_print(script), "reads": sorted(reads),
+                                       "time": int(time.time()), "key": host_print(pre, h.name, shared, reads) if shared else ""}, True
+                said = verdict(h.name, _same_as_told(script, told[h.name]), kept[h.name]["data"])
+            if said == "changed":
                 out.append(h.name)
-        return out, kept, dirty
+            elif said == "newer":
+                newer.append(h.name)
+        return out, newer, kept, dirty
 
-    out, kept, dirty = judge(state, memo)
+    out, newer, kept, dirty = judge(state, memo)
     if dirty and state:
         try:
             after = _inputs_now(fleet, roles, r)
         except (KiwiError, OSError, ValueError, TypeError):
             after = None
         if after != state:          # a render changed what the scripts are made from: once more, on that
-            out, kept, dirty = judge(after, kept) if after else (out, {}, False)
+            out, newer, kept, dirty = judge(after, kept) if after else (out, newer, {}, False)
             state = after
         if state and kept:
             try:
                 os.makedirs(r.out_dir, exist_ok=True)
-                util.write_text(_judged_path(r), json.dumps({"v": 2, "hosts": kept}, sort_keys=True), 0o600)
+                util.write_text(_judged_path(r), json.dumps({"v": 3, "hosts": kept}, sort_keys=True), 0o600)
             except OSError:
                 pass
-    return out
+    return out, newer
 
 
 shown_path, typed_path = util.shown_path, util.typed_path     # what most of kiwi-server calls them by

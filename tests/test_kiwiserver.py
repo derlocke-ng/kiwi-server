@@ -4146,6 +4146,124 @@ class TestSetup(Base):
         self.assertIn(node, got[0])
         self.assertGreater(len(got[0]), 1)
 
+    def made_up(self):
+        """The made-up network of these tests with its machines' places on the VPN: the fleet file."""
+        answers = os.path.join(self.tmp, "answers.json")
+        write(answers, json.dumps(self.ANSWERS))
+        dest = os.path.join(self.tmp, "fleet.yaml")
+        self.assertEqual(self.run_cli("init", dest, "--answers", answers, "--no-store")[0], 0)
+        wg = ("[Interface]\nPrivateKey = dGVzdC1wcml2YXRlLWtleS1ub3QtcmVhbC0wMDAwMDAwMDAwMDA=\nAddress = 10.8.0.%d/24\n"
+              "DNS = 10.8.0.1\n\n[Peer]\nPublicKey = dGVzdC1zZXJ2ZXItcHVibGljLWtleS1ub3QtcmVhbC0wMDAwMDA=\n"
+              "AllowedIPs = 0.0.0.0/0\nEndpoint = 203.0.113.7:51820\n")
+        for i, h in enumerate(config.Fleet.load(dest).hosts.values()):
+            write(os.path.join(self.tmp, "secrets", "%s.conf" % h.hostname), wg % (20 + i))
+        return dest
+
+    def since(self, dest, roles, updating=False):
+        """(changed, a newer release only) of the network as `list --porcelain` says them."""
+        fleet = config.Fleet.load(dest)
+        r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out"), None, cli.modset(fleet))
+        r.updating = updating
+        changed, newer = cli.since_apply(fleet, roles, r)
+        self.assertEqual(sorted(cli.changed_since_apply(fleet, roles, r)), sorted(changed))      # the same list
+        return sorted(changed), sorted(newer)
+
+    def applied(self, dest, roles, names=None, updating=False):
+        """Each machine (or those named) as an apply leaves it: what it was sent, remembered."""
+        fleet = config.Fleet.load(dest)
+        r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out"), None, cli.modset(fleet))
+        r.updating = updating
+        for h in fleet.hosts.values():
+            if h.role in roles and not h.validate(roles) and (names is None or h.name in names):
+                cli.record_rendered(fleet, h.name, r.script(h)[0])
+        return sorted(h.name for h in fleet.hosts.values() if h.role in roles and not h.validate(roles))
+
+    @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
+    def test_a_newer_release_alone_is_not_a_change_not_applied_yet(self):
+        """The owner, 8 Dec 2026: "WHY ALWAYS APPLY? IS THERE STH TO APPLY?". A release with a new role
+        library, kiwi-stack and role steps made every machine's script another: every machine was listed
+        as having changes not applied yet, and `plan` said "nothing changes". Now such a machine is one a
+        newer release has steps for (Update everything brings them), and only what the network says for a
+        machine is a change. A setting changed in the same release still is one."""
+        dest = self.made_up()
+        roles = rolesmod.discover()
+        names = self.applied(dest, roles)
+        self.assertEqual(self.since(dest, roles), ([], []))
+        newer = os.path.join(self.tmp, "roles-newer")           # the next release: its library, kiwi-stack and steps
+        shutil.copytree(rolesmod.roles_dir(), newer)
+        for rel in ("common/lib.sh", "common/kiwi-stack", "node/apply.sh", "master/apply.sh"):
+            with open(os.path.join(newer, rel), "a") as f:
+                f.write("\n# a step of the next release\nks_next_release_step() { :; }\n")
+        os.environ["KIWI_SERVER_ROLES"] = newer
+        try:
+            with mock.patch.object(cli, "VERSION", "2.999.0"):
+                self.assertEqual(self.since(dest, roles), ([], names))
+                self.assertEqual(self.since(dest, roles), ([], names))          # judged again from what was kept: the same
+                data = yaml.safe_load(util.read_text(dest))             # and a setting of one machine in that release
+                data["hosts"]["quince"].setdefault("node", {}).setdefault("portainer", {})["image"] = "portainer/portainer-ce:2.0"
+                write(dest, yaml.safe_dump(data, sort_keys=False))
+                self.assertEqual(self.since(dest, roles), (["quince"], [n for n in names if n != "quince"]))
+                self.applied(dest, roles, ["quince"])                   # quince applied with it
+                self.assertEqual(self.since(dest, roles), ([], [n for n in names if n != "quince"]))
+        finally:
+            del os.environ["KIWI_SERVER_ROLES"]
+
+    @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
+    def test_the_control_node_after_its_own_update_has_nothing_to_apply(self):
+        """Update everything has the control node's own machine take the newest control image (its major
+        tag); every look after it rendered the image of this very release and named the control node's
+        machine as one with changes not applied yet, until the next apply of it, and again after the next
+        update. The same image by another tag is no change."""
+        dest = self.made_up()
+        roles = rolesmod.discover()
+        first = config.Fleet.load(dest)
+        cli.Renderer(first, roles, os.path.join(self.tmp, "out0"), None, cli.modset(first)).script(first.hosts["mango"])
+        data = yaml.safe_load(util.read_text(dest))
+        data["hosts"]["mango"].setdefault("node", {})["modules"] = list(first.hosts["mango"].modules) + ["control"]
+        write(dest, yaml.safe_dump(data, sort_keys=False))
+        os.environ["KIWI_CONTROL_HOST"] = "mango"                       # the control node's own look and update
+        try:
+            self.applied(dest, roles)
+            self.assertEqual(self.since(dest, roles), ([], []))
+            self.applied(dest, roles, ["mango"], updating=True)         # Update everything: its own machine last
+            self.assertEqual(self.since(dest, roles), ([], ["mango"]))
+            data["hosts"]["mango"]["node"].setdefault("control", {})["image"] = "ghcr.io/derlocke-ng/kiwi-server-control:2.300.0"
+            write(dest, yaml.safe_dump(data, sort_keys=False))
+            self.assertEqual(self.since(dest, roles), (["mango"], []))  # an image set by a person is a change
+        finally:
+            del os.environ["KIWI_CONTROL_HOST"]
+
+    @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
+    def test_a_short_lived_certificate_is_not_issued_again_by_every_look(self):
+        """tls.cert_days of 30 or fewer: every render issued each machine's certificate anew (it had fewer
+        than 30 days left from the start), and every machine had changes not applied yet, always. It is
+        issued again in the last third of its life when that is shorter than 30 days."""
+        dest = self.made_up()
+        data = yaml.safe_load(util.read_text(dest))
+        data.setdefault("defaults", {}).setdefault("tls", {})["cert_days"] = 20
+        write(dest, yaml.safe_dump(data, sort_keys=False))
+        roles = rolesmod.discover()
+        self.applied(dest, roles)
+        self.assertEqual(self.since(dest, roles), ([], []))
+        crt = os.path.join(self.tmp, "secrets", "ca", "hosts", "quince.home", "cert.pem")
+        self.assertTrue(certs.kept(crt))
+        self.assertFalse(certs.kept(crt, now=time.time() + 14 * 86400))         # 6 of its 20 days left: issued again
+        self.assertTrue(certs.kept(crt, now=time.time() + 13 * 86400))
+        self.assertFalse(certs.kept(os.path.join(self.tmp, "no-such.pem")))
+
+    @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
+    def test_a_device_or_a_computer_changes_no_machine(self):
+        """A phone's VPN config (secrets/devices) and a person's computer (clients:) are in no machine's
+        role script: adding them leaves every machine as it was applied."""
+        dest = self.made_up()
+        roles = rolesmod.discover()
+        self.applied(dest, roles)
+        write(os.path.join(self.tmp, "secrets", "devices", "anna-phone.conf"), "[Interface]\nAddress = 10.8.1.2/32\n")
+        data = yaml.safe_load(util.read_text(dest))
+        data["clients"] = {"laptop-anna": {}, "office-1": {"kind": "managed", "apps": ["org.mozilla.firefox"]}}
+        write(dest, yaml.safe_dump(data, sort_keys=False))
+        self.assertEqual(self.since(dest, roles), ([], []))
+
     def test_only_the_stack_changed_takes_only_the_stacks_steps(self):
         """The owner, 22 Nov 2026: "we don't need to update the whole machine". A script that differs
         from the last applied one in the stack's files, quadlets or names only: --stack-only."""
@@ -5738,13 +5856,16 @@ class TestOnion(Base):
         c.fleet_dir = self.tmp
         c.fleet_info = lambda fresh=False: {"hosts": [{"name": n, "hostname": n + ".home", "phase": "applied"}
                                                       for n in ("quince", "lime", "fig")]}
-        for name, days in (("quince", 10), ("lime", 400)):
+        for name, days in (("quince", 400), ("lime", 800)):
             d = os.path.join(self.tmp, "secrets", "ca", "hosts", name + ".home")
             os.makedirs(d)
             subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", os.path.join(d, "privkey.pem"),
                             "-out", os.path.join(d, "cert.pem"), "-days", str(days), "-subj", "/CN=%s.home" % name],
                            capture_output=True, check=True)
-        self.assertEqual(c.certificates_due(), ["quince"])          # fig has none yet: not one
+        self.assertEqual(c.certificates_due(), [])
+        now = time.time()
+        with mock.patch.object(certs, "clock", lambda: now + 390 * 86400):    # quince's has 10 days left
+            self.assertEqual(c.certificates_due(), ["quince"])      # fig has none yet: not one
 
     def test_a_hidden_service_gets_a_new_address(self):
         f = self.net()

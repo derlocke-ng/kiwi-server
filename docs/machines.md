@@ -264,7 +264,9 @@ files that changed. This is how to see where an apply's time goes; a trace of th
 machines that answer for names (the master, a home gateway) must learn; a public
 name is one the master hands on; a new backup client is one its backup server
 must take. kiwi-server remembers what each apply sent and names every machine
-whose role script is another now. To find them it renders only the machines a change can
+whose role script is another now in what the network says for it. A newer kiwi-server alone
+(its library, kiwi-stack, the role's steps) is not such a change: **Update everything** brings
+it to every machine, and `list --porcelain` names those machines under `newer_release`. To find them it renders only the machines a change can
 reach: a machine's fingerprint holds its own settings, what every machine shares (names,
 addresses, parts, the masters) and what its last render read of the other machines' parts. A
 part's setting on one machine renders that machine alone; a comment in the fleet file renders

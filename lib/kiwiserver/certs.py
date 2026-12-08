@@ -10,7 +10,9 @@ own devices once and the browser warnings are gone.
 Everything goes through the openssl binary — no Python crypto dependency.
 """
 import os
+import ssl
 import subprocess
+import time
 
 from . import util
 from .util import KiwiError
@@ -18,6 +20,8 @@ from .util import KiwiError
 CA_SUBJECT = "/C=NZ/ST=kiwi/L=kiwi/O=kiwi/OU=kiwi/CN=kiwiCA"
 DAYS = 3650        # the CA
 CERT_DAYS = 825    # a host certificate: the longest lifetime browsers still accept
+RENEW_DAYS = 30    # a certificate is issued again when fewer days are left (renew_window)
+clock = time.time  # (the tests' clock)
 
 
 def _openssl(args, **kw):
@@ -139,9 +143,38 @@ def cert_valid(pem_path, min_days=30):
     return r.returncode == 0
 
 
+def renew_window(start, end, days):
+    """Seconds before its end a certificate valid from `start` to `end` is renewed: `days`, or the last
+    third of its life when that is shorter. One that lives fewer days than that was renewed by every
+    render, and its machine always had changes not applied yet (tls.cert_days 30 or fewer; 8 Dec 2026)."""
+    return min(days * 86400, max(0, end - start) / 3)
+
+
+def lifetime(pem_path):
+    """(not before, not after) of a certificate in seconds since the epoch, or None."""
+    try:
+        r = subprocess.run(["openssl", "x509", "-in", pem_path, "-noout", "-startdate", "-enddate"],
+                           capture_output=True, text=True)
+    except OSError:
+        return None
+    got = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line) if r.returncode == 0 else {}
+    try:
+        return ssl.cert_time_to_seconds(got["notBefore"]), ssl.cert_time_to_seconds(got["notAfter"])
+    except (KeyError, ValueError):
+        return None
+
+
+def kept(pem_path, days=RENEW_DAYS, now=None):
+    """True while a certificate is not to be renewed yet: more than its renew_window is left."""
+    life = lifetime(pem_path) if os.path.isfile(pem_path) else None
+    if not life:
+        return False
+    return life[1] - (clock() if now is None else now) > renew_window(life[0], life[1], days)
+
+
 def _ensure_host_cert(ca_dir, hostname, days=CERT_DAYS, ca_days=DAYS, name_constraints=(), aliases=(), names=()):
     """(privkey.pem, fullchain.pem) for hostname and *.hostname, reused while
-    they exist, cover the names and have more than 30 days left. `aliases`: other names of the
+    they exist, cover the names and are not to be renewed yet (kept). `aliases`: other names of the
     machine (and *. of each), the name a linked network with the same domain gives it. `names`:
     names of its parts that are not under its own name (a part named by service, vault.home, or one
     that moved here and kept its name, vault.quince.home): each as it is."""
@@ -153,7 +186,7 @@ def _ensure_host_cert(ca_dir, hostname, days=CERT_DAYS, ca_days=DAYS, name_const
     names = sorted(set(names) - {hostname})
     want = {hostname, "*." + hostname} | {n for a in aliases for n in (a, "*." + a)} | set(names)
     if os.path.isfile(key) and os.path.isfile(full) and os.path.isfile(crt) \
-            and cert_valid(crt) and set(cert_names(crt)) >= want:
+            and kept(crt) and set(cert_names(crt)) >= want:
         return key, full
     os.makedirs(d, mode=0o700, exist_ok=True)
     util.say("issuing a certificate for %s and *.%s%s" % (hostname, hostname, "".join(" and %s" % a for a in list(aliases) + names)))
@@ -182,7 +215,7 @@ def _ensure_host_cert(ca_dir, hostname, days=CERT_DAYS, ca_days=DAYS, name_const
 
 def _ensure_names_cert(ca_dir, label, names, days=CERT_DAYS, ca_days=DAYS, name_constraints=(), own=False):
     """(privkey.pem, fullchain.pem) for exactly these names, kept under hosts/<label>: reused
-    while they exist, cover the names and have more than 30 days left. For names that are
+    while they exist, cover the names and are not to be renewed yet (kept). For names that are
     not a machine's own, like the addresses of its hidden services. `own`: signed by itself,
     not by the fleet's CA (a CA limited to the fleet's names cannot vouch for others)."""
     names = sorted(set(names))
@@ -191,7 +224,7 @@ def _ensure_names_cert(ca_dir, label, names, days=CERT_DAYS, ca_days=DAYS, name_
     d = os.path.join(ca_dir, "hosts", label)
     if own:
         key, full = os.path.join(d, "privkey.pem"), os.path.join(d, "fullchain.pem")
-        if os.path.isfile(key) and os.path.isfile(full) and cert_valid(full) and set(cert_names(full)) == set(names):
+        if os.path.isfile(key) and os.path.isfile(full) and kept(full) and set(cert_names(full)) == set(names):
             return key, full
         os.makedirs(d, mode=0o700, exist_ok=True)
         util.say("making a certificate of its own for %s" % ", ".join(names))
@@ -205,7 +238,7 @@ def _ensure_names_cert(ca_dir, label, names, days=CERT_DAYS, ca_days=DAYS, name_
     ca_key, ca_pem = _ensure_ca(ca_dir, ca_days, name_constraints)
     key, full, crt = os.path.join(d, "privkey.pem"), os.path.join(d, "fullchain.pem"), os.path.join(d, "cert.pem")
     if os.path.isfile(key) and os.path.isfile(full) and os.path.isfile(crt) \
-            and cert_valid(crt) and set(cert_names(crt)) == set(names):
+            and kept(crt) and set(cert_names(crt)) == set(names):
         return key, full
     os.makedirs(d, mode=0o700, exist_ok=True)
     util.say("issuing a certificate for %s" % ", ".join(names))

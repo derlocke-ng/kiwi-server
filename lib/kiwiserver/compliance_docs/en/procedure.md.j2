@@ -22,7 +22,7 @@ OpenCloud, BTCPay). Where it keeps such documents all the same: {{ w.BLANK }}
 | How long each kind is kept (§ 147 AO: books 10 years, vouchers 8 years, letters 6 years) | {{ w.BLANK }} |
 
 {% if f.tax %}
-| Part | Machine | Site | System | Disk encrypted |
+| App | Machine | Site | System | Disk encrypted |
 |---|---|---|---|---|
 {% for a in f.tax %}
 | {{ w.named(a) }} | {{ a.machine }} | {{ w.site(a.site) }} | {{ w.SYSTEM.get(by[a.machine].system, by[a.machine].system) }} | {{ w.DISK[by[a.machine].disk] }} |

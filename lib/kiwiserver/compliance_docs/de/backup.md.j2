@@ -8,18 +8,18 @@ Zwei Dinge werden gesichert: die Daten jeder Maschine, jede Nacht, und das Netzw
 
 ## Die Daten der Maschinen
 
-| Maschine | Gesicherte Teile | Datenbanken zusätzlich als Dump | Gesichert auf | Jede Nacht um |
+| Maschine | Gesicherte Apps | Datenbanken zusätzlich als Dump | Gesichert auf | Jede Nacht um |
 |---|---|---|---|---|
 {% for b in f.backups if b.parts %}
-| {{ b.machine }} | {{ b.parts|join(", ") }} | {{ b.dumped|join(", ") or "keine" }} | {{ ((b.servers|names("und") ~ (" (sich selbst)" if b.itself else "")) or "**keine Sicherungsmaschine**") if b.backed else "**nicht gesichert: kein backup-Teil**" }} | {{ b.at or "–" }} |
+| {{ b.machine }} | {{ b.parts|join(", ") }} | {{ b.dumped|join(", ") or "keine" }} | {{ ((b.servers|names("und") ~ (" (sich selbst)" if b.itself else "")) or "**keine Sicherungsmaschine**") if b.backed else "**nicht gesichert: keine backup-App**" }} | {{ b.at or "–" }} |
 {% else %}
 | Noch keine Maschine hält Daten | | | | |
 {% endfor %}
 
 So geschieht es:
 
-- **restic** sichert die Ordner und Volumes jedes Teils. Ein Teil mit Datenbank wird angehalten,
-  während er gelesen wird, damit die Dateien den Stand eines Augenblicks haben; von einer
+- **restic** sichert die Ordner und Volumes jeder App. Eine App mit Datenbank wird angehalten,
+  während sie gelesen wird, damit die Dateien den Stand eines Augenblicks haben; von einer
   PostgreSQL-Datenbank wird kurz vorher zusätzlich ein Dump erstellt (`pg_dumpall`).
 - **Verschlüsselt auf der Maschine**, bevor irgendetwas sie verlässt, mit einem Passwort dieser
   Maschine. Es geht über HTTPS an jede Sicherungsmaschine, und jede hält eine vollständige Kopie.
@@ -36,7 +36,7 @@ So geschieht es:
 {% for s in f.stores %}
 | {{ s.machine }} | {{ w.site(s.site) }} | {{ s.kept.daily }} Tagen, {{ s.kept.weekly }} Wochen, {{ s.kept.monthly }} Monaten | {{ ((s.offsite.name or s.offsite.host or w.BLANK) ~ ", jede Nacht um " ~ s.offsite.time ~ ", vor dem Versand noch einmal verschlüsselt (" ~ ("SFTP" if s.offsite.kind == "sftp" else "WebDAV über HTTPS") ~ ")") if s.offsite else "keine" }} |
 {% else %}
-| Keine Maschine hält Sicherungen (Teil backup-server) | | | |
+| Keine Maschine hält Sicherungen (App backup-server) | | | |
 {% endfor %}
 
 {% set home = f.backups|selectattr("together")|map(attribute="machine")|list %}
@@ -86,7 +86,7 @@ Keine. Eine verlorene Maschine kommt aus ihren Sicherungen zurück, sobald sie n
 - {{ b }} steht für den Master {{ a }} bereit.
 {% endfor %}
 {% for r in f.ready %}
-- {{ r.on }} hält den Teil {{ r.part }} von {{ r.machine }} bereit, eine Minute hinterher. Das ist
+- {{ r.on }} hält die App {{ r.part }} von {{ r.machine }} bereit, eine Minute hinterher. Das ist
   keine Sicherung: was auf {{ r.machine }} gelöscht wird, ist eine Minute später auch auf {{ r.on }} gelöscht.
 {% endfor %}
 
@@ -94,16 +94,16 @@ Keine. Eine verlorene Maschine kommt aus ihren Sicherungen zurück, sobald sie n
 
 1. **Eine Datei:** zuerst im Dienst selbst. Nextcloud, Immich und die anderen haben eigene
    Papierkörbe und Versionen.
-2. **Ein Teil, wie er an einem früheren Tag war:** auf der Kontrollseite *Backups*, bei seiner
-   Maschine *Bring something back*, dann die Zeit und *Bring back*. Was der Teil jetzt hat,
-   wird ersetzt. In der App: die Seite der Maschine, ihre Sicherungen.
+2. **Eine App, wie sie an einem früheren Tag war:** auf der Kontrollseite *Backups*, bei seiner
+   Maschine *Bring something back*, dann die Zeit und *Bring back*. Was die App jetzt hat,
+   wird ersetzt. In Kiwi Server: die Seite der Maschine, ihre Sicherungen.
 3. **Eine Maschine, die verloren ist:** ihre Seite, *This machine is lost or was replaced*:
    sie unter demselben Namen neu installieren. Sobald sie eingerichtet ist, findet sie sich in
    ihren Sicherungen und holt ihre Daten von selbst zurück.
-4. **Ein Teil einer verlorenen Maschine, sofort gebraucht:** *Move a part* auf der Seite dieser
-   Maschine, mit *… is dead*. Er kommt aus der neuesten Sicherung; was danach kam, ist verloren.
+4. **Eine App einer verlorenen Maschine, sofort gebraucht:** *Move an app* auf der Seite dieser
+   Maschine, mit *… is lost*. Sie kommt aus der neuesten Sicherung; was danach kam, ist verloren.
 5. **Das Netzwerk selbst:** ein neuer Control-Node fragt auf seiner ersten Seite (*I already
-   have a network*); auf einem Computer die App mit *Restore a network from a copy*. Beide
+   have a network*); auf einem Computer Kiwi Server mit *Restore network…*. Beide
    brauchen eine Kopie und {{ "den Wiederherstellungsschlüssel" if f.netcopy.store else "ihre Passphrase" }}.
 6. **Ein ganzer Standort:** zuerst das Netzwerk selbst, dann die Maschinen in dieser
    Reihenfolge: {{ f.order|join(", ") }}. Jede, deren Sicherungen noch da sind, holt ihre Daten

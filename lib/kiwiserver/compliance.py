@@ -4,7 +4,7 @@ control page's Settings for every machine and in the app's do the same and give 
 
 Seven files: a note on what they are, the technical and organisational measures (GDPR Art. 32),
 the record of processing (Art. 30), the crypto concept, the backup concept, an outline of a
-Verfahrensdokumentation (GoBD Rz. 151 ff.) and the lists of machines and parts. In German or
+Verfahrensdokumentation (GoBD Rz. 151 ff.) and the lists of machines and apps. In German or
 English: one folder of templates per language (compliance_docs/<lang>/), the facts from one place
 (gather). Each file says that it is a draft for the operator's data protection officer, tax
 advisor or security officer, and has blanks for what the network cannot know.
@@ -41,11 +41,11 @@ FILES = {
     "de": {"readme": "00-lies-mich.md", "tom": "01-technische-und-organisatorische-massnahmen.md",
            "processing": "02-verzeichnis-von-verarbeitungstaetigkeiten.md", "crypto": "03-kryptokonzept.md",
            "backup": "04-datensicherungskonzept.md", "procedure": "05-verfahrensdokumentation.md",
-           "lists": "06-maschinen-und-teile.md"},
+           "lists": "06-maschinen-und-apps.md"},
     "en": {"readme": "00-read-me.md", "tom": "01-technical-and-organisational-measures.md",
            "processing": "02-record-of-processing.md", "crypto": "03-crypto-concept.md",
            "backup": "04-backup-concept.md", "procedure": "05-verfahrensdokumentation.md",
-           "lists": "06-machines-and-parts.md"},
+           "lists": "06-machines-and-apps.md"},
 }
 FOLDER = {"de": "pruefunterlagen", "en": "audit-documents"}
 

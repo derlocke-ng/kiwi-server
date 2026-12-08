@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Combined keys for a secret store are an option, not the default.** 2.337.0 made every new store's keys
+  post-quantum when age allowed it. A new store is classic (X25519) again; combined keys (classic and
+  post-quantum together, X25519 with ML-KEM-768) are a choice when it is made: the first run's advanced
+  settings on the page and in the app, or `secrets init --combined-keys`. Stores made with combined keys
+  keep them.
+
 ## 2.337.1 — a control node moves to the mesh part as the warning says
 
 - **kiwi-modules 0.156.0 vendored**: a machine moved from vpn-client to the mesh part loses the old route

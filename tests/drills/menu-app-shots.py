@@ -109,6 +109,7 @@ def script(win):
     # Controllers: the controllers the control node knows, each removable one with its ⋮; a desktop's own page and its ⋮
     if hasattr(win, "kept_on"):             # (the made-up network's folder belongs to no control node; its papaya plays one)
         win.kept_on = lambda: "control node papaya"
+        win.synced_when = lambda: "synced 4 minutes ago"
     win.select_scope(":controllers")
     yield from settled(1500)
     yield from shot(name("62", "controllers"), win)

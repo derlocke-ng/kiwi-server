@@ -462,7 +462,7 @@ def join(fleet_dir, link, name, address=None, key_file=None):
     os.makedirs(os.path.join(fleet_dir, "control"), mode=0o700, exist_ok=True)
     util.write_text(os.path.join(fleet_dir, CA), out["ca"], 0o644)
     api = Api(url, os.path.join(fleet_dir, CA), address)
-    status, got = api.call("POST", "/api/join", {"code": code, "name": name, "key": public})
+    status, got = api.call("POST", "/api/join", {"code": code, "name": name, "key": public, "client": "kiwi-server"})
     if status != 200 or not got.get("name"):
         raise KiwiError(got.get("error") if isinstance(got, dict) and got.get("error") not in (None, "refused") else
                         "the controller invite did not work: it is used, or older than fifteen minutes. Make a new one on the control page (Controllers, Add controller)")

@@ -35,10 +35,17 @@ MACHINE_MENU = (("reboot", "Reboot…", "Gone for a few minutes, then back by it
                 ("apply", "Apply again…", "Sets it up again the way the settings say"),
                 ("rebuild", "Rebuild…", "For a machine that is lost or was replaced"),
                 ("remove", "Remove…", "It leaves the network for good"))
-# what the list of controllers (Controllers, on the page and in Kiwi Server) says beside the keys that are not a
-# controller of their own, and the first controller
-CONTROLLER_WORDS = {"control": "the control node (your password)", "recovery": "your recovery key, on paper",
-                    "desktop": "the first controller: the network was set up with it"}
+# what the list of controllers (Controllers, on the page and in Kiwi Server) says each one is: the keys that are not a
+# controller of their own, the first controller, and the others by what they joined as
+CONTROLLER_WORDS = {"control": "the control node: your password", "recovery": "your recovery key, on paper",
+                    "desktop": "Kiwi Server on a computer: the network was set up with it"}
+CONTROLLER_KINDS = {"computer": "Kiwi Server on a computer", "phone": "the Kiwi app on a phone"}
+
+
+def controller_words(name, kind=None):
+    """What the list of controllers says a controller is (a subtitle that is always there)."""
+    return CONTROLLER_WORDS.get(name) or CONTROLLER_KINDS.get(kind or "") or "Kiwi Server or the Kiwi app"
+
 NOT_REMOVED = ("control", "recovery")   # removed nowhere: the control node's own key, the recovery key
 # line drawings, 24 by 24, drawn here: nothing is fetched from anywhere
 ICONS = {

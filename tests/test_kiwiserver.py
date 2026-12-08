@@ -15912,13 +15912,15 @@ class TestWeb(WebBase):
         link = re.search(r'<pre id="inv">(http://127\.0\.0\.1:\d+/#join=[a-z0-9]+\.[0-9a-f]{8})</pre>', body).group(1)
         self.assertIn('<div class="qr"><svg', body)                               # the link as a QR code too
         key = store.keygen(self.c.store.pq())[1]                                  # of the store's kind
-        self.assertEqual(self.c.join(controlsync.parse_invite(link)[1], "laptop", key, "10.9.3.2"), "laptop")
-        self.assertIn("<b>laptop</b>", self.ask("/controllers")[1])
+        self.assertEqual(self.c.join(controlsync.parse_invite(link)[1], "laptop", key, "10.9.3.2", "kiwi-server"), "laptop")
+        self.assertEqual(self.c.controller_kinds(), {"laptop": "computer"})      # Kiwi Server said what it is
+        self.assertIn("<b>laptop</b><small>Kiwi Server on a computer</small>", self.ask("/controllers")[1])
         self.ask("/controllers/remove", {"name": "laptop"})                       # forged: nothing
         self.assertIn("laptop", [n for n, _k in self.c.controllers()])
         self.assertEqual(self.ask("/controllers/remove", {"name": "laptop", "csrf": tok}), (303, "/controllers?removed=laptop"))
         self.assertIn("laptop is removed: it gets nothing new", self.ask("/controllers?removed=laptop")[1])
         self.assertNotIn("laptop", [n for n, _k in self.c.controllers()])
+        self.assertEqual(self.c.controller_kinds(), {})                          # forgotten with it
         code, body = self.ask("/controllers/remove", {"name": "control", "csrf": tok})
         self.assertIn("own key", body)                                            # said on the page, not a crash
         self.assertEqual(self.ask("/api/fleet")[0], 401)                          # the sync API wants a controller
@@ -21227,17 +21229,19 @@ class TestFirstRunPage(StoreBase):
         rot = {"pending": ["fig"], "last": None, "seed_pending": [], "seed_last": None, "rings": []}
         with mock.patch.object(self.c, "invites_out", lambda: out), mock.patch.object(self.c, "rotation", lambda: rot):
             body = self.ask("/controllers", cookie=cookie)[1]
-        head = body[body.index('<div class="row" id="add"'):body.index('<div class="card list">')]
+        head = body[body.index('<div class="gh" id="add"'):body.index('<div class="card list">')]
         self.assertIn('action="/controllers/invite"', head)
         self.assertIn("Add controller…</button>", head)
         self.assertNotIn("<h2 id=\"add\"", body)
-        rows = body[body.index('<div class="card list">'):body.index("Controller keys:")]
+        rows = body[body.index('<div class="card list">'):body.index("<b>Controller keys</b>")]
         self.assertIn("<b>recovery</b><small>your recovery key, on paper</small>", rows)
-        self.assertIn("<b>control</b><small>the control node (your password)</small>", rows)
+        self.assertIn("<b>control</b><small>the control node: your password</small>", rows)
         self.assertNotIn('value="recovery"', rows)                         # never removed here
-        self.assertIn('<p class="lh" id="invites">Invites</p>', rows)
-        self.assertIn('action="/controllers/withdraw"', rows)
-        self.assertIn("return confirm('Revoke the controller invite for annas-pixel?", rows)
+        self.assertIn('<a class="btn sb" href="/controllers/move">Rekey to hybrid…</a>', body)     # a row's button, not a link
+        invites = body[body.index('<div class="gh" id="invites"><h2>Controller invites</h2>'):body.index('id="lost"')]
+        self.assertIn('action="/controllers/withdraw"', invites)
+        self.assertIn("return confirm('Revoke the controller invite for annas-pixel?", invites)
+        self.assertIn("<b>SSH CA</b><small>None yet</small>", body)
         self.assertRegex(body, r'<details class="lf" open><summary class="li"><span><b>1\. SSH keys</b><small>Under way: fig')
         self.assertIn('<details class="lf"><summary class="li"><span><b>2. Service secrets</b>', body)
 

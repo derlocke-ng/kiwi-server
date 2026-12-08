@@ -50,6 +50,10 @@ class AreasTest(unittest.TestCase):
             self.assertIn(picture, areas.ICONS, key)
         self.assertEqual([k for k, *_ in areas.MACHINE_MENU], ["reboot", "poweroff", "mtu", "apply", "rebuild", "remove"])
         self.assertIn("plus", areas.ICONS)
+        self.assertEqual([areas.controller_words(n, k) for n, k in (("control", None), ("recovery", None), ("ben", "phone"),
+                                                                    ("ann", "computer"), ("old", None))],
+                         ["the control node: your password", "your recovery key, on paper", "the Kiwi app on a phone",
+                          "Kiwi Server on a computer", "Kiwi Server or the Kiwi app"])
         with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
             gui = fh.read()
         for word in ("areasmod.ADD", "areasmod.MACHINE_MENU", "areasmod.ADD_APP"):

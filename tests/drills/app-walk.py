@@ -165,12 +165,13 @@ def script(win):
             rows = {x.ks_controller: x for x in walk(win.area_columns[key].widget) if getattr(x, "ks_controller", None)}
             menus = {n for n, r in rows.items() if any(getattr(m, "ks_for", "") == "controller" for m in walk(r))}
             if sorted(rows) != ["bens-pixel", "control", "desktop", "office-laptop", "recovery"] or menus != {"bens-pixel", "office-laptop"} \
-                    or "this controller" not in rows["desktop"].get_subtitle():
+                    or not any(isinstance(x, Gtk.Label) and x.get_label() == "this controller" for x in walk(rows["desktop"])) \
+                    or rows["control"].get_subtitle() != "the control node: your password":
                 raise RuntimeError("Controllers lists %s, with ⋮ on %s" % (sorted(rows), sorted(menus)))
-            # one group: Add controller… in its header, the invites not used yet under it, each with ⋮ Revoke…; no
-            # "Add controller" or "In sync" group any more, and Network data says where it is kept
+            # Add controller… in the header of Controllers, the invites not used yet a group of their own, each with
+            # ⋮ Revoke…; no "Add controller" or "In sync" group any more, and Network data says where it is kept
             titles = [x.get_title() for x in walk(win.area_columns[key].widget) if isinstance(x, Adw.PreferencesGroup)]
-            if titles[:2] != ["Controllers", "Network data"] or "Add controller" in titles or "In sync" in titles:
+            if titles[:3] != ["Controllers", "Controller invites", "Network data"] or "Add controller" in titles or "In sync" in titles:
                 raise RuntimeError("Controllers has the groups %s" % titles)
             invites = [x.ks_invite for x in walk(win.area_columns[key].widget) if getattr(x, "ks_invite", None)]
             if invites != ["a1b2c3d4e5f6", "0f9e8d7c6b5a"]:

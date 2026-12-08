@@ -273,7 +273,10 @@ details.later:not([open]):not(:target){display:none}
 .lh{margin:0;padding:12px 16px 4px;font-size:.72rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border-top:1px solid var(--line)}
 details.lf{margin:0}details.lf>summary{list-style:none;cursor:pointer;color:var(--fg);font-weight:400}details.lf>summary:hover{background:var(--hover)}details.lf>summary::-webkit-details-marker{display:none}details.lf>summary .go{color:var(--muted);font-size:1.1rem;padding-right:8px}
 details.lf[open]>summary .go{transform:rotate(90deg)}.lb{padding:0 16px 14px}.lb p:first-child{margin-top:0}
-button.hb{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;font-size:.88rem;margin-left:4px}button.hb .ico{width:16px;height:16px}
+.gh{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:28px 0 8px}.gh h1,.gh h2{margin:0}.gh>span{display:inline-flex;align-items:center;gap:4px}
+.gh:first-child,main>.gh:first-of-type{margin-top:14px}.sb,button.sb{padding:5px 12px;font-size:.86rem;white-space:nowrap}.pmgap{display:inline-block;width:34px;flex:none}
+.li code{font-size:.78rem}.li>span.ra{display:inline-flex;flex-direction:row;align-items:center;gap:8px;flex:none}
+button.hb{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;font-size:.88rem;margin-left:4px;border-color:transparent;background:none;font-weight:600}button.hb:hover{background:var(--hover);border-color:transparent}button.hb .ico{width:16px;height:16px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body>
 {% if nav %}{% set sh = shell %}{% macro links(items, cls) %}{% set seen = namespace(group="") %}{% for href, label, pic, group in items %}
@@ -1520,34 +1523,31 @@ Then a machine takes its modules in its settings, like the built-in ones.</p>
 {% if changed %}<p class="banner ok">The password is changed. Use the new one from now on.</p>{% endif %}
 {% if removed %}<p class="banner ok">{{ removed }} is removed: it gets nothing new. If it was lost or stolen, it still knows
 the secrets it saw: rotate them under <a href="#lost">Lost controller</a>.</p>{% endif %}
-<div class="row" id="add" style="scroll-margin-top:64px"><h1>Controllers</h1>
-<form class="inline" method="post" action="/controllers/invite">{{ tok }}{{ info("Makes a controller invite. Pasted into the Kiwi Server app on another computer, or scanned with the Kiwi app, it makes that computer or phone a controller. A new phone or PC: Add smartphone or PC, with Controller ticked, does this and its VPN in one go.") }}
-<button class="hb">{{ icon("plus") }}Add controller…</button></form></div>
-<p class="muted">The computers and phones that manage this network with the Kiwi Server app or the Kiwi app. Each has its own controller key.</p>
+{% macro dots(label, kind) %}<details class="pm flat" data-menu="{{ kind }}"><summary title="{{ label }}" aria-label="{{ label }}">{{ icon("dots") }}</summary><div class="pop" role="menu">{{ caller() }}</div></details>{% endmacro %}
+<div class="gh" id="add" style="scroll-margin-top:64px"><h1>Controllers</h1><span>{{ info("The computers and phones that manage this network with the Kiwi Server app or the Kiwi app; each has its own controller key. Add controller makes a controller invite: pasted into the Kiwi Server app on another computer, or scanned with the Kiwi app, it makes that computer or phone a controller. A new phone or PC: Add smartphone or PC, with Controller ticked, does this and its VPN in one go.") }}
+<form class="inline" method="post" action="/controllers/invite">{{ tok }}<button class="hb">{{ icon("plus") }}Add controller…</button></form></span></div>
 {% if invite %}<div class="card"><ol><li>On the new controller, open the <strong>Kiwi Server app</strong> (on a phone: the <strong>Kiwi app</strong>).</li>
 <li>Choose <strong>Join as controller</strong> and paste this controller invite, or scan its QR code.</li></ol>
 <pre id="inv">{{ invite }}</pre>
 {% if invite_qr %}<div class="qr">{{ invite_qr }}</div><p class="muted small">The same controller invite as a QR code.</p>{% endif %}
 <button class="primary" onclick="navigator.clipboard.writeText(document.getElementById('inv').textContent);this.textContent='Copied'">Copy controller invite</button>
 <p class="muted small">It works once, for fifteen minutes. The controller must be on your VPN.</p></div>{% endif %}
-<div class="card list">{% for name, key in ways %}<div class="li"><span><b>{{ name }}</b>{% if controller_words.get(name) %}<small>{{ controller_words[name] }}</small>{% endif %}</span>
-{% if name not in ("control", "recovery") %}<details class="pm flat" data-menu="controller"><summary title="More for {{ name }}" aria-label="More for {{ name }}">{{ icon("dots") }}</summary>
-<div class="pop" role="menu"><form method="post" action="/controllers/remove"
+<div class="card list">{% for name, key in ways %}<div class="li"><span><b>{{ name }}</b><small>{{ controller_words(name, kinds.get(name)) }}</small></span>
+{% if name not in ("control", "recovery") %}{% call dots("More for " ~ name, "controller") %}<form method="post" action="/controllers/remove"
 onsubmit="return confirm('Remove {{ name }}? It can no longer open the secret store.')">{{ tok }}
-<input type="hidden" name="name" value="{{ name }}"><button class="mi" role="menuitem">{{ item("Remove…", "It can no longer open the secret store") }}</button></form></div></details>{% endif %}</div>{% endfor %}
-{% if invites %}<p class="lh" id="invites">Invites</p>{% for i in invites %}<div class="li"><span><b>{{ i.for or "a controller" }}</b>
-<small>made by {{ i.by or "?" }}, until {{ hhmm(i.expires) }}{% if i.phone %} · a phone's QR code, which brings the VPN along{% endif %}</small></span>
-<details class="pm flat" data-menu="invite"><summary title="More for this controller invite" aria-label="More for this controller invite">{{ icon("dots") }}</summary>
-<div class="pop" role="menu"><form method="post" action="/controllers/withdraw" onsubmit="return confirm('Revoke the controller invite for {{ i.for or "a controller" }}? It no longer works.')">{{ tok }}<input type="hidden" name="name" value="{{ i.id }}">
-<button class="mi" role="menuitem">{{ item("Revoke…", "It no longer works" ~ ("; the one-time VPN it brings goes with it" if i.phone else "")) }}</button></form></div></details></div>{% endfor %}{% endif %}</div>
-<p class="muted small">Controller keys: {% if keys_pq %}hybrid{{ info("Classical and post-quantum combined.") }}{% else %}classic ·
-<a href="/controllers/move">Rekey to hybrid…</a>{% endif %}</p>
-{% if old_store %}<form method="post" action="/controllers/delete-old" class="muted small"
-onsubmit="return confirm('Delete the secret store as it was before the rekey? The old keys open it.')">{{ tok }}
-The secret store as it was before the rekey to hybrid keys is kept beside it. <button class="small">Delete it</button></form>{% endif %}
+<input type="hidden" name="name" value="{{ name }}"><button class="mi" role="menuitem">{{ item("Remove…", "It can no longer open the secret store") }}</button></form>{% endcall %}
+{% else %}<span class="pmgap"></span>{% endif %}</div>{% endfor %}
+<div class="li"><span><b>Controller keys</b><small>{{ "Hybrid: classical and post-quantum combined" if keys_pq else "Classic" }}</small></span>
+<span class="ra">{% if not keys_pq %}<a class="btn sb" href="/controllers/move">Rekey to hybrid…</a>{% endif %}<span class="pmgap"></span></span></div>
+{% if old_store %}<div class="li"><span><b>Secret store before the rekey</b><small>Kept beside it; the old keys open it</small></span>
+<span class="ra"><form class="inline" method="post" action="/controllers/delete-old" onsubmit="return confirm('Delete the secret store as it was before the rekey? The old keys open it.')">{{ tok }}<button class="sb">Delete…</button></form><span class="pmgap"></span></span></div>{% endif %}</div>
+{% if invites %}<div class="gh" id="invites"><h2>Controller invites</h2><span>{{ info("Controller invites not used yet. Each works once, for fifteen minutes. Revoked, it no longer works; a phone's one-time VPN goes with it.") }}</span></div>
+<div class="card list">{% for i in invites %}<div class="li"><span><b>{{ i.for or "a controller" }}</b>
+<small>until {{ hhmm(i.expires) }} · made by {{ i.by or "?" }}{% if i.phone %} · a phone's QR code{% endif %}</small></span>
+{% call dots("More for this controller invite", "invite") %}<form method="post" action="/controllers/withdraw" onsubmit="return confirm('Revoke the controller invite for {{ i.for or "a controller" }}? It no longer works.')">{{ tok }}<input type="hidden" name="name" value="{{ i.id }}">
+<button class="mi" role="menuitem">{{ item("Revoke…", "It no longer works" ~ ("; the one-time VPN it brings goes with it" if i.phone else "")) }}</button></form>{% endcall %}</div>{% endfor %}</div>{% endif %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
-<h2 id="lost">Lost controller</h2>
-<p class="muted">Removing it stops it from getting anything new. It still knows the secrets it saw: rotate them here, one after the other.</p>
+<div class="gh" id="lost"><h2>Lost controller</h2><span>{{ info("Removing a controller stops it from getting anything new. It still knows the secrets it saw: rotate them here, one after the other.") }}</span></div>
 <div class="card list">
 <details class="lf"{% if rot.pending %} open{% endif %}><summary class="li"><span><b>1. SSH keys</b><small>{% if rot.pending %}Under way: {{ rot.pending|join(", ") }} still on the old SSH keys
 {%- elif rot.last %}Last rotated {{ rot.last[:10] }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
@@ -1593,13 +1593,11 @@ onsubmit="return confirm('Skip {{ n }}? It unlocks with the old Tang keys until 
 apps, and the WireGuard keys of the machines. That comes in a later version.</p>
 <details><summary>Removing a controller</summary><p class="muted">It can no longer open the secret store or get
 anything new. It still knows what it saw before; if that controller was lost or stolen, rotate the keys above.</p></details>
-<h2 id="ssh">SSH CA</h2>
-<div class="card">{% if not ca.made %}<p>With the network's SSH certificate authority (SSH CA), each machine shows a certificate for its
-SSH host key, and an SSH key you sign here opens every machine for as long as you said, then no more. Someone who helps
-you for a week gets a certificate for a week.</p>
-<form method="post" action="/controllers/sshca-init">{{ tok }}<button class="primary">Create SSH CA</button></form>
-{% else %}{% if ca_made %}<p class="banner ok">Created. Apply each machine (Machines) so that it takes it.</p>{% endif %}<p class="muted small">The network's SSH CA, fingerprint: <code>{{ ca.fingerprint }}</code></p>
-{% if cert %}<p class="banner ok">This certificate lets the SSH key in on every machine for {{ cert_days }} days. Save it next to the key, with
+<div class="gh" id="ssh"><h2>SSH CA</h2><span>{{ info("With the network's SSH certificate authority (SSH CA), each machine shows a certificate for its SSH host key, and an SSH key you sign here opens every machine for as long as you said, then no more. Someone who helps you for a week gets a certificate for a week.") }}</span></div>
+{% if ca_made %}<p class="banner ok">Created. Apply each machine (Machines) so that it takes it.</p>{% endif %}
+<div class="card list"><div class="li"><span><b>SSH CA</b><small>{% if ca.made %}Fingerprint <code>{{ ca.fingerprint }}</code>{% else %}None yet{% endif %}</small></span>
+<span class="ra">{% if not ca.made %}<form class="inline" method="post" action="/controllers/sshca-init" onsubmit="return confirm('Create the network\'s SSH CA? Each machine takes it at its next apply.')">{{ tok }}<button class="sb">Create…</button></form>{% endif %}<span class="pmgap"></span></span></div></div>
+{% if ca.made %}<div class="card">{% if cert %}<p class="banner ok">This certificate lets the SSH key in on every machine for {{ cert_days }} days. Save it next to the key, with
 <code>-cert.pub</code> at the end of the key's name (<code>id_ed25519-cert.pub</code> beside <code>id_ed25519.pub</code>): ssh finds it there.</p>
 <pre class="mono" id="cert" style="white-space:pre-wrap;word-break:break-all">{{ cert }}</pre>
 <button class="primary" onclick="navigator.clipboard.writeText(document.getElementById('cert').textContent);this.textContent='Copied'">Copy it</button>
@@ -1608,7 +1606,7 @@ you for a week gets a certificate for a week.</p>
 <label for="k">SSH public key (the contents of its .pub file)</label>
 <textarea id="k" name="key" rows="3" placeholder="ssh-ed25519 AAAA… name@computer" required></textarea>
 <label for="d">Valid for (days)</label><input id="d" name="days" type="number" min="1" max="365" value="30">
-<button>Sign SSH key</button></form>{% endif %}</div>
+<button>Sign SSH key</button></form></div>{% endif %}
 {% endblock %}""",
 
     "keysmove.html": """{% extends "base.html" %}{% block main %}
@@ -2525,7 +2523,7 @@ def make_app(control: Control):
         return markupsafe.Markup('<span class="info" tabindex="0" role="note" aria-label="%s" data-tip="%s">i</span>' % (t, t))
     env.globals.update(info=info)
     # the + in the corner: what to add, and where each entry leads (the flow that was there already)
-    env.globals.update(controller_words=areasmod.CONTROLLER_WORDS)
+    env.globals.update(controller_words=areasmod.controller_words)
     env.globals.update(add_menu=areasmod.ADD, add_app=areasmod.ADD_APP, machine_menu={k: (n, ln) for k, n, ln in areasmod.MACHINE_MENU},
                        add_links={"device": "/add", "machine": "/machines/add", "account": "/accounts#acc-name",
                                   "link": "/federation#link", "controller": "/controllers#add"})
@@ -3279,6 +3277,10 @@ def make_app(control: Control):
             token = control.controller_token(name)
         except Exception as e:      # noqa: BLE001
             util.warn("first-run setup: no token for the controller %s: %s" % (name, e))
+        try:
+            control.note_kind(name, "phone")        # the first run from the Kiwi app: the phone is the first controller
+        except OSError as e:
+            util.warn("first-run setup: what %s is could not be noted: %s" % (name, e))
         error = "" if network is not None and token is not None else (
             "The network is made. Write down the recovery key now: it is shown only this once. "
             "Then log in on the control page with the password.")
@@ -5377,7 +5379,8 @@ def make_app(control: Control):
     CONTROLLER_WORDS = areasmod.CONTROLLER_WORDS     # (the page's words, the same in Kiwi Server)
 
     def controller_rows(me=None):
-        return [{"name": n, "words": CONTROLLER_WORDS.get(n, ""), "me": n == me,
+        kinds = control.controller_kinds()
+        return [{"name": n, "words": areasmod.controller_words(n, kinds.get(n)), "kind": kinds.get(n) or "", "me": n == me,
                  "removable": n not in areasmod.NOT_REMOVED and n != me} for n, _key in control.controllers()]
 
     @app.get("/api/controllers")
@@ -5818,7 +5821,7 @@ def make_app(control: Control):
         return "%s://%s" % (proto, request.headers.get("host") or request.url.netloc)
 
     def controllers_page(request, **kw):
-        return page("controllers.html", request, "/controllers", ways=control.controllers(), rot=control.rotation(),
+        return page("controllers.html", request, "/controllers", ways=control.controllers(), kinds=control.controller_kinds(), rot=control.rotation(),
                     ca=control.sshca(), keys_pq=control.store.exists() and control.store.pq(),
                     old_store=bool(control.store.old_files()), invites=control.invites_out(),
                     hhmm=lambda t: time.strftime("%H:%M", time.localtime(int(t or 0))), **kw)
@@ -6059,7 +6062,7 @@ def make_app(control: Control):
             body = {}
         try:
             name = await run_in_threadpool(control.join, str(body.get("code") or ""), str(body.get("name") or ""),
-                                           str(body.get("key") or ""), address(request))
+                                           str(body.get("key") or ""), address(request), str(body.get("client") or ""))
         except storemod.KindError as e:     # a key of the other kind than the store's: said, so it can be fixed
             return JSONResponse({"error": str(e)}, status_code=403)
         if not name:

@@ -3803,6 +3803,8 @@ class TestSetup(Base):
                          made["master"]["vpn-server"]["groups"])
         data, _made = setupmod.make(dict(self.ANSWERS, admin_key="~/.ssh/x.pub", mesh="10.37.0.0/16"), self.tmp)
         self.assertEqual(data["defaults"]["master"]["mesh_subnet"], "10.37.0.0/16")
+        # a new network keeps the logs that name people a week, who did what a year (privacy.NEW)
+        self.assertEqual(data["defaults"]["privacy"], {"logs_days": 7, "dns_days": 7, "audit_days": 365})
         self.assertEqual(setupmod.check(dict(self.ANSWERS, mesh="10.8.1.0/24")).get("mesh"),
                          "Like 10.37.0.0/16: 10, a number from 1 to 254, then 0.0/16.")
         self.assertIn("home network", setupmod.check(dict(self.ANSWERS, mesh="10.5.0.0/16", lan_subnet="10.5.0.0/24"))["mesh"])
@@ -7459,6 +7461,26 @@ class TestForm(Base):
         # the defaults and a master offer none of it
         self.assertFalse([f for g in self.groups(data, None) for f in g["fields"] if f.get("open")])
 
+    def test_privacy_days_for_the_network_and_for_a_machine(self):
+        """Settings, Privacy: the days logs are kept. The audit log's only for every machine; empty
+        is as before (nothing inherited)."""
+        data = yaml.safe_load(yaml.safe_dump(self.FLEET))
+        found = self.groups(data, None)
+        g = next(g for g in found if g["title"] == "Privacy")
+        self.assertEqual([f["name"] for f in g["fields"]], ["privacy.logs_days", "privacy.dns_days", "privacy.audit_days"])
+        self.assertIsNone(self.field(found, "privacy.logs_days")["inherited"])
+        out, errors = formmod.changes(found, {"privacy.logs_days": "7", "privacy.audit_days": "365", "privacy.dns_days": ""})
+        self.assertEqual(errors, {})
+        self.assertEqual(out, {("privacy", "logs_days"): 7, ("privacy", "audit_days"): 365})
+        doc = formmod.Doc(data)
+        doc.apply(None, {".".join(k): v for k, v in out.items()})
+        mine = self.groups(doc.data, "papaya")
+        self.assertEqual([f["name"] for g in mine if g["title"] == "Privacy" for f in g["fields"]],
+                         ["privacy.logs_days", "privacy.dns_days"])
+        self.assertEqual(self.field(mine, "privacy.logs_days")["inherited"], 7)
+        self.assertIn("“Logs kept, in days” is a number of days",
+                      formmod.plain("papaya: privacy.logs_days is a number of days, 1 to 3650 (got 0)", mine, "papaya"))
+
     def test_the_app_and_the_page_have_the_same_base_fields(self):
         """The app (gui/kiwi-server-gui) still has its own copy of the base fields. Until it
         reads them from `roles --porcelain` ("base"), this holds the two copies equal: a field
@@ -10549,6 +10571,71 @@ class TestModuleSources(Base):
             self.assertEqual(listed["pages"]["grow"]["label"], "Grow lights")
 
 
+class TestEraseCommand(Base):
+    """`kiwi-server accounts FLEET where|erase NAME`: each machine asked once for all its parts,
+    erased only with --yes, the account last. The machines are stand-ins; the person is made up."""
+
+    ANSWER = (b"KIWI-PART accounts\nKIWI-LIST [{\"name\": [\"dora\"]}]\nKIWI-END\nKIWI-RC 0\n"
+              b"KIWI-PART signup\nKIWI-NONE\nKIWI-RC 0\n"
+              b"KIWI-PART cloud\nKIWI {\"user_id\": \"dora\", \"backend\": \"user_oidc\"}\nKIWI-RC 0\n"
+              b"KIWI-PART paperless\nKIWI {\"id\": 4, \"theirs\": true, \"documents\": 2}\nKIWI-RC 0\n"
+              b"KIWI-PART git\nKIWI-USER dora dora@id.lychee.kiwi\nKIWI-END\nKIWI-RC 0\n")
+
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(list(args))
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_where_lists_and_erase_needs_yes(self):
+        net = {"dhcp": False, "gateway": "192.168.1.1"}
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "lychee": {"role": "node", "network": dict(net, address="192.168.1.30/24"),
+                       "node": {"modules": ["reverse-proxy", "accounts", "cloud", "paperless", "git", "backup"], "vpn": False,
+                                "cloud": {"admin_password": "a"}, "backup": {"server": "https://backup.quince.kiwi"}}},
+            "quince": {"role": "node", "network": dict(net, address="192.168.1.31/24"),
+                       "node": {"modules": ["reverse-proxy", "backup-server"], "vpn": False,
+                                "backup-server": {"clients": ["lychee.kiwi"], "keep_monthly": 3}}}}})
+        sent = []
+
+        def run(tgt, script, *a, **kw):
+            sent.append((tgt, script))
+            return self.ANSWER if "KIWI-PART" in script else b""
+        with mock.patch.object(remote, "run", run), mock.patch.object(remote, "reach", lambda h, o=None: "core@" + h.name):
+            rc, out, err = self.run_cli("accounts", f.path, "where", "dora")
+            self.assertEqual(rc, 0, err)
+            got = json.loads(out)
+            rows = {r["key"]: r for r in got["parts"]}
+            self.assertEqual(sorted(rows), ["accounts@lychee", "cloud@lychee", "git@lychee", "paperless@lychee"])
+            self.assertEqual((rows["paperless@lychee"]["tick"], rows["paperless@lychee"]["why"]), (False, "retention"))
+            self.assertTrue(rows["git@lychee"]["tick"])                    # its address is the accounts' one
+            self.assertEqual(got["backups"]["text"], "up to 3 months")
+            self.assertEqual([t for t, _s in sent], ["core@lychee"])        # one look at the one machine with parts
+            sent.clear()
+            rc, out, err = self.run_cli("accounts", f.path, "erase", "dora")
+            self.assertNotEqual(rc, 0)
+            self.assertIn("needs --yes", err)
+            self.assertFalse([s for _t, s in sent if "KIWI-PART" not in s])     # nothing erased
+            sent.clear()
+            rc, out, err = self.run_cli("accounts", f.path, "erase", "dora", "--yes")
+            self.assertEqual(rc, 0, err)
+            done = json.loads(out.strip().splitlines()[-1])
+            self.assertEqual(done, {"erase": "dora", "erased": ["cloud@lychee", "git@lychee", "accounts@lychee"],
+                                    "kept": ["paperless@lychee"], "failed": [], "by_hand": []})
+            erased = [s for _t, s in sent if "KIWI-PART" not in s]
+            self.assertIn("occ user:delete dora", erased[0])
+            self.assertIn("forgejo admin user delete --username dora --purge", erased[1])
+            self.assertIn('sh "$S" delete "$name"', erased[2])              # the account last
+            sent.clear()
+            rc, out, err = self.run_cli("accounts", f.path, "erase", "dora", "--yes", "--only", "paperless@lychee")
+            self.assertEqual(rc, 0, err)
+            erased = [s for _t, s in sent if "KIWI-PART" not in s]
+            self.assertIn("empty_trash", erased[0])                         # ticked by hand: its documents too
+            self.assertEqual(len(erased), 2)
+            self.assertNotEqual(self.run_cli("accounts", f.path, "erase", "dora", "--yes", "--only", "cloud")[0], 0)
+            self.assertNotEqual(self.run_cli("accounts", f.path, "where", "Dora!")[0], 0)
+
+
 class TestMasterRoutes(Base):
     def test_a_master_that_keeps_data_is_told_where_it_could_run(self):
         """The master routes, the nodes keep the data: a data service on the master is allowed, and said."""
@@ -13038,6 +13125,186 @@ class TestStoreKinds(StoreBase):
         self.assertNotIn("AGE-SECRET-KEY", said)                             # no secret on a command line
 
 
+class TestPrivacy(StoreBase):
+    """privacy: how many days the logs that name people are kept (docs/design/compliance.md, proposal 1).
+    Not set, each log is kept as before."""
+
+    def test_not_set_changes_nothing_and_wrong_days_are_said(self):
+        from kiwiserver import privacy
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare"}}})
+        self.assertEqual(f.hosts["x"].cfg["privacy"], {"logs_days": None, "dns_days": None, "audit_days": None})
+        script = self.render(f, "x")
+        self.assertIn("KS_LOGS_DAYS=''\n", script)
+        tail = script.split("# ---- hardware watchdog", 1)[1]
+        self.assertLess(tail.index("    ks_watchdog\n"), tail.index("    ks_journal_days\n"))
+        self.assertLess(tail.index("    ks_journal_days\n"), tail.index("    ks_role_apply_role\n"))
+        p = os.path.join(self.tmp, "x.role.sh")
+        write(p, script)
+        self.assertEqual(subprocess.run(["bash", "-n", p]).returncode, 0)
+        # the network's days, and a machine's own
+        f = self.fleet({"defaults": self.base_defaults(privacy={"logs_days": 7, "dns_days": 3, "audit_days": 365}),
+                        "hosts": {"x": {"role": "bare"}, "y": {"role": "bare", "privacy": {"logs_days": 30}}}})
+        self.assertEqual(f.validate(self.roles), [])
+        self.assertEqual(f.errors, [])
+        self.assertIn("KS_LOGS_DAYS=7\n", self.render(f, "x"))
+        self.assertIn("KS_LOGS_DAYS=30\n", self.render(f, "y"))
+        self.assertEqual(privacy.days(f.hosts["y"].cfg, "dns_days"), 3)
+        # what is wrong, said in words
+        for bad in (0, -1, "7", True, 5000):
+            f = self.fleet({"defaults": self.base_defaults(privacy={"logs_days": bad}), "hosts": {"x": {"role": "bare"}}})
+            self.assertEqual(f.errors, ["privacy.logs_days is a number of days, 1 to 3650 (got %r)" % (bad,)])
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare", "privacy": {"audit_days": 30}}}})
+        self.assertIn("x: privacy.audit_days is for the whole network: set it in the settings for every machine",
+                      f.validate(self.roles))
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare", "privacy": {"log_days": 7}}}})
+        self.assertIn("x: hosts.x.privacy: unknown key 'log_days' (did you mean logs_days?)", f.validate(self.roles))
+        with self.assertRaisesRegex(KiwiError, "defaults.privacy holds its settings on lines under it"):
+            self.fleet({"defaults": self.base_defaults(privacy=7), "hosts": {"x": {"role": "bare"}}})
+        f = self.fleet({"defaults": self.base_defaults(privacy=None), "hosts": {"x": {"role": "bare"}}})     # empty: not written
+        self.assertEqual(f.errors, [])
+
+    def test_the_journal_keeps_as_many_days_as_set(self):
+        """The role script's part, run with systemd's tools stood in for: the drop-in is written once,
+        journald restarted and the older lines deleted; taken away again when the days are."""
+        conf = os.path.join(self.tmp, "journald.conf.d", "50-kiwi-privacy.conf")
+        said = os.path.join(self.tmp, "said")
+        body = "\n".join(rolesmod.journal_lines()).replace("/etc/systemd/journald.conf.d/50-kiwi-privacy.conf", conf) \
+            .replace("install -d /etc/systemd/journald.conf.d", "install -d %s" % os.path.dirname(conf))
+        stubs = ("set -euo pipefail\nsystemctl() { echo \"systemctl $*\" >> %s; }\njournalctl() { echo \"journalctl $*\" >> %s; }\n"
+                 "ks_say() { echo \"say $*\" >> %s; }\n" % (said, said, said))
+        p = os.path.join(self.tmp, "journal.sh")
+
+        def run(days):
+            write(p, stubs + body + "\nKS_LOGS_DAYS=%s\nks_journal_days\n" % days)
+            r = subprocess.run(["bash", p], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out = util.read_text(said) if os.path.isfile(said) else ""
+            if os.path.isfile(said):
+                os.remove(said)
+            return out
+        out = run(7)
+        self.assertEqual(util.read_text(conf), "[Journal]\nMaxRetentionSec=7day\nMaxFileSec=1day\n")
+        self.assertEqual(out, "systemctl restart systemd-journald\njournalctl --rotate\njournalctl --vacuum-time=7d\n"
+                              "say the journal keeps 7 days\n")
+        self.assertEqual(run(7), "")                                        # as it is already: nothing restarted
+        self.assertIn("MaxRetentionSec=30day", (run(30), util.read_text(conf))[1])
+        out = run("''")                                                     # not set any more: as the system keeps it
+        self.assertFalse(os.path.exists(conf))
+        self.assertIn("systemctl restart systemd-journald", out)
+        self.assertNotIn("vacuum", out)
+        self.assertEqual(run("''"), "")
+
+    def test_the_parts_get_their_days_from_privacy(self):
+        """dns.query_days, reverse-proxy.logs_days, fail2ban.logs_days: filled in where the module has
+        the setting (kiwi-modules from 0.153) and the machine's block does not set it itself."""
+        from kiwiserver import privacy
+        host = types.SimpleNamespace(
+            cfg={"privacy": {"logs_days": 7, "dns_days": 3}},
+            role_settings_raw={"fail2ban": {"logs_days": 30}},
+            module_settings={"dns": {"query_days": 0}, "reverse-proxy": {"logs_days": 0}, "fail2ban": {"logs_days": 30},
+                             "vault": {}})
+        privacy.fill(host)
+        self.assertEqual(host.module_settings, {"dns": {"query_days": 3}, "reverse-proxy": {"logs_days": 7},
+                                                "fail2ban": {"logs_days": 30}, "vault": {}})
+        older = types.SimpleNamespace(cfg=host.cfg, role_settings_raw={}, module_settings={"dns": {"pihole_password": "p"}})
+        privacy.fill(older)                         # a module without the setting: nothing added
+        self.assertEqual(older.module_settings, {"dns": {"pihole_password": "p"}})
+        unset = types.SimpleNamespace(cfg={"privacy": {"logs_days": None}}, role_settings_raw={},
+                                      module_settings={"fail2ban": {"logs_days": 0}})
+        privacy.fill(unset)
+        self.assertEqual(unset.module_settings, {"fail2ban": {"logs_days": 0}})
+
+    @unittest.skipUnless(any(s.key == "query_days" for s in modmod.discover().get("dns").settings),
+                         "the vendored kiwi-modules has no dns.query_days yet")
+    def test_a_master_renders_the_days_into_its_parts(self):
+        f = self.fleet({"defaults": self.base_defaults(privacy={"logs_days": 7, "dns_days": 3}),
+                        "hosts": {"gate": {"role": "master", "target": "debian", "master": self.master(
+                            modules=["vpn-client", "vpn-server", "dns", "reverse-proxy", "fail2ban"])}}})
+        _script, bundle = self.full_script(f, "gate")
+        env = bundle.compose["services"]["km-pihole"]["environment"]
+        self.assertIn("FTLCONF_database_maxDBdays=3", env)
+        self.assertIn("FTLCONF_dns_queryLogging=false", env)
+        kept = [rel for rel in bundle.files if rel.endswith("fail2ban.d/kiwi.local")]
+        self.assertEqual(len(kept), 1)
+        self.assertIn("dbpurgeage = 7d", bundle.files[kept[0]][0])
+
+    def test_the_audit_log_drops_lines_older_than_audit_days(self):
+        now = [time.time()]
+        c = controlmod.Control(self.f.path, kiwi_cmd=[sys.executable, "-c", "pass"], clock=lambda: now[0],
+                               run_dir=os.path.join(self.tmp, "ram"))
+        path = os.path.join(c.dir, "audit.jsonl")
+        stamp = lambda days_ago: time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now[0] - days_ago * 86400))  # noqa: E731
+        lines = [json.dumps({"time": stamp(400), "user": "admin", "what": "login", "address": "192.0.2.7"}),
+                 '{"time": "2026-1',                                                       # cut off by a power cut
+                 json.dumps({"time": "some day", "user": "admin", "what": "kept: its time cannot be read"}),
+                 json.dumps({"time": stamp(10), "user": "admin", "what": "login", "address": "192.0.2.8"})]
+        write(path, "\n".join(lines) + "\n")
+        with mock.patch.object(c, "locked", lambda: False):
+            c.audit("admin", "first")                                   # not set: everything stays
+            self.assertEqual(len(util.read_text(path).splitlines()), 5)
+            write(self.f.path, yaml.safe_dump({"defaults": self.base_defaults(privacy={"audit_days": 30}),
+                                               "hosts": {"a": {}}}))
+            now[0] += 3600                                              # the fleet is read once an hour
+            c.audit("admin", "second")
+            kept = util.read_text(path)
+            self.assertNotIn("192.0.2.7", kept)
+            self.assertNotIn("2026-1\n", kept)
+            self.assertEqual([e["what"] for e in c.audit_tail(10)], ["second", "first", "login", "kept: its time cannot be read"])
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            write(self.f.path, yaml.safe_dump({"defaults": self.base_defaults(privacy={"audit_days": 5}),
+                                               "hosts": {"a": {}}}))
+            now[0] += 1800
+            c.audit("admin", "within the hour")                         # looked half an hour ago: not again yet
+            self.assertIn("192.0.2.8", util.read_text(path))
+            now[0] += 1800
+            c.audit("admin", "an hour later")
+            self.assertNotIn("192.0.2.8", util.read_text(path))
+        with mock.patch.object(c, "locked", lambda: True):              # locked: the fleet cannot be read, nothing goes
+            now[0] += 400 * 86400
+            c.audit("admin", "locked")
+            self.assertIn("an hour later", util.read_text(path))
+
+
+    def test_the_audit_log_reads_the_fleet_once_an_hour_and_survives_a_full_disk(self):
+        """Every line of the audit log used to read the fleet file where no audit_days is set: now at
+        most once an hour, set or not (while locked, at the next line). A disk that is full when the
+        old lines go leaves the new line written, no error and no temporary file."""
+        import errno
+        now = [time.time()]
+        c = controlmod.Control(self.f.path, kiwi_cmd=[sys.executable, "-c", "pass"], clock=lambda: now[0],
+                               run_dir=os.path.join(self.tmp, "ram"))
+        with mock.patch.object(c, "_audit_days", wraps=c._audit_days) as asked:
+            with mock.patch.object(c, "locked", lambda: True):
+                c.audit("admin", "locked")
+                c.audit("admin", "locked again")
+            self.assertEqual(asked.call_count, 2)                         # not read: asked again at each line
+            with mock.patch.object(c, "locked", lambda: False):
+                for i in range(5):
+                    c.audit("admin", "line %d" % i)
+                self.assertEqual(asked.call_count, 3)                     # read once, no days set: not for an hour
+                now[0] += 3600
+                c.audit("admin", "an hour later")
+                self.assertEqual(asked.call_count, 4)
+        path = os.path.join(c.dir, "audit.jsonl")
+        write(path, json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now[0] - 90 * 86400)),
+                                "user": "admin", "what": "old", "address": "192.0.2.9"}) + "\n")
+        write(self.f.path, yaml.safe_dump({"defaults": self.base_defaults(privacy={"audit_days": 30}), "hosts": {"a": {}}}))
+        now[0] += 3600
+
+        def full(where, text, mode=0o644):
+            with open(util.tmp_name(where), "w") as fh:
+                fh.write(text[:5])
+            raise OSError(errno.ENOSPC, "No space left on device")
+        with mock.patch.object(c, "locked", lambda: False), mock.patch.object(controlmod.util, "write_text", full):
+            c.audit("admin", "done although the disk is full")
+        self.assertEqual([e["what"] for e in c.audit_tail(5)], ["done although the disk is full", "old"])
+        self.assertEqual([n for n in os.listdir(c.dir) if n.endswith(".tmp")], [])
+        now[0] += 3600
+        with mock.patch.object(c, "locked", lambda: False):
+            c.audit("admin", "room again")                                # the old line goes at the next look
+        self.assertNotIn("192.0.2.9", util.read_text(path))
+
+
 class TestControl(StoreBase):
     """The control node's login is the store's key: no password hash, no key file on disk."""
     PW = "a long enough password"
@@ -13192,6 +13459,29 @@ class TestControl(StoreBase):
         other = self.control()                                                # another process: its sessions are its own
         self.assertIsNone(other.session(token))
 
+    def test_an_erase_is_a_job_and_the_audit_log_names_the_account_only(self):
+        self.init()
+        c = self.control()
+        self.assertEqual(c.argv("erase", at="dora", module="cloud@lychee,paperless@lychee")[-7:],
+                         ["accounts", c.fleet_path, "erase", "dora", "--yes", "--only", "cloud@lychee,paperless@lychee"])
+        self.assertEqual(c.argv("erase", at="dora")[-2:], ["--only", ""])           # only the account
+        for at, module in (("Dora", ""), ("dora;id", ""), ("dora", "cloud"), ("dora", "cloud@lychee,x y@z")):
+            with self.assertRaises(KiwiError):
+                c.argv("erase", at=at, module=module)
+        said = {"erase": "dora", "erased": ["cloud@lychee", "accounts@lychee"], "kept": ["paperless@lychee"], "failed": [], "by_hand": []}
+        c.kiwi = [sys.executable, "-c", "print('Nextcloud on lychee: erased (their user, files)'); print(%r)" % json.dumps(said)]
+        c._accounts_kept = {("list",): (time.time() + 30, [{"name": ["dora"]}])}
+        jid = c.start("erase", at="dora", module="cloud@lychee", wait=True, user="admin")
+        self.assertEqual(c.job(jid)["state"], "ok")
+        lines = [e for e in c.audit_tail(5) if e.get("job") == jid]
+        start, end = lines[1], lines[0]
+        self.assertEqual((start["what"], start["name"], start["chosen"]), ("erase", "dora", ["cloud@lychee"]))
+        self.assertEqual((end["result"], end["name"], end["erased"], end["kept"]), ("ok", "dora", said["erased"], ["paperless@lychee"]))
+        self.assertNotIn("their user", json.dumps(lines))              # what the part kept is not in the log
+        self.assertEqual(c._accounts_kept, {})                          # the Accounts page asks anew
+        from kiwiserver import timeline
+        self.assertEqual(timeline._logged(start)["what"], "Erased a person everywhere · dora")
+
     def test_jobs(self):
         self.init()
         c = self.control()
@@ -13312,8 +13602,37 @@ class TestControl(StoreBase):
             self.assertIsNone(c.reload_if_pushed(wait=False))
         self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed")
         c.kiwi = [sys.executable, "-c", "pass"]
-        c.start("apply", [], user="admin", wait=True)
+        held = threading.Event()
+
+        def hold(seconds):                              # the look after a login holds the node as the job starts
+            with c.lock:
+                held.set()
+                time.sleep(seconds)
+        t = threading.Thread(target=hold, args=(0.5,))
+        t.start()
+        held.wait(5)
+        jid = c.start("apply", ["deb"], user="admin", wait=True)    # it waits for the lock, takes the copy, then runs
+        t.join()
         self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed again")
+        self.assertEqual(c.job(jid)["state"], "ok")
+        # held longer than a job waits: the job does nothing on the old copy and says so
+        write(os.path.join(tree, "new.conf"), "pushed a third time")
+        subprocess.run([store._tool("age"), "-e", "-R", st.recipients, "-o", st.file],
+                       input=store.snapshot(tree), check=True)
+        c.PUSHED_WAIT = 0.2
+        ran = os.path.join(self.tmp, "ran")
+        c.kiwi = [sys.executable, "-c", "import sys\nif sys.argv[1:2] == ['apply']: open(%r, 'w').write('ran')" % ran]
+        held.clear()
+        t = threading.Thread(target=hold, args=(1.0,))
+        t.start()
+        held.wait(5)
+        jid = c.start("apply", ["deb"], user="admin", wait=True)
+        t.join()
+        self.assertEqual(c.job(jid)["state"], "failed")
+        self.assertIn("could not take it yet", c.log(jid)[0])
+        self.assertFalse(os.path.exists(ran))
+        self.assertEqual(c.reload_if_pushed(), "reloaded")              # the minute's loop takes it after
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed a third time")
         # ... and one whose control password is another: the old key no longer opens it
         keys = [k for n, k in st.ways() if n != "control"]
         r2 = os.path.join(self.tmp, "r2")
@@ -15109,6 +15428,115 @@ class TestWeb(WebBase):
             self.assertIn((("deny", "r1"), "admin"), asked)
             self.assertIn("carl", body)
             self.assertIn("not a thing to do here", self.ask("/accounts/rm", {"csrf": tok})[1])
+
+    def test_erase_everywhere_lists_first_then_starts_a_job(self):
+        """The list with a tick each, what it means, then the job; the same for a controller. Posted
+        throughout: the person's name is in no address, so in no proxy log and no browser history."""
+        import urllib.request
+        import urllib.error
+        asked, started = [], []
+        where = {"name": "dora", "backups": {"days": 186, "text": "up to 6 months"}, "parts": [
+            {"part": "accounts", "label": "Accounts", "machine": "lychee", "key": "accounts@lychee", "found": True,
+             "what": "their account, its groups and sign-in keys", "tick": True, "why": "", "ref": {"account": True}},
+            {"part": "cloud", "label": "Nextcloud", "machine": "lychee", "key": "cloud@lychee", "found": True,
+             "what": "their user, files, calendars and contacts (3.0 GB)", "tick": True, "why": "", "ref": "dora"},
+            {"part": "paperless", "label": "Paperless", "machine": "lychee", "key": "paperless@lychee", "found": True,
+             "what": "their user and 3 documents", "tick": False, "why": "retention", "ref": "7"},
+            {"part": "git", "label": "Forgejo", "machine": "lychee", "key": "git:1a2b3c4d@lychee", "found": True, "orgs": ["acme"],
+             "what": "their user and their repositories; the organisation acme, which they own alone, with all its repositories",
+             "tick": False, "why": "orgs", "ref": "dora"},
+            {"part": "immich", "label": "Immich", "machine": "quince", "key": "immich@quince", "found": None,
+             "error": "core@quince: ssh failed", "tick": False, "blocks": True},
+            {"part": "xmpp", "label": "Jabber", "machine": "quince", "key": "xmpp@quince", "found": None,
+             "error": "core@quince: ssh failed", "tick": False, "blocks": False},
+            {"part": "signup", "label": "Sign-up page", "machine": "lychee", "key": "signup@lychee", "found": False, "tick": False, "why": ""}]}
+
+        def accounts(*argv, user="admin"):
+            asked.append(tuple(str(a) for a in argv))
+            if argv[0] == "where":
+                return where
+            return [{"name": ["dora"], "displayname": ["Dora"]}] if argv[0] == "list" else []
+
+        def start(action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None):
+            started.append((action, at, module, user))
+            if not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", at):
+                raise KiwiError("whose data, in which parts?")
+            return "20261208-101010-abcdef"
+
+        class Stay(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **kw):
+                return None
+
+        def post(path, pairs):
+            req = urllib.request.Request(self.url + path, data=urllib.parse.urlencode(pairs).encode(),
+                                         headers={"Cookie": self.cookie, "Origin": "null"})
+            try:
+                with urllib.request.build_opener(Stay).open(req) as r:
+                    return r.status, r.read().decode()
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, e.headers.get("location") or e.read().decode()
+        with mock.patch.object(self.c, "accounts", accounts), mock.patch.object(self.c, "has_accounts", lambda: True), \
+                mock.patch.object(self.c, "has_jabber_join", lambda: False), mock.patch.object(self.c, "start", start), \
+                mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None):
+            self.ask("/login", {"password": self.PW})
+            code, body = self.ask("/accounts")
+            self.assertIn('action="/accounts/erase/list"', body)
+            self.assertNotIn("erase?name=", body)
+            self.assertIn("Erase someone deleted before", body)
+            tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', body).group(1)
+            self.assertEqual(post("/accounts/erase/list", [("name", "dora")])[0], 303)    # without the session's token: nothing
+            self.assertEqual(self.ask("/accounts/erase?name=dora")[0], 405)               # no address carries the name
+            code, body = post("/accounts/erase/list", [("csrf", tok), ("name", "dora")])
+            self.assertEqual(code, 200)
+            self.assertIn('value="cloud@lychee" checked', body)
+            self.assertRegex(body, r'value="paperless@lychee" aria-label')        # kept: not ticked
+            self.assertIn("kept: retention duty", body)
+            self.assertRegex(body, r'value="git:1a2b3c4d@lychee" aria-label')     # owns organisations: not ticked
+            self.assertIn("kept: owns organisations", body)
+            self.assertIn("the organisation acme, which they own alone", body)
+            self.assertIn("up to 6 months", body)
+            self.assertIn("cannot be undone", body)
+            self.assertIn("Immich on quince did not answer", body)
+            self.assertNotIn("Jabber on quince did not answer", body)           # its own addresses: the account does not wait
+            self.assertNotIn("ssh failed", body)                               # the reason is in the task's log
+            self.assertNotIn('value="signup@lychee"', body)                     # nothing there: nothing to tick
+            self.assertIn(("where", "dora"), asked)
+            n = len(asked)
+            code, body = post("/accounts/erase/list", [("csrf", tok), ("name", "x');alert(1);('")])
+            self.assertIn("An account&#39;s name is", body)
+            self.assertEqual(len(asked), n)                                     # not even asked
+            code, where_to = post("/accounts/erase", [("csrf", tok), ("name", "dora"), ("part", "cloud@lychee"), ("part", "paperless@lychee")])
+            self.assertEqual((code, where_to), (303, "/jobs/20261208-101010-abcdef"))
+            self.assertEqual(started[-1], ("erase", "dora", "cloud@lychee,paperless@lychee", "admin"))
+            # refused: said at once, the machines not asked again (that would hold the page for minutes)
+            code, body = post("/accounts/erase", [("csrf", tok), ("name", "Dora!"), ("part", "cloud@lychee")])
+            self.assertIn("whose data, in which parts?", body)
+            self.assertEqual(len(asked), n)
+            self.assertEqual(self.ask("/accounts/erase", {"name": "dora", "part": "cloud@lychee"})[0], 303)    # no token: no erase
+            self.assertEqual(len(started), 2)
+
+            def api(method, path, token=None, body=None):
+                headers = {"Authorization": "Bearer " + token} if token else {}
+                data = None
+                if body is not None:
+                    data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
+                r = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
+                try:
+                    with urllib.request.urlopen(r) as resp:
+                        return resp.status, json.loads(resp.read() or b"{}")
+                except urllib.error.HTTPError as e:
+                    with e:
+                        return e.code, json.loads(e.read() or b"{}")
+            self.assertEqual(api("POST", "/api/accounts/where", body={"name": "dora"})[0], 401)
+            code, out = api("POST", "/api/accounts/where", "tok", {"name": "dora"})
+            self.assertEqual((code, out["backups"]["text"], out["failing"]), (200, "up to 6 months", ["Immich on quince"]))
+            self.assertFalse([r for r in out["rows"] if "ref" in r])            # the parts' own ids stay inside
+            self.assertEqual(api("POST", "/api/accounts/where", "tok", ["dora"])[0], 400)
+            code, out = api("POST", "/api/accounts", "tok", {"op": "erase", "name": "dora", "parts": ["cloud@lychee"]})
+            self.assertEqual((code, out), (200, {"done": "erase", "job": "20261208-101010-abcdef"}))
+            self.assertEqual(started[-1], ("erase", "dora", "cloud@lychee", "phone"))
+            self.assertEqual(api("POST", "/api/accounts", "tok", {"op": "erase", "name": "Dora!"})[0], 400)
 
     def test_a_controller_reads_and_changes_the_settings(self):
         """The settings form as JSON for the Android app: the same fields, the same checks, secrets never."""
@@ -17709,6 +18137,25 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(self.c.audit_tail(1)[0]["keys"], ["node.cloud.admin_password"])
         self.at_rest()
 
+    def test_the_days_logs_are_kept_on_the_page(self):
+        """Settings, Privacy: a network made on the page keeps its logs a week, the audit log a year;
+        the days are changed there, and a wrong number is refused with the field's name."""
+        cookie, _csrf = self.made()
+        self.assertEqual(self.data()["defaults"]["privacy"], {"logs_days": 7, "dns_days": 7, "audit_days": 365})
+        body = self.ask("/settings", cookie=cookie)[1]
+        self.assertIn('name="f:privacy.audit_days"', body)
+        self.assertIn("Logs kept, in days", body)
+        machine = self.ask("/hosts/%s/settings" % self.node(), cookie=cookie)[1]
+        self.assertIn('name="f:privacy.logs_days"', machine)
+        self.assertNotIn('name="f:privacy.audit_days"', machine)                          # the network's only
+        self.assertEqual(self.change("/settings", cookie, {"f:privacy.logs_days": "14"})[:2], (303, "/settings?saved=1"))
+        self.assertEqual(self.data()["defaults"]["privacy"]["logs_days"], 14)
+        text = util.read_text(os.path.join(self.dir, "fleet.yaml"))
+        status, body, _ = self.change("/settings", cookie, {"f:privacy.logs_days": "0"})
+        self.assertEqual(status, 200)
+        self.assertIn("Not saved: “Logs kept, in days” is a number of days, 1 to 3650", body)
+        self.assertEqual(util.read_text(os.path.join(self.dir, "fleet.yaml")), text)
+
     def test_the_settings_for_every_machine(self):
         cookie, _csrf = self.made()
         page = "/hosts/%s/settings" % self.node()
@@ -17957,6 +18404,33 @@ class TestFirstRunPage(StoreBase):
         write(fed, fedmod.dump(data))
         self.assertIn("not limited to its own names", self.ask("/federation", cookie=cookie)[1])
         self.assertEqual(self.ask("/federation/kiwi2/ca.pem", cookie=cookie)[0], 404)
+
+    def test_every_node_stays_every_node_when_the_page_saves(self):
+        """A new network's guests reach every node (`nodes`, also nodes added later). Saving Access rules as
+        the page shows them wrote today's node names instead (lab, 8 Dec 2026): the word stays now."""
+        cookie, csrf = self.made()
+        node = self.node()
+        path = os.path.join(self.dir, "fleet.yaml")         # on the VPN: the page lists it
+        write(config.Fleet.load(path).resolve_path("secrets/%s.home.conf" % node), "[Interface]\nPrivateKey = x\nAddress = 10.8.0.9/32\n")
+        groups = lambda: self.data()["defaults"]["master"]["vpn-server"]["groups"]     # noqa: E731
+        self.assertEqual(groups()["guests"]["reach"], ["nodes"])
+        body = self.ask("/access", cookie=cookie)[1]
+        self.assertRegex(body, r'name="p\.guests"[^>]*value="nodes"')
+        self.assertRegex(body, r'name="m\.guests\.%s"[^>]*checked' % node)
+        shown = {"csrf": csrf, "m.guests.%s" % node: "on", "p.guests": "nodes", "internet.guests": "on",
+                 "internet.pentest": "on",
+                 "all.devices": "on", "peers.devices": "on", "internet.devices": "on", "admin.devices": "on",
+                 "all.routers": "on", "peers.routers": "on", "internet.routers": "on",
+                 "apps.family": "on", "peers.family": "on", "internet.family": "on"}
+        self.ask("/access", shown, cookie=cookie)
+        self.assertEqual(groups()["guests"]["reach"], ["nodes"])
+        # one node unticked: the ticked ones by name (here none is left)
+        del shown["m.guests.%s" % node]
+        self.ask("/access", shown, cookie=cookie)
+        self.assertEqual(groups()["guests"]["reach"], [])
+        self.assertEqual(accessmod.from_ticks(["nodes", "a", "b"], ["a", "b"]), ["nodes"])
+        self.assertEqual(accessmod.from_ticks(["nodes", "a", "cloud.c"], ["a", "b"]), ["a", "cloud.c"])
+        self.assertEqual(accessmod.from_ticks(["apps", "a"], ["a", "b"]), ["apps", "a"])
 
     def test_who_may_reach_what_is_ticked_on_the_page(self):
         cookie, csrf = self.made()

@@ -4638,6 +4638,8 @@ def cmd_accounts(args):
     h = found[0]
     prefix = "km" if roles[h.role].node_type == "master" else "kn"
     what, rest = args.what, [a for a in (args.arg or [])]
+    if what in ("where", "erase") and not args.jabber:
+        return accounts_erase(args, fleet, roles, h, what, rest)
     if args.jabber:
         if what not in ACCOUNT_PAGE_OPS:
             raise KiwiError("accounts --jabber: %s (the Jabber accounts themselves are in its admin page)" % ", ".join(ACCOUNT_PAGE_OPS))
@@ -4702,9 +4704,33 @@ def cmd_accounts(args):
         cmd = ("S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1); "
                "sudo sh \"$S\" %s" % " ".join(shlex.quote(x) for x in [name] + rest[:3]))
     else:
-        raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS))
+        raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase")))
     out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
     print(out)
+
+
+def accounts_erase(args, fleet, roles, acc, what, rest):
+    """accounts where NAME: where the person has data, each part asked (JSON). accounts erase NAME
+    --yes: erased there and their account deleted (erase.py); --only PART@MACHINE,…: these parts,
+    else the ones the list ticks by itself. Prints what was done as JSON, the parts' names only."""
+    from . import erase as erasemod
+    if len(rest) != 1:
+        raise KiwiError("accounts %s NAME: one account's name" % what)
+    name = rest[0].strip().lower()
+    hosts = [x for x in fleet.hosts.values() if x.role in roles and not x.validate(roles)]
+    machines = [erasemod.machine(x, modmod.PREFIX[roles[x.role].node_type], acc) for x in sorted(hosts, key=lambda x: x.name)]
+    accounts = next(m for m in machines if m["name"] == acc.name)
+    if what == "where":
+        print(json.dumps(erasemod.where(machines, accounts, name, ssh=args.ssh)))
+        return
+    only = None if args.only is None else [k.strip() for k in args.only.split(",") if k.strip()]
+    if not args.yes:
+        print(json.dumps(erasemod.where(machines, accounts, name, ssh=args.ssh)))
+        raise KiwiError("nothing was erased: that cannot be undone, so it needs --yes")
+    done = erasemod.erase(machines, accounts, name, only=only, ssh=args.ssh)
+    print(json.dumps(done))
+    if done["failed"]:
+        raise KiwiError("not erased everywhere: %s" % ", ".join(done["failed"]))
 
 
 def cmd_signup(args):
@@ -8050,6 +8076,9 @@ def build_parser():
     s.add_argument("--uses", type=int, default=1, help="invite: how many accounts the code makes")
     s.add_argument("--days", type=int, default=14, help="invite: how long the code is good")
     s.add_argument("--note", default="", help="invite: for whom")
+    s.add_argument("--only", metavar="PART@MACHINE,…",
+                   help="erase: only these parts (as where lists them), else the ones it ticks by itself; the account always")
+    s.add_argument("--yes", action="store_true", help="erase: it cannot be undone, so it asks for this")
     s = sub("signup", cmd_signup); s.add_argument("what"); s.add_argument("arg", nargs="?")
     s.add_argument("--state", default="/state", metavar="DIR", help="where the invites and requests are kept")
     s.add_argument("--kanidm", default="", metavar="URL", help="Kanidm's address on the stack network")

@@ -32,7 +32,7 @@ from kiwimodules.manifest import _bash_var, _q, stack_manifest, stack_vars  # no
 from kiwimodules.resolver import (_mesh_address_from_wireguard, service_user,  # noqa: F401
                                   stack_spec)
 
-from . import riseup, util
+from . import privacy, riseup, util
 from .util import KiwiError
 
 # where a role script that lies in a machine's pieces finds kiwi-stack and its library (render_script, folder)
@@ -42,9 +42,12 @@ FOLDER_LIB = "role/lib.sh"
 
 def resolve_settings(role, host, modset=None):
     """kiwimodules' resolver, after what kiwi-server gives a block itself: Riseup as a VPN
-    client's exit becomes the custom OpenVPN config it fetched (riseup.py)."""
+    client's exit becomes the custom OpenVPN config it fetched (riseup.py). Then the days its
+    parts keep their logs, from privacy: (privacy.py)."""
     riseup.settle(host)
-    return _resolver.resolve_settings(role, host, modset)
+    out = _resolver.resolve_settings(role, host, modset)
+    privacy.fill(host)
+    return out
 
 
 class Role(_profiles.Profile):
@@ -202,6 +205,35 @@ def watchdog_lines():
             "}", ""]
 
 
+def journal_lines():
+    """The role script's part for how long the journal keeps its lines (privacy.logs_days): a
+    journald drop-in, then journald deletes what is older. A new journal file every day, or a
+    month's file would stay until its last line is that old. With podman the containers' output
+    is in the journal too. Not set: no drop-in, the journal as the system keeps it."""
+    conf = "/etc/systemd/journald.conf.d/50-kiwi-privacy.conf"
+    return ["# ---- how long the journal keeps its lines (fleet.yaml privacy.logs_days) -----------",
+            "ks_journal_days() {",
+            "    local jconf=%s jwant='' jhave=''" % conf,
+            "    [[ -z $KS_LOGS_DAYS ]] || jwant=$(printf '[Journal]\\nMaxRetentionSec=%sday\\nMaxFileSec=1day' \"$KS_LOGS_DAYS\")",
+            "    if [[ -f $jconf ]]; then jhave=$(<\"$jconf\"); fi",
+            "    [[ $jhave != \"$jwant\" ]] || return 0",
+            "    if [[ -n $jwant ]]; then",
+            "        install -d /etc/systemd/journald.conf.d",
+            "        printf '%s\\n' \"$jwant\" > \"$jconf\"",
+            "    else",
+            "        rm -f \"$jconf\"",
+            "    fi",
+            "    systemctl restart systemd-journald || true",
+            "    if [[ -n $jwant ]]; then",
+            "        journalctl --rotate >/dev/null 2>&1 || true",
+            "        journalctl --vacuum-time=\"${KS_LOGS_DAYS}d\" >/dev/null 2>&1 || true",
+            "        ks_say \"the journal keeps $KS_LOGS_DAYS days\"",
+            "    else",
+            "        ks_say \"the journal keeps its lines as the system does\"",
+            "    fi",
+            "}", ""]
+
+
 def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None, folder=False):
     """A machine's role script. `folder`: the script as its pieces carry it (pieces.py): no file inside,
     every file read from the folder the script lies in (kiwi-stack and its library under role/ there)."""
@@ -244,6 +276,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
         _bash_var("KS_UPDATES_DAYS", u["days"]),
         _bash_var("KS_UPDATES_TIME", u["time"]),
         _bash_var("KS_WATCHDOG", bool(host.cfg.get("watchdog", True))),
+        _bash_var("KS_LOGS_DAYS", privacy.days(host.cfg, "logs_days") or ""),
         "declare -A KS_FILES=()",
     ]
     if folder:
@@ -278,11 +311,12 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
               "# ---- role: %s (roles/%s/apply.sh) --------------------------------" % (role.name, role.name),
               body.rstrip("\n"), ""]
     lines += watchdog_lines()
+    lines += journal_lines()
     if mounts:
         # each data disk's key, from the seed: the same after an install anew
         keys = {at: util.b64(host.secrets.derive_secret(host.hostname, "disk", at)) for _d, at, _f, _e in mounts}
         lines += mount_lines(mounts, keys)
-    lines += ["ks_role_apply() {", "    ks_watchdog"] + (["    ks_mounts"] if mounts else []) + [
+    lines += ["ks_role_apply() {", "    ks_watchdog", "    ks_journal_days"] + (["    ks_mounts"] if mounts else []) + [
         "    ks_role_apply_role", "}", ""]
     lines += [
               "# ---- post script (fleet.yaml post_script) -----------------------------",

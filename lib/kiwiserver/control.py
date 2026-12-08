@@ -933,16 +933,17 @@ class Control:
             self._close()
         self.audit(user, "locked")
 
-    def reload_if_pushed(self, wait=True):
+    def reload_if_pushed(self, wait=True, timeout=None):
         """`control push` replaced the encrypted files under the open store: open the new ones.
         (The push refuses when this node changed its own since the last sync.) When the
         password changed with it, the old key opens nothing: locked until the new one logs in.
-        `wait=False`: only when nothing else holds the lock now (a job about to start)."""
+        `wait=False`: only when nothing else holds the lock now (a job about to start);
+        `timeout`: seconds to wait for it at most."""
         if self.locked() or not self._identity:
             return None
-        if not wait and not self._pushed():
+        if not self._pushed():
             return None
-        if not self.lock.acquire(blocking=wait):
+        if not self.lock.acquire(blocking=wait, timeout=timeout):
             return None
         try:
             if not self._pushed():
@@ -1355,7 +1356,19 @@ class Control:
             return set(meta["hosts"])
         return EVERY
 
+    PUSHED_WAIT = 300       # seconds a job waits for the lock to take a copy pushed over SSH
+
     def _run(self, meta, argv, secret=None):
+        # a copy pushed over SSH since this node opened its own is the one the job works with: the job
+        # waits for what holds the node (the look after a login, lab 8 Dec 2026), and never runs on the old one
+        refuse = None
+        if self._pushed():
+            self.reload_if_pushed(timeout=self.PUSHED_WAIT)
+            if self.locked():
+                refuse = "the copy pushed to this control node opens only with its new password: log in again"
+            elif self._pushed():
+                refuse = ("a copy was pushed to this control node and it could not take it yet (busy for %d minutes): "
+                          "nothing was done; start it again" % (self.PUSHED_WAIT // 60))
         mine = self._machines_of(meta)
         with (self.lock if mine is EVERY else self.lock.machines(mine)), self._working_on(meta):
             meta.update(state="running", started=self.clock())
@@ -1364,8 +1377,13 @@ class Control:
             env = self._env()
             with open(os.open(log, os.O_WRONLY | os.O_CREAT, 0o600), "w") as fh:
                 try:
-                    feed = {"input": (secret + "\n").encode()} if secret is not None else {"stdin": subprocess.DEVNULL}
-                    rc = subprocess.run(argv, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=self.fleet_dir, **feed).returncode
+                    if refuse:
+                        fh.write(refuse + "\n")
+                        rc = 1
+                    else:
+                        feed = {"input": (secret + "\n").encode()} if secret is not None else {"stdin": subprocess.DEVNULL}
+                        rc = subprocess.run(argv, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=self.fleet_dir,
+                                            **feed).returncode
                 except OSError as e:
                     fh.write("could not start: %s\n" % e)
                     rc = 127

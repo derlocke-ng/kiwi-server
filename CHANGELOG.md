@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A job waits to take a copy pushed over SSH, and never runs on the old one.** The first fix (#524) took the pushed
+  copy at a job's start only when nothing held the control node; right after a login its look did, and the
+  lab's apply rendered the machine from the old copy again. The job now waits for the lock (5 minutes at
+  most) and takes the copy first; if it cannot, it does nothing and says so.
 - **Two masters: the exit per group** (docs/design/two-masters.md). A VPN group names the master its
   Internet goes through (`vpn-server.groups.NAME.exit`, `kiwi-server access FLEET GROUP --exit MASTER`);
   without it, the network's first master. A phone's one config lists that master first (its address

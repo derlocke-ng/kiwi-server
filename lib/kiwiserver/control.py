@@ -3680,7 +3680,7 @@ class Control:
         what goes through the tunnel are read; its key stays where it is. With two masters in use (two-masters.md):
         its address on each (`places`), and the master that carries its Internet (`internet`, its first peer)."""
         import ipaddress
-        from . import machtable
+        from . import machtable, wgeasy
         names = self.devices()
         if not names:
             return []
@@ -3721,7 +3721,8 @@ class Control:
                     if group:
                         break
                 row = {"name": n, "address": addr, "group": group, "master": at[0], "site": at[1],
-                       "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1), "places": [], "internet": ""}
+                       "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1), "places": [], "internet": "",
+                       "own_key": wgeasy.own_key(text)}         # its key made on the phone: nothing here to scan
                 if two:         # a phone's one config has both; a computer's agent has a config per master
                     configs = {two[0]["name"]: text}
                     for x in two[1:]:
@@ -3748,17 +3749,23 @@ class Control:
         path = os.path.join(self.fleet_dir, "secrets", "devices", name + ".conf")
         return util.read_text(path) if os.path.isfile(path) else None
 
-    def add_device(self, name, group="", user="admin", split=False):
+    def add_device(self, name, group="", user="admin", split=False, public_key=""):
         """A new phone or laptop on the VPN: the master makes its key and address
         (`enroll`). `split`: only the network (and the linked networks) through the tunnel, not
-        everything. Returns its config; KiwiError says why not."""
+        everything. `public_key`: the WireGuard key the phone made itself (docs/design/phone-vpn.md):
+        every master in use takes it, none keeps a private key, and the config's PrivateKey line is
+        empty for the phone to fill in. Returns its config; KiwiError says why not."""
+        from . import wgeasy
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
         if not HOST.match(name or ""):
             raise KiwiError("a name for the device: lowercase letters, digits and dashes, like annas-phone")
+        if public_key and not wgeasy.is_public_key(public_key):
+            raise util.NamedError("not-a-key", "public_key is not a WireGuard public key (44 letters and digits ending in =)")
         if name in self.devices():
             raise util.NamedError("device-exists", "a device called %s exists already" % name)
-        argv = list(self.kiwi) + ["enroll", self.fleet_path, name] + (["--group", group] if group else []) + (["--split"] if split else [])
+        argv = list(self.kiwi) + ["enroll", self.fleet_path, name] + (["--group", group] if group else []) + (["--split"] if split else []) \
+            + (["--public-key", public_key] if public_key else [])
         with self.lock:
             r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir)
             if not self._pushed():
@@ -3766,7 +3773,7 @@ class Control:
         if r.returncode != 0:
             raise KiwiError(((r.stderr or r.stdout).strip().replace("error: ", "").splitlines()
                              or ["the master did not take the new device"])[-1][:300])
-        self.audit(user, "added the device %s" % name)
+        self.audit(user, "added the device %s%s" % (name, " with the key made on it" if public_key else ""))
         return self.device_config(name)
 
     def device_info(self, name):

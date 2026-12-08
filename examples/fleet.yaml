@@ -88,6 +88,12 @@ defaults:
     # reencrypt: true               # also a new volume key at that apply (default: on a master)
     packages: [vim, htop]
 
+  privacy:                          # how many days the logs that name people are kept
+    logs_days: 7                    # each machine's journal, nginx's log files, fail2ban's banned addresses
+    dns_days: 7                     # Pi-hole's query log: which device asked for which name
+    audit_days: 365                 # the control page's audit log: who did what, from which address
+                                    # a key left out: that log is kept as before
+
   backup:                           # the fleet directory itself — fleet.yaml, secrets/, the CA —
     hosts: []                       # encrypted, to these nodes after every render or build;
     # passphrase_file: ~/.config/kiwi-server/backup.pass    # kiwi-server restore --from core@<node> brings it back

@@ -146,12 +146,19 @@ classic stays the default wherever a combined form is a choice:
 | The secrets bundle | AES-256 with a key from the seed, inside HTTPS | as it is: a 256-bit key is not what a quantum computer breaks |
 
 A store that is classical today stays classical and keeps working. Moving it to combined
-keys is not built; the owner decides later. A move would encrypt the open store anew, for new
-combined keys only: each computer makes one (as when it joins, with age 1.3 or later), the
-control node's password makes one, and the person gets a new recovery key to keep offline.
-The key that signs the copies comes from the recovery key, so it changes too. Copies made
-before the move keep their old keys and their old signature: they open and are checked only
-with the old recovery key, as after a new recovery key today.
+keys is built (8 Dec 2026) as a choice per network, never asked for: `secrets move-pq`, the
+control page's Controllers, the app's Locking (docs/security.md). The open store is encrypted
+anew for combined keys only: the computer that moves it makes a new key for itself, the
+control node's password makes one with a new salt (the old salt's scrypt output belongs to the
+old classical key, and must not seed the new one), and the person gets a new recovery key,
+shown and typed back before anything changes. Every other computer joins again with an
+invite; a key of the other kind left in its keyring is replaced then. The key that signs the
+copies comes from the recovery key, so it changes too. Copies made before the move keep their
+old keys and their old signature: they open and are checked only with the old recovery key, as
+after a new recovery key today. A computer joined to a control node asks the node to move
+(`POST /api/store/move`) with its new public key and the recovery key's public half and copy
+key; the node never sees the recovery key. The files as they were stay beside the new ones
+(`<name>.classic`) until the person deletes them.
 
 Not combined, and said here so nobody assumes otherwise: certificates and their signatures (no
 browser accepts a combined certificate yet; the CA's key type becomes a setting that can be

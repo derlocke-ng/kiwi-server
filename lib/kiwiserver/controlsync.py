@@ -404,7 +404,9 @@ def join(fleet_dir, link, name, address=None, key_file=None):
         raise KiwiError("the fleet at %s is not the one this invite is from: nothing was sent" % url)
     if key_file and os.path.isfile(key_file):
         raise KiwiError("%s exists: a key file is written once" % key_file)
-    if not key_file and storemod.keyring_get(out["store"]):
+    held = storemod.keyring_get(out["store"])
+    # one of the other kind is from before the store moved to combined keys: it opens nothing new, and is replaced
+    if not key_file and held and storemod.held_pq(held) == bool(out.get("pq")):
         raise KiwiError("this computer already has a key for this fleet in its keyring (it holds the fleet "
                         "somewhere, or joined before): nothing was sent")
     secret, public = storemod.keygen(bool(out.get("pq")))      # of the store's kind (an older node says none: classic)
@@ -661,6 +663,59 @@ def orders_api(fleet_dir, host=None, key=None):
     if status != 200 or not isinstance(out, dict):
         raise KiwiError("the control node did not say (%s)" % _said(status, out))
     return out.get("orders") or []
+
+
+def move_api(fleet_dir, fleet_name, password, recovery, key_password=None):
+    """The store moved to combined keys on the control node, with this computer's way: it makes its
+    new key here, and the node is given its public half, the control password, and the new recovery
+    key's public half and copy key (never the recovery key itself). Both copies are made the same
+    first; afterwards this one takes the node's. {"dropped": [computers that join again]}."""
+    r = remote_of(fleet_dir)
+    sid = r["store"]
+    held = storemod.keyring_get(sid)
+    if not held:
+        raise KiwiError("this computer's key for the fleet is not in the keyring: nothing changed")
+    old = storemod.unwrap(held, key_password) if storemod.is_wrapped(held) else held
+    push_api(fleet_dir, fleet_name, key=old)        # what waits here goes there first: one copy, both sides
+    secret, public = storemod.keygen(True)
+    kept = storemod.wrap(secret, key_password) if storemod.is_wrapped(held) else secret
+    api, _key = api_for(fleet_dir, old)
+    if not storemod.keyring_put(sid, kept):
+        raise KiwiError("no keyring took this computer's new key (secret-tool): nothing changed")
+    body = {"password": password or "", "key": public, "recovery": storemod.public_of(recovery),
+            "copy_key": storemod.copy_key_from(recovery)}
+    try:
+        status, out = api.call("POST", "/api/store/move", body)
+    except KiwiError as e:
+        status, out = 0, {"error": str(e)}
+    if status != 200:
+        # no answer may still have been a move: the node's keys say which (its public /api/ca)
+        moved = False
+        if status == 0:
+            try:
+                st, ca = api.call("GET", "/api/ca")
+                moved = st == 200 and bool((ca or {}).get("pq"))
+            except KiwiError:
+                moved = False
+        if not moved:
+            storemod.keyring_put(sid, held)
+            if status in (404, 405):
+                raise KiwiError("the control node is older than this: bring it up to date first. Nothing changed")
+            said = out.get("error") if isinstance(out, dict) else None
+            raise KiwiError(said or "the control node refused (%d): nothing changed" % status)
+        out = {"dropped": []}
+    try:
+        pull_api(fleet_dir, fleet_name, force=True, key=secret)
+    except KiwiError as e:
+        util.warn("the control node's keys are combined now; this computer's copy follows with the next sync (%s)" % e)
+    st = storemod.Store(fleet_dir)
+    if storemod.is_wrapped(held) and st.is_open():
+        storemod.remember_key(sid, secret)          # the open store's copy of this computer's key: the new one
+    try:
+        storemod.decrypt_file(recovery, st.file)
+    except KiwiError:
+        util.warn("the store here does not open with the new recovery key yet: sync, then look again")
+    return {"dropped": [n for n in (out or {}).get("dropped") or [] if isinstance(n, str)]}
 
 
 def client_invite_api(fleet_dir, name, key=None, hours=None, link=False, code=False):
@@ -1043,7 +1098,8 @@ def request_join(fleet_dir, folder, name, key_file=None):
         raise KiwiError("a computer called %s can open this fleet already: choose another name (--name)" % name)
     if key_file and os.path.isfile(key_file):
         raise KiwiError("%s exists: a key file is written once" % key_file)
-    if not key_file and storemod.keyring_get(st.store_id()):
+    held = storemod.keyring_get(st.store_id())
+    if not key_file and held and storemod.held_pq(held) == st.pq():      # (the other kind: from before a move)
         raise KiwiError("this computer already has a key for this fleet in its keyring (it holds the fleet "
                         "somewhere, or asked before): kiwi-server control pull %s --dir %s"
                         % (os.path.join(fleet_dir, "fleet.yaml"), folder))

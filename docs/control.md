@@ -336,6 +336,15 @@ Nothing rests on the node in the clear. Its disk holds `secrets.age` and
 | A restart, a power cut, **Lock** | locked again: the node does nothing by itself until the next login. |
 | A stolen disk | holds encrypted files; each guess at the password costs scrypt (64 MiB). Use a long one: 12 characters at least. |
 
+A store with classic keys can be moved to combined keys (classic and
+post-quantum together) on **Controllers**, **Move to combined keys…**. The page
+shows a new recovery key first and moves the store only after you have typed its
+last 8 characters back together with the page's password. The password stays the
+same. The other computers join again with an invite. The store as it was stays
+beside the new one until you press **Delete it** on Controllers.
+[Move a store to combined keys](security.md#move-a-store-to-combined-keys) says
+what changes.
+
 So after a power cut someone logs in once, from the phone. Or the node unlocks
 by itself, with the help of another machine:
 

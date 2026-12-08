@@ -837,6 +837,101 @@ class Control:
         self.arm_auto()
         return self.login(new, address)
 
+    # ---- the store moved to combined keys (store.move_pq; docs/control.md) -------------------
+    # A choice per network, never asked for. The page shows a new recovery key first and takes it
+    # only once its last 8 characters are typed back with the password; a computer asks through the
+    # API with its own new key and the recovery key's public half (the node never sees that secret).
+    MOVE_KEY_MINUTES = 15
+
+    def keys_move_plan(self):
+        """What a move to combined keys would do here: {keys, can, why, join_again, old}."""
+        ways = [n for n, _k in self.controllers()]
+        pq = self.store.exists() and self.store.pq()
+        plan = {"keys": "combined" if pq else "classic", "can": not pq, "why": "", "old": self.store.old_files(),
+                "join_again": [n for n in ways if n not in ("control", "recovery")]}
+        if pq:
+            plan["why"] = "this network's keys are combined already"
+        elif not storemod.pq_possible():
+            plan.update(can=False, why="combined keys need age 1.3 or later, and this machine's age (%s) knows only classic "
+                                       "ones: bring its kiwi-server up to date first" % storemod.age_version())
+        return plan
+
+    def keys_move_key(self):
+        """A new combined recovery key for the move: shown on the page, kept here in RAM for a quarter
+        of an hour, used only once it is typed back."""
+        if self.locked():
+            raise KiwiError("the fleet is locked: log in")
+        plan = self.keys_move_plan()
+        if not plan["can"]:
+            raise KiwiError(plan["why"])
+        secret = storemod.keygen(True)[0]
+        self._move_key = {"secret": secret, "expires": self.clock() + self.MOVE_KEY_MINUTES * 60}
+        return secret
+
+    def keys_pending_key(self):
+        p = getattr(self, "_move_key", None)
+        return p["secret"] if p and p["expires"] >= self.clock() else None
+
+    def keys_move(self, password, user="admin", address="?", typed=None, recovery=None, copy_key=None, stay=None):
+        """The store and the fleet files encrypted anew for combined keys: the control password's
+        (the same password, a new salt), the new recovery key's, and `stay` ({controller: its new
+        combined public key}: the computer that asked). Every other computer joins again.
+        `typed`: the page's last 8 characters of the key keys_move_key showed. {"dropped", "old"}."""
+        if self.locked():
+            raise KiwiError("the fleet is locked: log in")
+        if typed is not None:
+            recovery = self.keys_pending_key()
+            if not recovery:
+                raise KiwiError("the new recovery key was shown more than %d minutes ago, or not at all: start again"
+                                % self.MOVE_KEY_MINUTES)
+            if "".join(str(typed).split()).upper() != recovery[-8:].upper():
+                raise KiwiError("those are not the last 8 characters of the new recovery key: nothing changed")
+        elif not recovery:                  # one made here would be known to nobody
+            raise KiwiError("the new recovery key is missing: nothing changed")
+        stay = dict(stay or {})
+        if set(stay) & {"control", "recovery"}:
+            raise KiwiError("only a computer's own key moves with it")
+        now = self.clock()
+        recent = [t for t in self.failures.get(address, []) if now - t < 600]
+        self.failures[address] = recent
+        if len(recent) >= 5:
+            raise KiwiError("five wrong passwords in ten minutes: wait a while")
+        if storemod.public_of(self._password_key(password)) != self._control_key():
+            recent.append(now)
+            self.audit(user, "moving to combined keys refused: the password is not right", address=address)
+            raise KiwiError("the password is not right: nothing changed")
+        salt = pysecrets.token_hex(16)
+        key = storemod.password_identity(password.strip(), salt, pq=True)
+        with self.lock:                     # after the running job: it may be changing the store
+            if self._pushed():
+                raise KiwiError("a computer sent its copy just now: try again in a moment")
+            self.save_fleet()
+            also = {self._fleet_file(n) + ".age": util.read_bytes(self._fleet_file(n))
+                    for n in self._saved if os.path.isfile(self._fleet_file(n))}
+            got = self.store.move_pq(dict(stay, control=key), recovery=recovery, copy_key=copy_key, also=also,
+                                     writes={self.salt_file: (salt + "\n").encode()})
+            self._identity = key
+            for n in self._saved:
+                if os.path.isfile(self._fleet_file(n) + ".age"):
+                    self._age[n] = util.sha256_file(self._fleet_file(n) + ".age")
+            self._move_key = None
+        kept = {n for n, _k in self.store.ways()}
+        self._tokens = {t: v for t, v in self._tokens.items() if v[0] in kept}
+        self.audit(user, "moved the store to combined keys (classic and post-quantum together)%s" % (
+            "; to join again: %s" % ", ".join(got["dropped"]) if got["dropped"] else ""), address=address)
+        threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring held the old password's key
+        return {"dropped": got["dropped"], "old": got["old"]}
+
+    def keys_delete_old(self, user="admin"):
+        """The files as they were before the move to combined keys, deleted."""
+        if self.locked():
+            raise KiwiError("the fleet is locked: log in")
+        with self.lock:
+            gone = self.store.delete_old()
+        if gone:
+            self.audit(user, "deleted the store as it was before the move to combined keys")
+        return gone
+
     def rotation(self):
         """Machines still on the old SSH keys (pending) or the old seed (seed_pending), and when
         each was last replaced."""

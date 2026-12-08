@@ -7,6 +7,18 @@
   post-quantum together, X25519 with ML-KEM-768) are a choice when it is made: the first run's advanced
   settings on the page and in the app, or `secrets init --combined-keys`. Stores made with combined keys
   keep them.
+- **A classic secret store can move to combined keys, if you choose** (docs/security.md, Move a store to
+  combined keys). The store's kind is shown as plain information: on the control page's Controllers ("Keys:
+  classic", or "combined (classic + post-quantum)") and in the app's Locking. Beside a classic one, **Move to
+  combined keys…** explains what happens, shows a new recovery key, and moves only after its last 8 characters
+  are typed back with the control password (and this computer's key password, if it has one). Every way in gets
+  a new combined key in one step: the new recovery key, the key of the computer that moves it, and the control
+  password's (the same password, a new salt). The copy key comes from the new recovery key. Every other
+  computer joins again with an invite; a key of the other kind left in its keyring is replaced when it does.
+  Everything is made and checked before a file is replaced, a failure on the way puts the old files back, and
+  the store as it was stays beside it (`*.classic`) until **Delete it**. A computer joined to a control node
+  has the node do it (`POST /api/store/move`), sending only the recovery key's public half and copy key.
+  `kiwi-server secrets move-pq FLEET [--delete-old]`; refused, with what to do, where no age 1.3 is at hand.
 
 ## 2.337.1 — a control node moves to the mesh part as the warning says
 

@@ -41,7 +41,54 @@ The store keeps `secrets/` encrypted when you are not using it.
 - Before you make a store of combined keys, update every computer and the
   control node's image: an older kiwi-server makes classic keys and cannot
   add them to it.
+- A store with classic keys can be moved to combined keys if you want that.
+  It is your choice per network, and nothing asks you to. See
+  [Move a store to combined keys](#move-a-store-to-combined-keys).
 - While it is open, anything running as you can read it.
+
+### Move a store to combined keys
+
+A store made with classic keys stays classic and keeps working. If you want
+its keys combined (classic X25519 together with post-quantum ML-KEM-768), you
+can move it once:
+
+- on the control page: **Controllers**, then **Move to combined keys…**
+- in the app: **Locking**, then **Move to combined keys…**
+- in a terminal:
+
+  ```bash
+  kiwi-server secrets move-pq fleet.yaml
+  ```
+
+What happens:
+
+- You get a new recovery key, shown before anything changes. The move starts
+  only after you have typed its last 8 characters back. The old recovery key
+  then opens only the copies made before the move.
+- The key that signs the network's copies comes from the new recovery key, so
+  it changes too.
+- The computer you move it from keeps its way in, with a new combined key in
+  its keyring (and the same extra password, if its key has one). The control
+  node keeps its password; the password makes a new combined key with a new
+  salt.
+- Every other computer can no longer open the store. Each one joins again
+  with an invite and gets a combined key then. The Kiwi app on a phone makes
+  classic keys only and cannot join a store with combined keys yet.
+- Everything is made and checked before a file is replaced. If something fails
+  on the way, the old files are put back and nothing has changed.
+- The store as it was stays beside the new one (`secrets.age.classic` and the
+  other files that end in `.classic`) until you delete it: **Delete it** on
+  Controllers, **Delete the store from before the move…** in the app, or
+  `kiwi-server secrets move-pq fleet.yaml --delete-old`. It opens with the old
+  keys.
+
+When the network has a control node and your computer is joined to it, the
+move happens on the control node. Your computer sends its new public key, the
+control password and the public half of the new recovery key; the recovery
+key itself never leaves your computer.
+
+The move needs age 1.3 or later, on this computer or in one of the container
+images described above. Without one it refuses and changes nothing.
 
 ### It locks by itself
 

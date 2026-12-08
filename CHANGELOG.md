@@ -14,6 +14,14 @@
   not resolve stops them. A network without a secret store, an OpenVPN exit, no master and people's
   computers are each described as they are. On the control page: Settings for every machine, *Documents for audits*,
   *Download* (a zip, made on the control node); in the app the same place, *Save the documents…*.
+- **A security policy, an SBOM with every release, and a weekly image scan** (proposal 10 of
+  docs/design/compliance.md, the basics of the EU Cyber Resilience Act). `SECURITY.md` says how to report a
+  vulnerability privately, how fast the answer and the fix come, that only the newest release gets fixes, and
+  how fixes are announced. `.github/workflows/sbom.yml` attaches two CycloneDX SBOMs to each release, made by
+  Syft: one of the tree (with the kiwi-modules, kiwi-stack and kiwi-template releases it carries) and one of
+  the control image. `.github/workflows/image-scan.yml` scans the control image with Trivy every Monday and
+  after a release; it only reports, to the run's summary and the Security tab. docs/security.md has a
+  section on all three. New actions are pinned to commits.
 - **fail2ban sees wrong Nextcloud logins** (kiwi-modules 0.152.2): the cloud part's jail read a log that
   Nextcloud AIO does not write; it follows `/var/www/html/data/nextcloud.log` now.
 - **Two masters on the control page and in the app** (docs/design/two-masters.md). With two masters in use:

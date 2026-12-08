@@ -3583,8 +3583,9 @@ class LockDialog(Adw.Dialog):
             elif told(err, err, "move-not-known", "is not known yet"):
                 self.win.alert("Not known yet", "The control node has not said yet whether it moved the keys. Keep the new "
                                                 "recovery key you wrote down. This computer keeps its old key and its new "
-                                                "one until the control node says. The next sync asks again by itself, "
-                                                "or Locking, Ask the control node again.")
+                                                "one until the control node says. The next sync asks again by itself "
+                                                "(with a password on this computer's key: the next unlock), or "
+                                                "Locking, Ask the control node again.")
                 self.close()
             else:
                 self.win.alert("The keys stay as they are", (said or ["?"])[-1])

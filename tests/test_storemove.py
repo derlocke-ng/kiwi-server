@@ -161,23 +161,31 @@ class TestStoreMove(Moves, StoreBase):
         util.write_text(target, "# laptop\n" + secret + "\n# another network's key, which stays:\n" + other + "\n", 0o640)
         keyfile = os.path.join(self.tmp, "laptop.key")
         os.symlink(target, keyfile)             # a link to where the keys are kept: written there, the link stays
-        st.lock()
+        before = util.read_text(target)
         store.keyring_clear(sid)                    # a computer without a keyring
+        plan = json.loads(self.run_cli("secrets", "move-pq", self.f.path, "--identity", keyfile, "--porcelain")[1])
+        self.assertEqual((plan["this"], plan["join_again"]), ("laptop", ["desktop"]))     # it keeps its way
+        st.lock()
         rec = store.keygen(True)[0]
         rc, out, err = self.cli_in(rec + "\n", "secrets", "move-pq", self.f.path, "--identity", keyfile, "--key-stdin",
                                    "--password-stdin")
         self.assertEqual(rc, 0, err)
         self.assertIn("join again with an invite: desktop", out)
-        lines = util.read_text(target).splitlines()
-        new = lines[1]
+        self.assertIn("its old key stays there too: remove that line by hand once nothing else needs it", out)
+        text = util.read_text(target)
+        self.assertTrue(text.startswith(before))    # every line of before stays, the old key's too (sops, say)
+        new = text.strip().splitlines()[-1]
         self.assertTrue(store.is_pq(new))
-        self.assertEqual([lines[0], lines[2], lines[3]], ["# laptop", "# another network's key, which stays:", other])
         self.assertTrue(os.path.islink(keyfile))
         self.assertEqual(os.stat(target).st_mode & 0o777, 0o640)
         self.assertEqual(dict(st.ways())["laptop"], store.public_of(new))
         self.assertEqual(store.decrypt_file(new, st.file), store.snapshot(st._tree()))
         self.assertIsNone(store.keyring_get(sid))
         self.assertFalse([f for f in os.listdir(os.path.dirname(target)) if f != "laptop.txt"])
+        self.assertEqual(store.key_in_file(keyfile, True), new)        # the file opens the store again
+        st.lock()
+        rc, out, err = self.run_cli("secrets", "unlock", self.f.path, "--identity", keyfile)
+        self.assertEqual(rc, 0, err)
 
     def test_a_failure_in_the_middle_leaves_the_old_store_as_it_was(self):
         self.needs_pq()
@@ -456,15 +464,29 @@ class TestStoreMove(Moves, StoreBase):
         self.assertIn("what is newer in the synced folder could not be taken first, so nothing changed", err)
         self.assertFalse(st.pq())
         util.write_bytes(manifest, good, 0o644)
-        rc, out, err = self.cli_in(rec + "\n", "secrets", "move-pq", self.f.path, "--key-stdin", "--password-stdin")
+        real_push = controlsync.push_dir
+
+        def read_only(*a, **kw):
+            raise OSError(30, "Read-only file system")
+        with mock.patch.object(controlsync, "push_dir", read_only):
+            rc, out, err = self.cli_in(rec + "\n", "secrets", "move-pq", self.f.path, "--key-stdin", "--password-stdin")
         self.assertEqual(rc, 0, err)
         self.assertEqual(util.read_bytes(self.f.path), changed)
-        self.assertIn("the synced folder has the new keys now", out)
+        self.assertIn("the move is done here, but the synced folder still has the copy with the classic keys", out)
+        self.assertIn("Read-only file system", out)
+        self.assertTrue(st.pq() and st.before_kept())
+        # meanwhile another computer saves there, in the classic copy: the next sync reads it with the key of before
+        there = util.read_bytes(self.f.path) + b"# and once more there\n"
+        classic = os.path.join(folder, "secrets.recipients")
+        save_there("fleet.yaml.age", store.encrypt_bytes(classic, there))
+        self.assertGreater(real_push(self.tmp, "fleet.yaml", folder), 0)
+        self.assertEqual(util.read_bytes(self.f.path), there)       # merged, not refused
         self.assertTrue(st.pq())
         self.assertTrue(store.is_pq(util.read_text(os.path.join(folder, "secrets.recipients")).splitlines()[-1]))
         self.assertEqual(store.decrypt_file(rec, os.path.join(folder, "secrets.age")), store.snapshot(st._tree()))
         self.assertIsNone(store.keyring_get(st.store_id() + store.BEFORE))     # dropped once the folder had it
         self.assertFalse(st.before_kept())
+        self.assertEqual(store.decrypt_file(store.keyring_get(st.store_id()), os.path.join(folder, "fleet.yaml.age")), there)
 
     def test_over_ssh_the_control_node_is_asked_first(self):
         """A computer that syncs with its control node over SSH: what changed there is taken before the move,
@@ -737,6 +759,75 @@ class TestMoveThroughTheNode(Moves, StoreBase):
             fresh.keys_move_begin(move_id)
         self.assertEqual(fresh.keys_move_state(move_id)["state"], "cancelled")
         self.assertNotIn(PW, util.read_text(os.path.join(self.c.dir, controlmod.Control.MOVES_KEPT)))
+
+    def test_a_page_move_overlapped_by_a_computers_move_is_not_taken_for_done(self):
+        """The store moved meanwhile with another move's keys: this one's recovery key is not among them,
+        so it failed, and the page shows no recovery key that does not open the store."""
+        shown = self.c.keys_move_key()
+        other_rec, laptop = store.keygen(True)[0], store.keygen(True)[1]
+        real = self.c._keys_move
+
+        def overlapped(*a):
+            real(PW, "desktop", "?", None, store.public_of(other_rec), store.copy_key_from(other_rec), {"desktop": laptop})
+            raise OSError(5, "Input/output error")
+        self.c._keys_move = overlapped
+        with self.assertRaises(OSError):
+            self.c.keys_move(PW, typed=shown[-8:])
+        self.assertTrue(self.c.store.pq())
+        with self.assertRaisesRegex(KiwiError, "does not open"):
+            store.decrypt_file(shown, self.c.store.file)
+
+    def test_a_key_with_its_own_password_settles_at_the_next_unlock(self):
+        """A background sync cannot open the new key without its password: the next unlock asks it, and
+        then asks the node."""
+        self.addCleanup(setattr, store.Store, "password_given", None)
+        store.keyring_put(self.sid, store.wrap(self.held, "pw-of-this-pc"))
+        self.held = store.keyring_get(self.sid)
+        self.slow_node(1.5)
+        rec = store.keygen(True)[0]
+        with mock.patch.object(controlsync, "MOVE_CALL", 0.3), mock.patch.object(controlsync, "MOVE_WAIT", 0.3), \
+                contextlib.redirect_stderr(io.StringIO()):
+            rc, _out, err = self.cli_in(rec + "\n" + PW + "\npw-of-this-pc\n", "secrets", "move-pq", self.pc_fleet,
+                                        "--key-stdin", "--password-stdin")
+        self.assertEqual(rc, 1)
+        self.assertIn("is not known yet", err)
+        for _ in range(100):
+            if self.c.store.pq():
+                break
+            time.sleep(0.1)
+        store.Store.password_given = None
+        rc, _out, err = self.run_cli("control", "pull", self.pc_fleet)             # in the background: not yet
+        self.assertEqual(rc, 1)
+        self.assertIn("is not known yet", err)
+        ram = os.path.join(self.tmp, "pc-ram")              # (this computer's RAM: not the node's, which shares the id)
+        os.makedirs(ram)
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": ram}):
+            rc, out, err = self.cli_in("pw-of-this-pc\n", "secrets", "unlock", self.pc_fleet, "--password-stdin")
+            self.assertEqual(rc, 0, err)
+            pc = store.Store(self.pc)
+            self.assertTrue(pc.is_open() and pc.pq())
+            pc.lock()
+        self.assertIsNone(controlsync.move_pending(self.pc))
+        self.assertTrue(store.held_pq(store.keyring_get(self.sid)))
+        self.assertIsNone(store.keyring_get(self.sid + store.BEFORE))
+
+    def test_a_request_and_its_cancel_take_one_lock(self):
+        held, went = threading.Event(), []
+
+        def hold():
+            with self.c._moves_lock:
+                held.set()
+                time.sleep(0.5)
+        t = threading.Thread(target=hold)
+        t.start()
+        held.wait(5)
+        begun = threading.Thread(target=lambda: went.append(self.c.keys_move_begin("ab" * 16, "desktop")))
+        begun.start()
+        time.sleep(0.2)
+        self.assertEqual(went, [])                  # it waits while a cancel holds the lock
+        t.join()
+        begun.join(5)
+        self.assertEqual(went, [None])
 
     def test_a_late_request_changes_nothing_once_its_id_was_given_up(self):
         move_id, public = "ab" * 16, store.keygen(True)[1]

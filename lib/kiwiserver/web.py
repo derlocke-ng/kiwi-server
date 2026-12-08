@@ -5187,7 +5187,7 @@ def make_app(control: Control):
         move_id = str(body.get("id") or "")
         if move_id:
             try:
-                control.keys_move_begin(move_id, who)
+                await run_in_threadpool(control.keys_move_begin, move_id, who)
             except KiwiError as e:
                 return JSONResponse({"error": str(e)}, status_code=409 if util.error_name(e) else 400)
         try:

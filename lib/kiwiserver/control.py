@@ -273,6 +273,7 @@ class Control:
         self._reads = {}                      # what a `--porcelain` read worked out, until the fleet changes (_read_once)
         self._gen = 0                         # counted up with every job that ends: nothing kept outlives one
         self.failures = {}                    # address -> [times] of failed logins
+        self._moves_lock = threading.RLock()  # a computer's move begun, asked about, given up: one at a time
         self._session_key = pysecrets.token_bytes(32)   # sessions end with the process, as the open store does
         self._identity = None                 # the key the password made, while the store is open
         self._saved = {}                      # name -> sha256 of the fleet file as it was last saved or opened
@@ -893,8 +894,10 @@ class Control:
     MOVES_KEPT = "moves.json"   # in control/: the ids given up for good (no secret), across restarts
 
     def _move_state(self, move_id, **state):
-        moves = self.__dict__.setdefault("_moves", {})
-        if move_id:
+        if not move_id:
+            return
+        with self._moves_lock:
+            moves = self.__dict__.setdefault("_moves", {})
             moves[move_id] = dict(moves.get(move_id) or {}, at=self.clock(), **state)
             ended = sorted((m for m in moves if moves[m].get("state") != "running"), key=lambda m: moves[m]["at"])
             for old in ended[:-50]:             # a move under way is never pushed out
@@ -914,13 +917,15 @@ class Control:
              "cancelled": ids}) + "\n", 0o600)
 
     def keys_move_begin(self, move_id, who=None):
-        """A computer's request, noted at once by its id: asked about later, it says how it went."""
+        """A computer's request, noted at once by its id: asked about later, it says how it went. Under the
+        same lock as giving an id up: a request and its cancel never both go through."""
         if not self.MOVE_ID.match(move_id or ""):
             raise KiwiError("a move is asked with an id of 32 hex digits")
-        if move_id in self.__dict__.setdefault("_moves", {}) or move_id in self._given_up():
-            raise util.NamedError("move-asked", "this move was asked before (%s): nothing changed"
-                                  % (self._moves.get(move_id) or {"state": "cancelled"})["state"])
-        self._move_state(move_id, state="running", who=who)
+        with self._moves_lock:
+            if move_id in self.__dict__.setdefault("_moves", {}) or move_id in self._given_up():
+                raise util.NamedError("move-asked", "this move was asked before (%s): nothing changed"
+                                      % (self._moves.get(move_id) or {"state": "cancelled"})["state"])
+            self._move_state(move_id, state="running", who=who)
 
     def keys_move_state(self, move_id, key=None, who=None):
         """How a computer's move went: {state: running, done, failed or cancelled, error?, dropped?}.
@@ -929,6 +934,10 @@ class Control:
         store's keys after that move, and never otherwise; else the id is given up for good (kept on
         disk), so that a request that comes late does nothing. None: unknown, and nothing asked.
         `who`: the computer asking; another one's move is not told."""
+        with self._moves_lock:
+            return self._keys_move_state(move_id, key, who)
+
+    def _keys_move_state(self, move_id, key, who):
         moves = self.__dict__.setdefault("_moves", {})
         if move_id in moves:
             if who and moves[move_id].get("who") not in (None, who):
@@ -949,12 +958,13 @@ class Control:
 
     def _moved_with(self, stay):
         """Whether the store has combined keys and every key in `stay` among them: a move happened, and
-        with those keys."""
+        with those keys. Read under the store's own lock, which a move holds from its start to its end."""
         try:
             self.store.recover_move()
-            if not (self.store.exists() and self.store.pq()):
-                return False
-            listed = set(dict(self.store.ways()).values())
+            with util.dir_lock(os.path.join(self.store.dir, "control")):
+                if not (self.store.exists() and self.store.pq()):
+                    return False
+                listed = set(dict(self.store.ways()).values())
         except (KiwiError, OSError):
             return False
         return all(storemod.is_public(k) and k in listed for k in (stay or {}).values())
@@ -970,11 +980,18 @@ class Control:
         failed (the audit's line on a full disk). {"dropped", "old"}."""
         was = self.store.exists() and self.store.pq()
         before = [n for n, _k in self.controllers()]
+        try:                                # this move's recovery key, as the store lists it once moved
+            mine = self.keys_pending_key() if typed is not None else recovery
+            mine = mine if storemod.is_public(mine) else storemod.public_of(mine) if storemod.is_identity(mine) else None
+        except KiwiError:
+            mine = None
         try:
             got = self._keys_move(password, user, address, typed, recovery, copy_key, stay)
         except Exception as e:
             pub = {n: (storemod.public_of(k) if storemod.is_identity(k) else k) for n, k in (stay or {}).items()} if stay else {}
-            if not was and self._moved_with(pub):
+            # done when the store has this move's keys: its recovery key's too, so that another move made
+            # meanwhile (a computer's, say) is never taken for this one
+            if not was and mine and self._moved_with(dict(pub, recovery=mine)):
                 now = {n for n, _k in self.store.ways()}
                 got = {"dropped": [n for n in before if n not in now and n != "recovery"], "old": self.store.old_files()}
                 self._move_state(move_id, state="done", dropped=got["dropped"])

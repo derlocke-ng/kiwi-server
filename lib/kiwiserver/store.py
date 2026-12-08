@@ -111,6 +111,16 @@ def held_pq(value):
     return is_pq(value)
 
 
+def key_in_file(path, pq=None):
+    """The age secret key in a file of keys: the first of the kind asked for (a file a move to combined
+    keys added the new key to holds the classic one of before too), else the first."""
+    with open(path) as f:
+        keys = [line.strip() for line in f if line.strip().upper().startswith("AGE-SECRET-KEY-")]
+    if not keys:
+        raise KiwiError("%s holds no age secret key" % path)
+    return next((k for k in keys if pq is None or is_pq(k) == bool(pq)), keys[0])
+
+
 def pq_possible():
     """Whether combined keys can be made and used here: with this computer's age (1.3 or later), or the
     age of a container image that is here already."""
@@ -621,8 +631,8 @@ class Store:
         fleet files, the last sync's base), encrypted anew for the new keys. `writes`: {path: bytes}
         written in the same step (the control node's new salt). `keyring`: this computer's new key as
         its keyring keeps it; `keyfile`: (path, new key, old key) for a computer whose key is in a file
-        instead: the old key's line becomes the new key's, the rest of the file stays, through a link to
-        the file it names. `keep_before`: the key of before stays (beside the new one in the keyring, or
+        instead: the new key is added to it, the old key's line and everything else stays (the file may
+        serve more than this store), written through a link to the file it names. `keep_before`: the key of before stays (beside the new one in the keyring, or
         as <file>.before-move) until drop_before, after the synced copy took the move.
         All of it or nothing: everything is made and checked first, beside the files it replaces
         (<name>.pq-new), the files as they are stay beside as <name>.classic (until delete_old), and a
@@ -678,12 +688,13 @@ class Store:
             kpath, knew, kold = keyfile
             if not (is_identity(knew) and is_pq(knew) and os.path.isfile(kpath)):
                 raise KiwiError("the new key for the key file is not a combined age key: nothing changed")
-            lines = util.read_text(kpath).splitlines(True)
-            at = [i for i, line in enumerate(lines) if line.strip() == str(kold or "").strip()]
-            if not at:
+            text = util.read_text(kpath)
+            if not any(line.strip() == str(kold or "").strip() for line in text.splitlines()):
                 raise KiwiError("%s does not hold this computer's key: nothing changed" % kpath)
-            lines[at[0]] = lines[at[0]].replace(lines[at[0]].strip(), knew.strip())
-            keyfile = (os.path.realpath(kpath), "".join(lines))
+            # added, not swapped: the file may serve more than this store (a keys.txt of sops, say)
+            text = (text if text.endswith("\n") or not text else text + "\n") + \
+                "# combined key for this store, added by kiwi-server's move (%s)\n%s\n" % (time.strftime("%Y-%m-%d"), knew.strip())
+            keyfile = (os.path.realpath(kpath), text)
         kept = [(n, new[n]) for n, _k in ways if n in new] + [("recovery", rec_public)]
         dropped = [n for n in names if n not in new and n != "recovery"]
         ram = self.runtime()
@@ -856,6 +867,26 @@ class Store:
         kf = j.get("keyfile")
         if kf and os.path.exists(kf + KEPT):
             os.remove(kf + KEPT)
+
+    def key_before(self):
+        """While this computer keeps its key of before a move (the synced copy has not taken the move
+        yet): that key, ready for age, to open the other copy, which is still the classic one. Else None."""
+        try:
+            m = json.loads(util.read_text(os.path.join(self.dir, PUSH_WAITS)))
+        except (OSError, ValueError):
+            return None
+        if m.get("keyring"):
+            value = keyring_get((m.get("store") or self.store_id()) + BEFORE)
+            if value and is_wrapped(value):
+                return unwrap(value, self.password())
+            return value
+        kf = m.get("keyfile")
+        if kf and os.path.isfile(kf):
+            try:
+                return key_in_file(kf, False)
+            except KiwiError:
+                return None
+        return None
 
     def before_kept(self):
         """Whether this computer keeps its key of before a move until the synced copy takes the move."""
@@ -1148,11 +1179,7 @@ class Store:
     def identity(self, path=None):
         """The key to open it with: a file named, the keyring, or typed."""
         if path:
-            with open(path) as f:
-                keys = [line.strip() for line in f if line.startswith("AGE-SECRET-KEY-")]
-            if not keys:
-                raise KiwiError("%s holds no age secret key" % path)
-            return keys[0]
+            return key_in_file(path, self.pq())
         key = keyring_get(self.store_id())
         if key and is_wrapped(key):         # this computer's key wants its password too
             return unwrap(key, self.password())

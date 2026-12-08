@@ -581,7 +581,15 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None):
     a file changed on both sides, or when there is nothing to compare with."""
     from . import merge
     base = merge.load_base(fleet_dir, key)
-    there = _there_tree(fleet_dir, got, key)
+    try:
+        there = _there_tree(fleet_dir, got, key)
+    except KiwiError:
+        # moved to combined keys here, and the other copy not yet (its push failed, and another
+        # computer saved there since): it opens with this computer's key of before, kept until then
+        old = st.key_before() if st is not None else None
+        if not old:
+            raise
+        there = _there_tree(fleet_dir, got, old)
     here = _tree(fleet_dir, fleet_name, key)
     if there == here:       # the same content, only encrypted anew there: nothing to merge
         return []

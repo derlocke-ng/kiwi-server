@@ -3507,7 +3507,7 @@ def push_after_move(args, path, st, plan):
         else:
             fleet, host, tgt = ssh_node(args)
             controlsync.push(fleet, host, tgt, identity=store.keyring_key(st.store_id()))
-    except KiwiError as e:
+    except (KiwiError, OSError) as e:      # (a full folder, one that is read-only: the move is done all the same)
         util.say("the move is done here, but %s still has the copy with the classic keys (%s). This computer keeps its "
                  "key of before until the next sync takes the new keys there" % (
                       "the synced folder" if folder else "the control node", e))
@@ -3586,7 +3586,8 @@ def secrets_move_pq(args, st):
             raise store.AgeTooOld(store.too_old_to_move())
         print(store.keygen(True)[0])
         return
-    plan = keys_plan(path, st, ask_node=bool(args.porcelain))
+    # a computer whose key is in a file keeps its way: the plan names it with that key
+    plan = keys_plan(path, st, key=st.identity(args.identity) if args.identity else None, ask_node=bool(args.porcelain))
     here = plan["through"] == "here"
     if args.porcelain:
         if plan["can"] and here and not st.is_open():
@@ -3665,6 +3666,9 @@ def secrets_move_pq(args, st):
         got = move_here(path, st, control_pw, key_pw, recovery, old_key, key_file, keep_before=bool(plan["sync"]))
         if got["old"]:
             util.say("the store as it was stays beside it until you delete it: %s" % ", ".join(got["old"]))
+        if key_file and plan["this"]:
+            util.say("this computer's new key is added to %s; its old key stays there too: remove that line by hand once "
+                     "nothing else needs it" % key_file)
         if plan["sync"]:
             push_after_move(args, path, st, plan)
         elif plan["control_password"]:
@@ -3720,6 +3724,19 @@ def secrets_store(args):
     elif args.action == "unlock":
         if args.password_stdin:
             store.Store.password_given = sys.stdin.readline().rstrip("\n")
+        if controlsync.move_pending(st.dir) and not args.identity:
+            # a move asked of the control node whose answer did not come: with this computer's password
+            # known now, the node is asked; still not known, the store as it is opens with the key of before
+            try:
+                controlsync.settle_move(st.dir, os.path.basename(args.fleet), wait=0)
+            except KiwiError as e:
+                util.warn(str(e))
+        if not st.is_open() and controlsync.move_pending(st.dir) and not args.identity:
+            before = store.keyring_get(st.store_id() + store.BEFORE)
+            key = store.unwrap(before, st.password()) if store.is_wrapped(before) else before
+            st.unlock(key)
+            if store.is_wrapped(before):
+                store.remember_key(st.store_id(), key)      # the key of before: the store here is still the classic one
         if not st.is_open():
             key = st.identity(args.identity)
             st.unlock(key)
@@ -4610,10 +4627,8 @@ def cmd_control(args):
     fleet_dir, fleet_name = os.path.dirname(fleet_path), os.path.basename(fleet_path)
     key = None
     if args.identity and args.action != "join":
-        with open(args.identity) as f:
-            key = next((line.strip() for line in f if line.startswith("AGE-SECRET-KEY-")), None)
-        if not key:
-            raise KiwiError("%s holds no age secret key" % args.identity)
+        st_here = store.Store.for_fleet(fleet_path)
+        key = store.key_in_file(args.identity, st_here.pq() if st_here.exists() else None)
     me = args.name or socket.gethostname().split(".")[0].lower()
     folder = args.dir or (None if args.ssh else controlsync.folder_of(fleet_dir))
     if args.action == "join" and args.dir:      # through a synced folder: ask, then (once accepted) fetch

@@ -30,8 +30,11 @@
     takes what is newer there first, and refuses when it cannot; as its last step it sends the new store there, and
     only then drops the key of before (a push that fails keeps it, says so, and the next push sends it). The control
     node then locks and opens with its password at the next login.
-  - A computer whose key is in a file (`--identity FILE`, no keyring) gets the new key in that file: only its key's
-    line changes, in the file's mode, through a link to the file it names.
+  - A computer whose key is in a file (`--identity FILE`, no keyring) gets the new key added to that file, in its
+    mode, through a link to the file it names; the old key's line stays for other tools that use the file.
+  - Until the folder or the control node has the moved store, its copy is read with the key of before, so a copy
+    another computer changed meanwhile is merged as before. A password-protected key settles a pending move at
+    the next unlock.
   - The store as it was stays where the move ran: on the control node for a joined computer, which the app says
     and deletes there (*Locking*, *Delete the store from before the move…*). The page that shows the new recovery
     key is not cached, and the key is dropped from memory when its quarter of an hour is up.

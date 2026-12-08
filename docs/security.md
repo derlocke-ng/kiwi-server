@@ -70,8 +70,9 @@ What happens:
 - The computer you move it from keeps its way in, with a new combined key in
   its keyring (and the same extra password, if its key has one). A computer
   that keeps its key in a file (`--identity FILE`) gets the new key in that
-  file: only the line with its old key changes, and a link to the file stays a
-  link. The control node keeps its password; the password makes a new combined
+  file. The new key is added, and the line with the old key stays, because the
+  file may serve other tools too; remove that line by hand once nothing else
+  needs it. A link to the file stays a link. The control node keeps its password; the password makes a new combined
   key with a new salt.
 - Every other computer can no longer open the store. Each one joins again
   with an invite and gets a combined key then. The Kiwi app on a phone makes
@@ -100,17 +101,18 @@ Where the move runs depends on how the computer keeps in step with the others:
   If that fails, nothing changes. As its last step it sends the new store
   there. The control node then locks, and opens again when you log in on its
   page with the same password. Until the folder or the control node has the
-  new store, your computer keeps its key of before as well; if sending fails,
-  it says so, and the next sync sends it. The store as it was stays on your
+  new store, your computer keeps its key of before as well, and opens their
+  copy with it; if sending fails, it says so, and the next sync sends it. The store as it was stays on your
   computer: **Locking**, **Delete the store from before the move…**, or
   `kiwi-server secrets move-pq fleet.yaml --delete-old`.
 
 If the control node does not answer whether it moved the keys (a timeout, or
 an error on its side), your computer keeps its old key and its new one, and
 asks the control node again until it says. Keep the new recovery key until
-then. The next sync asks by itself. In the app, **Locking** also shows **Ask
-the control node again**; in a terminal, run `kiwi-server secrets move-pq
-fleet.yaml` again. Only your computer can ask about its move, with its own
+then. The next sync asks by itself; if this computer's key has a password of
+its own, the next unlock asks, because only then is the new key at hand. In
+the app, **Locking** also shows **Ask the control node again**; in a terminal,
+run `kiwi-server secrets move-pq fleet.yaml` again. Only your computer can ask about its move, with its own
 key. The control node does not start a move while a task runs there: after 15
 seconds it says it is busy, and nothing changes. If anything fails on the
 control node after the move happened, the move still counts as done.

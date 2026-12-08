@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **The words of the command line and the messages follow the word list** (docs/design/decisions.md, 8 December
+  2026): one name per thing, the industry's where there is one. In the help, every message, the problems and hints
+  the control page shows, and the Recovery report: *network* (not fleet; the fleet file stays the file), *machine*
+  (not host), *controller* (not "this computer"; Controllers, Add controller, Join as controller, controller
+  invite, controller key), *desktop* and *enrolment*, *device* (a sentence says it is on the VPN, never "its place on the VPN" or
+  "VPN peer"), *app* (not part), *container*, *NBDE* with *Tang server*, *Clevis binding*, *automated unlocking* and *LUKS password* (not
+  ring, auto-unlock or disk key), *secret store* that is opened and closed, *hybrid keys* (not combined),
+  *network backup*, *network data*, *snapshot*, *offsite copy*, *warm standby* and *replica*, *switchover*,
+  *runbook*, *linked network* and *link file* (not partner and card), *onion service*, *XMPP*, *maintenance
+  window*, *status check*, *default gateway*, *static IP address*, *virtual IP*, *hosting provider*, *full tunnel /
+  split tunnel*, and the states OK, Warning, Critical, Unreachable, Pending, Waiting for unlock, Suspended. Our own
+  apps are named: Kiwi, Kiwi Server, Kiwi Agent. New names for commands and options, the old ones keep working:
+  `device add|remove|qr` (`enroll`, `qr`), `desktop` (`client`), `adopt --code` (`take-in`), `container`
+  (`service`), `preview` (`plan`), `warm-standby` (`standby`), `switchover` (`switch`), `renumber` (`move --mesh`),
+  `runbook` (`gone`), `link` (`federate`), `nbde` (`unlock` without a machine), `ram-watch` (`watch`),
+  `secrets open|close|rekey --hybrid` (`unlock`, `lock`, `move-pq`), `control events` (`control watch`), and
+  `--reuse-peer`, `--os`, `--default-gateway`, `--skip`, `--hybrid-keys`, `--luks-password-file`,
+  `--backup-passphrase-file`, `--from-machine`, `--ssh` (restore), `--address` (next), `--time`, `--action`,
+  `--force` (onion), `--lan-address`, `--self-contained`, `--vpn-subnet`. The help names the new ones and lists
+  what it left out before (`add … standby`, `control diff|ring|activity|run|events|ack|order|orders`,
+  `desktop policy`). Network backups are signed since 2.170.0: the restore no longer says otherwise. Fleet-file
+  keys, module names, API routes and JSON fields are unchanged.
 - **kiwi-modules 0.158.0 vendored** (with 0.157.0). The apps and their settings have the names of the word list:
   *DNS server (Pi-hole)*, *VPN server (wg-easy)*, *Tang server (NBDE)*, *Control node (kiwi-server)*, *Host name*,
   *Data directory* and so on; the logins carry the same names. Of the master itself a VPN group now reaches only

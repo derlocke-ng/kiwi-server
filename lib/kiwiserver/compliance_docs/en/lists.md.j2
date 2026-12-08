@@ -1,5 +1,5 @@
 {% import "words.j2" as w %}
-# Machines and parts
+# Machines and apps
 
 {{ w.draft(f) }}
 
@@ -11,24 +11,24 @@
 | {{ m.name }} | {{ m.hostname }} | {{ w.kind(m) }} | {{ w.SYSTEM.get(m.system, m.system) }} | {{ w.where(m) }} | {{ w.DISK[m.disk] }} |
 {% endfor %}
 
-## Parts per machine
+## Apps per machine
 
-A part is one service on a machine, named after its module. In brackets its title, as
+An app is what runs on a machine, named after its module. In brackets its title, as
 kiwi-server shows it.
 
-| Machine | Parts |
+| Machine | Apps |
 |---|---|
 {% for m in f.machines %}
 | {{ m.name }} | {% for p in m.parts %}`{{ p }}` ({{ f.titles.get(p, p)|cell }}){{ ", " if not loop.last }}{% else %}none{% endfor %} |
 {% endfor %}
 
 {% if f.clients %}
-## People's computers
+## Desktops
 
-| Computer | Kind |
+| Desktop | Kind |
 |---|---|
 {% for c in f.clients %}
-| {{ c.name }} | {{ "managed: its logins come from the network's accounts" if c.managed else "a person's own" }} |
+| {{ c.name }} | {{ "managed desktop: its logins come from the network's accounts" if c.managed else "unmanaged desktop" }} |
 {% endfor %}
 
 {% endif %}

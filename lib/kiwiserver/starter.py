@@ -158,7 +158,7 @@ describe() {    # every disk, for a message: name, size, model, and why it is le
     while IFS='|' read -r name _type rm ro tran size model; do
         model=$(printf '%b' "$model")
         why=
-        if [ "$name" = "$live" ]; then why="the stick this started from"
+        if [ "$name" = "$live" ]; then why="the starter stick this started from"
         elif [ "$tran" = usb ]; then why="USB, left alone"
         elif [ "$rm" = 1 ]; then why="removable, left alone"
         elif [ "$ro" = 1 ]; then why="read-only"
@@ -222,7 +222,7 @@ choose_encryption() {   # the disk is encrypted, or the person typed PLAIN (or p
     why=$(cannot_encrypt)
     [ -n "$why" ] || return 0
     lines=("kiwi: this machine's disk cannot be encrypted: $why." \
-           "Encrypted is how Kiwi installs. Switch the TPM on and start the machine again from the stick," \
+           "Encrypted is how Kiwi installs. Switch the TPM on and start the machine again from the starter stick," \
            "or type PLAIN and press Enter to install WITHOUT encryption: everything on this disk could then be read by whoever takes it.")
     mkdir -p "$PAGE_DIR"
     rm -f "$PAGE_DIR/yes"
@@ -315,7 +315,7 @@ fail() {
     # (the stick holds no secret: the lines are safe to show)
     [ -n "${PAGE_DIR:-}" ] && journalctl -u kiwi-starter-install -n 30 --no-pager -o cat > "$PAGE_DIR/details.tmp" 2>/dev/null \
         && mv -f "$PAGE_DIR/details.tmp" "$PAGE_DIR/details"
-    show "kiwi: the install stopped: $*" "Nothing was restarted. Look at the machine's disks, then start it again from the stick."
+    show "kiwi: the install stopped: $*" "Nothing was restarted. Look at the machine's disks, then start it again from the starter stick."
     keep_saying "kiwi: the install stopped: $*"
 }
 
@@ -373,17 +373,17 @@ main() {
         install)
             echo installing > "$PAGE_DIR/state"
             install_to "$disks" || return 1
-            show "kiwi: installed: take the stick out" "The installed system starts now." \
+            show "kiwi: installed: take the starter stick out" "The installed system starts now." \
                 "Installing. This page changes when the machine has started again."
             sleep 5
-            start_installed "$disks" || fail "installed, but the installed system did not start: take the stick out and restart the machine"
+            start_installed "$disks" || fail "installed, but the installed system did not start: take the starter stick out and reboot the machine"
             ;;
         installed)
-            show "kiwi: this machine is installed already: take the stick out" "The installed system on ${disks#/dev/} starts now."
+            show "kiwi: this machine is installed already: take the starter stick out" "The installed system on ${disks#/dev/} starts now."
             sleep 5
             start_installed "$disks" || {
-                show "kiwi: this machine is installed already: take the stick out" "Then restart the machine."
-                keep_saying "kiwi: this machine is installed already: take the stick out, then restart the machine"
+                show "kiwi: this machine is installed already: take the starter stick out" "Then reboot the machine."
+                keep_saying "kiwi: this machine is installed already: take the starter stick out, then reboot the machine"
             }
             ;;
         several)
@@ -400,10 +400,10 @@ main() {
             echo installing > "$PAGE_DIR/state"
             show "kiwi: ${chosen#/dev/} chosen: erasing it and installing." "Installing. This page changes when the machine has started again."
             install_to "$chosen" || return 1
-            show "kiwi: installed: take the stick out" "The installed system starts now." \
+            show "kiwi: installed: take the starter stick out" "The installed system starts now." \
                 "Installing. This page changes when the machine has started again."
             sleep 5
-            start_installed "$chosen" || fail "installed, but the installed system did not start: take the stick out and restart the machine"
+            start_installed "$chosen" || fail "installed, but the installed system did not start: take the starter stick out and reboot the machine"
             ;;
         small)
             mapfile -t lines < <(describe)
@@ -677,7 +677,7 @@ if [ "$joined" = joined ]; then
         rm -rf @FLEET_DIR@
     fi
 elif ! grep -q '^# kiwi-server stack' "$q" 2>/dev/null; then
-    echo "kiwi-starter-done: the stack has not taken over the control part: nothing is taken away" >&2
+    echo "kiwi-starter-done: the Compose project has not taken over the control app: nothing is taken away" >&2
     exit 1
 fi
 systemctl disable --now kiwi-starter-screen.service kiwi-starter-port80.service 2>/dev/null

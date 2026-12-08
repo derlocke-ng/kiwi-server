@@ -175,7 +175,7 @@ class TestNames(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(err.names, ())
         self.assertNotIn("kiwi-error:", err)
-        self.assertTrue(err.startswith("error: the clients report to the control node: join it first"), err)
+        self.assertTrue(err.startswith("error: the desktops report to the control node: join it as a controller first"), err)
         rc2, out2, err2 = self.run_cli("client", "list", self.path)
         self.assertEqual((rc2, out2, str(err2)), (rc, out, str(err)))     # the same, once the name line is taken out
         self.assertEqual(err2.names, ("not-joined",))
@@ -438,7 +438,7 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(cli, "main", lambda argv: 1):            # the master does not take it off
             rc, out, err = self.run_cli("client", "remove", self.path, "desk", main=real)
         self.assertEqual((rc, err.names), (0, ("vpn-place-kept",)), out + err)
-        self.assertIn("desk's place on the VPN is still there", err)
+        self.assertIn("desk is still on the VPN", err)
 
     def test_kept_in_store(self):
         with open(self.path, "a") as f:

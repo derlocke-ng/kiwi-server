@@ -486,56 +486,56 @@ def parse(data, local_now=None):
 
 # what a person can do about each kind of problem: with it in the app, on the page and in messages
 HINTS = {
-    "unreachable": "Is it on and on the network? Look at its screen or restart it.",
-    "locked": "Its disk waits for its key: unlock it, or the rings it needs must be up.",
-    "rebuilt": "When it is installed and on, unlock it if its disk is encrypted, then apply it.",
+    "unreachable": "Is it on and on the network? Look at its screen or reboot it.",
+    "locked": "Its disk waits for its LUKS password: Unlock disk, or start the Tang servers it is bound to.",
+    "rebuilt": "When it is installed and on, unlock its disk if it is encrypted, then apply it.",
     "role-failed": "Open the machine: the output of its last apply says where it stopped. Apply it again.",
     "not-applied": "Apply it.",
-    "service": "Restart it under the machine's services, and read its log there.",
-    "unhealthy": "Read its log under the machine's services; a restart often helps.",
+    "service": "Restart it under the machine's containers, and read its log there.",
+    "unhealthy": "Read its log under the machine's containers; a restart often helps.",
     "tunnel": "Apply the machine. If it stays, read the VPN client's log.",
     "secureboot-ca": "The firmware updater fwupd brings the certificate: its update of the Secure Boot Signature "
-                     "Database, installed on the machine, then a restart. A firmware (BIOS) update does too. It adds "
+                     "Database, installed on the machine, then a reboot. A firmware (BIOS) update does too. It adds "
                      "the 2023 certificate and keeps the 2011 one. When fwupd's write is refused (Permission denied), "
                      "the firmware takes changes signed by its maker only (its KEK has no Microsoft key, an ASUS "
                      "board, 23 Nov 2026): in its setup, Secure Boot, Key Management, Restore Factory Keys after a "
                      "BIOS update, or append the certificate to db from a USB stick.",
-    "restart-held": "It restarts in its next update window. Sooner: Restart on its page once the firmware update "
+    "restart-held": "It reboots in its next maintenance window. Sooner: Reboot on its page once the firmware update "
                     "is written.",
-    "failed-units": "Their log and a restart are with the machine's services: Services, on its page or in the app.",
-    "crash-loop": "Its log says why it stops (the machine's Services, Logs): a setting, a full disk or its data.",
+    "failed-units": "Their log and a restart are with the machine's systemd units: on its page or in Kiwi Server.",
+    "crash-loop": "Its log says why it stops (the machine's Containers, Logs): a setting, a full disk or its data.",
     "disk-full": "Remove what is not needed there, or give the machine a bigger disk.",
-    "backup-store-full": "Remove old snapshots (Backups, Prune), or give the backup machine more space.",
-    "memory": "Fewer services on it, or more memory.",
+    "backup-store-full": "Remove old snapshots (Backups, Prune), or give the backup server more space.",
+    "memory": "Fewer apps on it, or more memory.",
     "clock": "Apply the machine: its time service is set up again.",
-    "clock-back": "It passes by itself at the time named. Sooner: restart the VPN service at the other end (the master's wg, or this machine's VPN client).",
+    "clock-back": "It passes automatically at the time named. Sooner: restart the VPN at the other end (the master's VPN server, or this machine's VPN client).",
     "backups-held": "Backups: what holds them is said there.",
-    # ("Save now" is the machine's own button there; "Save it now" is the network's settings and keys)
-    "backup-none": "Backups: Save now at this machine, and look whether the backup machine answers.",
-    "backup-old": "Backups: Save now at this machine, and look whether the backup machine answers.",
-    "copy-old": "Look whether that backup machine answers; the next backup copies again.",
-    "restore-test": "Its backups may not bring that part back. Recovery says what failed; Backups shows what is "
-                    "stored. A part whose test failed once is tested again the next day.",
+    # ("Back up now" is the machine's own button there; "Back up the network now" is the network backup)
+    "backup-none": "Backups: Back up now at this machine, and check that the backup server is reachable.",
+    "backup-old": "Backups: Back up now at this machine, and check that the backup server is reachable.",
+    "copy-old": "Check that this backup server is reachable; the next backup goes there again.",
+    "restore-test": "Its backups may not restore that app. Recovery says what failed; Backups shows what is "
+                    "stored. An app whose test failed once is tested again the next day.",
     "certificate": "Apply the machine to renew it. A public name: its DNS record must point at the master.",
-    "standby-old": "Look whether the machine that runs the part answers; its next apply sets the fetch up again. "
+    "standby-old": "Check that the machine that runs the app is reachable; its next apply sets up fetching the replica again. "
                    "On this machine: journalctl -t kiwi-standby.",
-    "disk-plain": "No password or key goes to a machine like this. Install it again with an encrypted disk, or accept "
-                  "it as it is: leave this warning out in its settings.",
-    "data-disk-plain": "Its data disk is encrypted when it is set up again empty, or leave this warning out in its settings.",
+    "disk-plain": "No password or secret goes to a machine like this. Install it again with an encrypted disk, or accept "
+                  "it as it is: mute this warning in its settings.",
+    "data-disk-plain": "Its data disk is encrypted when it is set up again empty, or mute this warning in its settings.",
 }
 # What a person can do about a problem, beside the hint: [{label, page, app, run}]. `page`: a
 # page of the control page; `app`: the app's own action for it; `run`: a job for this machine
 # (the page's /run, the app's command). One table for the page, the app and the phone.
 _BREAKS = {"label": "Recovery", "page": "/recovery", "app": "recovery"}
-_UNLOCK = {"label": "Unlock it", "run": "unlock"}
-_RINGS = {"label": "Disk unlock", "page": "/unlock", "app": "unlock-picture"}
+_UNLOCK = {"label": "Unlock disk", "run": "unlock"}
+_RINGS = {"label": "NBDE", "page": "/unlock", "app": "unlock-picture"}
 _BACKUPS = {"label": "Backups", "page": "/backups", "app": "backups"}
 # fwupd's firmware updates on the machine (firmware.py): with the Secure Boot problem only while fwupd offers
 # the update of its signature database; the page and the app ask first, with the updates and what restarts
 FIRMWARE = {"label": "Install firmware updates", "run": "firmware"}
 SECUREBOOT_OFFERED = ("fwupd, the firmware updater, offers the certificate: its update of the Secure Boot Signature "
-                      "Database. Install firmware updates on its page, then a restart. " + HINTS["secureboot-ca"].split(
-                          "then a restart. ", 1)[1])
+                      "Database. Install firmware updates on its page, then a reboot. " + HINTS["secureboot-ca"].split(
+                          "then a reboot. ", 1)[1])
 ACTIONS = {
     "unreachable": [_BREAKS],
     "locked": [_UNLOCK, _RINGS, _BREAKS],
@@ -556,8 +556,8 @@ def actions(key):
 
 # the warnings a machine may leave out (its setting `quiet`): never one that says something is broken
 QUIETABLE = {"disk-plain": "The disk is not encrypted", "data-disk-plain": "A data disk is not encrypted",
-             "clock": "The clock", "memory": "Little free memory", "failed-units": "Failed units", "crash-loop": "A service that does not stay up",
-             "unhealthy": "A service reports unhealthy", "not-applied": "No role applied yet"}
+             "clock": "The clock", "memory": "Little free memory", "failed-units": "Failed systemd units", "crash-loop": "A container that does not stay up",
+             "unhealthy": "A container reports unhealthy", "not-applied": "No role applied yet"}
 
 
 CRASH_LOOP = 3       # restarts in ten minutes that make a crash loop
@@ -578,7 +578,7 @@ def assess(f, quiet=(), now=None):
         problems.append(warn("no role has been applied here yet", "not-applied"))
     for s in f.get("services", []):
         if s.get("asleep"):
-            notes.append("%s sleeps until a player comes" % s["name"])
+            notes.append("%s is idle until a player comes" % s["name"])
         elif s["stack"] and not s["running"]:
             if booting and s["state"] in ("inactive", "activating", "created", "missing"):
                 notes.append("%s has not started yet: the machine just booted" % s["name"])
@@ -593,7 +593,7 @@ def assess(f, quiet=(), now=None):
         if not t["mtu"]:
             problems.append(bad("the VPN client %s has no tunnel" % t["container"], "tunnel"))
         if not t["forward"]:
-            problems.append(bad("the VPN client %s does not forward: the mesh behind it has no internet" % t["container"], "tunnel"))
+            problems.append(bad("the VPN client %s does not forward: the machines and devices behind it have no internet" % t["container"], "tunnel"))
     if f.get("failed_units"):
         problems.append(warn("failed units: %s" % ", ".join(f["failed_units"]), "failed-units"))
     if f.get("secureboot_ca_missing"):
@@ -641,11 +641,11 @@ def assess(f, quiet=(), now=None):
                                 time.strftime("%H:%M", time.localtime(back["at"] + back["by"]))), "clock-back"))
     frag = f.get("fragmented")
     if frag and now - frag["at"] < FRAGMENT_SHOWN:
-        notes.append("packets were cut into pieces here (%d, last at %s): a tunnel's MTU is larger than its path carries; "
+        notes.append("fragmented packets here (%d, last at %s): a tunnel's MTU is larger than its path carries; "
                      "kiwi-server mtu measures it" % (frag["count"], time.strftime("%H:%M", time.localtime(frag["at"]))))
     held = f.get("restart_held")
     if held and f.get("reboot"):        # never silent: who held its window's restart back, while the update still waits
-        problems.append(warn("its restart in the update window was held back until the window's end by %s: the update "
+        problems.append(warn("its reboot in the maintenance window was held back until the window's end by %s: the update "
                              "waits for the next window" % (held.get("who") or "a lock"), "restart-held"))
     if f.get("reboot"):
         notes.append("an update is waiting for a reboot")
@@ -654,7 +654,7 @@ def assess(f, quiet=(), now=None):
     if f.get("banned"):
         notes.append("fail2ban keeps %d %s out right now" % (f["banned"], "address" if f["banned"] == 1 else "addresses"))
     if f.get("vip"):
-        notes.append("%s the moving address %s" % ("holds" if f["vip"]["holds"] else "waits for", f["vip"]["address"]))
+        notes.append("%s the virtual IP %s" % ("holds" if f["vip"]["holds"] else "waits for", f["vip"]["address"]))
     for a in f.get("runbook") or []:     # what its runbook did by itself, as the admins wrote it (the last hour)
         notes.append("the runbook, %s: %s" % (time.strftime("%H:%M", time.localtime(a["at"])), a["what"]))
     b = f.get("backup")
@@ -676,7 +676,7 @@ def assess(f, quiet=(), now=None):
                                               for c in copies))
         for c in copies:
             if c["age"] is not None and c["age"] > BACKUP_LATE and b["age"] is not None and b["age"] <= BACKUP_LATE:
-                problems.append(warn("the last copy at %s is %d hours old" % (c["server"], c["age"] / 3600), "copy-old"))
+                problems.append(warn("the last backup to %s is %d hours old" % (c["server"], c["age"] / 3600), "copy-old"))
         # the restore test (backup.restore_test): a part whose last test failed may not come back
         tests = b.get("tests") or []
         for t in tests:
@@ -697,20 +697,20 @@ def assess(f, quiet=(), now=None):
     for k in f.get("standby") or []:
         # a copy that is not fresh is what a switch by itself would start with
         if k["age"] is None:
-            problems.append(warn("no copy yet of %s, which it keeps ready%s" % (k["part"], ": " + k["said"] if k["said"] else ""), "standby-old"))
+            problems.append(warn("no replica yet of %s, its warm standby%s" % (k["part"], ": " + k["said"] if k["said"] else ""), "standby-old"))
         elif k["age"] > STANDBY_LATE:
-            problems.append(warn("its copy of %s, which it keeps ready, is %s old%s" % (
+            problems.append(warn("its replica of %s (warm standby) is %s old%s" % (
                 k["part"], lasts_s(k["age"]), ": " + k["said"] if k["said"] else ""), "standby-old"))
     for o in f.get("onion") or []:
         if not o["ok"]:
-            notes.append("the hidden service %s did not answer through Tor when last asked" % o["service"])
+            notes.append("the onion service %s did not answer through Tor at the last status check" % o["service"])
     if f.get("certificates"):
         notes.append("certificates good for %d days" % int(min(c["left"] for c in f["certificates"]) / 86400))
     encryption = f.get("encryption")
     if encryption == "none":    # encrypted is the default: a machine without it says so, every time
         problems.append(warn("the disk is not encrypted: whoever takes it can read everything on it", "disk-plain"))
     elif encryption == "key":
-        notes.append("the disk opens only with a typed key")
+        notes.append("the disk unlocks only with a typed LUKS password")
     elif encryption == "ram":
         notes.append("in RAM only: nothing stays on a disk")
     if f.get("plain_data_disks"):
@@ -721,7 +721,7 @@ def assess(f, quiet=(), now=None):
     kept = []
     for p in problems:      # what this machine leaves out on purpose stays visible, as a note
         if p["level"] == "warn" and p["key"] in quiet:
-            notes.append("left out on purpose: " + p["text"])
+            notes.append("muted: " + p["text"])
         else:
             kept.append(p)
     problems = kept

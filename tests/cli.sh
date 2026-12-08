@@ -61,9 +61,9 @@ printf '[Interface]\nPrivateKey = x\nAddress = 10.8.4.2/24\n[Peer]\nPublicKey = 
 "$ks" openwrt fleet.yaml --wireguard secrets/router.conf | grep -q "server='/home/10.8.0.1'"
 "$ks" openwrt fleet.yaml --via 192.168.1.5 | grep -q "kiwi_route.gateway='192.168.1.5'"
 "$ks" ca fleet.yaml | grep -q kiwiCA.pem
-"$ks" help | grep -q 'kiwi-server enroll'
+"$ks" help | grep -q 'kiwi-server device add'
 if "$ks" apply fleet.yaml --ssh core@nowhere 2>"$tmp/err"; then echo "apply --ssh with every host must refuse" >&2; exit 1; fi
-grep -q 'exactly one host' "$tmp/err"
+grep -q 'exactly one machine' "$tmp/err"
 "$ks" modules | grep -q 'vpn-client'
 "$ks" roles -v | grep -q 'vpn-server.wg_host'
 if command -v shellcheck >/dev/null; then shellcheck -S warning output/*/*.stack/kiwi/gw.sh; fi
@@ -76,7 +76,7 @@ fi
 # the starter image takes no fleet file, and refuses one (no tools are run here: it would fetch Fedora CoreOS)
 "$ks" help | grep -q 'kiwi-server build --starter'
 if "$ks" build fleet.yaml --starter 2>"$tmp/err"; then echo "build --starter with a fleet must refuse" >&2; exit 1; fi
-grep -q 'no fleet in it' "$tmp/err"
+grep -q 'no network in it' "$tmp/err"
 if "$ks" build 2>"$tmp/err"; then echo "build without a fleet must refuse" >&2; exit 1; fi
 grep -q 'build --starter' "$tmp/err"
 if "$ks" build --starter --base "$tmp/none.iso" --output "$tmp/starter.iso" 2>"$tmp/err"; then echo "a missing --base must refuse" >&2; exit 1; fi

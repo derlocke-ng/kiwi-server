@@ -99,7 +99,7 @@ def restart_and_wait(host, reach, boot, run=remote.run, wait=BACK, sleep=time.sl
         except (KiwiError, OSError):
             pass
         if clock() >= end:
-            raise KiwiError("%s is not back %d minutes after its restart: it may wait for its LUKS password (no ring "
+            raise KiwiError("%s is not back %d minutes after its reboot: it may be waiting for unlock (no Tang server "
                             "answered: kiwi-server unlock), or it did not start" % (host.name, wait // 60))
         sleep(10)
 

@@ -40,4 +40,4 @@ def story(name, applied_at, media_at, answers, waits_at=None, encrypted=False, n
         return {"stage": "waits", "text": "%s%s. Its first start waits at %s for its LUKS password." % (made, again, waits_at)}
     wait = ("it is being installed, or it waits at boot for its LUKS password" if encrypted
             else "it is being installed, or has not started from them yet")
-    return {"stage": "installing", "text": "%s%s and it has not answered since: %s." % (made, again, wait)}
+    return {"stage": "installing", "text": "%s%s and it has been unreachable since: %s." % (made, again, wait)}

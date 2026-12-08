@@ -449,7 +449,8 @@ def device_table(rows, q=""):
             return False
         if sites and slug(d.get("site") or "") not in sites:
             return False
-        return all(w in d["name"].lower() or (d.get("address") or "").startswith(w) for w in words)
+        mine = [d.get("address") or ""] + [x.get("address") or "" for x in d.get("places") or []]     # (each master's)
+        return all(w in d["name"].lower() or any(a.startswith(w) for a in mine if a) for w in words)
     shown = sorted((d for d in rows if ok(d)), key=lambda d: ((d.get("group") or "~"), d["name"]))
     names = sorted({d.get("group") or "" for d in rows})
     by = {}
@@ -459,3 +460,93 @@ def device_table(rows, q=""):
             "devices": shown, "groups": [{"group": g, "n": sum(1 for d in rows if (d.get("group") or "") == g)} for g in names if g],
             "sites": [{"site": s, "slug": slug(s), "devices": by[s]} for s in sorted(by, key=lambda s: (s == "", s.lower()))],
             "site_names": sorted({d.get("site") for d in rows if d.get("site")}, key=str.lower)}
+
+
+# ---- two masters in use (docs/design/two-masters.md): what the page and the app show of them. With one
+# master every function here gives nothing, and nothing changes anywhere ---------------------------------
+def masters_in_use(listing):
+    """[{name, mesh, address, wg_host}] of the network's masters in use, from `list --porcelain`, the first
+    master first; [] when the network has one."""
+    ms = [x for x in (listing or {}).get("masters") or [] if isinstance(x, dict) and x.get("name")]
+    return ms if len(ms) > 1 else []
+
+
+def answer_words(st):
+    """Whether a master answers now, in words, from its state in the last look: (words, level)."""
+    if st in ("ok", "warn", "bad"):
+        return "answers", "ok"
+    if st == "down":
+        return "does not answer", "bad"
+    return WORDS.get(st, "not checked yet"), "warn" if st == "unlock" else "plain"
+
+
+def masters_now(masters, machines):
+    """Each master in use with whether it answers now (its state in the last look, nothing asked here):
+    [{name, mesh, address, state, answers, words, level}], and the sentence that says who carries the network
+    when one does not answer ("" when both do, or neither)."""
+    by = {m.get("name"): m for m in machines or []}
+    out = []
+    for x in masters or []:
+        st = state(by[x["name"]]) if x["name"] in by else "unknown"       # (one that waits for its key: said so)
+        words, level = answer_words(st)
+        out.append(dict(x, state=st, answers=level == "ok", words=words, level=level))
+    up = [x["name"] for x in out if x["answers"]]
+    gone = [x["name"] for x in out if x["state"] == "down"]
+    line = ("%s %s not answer: %s carries the network until %s back" % (
+        " and ".join(gone), "does" if len(gone) == 1 else "do", " and ".join(up), "it is" if len(gone) == 1 else "they are")
+        if gone and up else "")
+    return out, line
+
+
+def mesh_of(masters):
+    """{master: its range} of the masters in use, for the Machines table's masters ("" for any other)."""
+    return {x["name"]: x.get("mesh") or "" for x in masters or []}
+
+
+def _addresses(text):
+    out = []
+    for m in re.finditer(r"(?im)^\s*Address\s*=\s*(.+)$", text or ""):
+        out += [a.strip().split("/")[0] for a in m.group(1).split(",") if a.strip()]
+    return out
+
+
+def _in(addr, mesh):
+    import ipaddress
+    try:
+        return ipaddress.ip_address(addr) in ipaddress.ip_network(str(mesh), strict=False)
+    except ValueError:
+        return False
+
+
+def device_places(texts, masters):
+    """A device's address on each master in use, from its WireGuard configs (NAME.conf, and NAME@MASTER.conf
+    where a master issued one of its own): [{master, address}] in the masters' order, "" where it has none."""
+    found = [a for t in texts or [] for a in _addresses(t)]
+    return [{"master": x["name"], "address": next((a for a in found if _in(a, x.get("mesh"))), "")} for x in masters or []]
+
+
+def internet_master(text, masters):
+    """The master that carries a device's Internet: its config's first peer, when that peer takes everything
+    (AllowedIPs 0.0.0.0/0); "" for a device that sends only the network through the VPN. The peer is known by its
+    Endpoint (the master's wg_host), else by the first address (a config lists the exit's master first)."""
+    m = re.search(r"(?ims)^\s*\[Peer\]\s*$(.*?)(?=^\s*\[|\Z)", text or "")
+    if not m or not masters:
+        return ""
+    peer = m.group(1)
+    allowed = re.search(r"(?im)^\s*AllowedIPs\s*=\s*(.*)$", peer)
+    if not allowed or "0.0.0.0/0" not in allowed.group(1):
+        return ""
+    end = re.search(r"(?im)^\s*Endpoint\s*=\s*(\S+)", peer)
+    host = end.group(1).rsplit(":", 1)[0].strip("[]") if end else ""
+    named = [x["name"] for x in masters if host and x.get("wg_host") == host]
+    if len(named) == 1:
+        return named[0]
+    first = (_addresses(text) or [""])[0]
+    return next((x["name"] for x in masters if _in(first, x.get("mesh"))), "")
+
+
+def desk_exit(facts, masters):
+    """The master that carries a desktop's Internet now, as its agent reports it (`exit a` or `exit b`: agent 17
+    and later, with two masters and everything through the VPN); "" when it does not say."""
+    i = {"a": 0, "b": 1}.get(str((facts or {}).get("exit") or ""))
+    return masters[i]["name"] if i is not None and i < len(masters or []) else ""

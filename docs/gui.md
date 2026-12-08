@@ -65,6 +65,15 @@ its lines and dims the rest; a click on a machine opens it, on a linked network
 *Linked networks*. The control page draws the same picture. Home also lists what
 comes next for every machine not installed yet: enroll, build, install, apply.
 
+With two masters in use, *Masters* lists both, each with its range and whether
+it answers now, and says which one carries the network while the other does
+not answer. A click on one opens it. In the Machines table each master's range
+stands beside its name; a machine's *Network* shows its address on each master
+(*Mesh addresses*); *Devices* shows each device's address on each master and
+the master that carries its Internet, and a desktop the master its agent says
+carries its Internet now. The control page shows the same
+([Two masters](control.md#two-masters)). With one master none of this shows.
+
 *Needs attention* says, under each thing, what to do about it, with a button
 where an area helps: *Recovery*, *Disk unlock*, *Backups*. A warning that is
 so on purpose (a disk left unencrypted, say) has *Leave it out*: the machine's

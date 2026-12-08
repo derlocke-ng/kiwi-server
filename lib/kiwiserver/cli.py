@@ -1539,12 +1539,14 @@ def cmd_list(args):
     domain, master_ip, mesh, _mtu = fleet_facts(fleet, roles, ms, r)
     healthmod.register({k: v for m in r.ms.modules.values() for k, v in (getattr(m, "pages", None) or {}).items()})
     r.scan()                        # the fleet-wide facts the rows below read
+    masters = masters_seen(fleet)   # two masters in use: each with its range (docs/design/two-masters.md)
+    own_ip = {x["name"]: x["address"] for x in masters} if len(masters) > 1 else {}
     for h in fleet.hosts.values():
         errs = h.validate(roles)
         if not errs:
             errs = settings_errors(roles, ms, h)
         o = Outputs(out_dir, h, media_dir_for(args, fleet))
-        mesh_ip = (h.role_settings or {}).get("vpn_ip") or (
+        mesh_ip = (h.role_settings or {}).get("vpn_ip") or own_ip.get(h.name) or (
             master_ip if h.role in roles and roles[h.role].node_type == "master" else "")
         nxt = next_step(fleet, roles, h, errs, o)
         rows.append({"name": h.name, "hostname": h.hostname, "target": h.target, "role": h.role, "standby_of": h.standby_of or "",
@@ -1560,6 +1562,8 @@ def cmd_list(args):
                      "address": h.cfg["network"].get("address") if not h.cfg["network"].get("dhcp", True) else "dhcp",
                      "wol": bool(h.cfg["network"].get("wol")),      # Wake-on-LAN on: a Wake button while it is off
                      "vpn_ip": mesh_ip,
+                     # two masters in use: its address on each (the configs each master issued); none with one master
+                     "places": mesh_places(fleet, h, masters, mesh_ip),
                      # its sites, the public names too (those are not in the network's own DNS, 2.202.0)
                      "sites": [n for n in (r._names.get(h.hostname) or []) if mesh_ip and n != h.hostname and n not in r.aliases],
                      # what each site is, in words: the app and the page say the same
@@ -1619,7 +1623,10 @@ def cmd_list(args):
                           # the networks linked to this one (federation.yaml): what the picture shows of them
                           "linked": linked_networks(fleet),
                           # a part kept ready goes to its standby by itself after this many minutes (0: by hand)
-                          "master_ip": master_ip, "groups": groups, "hosts": rows}, indent=2))
+                          "master_ip": master_ip, "groups": groups,
+                          # the masters in use, each with its range and its own address (the page and the app
+                          # show them with two)
+                          "masters": masters, "hosts": rows}, indent=2))
         return
     fmt = "%-12s %-24s %-7s %-11s %-16s %s"
     print(fmt % ("NAME", "HOSTNAME", "TARGET", "ROLE", "ADDRESS", "OUTPUT"))
@@ -5003,6 +5010,33 @@ def mesh_settings(fleet, host):
         m.setdefault("config_b", "secrets/%s.conf" % conf_stem(fleet, every[1], host.hostname))
     raw["mesh"] = m
     host.role_settings_raw = raw
+
+
+def masters_seen(fleet):
+    """The masters in use as the page and the app show them (docs/design/two-masters.md): [{name, mesh, address,
+    wg_host}], the network's first master first. Its address is its own in its own range (a second master's VPN
+    server settings are put there: master_range_settings)."""
+    out = []
+    for m in fleet.masters():
+        resolved = (getattr(m, "module_settings", None) or {}).get("vpn-server")
+        vs = resolved if isinstance(resolved, dict) else ((m.role_settings_raw or {}).get("vpn-server") or {})
+        out.append({"name": m.name, "mesh": fleet.mesh_of(m), "address": str(vs.get("server_ip") or ""),
+                    "wg_host": str(vs.get("wg_host") or "")})
+    return out
+
+
+def mesh_places(fleet, host, masters, mesh_ip=""):
+    """A machine's address on each master in use, from the configs each issued (NAME.conf, NAME@MASTER.conf):
+    [{master, address}], an empty address where it has no place yet. [] with one master, for a master and a standby."""
+    if len(masters) < 2 or host.role == "master" or host.standby_of:
+        return []
+    by = {m.name: m for m in fleet.masters()}
+    out = []
+    for i, x in enumerate(masters):
+        m = by.get(x["name"])
+        addr = _conf_address(fleet, conf_stem(fleet, m, host.hostname)) if m is not None else ""
+        out.append({"master": x["name"], "address": addr or (mesh_ip if i == 0 else "")})
+    return out
 
 
 def _conf_address(fleet, stem):

@@ -172,7 +172,15 @@ defaults:
 
 Not tried on machines yet.
 
-Not built yet: the Kiwi app's tunnel (another session), the control page's view of two masters.
+### The control page's view (8 December 2026)
+
+The page and the app show both masters where it matters ([control.md](../control.md#two-masters)): Home
+with each master's range and whether it answers, the Machines table with the ranges, a machine's address
+on each master, a device's addresses and the master of its first peer, and a desktop's Internet as its
+agent (17) reports it (`exit a|b`). Nothing is asked for it: the page reads the listing (`masters`, a
+machine's `places`), the device configs and the agents' reports. With one master nothing of it shows.
+
+Not built yet: the Kiwi app's tunnel (another session).
 
 ## Decided
 

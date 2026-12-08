@@ -292,7 +292,7 @@ open its disk. kiwi-server does not suggest it; the relay is the way.
 A phone or laptop is in a different network every day: mobile data, a hotel, another
 VPN around it. Many of those carry smaller packets than a home line, and a packet that
 is too big vanishes without a word: pages open, uploads and photo syncs hang. So the
-config `kiwi-server enroll` (and the page's "Add a phone or laptop") makes for a device
+config `kiwi-server enroll` (and the page's *Add a phone or computer*) makes for a device
 says `MTU = 1280`, which fits everywhere. A machine of the network keeps the master's
 `wg_mtu`: its path is fixed and measured.
 
@@ -332,7 +332,7 @@ from here.
 ## Who may reach what
 
 A device on the VPN belongs to a group: you choose it when you add the device
-(`enroll --group`, or "Who is it for?" on the page). A group is a range of
+(`enroll --group`, or *Group* on the page). A group is a range of
 addresses on the master. Each group reaches what it is given, and nothing else.
 A new network has five:
 
@@ -352,6 +352,17 @@ when it is named. `kiwi-server access` lists the admin pages of your network.
 
 A device outside every group reaches everything. The master is always
 reachable: it answers the names.
+
+Known gap: the master itself is reached by every group on every port its VPN
+address listens on, not only on DNS (53). Its admin pages are closed to a group
+without the admin switch, but its SSH port and Tor's SOCKS port (9050) are open,
+and through Tor's SOCKS port a group reaches the Internet also when its
+*Internet through the VPN* is off. The fix belongs to the master's VPN server
+module (kiwi-modules, `vpn-server`): only DNS for a group that has nothing else
+on the master. Found in review on 8 December 2026; not fixed yet.
+
+A phone's one-time place on the VPN is in a group of its own, `kiwi-join`, made
+when the first phone code needs it ([phone-vpn.md](design/phone-vpn.md#the-one-time-place)).
 
 ```bash
 kiwi-server access ~/kiwi/fleet.yaml

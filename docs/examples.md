@@ -31,7 +31,7 @@ runs, its address, and what the machine at home does
 |---|---|---|
 | `sorbet`, the master | the WireGuard server (wg-easy), Pi-hole for the names, optionally a VPN client to a provider such as Mullvad | connecting everything, answering every name under `.home`, the way out to the Internet |
 | `papaya`, a node | a WireGuard client, nginx as the reverse proxy, Nextcloud and Vaultwarden | your files and passwords, at `cloud.papaya.home` and `vault.papaya.home` |
-| a phone | the WireGuard app, in the group `devices` | everything it sends goes through the VPN |
+| a phone | the Kiwi app (or the WireGuard app), in the group `devices` | everything it sends goes through the VPN |
 | a laptop | the connection that `kiwi-server connect` sets up | only the network's names go through the VPN, the rest stays as it was |
 
 The master keeps no data of yours. It holds what it needs to run: its

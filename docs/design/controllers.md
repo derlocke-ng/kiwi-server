@@ -20,14 +20,16 @@ the backup server; and what a removed one knew can be rotated. Builds on
 Built in 2.62.0, after the owner found the first version (a code, a command, an accept
 step, a pull) far too much:
 
-1. The page's **Add a computer** shows an invite link: the control node's address and a
+1. The page's **Add controller** shows an invite link: the control node's address and a
    one-time code after the `#` (a browser never sends that part). Fifteen minutes, once,
    void after three wrong guesses.
-2. In the app on the new computer: **Join a fleet**, paste. It makes its key (age, in its
+2. In the app on the new computer: **Join a network**, paste. It makes its key (age, in its
    keyring), checks the fleet's CA against the code before sending anything, sends the
    public half, and fetches the fleet.
 
 The invite is the owner's yes: it was made by someone logged in. There is no waiting list.
+A phone gets its invite and its VPN in one QR code (8 December 2026,
+[phone-vpn.md](phone-vpn.md#one-qr-code)); several invites can be out at once.
 **Remove** takes the key out again, re-encrypts store and fleet file, and (later) opens a
 rotation (below) for what that controller could read.
 

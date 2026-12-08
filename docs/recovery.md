@@ -185,10 +185,9 @@ when its VPN app connects anew. A standby at home runs no Tor.
 **By itself.** Nothing. It stays on your VPN until you remove it.
 
 **What you do.** Remove it. From that moment its key no longer works, even
-with the WireGuard app still on it.
+with its config still in Kiwi or the WireGuard app on it.
 
-- In the app: the menu, **Add a phone or laptop…**, then remove it from the
-  list.
+- In the app: **Devices**, then remove it from the list.
 - On the control page: **Devices**, **Remove**.
 - In a terminal:
 

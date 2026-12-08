@@ -86,7 +86,7 @@ cat > "$r/bin/kiwi-server" <<STAND
 #!/bin/bash
 case "\${1:-}" in
     list|status|secrets|onion|history|accounts|access|client) exec python3 "$here/madeup.py" "\$@" ;;
-    control) if [ "\${2:-}" = activity ] || [ "\${2:-}" = orders ]; then exec python3 "$here/madeup.py" "\$@"; else exec $nonet "$root/bin/kiwi-server" "\$@"; fi ;;
+    control) case "\${2:-}" in activity|orders|add|invite|invites) exec python3 "$here/madeup.py" "\$@" ;; *) exec $nonet "$root/bin/kiwi-server" "\$@" ;; esac ;;
     agent) exit 1 ;;     # no resident one: every read goes to the made-up answers above
     *) exec $nonet "$root/bin/kiwi-server" "\$@" ;;
 esac

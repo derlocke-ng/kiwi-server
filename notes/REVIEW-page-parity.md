@@ -170,6 +170,7 @@ not tried on a phone yet); kiwi-app is another repository and was not read for t
 | Devices: the list, a device's config, what goes through it | `GET /api/devices`, `GET` and `PUT /api/devices/{name}` | built (kiwi-app 0.1.75); by the master's site and group from `rows` (kiwi-app 0.1.107) |
 | Devices: add (config, QR code, a split config's DNS line), remove | `POST /api/devices`, `DELETE /api/devices/{name}` (2.213.0) | for the app |
 | The phone's own WireGuard key: the device added with the public key the phone made | `POST /api/devices` with `public_key` (2.338.0) | built (kiwi-app 0.1.107): the private half never leaves the phone; a lost answer keeps the key for a retry |
+| Add a phone or computer: one flow (smartphone; PC: desktop, managed desktop, only its VPN), a phone's one QR code (invite + one-time VPN) | `GET`/`POST /api/add` (unreleased); the one QR code's link (docs/design/phone-vpn.md, One QR code) | for the app: reading the one QR code (start the one-time VPN, join, own place, take `NAME-join` off) and adding another phone from the app |
 | Another computer: the invite link | `POST /api/invite` | built (kiwi-app 0.1.75) |
 | Actions as jobs (apply, update, check, plan, backup …) and their logs | `POST /api/jobs`, `/api/jobs/{job}/log` | built (kiwi-app 0.1.75) |
 | Accounts: the lists and every button of the Accounts page, Jabber too | `/api/accounts` (2.213.0) | built (kiwi-app 0.1.75) |

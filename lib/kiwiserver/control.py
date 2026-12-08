@@ -327,6 +327,7 @@ class Control:
         self._joined = ""                     # a starter: the network whose control node took it in
         self._joining = ""                    # ... and the one taking it in right now (its slow SSH step)
         self._hoster = {}                     # the first run: a sign-in at a hoster, by its handle (hoster_start)
+        self._sums = {}                       # install media's SHA-256 by path, with the size and time they were taken at
         self._tokens = {}                     # token -> (controller, expires): who may sync
         self._accounts_kept = {}              # the Accounts page's reads: argv -> (until, answer); "down" -> (until, error)
         self._play_last = {}                  # the game page: (machine, container) -> when it was last clicked
@@ -1936,6 +1937,13 @@ class Control:
             row = next((h for h in (self.fleet_info() or {}).get("hosts") or [] if h["name"] in meta["hosts"]), None)
             if row and row.get("phase") == "applied" and self.media(row["name"]):
                 os.remove(self.media(row["name"])[0])
+        if meta["action"] in ("build", "desk-build") and rc == 0:       # made: its SHA-256 now, so no download waits for it
+            made = self.media(meta["hosts"][0]) if meta["hosts"] else None
+            if made:
+                try:
+                    self.media_sum(made[0])
+                except OSError as e:
+                    util.warn("control: the install media of %s could not be read: %s" % (meta["hosts"][0], e))
         if meta["action"] in ("status", "apply", "save", "update", "setup", "restore", "unlock", "firmware"):
             self.look()                         # what the pages show is what is true now
 
@@ -2565,6 +2573,59 @@ class Control:
                 return path, os.path.getsize(path)
         return None
 
+    # what each kind of install media is, by the file's ending: an ISO, or a board's disk image
+    MEDIA_KINDS = ((".iso", "iso"), (".img.xz", "img.xz"), (".img", "img"))
+
+    def building(self):
+        """The machines and desktops whose install media a job makes right now: a build or desk-build that waits or runs."""
+        out = set()
+        try:
+            jobs = self.jobs(40)
+        except (OSError, ValueError):
+            return out
+        for j in jobs:
+            if j.get("action") in ("build", "desk-build") and j.get("state") in ("waiting", "running"):
+                out.update(j.get("hosts") or [])
+        return out
+
+    def media_sum(self, path):
+        """The file's SHA-256 (hex): taken once and kept in memory for as long as its size and time stay the same
+        (install media are made anew, never changed in place)."""
+        st = os.stat(path)
+        have = self._sums.get(path)
+        if have and have[:2] == (st.st_size, st.st_mtime_ns):
+            return have[2]
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        self._sums = {k: v for k, v in self._sums.items() if os.path.exists(k)}     # media dropped meanwhile: forgotten
+        self._sums[path] = (st.st_size, st.st_mtime_ns, h.hexdigest())
+        return h.hexdigest()
+
+    def media_state(self, name, sha=False, building=None):
+        """A machine's or desktop's install media as the API gives them: {state, size, kind, file, sha256}. `state`:
+        none, building (a job makes them; a file there may be half written) or ready. `sha256`: with `sha`, else
+        only when it was taken already (None then). `building`: building(), when asked for many at once."""
+        busy = name in (self.building() if building is None else building)
+        m = self.media(name)
+        if m is None or busy:
+            return {"state": "building" if busy else "none", "size": 0, "kind": None, "file": None, "sha256": None}
+        path, size = m
+        kind = next(k for end, k in self.MEDIA_KINDS if path.endswith(end))
+        have = self._sums.get(path)
+        try:
+            if sha:
+                digest = self.media_sum(path)
+            elif have:
+                st = os.stat(path)
+                digest = have[2] if have[:2] == (st.st_size, st.st_mtime_ns) else None
+            else:
+                digest = None
+        except OSError:                 # dropped this moment
+            return {"state": "none", "size": 0, "kind": None, "file": None, "sha256": None}
+        return {"state": "ready", "size": size, "kind": kind, "file": os.path.basename(path), "sha256": digest}
+
     def desk_media(self, name, user="admin"):
         """Install media for a person's computer, made here: a job; its id. Fedora's installer (fetched once,
         into this node's cache) with what its settings say (its system, disk, network, keys) and a join
@@ -3074,9 +3135,12 @@ class Control:
 
     def _note_applied(self, meta):
         """After an apply: the machines its log says were applied leave the book; the others of
-        the job are in it. A try this node made by itself counts; the last one gives up."""
+        the job are in it. A try this node made by itself counts; the last one gives up. The control
+        node's own machine applies itself detached (cli.cmd_apply): it has its role then, and says
+        so instead of "applied" (8 Dec 2026: each Apply of it from the page started three more)."""
         with open(os.path.join(self.jobs_dir, meta["id"] + ".log"), errors="replace") as fh:
-            done = set(re.findall(r"^:: (\S+): applied\s*$", fh.read(), re.M))
+            done = set(re.findall(r"^:: (\S+): (?:applied\s*$|applying itself, detached\b|it is applying itself already\b)",
+                                  fh.read(), re.M))
         names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
         wanted = [h for h in (meta.get("hosts") or names) if h in names]
         data = self.waiting()
@@ -3758,10 +3822,15 @@ class Control:
             return
 
         def note(state):
-            if (state.get("rendered") or {}).get(name) == sums["print"] and name in (state.get("applied") or {}):
+            if (state.get("rendered") or {}).get(name) == sums["print"] and name in (state.get("applied") or {}) \
+                    and (state.get("rendered_data") or {}).get(name) == (sums.get("data") or None):
                 return
             state.setdefault("rendered", {})[name] = sums["print"]
             state.setdefault("rendered_system", {})[name] = sums.get("system") or ""
+            if sums.get("data"):            # what the network says in it (cli._data_note): pieces of an older release have none
+                state.setdefault("rendered_data", {})[name] = sums["data"]
+            else:
+                (state.get("rendered_data") or {}).pop(name, None)
             state.setdefault("applied", {})[name] = int(self.clock())
         try:
             fleetstate.change(self.fleet_dir, note)
@@ -4642,25 +4711,30 @@ class Control:
         return due
 
     def certificates_due(self):
-        """The machines whose certificate from the network's own CA has 30 days or fewer left (certs.py
-        renews it at the next apply). A machine whose certificate is not there yet is not one, nor one
-        whose runbook says only to tell (certificate-due: tell)."""
-        from . import certs
-        due = []
+        """The machines whose certificate from the network's own CA is to be renewed (certs.kept: 30 days
+        left, or the last third of a shorter life; the next apply renews it), or that a render renewed after
+        the machine's last apply (fleetstate.note_renewed: every look renders, and this check comes every six
+        hours). A machine whose certificate is not there yet is not one, nor one whose runbook says only to
+        tell (certificate-due: tell)."""
+        from . import certs, fleetstate
+        due, state = [], fleetstate.read(self.fleet_dir)
         for h in (self.fleet_info() or {}).get("hosts") or []:
             if h.get("phase") != "applied" or not h.get("hostname"):
                 continue
             if (self.runbook_line(h, "certificate-due") or {}).get("do") == "tell":
                 continue
             crt = os.path.join(self.fleet_dir, "secrets", "ca", "hosts", h["hostname"], "cert.pem")
-            if os.path.isfile(crt) and not certs.cert_valid(crt, 30):
+            if os.path.isfile(crt) and (not certs.kept(crt) or fleetstate.renewed_since_apply(state, h["name"])):
                 due.append(h["name"])
         return due
 
     def riseup_due(self):
-        """The machines whose VPN client is Riseup's and whose certificate runs out within
-        riseup.RENEW_DAYS, or is not there yet."""
-        from . import riseup
+        """The machines whose VPN client is Riseup's and whose certificate is to be renewed (riseup.due),
+        is not there yet, or was renewed after the machine's last apply (fleetstate.note_renewed): any look
+        at the network renders, and a render renews; the machine had it only from an apply, which nobody
+        started, and its old one ran out while it was listed as having changes not applied yet. Not by the
+        certificate's own date: Riseup dates it from a day (its older API: a week) before it hands it out."""
+        from . import fleetstate, riseup
         try:
             import yaml
             with open(self.fleet_path) as fh:
@@ -4668,6 +4742,7 @@ class Control:
         except (OSError, ValueError):
             return []
         defaults, due = data.get("defaults") or {}, []
+        state = fleetstate.read(self.fleet_dir)
         for name, h in (data.get("hosts") or {}).items():
             role = str((h or {}).get("role") or "")
             vc = ((h or {}).get(role) or {}).get("vpn-client") or (defaults.get(role) or {}).get("vpn-client") or {}
@@ -4675,10 +4750,10 @@ class Control:
                 continue
             full = os.path.join(self.fleet_dir, "secrets", "riseup", "%s.ovpn" % name)
             try:
-                left = riseup.days_left(util.read_text(full))
+                text = util.read_text(full)
             except OSError:
-                left = None
-            if left is None or left < riseup.RENEW_DAYS:
+                text = ""
+            if riseup.due(text) or fleetstate.renewed_since_apply(state, name):
                 due.append(name)
         return due
 

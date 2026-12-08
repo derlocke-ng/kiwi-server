@@ -269,6 +269,8 @@ def answers():
                          facts={})
     return ({"domain": "example", "mesh": "10.9.0.0/24", "master_ip": "10.9.0.1", "groups": dict(GROUPS), "exits": {}, "default_group": "family",
              "hosts": hosts, "module_sources": sources,
+             # a newer kiwi-server release has steps for these two, and nothing else changed (the overview's quiet line)
+             "changed": [], "newer_release": ["kumquat", "lime"],
              "linked": linked, "masters": masters},
             {"hosts": said})
 

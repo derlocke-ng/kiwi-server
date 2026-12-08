@@ -7560,8 +7560,8 @@ class Window(Adw.ApplicationWindow):
         if changed:             # settings saved and not applied, here or reaching other machines
             names = ", ".join(changed)
             line("%s: changes not applied yet." % names,
-                 "Their settings changed, a new kiwi-server release changes what they get, or something elsewhere "
-                 "reaches them: a new name the DNS must know, a public name the master hands on.",
+                 "Their settings changed, or something elsewhere reaches them: a new name the DNS must know, "
+                 "a public name the master hands on.",
                  [("Apply it" if len(changed) == 1 else "Apply both" if len(changed) == 2 else "Apply all %d" % len(changed),
                    lambda: self.spawn(["apply", self.doc.path, "--changed"], "Applying %s…" % names), "suggested-action")])
         self.changes.set_visible(self.changes.get_first_child() is not None)
@@ -9595,6 +9595,14 @@ class Window(Adw.ApplicationWindow):
             parts.append(self.emergency_group())
         if n["attention"]:
             parts.append(self.attention_group(n["attention"], True))
+        newer = [] if self.locked() else self.fleet_info.get("newer_release") or []
+        if newer:           # only kiwi-server's own steps are newer for them: a network update brings them, never Apply
+            g = Adw.PreferencesGroup()
+            row = Adw.ActionRow(use_markup=False, title="A newer kiwi-server release has steps for %s"
+                                % ("1 machine" if len(newer) == 1 else "%d machines" % len(newer)), subtitle=", ".join(newer))
+            row.add_suffix(Gtk.Button(label="Update network…", valign=Gtk.Align.CENTER, action_name="win.update-all"))
+            g.add(row)
+            parts.append(g)
         fresh = [h for h in self.doc.hosts() if self.is_new(h)]
         if fresh:
             parts.append(self.guide_group(fresh))
@@ -10446,6 +10454,7 @@ class Window(Adw.ApplicationWindow):
             if isinstance(devices, DeviceDialog):
                 devices.set_groups()        # the listing came after the page was made
             self.fleet_info["changed"] = listing.get("changed") or []    # changes not applied yet
+            self.fleet_info["newer_release"] = listing.get("newer_release") or []    # a newer release's steps only
             self.fleet_info["linked"] = listing.get("linked") or []      # networks linked to this one: in the picture
             self.fleet_info["masters"] = listing.get("masters") or []    # two masters in use: each with its range
             if isinstance(devices, DeviceDialog) and self.fleet_info["masters"] != had:

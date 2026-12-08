@@ -199,6 +199,10 @@ not tried on a phone yet); kiwi-app is another repository and was not read for t
 | Switch off; Measure the MTU on a node | `POST /api/jobs` | built (kiwi-app 0.1.117) |
 | A problem's hint and its buttons (Apply, firmware, switch with its part, Disk unlock) | `/api/status` | built (kiwi-app 0.1.119); Recovery and Backups left to the page and the desktop app |
 | Moving a machine's parts: standby rows with Switch, Move a part with its plan, Keep it ready | `GET /api/hosts/{name}/move`, `POST /api/hosts/{name}/keep-ready` (2.338.1); `POST /api/jobs` `move`, `move-gone`, `switch` | for the app's next release (kiwi-app#57) |
+| Add machine: every kind and install method with its form's fields (node with install media, starter stick, running Debian or board, bare, board's disk image, master at netcup or elsewhere, standby master, desktop, router) | `GET`/`POST /api/machines/add`, `POST /api/machines/take-in`, `POST /api/machines/adopt`, `POST /api/routers` (unreleased) | for the app |
+| A login at the hosting provider for a running network, its servers listed, a master installed there | `POST /api/hosters/{provider}/login`, `GET …/login/{handle}`; then `POST /api/machines/add` and the `setup` job of its `next` (unreleased) | for the app |
+| Install media onto the phone: a machine's ISO or a board's disk image, a desktop's ISO, with SHA-256 and resume; make and remove them; a desktop's install settings | `GET`/`POST /api/machines/{name}/media`, `/api/desktops/{name}/media`, `?info=1`, `GET`/`PUT /api/desktops/{name}/install`; `media` in `/api/steps` and `/api/machines` (unreleased) | for the app; writing a USB stick or an SD card stays with a computer |
+| The starter stick's ISO | not on the control node; the GitHub release has it | the app links the release |
 | Link a new network by its card; documents for audits; moving the store to combined keys | page and desktop app | not in the app |
 | Game servers | the play page is for the people who play; for an admin, a game server's container is a `service` job | nothing left |
 

@@ -67,11 +67,13 @@ def _is_secret(value, secrets):
     return bool(v) and any(sec and (sec == v or (len(sec) >= 8 and sec in v)) for sec in secrets)
 
 
-def container_unit(service, body, networks, services, secrets=(), env_file=None, auto_update=True):
+def container_unit(service, body, networks, services, secrets=(), env_file=None, auto_update=True, mesh_via=""):
     """One .container quadlet for a compose service. Returns (unit text, env
     file text or None): environment entries that carry a secret-typed setting
     go into a root-only env file instead of the unit, which any local user can
-    read through systemctl show."""
+    read through systemctl show. mesh_via: the address on the stack network the
+    host routes the mesh through (the container that has it sets the route
+    again after each of its starts)."""
     body = body or {}
     unknown = sorted(set(body) - KNOWN_SERVICE_KEYS)
     if unknown:
@@ -82,6 +84,7 @@ def container_unit(service, body, networks, services, secrets=(), env_file=None,
     deps = body.get("depends_on") or {}
     dep_names = list(deps) if isinstance(deps, (dict, list)) else [str(deps)]
     requires = []
+    addresses = []
     net_mode = body.get("network_mode")
     if net_mode:
         if net_mode in ("host", "none"):       # none: no network at all (Tor that may not leave on the home line)
@@ -106,6 +109,7 @@ def container_unit(service, body, networks, services, secrets=(), env_file=None,
             cfg = nets.get(n) if isinstance(nets, dict) else None
             if isinstance(cfg, dict) and cfg.get("ipv4_address"):
                 container.append("IP=%s" % cfg["ipv4_address"])
+                addresses.append(str(cfg["ipv4_address"]))
     for d in dep_names:
         if d in services and d not in requires:
             unit.append("After=%s" % _unit_name(d))
@@ -223,6 +227,12 @@ def container_unit(service, body, networks, services, secrets=(), env_file=None,
         # others live in its network namespace: a container left there (one started by hand, say)
         # keeps the old one from being replaced, and the unit would fail to start over and over
         svc.append("ExecStartPre=-/usr/bin/podman rm -f -i --depend %s" % (body.get("container_name") or service))
+    if mesh_via and mesh_via in addresses:
+        # The host routes the mesh through this container (the VPN server on a master, the VPN client on a node).
+        # Its stack network can go with it (podman removes a bridge nobody is on, and on a master the proxy and
+        # DNS live in its namespace), and the host's route with it: restarted alone, by hand, after a crash or
+        # by an update, it left the machine without the mesh (lab, 8 Dec 2026). Each start sets the route again.
+        svc.append("ExecStartPost=-/usr/local/bin/kiwi-stack mesh-route")
     # a cold image pull or a dependency that is not up yet must not exhaust the
     # start limit and leave the unit dead until the next boot
     unit.append("StartLimitIntervalSec=0")
@@ -268,7 +278,7 @@ def from_compose(compose, description="Kiwi Server stack", secrets=(), env_dir="
     return from_compose_with_env(compose, description, secrets, env_dir)[0]
 
 
-def from_compose_with_env(compose, description="Kiwi Server stack", secrets=(), env_dir="", auto_update=True):
+def from_compose_with_env(compose, description="Kiwi Server stack", secrets=(), env_dir="", auto_update=True, mesh_via=""):
     """(quadlets, env files): env files are {relative path under the stack
     directory: text}, referenced from the units as <env_dir>/<service>.env."""
     services = compose.get("services") or {}
@@ -278,7 +288,7 @@ def from_compose_with_env(compose, description="Kiwi Server stack", secrets=(), 
         out["%s.network" % n] = network_unit(n, body)
     for svc, body in services.items():
         env_file = ("%s/%s.env" % (env_dir.rstrip("/"), svc)) if env_dir and secrets else None
-        text, env_text = container_unit(svc, body, networks, services, secrets, env_file, auto_update)
+        text, env_text = container_unit(svc, body, networks, services, secrets, env_file, auto_update, mesh_via)
         out["%s.container" % svc] = text
         if env_text:
             envs["kiwi/env/%s.env" % svc] = env_text

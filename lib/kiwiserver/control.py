@@ -134,6 +134,46 @@ def join_mac(code, *parts):
     return hmac.new((code or "").strip().lower().encode(), msg, hashlib.sha256).hexdigest()
 
 
+FIRST_RESERVED = ("control", "recovery", "desktop")      # the store's own ways: no controller is called so
+
+
+def first_controller_problems(controller, combined):
+    """What is wrong with the first controller a first run is asked to make, as {field: why} (`kind`: a
+    controller key of the other kind than the secret store gets); {} when it is right. `controller`:
+    (name, controller key); `combined`: the store gets hybrid keys (store_keys: combined), else classic."""
+    name, key = (str(x or "").strip() for x in controller)
+    wrong = {}
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,27}", name):
+        wrong["name"] = "A name for the controller: lowercase letters, digits and hyphens, like phone."
+    elif name in FIRST_RESERVED:
+        wrong["name"] = "%s is the name of one of the secret store's own keys: take another, like phone." % name
+    if not storemod.is_public(key):
+        wrong["key"] = "That is not an age public key (age1… or age1pq1…)."
+    elif storemod.is_pq(key) != bool(combined):
+        wrong["kind"] = ("That controller key is post-quantum, and the secret store gets classic keys (age encrypts for "
+                         "one kind only): send a classic key (age1…), or choose hybrid keys (store_keys: combined)."
+                         if storemod.is_pq(key) else
+                         "That controller key is classic, and the secret store gets hybrid keys (store_keys: combined; "
+                         "age encrypts for one kind only): send a post-quantum key (age1pq1…), or choose classic keys.")
+    return wrong
+
+
+def _first_ca(fleet_dir, data):
+    """The network's CA, made with the first run as the first apply would make it (the same folder, days and
+    name constraints): its certificate goes to the controller with the answer, over the connection it trusts.
+    When openssl cannot make it here, the first apply makes it, as before."""
+    from . import certs
+    defaults = data.get("defaults") or {}
+    tls = defaults.get("tls") or {}
+    if not tls.get("auto", True):
+        return
+    try:
+        certs.ensure_ca(os.path.join(fleet_dir, str(tls.get("ca_dir") or "secrets/ca")), int(tls.get("days") or certs.DAYS),
+                        tls.get("name_constraints") or [])
+    except (KiwiError, OSError) as e:
+        util.note("no CA yet (%s): the first apply makes it" % e)
+
+
 def _ask_starter(address, body, timeout=30):
     """The waiting starter's answer to being taken in (join_as_starter, through its page's API),
     or KiwiError with what it said. HTTPS with the starter's own certificate, which nobody vouches
@@ -284,7 +324,8 @@ class Control:
         self._sweeping = threading.Lock()     # one sweep of the one-time places at a time (sweep_soon)
         self._join_tries = {}                 # address -> {n: wrong codes, until: refused until}: the invites' back-off
         self._setup_code = None               # the first run's code, while there is no network here yet
-        self._joined = ""                     # a starter: the network whose control node is taking it in
+        self._joined = ""                     # a starter: the network whose control node took it in
+        self._joining = ""                    # ... and the one taking it in right now (its slow SSH step)
         self._hoster = {}                     # the first run: a sign-in at a hoster, by its handle (hoster_start)
         self._tokens = {}                     # token -> (controller, expires): who may sync
         self._accounts_kept = {}              # the Accounts page's reads: argv -> (until, answer); "down" -> (until, error)
@@ -332,14 +373,25 @@ class Control:
             self._setup_code = "%s-%s" % (raw[:4], raw[4:])
         return self._setup_code
 
+    def setup_code_locked(self, address="?"):
+        """When the setup code is taken again from `address`, or None while it is: after five wrong tries
+        from an address (the login's count, the same list) ten minutes of nothing, and after fifty from all
+        addresses together too. The time is seconds since 1970."""
+        now = self.clock()
+        for a in list(self.failures):           # only the last ten minutes count, of every address
+            self.failures[a] = [t for t in self.failures[a] if now - t < 600]
+        recent = sorted(self.failures.get(address, []))
+        every = sorted(t for v in self.failures.values() for t in v)
+        until = [t[-n] + 600 for t, n in ((recent, 5), (every, 50)) if len(t) >= n]
+        return max(until) if until else None
+
     def setup_code_ok(self, code, address="?", mac=None):
         """Five wrong tries from an address: ten minutes of nothing, as at the login. `mac`: instead
         of the code, (parts, proof) made with it (join_mac), so that the code itself never travels."""
         now = self.clock()
-        recent = [t for t in self.failures.get(address, []) if now - t < 600]
-        self.failures[address] = recent
-        if len(recent) >= 5 or sum(len(v) for v in self.failures.values()) >= 50:     # and a cap over all addresses
+        if self.setup_code_locked(address) is not None:     # (and a cap over all addresses)
             return False
+        recent = self.failures.setdefault(address, [])
         if mac is not None:
             parts, proof = mac
             if hmac.compare_digest(str(proof or ""), join_mac(self.setup_code(), *parts)):
@@ -357,23 +409,41 @@ class Control:
     # authorized keys, through the starter key, and this machine's own host keys go back, so that
     # the control node knows it is talking to this machine and no other.
     def joined(self):
-        return self._joined
+        """The network whose control node took this starter in, or is taking it in right now: no first
+        run here then (first_run, restore_run, the API's first_run_closed)."""
+        return self._joined or self._joining
 
     def join_as_starter(self, nonce, mac, key, network, address="?"):
         """This starter is taken into a network: (its SSH host keys, its hostname, and the proof that
-        this machine, which shows the code, sent them). Once. The code never travels: `mac` proves it."""
-        from .cli import STARTER_KEY
-        if os.environ.get("KIWI_STARTER") != "1" or not self.fresh():
-            raise KiwiError("this machine is no starter waiting to be set up")
-        if self._joined:
-            raise KiwiError("this machine is being taken into %s already" % self._joined)
+        this machine, which shows the code, sent them). Once. The code never travels: `mac` proves it.
+        Checked and marked under the lock, as first_run is: a first run that starts during the slow SSH
+        step is refused, and one that runs already finishes first (then this machine is no starter)."""
         nonce, key, network_raw = str(nonce or ""), (key or "").strip(), str(network or "")
-        if not re.match(r"^[0-9a-f]{32}$", nonce) or not self.setup_code_ok(
-                None, address, mac=(("kiwi-join-1", nonce, network_raw, key), mac)):
-            raise KiwiError("that is not the code on this machine's screen")
-        if "\n" in key or not re.match(r"^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/]+={0,2}( [^\s]{0,80})?$", key):
-            raise KiwiError("that is not a public SSH key")
-        network = re.sub(r"[^A-Za-z0-9 ._-]", "", network_raw)[:60] or "a network"
+        with self.lock:
+            if os.environ.get("KIWI_STARTER") != "1" or not self.fresh():
+                raise KiwiError("this machine is no starter waiting to be set up")
+            if self.joined():
+                raise KiwiError("this machine is being taken into %s already" % self.joined())
+            if not re.match(r"^[0-9a-f]{32}$", nonce) or not self.setup_code_ok(
+                    None, address, mac=(("kiwi-join-1", nonce, network_raw, key), mac)):
+                raise KiwiError("that is not the code on this machine's screen")
+            if "\n" in key or not re.match(r"^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/]+={0,2}( [^\s]{0,80})?$", key):
+                raise KiwiError("that is not a public SSH key")
+            network = re.sub(r"[^A-Za-z0-9 ._-]", "", network_raw)[:60] or "a network"
+            self._joining = network
+        try:
+            host_keys, hostname = self._starter_key_in(key)
+            proof = join_mac(self.setup_code(), "kiwi-join-2", nonce, "\n".join(host_keys), hostname)
+            self._joined, self._setup_code = network, None        # the code worked once: no first run here any more
+        finally:
+            self._joining = ""                                    # taken in, or free for a first run again
+        self.audit("starter", "taken in by %s" % network, address=address)
+        return {"host_keys": host_keys, "hostname": hostname, "mac": proof}
+
+    def _starter_key_in(self, key):
+        """The slow step of join_as_starter: `key` into the admin user's authorized keys, through the
+        starter key. ([this machine's SSH host keys], its hostname)."""
+        from .cli import STARTER_KEY
         script = ('read -r k; h=/home/core/.ssh; grep -qxF "$k" "$h/authorized_keys" 2>/dev/null '
                   '|| printf "%s\\n" "$k" >> "$h/authorized_keys"; cat /etc/ssh/ssh_host_*_key.pub; hostname')
         try:
@@ -387,12 +457,7 @@ class Control:
         keys = [x for x in lines if re.match(r"^(ssh-ed25519|ecdsa-sha2-nistp\d+|ssh-rsa) ", x)]
         if r.returncode != 0 or not keys:
             raise KiwiError("this machine could not let the key in: %s" % (r.stderr.strip()[-200:] or "no answer"))
-        host_keys = [" ".join(k.split()[:2]) for k in keys]
-        hostname = lines[-1] if lines[-1] not in keys else ""
-        proof = join_mac(self.setup_code(), "kiwi-join-2", nonce, "\n".join(host_keys), hostname)
-        self._joined, self._setup_code = network, None        # the code worked once: no first run here any more
-        self.audit("starter", "taken in by %s" % network, address=address)
-        return {"host_keys": host_keys, "hostname": hostname, "mac": proof}
+        return [" ".join(k.split()[:2]) for k in keys], (lines[-1] if lines[-1] not in keys else "")
 
     def take_in(self, address, code, preset, name="", user="admin", ask=None, gateway="", modules=None):
         """A machine that runs the starter stick and waits on the home network: told the network's
@@ -433,13 +498,14 @@ class Control:
         # a folder of its own: an older sign-in still finishing writes its login nowhere this one reads
         d = os.path.join(self.run, "hoster", handle)
         os.makedirs(d, mode=0o700)
-        state = {"provider": who.id, "name": who.name, "state": "starting", "url": "", "rows": [], "error": "",
-                 "token": os.path.join(d, "%s.token" % who.id)}
+        state = {"provider": who.id, "name": who.name, "state": "starting", "url": "", "user_code": "", "rows": [],
+                 "error": "", "token": os.path.join(d, "%s.token" % who.id)}
         self._hoster = {handle: state}
 
         def work():
             try:
-                who.login(state["token"], lambda url: state.update(state="signing-in", url=url))
+                who.login(state["token"], lambda url: state.update(state="signing-in", url=url),
+                          code=lambda c: state.update(user_code=c))
                 rows = who.servers(state["token"])
                 state.update(rows=rows, state="listed" if rows else "failed",
                              error="" if rows else "%s lists no server for this account" % who.name)
@@ -449,9 +515,9 @@ class Control:
         return handle
 
     def hoster_state(self, handle):
-        """{provider, name, state (starting, signing-in, listed, failed), url, rows, error}, or None."""
+        """{provider, name, state (starting, signing-in, listed, failed), url, user_code, rows, error}, or None."""
         s = self._hoster.get(handle or "")
-        return None if s is None else {k: s[k] for k in ("provider", "name", "state", "url", "rows", "error")}
+        return None if s is None else {k: s[k] for k in ("provider", "name", "state", "url", "user_code", "rows", "error")}
 
     def _hoster_pick(self, handle, answers):
         """The picked server, checked against the list the sign-in gave: (token path, its row)."""
@@ -464,15 +530,17 @@ class Control:
             raise KiwiError("that server is not in the hoster's list: sign in there again")
         return s["token"], row
 
-    def first_run(self, code, password, answers, address="?", hoster=""):
+    def first_run(self, code, password, answers, address="?", hoster="", controller=None):
         """The new network from the questionnaire's answers. Returns (recovery key, session token).
-        `hoster`: the handle of a sign-in at the hoster whose server was picked (hoster_start)."""
+        `hoster`: the handle of a sign-in at the hoster whose server was picked (hoster_start).
+        `controller`: (name, its controller key), the store's first controller besides this node (the Kiwi
+        app that started the network: it manages it at once, with no invite)."""
         from . import providers, setup as setupmod
         with self.lock:
             if not self.fresh():
                 raise KiwiError("this machine has a network already")
-            if self._joined:
-                raise KiwiError("this machine is being taken into %s" % self._joined)
+            if self.joined():                   # (marked before its slow step: join_as_starter)
+                raise KiwiError("this machine is being taken into %s" % self.joined())
             if not self.setup_code_ok(code, address):
                 raise KiwiError("that is not the setup code")
             password = (password or "").strip()
@@ -481,6 +549,11 @@ class Control:
             bad = setupmod.check(answers)
             if bad:
                 raise KiwiError("; ".join(bad.values()))
+            if controller is not None:          # refused before anything is made
+                wrong = first_controller_problems(controller, answers.get("store_keys") == "combined")
+                if wrong:
+                    why = next(iter(wrong.values()))
+                    raise storemod.KindError(why) if "kind" in wrong else KiwiError(why)
             login = None
             if answers.get("provider_server"):
                 login, row = self._hoster_pick(hoster, answers)
@@ -491,6 +564,7 @@ class Control:
             try:
                 data, _made = setupmod.make(answers, tmp)
                 setupmod.write(os.path.join(tmp, "fleet.yaml"), data)
+                _first_ca(tmp, data)
                 if login:                       # the hoster's login is the network's now, sealed with its secrets
                     keep = os.path.join(tmp, providers.get(answers["master_where"]).token_file())
                     os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
@@ -500,6 +574,8 @@ class Control:
                 made = Control(os.path.join(tmp, "fleet.yaml"), run_dir=os.path.join(tmp, "run"))
                 made.set_password(password)
                 st.remove("desktop")            # a keyring's way: there is no keyring on a node
+                if controller is not None:      # before the fleet file is encrypted: it opens that too
+                    st.add(controller[0], controller[1])
                 st.lock()
                 blob = storemod.encrypt_bytes(st.recipients, util.read_bytes(os.path.join(tmp, "fleet.yaml")))
                 for name in (storemod.RECIPIENTS, storemod.FILE):
@@ -514,8 +590,33 @@ class Control:
             self._setup_code = None
             self._hoster = {}
             shutil.rmtree(os.path.join(self.run, "hoster"), ignore_errors=True)
-        self.audit("admin", "first run: the network was made on this machine's page", address=address)
-        return recovery, self.login(password, address)
+        # the network is made: whatever fails now, the recovery key goes back (it is shown only this once)
+        session = None
+        try:
+            self.audit("admin", "first run: the network was made on this machine's page%s"
+                       % (", with %s as its controller" % controller[0] if controller is not None else ""), address=address)
+            session = self.login(password, address)
+        except Exception as e:      # noqa: BLE001 - a full disk, say: logging in on the page works later
+            util.warn("first run: the network is made, but %s" % e)
+        return recovery, session
+
+    def first_network(self):
+        """What a controller needs of the network the first run made: {domain, control_url, ca}. `control_url`:
+        where its control page answers once the machine is set up (on the VPN, or at home without a master);
+        `ca`: its CA certificate (PEM), or None when openssl could not make one yet (the first apply does)."""
+        from . import config, machineagent
+        fleet = config.Fleet.load(self.fleet_path)
+        domain = str(fleet.defaults.get("domain") or "home")
+        return {"domain": domain, "control_url": machineagent.url(fleet, self._modules()), "ca": self.ca_pem() or None}
+
+    def controller_token(self, name):
+        """A token for a controller the store has, as the answer to its challenge gives one (challenge):
+        for the controller the first run made, which holds its key already and proved nothing else yet."""
+        if name not in dict(self.controllers()):
+            return None
+        token = pysecrets.token_hex(32)
+        self._tokens[token] = (name, self.clock() + 600)
+        return token
 
     # ---- a network that was lost, back from its copy ---------------------------------
     # The other thing a machine with nothing on it can do: take a copy of a network (backup.py,
@@ -529,6 +630,8 @@ class Control:
         with self.lock:
             if not self.fresh():
                 raise KiwiError("this machine has a network already")
+            if self.joined():
+                raise KiwiError("this machine is being taken into %s" % self.joined())
             if not self.setup_code_ok(code, address):
                 raise KiwiError("that is not the setup code")
             password = (password or "").strip()

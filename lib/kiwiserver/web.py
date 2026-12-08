@@ -2873,9 +2873,9 @@ def make_app(control: Control):
     def healthz():
         return {"ok": True, "version": VERSION, "locked": control.locked(), "damaged": bool(control.damaged())}
 
-    def setup_page(values=None, errors=None, error=None, host="", back_error=None, back_code=""):
-        """The questionnaire of `kiwi-server init`, as the terminal and the app ask it; above it,
-        the way back for a network that exists (back_error: what went wrong with that)."""
+    def first_run_questions(host=""):
+        """The first-run setup's questions as this machine asks them, the same for the page and the Kiwi app:
+        (found, steps, the machines at home it starts with). `host`: the address the page was opened at."""
         from . import setup as setupmod
         found = setupmod.detect()
         at = host.rsplit(":", 1)[0].strip("[]")
@@ -2889,9 +2889,21 @@ def make_app(control: Control):
                 if q["id"] in ("lan_subnet", "lan_gateway"):
                     q["advanced"] = False
                     q["help"] = "Check that it is your home's. " + q.get("help", "")
+        return found, steps, first_machines(found)
+
+    def first_machines(found):
+        """The machines at home the questions start with: on a starter, the machine itself, the first one."""
+        from . import setup as setupmod
+        return [{"address": found["this"], "name": setupmod.free_name("node")}] if found.get("this") else []
+
+    def setup_page(values=None, errors=None, error=None, host="", back_error=None, back_code=""):
+        """The questionnaire of `kiwi-server init`, as the terminal and the app ask it; above it,
+        the way back for a network that exists (back_error: what went wrong with that)."""
+        from . import setup as setupmod
+        found, steps, first = first_run_questions(host)
         values = dict(values or {})
-        if found.get("this") and "nodes" not in values:         # the starter's machine: the first one at home
-            values["nodes"] = [{"address": found["this"], "name": setupmod.free_name("node")}]
+        if first and "nodes" not in values:
+            values["nodes"] = first
         fields = next(q["fields"] for st in steps for q in st["questions"] if q.get("type") == "machines")
         blank = {f["id"]: f.get("default", "") for f in fields}
         machines = [dict(blank, **m) for m in values.get("nodes") or []]
@@ -2906,22 +2918,30 @@ def make_app(control: Control):
 
     def setup_answers(form):
         """The posted form as the answers `setup.make` takes; a question that does not apply is left out."""
-        from . import setup as setupmod
-        steps = setupmod.questions(setupmod.detect(probe=False))
-        a, nodes = {}, {}
+        nodes = {}
         for key, value in form.items():
             if key.startswith("nodes."):
                 _n, i, field = key.split(".", 2)
                 if i.isdigit():
                     nodes.setdefault(int(i), {})[field] = str(value).strip()
+        given = {k: v for k, v in form.items() if not k.startswith("nodes.")}
+        return first_run_answers(given, [nodes[i] for i in sorted(nodes)], bool(form.get("hoster")))
+
+    def first_run_answers(given, nodes, picked):
+        """The answers `setup.make` takes, from what the page's form or the Kiwi app sent: a question's
+        answer or its default, a question that does not apply left out. `nodes`: the machines at home, a
+        dict of fields each; `picked`: provider_server was picked from the hosting provider's list."""
+        from . import setup as setupmod
+        steps = setupmod.questions(setupmod.detect(probe=False))
+        a = {}
         for st in steps:
             for q in st["questions"]:
                 if q.get("type") in ("machines", "lookup"):
                     continue
-                a[q["id"]] = str(form.get(q["id"], q.get("default") or "")).strip()
-        picked = str(form.get("provider_server") or "").strip()
-        if picked and form.get("hoster"):       # picked from the hoster's list after signing in there
-            a["provider_server"] = picked
+                a[q["id"]] = str(given.get(q["id"], q.get("default") or "")).strip()
+        server = str(given.get("provider_server") or "").strip()
+        if server and picked:       # picked from the hoster's list after signing in there
+            a["provider_server"] = server
         for st in steps:
             for q in st["questions"]:
                 if q.get("when") and q["id"] in a and not setupmod._when(q, a):
@@ -2931,8 +2951,8 @@ def make_app(control: Control):
             a["this_address"] = this        # from the machine, never from the form
         taken = set()
         a["nodes"] = []
-        for i in sorted(nodes)[:8]:
-            m = nodes[i]
+        for m in nodes[:8]:
+            m = dict(m)
             if not m.get("name"):
                 m["name"] = setupmod.free_name("node", taken | {a.get("master_name")})
             taken.add(m["name"])
@@ -2965,6 +2985,208 @@ def make_app(control: Control):
         if s is None:
             return JSONResponse({"error": "no such sign-in"}, status_code=404)
         return JSONResponse(s, headers={"Cache-Control": "no-store"})
+
+    # ---- the first-run setup for the Kiwi app (docs/design/starter.md, From the Kiwi app) ------------
+    # The page's questions and the page's code path, as JSON: the app asks them natively and starts the
+    # network from the phone; its controller key becomes the secret store's first controller.
+    def first_run_closed():
+        """None while this machine waits for its first run; else the answer that says why not (409)."""
+        if not control.fresh():
+            return JSONResponse({"error": "this machine has a network already: log in"}, status_code=409)
+        if control.joined():
+            return JSONResponse({"error": "this machine is being taken into %s" % control.joined()}, status_code=409)
+        return None
+
+    def code_waits(until, wrong=None):
+        """429: five wrong setup codes from this address (the page's count): when the next try is taken."""
+        at = int(math.ceil(until))
+        why = "Five wrong setup codes: the next try is taken at %s." % time.strftime("%H:%M", time.localtime(at))
+        body = {"error": why, "locked_until": at}
+        if wrong:
+            body["wrong"] = {"code": why}
+        return JSONResponse(body, status_code=429,
+                            headers={"Retry-After": str(max(1, at - int(control.clock()))), "Cache-Control": "no-store"})
+
+    def json_answers(raw, first):
+        """(given, nodes, wrong) of the app's answers, {question id: answer, nodes: [{field: answer}]}, for
+        first_run_answers. Without `nodes`, the machines the page starts with (`first`: this machine)."""
+        from . import setup as setupmod
+        if not isinstance(raw, dict):
+            return {}, [], {"answers": "An object: {question id: answer}."}
+        qs = {q["id"]: q for st in setupmod.questions(setupmod.detect(probe=False)) for q in st["questions"]}
+        fields = {f["id"] for q in qs.values() if q.get("type") == "machines" for f in q["fields"]}
+
+        def text(v):
+            return None if isinstance(v, bool) or not isinstance(v, (str, int, float)) else str(v)
+        given, nodes, wrong = {}, [dict(m) for m in first] if "nodes" not in raw else [], {}
+        for k, v in raw.items():
+            if k not in qs:
+                wrong[k] = "There is no such question."
+            elif qs[k].get("type") == "machines":
+                if not isinstance(v, list) or not all(isinstance(m, dict) for m in v):
+                    wrong[k] = "A list of machines, each {field: answer}."
+                    continue
+                for i, m in enumerate(v):
+                    node = {}
+                    for f, x in m.items():
+                        if f not in fields:
+                            wrong["nodes.%d.%s" % (i, f)] = "There is no such field."
+                        elif x is not None and text(x) is None:
+                            wrong["nodes.%d.%s" % (i, f)] = "A text."
+                        elif x is not None:
+                            node[f] = text(x).strip()
+                    nodes.append(node)
+            elif v is not None and text(v) is None:
+                wrong[k] = "A text."
+            elif v is not None:
+                given[k] = text(v)
+        return given, nodes, wrong
+
+    @app.get("/api/setup")
+    def api_setup(request: Request):
+        """While this machine waits for its first run: its questions as the page asks them, for the Kiwi app
+        to ask natively. No login: nothing secret is in it (the setup code is on the machine's screen only)."""
+        closed = first_run_closed()
+        if closed:
+            return closed
+        from . import setup as setupmod
+        found, steps, first = first_run_questions(request.headers.get("host", ""))
+        until = control.setup_code_locked(address(request))
+        return JSONResponse({"found": found, "steps": steps,
+                             "code_state": {"locked_until": int(math.ceil(until))} if until else "waiting",
+                             "starter": os.environ.get("KIWI_STARTER") == "1",
+                             "this_machine": first[0] if first else None,
+                             "free": {"addresses": found.get("addresses") or [], "names": list(setupmod.NODES)}},
+                            headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/setup")
+    async def api_setup_do(request: Request):
+        """{code, answers, password, controller: {name, key}, hoster} -> {recovery_key, token, network}: the
+        network made as the page's first-run setup makes it (Control.first_run); the controller key becomes
+        the secret store's first controller. 400 {error, wrong: {field: why}}; 429 after five wrong codes."""
+        from . import setup as setupmod
+        from .control import MIN_PASSWORD, first_controller_problems
+        closed = first_run_closed()
+        if closed:
+            return closed
+        if not request.headers.get("content-type", "").startswith("application/json"):
+            return JSONResponse({"error": "JSON only"}, status_code=415)     # a form from another site cannot send it
+        body = await api_body(request)
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {code, answers, password, controller}", "wrong": {}}, status_code=400)
+        who = address(request)
+        until = control.setup_code_locked(who)
+        if until:
+            return code_waits(until)
+        first = first_machines(await run_in_threadpool(setupmod.detect, False))
+        given, nodes, wrong = await run_in_threadpool(json_answers, body.get("answers"), first)
+        hoster = str(body.get("hoster") or "")
+        answers = {}
+        if not wrong:
+            answers = await run_in_threadpool(first_run_answers, given, nodes, bool(hoster))
+            wrong.update(setupmod.check(answers))
+        pw = body.get("password") if isinstance(body.get("password"), str) else ""
+        if len(pw.strip()) < MIN_PASSWORD:
+            wrong["password"] = "The password needs %d characters at least." % MIN_PASSWORD
+        c = body.get("controller")
+        if not isinstance(c, dict):
+            wrong["controller"] = "An object: {name, key}, the controller's name and its controller key."
+            c = {}
+        combined = str(given.get("store_keys") or "").strip() == "combined"
+        for k, why in first_controller_problems((c.get("name"), c.get("key")), combined).items():
+            wrong["controller.%s" % ("key" if k == "kind" else k)] = why
+        if wrong:
+            return JSONResponse({"error": next(iter(wrong.values())), "wrong": wrong}, status_code=400)
+        code = str(body.get("code") or "")
+        if not control.setup_code_ok(code, who):
+            await asyncio.sleep(1)
+            until = control.setup_code_locked(who)
+            if until:
+                return code_waits(until, wrong=True)
+            why = "That is not the setup code. After five wrong tries, wait ten minutes."
+            return JSONResponse({"error": why, "wrong": {"code": why}}, status_code=400)
+        name, key = str(c["name"]).strip(), str(c["key"]).strip()
+        try:
+            recovery, _session = await run_in_threadpool(control.first_run, code, pw, answers, who, hoster, (name, key))
+        except storemod.KindError as e:
+            return JSONResponse({"error": str(e), "wrong": {"controller.key": str(e)}}, status_code=400)
+        except KiwiError as e:
+            closed = first_run_closed()
+            if closed:
+                return closed
+            return JSONResponse({"error": str(e), "wrong": {}}, status_code=400)
+        # the network is made: from here on the answer always carries the recovery key, which is shown this
+        # once (a retry gets 409). What fails of the rest is null, and `error` says what to do instead.
+        network = token = None
+        try:
+            network = await run_in_threadpool(control.first_network)
+        except Exception as e:      # noqa: BLE001 - whatever it was, the recovery key must still reach the app
+            util.warn("first-run setup: the network's details could not be read: %s" % e)
+        try:
+            token = control.controller_token(name)
+        except Exception as e:      # noqa: BLE001
+            util.warn("first-run setup: no token for the controller %s: %s" % (name, e))
+        error = "" if network is not None and token is not None else (
+            "The network is made. Write down the recovery key now: it is shown only this once. "
+            "Then log in on the control page with the password.")
+        return JSONResponse({"recovery_key": recovery, "token": token, "network": network, "error": error},
+                            headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/setup/hoster")
+    async def api_setup_hoster(request: Request):
+        """{code, hoster} -> {handle, url, user_code, state, error}: the page's "Sign in and pick it", for the
+        Kiwi app, which opens `url` in a browser. Then GET /api/setup/hoster/{handle} lists the servers."""
+        closed = first_run_closed()
+        if closed:
+            return closed
+        if not request.headers.get("content-type", "").startswith("application/json"):
+            return JSONResponse({"error": "JSON only"}, status_code=415)
+        body = await api_body(request) or {}
+        who = address(request)
+        until = control.setup_code_locked(who)
+        if until:
+            return code_waits(until)
+        hoster = str(body.get("hoster") or "")
+        if hoster not in providersmod.PROVIDERS:
+            why = "Kiwi Server signs in at %s." % " or ".join(providersmod.PROVIDERS)
+            return JSONResponse({"error": why, "wrong": {"hoster": why}}, status_code=400)
+        code = str(body.get("code") or "")
+        if not control.setup_code_ok(code, who):
+            await asyncio.sleep(1)
+            until = control.setup_code_locked(who)
+            if until:
+                return code_waits(until, wrong=True)
+            why = "That is not the setup code. After five wrong tries, wait ten minutes."
+            return JSONResponse({"error": why, "wrong": {"code": why}}, status_code=400)
+        try:
+            handle = await run_in_threadpool(control.hoster_start, hoster, code, who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e), "wrong": {}}, status_code=400)
+        s = control.hoster_state(handle)
+        for _ in range(150):            # the page to open comes from the hosting provider: a moment
+            if s is None or s["state"] != "starting":
+                break
+            await asyncio.sleep(0.1)
+            s = control.hoster_state(handle)
+        s = s or {}
+        return JSONResponse({"handle": handle, "url": s.get("url") or "", "user_code": s.get("user_code") or "",
+                             "state": s.get("state") or "failed", "error": s.get("error") or ""},
+                            headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/setup/hoster/{handle}")
+    def api_setup_hoster_state(handle: str):
+        """{state (starting, signing-in, listed, failed), url, user_code, error, servers: [{id, name, address}]}:
+        how the sign-in goes; `servers` once listed. The handle is what the setup code gave. 409 as the other
+        setup routes after the first run or while this machine is taken into a network; 404: no such handle."""
+        closed = first_run_closed()
+        if closed:
+            return closed
+        s = control.hoster_state(handle)
+        if s is None:
+            return JSONResponse({"error": "no such sign-in"}, status_code=404)
+        return JSONResponse({"state": s["state"], "url": s["url"], "user_code": s["user_code"], "error": s["error"],
+                             "servers": [{"id": r["id"], "name": r.get("name") or r.get("label") or "", "address": r["address"]}
+                                         for r in s["rows"]]}, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/join-me")
     async def api_join_me(request: Request):
@@ -5784,8 +6006,15 @@ def self_signed(folder):
     if r.returncode != 0:
         raise KiwiError("no certificate for the page: %s" % (r.stderr.strip().splitlines() or ["openssl failed"])[-1])
     os.chmod(key, 0o600)
-    fp = subprocess.run(["openssl", "x509", "-in", cert, "-noout", "-fingerprint", "-sha256"], capture_output=True, text=True)
-    return key, cert, fp.stdout.strip().split("=", 1)[-1]
+    return key, cert, fingerprint(cert)
+
+
+def fingerprint(cert):
+    """The SHA-256 of a certificate file as a browser shows it (AB:CD:…, 32 pairs): of the DER bytes the
+    page sends in its handshake. The starter's screen shows the first 8 pairs; its QR code carries all."""
+    import ssl
+    der = ssl.PEM_cert_to_DER_cert(util.read_text(cert))
+    return ":".join("%02X" % b for b in hashlib.sha256(der).digest())
 
 
 def redirect_app(https_port):

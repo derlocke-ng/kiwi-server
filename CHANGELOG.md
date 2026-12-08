@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **kiwi-modules 0.153.0 vendored**: the reverse proxy's TLS profile after BSI TR-02102-2 (`tls_profile: bsi`),
+  Nextcloud for a company (`cloud.company`), restore tests that run by themselves (`backup.restore_test`), how
+  long logs with addresses are kept (`privacy:` days for dns, reverse-proxy and fail2ban), and a security
+  policy, SBOM and image scan in kiwi-modules. fail2ban's start file also removes copies of its log beyond
+  the image's seven, so fail2ban restarts once on the next apply.
 - **A job works with the copy just pushed.** A copy pushed to the control node over SSH was taken only at
   its next minute's look: an apply started in between rendered the machine from the old one (lab: a part
   just added was missing). A job's start takes it first, when nothing else holds the control node.

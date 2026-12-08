@@ -76,6 +76,10 @@
 {# the names of parts that can move to another machine: a switch rewrites that file, dnsmasq reloads it #}
 {% set _ = lines.append('hostsdir=/etc/kiwi-moving') %}
 {% endif %}
+{% if dhcp_enabled and query_days | int > 0 and query_days | int < 6 %}
+{# the leases it hands out are not written to its text log either (privacy.dns_days under six days) #}
+{% set _ = lines.extend(['quiet-dhcp', 'quiet-dhcp6', 'quiet-ra']) %}
+{% endif %}
 {# an operator's own FTLCONF_misc_dnsmasq_lines: one variable can only be set once #}
 {% for k, v in extra_env.items() if k | upper == 'FTLCONF_MISC_DNSMASQ_LINES' %}
 {% for l in (v | string).split(';') if l.strip() %}{% set _ = lines.append(l.strip()) %}{% endfor %}
@@ -99,6 +103,20 @@ services:
 {% if not ntp %}
       - FTLCONF_ntp_ipv4_active=false
       - FTLCONF_ntp_ipv6_active=false
+{% endif %}
+{% set own_env = extra_env | list | map('upper') | list %}
+{% if query_days | int > 0 and 'FTLCONF_DATABASE_MAXDBDAYS' not in own_env %}
+      # the names each device asked for (the query log): kept this many days (privacy.dns_days), not 91
+      - FTLCONF_database_maxDBdays={{ query_days | int }}
+{% if 'FTLCONF_DATABASE_NETWORK_EXPIRE' not in own_env %}
+      # and its table of devices (address, MAC, host name) as long, not 91 days
+      - FTLCONF_database_network_expire={{ query_days | int }}
+{% endif %}
+{% if query_days | int < 6 and 'FTLCONF_DNS_QUERYLOGGING' not in own_env %}
+      # and no text log of them (pihole.log): Pi-hole turns that over daily and keeps five, about six days;
+      # with DHCP on, the leases it hands out are not written there either (quiet-dhcp above)
+      - FTLCONF_dns_queryLogging=false
+{% endif %}
 {% endif %}
       - FTLCONF_webserver_domain={{ pihole_hostname or 'pihole.' ~ hostname }}
 {% if web_port_effective != '80' %}

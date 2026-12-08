@@ -1367,7 +1367,27 @@ class Control:
 
     JOIN_BACKOFF = 900      # the longest a source of wrong codes waits before its next try is looked at
 
-    def join(self, code, name, key, address="?"):
+    def _kinds_file(self):
+        return os.path.join(self.dir, "controller-kinds.json")
+
+    def controller_kinds(self):
+        """{name: "computer" or "phone"}: what each controller joined as (names and kinds only), for the list of
+        controllers. A controller that joined before this was noted is not in it."""
+        try:
+            kinds = json.loads(util.read_text(self._kinds_file()))
+        except (OSError, ValueError):
+            return {}
+        return kinds if isinstance(kinds, dict) else {}
+
+    def note_kind(self, name, kind=""):
+        """What a controller is ("computer", "phone"), noted for the list of controllers; "" forgets it."""
+        kinds = {n: k for n, k in self.controller_kinds().items() if n != name}
+        if kind:
+            kinds[name] = kind
+        os.makedirs(self.dir, exist_ok=True)
+        util.write_text(self._kinds_file(), json.dumps(kinds, sort_keys=True) + "\n", 0o600)
+
+    def join(self, code, name, key, address="?", client=""):
         """A computer joins with an invite. The invite is the owner's yes: it was made on the
         page by someone logged in, works once and for fifteen minutes. Returns the name it got
         (a taken one gets a number), or None. A wrong code costs its source a wait before its next try is looked
@@ -1407,6 +1427,9 @@ class Control:
         with self.lock:
             self.store.add(name, key)
             self._for_the_keys_now()
+            # what it is, where that is known: a phone's QR code or the Kiwi app says so, Kiwi Server says so
+            self.note_kind(name, "phone" if meta.get("bootstrap") or client == "kiwi-app" else
+                           "computer" if client == "kiwi-server" else "")
         self.audit(name, "joined as controller with a controller invite", address=address)
         if meta.get("bootstrap"):               # a phone: its one-time VPN key goes an hour from now
             self._phone_code_put(meta["bootstrap"], until=self.clock() + 3600, joined=name)
@@ -1422,6 +1445,8 @@ class Control:
         with self.lock:
             self.store.remove(name)
             self._for_the_keys_now()
+            if name in self.controller_kinds():
+                self.note_kind(name)
         self._tokens = {t: v for t, v in self._tokens.items() if v[0] != name}
         self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Controllers: "
                          "Lost controller…)" % name)
@@ -1682,6 +1707,18 @@ class Control:
             if len(hosts) != 1 or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}@[0-9.]+", at):
                 raise KiwiError("its login looks like root@192.168.1.30")
             return list(self.kiwi) + ["adopt", self.fleet_path, hosts[0], "--as", at, "--password-stdin", "--new-host-key"]
+        if action == "apply" and at:        # over its IP address, where its name does not resolve: `apply --ssh`, as Kiwi Server
+            import ipaddress
+            if len(hosts) != 1:
+                raise KiwiError("which machine?")
+            try:
+                ipaddress.ip_address(at)
+            except ValueError:
+                raise KiwiError("An IP address looks like 192.168.1.30.")
+            h = next((x for x in (self.fleet_info() or {}).get("hosts") or [] if x.get("name") == hosts[0]), None)
+            if h is None:
+                raise KiwiError("no such machine: %s" % hosts[0])
+            return list(self.kiwi) + ["apply", self.fleet_path, hosts[0], "--ssh", "%s@%s" % (h.get("admin_user") or "core", at)]
         if action == "setup":               # a machine's next step, as `kiwi-server next` takes it
             if len(hosts) != 1:
                 raise KiwiError("which machine?")

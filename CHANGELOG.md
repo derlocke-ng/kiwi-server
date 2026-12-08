@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- **Popup menus on the control page and in the Kiwi Server app** (the owner, 8 Dec 2026: "maybe use a nice popup
+  menu and then ppl can choose what to add"). The + beside the network's name opens one menu of what to add, each
+  entry a drawing, a name and one line, the same list in the same order on both: *Smartphone or PC*, *Machine*,
+  *App* (which machine, then the apps in its settings), *Account*, *Linked network*, *Controller*; each opens the
+  flow that was there. A machine's rarer actions (*Reboot…*, *Power off…*, *Measure the MTU*, *Apply again…*,
+  *Rebuild…*, *Remove…*) moved under its ⋮; *Check now*, *Preview*, *Settings*, and *Apply* while something waits
+  stay in sight. Device, desktop and controller rows have one ⋮ instead of a row of buttons, and so has a desktop's
+  own page. Nothing was taken away and every question before an action stays.
+- **Controllers is one list, on the page and in Kiwi Server** (the owner, 8 Dec 2026: "Add Controllers looks ass,
+  same for In sync"): the controllers, each with its note and a ⋮ with *Remove…* (never this controller, the control
+  node's own key or the recovery key), *Add controller…* in the heading line, the controller invites not used yet
+  under *Invites* with ⋮ *Revoke…*, and the kind of the keys under it. Kiwi Server lists them through the control node
+  (`kiwi-server control controllers NETWORK [--remove NAME]`, GET and DELETE `/api/controllers`); its *Network data*
+  says where the network data is kept (*Change…*) and has *Sync now* and *Compare…* in its header, in place of the
+  groups *Add controller* and *In sync*. The page folds the steps of *Lost controller*; a step under way stays open.
+  Then in libadwaita's way, on both: each group's header holds its title, its ⓘ and its buttons; each controller row
+  says what it is (Kiwi Server on a computer, the Kiwi app on a phone, the control node, the recovery key; the control
+  node notes it at the join, `client` in `POST /api/controller/join`), *this controller* is a tag; *Controller
+  invites*, *Controller keys* (*Rekey to hybrid…*), *Kept on*, *Sync* and *SSH CA* (*Create…*) are rows.
+- **No "from the command line" in the Kiwi Server app**: a machine whose name does not resolve gets *Apply over IP
+  address…* (`apply --ssh`), and a secret store that does not open offers *Open with recovery key…*
+  (`secrets unlock --identity -`, a new form of `--identity` that reads the key from stdin, so it is never written
+  to a file). The control page offers *Apply over IP address* too; it had the recovery key already (*A new password
+  with the recovery key*).
+
 - **A master keeps its route of the mesh when its VPN server restarts** (kiwi-stack 0.9.50, kiwi-modules 0.159.0).
   On a master the proxy and DNS live in the VPN server's network namespace; a restart of the VPN server alone (by
   an apply, by hand, after a crash, by an update of its image) took the host's route of the mesh with it, and the

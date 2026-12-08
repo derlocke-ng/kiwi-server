@@ -20,7 +20,8 @@ The secret store keeps `secrets/` encrypted when you are not using it.
   that one somewhere safe. (A controller is a computer that manages the network;
   its controller key is its own key to the secret store.)
 - `secrets unlock` opens it into memory (`--identity FILE` for the recovery
-  key); `secrets lock` closes it.
+  key; `--identity -` reads the key from stdin, as Kiwi Server's *Open with
+  recovery key…* does); `secrets lock` closes it.
 - A command run while it is closed refuses and says so.
 - It needs `age` (`brew install age`); `age` and `tar` alone can open it by
   hand.

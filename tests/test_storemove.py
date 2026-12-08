@@ -183,6 +183,10 @@ class TestStoreMove(Moves, StoreBase):
         self.assertIsNone(store.keyring_get(sid))
         self.assertFalse([f for f in os.listdir(os.path.dirname(target)) if f != "laptop.txt"])
         self.assertEqual(store.key_in_file(keyfile, True), new)        # the file opens the store again
+        with mock.patch("sys.stdin", io.StringIO("\n%s\n" % new)):           # "-": from stdin (Kiwi Server's recovery key)
+            self.assertEqual(store.key_in_file("-"), new)
+        with mock.patch("sys.stdin", io.StringIO("nothing\n")), self.assertRaisesRegex(KiwiError, "stdin holds no age secret key"):
+            store.key_in_file("-")
         st.lock()
         rc, out, err = self.run_cli("secrets", "unlock", self.f.path, "--identity", keyfile)
         self.assertEqual(rc, 0, err)
@@ -872,7 +876,7 @@ class TestStoreMovePage(Moves, WebBase):
         st.add("laptop", store.keygen()[1])
         old_recovery_public = dict(st.ways())["recovery"]
         body = self.ask("/controllers")[1]
-        self.assertIn("Controller keys: classic", body)
+        self.assertIn("<b>Controller keys</b><small>Classic</small>", body)
         self.assertIn('href="/controllers/move"', body)
         self.assertNotIn("recommended", body.lower())
         tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', body).group(1)
@@ -907,11 +911,11 @@ class TestStoreMovePage(Moves, WebBase):
         self.c.lock_store()                                                 # the same password opens it
         self.assertIsNotNone(self.c.login(self.PW))
         body = self.ask("/controllers")[1]
-        self.assertIn("Controller keys: hybrid", body)
-        self.assertIn("Delete it", body)
+        self.assertIn("<b>Controller keys</b><small>Hybrid: classical and post-quantum combined</small>", body)
+        self.assertIn("<b>Secret store before the rekey</b>", body)
         self.assertEqual(self.ask("/controllers/delete-old", {"csrf": tok}), (303, "/controllers"))
         self.assertEqual(st.old_files(), [])
-        self.assertNotIn("Delete it", self.ask("/controllers")[1])
+        self.assertNotIn("Secret store before the rekey", self.ask("/controllers")[1])
 
     def test_the_key_page_is_kept_by_no_cache_and_the_key_not_kept_past_its_time(self):
         self.needs_pq()

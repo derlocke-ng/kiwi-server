@@ -5,6 +5,17 @@ run included. Compared command by command and setting by setting, first on 14 No
 at kiwi-server 2.80.2. The first section is the state today; the sections after it are the
 review as it grew.
 
+## Popup menus (8 December 2026, branch popup-menus)
+
+The + beside the network's name and a machine's ⋮ read one list each (`areas.ADD`, `areas.MACHINE_MENU`): the same
+entries in the same order and words on the page and in the app. Device and desktop rows have one ⋮ on both.
+
+| Who lacks it | What | Where it is |
+|---|---|---|
+| ~~The app~~ | ~~The list of controllers, each with *Remove…*~~ | done: Controllers lists them through the control node |
+| The page | *Install media* and *Inspect* under a machine's ⋮ (the page has *The role script* and the install media on the machine's page) | the app |
+| ~~The page~~ | ~~Apply over an IP address~~ | done: the card on a machine's page whose name does not resolve |
+
 ## State on 1 December 2026 (after 2.332.0; the app's restructure, built on branches, not released)
 
 The review of 1 December 2026 found the app's window with places for machines only. The app takes the page's structure, step by step, each step

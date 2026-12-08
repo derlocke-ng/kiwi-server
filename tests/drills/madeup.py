@@ -468,6 +468,16 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
             out = [i for i in out if i["id"] != sys.argv[sys.argv.index("--withdraw") + 1]]
         print(json.dumps({"invites": out}))
         sys.exit(0)
+    if what == "control" and sys.argv[2:3] == ["controllers"]:     # control controllers FLEET [--remove NAME] --porcelain
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
+        from kiwiserver.areas import NOT_REMOVED, controller_words
+        kinds = {"desktop": "computer", "office-laptop": "computer", "bens-pixel": "phone"}
+        names = ["desktop", "office-laptop", "bens-pixel", "control", "recovery"]
+        if "--remove" in sys.argv:
+            names.remove(sys.argv[sys.argv.index("--remove") + 1])
+        print(json.dumps({"controllers": [{"name": n, "words": controller_words(n, kinds.get(n)), "kind": kinds.get(n, ""), "me": n == "desktop",
+                                           "removable": n not in NOT_REMOVED and n != "desktop"} for n in names]}))
+        sys.exit(0)
     if what == "control" and sys.argv[2:3] == ["invite"]:  # control invite FLEET --porcelain
         print(json.dumps(invite()))
         sys.exit(0)

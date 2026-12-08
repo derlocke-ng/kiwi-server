@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **kiwi-modules 0.154.0 vendored**: a part whose copy holds no bytes (a Pastebin nobody used yet) gets
+  *untested* from the weekly restore test, with the reason, not *failed* (lab, 8 Dec 2026).
 - **A TLS profile after BSI TR-02102-2** (kiwi-modules, with its next release; `docs/security.md`, TLS):
   `reverse-proxy.tls_profile: bsi` takes AES-GCM only, the curves the guideline lists after P-256 and P-384
   combined with ML-KEM, and RSA-PSS or ECDSA signatures, for every site of the machine. The default

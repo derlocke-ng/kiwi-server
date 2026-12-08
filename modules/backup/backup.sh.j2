@@ -598,7 +598,7 @@ dump_whole() { # NAME: the dump on standard input is whole, as far as its kind t
 
 restore_test() { # [MODULE]: one module's newest copy restored into a scratch folder, checked, deleted
     local list=() m t kind snap found folders ids='' server='' at=0 when size free reserve left need dumped='' why=''
-    local how=restored dump=- files=0 bytes=0 n b got rc f
+    local how=restored dump=- files=0 bytes=0 kept=0 n b got rc f      # kept: the bytes the copy holds
     local -A SNAP=() WANT=()
     if [[ -n ${1:-} ]]; then
         [[ $1 =~ ^[a-z0-9][a-z0-9_-]*$ && -v "BULK[$1]" ]] || { echo "backup: no module $1 here (${MODULES[*]})" >&2; return 1; }
@@ -663,6 +663,7 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
         TARGET=${SNAP[$kind]%% *}
         snap=${SNAP[$kind]#* }
         read -r n b <<<"${WANT[$kind]}"
+        kept=$(( kept + b ))
         need=$(( b + n * 4096 ))
         if (( need <= left )); then
             left=$(( left - need ))
@@ -699,6 +700,13 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
             dump_whole "${f##*/}" < "$f" || why="its database dump is not whole"
         done
         [[ -n $found || -n $why ]] || why="its database dump is missing"
+    fi
+    if [[ -z $why ]] && (( files == 0 && kept == 0 )); then
+        # an empty part (a Pastebin nobody used yet; lab, 8 Dec 2026): its copy is as empty as it was,
+        # and that shows nothing about a restore: untested, not failed
+        test_clean
+        test_note "$m" untested "$at" "$ids" "$server" 0 0 "$how" - "its newest copy holds no files: the part had none when it was backed up"
+        return 0
     fi
     [[ -n $why ]] || (( files > 0 )) || why="its newest copy holds no files"
     test_clean

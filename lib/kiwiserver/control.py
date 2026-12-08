@@ -3037,9 +3037,12 @@ class Control:
 
     def _note_applied(self, meta):
         """After an apply: the machines its log says were applied leave the book; the others of
-        the job are in it. A try this node made by itself counts; the last one gives up."""
+        the job are in it. A try this node made by itself counts; the last one gives up. The control
+        node's own machine applies itself detached (cli.cmd_apply): it has its role then, and says
+        so instead of "applied" (8 Dec 2026: each Apply of it from the page started three more)."""
         with open(os.path.join(self.jobs_dir, meta["id"] + ".log"), errors="replace") as fh:
-            done = set(re.findall(r"^:: (\S+): applied\s*$", fh.read(), re.M))
+            done = set(re.findall(r"^:: (\S+): (?:applied\s*$|applying itself, detached\b|it is applying itself already\b)",
+                                  fh.read(), re.M))
         names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
         wanted = [h for h in (meta.get("hosts") or names) if h in names]
         data = self.waiting()

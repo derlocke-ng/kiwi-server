@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Apply of the control node's own machine is not done three more times.** It applies itself detached and says
+  so instead of *applied*, so the control node kept it among the applies that wait and applied it again after
+  the next three looks (each restarting its proxy), then wrote "gave up applying … by itself" into the audit log.
+  Found in the lab on 8 Dec 2026.
 - **The Kiwi Server app asks for Apply only when something is not applied** (the owner, 8 Dec 2026: "why always
   apply?"). A machine's view has one Apply, in its Actions: suggested, with the line *Changes not applied yet* under
   its name, only when it is in the listing's changed machines, its own settings were saved after its last apply, or it runs

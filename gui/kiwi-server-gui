@@ -6888,13 +6888,8 @@ class Window(Adw.ApplicationWindow):
         self.b_more = Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=host_menu, tooltip_text="More for this machine",
                                      visible=False)
         self.content_hb.pack_end(self.b_more)
-        # Apply in the header only when the machine has something not applied (apply_pending); else "Apply again"
-        # in its menu and in its Actions (the owner, 8 Dec 2026: "WHY ALWAYS APPLY?")
-        self.b_apply = Gtk.Button(label="Apply", visible=False,
-                                  tooltip_text="Sets it up the way its settings say now: its changes are not applied yet")
-        self.b_apply.add_css_class("suggested-action")
-        self.b_apply.connect("clicked", lambda *_: self.confirm_apply(self.current_scope))
-        self.content_hb.pack_end(self.b_apply)
+        # no Apply in the header: a machine's one Apply is in its Actions, suggested only when something is not
+        # applied, "Apply again…" there and in this menu otherwise (the owner, 8 Dec 2026: "WHY ALWAYS APPLY?")
         content_tb.add_top_bar(self.content_hb)
         self.content_page = Adw.NavigationPage(title="Overview", child=content_tb)
 
@@ -7544,7 +7539,8 @@ class Window(Adw.ApplicationWindow):
             line("%s: changes are not saved yet." % title, "Nothing reaches a machine before it is saved and applied.",
                  [("Discard", lambda key=key: self.area_discard(key), None),
                   ("Save", lambda area=area: self.area_save(area), "suggested-action")])
-        changed = [] if not self.doc.path or self.locked() else self.fleet_info.get("changed") or []
+        # (not on a machine's own view: its Actions have its one Apply, and the line under its name says it)
+        changed = [] if not self.doc.path or self.locked() or self.is_host() else self.fleet_info.get("changed") or []
         if changed:             # settings saved and not applied, here or reaching other machines
             names = ", ".join(changed)
             line("%s: changes not applied yet." % names,
@@ -7978,7 +7974,6 @@ class Window(Adw.ApplicationWindow):
 
     def update_header(self):
         scope, is_host = self.current_scope, self.is_host()
-        self.b_apply.set_visible(is_host and bool(self.apply_pending(scope)))
         self.b_more.set_visible(is_host)
         self.b_back.set_visible((is_host or bool(self.desk_of(scope))) and not self.compact)
         self.b_refresh.set_visible(bool(self.doc.path))
@@ -9402,7 +9397,6 @@ class Window(Adw.ApplicationWindow):
         if story:
             col.append(Gtk.Label(label=story, xalign=0, wrap=True, margin_top=2))
         pending = self.apply_pending(name)
-        self.b_apply.set_visible(bool(pending))     # (the listing came again: the header says the same)
         if pending:
             col.append(Gtk.Label(label=pending, xalign=0, wrap=True, margin_top=2, css_classes=["warning", "heading"]))
         chips = [] if self.locked() else machine_chips(self.phase_of(name), st.get("modules"), f, st.get("applied"))
@@ -10344,7 +10338,6 @@ class Window(Adw.ApplicationWindow):
         self.lookup_action("remove-host").set_enabled(host and not self.busy)
         self.lookup_action("refresh").set_enabled(bool(self.doc.path))
         self.lookup_action("recovery").set_enabled(bool(self.doc.path) and not self.locked())
-        self.b_apply.set_sensitive(ok and host)
 
     def ensure_saved(self):
         if not self.doc.path:

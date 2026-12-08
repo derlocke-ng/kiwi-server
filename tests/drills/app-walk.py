@@ -331,8 +331,15 @@ def script(win):
     win.fleet_info["changed"] = [master, node]
     win.update_changes()
     said = [x.get_label() for x in walk(win.changes) if isinstance(x, Gtk.Button)]
+    if said != ["Discard", "Save"]:         # (a machine's own view: its one Apply is in its Actions)
+        raise RuntimeError("the bar for changes on a machine's view offers %s" % said)
+    win.select_scope(":machines")
+    win.update_changes()
+    said = [x.get_label() for x in walk(win.changes) if isinstance(x, Gtk.Button)]
     if said != ["Discard", "Save", "Apply both"]:
         raise RuntimeError("the bar for changes offers %s" % said)
+    win.select_scope(node)
+    win.host_stack.set_visible_child_name("settings")
     win.discard_changes()
     win.fleet_info["changed"] = []
     win.update_changes()
@@ -359,9 +366,12 @@ def script(win):
             win.select_scope(node)
             yield from settled(500)
             rows = [x.get_title() for x in walk(win.host_columns["overview"].widget) if isinstance(x, Adw.ActionRow)]
-            want = ("Apply" in rows, "Apply again" in rows, win.b_apply.get_visible())
-            if want != ((True, False, True) if changed else (False, True, False)):
-                raise RuntimeError("Apply with %s not applied: Apply %s, Apply again %s, the header's Apply %s"
+            applies = [x for x in walk(win) if isinstance(x, Gtk.Button) and x.get_mapped()
+                       and (x.get_label() or "").startswith("Apply") and x.get_label() != "Apply profile"]
+            suggested = [x.get_label() for x in applies if "suggested-action" in x.get_css_classes()]
+            want = ("Apply" in rows, "Apply again" in rows, suggested)
+            if want != ((True, False, ["Apply"]) if changed else (False, True, [])):
+                raise RuntimeError("Apply with %s not applied: Apply %s, Apply again %s, suggested Apply buttons %s"
                                    % (changed or "nothing", *want))
         win.fleet_info["changed"] = []
         win.update_changes()

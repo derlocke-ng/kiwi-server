@@ -88,8 +88,8 @@ Two paths, both kept:
   Decided on 19 November 2026 (the owner): no join endpoint on the Internet.
   The master opens the website, the services and the VPN, nothing more, and
   `control.<host>` answers on the VPN only. A machine at another site comes
-  onto the VPN first instead: its install media carry a one-time VPN peer (its
-  entry on the VPN), and its setup comes over the VPN (Install over VPN,
+  onto the VPN first instead: its install media carry a one-time VPN key, and
+  its setup comes over the VPN (Install over VPN,
   `install.over_vpn`, built in 2.235.0; join.py).
 
 With the OS image (next section) the generic install media are the stock
@@ -227,23 +227,23 @@ The first two exist today; the setting that names them does not yet.
   commercial VPN provider's WireGuard config, and the server's default route
   goes through the VPN client: multihop (the traffic passes two VPN servers in
   a row). `dns.mullvad_socks` makes sense here only.
-- **`direct`**: no VPN client; the VPN server's peers go out through the
-  master's own uplink. This renders today with `modules: [vpn-server, dns, tor,
+- **`direct`**: no VPN client; the machines and devices on the VPN go out
+  through the master's own uplink. This renders today with `modules: [vpn-server, dns, tor,
   reverse-proxy]` in the master's block (the double-hop block of `start.sh`
   is skipped, the VPN groups are masqueraded out of `eth0`, the Pi-hole
   asks its fallback resolvers directly). A VPS that is only a VPN server.
-- **`master`**: a VPN peer of the first master reaches the Internet at
+- **`master`**: a device on the first master's VPN reaches the Internet at
   *another network's master*: **multihop**, and the second master sees only
   the first. Since 2.91.0 this rides the link to that *linked network* (another
   Kiwi network linked to this one; `exit: true` for it,
   `internet: true` on its side; design/federation.md, The exit): no
-  VPN client, no second tunnel, no VPN peer across networks. The first plan,
+  VPN client, no second tunnel, no machine on another network's VPN. The first plan,
   the VPN client holding a WireGuard config that the other master issued,
   stays as the `custom` provider for an exit that is not a Kiwi network.
 
 `master.exit: provider | direct | master` is the setting to add: it drops
 or configures the VPN client, ties `mullvad_socks` to the VPN provider being
-Mullvad, and lets `validate` say what a master's VPN peers will exit through.
+Mullvad, and lets `validate` say what the devices on a master's VPN will exit through.
 Every master also carries Tor's SOCKS5 on the VPN (`tor.socks_policy_accept`)
 and, with the records, a VPN provider's own SOCKS5 proxies by name.
 

@@ -37,7 +37,7 @@ home does ([Getting started](getting-started.md)).
 By default the master runs only what passes traffic on: the VPN, the names,
 the Tor proxy, and TLS passthrough (it passes an encrypted connection on to a
 node by its name, without reading it). Then it keeps none of your data. It
-holds what it needs to run: its WireGuard keys and the list of VPN peers, its
+holds what it needs to run: its WireGuard keys and the list of what is on its VPN, its
 own passwords and its certificate. An app can run on the master too if you
 want it there, such as the hub or XMPP. A network can have two masters, and a
 standby master that takes over when the master is gone. A lost master is
@@ -87,8 +87,8 @@ unlocks it at boot when the Tang server answers, with nobody at the keyboard.
 | `lychee`, a node in the parents' house | its apps, `backup-server`, `tang` with the Tang server `house` | its data; papaya's backups; the Tang server for papaya's disk |
 
 At boot a disk has no VPN yet, so it asks the master's public IP address. The
-master lets such a request through only from an address that one of the
-VPN's own peers last connected from. The network keeps the disk's LUKS
+master lets such a request through only from an address that a machine
+last connected to the VPN from. The network keeps the disk's LUKS
 password, so a Tang server that is gone means typing that password at the
 console, not losing the disk ([Security](security.md#nbde)). A
 disk whose Tang servers are all on one other machine is a gap under

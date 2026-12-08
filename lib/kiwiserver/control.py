@@ -2040,9 +2040,12 @@ class Control:
                 util.write_text(path, text if text.endswith("\n") else text + "\n", 0o600)
                 r = subprocess.run(list(self.kiwi) + ["federate", self.fleet_path, "--accept", path], capture_output=True, text=True,
                                    stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
-                if r.returncode:
-                    raise KiwiError((r.stderr.strip().splitlines() or ["the link file was not taken"])[-1].replace("error: ", ""))
-                said = [x.lstrip(": ").strip() for x in r.stdout.splitlines() if x.strip()]
+                if r.returncode:        # (said of the pasted text, not of the file it was put in for the command)
+                    raise KiwiError((r.stderr.strip().splitlines() or ["the link file was not taken"])[-1]
+                                    .replace("error: ", "").replace(path + ": ", ""))
+                # a line about a file the command wrote beside the pasted one names a folder that goes now: left out
+                # (this network's own link file is Download link file's)
+                said = [x.lstrip(": ").strip() for x in r.stdout.splitlines() if x.strip() and tmp not in x]
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
             self._keep_in_ram(fedmod.FILE)      # a first link made the file: it belongs with the fleet's files, encrypted on disk
@@ -4107,7 +4110,7 @@ class Control:
             try:
                 data = json.loads(r.stdout)
                 from . import health as healthmod
-                healthmod.register(data.get("pages"))      # the modules' own names of their pages
+                healthmod.register(data.get("pages"))      # what each site is called, from its module
             except ValueError:
                 return None
             self._put(path, r.stdout)

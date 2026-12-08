@@ -58,7 +58,7 @@ applies to you: {{ w.BLANK }}
 | The machines' reports | every machine with a machine agent | signed with HMAC-SHA-256, sent over HTTPS | Listed. |
 | SSH | every machine | kiwi-server makes Ed25519 keys; admin keys as given ({% for k, n in f.ssh.kinds|dictsort %}{{ n }} × {{ k }}{{ ", " if not loop.last }}{% else %}none{% endfor %}); OpenSSH's defaults for the connection | Check against TR-02102-4: {{ w.BLANK }} |
 {% if f.onion %}
-| Onion services (Tor) | {{ f.onion|names("and") }} | Tor's v3 onion services: Ed25519, X25519, AES-128 in CTR mode | X25519 is not listed. |
+| {{ "onion"|module_title }} | {{ f.onion|names("and") }} | Tor's v3 onion services: Ed25519, X25519, AES-128 in CTR mode | X25519 is not listed. |
 {% endif %}
 
 ## Keys and who holds them

@@ -145,7 +145,7 @@ each with its next step as a button:
 | Make its install media | builds the machine's install media, an ISO file (about 1 GB, a few minutes) |
 | Fetch the install media | downloads it to your computer, for a USB stick or your hosting provider's ISO upload |
 | Install it at netcup | for a master at a hosting provider: makes the install media, logs in (the job shows the page to open) and installs it there; everything on that server is erased |
-| Give it a VPN peer | its entry on the VPN, for a node, once the master runs |
+| Give it its VPN | puts a node on the VPN, once the master runs |
 | Set it up | when the machine is installed and on: applies it |
 
 A machine's page has tabs: Overview, Services (with the logins), Audit log (what was done to it
@@ -245,7 +245,7 @@ carries out itself:
 
 - *It runs the starter stick*: its address and setup code (below).
 - *Install media made here*: the machine is added, and its page shows each next step as a
-  button: its VPN peer, its install media, *Set it up* once it runs.
+  button: *Give it its VPN*, its install media, *Set it up* once it runs.
 - *It runs Debian already* (or Armbian, on a board): its address, its login and its password.
   The password is used once, to put the network's SSH key on it and for `sudo`, and kept
   nowhere; then the machine is adopted and set up as it is, at the IP address it has. A
@@ -257,7 +257,7 @@ carries out itself:
 - *A board*, *An image made for it*: Armbian for the board (its name at dl.armbian.com),
   made here as a disk image for its SD card or eMMC. That disk image is not encrypted, so the
   board is set up only with the tick *SD card not encrypted*.
-- *A router*: its address and root password. The control node gives it a VPN peer and runs
+- *A router*: its address and root password. The control node puts it on the VPN and runs
   the router's script on it; the password is used once and kept nowhere.
 - *A desktop*: its form, then its page with its enrolment code.
 
@@ -272,8 +272,8 @@ taken from the machines the network has, and while none of them names it the for
 are off the VPN and answer at their static IP addresses at home; the first one answers DNS
 queries for the names. Away from home nothing opens. *Add machine*, *A rented server*, takes
 its public IP address, or logs in at netcup and lets you pick the server; the nodes then go
-onto its VPN, and Home lists the *Setup steps*: the master first, then each machine's VPN peer
-and its setup.
+onto its VPN, and Home lists the *Setup steps*: the master first, then for each machine *Give it its
+VPN* and its setup.
 
 **A machine started from the starter stick** needs no install media: start it on the
 home network, and its screen shows its address and a setup code. *Add machine*, *A node*,
@@ -313,7 +313,7 @@ holds and where the passwords come from:
 
 Two reports are about the network under the VPN. *Clock set back*: WireGuard
 takes no connection dated before the last one it took, so after a clock is set back the
-machine's VPN peers may refuse it until the time has caught up; the warning names
+other ends of the machine's VPN tunnels may refuse it until the time has caught up; the warning names
 that time and goes by itself ten minutes after it. *Fragmented packets (MTU)*
 (a note, for an hour): a tunnel's MTU is larger than its path carries;
 `kiwi-server mtu` measures it ([measuring the MTU](network.md#measuring-the-mtu)).
@@ -456,7 +456,7 @@ new thing is, and then only what that kind needs. Kiwi Server has the same steps
   it makes no controller.
   - Ticked: the page shows one QR code, and the same as a link, *Open in Kiwi*
     (`kiwi://…`, for the phone itself). In Kiwi on the phone, *Join as controller*, scan
-    it. It makes the phone a VPN peer and joins it as a controller, in one go and from
+    it. It puts the phone on the VPN and joins it as a controller, in one go and from
     anywhere. *Traffic through the VPN* is not asked: Kiwi changes it itself. The first
     code needs a group of its own on the masters and the control node's machine
     (`kiwi-join`, it reaches only the control page): the page makes it, applies them when
@@ -482,7 +482,7 @@ The earlier ways stay: the device and desktop forms are the steps of this flow, 
 **Controllers**, **Add controller** still makes a controller invite for a computer that is
 on the VPN already. Several invites can be out at once. **Controllers**, *Invites out*
 lists them (for whom, made by whom, until when; never a code) with *Revoke*; a revoked
-phone code takes its one-time VPN peer with it. A wrong code costs its sender a wait
+phone code takes its one-time VPN key with it. A wrong code costs its sender a wait
 before the next try is looked at; it voids nobody's invite.
 
 ## More controllers
@@ -531,6 +531,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/desktops/{name}/install` | how the desktop's next install media install it, as its Settings show it: `install` (`system`, `keymap`, `timezone`, `lang`, `disk`, `disk_key`, `network`, `wifi`, `admin_key`) and `systems`. Of the Wi-Fi only `ssid` and `password_set` |
 | `PUT /api/desktops/{name}/install` | saves them as its Settings do. A key left out stays as it is, `""` puts it back to its default; `network` is `dhcp` or `{address, gateway, dns}`; `wifi` is `{ssid, password}` (an empty password keeps the one it has) or `null` |
 | `GET /api/clients` | the desktops with their last report: `name`, `kind`, `state` (on, away, never: *Reporting*, *Away*, *Not enrolled*), `seen`, `facts`, `box_of` (its VM host), and `where`, the site the Machines area lists it under, or `elsewhere` when it reports from a place where no machine of the network stands |
+| `DELETE /api/desktops/{name}` | removes a desktop as *Remove…* in its ⋮ does: its reports are refused from now on and it goes off the VPN; written in the audit log under the controller asking. Gives `{removed, desktops}`, `desktops` as `GET /api/clients` lists them. 404: no desktop of that name; 400: what the page says when it cannot |
 | `GET /api/controllers` | the controllers, as the Controllers area lists them: `name`, `words` (what it is: Kiwi Server on a computer, the Kiwi app on a phone, the control node, your recovery key), `kind` (`computer`, `phone`, or empty for a controller that joined before it was noted), `me` (the controller asking), `removable`; and `rotation`, the rotation of the SSH keys, the service secrets and the Tang keys as the page shows it: `pending`, `last`, `seed_pending`, `seed_last`, `rings` (the Tang servers, each with `name`, `pending`, `under_way`, `last`). No key is in it |
 | `DELETE /api/controllers/{name}` | removes a controller as the page's *Remove* does, written in the audit log under the controller asking. Refused: the controller asking (409), this machine's own controller key and the recovery key (400), a name that is none (404) |
 | `GET /api/store` | the secret store's keys as *Controller keys* shows them: `keys` (classic or combined), `old` (the files from before a rekey that this machine still keeps), and what *Rekey to hybrid* would do: `can`, `why` (when it cannot), `join_again` (the controllers that join again after it; the controller asking is not among them, it keeps its access with its new key through `POST /api/store/move`) |
@@ -554,7 +555,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/devices/{name}` | a device's WireGuard config: `{name, config, split, sum}`. `config` holds its private key; `sum` changes with the config, so Kiwi sees when to fetch it again |
 | `PUT /api/devices/{name}` | `{split}`: a split tunnel (only the network through the device's VPN) or a full tunnel (everything), as *Change* in the Devices area; gives the same as `GET` |
 | `DELETE /api/devices/{name}` | takes a device off the VPN (a lost phone); the master forgets its public key at once |
-| `GET /api/invites` | the controller invites that are out: `{invites: [{id, for, by, made, expires, phone}]}`, never a code; `phone`: a phone's QR code with its one-time VPN peer |
+| `GET /api/invites` | the controller invites that are out: `{invites: [{id, for, by, made, expires, phone}]}`, never a code; `phone`: a phone's QR code with its one-time VPN key |
 | `DELETE /api/invites/{id}` | revokes one, as *Revoke* on Controllers |
 | `GET /api/add` | what *Add a phone or computer* offers: `kinds` (phone, pc), `pc_ways` (desktop, managed, vpn), `groups` (`name`, `says`: what the group may reach in the words of *Access rules*, `admin`: it reaches the admin services, `default`), `default_group`, and `vpn` (the network has a master) |
 | `POST /api/add` | adds a phone or computer, as the page's flow: `{kind, name, group, manage, traffic, vpn}` with `kind` one of `phone`, `vpn` (a PC with only its VPN), `desktop`, `managed`; `manage: true` makes it a controller; `traffic` is `everything` (full tunnel) or `network` (split tunnel), and left out each kind's own (a desktop a split tunnel, the others a full tunnel). A phone with `manage: true` gives `{link, app_link, qr, until, vpn}`: its one QR code, and the same as a `kiwi://` link ([phone-vpn.md](design/phone-vpn.md#one-qr-code)). The first one can answer 400 with the reason that the masters take the group `kiwi-join` first. `phone` and `vpn` give `{config, qr, dns_search}` (the private key inside, shown this once); `desktop` and `managed` give `{join_code}`, the enrolment code; `manage: true` on `vpn` or `desktop` adds `{invite, invite_qr}`, the controller invite. `manage` needs a group that reaches the admin services (400 with the reason); a name that is taken gives 409 |
@@ -562,8 +563,10 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/settings` | `{host, values: {field: value}, clear: [secret fields], apply}` gives `{saved, job}`: the same checks as the page, only what changed is written, `""` puts a field back to the defaults, a module list is a list of names; with `apply: true` the machines the change reaches are applied as a job. A wrong value gives 400 with `wrong: {field: why}` |
 | `GET /api/access` | the access rules (who may reach what), as the Access rules area shows them: `master`, `who` (each group and linked network with `kind`, `reach`, `peers`, `internet`, `admin`), `machines` |
 | `POST /api/access` | `{who: {name: {reach, peers, internet, admin}}, new, new_as}` gives `{saved}`. What a name leaves out stays as it is; `reach` lists machines, services like `cloud.papaya`, ports like `papaya:22`, `apps` or `all`; `new` makes a group that starts with `new_as` (nothing, apps, all) |
-| `GET /api/federation` | the linked networks: per name `domain`, `mesh`, `share`, `from`, `exit`, `internet` |
-| `POST /api/federation` | `{name: {share, from, exit, internet}}`: what this network opens to a linked one, which of the linked network's addresses this network lets in (its Allowed IPs), whether this network uses it as its exit to the Internet. Linking a network needs both fleet files and stays with `kiwi-server federate` |
+| `GET /api/federation` | the linked networks: per name `domain`, `mesh`, `share`, `from`, `exit`, `internet`, and its CA as *Linked networks* offers it: `ca` (the certificate, only when this network's devices may import it), `ca_mark`, `ca_why` |
+| `POST /api/federation` | `{name: {share, from, exit, internet}}`: what this network opens to a linked one, which of the linked network's addresses this network lets in (its Allowed IPs), whether this network uses it as its exit to the Internet |
+| `POST /api/federation/invite` | this network's link file, as *Download link file* under *Link a new network* gives it: `{card, qr, until}`. `card` is the text the other network's admin pastes; `qr` is it as a QR code (SVG), empty when it is too long for one, which a link file with the network's CA certificate is (about 2.4 KB); `until` is `null`: a link file holds nothing secret and does not run out. Nothing changes. 409: the network cannot be linked as it is (no master, the secret store closed) |
+| `POST /api/federation/accept` | `{card, again}`: the other network's link file taken, as *Link network* takes it, written in the audit log under the controller. Gives the linked network's row as `GET /api/federation` has it (nothing is shared with it yet) with `network` (its name here), `said` (the page's lines about it) and `again`. A network linked already gives 409 with `network`; `again: true` takes its link file again, for its new address, link key or CA. 409 too when another linked network has its VPN subnet. 400 gives `{error, wrong: {card}}`: not a link file, or one that is not taken. The certificates a linked network sends back are taken the same way |
 | `GET /api/modules?check=1` | the module sources (`name`, `url`, `tag`, `commit`, `modules`); with `check`, `news`: each repository's newest version tag |
 | `POST /api/modules` | `{op: add, update or remove, url, name, ref}` gives `{said}`: a module source, as in the Module sources area |
 | `GET /api/accounts` | with the accounts app: `people` (name, display name, admin, XMPP), `invites` (never a code: an invite code is shown once when made), `waiting` (sign-up requests to accept or deny), `jabber`, and `error` when the machine with the accounts app did not answer |

@@ -2805,7 +2805,7 @@ class ActivityDialog(Area):
              "rotate-seed": "Rotated the service secrets", "tell-test": "Sent a test notification",
              "start-new": "Backed up without restoring", "prune": "Removed old snapshots on",
              "doctor": "Checked the build tools of the control node", "adopt": "Adopted",
-             "service": "Restarted, stopped or started a container on", "reboot": "Rebooted", "poweroff": "Powered off", "wake": "Woke",
+             "service": "Restarted, stopped or started a container on", "reboot": "Rebooted", "poweroff": "Powered off", "wake": "Powered on",
              "firmware": "Installed firmware updates on", "firmware-now": "Installed firmware updates and rebooted",
              "move": "Moved an app between", "switch": "Switched an app over, from", "mtu": "Measured the MTU of",
              "rotate-ring": "Rotated the keys of a Tang server"}
@@ -3954,8 +3954,8 @@ def tilde(path):
 
 
 def site_labels(st):
-    """{site: what it is, in words} of a machine. The control page calls itself "This page", which is
-    right on its own pages only."""
+    """{site: what it is, in words} of a machine. An older kiwi-server on the control node calls the
+    control page "This page", which is right on its own pages only."""
     return {site: "Control page" if label == "This page" else label for site, label in (st.get("site_labels") or {}).items()}
 
 
@@ -6032,7 +6032,7 @@ class DeviceDialog(Area):
     def ask_remove_computer(self, name):
         dlg = Adw.AlertDialog(heading="Remove %s?" % name,
                               body="The network refuses its reports from now on, and it is taken off the VPN. On the "
-                                   "desktop itself, Unenrol in Kiwi Agent takes away what Kiwi Agent put "
+                                   "desktop itself, Unenrol in Kiwi Agent takes away what its machine agent put "
                                    "there (the VPN connection, the CA, the disk's Clevis binding).")
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", "Remove")
@@ -8276,7 +8276,7 @@ class Window(Adw.ApplicationWindow):
         return box
 
     def part_titles(self):
-        """{module: its title}: a part is named by what it is ("Ad blocker (Pi-hole)"), as on the page."""
+        """{module: its title}: a part is named by what it is ("DNS server (Pi-hole)"), as on the page."""
         return {n: sch.get("title") or n for n, sch in (getattr(self, "module_schemas", None) or {}).items()}
 
     def table_machines(self):
@@ -8418,7 +8418,7 @@ class Window(Adw.ApplicationWindow):
         acts = Gtk.Box(spacing=8)
         for label, what, tip in (("Update OS", "update", "Its OS update, now: rpm-ostree or apt"),
                                  ("Apply profile", "profile", "The network's CA and its VPN connection, set up again")):
-            b = Gtk.Button(label=label, tooltip_text=tip if takes else "Its Kiwi Agent is too old for this: a new enrolment code renews it",
+            b = Gtk.Button(label=label, tooltip_text=tip if takes else "Its machine agent is too old for this: a new enrolment code renews it",
                            sensitive=takes and not self.locked())
             b.connect("clicked", lambda _b, w=what: self.desk_order([name], w))
             acts.append(b)
@@ -8446,14 +8446,14 @@ class Window(Adw.ApplicationWindow):
             r.add_css_class("property")
             r.add_suffix(info_button("Full tunnel: everything of it goes through the VPN, through the master its group uses as exit (the first "
                                      "master, unless the group names another), and through the other while that one is "
-                                     "unreachable. Its Kiwi Agent moves it."))
+                                     "unreachable. Its machine agent moves it."))
             g.add(r)
         info(g, "Disk", ("encrypted" + (", bound to the network's Tang servers" if f.get("clevis") else ", LUKS password only"))
              if f.get("crypt") else "not encrypted" if f.get("crypt") == 0 else "")
         u = f.get("updates")
         info(g, "OS updates", "one waits for a reboot" if u == "staged" else "none waiting" if u in ("none-staged", "0")
              else "%s waiting" % u if u else "")
-        info(g, "Kiwi Agent", ("version %s" % agent) + ("" if takes else " (takes no jobs: a new enrolment code renews it)") if report else "")
+        info(g, "Machine agent", ("version %s" % agent) + ("" if takes else " (takes no jobs: a new enrolment code renews it)") if report else "")
         info(g, "Its profile", f.get("profile"))
         over = Adw.PreferencesPage()
         over.add(g)
@@ -9910,8 +9910,8 @@ class Window(Adw.ApplicationWindow):
     def wake_group(self, name):
         """A machine at home that is off, with Wake-on-LAN on (network.wol): another of its LAN wakes it."""
         g = Adw.PreferencesGroup(title="Powered off?")
-        row = plain_row("Wake it", "Another machine of its LAN sends it the wake-up signal (Wake-on-LAN)")
-        row.add_suffix(self.action_button("Wake", ["wake", self.doc.path, name], "Waking %s…" % name))
+        row = plain_row("Power on", "Another machine of its LAN sends it the Wake-on-LAN signal")
+        row.add_suffix(self.action_button("Power on", ["wake", self.doc.path, name], "Powering on %s…" % name))
         g.add(row)
         return g
 
@@ -10157,8 +10157,8 @@ class Window(Adw.ApplicationWindow):
         g.add(info_row("Install media", "made" if built.get("iso") else "scripts rendered" if built.get("script") else "nothing built yet"))
         up = st.get("updates") or {}
         if up:
-            g.add(info_row("Automatic updates", "off" if not up.get("enabled", True) else
-                           "on, reboots %s at %s" % ("/".join(up.get("days") or []) or "any day", up.get("time", "?"))))
+            g.add(info_row("Automatic OS updates", "off" if not up.get("enabled", True) else
+                           "on, maintenance window %s at %s" % ("/".join(up.get("days") or []) or "any day", up.get("time", "?"))))
         return g
 
     # ---- the secret store ----

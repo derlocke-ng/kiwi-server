@@ -18,7 +18,7 @@
 ## 1. Geltungsbereich
 
 Das Netzwerk `{{ f.domain }}` hat {{ f.machines|length }} Maschinen. Sie stehen an diesen Standorten:
-{{ f.sites.keys()|map("replace", "hoster", "bei einem Hoster")|list|names("und") }}. Die Maschinen und ihre Teile stehen in
+{{ f.sites.keys()|map("replace", "hoster", "bei einem Hoster")|list|names("und") }}. Die Maschinen und ihre Apps stehen in
 {{ files.lists }}, die Verarbeitungstätigkeiten in {{ files.processing }}.
 
 ## 2. Verschlüsselung (Art. 32 Abs. 1 lit. a)
@@ -45,7 +45,7 @@ Festplatte für diese Maschine akzeptiert.
 
 Die eigenen Geheimnisse des Netzwerks (die Passwörter seiner Fleet-Datei, die Schlüssel seiner
 Maschinen, seine Zertifizierungsstelle) {% if f.netcopy.store %}liegen in einem verschlüsselten Speicher (age). Er öffnet sich mit dem
-Wiederherstellungsschlüssel und mit den Schlüsseln von {{ f.netcopy.computers }} Computer{{ "n" if f.netcopy.computers != 1 }}, die das Netzwerk verwalten.{% else %}liegen als einfache Dateien im Ordner des Netzwerks auf dem Computer, der es verwaltet. **Lücke:** sie in den verschlüsselten Speicher verschieben (in der App: Protect).{% endif %}
+Wiederherstellungsschlüssel und mit den Schlüsseln von {{ f.netcopy.computers }} Computer{{ "n" if f.netcopy.computers != 1 }}, die das Netzwerk verwalten.{% else %}liegen als einfache Dateien im Ordner des Netzwerks auf dem Computer, der es verwaltet. **Lücke:** sie in den verschlüsselten Speicher verschieben (in Kiwi Server: Protect).{% endif %}
 
 
 Sicherungen und Kopien des Netzwerks werden verschlüsselt, bevor sie eine Maschine verlassen;
@@ -67,7 +67,7 @@ siehe {{ files.backup }}. Die Verfahren stehen in {{ files.crypto }}.
 - **Die Berichte der Maschinen** an den Control-Node: HTTPS mit den Zertifikaten des
   Netzwerks, jeder Bericht signiert.
 {% if f.onion %}
-- **Hidden Services (Tor)** auf {{ f.onion|names("und") }}: die eigene Verschlüsselung von Tor, über das VPN zum Master.
+- **Onion-Dienste (Tor)** auf {{ f.onion|names("und") }}: die eigene Verschlüsselung von Tor, über das VPN zum Master.
 {% endif %}
 
 ## 3. Vertraulichkeit: wer was erreicht
@@ -76,7 +76,7 @@ siehe {{ files.backup }}. Die Verfahren stehen in {{ files.crypto }}.
 
 {% if f.masters %}
 - Nur {{ "die Master" if f.masters|length > 1 else "der Master" }} ({{ f.masters|names("und") }}) {{ "sind" if f.masters|length > 1 else "ist" }} aus dem Internet erreichbar.
-  Alles andere antwortet nur im VPN, außer ein Teil hat einen öffentlichen Namen.
+  Alles andere antwortet nur im VPN, außer eine App hat einen öffentlichen Namen.
 {% else %}
 - Das Netzwerk hat keinen Master: kiwi-server öffnet keine seiner Maschinen zum Internet. Wie
   die Standorte von außen erreicht werden, wenn überhaupt: {{ w.BLANK }}
@@ -107,9 +107,9 @@ siehe {{ files.backup }}. Die Verfahren stehen in {{ files.crypto }}.
   oder ein Code aus einer Authenticator-App) ist {{ "Pflicht" if f.accounts.second_factor else "keine Pflicht; jede Person kann einen hinzufügen" }}.
   Ein Passwort hat mindestens {{ f.accounts.min_length }} Zeichen.
 - Neue Konten: {{ "mit einem Einladungscode oder einem Antrag, den jemand annimmt" if f.accounts.signup else "nur von den Personen angelegt, die das Netzwerk betreiben" }}.
-- Teile, die Personen mit diesen Konten anmelden: {{ f.signed_in|names("und") or "noch keine" }}. Die anderen haben eigene Konten.
+- Apps, die Personen mit diesen Konten anmelden: {{ f.signed_in|names("und") or "noch keine" }}. Die anderen haben eigene Konten.
 {% else %}
-- Das Netzwerk hat keinen Konten-Teil: jeder Dienst hat eigene Konten. Wie sie vergeben und entzogen werden: {{ w.BLANK }}
+- Das Netzwerk hat keine Konten-App: jede App hat eigene Konten. Wie sie vergeben und entzogen werden: {{ w.BLANK }}
 {% endif %}
 
 ### Betrieb des Netzwerks
@@ -123,7 +123,7 @@ siehe {{ files.backup }}. Die Verfahren stehen in {{ files.crypto }}.
 {% endif %}
 {% if f.netcopy.store %}
 - **Computer, die das Netzwerk verwalten,** öffnen seinen Geheimnisspeicher jeder mit einem
-  eigenen Schlüssel. Ein verlorener wird auf der Kontrollseite (Controllers) oder in der App
+  eigenen Schlüssel. Ein verlorener wird auf der Kontrollseite (Controllers) oder in Kiwi Server
   entfernt; danach werden seine Schlüssel ersetzt.
 {% else %}
 - **Der Computer, der das Netzwerk verwaltet,** hält seine Schlüssel als einfache Dateien (siehe Abschnitt 2).
@@ -140,7 +140,7 @@ siehe {{ files.backup }}. Die Verfahren stehen in {{ files.crypto }}.
 
 ### Trennung
 
-- Jeder Teil läuft in eigenen Containern. Die Sicherungen jeder Maschine liegen in einem
+- Jede App läuft in eigenen Containern. Die Sicherungen jeder Maschine liegen in einem
   eigenen Repository mit eigenem Passwort: eine Maschine erreicht nur ihr eigenes.
 - Trennung von Daten verschiedener Zwecke oder Mandanten: {{ w.BLANK }}
 
@@ -182,10 +182,10 @@ siehe {{ files.backup }}. Die Verfahren stehen in {{ files.crypto }}.
 - **Zwei Master** in Betrieb ({{ f.masters|names("und") }}): jedes Gerät und jede Maschine hat auf jedem einen Platz.
 {% endif %}
 {% if f.ready %}
-- **Teile, die auf einer zweiten Maschine bereitstehen:** {% for r in f.ready %}{{ r.part }} von {{ r.machine }} auf {{ r.on }}{{ ", " if not loop.last }}{% endfor %}.
+- **Apps, die auf einer zweiten Maschine bereitstehen:** {% for r in f.ready %}{{ r.part }} von {{ r.machine }} auf {{ r.on }}{{ ", " if not loop.last }}{% endfor %}.
 {% endif %}
 {% if f.ring_machines %}
-- **Festplatten öffnen sich selbst** nach einem Stromausfall, durch die Ringe auf {{ f.ring_machines|names("und") }}.
+- **Festplatten entsperren sich selbst (NBDE)** nach einem Stromausfall, durch die Tang-Server auf {{ f.ring_machines|names("und") }}.
 {% endif %}
 {% if f.control %}
 - **Überwacht:** der Control-Node prüft jede Maschine alle zehn Minuten und schickt
@@ -196,13 +196,13 @@ siehe {{ files.backup }}. Die Verfahren stehen in {{ files.crypto }}.
 ## 6. Rasche Wiederherstellung (Art. 32 Abs. 1 lit. c)
 
 Wie jede Art von Verlust behoben wird, steht in {{ files.backup }}, Abschnitt
-*Wiederherstellung*. Ein Teil, eine Maschine und das Netzwerk selbst kommen über die Knöpfe der
-Kontrollseite und die App zurück. Zugesagte Wiederherstellungszeiten: {{ w.BLANK }}
+*Wiederherstellung*. Eine App, eine Maschine und das Netzwerk selbst kommen über die Knöpfe der
+Kontrollseite und Kiwi Server zurück. Zugesagte Wiederherstellungszeiten: {{ w.BLANK }}
 
 ## 7. Regelmäßige Überprüfung (Art. 32 Abs. 1 lit. d)
 
 - *Recovery* auf der Kontrollseite sagt, ob die Sicherungen, die Kopien des Netzwerks und die
-  Ringe das Netzwerk zurückbringen würden, und was fehlt. Es liest nur die Dateien des Netzwerks.
+  Tang-Server das Netzwerk zurückbringen würden, und was fehlt. Es liest nur die Dateien des Netzwerks.
 - **Lücke:** kiwi-server testet eine Wiederherstellung noch nicht von selbst.
 
 | Datum | Was getestet wurde | Ergebnis | Von |
@@ -217,7 +217,7 @@ Kontrollseite und die App zurück. Zugesagte Wiederherstellungszeiten: {{ w.BLAN
 | {{ m.name }} | {{ w.SYSTEM.get(m.system, m.system) }} | {{ w.UPDATES.get(m.system, w.BLANK) }} | {{ w.window(m) }} |
 {% endfor %}
 
-Die Teile laufen als Container, deren Images kiwi-server auf eine Version festlegt. Sie ändern
+Die Apps laufen als Container, deren Images kiwi-server auf eine Version festlegt. Sie ändern
 sich mit einer neuen Version von kiwi-server, die die Maschinen von selbst übernehmen.
 
 ## 9. Protokolle

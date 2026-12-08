@@ -189,6 +189,7 @@ not tried on a phone yet); kiwi-app is another repository and was not read for t
 | Settings: every machine's and the defaults', Save and Save & apply | `/api/settings` (2.213.0) | built (kiwi-app 0.1.75) |
 | Who may reach what, and what the linked networks may reach | `/api/access`, `/api/federation` (2.213.0) | built (kiwi-app 0.1.75) |
 | People's computers: the list, *Update now*, *Apply its profile*, a join code | `/api/clients`, `POST /api/orders` (update, profile), `POST /api/client/invite` | built (kiwi-app 0.1.75); by site from `where` (kiwi-app 0.1.107) |
+| A desktop's *Remove…* | `DELETE /api/desktops/{name}` (unreleased) | for the app |
 | Erase a person everywhere | `POST /api/accounts/where`, then the erase job (2.337.0) | built (kiwi-app 0.1.107): from a person's dialog |
 | Backups (save now, restore, prune, a new history) and a service's container (restart, stop, start, logs) | `POST /api/jobs` with `save`, `restore`, `prune`, `start-new`, `service` | jobs built (kiwi-app 0.1.75); *Prune now* on a machine with `backup_store`, *Save* and *Bring back* only with the backup part (kiwi-app 0.1.107) |
 | A part back to a chosen time: what a machine's backups hold | `GET /api/hosts/{name}/snapshots` (2.338.0); then `POST /api/jobs` `{action: restore, hosts, module, at}` | built (kiwi-app 0.1.107): *Bring something back* on a machine with the backup part |
@@ -203,8 +204,8 @@ not tried on a phone yet); kiwi-app is another repository and was not read for t
 | A login at the hosting provider for a running network, its servers listed, a master installed there | `POST /api/hosters/{provider}/login`, `GET …/login/{handle}`; then `POST /api/machines/add` and the `setup` job of its `next` (unreleased) | built (kiwi-app 0.1.120 to 0.1.140): the login and the server list |
 | Install media onto the phone: a machine's ISO or a board's disk image, a desktop's ISO, with SHA-256 and resume; make and remove them; a desktop's install settings | `GET`/`POST /api/machines/{name}/media`, `/api/desktops/{name}/media`, `?info=1`, `GET`/`PUT /api/desktops/{name}/install`; `media` in `/api/steps` and `/api/machines` (unreleased) | built (kiwi-app 0.1.120 to 0.1.140): download with resume and SHA-256, a desktop's install settings; writing a USB stick or an SD card stays with a computer |
 | The starter stick's ISO | not on the control node; the GitHub release has it | the app links the release |
-| Link a new network by its link file | `POST /api/federation/invite`, `POST /api/federation/accept` (pull request 583, unreleased) | built (kiwi-app 0.1.120 to 0.1.140) |
-| Remove a desktop | `DELETE /api/desktops/{name}` (pull request 583, unreleased) | built (kiwi-app 0.1.120 to 0.1.140) |
+| Link a new network by its link file | `POST /api/federation/invite`, `POST /api/federation/accept` (unreleased) | built (kiwi-app 0.1.120 to 0.1.140) |
+| Remove a desktop | `DELETE /api/desktops/{name}` (unreleased) | built (kiwi-app 0.1.120 to 0.1.140) |
 | Rekey to hybrid: what it would do (who joins again, why not), then the rekey with the phone's new key | `GET /api/store` with `can`, `why`, `join_again` (unreleased); `POST /api/store/move`, `GET /api/store/move/{id}` (2.338.0) | coming |
 | A machine's History and the Audit log, with their filters | `GET /api/machines/{name}/history?show=`, `GET /api/timeline?show=` (unreleased); `/api/activity` stays | for the app |
 | Controllers: the control page's password, the SSH CA (create, sign an SSH key), Close the secret store now | `POST /api/control/password`, `GET`/`POST /api/sshca`, `POST /api/sshca/sign`, `POST /api/store/lock` (unreleased) | for the app |

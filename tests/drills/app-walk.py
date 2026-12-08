@@ -215,8 +215,9 @@ def script(win):
                 if len(chips) < 2 or not all(x.get_mapped() for x in chips):
                     raise RuntimeError("Activity as a page has lost its filter: %d shown of %d"
                                        % (sum(x.get_mapped() for x in chips), len(chips)))
-                for chip in chips:
-                    at("the area %s, filtered by %s" % (title, chip.get_label()))
+                for label in [x.get_label() for x in chips]:     # (each filter draws the list anew, its buttons too)
+                    chip = next(x for x in walk(area) if isinstance(x, Gtk.ToggleButton) and x.get_label() == label)
+                    at("the area %s, filtered by %s" % (title, label))
                     chip.set_active(True)
                     yield from settled(200)
             if not FRESH and key in ("accounts", "access", "devices"):  # the made-up network answers for them (madeup.py):
@@ -705,7 +706,7 @@ def script(win):
             waited += 500
         yield from settled(900)
         area = win.area_bins["devices"].get_child()
-        rows = {x.get_title(): x.get_subtitle() for x in walk(area) if getattr(x, "ks_desktop", None)}
+        rows = {x.ks_desktop: said_by(x) for x in walk(area) if getattr(x, "ks_desktop", None)}
         if "walk-laptop" not in rows or "control node" not in rows["walk-laptop"]:
             raise RuntimeError("a computer added: the file has %s, Devices shows %s" % (win.doc.data.get("clients"), rows))
         area.remove_computer("walk-laptop")
@@ -1022,8 +1023,9 @@ def script(win):
         if d is None:                               # (this passed with nothing opened: the review of this walk)
             nothing.append(name)
         if d is not None and isinstance(d.get_child(), gui.ActivityDialog):   # a machine's History: each of its filters
-            for chip in [x for x in walk(d) if isinstance(x, Gtk.ToggleButton)]:
-                at("the dialog %s, filtered by %s" % (name, chip.get_label()))
+            for label in [x.get_label() for x in walk(d) if isinstance(x, Gtk.ToggleButton)]:
+                chip = next(x for x in walk(d) if isinstance(x, Gtk.ToggleButton) and x.get_label() == label)   # (drawn anew)
+                at("the dialog %s, filtered by %s" % (name, label))
                 chip.set_active(True)
                 yield from settled(200)
         close_dialogs(win)

@@ -22,6 +22,8 @@ embedded files (the rendered stack among them), the common library
 (roles/common/lib.sh), the role body, and a footer that runs it. Secrets are
 inside it, so it is written mode 0600.
 """
+import hashlib
+import json
 import os
 import re
 
@@ -176,11 +178,17 @@ def mount_lines(mounts, keys=None):
            "        findmnt -rn \"$at\" >/dev/null || mount \"$at\" || ks_die \"the data disk $dev does not mount at $at\"",
            "        ks_say \"data disk $dev is at $at$([[ $fs == crypto_LUKS ]] && echo ', encrypted')\"",
            "    done <<'KS_MOUNTS'"]
-    out += ["%s %s %s %d %s" % (dev, at, fmt or "-", 1 if enc else 0, keys.get(at) or "-") for dev, at, fmt, enc in mounts]
+    out += mount_rows(mounts, keys)
     out += ["KS_MOUNTS",
             "    echo '# kiwi-server mounts: end' | tee -a /etc/fstab >> /etc/crypttab",
             "}", ""]
     return out
+
+
+def mount_rows(mounts, keys=None):
+    """The data disks as mount_lines hands them to its loop: one line each."""
+    keys = keys or {}
+    return ["%s %s %s %d %s" % (dev, at, fmt or "-", 1 if enc else 0, keys.get(at) or "-") for dev, at, fmt, enc in mounts]
 
 
 def watchdog_lines():
@@ -234,10 +242,32 @@ def journal_lines():
             "}", ""]
 
 
+class RoleScript(str):
+    """A role script, and `data_print`: a fingerprint of what the network says in it, taken from the
+    parts render_script put in (its settings, files, data disks and post script), never from its text:
+    without the version, kiwi-stack and its library, the role's steps and the steps kiwi-server adds.
+    The same, and the script is another: a newer release alone made it so (cli.since_apply)."""
+    data_print = ""
+
+
 def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None, folder=False):
-    """A machine's role script. `folder`: the script as its pieces carry it (pieces.py): no file inside,
-    every file read from the folder the script lies in (kiwi-stack and its library under role/ there)."""
+    """A machine's role script (RoleScript). `folder`: the script as its pieces carry it (pieces.py): no
+    file inside, every file read from the folder the script lies in (kiwi-stack and its library under
+    role/ there)."""
     lib_text = lib_text if lib_text is not None else common_lib()
+    # the control page's image as this render names it, and as its settings do (Renderer.bundle): the
+    # same image, so in the data print it is the settings' name, on the control node only
+    pinned, named = getattr(host, "release_image", None) or ("", "")
+
+    def same(x):
+        if not pinned or pinned == named:
+            return x
+        return x.replace(pinned.encode(), named.encode()) if isinstance(x, bytes) else x.replace(pinned, named)
+    data = []
+
+    def file(key, content):
+        content = same(content if isinstance(content, (bytes, str)) else str(content))
+        data.append("%s %s" % (key, hashlib.sha256(content if isinstance(content, bytes) else content.encode()).hexdigest()))
     body = util.read_text(role.apply_path)
     if "ks_role_apply()" not in body and "ks_role_apply ()" not in body:
         raise KiwiError("%s/apply.sh must define ks_role_apply()" % role.name)
@@ -250,6 +280,21 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     ]
     if host.modules:
         lines.append("#   modules: %s" % ", ".join(host.modules))
+    settings = [
+        _bash_var("KS_HOST", host.name),
+        _bash_var("KS_HOSTNAME", host.hostname),
+        _bash_var("KS_DOMAIN", host.domain),
+        _bash_var("KS_TARGET", host.target),
+        _bash_var("KS_ROLE", role.name),
+        _bash_var("KS_ADMIN_USER", host.admin["user"]),
+        _bash_var("KS_TIMEZONE", host.cfg["timezone"]),
+        _bash_var("KS_UPDATES_ENABLED", bool(u["enabled"])),
+        _bash_var("KS_UPDATES_DAYS", u["days"]),
+        _bash_var("KS_UPDATES_TIME", u["time"]),
+        _bash_var("KS_WATCHDOG", bool(host.cfg.get("watchdog", True))),
+        _bash_var("KS_LOGS_DAYS", privacy.days(host.cfg, "logs_days") or ""),
+    ]
+    data += settings
     lines += [
         "#",
         "# Runs as root, once, on the first boot of the installed system "
@@ -264,19 +309,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
         "export LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive",
         "",
         "# ---- generated settings ----------------------------------------------",
-        "KS_VERSION=%s" % _q(version),
-        _bash_var("KS_HOST", host.name),
-        _bash_var("KS_HOSTNAME", host.hostname),
-        _bash_var("KS_DOMAIN", host.domain),
-        _bash_var("KS_TARGET", host.target),
-        _bash_var("KS_ROLE", role.name),
-        _bash_var("KS_ADMIN_USER", host.admin["user"]),
-        _bash_var("KS_TIMEZONE", host.cfg["timezone"]),
-        _bash_var("KS_UPDATES_ENABLED", bool(u["enabled"])),
-        _bash_var("KS_UPDATES_DAYS", u["days"]),
-        _bash_var("KS_UPDATES_TIME", u["time"]),
-        _bash_var("KS_WATCHDOG", bool(host.cfg.get("watchdog", True))),
-        _bash_var("KS_LOGS_DAYS", privacy.days(host.cfg, "logs_days") or ""),
+        "KS_VERSION=%s" % _q(version)] + settings + [
         "declare -A KS_FILES=()",
     ]
     if folder:
@@ -284,24 +317,35 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
                   "KS_STACK_SELF=$KS_BUNDLE_DIR/%s" % FOLDER_CLI,
                   "KS_STACK_LIB_SELF=$KS_BUNDLE_DIR/%s" % FOLDER_LIB]
     else:
-        for key, data in sorted(host.role_files.items()):
-            lines.append("KS_FILES[%s]=%s" % (key, _q(util.b64(data))))
+        for key, content in sorted(host.role_files.items()):
+            lines.append("KS_FILES[%s]=%s" % (key, _q(util.b64(content))))
+            file(key, content)
         if ca_cert:
             lines.append("KS_FILES[ca_cert]=%s" % _q(util.b64(ca_cert)))
+            file("ca_cert", ca_cert)
     for s in role.settings:
         lines.append(_bash_var("KS_ROLE_" + s.key.upper(), host.role_settings.get(s.key)))
+        data.append(same(lines[-1]))
     lines.append(_bash_var("KS_STACK", bool(bundle)))
+    data.append(lines[-1])
     if bundle is not None:
-        lines += stack_vars(host, bundle)
+        for line in stack_vars(host, bundle):
+            lines.append(line)
+            # (one image by two names would be two in the list, and one after `same`)
+            data.append(_bash_var("KS_STACK_IMAGES", sorted({same(str(i)) for i in getattr(bundle, "images", [])}))
+                        if line.startswith("KS_STACK_IMAGES=") else same(line))
     if bundle is not None and not folder:
         lines.append("KS_FILES[kiwi-stack]=%s" % _q(util.b64(stack_cli())))
         lines.append("KS_FILES[kiwi-stack-lib]=%s" % _q(util.b64(lib_text)))
         for rel, (content, _mode) in sorted(bundle.files.items()):
             lines.append("KS_FILES[stack/%s]=%s" % (rel, _q(util.b64(content))))
+            file("stack/" + rel, content)
         for name, text in sorted(bundle.units.items()):
             lines.append("KS_FILES[unit/%s]=%s" % (name, _q(util.b64(text))))
+            file("unit/" + name, text)
         for name, text in sorted(getattr(bundle, "quadlets", {}).items()):
             lines.append("KS_FILES[quadlet/%s]=%s" % (name, _q(util.b64(text))))
+            file("quadlet/" + name, text)
     from . import config
     mounts = config.mounts_of(host.cfg)
     # the role's own steps come after the machine's: the watchdog, and the data disks its services need
@@ -316,6 +360,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
         # each data disk's key, from the seed: the same after an install anew
         keys = {at: util.b64(host.secrets.derive_secret(host.hostname, "disk", at)) for _d, at, _f, _e in mounts}
         lines += mount_lines(mounts, keys)
+        data += ["disk " + row for row in mount_rows(mounts, keys)]
     lines += ["ks_role_apply() {", "    ks_watchdog", "    ks_journal_days"] + (["    ks_mounts"] if mounts else []) + [
         "    ks_role_apply_role", "}", ""]
     lines += [
@@ -325,4 +370,8 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     # pasted as written: indenting it would break a heredoc whose terminator must start the line
     lines += (post.splitlines() if post.strip() else ["    :"])
     lines += ["}", "", "ks_main \"$@\"", ""]
-    return "\n".join(lines)
+    data.append("post %s" % post)
+    out = RoleScript("\n".join(lines))
+    # each part as one JSON string: a value with a line break in it stays one part
+    out.data_print = "d1:" + hashlib.sha256(json.dumps(data).encode()).hexdigest()
+    return out

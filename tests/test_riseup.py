@@ -34,6 +34,11 @@ def cert_pem(days):
         shutil.rmtree(d)
 
 
+def util_read(path):
+    with open(path) as f:
+        return f.read()
+
+
 @unittest.skipUnless(shutil.which("openssl"), "needs openssl to make a certificate")
 class RiseupTest(unittest.TestCase):
     def setUp(self):
@@ -138,24 +143,38 @@ class RiseupTest(unittest.TestCase):
             os.remove(os.path.join(self.d, "secrets", "riseup", "trifle.ovpn"))
             self.assertEqual(control.Control.riseup_due(c), ["trifle", "tart"])
 
-    def test_the_control_node_applies_a_certificate_a_render_renewed(self):
-        """Any look at the network renders, and a render renews a certificate that runs out: the control
-        node, finding it no longer due, applied nothing, and the machine kept the old one until it ran out
-        (listed all the while as having changes not applied yet). One newer than the machine's last apply
-        is applied."""
+    def test_a_renewal_after_the_last_apply_is_applied_though_riseup_backdates_it(self):
+        """Review of #572: Riseup dates a certificate from a day before it hands it out (its older API: a
+        week). A renewal made less than that after the machine's last apply looked older than the apply,
+        and the control node applied nothing: the machine kept its old certificate until it ran out. The
+        renewal is noted when it is made, and compared with the apply."""
         from kiwiserver import control, fleetstate
         os.makedirs(os.path.join(self.d, "secrets", "riseup"))
         with open(os.path.join(self.d, "fleet.yaml"), "w") as f:
-            f.write("defaults: {}\nhosts:\n"
-                    "  trifle: {role: master, master: {vpn-client: {vpn_provider: riseup}}}\n"
-                    "  tart: {role: master, master: {vpn-client: {vpn_provider: riseup}}}\n")
-        for name in ("trifle", "tart"):
-            key, cert = cert_pem(35)
-            open(os.path.join(self.d, "secrets", "riseup", name + ".ovpn"), "w").write(
-                riseup.config_text(key, cert, cert, ("192.0.2.2", "1194")))
-        fleetstate._write(self.d, {"applied": {"trifle": int(time.time()) - 3600, "tart": int(time.time()) + 60}})
+            f.write("defaults: {}\nhosts:\n  trifle: {role: master, master: {vpn-client: {vpn_provider: riseup}}}\n")
+        key, cert = cert_pem(35)
+        open(os.path.join(self.d, "secrets", "riseup", "trifle.ovpn"), "w").write(
+            riseup.config_text(key, cert, cert, ("192.0.2.2", "1194")))
+        now = time.time()
+        fleetstate._write(self.d, {"applied": {"trifle": int(now)}})                # applied with that one
         c = types.SimpleNamespace(fleet_path=os.path.join(self.d, "fleet.yaml"), fleet_dir=self.d)
-        self.assertEqual(control.Control.riseup_due(c), ["trifle"])     # renewed after trifle's apply; tart has it
+        host = types.SimpleNamespace(name="trifle", role_settings_raw={"vpn-client": {"vpn_provider": "riseup"}},
+                                     fleet=types.SimpleNamespace(dir=self.d),
+                                     secrets=types.SimpleNamespace(resolve_path=lambda p: os.path.join(self.d, p)))
+        real = riseup.lifetime
+
+        def backdated(text):
+            life = real(text)
+            return life and (life[0] - 86400, life[1])
+        with mock.patch.object(riseup, "_get", self.api(70)), mock.patch.object(riseup, "_answers", lambda ip, port: True), \
+                mock.patch.object(riseup, "lifetime", backdated):
+            with mock.patch.object(riseup, "clock", lambda: now + 30 * 86400):   # a look 30 days on: renewed
+                riseup.settle(host)
+            self.assertTrue(self.calls)
+            self.assertFalse(riseup.due(util_read(os.path.join(self.d, "secrets", "riseup", "trifle.ovpn"))))
+            self.assertEqual(control.Control.riseup_due(c), ["trifle"])
+            fleetstate.change(self.d, lambda st: st["applied"].update(trifle=int(now + 31 * 86400)))
+            self.assertEqual(control.Control.riseup_due(c), [])                 # applied since
 
     def test_a_short_lived_certificate_is_renewed_in_the_last_third_of_its_life(self):
         """Riseup's certificates live about five weeks, and one runs out within RENEW_DAYS at the end. One

@@ -4609,25 +4609,28 @@ class Control:
 
     def certificates_due(self):
         """The machines whose certificate from the network's own CA is to be renewed (certs.kept: 30 days
-        left, or the last third of a shorter life; the next apply renews it). A machine whose certificate
-        is not there yet is not one, nor one whose runbook says only to tell (certificate-due: tell)."""
-        from . import certs
-        due = []
+        left, or the last third of a shorter life; the next apply renews it), or that a render renewed after
+        the machine's last apply (fleetstate.note_renewed: every look renders, and this check comes every six
+        hours). A machine whose certificate is not there yet is not one, nor one whose runbook says only to
+        tell (certificate-due: tell)."""
+        from . import certs, fleetstate
+        due, state = [], fleetstate.read(self.fleet_dir)
         for h in (self.fleet_info() or {}).get("hosts") or []:
             if h.get("phase") != "applied" or not h.get("hostname"):
                 continue
             if (self.runbook_line(h, "certificate-due") or {}).get("do") == "tell":
                 continue
             crt = os.path.join(self.fleet_dir, "secrets", "ca", "hosts", h["hostname"], "cert.pem")
-            if os.path.isfile(crt) and not certs.kept(crt):
+            if os.path.isfile(crt) and (not certs.kept(crt) or fleetstate.renewed_since_apply(state, h["name"])):
                 due.append(h["name"])
         return due
 
     def riseup_due(self):
         """The machines whose VPN client is Riseup's and whose certificate is to be renewed (riseup.due),
-        is not there yet, or came after the machine's last apply: a render renewed it (any look at the
-        network renders), and the machine had it only from an apply, which nobody started; its old one
-        ran out while it was listed as having changes not applied yet."""
+        is not there yet, or was renewed after the machine's last apply (fleetstate.note_renewed): any look
+        at the network renders, and a render renews; the machine had it only from an apply, which nobody
+        started, and its old one ran out while it was listed as having changes not applied yet. Not by the
+        certificate's own date: Riseup dates it from a day (its older API: a week) before it hands it out."""
         from . import fleetstate, riseup
         try:
             import yaml
@@ -4636,7 +4639,7 @@ class Control:
         except (OSError, ValueError):
             return []
         defaults, due = data.get("defaults") or {}, []
-        applied = fleetstate.read(self.fleet_dir).get("applied") or {}
+        state = fleetstate.read(self.fleet_dir)
         for name, h in (data.get("hosts") or {}).items():
             role = str((h or {}).get("role") or "")
             vc = ((h or {}).get(role) or {}).get("vpn-client") or (defaults.get(role) or {}).get("vpn-client") or {}
@@ -4647,8 +4650,7 @@ class Control:
                 text = util.read_text(full)
             except OSError:
                 text = ""
-            life, at = riseup.lifetime(text), applied.get(name)
-            if riseup.due(text) or (life and isinstance(at, (int, float)) and life[0] > at):
+            if riseup.due(text) or fleetstate.renewed_since_apply(state, name):
                 due.append(name)
         return due
 

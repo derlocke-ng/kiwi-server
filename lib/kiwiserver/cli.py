@@ -1,7 +1,6 @@
 """The command line. bin/kiwi-server execs this; kiwi-server-gui calls it
 with --porcelain and parses JSON, so the CLI stays the single source of truth."""
 import argparse
-import base64
 import copy
 import calendar
 import concurrent.futures
@@ -691,11 +690,19 @@ class Renderer:
         more = [n for n in self._names.get(host.hostname, []) + self.ready_names(host)
                 if own and n.endswith(own) and n != host.hostname and not (n.endswith(under) and "." not in n[:-len(under)])]
         more = list(dict.fromkeys(more))
+        crt = os.path.join(self.ca_dir(host), "hosts", host.hostname, "cert.pem")
+        due = util.read_bytes(crt) if os.path.isfile(crt) and not certs.kept(crt) else None
         key, full = certs.ensure_host_cert(self.ca_dir(host), host.hostname,
                                            days=int(tls.get("cert_days") or certs.CERT_DAYS),
                                            ca_days=int(tls.get("days") or certs.DAYS),
                                            name_constraints=tls.get("name_constraints") or [],
                                            aliases=host_aliases(host), names=more)
+        if due is not None and util.read_bytes(crt) != due:
+            # renewed by this render: the control node applies the machine (certificates_due)
+            try:
+                statemod.note_renewed(self.fleet.dir, host.name, time.time())
+            except OSError as e:
+                util.warn("%s: its renewed certificate was not noted: %s" % (host.name, e))
         mf["reverse-proxy/tls_fullchain"] = util.read_bytes(full)
         mf["reverse-proxy/tls_privkey"] = util.read_bytes(key)
         host.module_settings["reverse-proxy"]["tls_fullchain"] = "fullchain.pem"
@@ -785,6 +792,7 @@ class Renderer:
         if role.node_type != "master" and "hub" in host.modules and self._turn and not host.module_settings["hub"].get("ice"):
             # a hub on a node: its calls go through the master's turn server, as a hub on the master's would
             host.module_settings["hub"].update(self._turn)
+        host.release_image = None
         if "control" in host.modules and host.module_settings["control"].get("image") == CONTROL_IMAGE_MAJOR:
             # the control part of this very kiwi-server: its exact image, so that an apply brings the
             # page of the release that applies it (an image already there is not pulled again).
@@ -794,6 +802,8 @@ class Renderer:
             own_update = getattr(self, "updating", False) and host.name == os.environ.get("KIWI_CONTROL_HOST")
             if not own_update:
                 host.module_settings["control"]["image"] = CONTROL_IMAGE_MAJOR.rsplit(":", 1)[0] + ":" + VERSION
+                # the same image as the settings name it: the data print names it so (roles.render_script)
+                host.release_image = (host.module_settings["control"]["image"], CONTROL_IMAGE_MAJOR)
         if role.node_type != "master" and "dns" in host.modules and self._partners:
             # a node's Pi-hole asks its master for the linked networks' names (the master asks the partner)
             host.module_settings["dns"]["partner_domains"] = sorted({fedmod.seen(p)[1] for p in self._partners.values() if fedmod.seen(p)[1]})
@@ -1499,7 +1509,7 @@ def cmd_remove(args):
     if aside:
         store.Store.for_fleet(fleet.path).sync()                # into secrets.age at once
     def forget(state):
-        for key in ("applied", "backup_clients", "rendered", "rendered_system", "rendered_data", "hold", "hold_parts", "off", "installed_media"):
+        for key in ("applied", "backup_clients", "rendered", "rendered_system", "rendered_data", "renewed", "hold", "hold_parts", "off", "installed_media"):
             (state.get(key) or {}).pop(name, None)
     try:
         change_state(fleet, forget)
@@ -1983,47 +1993,16 @@ def _fingerprint(script):
                                                      text).encode()).hexdigest()
 
 
-# what render_script puts around kiwi-server's own code: the library, the role's steps and the steps it adds
-# itself come between the first two marks; the data disks' lines between the second pair; the wrapper that
-# runs the role, the post script and the end after the last
-_LIB_MARK = "\n# ---- common library (roles/common/lib.sh) "
-_RUN_MARK = "\nks_role_apply() {\n    ks_watchdog\n    ks_journal_days\n"
-_MOUNT_DATA = re.compile(r"^    done <<'KS_MOUNTS'\n(.*?)^KS_MOUNTS$", re.M | re.S)
-_TOOL_LINES = re.compile(r"^KS_FILES\[kiwi-stack(?:-lib)?\]=.*$\n?", re.M)       # kiwi-stack and its library
-_FILE_LINES = re.compile(r"^(KS_FILES\[[^\]]+\]=')([A-Za-z0-9+/=]*)'$", re.M)
-
-
-def _control_tag(text):
-    """The control page's image named by this release or by its major tag (Renderer.bundle): the same
-    image, the control node's own update names it by the one, every other apply by the other."""
-    repo, major = CONTROL_IMAGE_MAJOR.rsplit(":", 1)
-    tag = re.compile(r"(%s):(?:%s|%s)(?![0-9A-Za-z.])" % (re.escape(repo.rsplit("/", 1)[-1]), re.escape(VERSION), re.escape(major)))
-
-    def file(m):
-        try:
-            raw = base64.b64decode(m.group(2), validate=True).decode()
-        except (ValueError, UnicodeDecodeError):
-            return m.group(0)
-        if repo.rsplit("/", 1)[-1] + ":" not in raw:
-            return m.group(0)
-        return m.group(1) + tag.sub(r"\1:<release>", raw) + "'"
-    return tag.sub(r"\1:<release>", _FILE_LINES.sub(file, text))
-
-
 def _data_print(script):
-    """What the network says for a machine, without what kiwi-server brings itself: its role script's
-    settings and files and its data disks and post script, without the version, kiwi-stack and its
-    library, the role's steps, the steps kiwi-server adds and the control page's image tag of this release.
-    The same, and the script is another: a newer release alone made it so ("d1:"). A script of another
-    shape counts whole."""
+    """What the network says for a machine in its role script, without what kiwi-server brings itself
+    (roles.RoleScript.data_print: taken from the parts of the render, never from the text). A script
+    without it counts whole, without its version."""
+    got = getattr(script, "data_print", "")
+    if got:
+        return got
     text = script.decode(errors="replace") if isinstance(script, bytes) else script
-    at = text.find(_LIB_MARK)
-    end = text.find(_RUN_MARK, at) if at >= 0 else -1
-    if end >= 0:
-        disks = _MOUNT_DATA.search(text, at, end)
-        text = _TOOL_LINES.sub("", text[:at]) + "\n" + (disks.group(1) if disks else "") + text[end:]
-    text = _VERSION_LINES.sub(lambda m: (m.group(1) or "") + (m.group(2) or "") + (m.group(3) or ""), text)
-    return "d1:" + hashlib.sha256(_control_tag(text).encode()).hexdigest()
+    return "d1:" + hashlib.sha256(_VERSION_LINES.sub(lambda m: (m.group(1) or "") + (m.group(2) or "") + (m.group(3) or ""),
+                                                     text).encode()).hexdigest()
 
 
 def _data_note(script):
@@ -2092,7 +2071,7 @@ def record_rendered(fleet, name, script):
         pass
 
 
-RENDERED_NOTES = ("applied", "rendered", "rendered_system", "rendered_data")     # what an apply notes: no input of a render
+RENDERED_NOTES = ("applied", "rendered", "rendered_system", "rendered_data", "renewed")     # notes of applies and renders: no input of one
 
 
 def inputs_key(fleet, ms, hosts=True):

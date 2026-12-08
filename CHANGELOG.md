@@ -5,15 +5,16 @@
 - **"Changes not applied yet" names only what is.** A machine is listed when what the network says for it
   (its settings and files, its data disks, its post script, what other machines give it) is another than at its
   last apply. A newer kiwi-server alone (its library, kiwi-stack, the role's steps, the control page's image of this
-  release) is no longer a change: those machines are `newer_release` in `list --porcelain`, and a network update
-  (*Update network*) brings it to them. Before, every release with a new library listed every machine, and the
+  release) is no longer a change: those machines are `newer_release` in `list --porcelain` and `/api/machines`, and
+  Home and Kiwi Server's overview say so in one quiet line with *Update network*, which brings it to them. Before, every release with a new library listed every machine, and the
   control node's own machine was listed after every network update. A machine last applied by an older release
   counts as before until its next apply.
 - **Certificates are renewed in the last third of their life when that is shorter than the usual window.** A Riseup
   certificate (ten days before it runs out) or a host certificate (`tls.cert_days` of 30 or fewer) that lived fewer
   days than that was fetched or issued anew by every render, and its machine had changes not applied yet, always.
-  The control node also applies a machine whose Riseup certificate a render renewed after its last apply: it kept
-  the old one until that ran out.
+  A render that renews a certificate notes it (`renewed` in the network's state), and the control node applies a
+  machine whose certificate was renewed after its last apply: before, the machine kept the old one until it ran
+  out (the control node's six-hour check found the new one not due, and Riseup dates its certificates back).
 - **What a linked network shares, in the Kiwi app and on the status page**: `GET /api/registry` (and
   `/api/v1/registry`) has `linked`, one entry per linked network: `network`, `domain`, `ca` (its CA's certificate
   when your devices may import it, else `null`) and `services` with the fields of the network's own. The names are

@@ -318,7 +318,8 @@ back within 15 minutes stops it; it may wait for its LUKS password (`kiwi-server
 
 Kiwi Server's **Apply** offers them along; the control page has **Save and apply** in the
 settings and **Apply all** on Home under "Changes not applied yet". Kiwi Server has the same
-two actions on the machine's page.
+two actions on the machine's page. Machines that a newer kiwi-server release has steps for, and
+nothing else, get one quiet line on Home and in Kiwi Server's overview, with **Update network**.
 
 **The reverse proxy is asked first.** Before an apply writes anything of a machine's apps,
 nginx tests the config it would get, in a throwaway container on the machine. If nginx refuses

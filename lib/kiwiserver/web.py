@@ -553,9 +553,12 @@ did not take it off ({{ x.said }}).</p><p class="muted">It is tried again by its
 <form class="inline" method="post" action="/run-many" onsubmit="return confirm('Apply {{ changed|join(", ") }} now? Services that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="apply">{% for h in changed %}<input type="hidden" name="host" value="{{ h }}">{% endfor %}
 <button class="primary">Apply {{ "it" if changed|length == 1 else "all " ~ changed|length }}</button></form></div>
-<p>{{ changed|join(", ") }}: {{ "its" if changed|length == 1 else "their" }} settings changed, a new kiwi-server release changes what {{ "it gets" if changed|length == 1 else "they get" }}, or something elsewhere that reaches
+<p>{{ changed|join(", ") }}: {{ "its" if changed|length == 1 else "their" }} settings changed, or something elsewhere that reaches
 {{ "it" if changed|length == 1 else "them" }} (a new name the DNS must know, a public name the master hands on). Until applied,
 {{ "it keeps" if changed|length == 1 else "they keep" }} the old.</p></div>{% endif %}
+{% if newer %}<div class="row"><span class="muted">A newer kiwi-server release has steps for {{ newer|length }} machine{{ "" if newer|length == 1 else "s" }}
+({{ newer|join(", ") }}).</span><form class="inline" method="post" action="/run" onsubmit="return confirm('Update every machine now? This takes a while; services that changed restart for a moment.')">{{ tok }}
+<input type="hidden" name="action" value="update"><button>Update network</button></form></div>{% endif %}
 {% for m in machines if m.engine and m.engine.state != "current" %}<div class="card"><div class="row"><strong><span class="dot {{ "bad" if m.engine.state == "failed" else "warn" }}"></span>{{ m.name }}</strong>
 {% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now" onsubmit="return confirm('Restart {{ m.engine.held|join(", ") }} on {{ m.name }} now?')">{{ tok }}<button class="primary">Now</button></form>{% else %}{% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}<a class="btn" href="/hosts/{{ m.name }}">Open</a>{% endif %}</div>
 <p>{{ engine_words(m.engine) }}</p></div>{% endfor %}
@@ -2581,11 +2584,20 @@ def make_app(control: Control):
         return RedirectResponse("/login", status_code=303)
 
     def to_apply(ms, info):
-        """The machines whose changes a person still has to apply: `list`'s changed, without the machines
-        that keep themselves current (they fetch what changed by themselves, their whole role: a machine
-        whose agent is an older one applies its stack only, and stays in the list)."""
+        """The machines whose changes a person still has to apply: `list`'s changed (what the network says for
+        them is another than at their last apply; a newer kiwi-server alone is not, see to_update), without the
+        machines that keep themselves current (they fetch what changed by themselves, their whole role: a
+        machine whose agent is an older one applies its stack only, and stays in the list)."""
         own = {m["name"] for m in ms if (m.get("engine") or {}).get("whole")}
         return [n for n in (info or {}).get("changed") or [] if n not in own]
+
+    def to_update(ms, info):
+        """The machines a newer kiwi-server release has steps for, and nothing else (`list`'s newer_release):
+        a network update brings them, never Apply. Not the machines that keep themselves current: their
+        pieces bring every release. A fix that lies in the role's steps or kiwi-stack alone reaches the
+        others only so (a machine with an older agent or without parts, a network without a control node)."""
+        own = {m["name"] for m in ms if (m.get("engine") or {}).get("whole")}
+        return [n for n in (info or {}).get("newer_release") or [] if n not in own]
 
     def machines():
         """Every machine of the fleet file with what it last said: (machines, status, fleet)."""
@@ -3470,7 +3482,7 @@ def make_app(control: Control):
                     masters=two, carries=carries,
                     changed=[n for n in to_apply(ms, _info) if n != os.environ.get("KIWI_CONTROL_HOST")]
                             + [n for n in to_apply(ms, _info) if n == os.environ.get("KIWI_CONTROL_HOST")],
-                    stats=stats(ms, devs), wide=picture(ms, len(devs), 4, (_info or {}).get("linked")),
+                    newer=to_update(ms, _info), stats=stats(ms, devs), wide=picture(ms, len(devs), 4, (_info or {}).get("linked")),
                     narrow=picture(ms, len(devs), 1, (_info or {}).get("linked")), silent=silent, now=time.time(),
                     error=st.get("error"), looking=control.looking, presets=setupmod.PRESETS, gone=control.gone(),
                     add_error=request.query_params.get("add_error"), emergencies=control.emergencies(),

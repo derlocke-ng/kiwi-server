@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **A master keeps its route of the mesh when its VPN server restarts** (kiwi-stack 0.9.50, kiwi-modules 0.159.0).
+  On a master the proxy and DNS live in the VPN server's network namespace; a restart of the VPN server alone (by
+  an apply, by hand, after a crash, by an update of its image) took the host's route of the mesh with it, and the
+  master reached no machine of the mesh and could not report to the control node until the next start of the whole
+  stack (lab, 8 Dec 2026: three hours on gate). The route is set again after an apply's restarts, after held
+  restarts, and by the VPN server's own unit after each of its starts (`kiwi-stack mesh-route`; on a node the VPN
+  client's unit). Also: a restart noted for a part taken off the machine since is dropped; before, the control
+  node's proxy restarted at every apply. Tried in the lab on gate: the VPN server restarted by hand and killed, the
+  route stayed and its reports to the control node went on.
 - **Apply of the control node's own machine is not done three more times.** It applies itself detached and says
   so instead of *applied*, so the control node kept it among the applies that wait and applied it again after
   the next three looks (each restarting its proxy), then wrote "gave up applying … by itself" into the audit log.

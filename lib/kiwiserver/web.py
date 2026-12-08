@@ -5228,6 +5228,13 @@ def make_app(control: Control):
             return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 403)
         return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
 
+    def desktop_rows():
+        """The desktops with their last reports, each with `where` it stands as the Machines page lists it (a site, or
+        "elsewhere"): GET /api/desktops, and what is left after DELETE /api/desktops/{name}."""
+        rows = control.clients()
+        at = {d["name"]: d.get("site") or "" for d in placed(rows)[3]}
+        return [dict(r, where=at.get(r["name"], "")) for r in rows]
+
     @app.get("/api/clients")
     @app.get("/api/desktops")          # the word list of 8 Dec 2026; the old name stays
     def api_clients(request: Request):
@@ -5235,12 +5242,26 @@ def make_app(control: Control):
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
         try:
-            rows = control.clients()
+            return {"clients": desktop_rows()}
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        # where each one stands, as the Machines page lists it: a site, or "elsewhere"
-        at = {d["name"]: d.get("site") or "" for d in placed(rows)[3]}
-        return {"clients": [dict(r, where=at.get(r["name"], "")) for r in rows]}
+
+    @app.delete("/api/desktops/{name}")
+    def api_desktop_remove(request: Request, name: str):
+        """Remove a desktop, as *Remove…* in its ⋮ on the page (control.remove_computer, `desktop remove`): its reports
+        are refused from now on and it goes off the VPN; the audit log names the controller asking. {removed, desktops},
+        `desktops` as GET /api/desktops lists them. 404: no desktop of that name; 400: the page's refusals, said."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        name = name.strip().lower()
+        if not control.locked() and not is_desktop(name):      # (closed, the store says so itself)
+            return JSONResponse({"error": "there is no desktop called %s" % name}, status_code=404)
+        try:
+            control.remove_computer(name, who)
+            return {"removed": name, "desktops": desktop_rows()}
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
 
     @app.post("/api/orders")
     async def api_order(request: Request):
@@ -6096,17 +6117,21 @@ def make_app(control: Control):
 
     FED_KEYS = ("domain", "mesh", "share", "from", "exit", "internet")
 
+    def fed_rows():
+        """{name: {domain, mesh, share, from, exit, internet, ca, ca_mark, ca_why}}: the linked networks as Linked
+        networks shows them; its CA (PEM) only when this network's devices may import it, else why not."""
+        cas = control.partner_cas()
+        return {n: dict({k: e.get(k) for k in FED_KEYS}, ca=cas[n]["pem"], ca_mark=cas[n]["mark"], ca_why=cas[n]["why"])
+                for n, e in control.federation().items()}
+
     @app.get("/api/federation")
     def api_federation(request: Request):
-        """The linked networks: {name: {domain, mesh, share, from, exit, internet}}. Linking one needs
-        both fleets: that stays with `kiwi-server federate`."""
+        """The linked networks: {name: {domain, mesh, share, from, exit, internet, ca, ca_mark, ca_why}}. Linking a
+        new one by its link file: POST /api/federation/invite and /api/federation/accept."""
         if not bearer(request) and not user(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         try:
-            cas = control.partner_cas()
-            # its CA (PEM) only when this network's devices may import it; else why not
-            return {n: dict({k: e.get(k) for k in FED_KEYS}, ca=cas[n]["pem"], ca_mark=cas[n]["mark"], ca_why=cas[n]["why"])
-                    for n, e in control.federation().items()}
+            return fed_rows()
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
 
@@ -6137,6 +6162,87 @@ def make_app(control: Control):
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"saved": True}
+
+    # Link a new network, as Linked networks does it: this network's link file for the other one, theirs taken here
+    # (control.federation_card and control.take_card, `link --invite` and `link --accept`)
+    @app.post("/api/federation/invite")
+    async def api_federation_invite(request: Request):
+        """{} -> {card, qr, until}: this network's link file, as *Download link file* gives it. `card` is the text the
+        other network's admin pastes under *Link a new network*; `qr` the same as a QR code (SVG), "" when it is too
+        long for one (a link file that carries the network's CA certificate is); `until` is null: a link file holds
+        nothing secret and does not run out. Nothing changes. 409: this network cannot be linked as it is (no master,
+        the secret store closed), said."""
+        if not bearer(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request) if (await request.body()).strip() else {}      # (no body: as {})
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {}", "wrong": {}}, status_code=400)
+        if body:            # the page's link file has no fields: the other network names this one by its own name
+            wrong = {k: "There is no such field: a link file has none." for k in body}
+            return JSONResponse({"error": next(iter(wrong.values())), "wrong": wrong}, status_code=400)
+        try:
+            card = await run_in_threadpool(control.federation_card)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        return JSONResponse({"card": card, "qr": control.qr_svg(card), "until": None}, headers={"Cache-Control": "no-store"})
+
+    def card_of(text):
+        """(the network's name, the link file as read) of a pasted link file, or of the certificates a linked
+        network sent back (`by`); ("", {}) for anything else: taking it says what is wrong."""
+        import yaml
+        try:
+            raw = yaml.safe_load(text)
+        except yaml.YAMLError:
+            raw = None
+        if not isinstance(raw, dict):
+            return "", {}
+        return str(raw.get("by") if raw.get("federation-signed") == 1 else raw.get("name") or ""), raw
+
+    @app.post("/api/federation/accept")
+    async def api_federation_accept(request: Request):
+        """{card, again} -> {network, domain, mesh, share, from, exit, internet, ca, ca_mark, ca_why, said, again}: the
+        other network's link file taken, as *Link network* under *Link a new network* takes it, audited under the
+        controller. `network` is the name it is linked under here, the rest its row as GET /api/federation gives it
+        (nothing is shared with it yet), `said` the page's lines about it. A network linked already: 409 with
+        `network`, unless `again` is true, which takes its link file again (its new address, link key or CA, as the
+        page does). 409 too when another linked network has its VPN subnet. 400 {error, wrong: {card}}: not a link
+        file, or one that is not taken, said. The certificates a linked network sends back are taken the same way."""
+        from . import federation as fedmod
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {card}", "wrong": {"card": "Paste the other network's link file."}},
+                                status_code=400)
+        wrong = {k: "There is no such field." for k in body if k not in ("card", "again")}
+        text = body.get("card")
+        if not isinstance(text, str) or not text.strip():
+            wrong["card"] = "Paste the other network's link file: its whole text."
+        if wrong:
+            return JSONResponse({"error": next(iter(wrong.values())), "wrong": wrong}, status_code=400)
+        name, raw = card_of(text)
+        try:
+            had = control.federation()
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        signed = raw.get("federation-signed") == 1
+        linked = None if signed or not name else fedmod.linked_as(had, name, raw)
+        if linked and body.get("again") is not True:
+            return JSONResponse({"error": "%s is a linked network already: taking its link file again brings in what "
+                                          "changed in it." % linked, "network": linked}, status_code=409)
+        clash = not linked and not signed and any(x.get("mesh") == raw.get("mesh") for x in had.values())
+        try:
+            said = await run_in_threadpool(control.take_card, text, who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e), "wrong": {"card": str(e)}}, status_code=409 if clash else 400)
+        try:
+            network = name if signed else fedmod.linked_as(control.federation(), name, raw) or name
+            rows = fed_rows()
+        except KiwiError:           # taken; its row comes with GET /api/federation
+            network, rows = name, {}
+        return JSONResponse(dict(rows.get(network) or {}, network=network, said=said, again=bool(linked)),
+                            headers={"Cache-Control": "no-store"})
 
     @app.get("/federation/{name}/ca.pem")
     def federation_ca(request: Request, name: str):

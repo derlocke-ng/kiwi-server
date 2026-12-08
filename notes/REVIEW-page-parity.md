@@ -189,6 +189,7 @@ not tried on a phone yet); kiwi-app is another repository and was not read for t
 | Settings: every machine's and the defaults', Save and Save & apply | `/api/settings` (2.213.0) | built (kiwi-app 0.1.75) |
 | Who may reach what, and what the linked networks may reach | `/api/access`, `/api/federation` (2.213.0) | built (kiwi-app 0.1.75) |
 | People's computers: the list, *Update now*, *Apply its profile*, a join code | `/api/clients`, `POST /api/orders` (update, profile), `POST /api/client/invite` | built (kiwi-app 0.1.75); by site from `where` (kiwi-app 0.1.107) |
+| A desktop's *Remove…* | `DELETE /api/desktops/{name}` (unreleased) | for the app |
 | Erase a person everywhere | `POST /api/accounts/where`, then the erase job (2.337.0) | built (kiwi-app 0.1.107): from a person's dialog |
 | Backups (save now, restore, prune, a new history) and a service's container (restart, stop, start, logs) | `POST /api/jobs` with `save`, `restore`, `prune`, `start-new`, `service` | jobs built (kiwi-app 0.1.75); *Prune now* on a machine with `backup_store`, *Save* and *Bring back* only with the backup part (kiwi-app 0.1.107) |
 | A part back to a chosen time: what a machine's backups hold | `GET /api/hosts/{name}/snapshots` (2.338.0); then `POST /api/jobs` `{action: restore, hosts, module, at}` | built (kiwi-app 0.1.107): *Bring something back* on a machine with the backup part |
@@ -203,7 +204,8 @@ not tried on a phone yet); kiwi-app is another repository and was not read for t
 | A login at the hosting provider for a running network, its servers listed, a master installed there | `POST /api/hosters/{provider}/login`, `GET …/login/{handle}`; then `POST /api/machines/add` and the `setup` job of its `next` (unreleased) | for the app |
 | Install media onto the phone: a machine's ISO or a board's disk image, a desktop's ISO, with SHA-256 and resume; make and remove them; a desktop's install settings | `GET`/`POST /api/machines/{name}/media`, `/api/desktops/{name}/media`, `?info=1`, `GET`/`PUT /api/desktops/{name}/install`; `media` in `/api/steps` and `/api/machines` (unreleased) | for the app; writing a USB stick or an SD card stays with a computer |
 | The starter stick's ISO | not on the control node; the GitHub release has it | the app links the release |
-| Link a new network by its card; documents for audits; moving the store to combined keys | page and desktop app | not in the app |
+| Link a new network: this network's link file, theirs taken | `POST /api/federation/invite`, `POST /api/federation/accept` (unreleased) | for the app; a link file with the network's CA (about 2.4 KB) is too long for a QR code, so it goes as text |
+| Documents for audits; moving the store to combined keys | page and desktop app | not in the app |
 | Game servers | the play page is for the people who play; for an admin, a game server's container is a `service` job | nothing left |
 
 ## Since 2.216.0 (19 November 2026)

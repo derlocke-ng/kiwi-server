@@ -41,7 +41,7 @@ here is legal advice: a data protection officer, a lawyer or a tax advisor confi
 | No restore test | GDPR Art. 32(1)(d), CON.3, NIS2 no. 6 | backups only |
 | A person removed from the accounts keeps their data in Nextcloud, Paperless, Immich | GDPR Art. 17 | `modules/accounts` |
 | No archive that cannot be changed; backups keep 6 months by default (a setting), the offsite copy prunes the same | GoBD Rz. 107–111, OPS.1.2.2 | `modules/backup-server` |
-| Nextcloud: versions on `auto` (dropped when space runs low), no `admin_audit`, end-to-end encryption on by default (the tax office must read documents) | GoBD Rz. 110, 134 | `modules/cloud` |
+| Nextcloud: AIO keeps versions, trash and activity 30 days at most and never rotates its audit log; end-to-end encryption is on by default (the tax office must read documents) | GoBD Rz. 110, 134 | `modules/cloud` |
 | TLS takes OpenSSL's defaults (X25519, ChaCha20) | TR-02102-2 | `modules/reverse-proxy/nginx.conf.j2` |
 | A removed machine's disk and ring keys stay as they are | CON.6 | `docs/machines.md` |
 | No `SECURITY.md`, no SBOM, no scan of the images, nine images on `:latest` | CRA, NIS2 no. 5 | repositories |

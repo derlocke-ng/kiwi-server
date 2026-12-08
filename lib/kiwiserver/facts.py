@@ -95,6 +95,21 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         for f in "$STACK_DIR"/kiwi/backup/last-success.*; do
             [ -f "$f" ] && kv backup_copy "${f##*/last-success.} $(stat -c %Y "$f")"
         done
+        # the restore test (backup.restore_test), only while its timer is set up: each part's last result,
+        # in counts and fixed words, for the parts the machine still backs up; and a turn it missed
+        if [ "$(systemctl is-enabled kn-backup-test.timer 2>/dev/null)" = enabled ]; then
+            kv backup_test_on yes
+            mods=" $(sed -n 's/^MODULES=(\(.*\))$/\1/p' "$STACK_DIR/kiwi/backup.sh") "
+            if [ -f "$STACK_DIR/kiwi/backup/restore-test" ]; then
+                head -n 40 "$STACK_DIR/kiwi/backup/restore-test" | cut -c1-300 | while read -r line; do
+                    p=$(echo "$line" | cut -d' ' -f2)
+                    case "$mods" in *" $p "*) kv backup_test "$line" ;; esac
+                done
+            fi
+            if [ -f "$STACK_DIR/kiwi/backup/restore-test.missed" ]; then kv backup_test_missed "$(head -c 60 "$STACK_DIR/kiwi/backup/restore-test.missed")"; fi
+        else
+            kv backup_test_on no
+        fi
     fi
     df -kP "${STACK_DIR:-/var}" 2>/dev/null | awk 'NR>1{print "disk=" $6, $2, $3}'
     # a backup node: what each machine keeps here, and how fast it grew in the last week (new
@@ -289,7 +304,7 @@ def place_from_raw(measured, salt):
 def parse(data, local_now=None):
     """The probe's lines as a dict."""
     raw, disks, containers, units, certificates, repos, copies, onion, opened, partner_masters = {}, {}, {}, [], [], [], [], [], {}, {}
-    kept, acted, restarts, out_extra = [], [], {}, {}
+    kept, acted, restarts, out_extra, tests = [], [], {}, {}, []
     for line in data.splitlines():
         key, sep, value = line.partition("=")
         if not sep:
@@ -308,6 +323,15 @@ def parse(data, local_now=None):
         elif key == "backup_copy":
             name, _, at = value.partition(" ")
             copies.append({"server": name, "last": _int(at)})
+        elif key == "backup_test":
+            # TESTED PART ok|failed|untested FAILS SNAPSHOT-TIME IDS SERVER FILES BYTES restored|read whole|- [WHY]
+            p = value.split(" ", 11)
+            if len(p) >= 11 and p[0].isdigit() and p[2] in ("ok", "failed", "untested"):
+                tests.append({"at": int(p[0]), "part": p[1], "ok": p[2] == "ok", "untested": p[2] == "untested",
+                              "fails": _int(p[3]), "snapshot": _int(p[4]),
+                              "ids": [] if p[5] == "-" else p[5].split(","), "server": "" if p[6] == "-" else p[6],
+                              "files": _int(p[7]), "bytes": _int(p[8]), "read": p[9] == "read", "dump": p[10] == "whole",
+                              "why": p[11].strip() if len(p) > 11 else ""})
         elif key == "backup_repo":
             parts = value.split()
             if len(parts) == 4:
@@ -407,6 +431,13 @@ def parse(data, local_now=None):
         out["backup"] = {"last": last, "age": remote_now - last if last and remote_now else None,
                          "held": raw.get("backup_held", "").replace("backup: ", "", 1),
                          "copies": [dict(c, age=remote_now - c["last"] if c["last"] and remote_now else None) for c in copies]}
+        if tests:
+            out["backup"]["tests"] = [dict(t, age=remote_now - t["at"] if remote_now else None) for t in tests]
+        if raw.get("backup_test_on") in ("yes", "no"):
+            out["backup"]["test_on"] = raw["backup_test_on"] == "yes"
+        missed = raw.get("backup_test_missed", "").split()
+        if len(missed) == 2 and missed[0].isdigit() and missed[1] in ("waited", "stopped") and remote_now:
+            out["backup"]["test_missed"] = {"age": remote_now - int(missed[0]), "how": missed[1]}
     store = raw.get("backup_store", "").split()
     if len(store) == 2:
         out["backup_store"] = {"mount": store[0], "free_kib": _int(store[1]), "repos": repos}
@@ -465,6 +496,8 @@ HINTS = {
     "backup-none": "Backups: Save now at this machine, and look whether the backup machine answers.",
     "backup-old": "Backups: Save now at this machine, and look whether the backup machine answers.",
     "copy-old": "Look whether that backup machine answers; the next backup copies again.",
+    "restore-test": "Its backups may not bring that part back. Recovery says what failed; Backups shows what is "
+                    "stored. A part whose test failed once is tested again the next day.",
     "certificate": "Apply the machine to renew it. A public name: its DNS record must point at the master.",
     "standby-old": "Look whether the machine that runs the part answers; its next apply sets the fetch up again. "
                    "On this machine: journalctl -t kiwi-standby.",
@@ -489,6 +522,7 @@ ACTIONS = {
     "clock": [{"label": "Apply", "run": "apply"}],
     "certificate": [{"label": "Apply", "run": "apply"}],
     "backups-held": [_BACKUPS], "backup-none": [_BACKUPS], "backup-old": [_BACKUPS], "backup-store-full": [_BACKUPS],
+    "restore-test": [_BREAKS, _BACKUPS],
 }
 
 
@@ -610,6 +644,17 @@ def assess(f, quiet=(), now=None):
         for c in copies:
             if c["age"] is not None and c["age"] > BACKUP_LATE and b["age"] is not None and b["age"] <= BACKUP_LATE:
                 problems.append(warn("the last copy at %s is %d hours old" % (c["server"], c["age"] / 3600), "copy-old"))
+        # the restore test (backup.restore_test): a part whose last test failed may not come back
+        tests = b.get("tests") or []
+        for t in tests:
+            if t.get("untested"):       # no room to test: not a fault of the backups
+                notes.append("restore test of %s not run%s" % (t["part"], ": " + t["why"] if t["why"] else ""))
+            elif not t["ok"]:
+                problems.append(warn("the restore test of %s failed%s" % (t["part"], ": " + t["why"] if t["why"] else ""),
+                                     "restore-test"))
+        done = [t for t in tests if t["age"] is not None]
+        if done and all(t["ok"] or t.get("untested") for t in tests):
+            notes.append("restore last tested %s ago" % lasts_s(min(t["age"] for t in done)))
     for c in f.get("certificates", []):
         days = int(c["left"] / 86400)
         if c["left"] < CERTIFICATE_BAD:

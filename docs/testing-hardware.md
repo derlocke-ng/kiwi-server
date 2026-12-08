@@ -50,7 +50,7 @@ Bad, and what it means: "cannot pull" = the machine has no Internet or the
 container image's name is wrong; "not running: km-nginx (failed)" = read
 `kiwi-stack logs km-nginx`; `role.failed` present = the step named in it.
 
-## 3. Make a node's VPN peer and apply the node
+## 3. Put a node on the VPN and apply it
 
 ```bash
 kiwi-server enroll fleet.yaml m1            # writes secrets/m1.home.conf
@@ -132,6 +132,6 @@ keeps a forgotten USB stick from reinstalling.
 ## 6. The lost-node drill
 
 Destroy the node (reinstall or delete the VM). Time from "gone" to "back":
-a new VPN peer is not needed (its WireGuard config is in `secrets/`), a fresh
+it need not be put on the VPN again (its WireGuard config is in `secrets/`), a fresh
 install plus `apply` brings the stack back; what is lost is the data the backup
 app will cover. Record the time and every manual step in docs/ROADMAP.md.

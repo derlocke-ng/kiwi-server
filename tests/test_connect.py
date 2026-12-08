@@ -40,8 +40,8 @@ class TestConnectable(unittest.TestCase):
         self.assertEqual([m for m, _ in ast.literal_eval(value)], list(cli.CONNECTABLE))
         with open(os.path.join(root, "lib", "kiwiserver", "web.py")) as f:
             page = f.read()
-        offered = re.search(r'for m, label in \((\(.*?\))\)\n', page).group(1)
-        self.assertEqual(re.findall(r'\("(\w+)", "', offered), list(cli.CONNECTABLE))
+        offered = re.search(r'for m in \(("\w+"(?:, "\w+")*)\)\n', page).group(1)      # each by its module's title
+        self.assertEqual(re.findall(r'"(\w+)"', offered), list(cli.CONNECTABLE))
 
 
     def test_the_app_offers_the_presets_the_first_run_knows(self):

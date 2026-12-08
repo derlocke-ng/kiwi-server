@@ -48,18 +48,18 @@ tunnel WAN or not is a kiwi one usually."
   WireGuard key the phone made. The phone sends the public key only (44 letters and digits ending in `=`). The
   answer is `{name, config, qr, dns_search}`: the config's `PrivateKey =` line is empty and the phone
   fills in its own private key; `qr` is empty. With two masters in use, each gets the same public key.
-  `kiwi-server enroll FLEET NAME --public-key KEY` does the same. A public key that another VPN peer
-  has is refused before anything is made; when the key cannot be written, the VPN peer made for it
-  is removed again.
+  `kiwi-server enroll FLEET NAME --public-key KEY` does the same. A public key that is on the VPN
+  already is refused before anything is made; when the key cannot be written, the device made for
+  it is removed again.
 - **No restart** (the owner, 8 December 2026: downtime always sucks). wg-easy 7 has no call for a
-  public key alone. The master makes the VPN peer, then the public key goes into wg-easy's state file
+  public key alone. The master adds the device, then the public key goes into wg-easy's state file
   (`wg0.json`) with no private key beside it, and onto the running VPN server the way wg-easy changes
-  it itself after every change: its `wg0.conf`, then `wg syncconf` in its container. No other VPN
-  peer notices. Only when that fails is the VPN server started again, and `enroll` says so. The
+  it itself after every change: its `wg0.conf`, then `wg syncconf` in its container. Nothing else on
+  the VPN notices. Only when that fails is the VPN server started again, and `enroll` says so. The
   WireGuard key the first master made for a device, given to the second one, goes the same way.
 - wg-easy 7 reads its state file only when it starts; until then it holds in memory the WireGuard
   key it made. A change through its API (a device added or removed) writes the file and the VPN
-  server's peers anew from memory, and the phone's public key is gone. So `enroll` reads the file
+  server's WireGuard config anew from memory, and the phone's public key is gone. So `enroll` reads the file
   before such a change, and gives back every public key wg-easy does not hold yet right after it. A
   change on wg-easy's own admin page is not covered: the phone then loses its VPN until its VPN
   server starts again.
@@ -83,9 +83,9 @@ https://control.HOST/#join=CODE&as=NAME&group=GROUP&vpn=CONFIG
 
 - `join`: the controller invite, as *Add controller* makes it. It works once, for fifteen
   minutes; its last part names the network's CA.
-- `as`: the name the phone joins as, and the name of its own VPN peer.
-- `group`: the group its own VPN peer goes into.
-- `vpn`: a WireGuard config for a one-time VPN peer, `NAME-join`, made by
+- `as`: the name the phone joins as, and its device name on the VPN.
+- `group`: the group the phone goes into on the VPN.
+- `vpn`: a WireGuard config with a one-time VPN key, `NAME-join`, made by
   the masters: a split tunnel, only the network goes through it. It is compressed with zlib and
   written in base64url without padding. A network without a master has no VPN: then
   `vpn` is left out, and the phone joins on the home Wi-Fi.
@@ -95,7 +95,7 @@ fits one QR code (about 650 characters with two masters). The page shows the sam
 with the scheme `kiwi://` as a link, *Open in Kiwi*, for the phone itself: Kiwi
 registers `kiwi://` and takes it straight into joining.
 
-### The one-time VPN peer
+### The one-time VPN key
 
 - **Its group.** It is in the group `kiwi-join`, which reaches the control page and
   nothing else: no other device, no Internet, no other admin service (the control page is
@@ -110,26 +110,26 @@ registers `kiwi://` and takes it straight into joining.
   desktop may have one.
 - **Its time.** It is noted before it is made, so that a one-time VPN key made only in part is
   found and taken off, or used again by the next try. Its time is the invite's: it goes
-  when the invite runs out unused or is revoked, two minutes after the phone made its
-  own VPN peer (`POST /api/devices` from that phone), and an hour after the join at the
-  latest.
-- **The master ends it by itself.** When the VPN peer is made, each master and its standby masters
+  when the invite runs out unused or is revoked, two minutes after the phone put itself
+  on the VPN with its own WireGuard key (`POST /api/devices` from that phone), and an hour
+  after the join at the latest.
+- **The master ends it by itself.** When the one-time key is made, each master and its standby masters
   get a systemd timer (`kiwi-join-end-NAME`, persistent: a machine that was off does it
   when it starts) for the end of the invite plus an hour. Its service waits for the VPN
-  server, gives the VPN peer a WireGuard key that nobody holds at once (state file and
-  running interface, no restart), then deletes it through wg-easy's own API, so that
+  server, swaps the one-time key at once for a WireGuard key that nobody holds (state file
+  and running interface, no restart), then deletes `NAME-join` through wg-easy's own API, so that
   wg-easy's memory agrees, and gives the keys given since wg-easy started (a phone's own
   key) again right after, as kiwi-server does around every change. A try that fails is
-  tried again. So the VPN peer ends also while the control node's secret store is closed or the control
+  tried again. So the one-time key ends also while the control node's secret store is closed or the control
   node is gone. The
   timer and its script hold a name and a public key, no secret; wg-easy's password stays
-  in its container. The end is kept in the network data beside the VPN peer's config
+  in its container. The end is kept in the network data beside its WireGuard config
   (`secrets/devices/NAME-join.ends`): an apply of a master or a standby sets the timer
-  again (a RAM master started anew), or ends the VPN peer at once when its end has passed.
-- **Every master confirms.** The control node takes the VPN peer off every master
+  again (a RAM master started anew), or ends it at once when its end has passed.
+- **Every master confirms.** The control node takes the one-time key off every master
   (`enroll --remove`, which goes on past a master that has it no longer). Its note stays
   until no master has it; a master that does not answer is tried again later and later,
-  up to an hour apart, and the VPN peer is listed under *Problems* on Home and on Devices meanwhile.
+  up to an hour apart, and the one-time key is listed under *Problems* on Home and on Devices meanwhile.
   This runs beside the control node's timer, never inside it.
 
 What Kiwi does with the code (to be built in kiwi-app; until then Kiwi refuses the code
@@ -138,9 +138,9 @@ and the earlier ways stay):
 1. Start its VPN with the one-time config.
 2. Join over it: `GET /api/ca`, check the CA against the invite, `POST /api/join`
    with `{code, name, key}`. An empty name takes `as`.
-3. Log in (`POST /api/controller/hello`), make its own WireGuard key and its own VPN peer:
+3. Log in (`POST /api/controller/hello`), make its own WireGuard key and put the phone on the VPN with it:
    `POST /api/devices` with `{name, group, public_key}`, a full tunnel.
-4. Switch its VPN to its own WireGuard config. The one-time VPN peer goes two minutes later
+4. Switch its VPN to its own WireGuard config. The one-time VPN key goes two minutes later
    by itself;
    `DELETE /api/devices/NAME-join` takes it off at once.
 

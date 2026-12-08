@@ -130,8 +130,8 @@ When the master runs at a hosting provider kiwi-server knows (netcup so far),
 address is not typed.
 
 `next` is the guide: it takes the first machine that is not set up, the
-master first, and does its next step: its VPN peer (its entry on the VPN),
-its install media (the machine's own installer), or the setup once the machine
+master first, and does its next step: putting it on the VPN, its install
+media (the machine's own installer), or the setup once the machine
 answers. Where a person has to act, such
 as writing a USB stick, it says exactly what to do. `next fleet.yaml papaya`
 takes that machine even when it was set up before: for one you installed

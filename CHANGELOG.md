@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Move a part and keep it ready from the Android app.** `GET /api/hosts/{name}/move` gives the machine's parts,
+  the machines a part can go to and what another machine keeps ready of it; with `part` and `to` it gives the plan
+  as the Move page shows it (`steps`, `notes`, `stops`), nothing done. `POST /api/hosts/{name}/keep-ready` `{part, to}`
+  does what the page's *Keep it ready* does, audited under the computer asking. The page and the API use the same
+  functions; an answer holds no secret and nothing of the plan the page does not show.
 - **Firmware updates from the Android app**: `GET /api/hosts/{name}/firmware` gives the page's offer (the updates,
   what restarts the machine, the two questions), and `POST /api/jobs` passes `at` for `firmware` and `firmware-now`,
   so the app installs exactly the updates it showed.

@@ -190,12 +190,15 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
     done < "$1"
 }
 # ---- netboot (docs/design/local-first.md, 2): on a machine with the netboot app the control node's answer
-# names the installers that wait for its LAN's machines (MAC=checksum). Each one it does not hold yet it
-# fetches, signed for this machine and sealed with its key, and hands to the app in memory; one no longer
-# named it drops. Nothing of it on this disk: /run is RAM
-nb_exec() { if command -v podman >/dev/null 2>&1; then podman exec "$@"; else docker exec "$@"; fi; }
+# names the installers that wait for its LAN's machines (MAC=checksum; MAC=- one to drop). Each one it does
+# not hold yet it fetches, signed for this machine and sealed with its key, and hands to the app in memory;
+# one no longer named it drops, and keeps its own note of it until the app said it is gone (again with the
+# next report otherwise). What it could not take it says in its next report. Nothing of it on this disk but
+# MACs and checksums: /run is RAM
+nb_exec() { if command -v podman >/dev/null 2>&1 && podman container exists kn-netboot 2>/dev/null; then podman exec "$@"; else docker exec "$@"; fi; }
+nb_forget() { grep -v "^$1 " "$st/netboot" > "$st/netboot.new"; mv -f "$st/netboot.new" "$st/netboot"; }
 netboot() {     # the control node's answer: the line "netboot AT SIGNATURE MAC=SUM,..." ("-": none)
-    local kind at sign list want now mac sum x tmp when s code told
+    local kind at sign list want now mac sum x tmp when s code told why
     while read -r kind at sign list; do
         [ "$kind" = netboot ] || continue
         case $at in ""|*[!0-9]*) continue ;; esac
@@ -203,11 +206,17 @@ netboot() {     # the control node's answer: the line "netboot AT SIGNATURE MAC=
         if [ -z "$want" ] || [ "$want" != "$sign" ]; then logger -t kiwi-agent "the netboot line is not signed by the control node: left"; return 0; fi
         now=$(date +%s)
         if [ $((now - at)) -gt 900 ] || [ $((at - now)) -gt 300 ]; then return 0; fi
-        touch "$st/netboot"
+        touch "$st/netboot"; : > "$st/netboot.failed"
         [ "$list" = - ] && list=""
         for x in $(printf '%s' "$list" | tr ',' ' '); do
             mac=${x%%=*}; sum=${x#*=}
             case $mac in ""|*[!0-9a-f:]*) continue ;; esac
+            if [ "$sum" = - ]; then         # it holds one that nothing on the control node names: it goes
+                if nb_exec kn-netboot python3 /usr/local/bin/netboot.py drop "$mac" >/dev/null 2>&1; then
+                    nb_forget "$mac"; logger -t kiwi-agent "netboot: $mac waits no more here (the control node names it no more)"
+                else logger -t kiwi-agent "netboot: $mac could not be dropped: again with the next report"; fi
+                continue
+            fi
             case $sum in ""|*[!0-9a-f]*) continue ;; esac
             grep -qx "$mac $sum" "$st/netboot" && continue          # it holds this one, or its machine took it
             tmp=$(mktemp -p "${KIWI_AGENT_RUN:-/run}" kiwi-netboot.XXXXXX) || continue
@@ -215,21 +224,34 @@ netboot() {     # the control node's answer: the line "netboot AT SIGNATURE MAC=
             code=$(curl -sS --max-time 120 --cacert "$d/ca.pem" -o "$tmp.got" -D "$tmp.head" -w '%{http_code}' \
                 -H "X-Kiwi-Host: $NAME" -H "X-Kiwi-Time: $when" -H "X-Kiwi-Sign: $s" "$URL/api/netboot/$mac" 2>/dev/null)
             told=$(tr -d '\r' < "$tmp.head" 2>/dev/null | sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' | tail -n 1)
-            if [ "$code" = 200 ] && [ -n "$told" ] && [ "$told" = "$(sig < "$tmp.got")" ] \
-                    && openssl enc -d -aes-256-ctr -pbkdf2 -md sha256 -iter 10000 -pass "file:$d/key" -in "$tmp.got" -out "$tmp" 2>/dev/null \
-                    && [ "$(sha256sum "$tmp" | cut -d' ' -f1)" = "$sum" ] \
-                    && nb_exec -i kn-netboot python3 /usr/local/bin/netboot.py put "$mac" < "$tmp" > "$tmp.log" 2>&1; then
+            why=""
+            if [ "$code" != 200 ]; then why="the control node answered $code: $(head -c 300 "$tmp.got" 2>/dev/null | tr -d '\n{}"' | sed 's/^error: *//')"
+            elif [ -z "$told" ] || [ "$told" != "$(sig < "$tmp.got")" ]; then why="its answer is not signed by the control node"
+            elif ! openssl enc -d -aes-256-ctr -pbkdf2 -md sha256 -iter 10000 -pass "file:$d/key" -in "$tmp.got" -out "$tmp" 2>/dev/null \
+                    || [ "$(sha256sum "$tmp" | cut -d' ' -f1)" != "$sum" ]; then why="it is not the installer named (checksum)"
+            elif ! nb_exec -i kn-netboot python3 /usr/local/bin/netboot.py put "$mac" < "$tmp" > "$tmp.log" 2>&1; then
+                why="the netboot app: $(tail -n 1 "$tmp.log" 2>/dev/null | cut -c1-160)"
+            fi
+            if [ -z "$why" ]; then
                 { grep -v "^$mac " "$st/netboot"; echo "$mac $sum"; } > "$st/netboot.new"; mv -f "$st/netboot.new" "$st/netboot"
                 logger -t kiwi-agent "netboot: $mac waits for its reinstall here"
             else
-                logger -t kiwi-agent "netboot: the installer for $mac did not come ($code): $(tail -n 1 "$tmp.log" 2>/dev/null | cut -c1-160)"
+                echo "$mac $sum $why" | tr -s '\t' ' ' | cut -c1-300 >> "$st/netboot.failed"
+                logger -t kiwi-agent "netboot: the installer for $mac did not come: $why"
             fi
             rm -f "$tmp" "$tmp.got" "$tmp.head" "$tmp.log"
         done
-        while read -r mac sum; do       # no longer named: it waits no more
+        # no longer named as this one (cancelled, its time over, or a new one that did not come): it waits no more.
+        # The note of it stays until the app said so: a drop that failed is tried again with the next report
+        while read -r mac sum; do
+            [ -n "$mac" ] || continue
             case ",$list," in *",$mac=$sum,"*) continue ;; esac
-            case ",$list," in *",$mac="*) ;; *) nb_exec kn-netboot python3 /usr/local/bin/netboot.py drop "$mac" >/dev/null 2>&1 ;; esac
-            grep -v "^$mac $sum\$" "$st/netboot" > "$st/netboot.new"; mv -f "$st/netboot.new" "$st/netboot"
+            if nb_exec kn-netboot python3 /usr/local/bin/netboot.py drop "$mac" >/dev/null 2>&1; then
+                grep -v "^$mac $sum\$" "$st/netboot" > "$st/netboot.new"; mv -f "$st/netboot.new" "$st/netboot"
+                logger -t kiwi-agent "netboot: $mac waits no more here"
+            else
+                logger -t kiwi-agent "netboot: $mac could not be dropped: again with the next report"
+            fi
         done < "$st/netboot"
         return 0
     done < "$1"
@@ -259,8 +281,13 @@ else
     [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
     [ -s "$eng/failed" ] && echo "kiwi-engine failed $(cat "$eng/failed")" >> "$body"
     [ -s "$pending" ] && echo "kiwi-engine held $(tr '\n' ' ' < "$pending")" >> "$body"
-    # a netboot node: the installers it holds, and whose went lately
-    [ -f "$st/netboot" ] && nb_exec kn-netboot python3 /usr/local/bin/netboot.py lines >> "$body" 2>/dev/null
+    # a netboot node: the installers it holds, whose went lately, what it could not take
+    if [ -f "$st/netboot" ]; then
+        if nbl=$(nb_exec kn-netboot python3 /usr/local/bin/netboot.py lines 2>/dev/null); then
+            echo "kiwi-netboot listed"; [ -n "$nbl" ] && printf '%s\n' "$nbl"
+        fi >> "$body"
+        [ -s "$st/netboot.failed" ] && sed 's/^/kiwi-netboot failed /' "$st/netboot.failed" >> "$body"
+    fi
     wait=20
 fi
 now=$(date +%s); boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)

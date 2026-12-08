@@ -1243,6 +1243,7 @@ def check(fleet, roles, ms, hosts, porcelain=False, strict=True):
     for h in hosts:
         errs += h.validate(roles)
         errs += settings_errors(roles, ms, h)
+        errs += netbootmod.errors(h)        # the netboot app holds others' secrets: never on a plain disk
         warn_literal_secrets(h, ms)
         warn_data_on_master(h, roles, ms)
         warn_control_on_one(h)
@@ -7967,6 +7968,14 @@ def cmd_wake(args):
     util.say("%s: it takes a minute or two to start; kiwi-server status %s shows when it answers" % (host.name, typed_path(args.fleet)))
 
 
+def netboot_hours(text):
+    """--hours: more than 0, at most a day (netboot.hours_of)."""
+    try:
+        return netbootmod.hours_of(text)
+    except KiwiError as e:
+        raise argparse.ArgumentTypeError(str(e))
+
+
 def cmd_netboot(args):
     """Reinstall over the network (docs/design/local-first.md, 2): the netboot app of the machine's site
     answers its next network boot (PXE) with its installer, the one its install media carry, made the same
@@ -8018,9 +8027,10 @@ def cmd_netboot(args):
             sys.exit(1)
         return
     via = netbootmod.nodes(fleet, host, modules_of, args.via)[0]
+    book = getattr(args, "book", None) or os.path.join(fleet_dir, "control", "netboot")
     if args.cancel:
         if queue:
-            netbootmod.unqueue(queue, mac)
+            netbootmod.unqueue(queue, mac, book)
             util.say("%s (%s): waits for no reinstall: the control node tells %s with its next report" % (host.name, mac, via.name))
         else:
             netbootmod.drop(remote.reach(via), mac)
@@ -8033,6 +8043,12 @@ def cmd_netboot(args):
         util.say("%s (%s): at its next network boot (PXE) %s installs it again: its disk is wiped. Nothing done: add --yes"
                  % (host.name, mac, via.name))
         return
+    if args.yes:
+        # its installer holds its secrets for up to a day there: only a disk encrypted and bound to Tang servers, as
+        # the network writes it; over SSH also as the machine says (with a control node: when its agent fetches)
+        why = netbootmod.holder_refusal(via, None if queue else netbootmod.measured(remote.reach(via)))
+        if why:
+            raise KiwiError(why)
     https = netbootmod.https_of(via)
     make_bare(fleet, [host], util.say)          # as its install media: the role and its secrets come with apply
     check(fleet, roles, ms, [host])
@@ -8058,12 +8074,15 @@ def cmd_netboot(args):
                  % (host.name, mac, via.name, args.out))
         return
     if queue:
-        pid = netbootmod.enqueue(queue, mac, data)
+        pid = netbootmod.enqueue(queue, mac, data, book)
         util.say("%s (%s): its installer waits on the control node; %s fetches it with its next report (within a minute)"
                  % (host.name, mac, via.name))
-        if args.restart and not netbootmod.wait_fetched_by_node(queue, mac, pid):
-            raise KiwiError("%s did not fetch the installer within %d minutes (is its machine agent reporting?): %s is not "
-                            "restarted; it still waits for its reinstall" % (via.name, netbootmod.NODE_WAIT // 60, host.name))
+        if args.restart:
+            ok, why = netbootmod.wait_fetched_by_node(queue, mac, pid)
+            if not ok:
+                raise KiwiError("%s does not hold the installer: %s. %s is not restarted; it still waits for its reinstall"
+                                % (via.name, why, host.name))
+            util.say("%s holds the installer" % via.name)
     else:
         util.say("%s: its installer to the netboot app on %s (it fetches the installer's own files once)" % (host.name, via.name))
         netbootmod.put(remote.reach(via), mac, data)
@@ -9092,12 +9111,14 @@ def build_parser():
     s.add_argument("--via", metavar="MACHINE", help="the machine whose netboot app installs it (default: the one at its site)")
     s.add_argument("--yes", action="store_true", help="hand the netboot app its installer: its disk is wiped at its next network boot")
     s.add_argument("--cancel", action="store_true", help="it waits for no reinstall any more")
-    s.add_argument("--hours", type=float, default=netbootmod.HOURS, help="how long it waits for its reinstall (default %(default)s)")
+    s.add_argument("--hours", type=netboot_hours, default=netbootmod.HOURS,
+                   help="how long it waits for its reinstall, at most a day (default %(default)s)")
     s.add_argument("--out", metavar="FILE", help="its installer as the netboot app takes it, into FILE (a tar), handed to nobody")
     s.add_argument("--restart", action="store_true", help="restart it now (a UEFI machine starts from the network once, "
                    "its disk stays first)")
     s.add_argument("--identity", metavar="FILE", help="this controller's key, where the keyring has none (with a control node)")
     s.add_argument("--queue", metavar="DIR", help=argparse.SUPPRESS)       # the control node's job: its installer into DIR
+    s.add_argument("--book", metavar="DIR", help=argparse.SUPPRESS)        # ...and what waits where, on its disk
     s = sub("container", cmd_service, aliases=["service"]); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("name", help="the container, e.g. kn-nginx")
     s.add_argument("action", choices=["restart", "stop", "start", "logs"])

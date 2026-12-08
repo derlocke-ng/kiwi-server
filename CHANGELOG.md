@@ -26,6 +26,25 @@
   virtual machines (`tests/drills/netboot-vm.sh`, `netboot-pull.sh`, `netboot-pihole.sh`): CoreOS and an encrypted
   Debian with Secure Boot on, CoreOS with BIOS through the control node, a CoreOS reinstall by BootNext with its
   disk first, CoreOS through Pi-hole's DHCP. Needs the kiwi-modules release with `netboot` vendored.
+  After a review (8 Dec):
+  - A netboot node needs an encrypted disk bound to Tang servers (the owner's rules: secrets enforced, encryption
+    for all): the control node hands installers only to such a machine that runs the `netboot` app, by the network
+    and by its last report; `--yes` refuses others, and `validate` says it for the `netboot` app on a plain machine,
+    also one accepted as it is for itself.
+  - A machine waits 24 hours at most: `--hours`, the control node's job and the node's app refuse more, NaN and
+    infinity.
+  - A cancel no longer fails in silence: the machine agent keeps its note of an installer until the app dropped it
+    (again with the next report), and a node is told to drop one it holds that the control node does not name.
+    A new installer whose fetch fails takes the old one with it.
+  - The control node lets an installer go once the netboot node holds it; what waits where is on its disk (no
+    secret), so a restart loses nothing in silence: one lost before the netboot node fetched it is said in the
+    audit log, one held there stays. Past its time it goes by the control node's timer. `--restart` waits for the
+    netboot node's word (its first download takes minutes), up to 30 minutes, and ends at once when it could not
+    take the installer.
+  - Fedora CoreOS's live PXE files are checked against Fedora's signatures (`coreos-installer download -f pxe`, as
+    for the ISO), then against the stream's checksums the netboot node checks its copies against.
+  - The installer brings up the card the machine started from (`BOOTIF=`). `--mac` refuses another machine's MAC
+    address. Over SSH the netboot app is reached with podman or docker.
 - **The Kiwi Server app asks for Apply only when something is not applied** (the owner, 8 Dec 2026: "why always
   apply?"). A machine's view has one Apply, in its Actions: suggested, with the line *Changes not applied yet* under
   its name, only when it is in the listing's changed machines, its own settings were saved after its last apply, or it runs

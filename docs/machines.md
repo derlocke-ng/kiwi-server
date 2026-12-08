@@ -448,7 +448,13 @@ kiwi-server netboot fleet.yaml papaya --yes --restart
   Ignition config, or Debian's netboot installer with its preseed. Its MAC address comes from `network.mac`, or
   from what an apply learned (see above).
 - With a control node, the control node makes it and keeps it in memory; the netboot node's machine agent
-  fetches it within a minute. Without one, kiwi-server hands it to the netboot node over SSH.
+  fetches it within a minute, and the control node lets it go once the netboot node holds it. Without one,
+  kiwi-server hands it to the netboot node over SSH.
+- **The netboot node needs an encrypted disk bound to Tang servers.** It holds other machines' passwords and keys
+  for up to a day. A machine with a plain disk, also one accepted as it is for itself, gets no installer, and
+  `validate` says so when it runs the `netboot` app.
+- Fedora CoreOS's files are checked against Fedora's signatures (as for the install media), Debian's against its
+  checksums. The installer uses the network card the machine started from.
 - **Secure Boot can stay on.** A UEFI machine starts through its operating system's signed loaders, shim and
   GRUB (signed by Microsoft and by Fedora or Debian), which check the kernel. A BIOS machine starts through iPXE.
 - **Its own file goes over HTTPS only.** The loaders fetch only public files over HTTP: the kernel, the initrd and
@@ -460,7 +466,9 @@ kiwi-server netboot fleet.yaml papaya --yes --restart
   boot from the network (BootNext), so its disk stays first in its boot order; `--restart` restarts it at once.
   Afterwards it starts from its disk, and the first apply brings its role, as after install media.
 - `kiwi-server netboot fleet.yaml` lists what waits on each netboot node and what happened lately;
-  `--cancel` takes a machine off again.
+  `--cancel` takes a machine off again. The control node's audit log says when the netboot node holds an
+  installer, when the machine fetched it, and when one was lost (a restart of the control node before the netboot
+  node fetched it): then start it again.
 
 Status: *to try out*. Tested on virtual machines (`tests/drills/netboot-vm.sh`, `tests/drills/netboot-pull.sh`):
 CoreOS and an encrypted Debian with UEFI and Secure Boot on, CoreOS with BIOS. Not tested on real hardware. A

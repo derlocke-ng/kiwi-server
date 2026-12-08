@@ -4635,7 +4635,8 @@ def make_app(control: Control):
         got, why = await run_in_threadpool(control.netboot_fetch, h.get("x-kiwi-host") or "", h.get("x-kiwi-time") or "",
                                            h.get("x-kiwi-sign") or "", mac)
         if got is None:
-            return JSONResponse({"error": why}, status_code=503 if "closed" in why else 404 if "waits" in why else 403)
+            return JSONResponse({"error": why}, status_code=503 if why.endswith("store is closed") else
+                                404 if why.startswith("no installer") else 403)
         blob, sign = got
         return Response(content=blob, media_type="application/octet-stream", headers={"X-Kiwi-Sign": sign})
 

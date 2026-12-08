@@ -63,6 +63,9 @@ at most a day. Decided the same evening (the owner's rules: secrets at rest, mac
 - With a control node, the control node makes the installer and the netboot node's machine agent fetches it
   (signed like the pieces); without one, kiwi-server pushes it over SSH.
 - A running UEFI machine gets a one-time BootNext to its network boot, so its disk stays first.
+- A netboot node holds other machines' installers (their passwords and keys) for up to a day: its disk must be
+  encrypted and bound to Tang servers. A plain disk accepted for the machine itself is not enough (8 December
+  2026, after a review: secrets enforced, encryption for all).
 
 Not built: a button on the page and in the app, the files through the LAN's cache, ARM machines.
 

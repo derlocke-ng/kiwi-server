@@ -14,6 +14,10 @@ Ignition or preseed: password hash, SSH keys, LUKS password) the installer itsel
 netboot node, the certificate checked against that CA: Ignition from the live system's first stage, Debian's
 installer with its own wget. It is in RAM there, given once and only to the address of its MAC.
 
+A netboot node keeps other machines' own files (password hashes, SSH keys, LUKS passwords) for up to a day:
+its disk must be encrypted and bound to Tang servers (holder_refusal). A plain disk accepted as it is for the
+machine itself (quiet: [disk-plain]) is not enough for other machines' secrets.
+
     piece(...)   the machine's installer for the netboot node: its scripts, piece.json, its files
     tar(piece)   as the node's `netboot.py put MAC` takes it
 """
@@ -23,6 +27,7 @@ import hashlib
 import io
 import ipaddress
 import json
+import math
 import os
 import re
 import shlex
@@ -38,8 +43,20 @@ from .util import KiwiError
 CONTAINER = "kn-netboot"
 TOOL = "python3 /usr/local/bin/netboot.py"
 MAC = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
-HOURS = 24          # how long a machine waits for its reinstall; then its secrets go from the netboot node
+HOURS = 24          # how long a machine waits for its reinstall at most; then its secrets go from the netboot node
 HTTPS_PORT = 8443   # the netboot app's https_port, by default
+
+
+def hours_of(hours):
+    """How long a machine waits for its reinstall: more than 0 and at most HOURS (a day), as a float."""
+    try:
+        h = float(hours)
+    except (TypeError, ValueError):
+        h = float("nan")
+    if not math.isfinite(h) or not 0 < h <= HOURS:
+        raise KiwiError("how long it waits for its reinstall: more than 0 and at most %d hours (its own file waits on the "
+                        "netboot node no longer than a day), not %s" % (HOURS, hours))
+    return h
 
 
 def lan_address(host):
@@ -61,15 +78,92 @@ def https_of(node):
     return "https://%s:%d" % (at, port)
 
 
+def norm_mac(mac):
+    return str(mac or "").strip().lower().replace("-", ":")
+
+
 def mac_of(fleet, host, given=None):
-    """Its MAC: given, network.mac, else as an apply learned it (wake.py)."""
+    """Its MAC: given, network.mac, else as an apply learned it (wake.py). Never another machine's: the installer
+    wipes the disk of whatever starts from the network with that MAC."""
     from . import wake
-    seen = wake.known(fleet).get(host.name) or {}
-    mac = str(given or host.cfg["network"].get("mac") or seen.get("mac") or "").strip().lower().replace("-", ":")
+    learned = wake.known(fleet)
+    seen = learned.get(host.name) or {}
+    mac = norm_mac(given or host.cfg["network"].get("mac") or seen.get("mac"))
     if not MAC.match(mac):
         raise KiwiError("%s: its MAC address is not known: give network.mac (aa:bb:cc:dd:ee:ff) or --mac; an apply also "
                         "learns it" % host.name)
+    for other in sorted(fleet.hosts):
+        if other == host.name:
+            continue
+        if norm_mac(fleet.hosts[other].cfg["network"].get("mac")) == mac:
+            raise KiwiError("%s is the MAC address of %s (its network.mac), not of %s: its disk would be wiped"
+                            % (mac, other, host.name))
+        if norm_mac((learned.get(other) or {}).get("mac")) == mac:
+            raise KiwiError("%s is the MAC address of %s (learned by an apply), not of %s: its disk would be wiped"
+                            % (mac, other, host.name))
     return mac
+
+
+def holder_refusal(node, said=None):
+    """Why `node` may not hold other machines' installers, or None. Their own files (password hashes, SSH keys,
+    LUKS passwords) wait on it for up to a day, so its disk must be encrypted and bound to Tang servers (the
+    owner's rules: secrets enforced, encryption for all). A plain disk accepted for the machine itself
+    (quiet: [disk-plain]) is not enough for other machines' secrets. `said`: what the machine says of its disk
+    (bound, key, none, ram; "" unknown); None: only as the network writes it."""
+    from . import atrest, unlock
+    other = "run the netboot app on a machine whose disk is encrypted and bound to Tang servers"
+    if node.target == "coreos-ram":
+        written = True          # in RAM only: nothing rests on a disk
+    elif not atrest.written(node):
+        return ("%s: its disk is not encrypted, so it holds no other machine's installer (their passwords and keys wait "
+                "there for up to a day): install it again with an encrypted disk, or %s" % (node.name, other))
+    else:
+        written = unlock.wanted(node)
+    if not written:
+        return ("%s: its disk is bound to no Tang server (unlock.rings, opening by itself), so it holds no other machine's "
+                "installer: bind it to Tang servers, or %s" % (node.name, other))
+    if said is None or said in ("bound", "ram"):
+        return None
+    if said == "none":
+        return ("%s says its disk is not encrypted, so it holds no other machine's installer: install it again with an "
+                "encrypted disk, or %s" % (node.name, other))
+    if said == "key":
+        return ("%s says its disk opens only with a typed LUKS password, bound to no Tang server, so it holds no other "
+                "machine's installer: bind it to its Tang servers (an apply does), or %s" % (node.name, other))
+    return "%s: whether its disk is encrypted is not known yet (no word from it): it holds no installer until it says" % node.name
+
+
+# The disk that holds /var/lib on a machine (where the netboot app and the machine agent keep their files): in
+# LUKS, and how many Clevis bindings that LUKS device has (Tang servers, or a TPM). POSIX sh, as root.
+HOLDER_PROBE = r'''src=$(findmnt -n -o SOURCE --target /var/lib 2>/dev/null | sed 's/\[.*//')
+if grep -q 'coreos.liveiso=' /proc/cmdline 2>/dev/null || [ "$(findmnt -n -o FSTYPE / 2>/dev/null)" = tmpfs ]; then echo "kiwi-disk ram"; exit 0; fi
+dev=$(lsblk -n -s -p -r -o NAME,TYPE "$src" 2>/dev/null | awk 'f { print $1; exit } $2 == "crypt" { f = 1 }')
+if [ -z "$dev" ]; then echo "kiwi-disk none"; exit 0; fi
+n=$(clevis luks list -d "$dev" 2>/dev/null | grep -c .)
+if [ "${n:-0}" -gt 0 ]; then echo "kiwi-disk bound"; else echo "kiwi-disk key"; fi
+'''
+
+
+def holder_said(text):
+    """What HOLDER_PROBE's output says: bound, key, none, ram, or ""."""
+    for line in (text.decode(errors="replace") if isinstance(text, bytes) else str(text or "")).splitlines():
+        f = line.split()
+        if f[:1] == ["kiwi-disk"] and len(f) > 1 and f[1] in ("bound", "key", "none", "ram"):
+            return f[1]
+    return ""
+
+
+def errors(host):
+    """validate: the netboot app on a machine whose disk the network writes plain."""
+    if "netboot" not in (host.modules or []):
+        return []
+    from . import atrest
+    if host.target != "coreos-ram" and not atrest.written(host):
+        return ["%s: the netboot app holds other machines' installers (their passwords and keys, for up to a day), so its "
+                "machine needs an encrypted disk bound to Tang servers; this one is written without encryption%s. Run the "
+                "netboot app on another machine, or install this one again encrypted"
+                % (host.name, " (accepted as it is for itself, not for others' secrets)" if atrest.accepted(host) else "")]
+    return []
 
 
 def nodes(fleet, host, modules_of, via=None):
@@ -115,31 +209,44 @@ def newc(entries):
     return bytes(out)
 
 
-def _fetch(tc, url, path, sha256, cache_dir):
-    """`url` into the build cache once (from the LAN's cache first), checked against its checksum."""
-    if os.path.isfile(path) and util.sha256_file(path) == sha256:
-        return path
-    if not isomod.through_cache(tc, url, path, cache_dir):
-        util.say("downloading %s" % url)
-        tc.run(["curl", "-fL", "--retry", "3", "-o", path + ".part", url], mounts=[cache_dir])
-        os.replace(path + ".part", path)
-    if util.sha256_file(path) != sha256:
-        os.unlink(path)
-        raise KiwiError("checksum mismatch for %s: download corrupted?" % os.path.basename(path))
-    return path
-
-
 def fcos_pxe(tc, stream, cache_dir):
-    """The stream's live PXE files: ({kernel, initramfs, rootfs: {location, sha256}}, its release)."""
+    """The stream's live PXE files: ({kernel, initramfs, rootfs: {location, sha256, signature}}, its release)."""
     r = tc.run(["curl", "-fsSL", "--retry", "3", "https://builds.coreos.fedoraproject.org/streams/%s.json" % stream],
                mounts=[cache_dir], capture=True)
     try:
         metal = json.loads(r.stdout)["architectures"]["x86_64"]["artifacts"]["metal"]
         pxe = metal["formats"]["pxe"]
-        return {k: {"location": pxe[k]["location"], "sha256": pxe[k]["sha256"]} for k in ("kernel", "initramfs", "rootfs")}, \
-            metal.get("release", "")
+        return {k: {"location": pxe[k]["location"], "sha256": pxe[k]["sha256"], "signature": pxe[k].get("signature") or
+                    pxe[k]["location"] + ".sig"} for k in ("kernel", "initramfs", "rootfs")}, metal.get("release", "")
     except (ValueError, KeyError, TypeError):
         raise KiwiError("Fedora CoreOS's stream %s names no live PXE files" % stream)
+
+
+def fcos_pxe_files(tc, stream, cache_dir, arts):
+    """The live PXE files in the build cache, each checked against Fedora's signature by `coreos-installer download`
+    (as the ISO of the install media is, fcos_base_iso), then against the stream's checksums: the checksums the
+    netboot node checks its own copies against are Fedora's signed files. From the LAN's cache first, where
+    coreos-installer finds them with their signatures. {kernel, initramfs, rootfs: path}."""
+    os.makedirs(cache_dir, exist_ok=True)
+    out = {k: os.path.join(cache_dir, os.path.basename(urlparse(a["location"]).path)) for k, a in arts.items()}
+    if isomod.LAN_CACHE:
+        for k, a in arts.items():
+            if os.path.isfile(out[k]) and os.path.isfile(out[k] + ".sig"):
+                continue
+            if isomod.through_cache(tc, a["signature"], out[k] + ".sig", cache_dir) and \
+                    not isomod.through_cache(tc, a["location"], out[k], cache_dir):
+                os.unlink(out[k] + ".sig")
+    r = tc.run(["coreos-installer", "download", "-s", stream, "-p", "metal", "-f", "pxe", "-C", cache_dir,
+                "--fetch-retries", "3"], mounts=[cache_dir], capture=True)
+    said = {os.path.basename(ln.strip()) for ln in (r.stdout or "").splitlines() if ln.strip()}
+    for k, path in out.items():
+        if os.path.basename(path) not in said or not os.path.isfile(path):
+            raise KiwiError("coreos-installer download did not give Fedora CoreOS's %s (%s): stream %s changed? Try again"
+                            % (k, os.path.basename(path), stream))
+        if util.sha256_file(path) != arts[k]["sha256"]:
+            raise KiwiError("Fedora CoreOS's %s (%s) is signed but not the one stream %s names: it changed in between? "
+                            "Try again" % (k, os.path.basename(path), stream))
+    return out
 
 
 def tail_of(custom, stock, stock_sha256):
@@ -164,6 +271,13 @@ def tail_of(custom, stock, stock_sha256):
 
 def consoles(kargs):
     return [str(k) for k in kargs or [] if str(k).startswith("console=")]
+
+
+def bootif(mac):
+    """The card it started from, as PXELINUX names it (BOOTIF=01-aa-bb-..): the installer's network comes up on
+    that one (NetworkManager's and dracut's initrd, Debian's netcfg), not on another card of the machine. The
+    script is the one of that MAC, so it is written in."""
+    return "BOOTIF=01-" + mac.replace(":", "-")
 
 
 def scripts(host, what, kernel, kargs, initrds):
@@ -198,9 +312,7 @@ def coreos_piece(tc, host, ign_path, cache_dir, mac, https, ca_pem):
     live Ignition (made by `pxe customize`, with everything the install needs) is its own file, fetched by
     Ignition over HTTPS: the public stub tells it where, the checksum, and the network's CA."""
     arts, release = fcos_pxe(tc, host.cfg["coreos"]["stream"], cache_dir)
-    os.makedirs(cache_dir, exist_ok=True)
-    stock = _fetch(tc, arts["initramfs"]["location"], os.path.join(cache_dir, os.path.basename(urlparse(
-        arts["initramfs"]["location"]).path)), arts["initramfs"]["sha256"], cache_dir)
+    stock = fcos_pxe_files(tc, host.cfg["coreos"]["stream"], cache_dir, arts)["initramfs"]
     # the options of its install media, without their power-off: the machine starts from its disk afterwards
     # (the netboot node answers it no more), as nobody has to take a stick out
     opts, mid, live_bu = isomod.customize_args(host, ign_path, poweroff=False)
@@ -233,7 +345,7 @@ def coreos_piece(tc, host, ign_path, cache_dir, mac, https, ca_pem):
             if os.path.exists(f):
                 os.unlink(f)
     kargs = ["coreos.live.rootfs_url=@BASE@/%s" % shared(arts["rootfs"]["location"]),
-             "ignition.firstboot", "ignition.platform.id=metal", "console=tty0"]
+             "ignition.firstboot", "ignition.platform.id=metal", bootif(mac), "console=tty0"]
     kargs += consoles(["console=%s" % host.cfg["coreos"]["console"]] if host.cfg["coreos"].get("console") else [])
     ipxe, grub = scripts(host, "Fedora CoreOS %s" % release, shared(arts["kernel"]["location"]), kargs,
                          [("main", shared(arts["initramfs"]["location"])), ("stub", "m/%s/stub.img" % mac)])
@@ -289,7 +401,8 @@ def debian_piece(tc, host, preseed_text, files_dir, cache_dir, mac, https, ca_pe
     stub = gzip.compress(newc([("etc", None, 0o755), ("etc/ssl", None, 0o755), ("etc/ssl/certs", None, 0o755),
                                ("etc/ssl/certs/%s.0" % h, ca_pem, 0o644)]), 9)
     url = {k: base + w for k, w in want.items()}
-    kargs = debian_t.KERNEL_ARGS.split() + ["url=%s/m/%s/preseed.cfg" % (https, mac)] + consoles(d.get("kernel_arguments")) + ["---"]
+    kargs = (debian_t.KERNEL_ARGS.split() + ["url=%s/m/%s/preseed.cfg" % (https, mac), bootif(mac)]
+             + consoles(d.get("kernel_arguments")) + ["---"])
     ipxe, grub = scripts(host, "Debian %s" % (d.get("release") or "stable"), shared(url["kernel"]), kargs,
                          [("initrd", shared(url["initrd"])), ("stub", "m/%s/stub.img" % mac)])
     return {"boot.ipxe": ipxe, "grub.cfg": grub, "id": mid, "loader": "debian", "https": https,
@@ -302,7 +415,9 @@ EFI_ARCH = {"amd64": "x64", "arm64": "aa64"}
 
 
 def tar(host, piece, hours=HOURS, clock=time.time, mac="", via=""):
-    """The tar `netboot.py put` takes: its two scripts, piece.json, its public files and its own (secret) files."""
+    """The tar `netboot.py put` takes: its two scripts, piece.json, its public files and its own (secret) files.
+    `hours`: how long it waits, at most a day (hours_of)."""
+    hours = hours_of(hours)
     now = int(clock())
     meta = {"name": host.name, "kind": host.target, "id": piece["id"], "loader": piece.get("loader", ""),
             "efi": piece.get("efi") or {}, "https": piece.get("https", ""), "mac": mac, "via": via,
@@ -329,118 +444,223 @@ def meta_of(data):
         return {}
 
 
+def app_exec(args, stdin=False):
+    """A command in the netboot app's container, with podman or docker (whichever runs it), as root."""
+    tail = "%s %s %s" % (CONTAINER, TOOL, args)
+    i = "-i " if stdin else ""
+    return ("if command -v podman >/dev/null 2>&1 && podman container exists %s 2>/dev/null; then podman exec %s%s; "
+            "else docker exec %s%s; fi" % (CONTAINER, i, tail, i, tail))
+
+
 def put(node_tgt, mac, data, run=None):
-    return (run or remote.run)(node_tgt, "podman exec -i %s %s put %s" % (CONTAINER, TOOL, shlex.quote(mac)), data)
+    return (run or remote.run)(node_tgt, app_exec("put %s" % shlex.quote(mac), stdin=True), data)
 
 
 def drop(node_tgt, mac, run=None):
-    return (run or remote.run)(node_tgt, "podman exec %s %s drop %s" % (CONTAINER, TOOL, shlex.quote(mac)))
+    return (run or remote.run)(node_tgt, app_exec("drop %s" % shlex.quote(mac)))
 
 
 def listing(node_tgt, run=None):
-    out = (run or remote.run)(node_tgt, "podman exec %s %s list" % (CONTAINER, TOOL), timeout=60)
+    out = (run or remote.run)(node_tgt, app_exec("list"), timeout=60)
     try:
         return json.loads(out.decode(errors="replace"))
     except ValueError:
         raise KiwiError("the netboot app answered no list")
 
 
+def measured(node_tgt, run=None):
+    """What the netboot node says of its disk (HOLDER_PROBE): bound, key, none, ram, or "" (no answer)."""
+    try:
+        return holder_said((run or remote.run)(node_tgt, HOLDER_PROBE, timeout=60))
+    except KiwiError:
+        return ""
+
+
 # ---- with a control node: it keeps the installer, the netboot node's machine agent fetches it ----------
-NODE_WAIT = 180     # seconds a restart waits for the netboot node to have fetched the installer
+# The control node keeps a machine's installer (its secrets) in RAM, `queue`: <mac>.tar, until the netboot
+# node says it holds it; then it is gone from the control node. What waits where is written on the control
+# node's disk, `book` (no secret: the MAC, the machine, the installer's id and checksum, the netboot node, its
+# time): the netboot node is told to keep what it holds after a restart of the control node, and an installer a
+# restart lost before the netboot node fetched it is said in the audit log, never cancelled in silence.
+NODE_WAIT = 1800    # seconds a restart waits for the netboot node to hold the installer (its first download of
+                    # the installer's shared files, CoreOS's root file system among them, takes minutes)
 
 
-def enqueue(queue, mac, data):
-    """The control node keeps a machine's installer for its netboot node (in RAM: `queue` is the control
-    node's run folder): <mac>.tar. Its id."""
-    os.makedirs(queue, mode=0o700, exist_ok=True)
-    for x in (".waits",):
-        if os.path.exists(os.path.join(queue, mac + x)):
-            os.unlink(os.path.join(queue, mac + x))
-    util.write_bytes(os.path.join(queue, mac + ".tar"), data, 0o600)
-    return meta_of(data).get("id", "")
+def _book_path(book, mac):
+    return os.path.join(book, mac + ".json")
 
 
-def unqueue(queue, mac):
-    for x in (".tar", ".waits"):
-        if os.path.exists(os.path.join(queue, mac + x)):
-            os.unlink(os.path.join(queue, mac + x))
-
-
-def queued(queue, clock=time.time):
-    """{mac: (piece.json, checksum of the tar)} of what waits on the control node; past their time: gone."""
+def booked(book, clock=time.time):
+    """{mac: record} of what waits (on the control node or held by its netboot node), not past its time."""
     out = {}
     try:
-        names = sorted(os.listdir(queue))
+        names = sorted(os.listdir(book))
     except OSError:
         return out
     for n in names:
-        if not n.endswith(".tar") or not MAC.match(n[:-4]):
+        if not n.endswith(".json") or not MAC.match(n[:-5]):
             continue
-        p = os.path.join(queue, n)
         try:
-            data = util.read_bytes(p)
-        except OSError:
+            rec = json.loads(util.read_text(os.path.join(book, n)))
+        except (OSError, ValueError):
             continue
-        meta = meta_of(data)
-        if not meta or float(meta.get("expires") or 0) < clock():
+        if isinstance(rec, dict) and float(rec.get("expires") or 0) >= clock():
+            out[n[:-5]] = rec
+    return out
+
+
+def _book_put(book, mac, rec):
+    os.makedirs(book, mode=0o700, exist_ok=True)
+    util.write_text(_book_path(book, mac), json.dumps(rec, sort_keys=True) + "\n", 0o600)
+
+
+def enqueue(queue, mac, data, book):
+    """The control node keeps a machine's installer for its netboot node: <mac>.tar in RAM, its record on
+    the disk. One before it for the same MAC is replaced (the netboot node drops the old one). Its id."""
+    os.makedirs(queue, mode=0o700, exist_ok=True)
+    for x in (".waits", ".failed"):
+        if os.path.exists(os.path.join(queue, mac + x)):
+            os.unlink(os.path.join(queue, mac + x))
+    util.write_bytes(os.path.join(queue, mac + ".tar"), data, 0o600)
+    meta = meta_of(data)
+    _book_put(book, mac, {"mac": mac, "name": meta.get("name", ""), "id": meta.get("id", ""), "via": meta.get("via", ""),
+                          "sha": hashlib.sha256(data).hexdigest(), "made": meta.get("made", 0),
+                          "expires": meta.get("expires", 0), "held": False})
+    return meta.get("id", "")
+
+
+def unqueue(queue, mac, book=None):
+    """Gone from the control node: its record first (a sweep then takes no installer without one for lost), then
+    its installer and its marks."""
+    if book and os.path.exists(_book_path(book, mac)):
+        os.unlink(_book_path(book, mac))
+    for x in (".tar", ".waits", ".failed"):
+        if os.path.exists(os.path.join(queue, mac + x)):
+            os.unlink(os.path.join(queue, mac + x))
+
+
+def sweep(queue, book, clock=time.time):
+    """What is over on the control node, also without a report of the netboot node: past its time (gone), and an
+    installer that is not here any more though its netboot node never held it (this control node restarted and
+    RAM lost it). [(mac, record, "expired" | "lost")]."""
+    out = []
+    now = clock()
+    try:
+        names = sorted(os.listdir(book))
+    except OSError:
+        names = []
+    for n in names:
+        if not n.endswith(".json") or not MAC.match(n[:-5]):
+            continue
+        mac = n[:-5]
+        try:
+            rec = json.loads(util.read_text(os.path.join(book, n)))
+        except (OSError, ValueError):
+            rec = {}
+        if not isinstance(rec, dict):
+            rec = {}
+        if float(rec.get("expires") or 0) < now:
+            unqueue(queue, mac, book)
+            out.append((mac, rec, "expired"))
+        elif not rec.get("held") and not os.path.isfile(os.path.join(queue, mac + ".tar")):
+            unqueue(queue, mac, book)
+            out.append((mac, rec, "lost"))
+    try:
+        tars = sorted(os.listdir(queue))
+    except OSError:
+        tars = []
+    for n in tars:          # an installer here without a record (or past its time): its secrets go
+        if n.endswith(".tar") and MAC.match(n[:-4]) and not os.path.isfile(_book_path(book, n[:-4])):
             unqueue(queue, n[:-4])
-            continue
-        out[n[:-4]] = (meta, hashlib.sha256(data).hexdigest())
     return out
 
 
 def wait_fetched_by_node(queue, mac, pid, seconds=None, sleep=time.sleep, clock=time.monotonic):
-    """True once the netboot node said it holds this installer (its report: kiwi-netboot waits MAC ID)."""
+    """(True, "") once the netboot node said it holds this installer (its report: kiwi-netboot waits MAC ID);
+    (False, why) when it said it could not take it, or it is gone, or the time is up."""
     end = clock() + (NODE_WAIT if seconds is None else seconds)
     while True:
         try:
             if util.read_text(os.path.join(queue, mac + ".waits")).strip() == pid:
-                return True
+                return True, ""
+        except OSError:
+            pass
+        try:
+            return False, util.read_text(os.path.join(queue, mac + ".failed")).strip() or "it could not take it"
         except OSError:
             pass
         if clock() >= end:
-            return False
+            return False, "not within %d minutes (is its machine agent reporting?)" % ((NODE_WAIT if seconds is None else seconds) // 60)
         sleep(3)
 
 
-def answer_line(key, node, queue, clock=time.time):
-    """The line a netboot node's machine agent is told with its report's answer: the installers that wait for
-    it, MAC=checksum each ("-": none), signed with its key. Its agent fetches what it does not hold yet and
-    drops what is no longer named."""
+def answer_line(key, node, book, drops=(), clock=time.time):
+    """The line a netboot node's machine agent is told with its report's answer: the installers it is to hold,
+    MAC=checksum each, and MAC=- for one it holds that nothing here names (it drops that); "-": none. Signed
+    with its key. Its agent fetches what it does not hold yet and drops what is no longer named."""
     from . import machineagent as agent
-    mine = sorted("%s=%s" % (m, sha) for m, (meta, sha) in queued(queue, clock).items() if meta.get("via") == node)
+    mine = {m: rec for m, rec in booked(book, clock).items() if rec.get("via") == node}
+    listed = sorted("%s=%s" % (m, rec.get("sha", "")) for m, rec in mine.items())
+    listed += sorted("%s=-" % m for m in set(drops) if m not in mine and MAC.match(m))
     at = int(clock())
-    listed = ",".join(mine) or "-"
+    listed = ",".join(listed) or "-"
     return "netboot %d %s %s" % (at, agent.netboot_signature(key, node, at, listed), listed)
 
 
-def told(queue, node, body, clock=time.time):
-    """What the netboot node's report says (its kiwi-netboot lines): an installer it holds is marked (a
-    restart may go on), one fetched by its machine is gone from here. [(mac, name, what)] of what changed."""
-    out = []
-    mine = {m: meta for m, (meta, _sha) in queued(queue, clock).items() if meta.get("via") == node}
-    for line in body.decode(errors="replace").splitlines() if isinstance(body, bytes) else body.splitlines():
+def told(queue, book, node, body, clock=time.time):
+    """What the netboot node's report says (its kiwi-netboot lines). An installer it holds is marked held and
+    gone from here (a restart may go on); one its machine fetched is over; one it held and no longer does (its
+    app restarted, or its own time ran out; known when its app listed what it holds: "kiwi-netboot listed") is
+    over too; one it could not take is marked failed. ([(mac,
+    record, what)] of what changed, [macs it holds that nothing here names: it is told to drop them])."""
+    text = body.decode(errors="replace") if isinstance(body, bytes) else str(body or "")
+    mine = {m: rec for m, rec in booked(book, clock).items() if rec.get("via") == node}
+    out, drops, holds, fetched = [], [], set(), set()
+    for line in text.splitlines():
         f = line.split()
-        if len(f) < 5 or f[0] != "kiwi-netboot" or f[2] not in mine or mine[f[2]].get("id") != f[3]:
+        if len(f) < 4 or f[0] != "kiwi-netboot" or not MAC.match(f[2]):
             continue
-        mac, meta = f[2], mine[f[2]]
-        if f[1] == "waits":
-            p = os.path.join(queue, mac + ".waits")
+        what, mac, ident = f[1], f[2], f[3]
+        rec = mine.get(mac)
+        if what == "waits":
+            holds.add(mac)
+            if rec is None:
+                drops.append(mac)           # nothing here names it: cancelled, past its time, or never from here
+            elif rec.get("id") == ident and not rec.get("held"):
+                rec["held"] = True
+                _book_put(book, mac, rec)
+                util.write_text(os.path.join(queue, mac + ".waits"), ident + "\n", 0o600)
+                if os.path.exists(os.path.join(queue, mac + ".tar")):
+                    os.unlink(os.path.join(queue, mac + ".tar"))     # its secrets: on the netboot node only now
+                out.append((mac, rec, "held"))
+        elif what == "fetched" and rec is not None and rec.get("id") == ident:
+            fetched.add(mac)
+            unqueue(queue, mac, book)
+            out.append((mac, rec, "fetched"))
+        elif what == "failed" and rec is not None and ident == rec.get("sha") and not rec.get("held"):
+            why = " ".join(f[4:])[:200] or "it could not take it"
+            p = os.path.join(queue, mac + ".failed")
             if not os.path.isfile(p):
-                util.write_text(p, meta.get("id", "") + "\n", 0o600)
-                out.append((mac, meta.get("name", ""), "waits"))
-        elif f[1] == "fetched":
-            unqueue(queue, mac)
-            out.append((mac, meta.get("name", ""), "fetched"))
-    return out
+                util.write_text(p, why + "\n", 0o600)
+                out.append((mac, dict(rec, why=why), "failed"))
+    listed = any(line.split()[:2] == ["kiwi-netboot", "listed"] for line in text.splitlines())
+    for mac, rec in mine.items():       # (only when its app answered: a container that is starting is no word)
+        if listed and rec.get("held") and mac not in holds and mac not in fetched:
+            unqueue(queue, mac, book)
+            out.append((mac, rec, "gone"))
+    return out, sorted(set(drops))
 
 
-def fetch(queue, node, mac, clock=time.time):
-    """The tar of the installer that waits for `node`'s machine `mac`; None when there is none for it."""
-    got = queued(queue, clock).get(mac)
-    if not got or got[0].get("via") != node:
+def fetch(queue, book, node, mac, clock=time.time):
+    """The tar of the installer that waits for `node`'s machine `mac`; None when there is none for it here."""
+    rec = booked(book, clock).get(mac)
+    if not rec or rec.get("via") != node or rec.get("held"):
         return None
-    return util.read_bytes(os.path.join(queue, mac + ".tar"))
+    try:
+        data = util.read_bytes(os.path.join(queue, mac + ".tar"))
+    except OSError:
+        return None
+    return data if hashlib.sha256(data).hexdigest() == rec.get("sha") else None
 
 
 # ---- a running UEFI machine starts from the network once (BootNext); its disk stays first -------------

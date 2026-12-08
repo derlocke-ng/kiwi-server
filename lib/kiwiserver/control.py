@@ -324,6 +324,7 @@ class Control:
         self._joins = {}                      # the invites that are out: sha256 of the code -> {id, expires, made, by, meta}
         self._phone_lock = threading.Lock()   # phone-codes.json (a phone's one-time place on the VPN)
         self._sweeping = threading.Lock()     # one sweep of the one-time places at a time (sweep_soon)
+        self._netboot_lock = threading.Lock()     # the installers that wait: a report's word or the sweep, one at a time
         self._join_tries = {}                 # address -> {n: wrong codes, until: refused until}: the invites' back-off
         self._setup_code = None               # the first run's code, while there is no network here yet
         self._joined = ""                     # a starter: the network whose control node took it in
@@ -1728,15 +1729,12 @@ class Control:
             return (list(self.kiwi) + ["firmware", self.fleet_path, hosts[0], "--yes", "--only", at]
                     + (["--now"] if action == "firmware-now" else []))
         if action == "netboot":             # its installer made here, kept in RAM for its netboot node to fetch
+            from . import netboot as netbootmod
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
-            try:
-                hours = float(at or 24)
-            except ValueError:
-                hours = 0
-            if not 0 < hours <= 168:
-                raise KiwiError("how many hours it waits: 1 to 168")
-            argv = list(self.kiwi) + ["netboot", self.fleet_path, hosts[0], "--queue", self.netboot_dir, "--hours", "%g" % hours]
+            hours = netbootmod.hours_of(at or netbootmod.HOURS)
+            argv = list(self.kiwi) + ["netboot", self.fleet_path, hosts[0], "--queue", self.netboot_dir,
+                                      "--book", self.netboot_book, "--hours", "%g" % hours]
             if module == "cancel":
                 return argv + ["--cancel"]
             if module not in ("", "restart"):
@@ -3566,24 +3564,57 @@ class Control:
     def netboot_dir(self):
         return os.path.join(self.run, "netboot")
 
+    @property
+    def netboot_book(self):
+        """On disk: what waits where (no secret), so that a restart of this control node loses nothing in silence."""
+        return os.path.join(self.dir, "netboot")
+
     def _netboot_nodes(self):
         return {h["name"] for h in (self.fleet_info() or {}).get("hosts") or [] if "netboot" in (h.get("modules") or [])}
 
+    def _netboot_said(self, node, rec, what):
+        host, mac = rec.get("name") or "?", rec.get("mac") or "?"
+        text = {
+            "held": "%s holds %s's installer (%s): %s installs itself at its next network boot" % (node, host, mac, host),
+            "fetched": "%s fetched its installer from %s (%s): it installs itself" % (host, node, mac),
+            "gone": "%s no longer holds %s's installer (%s): its netboot app restarted, or its time ran out. %s waits for "
+                    "no reinstall: start it again" % (node, host, mac, host),
+            "failed": "%s could not take %s's installer (%s): %s" % (node, host, mac, rec.get("why") or "?"),
+            "expired": "%s's installer (%s) is gone: its time ran out before it started from the network" % (host, mac),
+            "lost": "this control node restarted before %s fetched %s's installer (%s): it is lost and %s waits for no "
+                    "reinstall: start it again" % (rec.get("via") or "its netboot node", host, mac, host),
+        }[what]
+        self.audit("control", text, host=host)
+        if what in ("lost", "gone", "failed"):
+            util.warn("control: " + text)
+
+    def netboot_sweep(self):
+        """Past their time, or lost by a restart of this control node: said in the audit log, gone from here."""
+        from . import netboot as netbootmod
+        with self._netboot_lock:
+            over = netbootmod.sweep(self.netboot_dir, self.netboot_book, self.clock)
+        for _mac, rec, what in over:
+            self._netboot_said(rec.get("via") or "?", rec, what)
+
     def netboot_answer(self, name, body):
-        """For a netboot node whose report was just taken: what it said of the installers it holds (one its
-        machine fetched is gone from here), and the line that names what waits for it now."""
+        """For a netboot node whose report was just taken: what it said of the installers it holds (held: gone from
+        here; fetched by its machine: over), and the line that names what it is to hold now."""
         from . import netboot as netbootmod
         if name not in self._netboot_nodes():
             return []
-        for mac, host, what in netbootmod.told(self.netboot_dir, name, body, self.clock):
-            if what == "fetched":
-                self.audit("control", "%s fetched its installer from %s (%s): it installs itself" % (host, name, mac), host=host)
+        self.netboot_sweep()
+        with self._netboot_lock:
+            events, drops = netbootmod.told(self.netboot_dir, self.netboot_book, name, body, self.clock)
+        for _mac, rec, what in events:
+            self._netboot_said(name, rec, what)
         key = self._agent_keys().get(name)
-        return [netbootmod.answer_line(key, name, self.netboot_dir, self.clock)] if key else []
+        return [netbootmod.answer_line(key, name, self.netboot_book, drops, self.clock)] if key else []
 
     def netboot_fetch(self, name, when, sign, mac):
-        """(the installer sealed for the netboot node that asks, its signature), or (None, why not)."""
-        from . import machineagent as agent, netboot as netbootmod, pieces
+        """(the installer sealed for the netboot node that asks, its signature), or (None, why not). Only to a
+        machine that runs the netboot app and whose disk is encrypted and bound to Tang servers, by the network
+        and by its own last report (netboot.holder_refusal)."""
+        from . import config, facts, machineagent as agent, netboot as netbootmod, pieces
         if self.locked():
             return None, "the control node's secret store is closed"
         if not HOST.match(name or "") or not netbootmod.MAC.match(mac or ""):
@@ -3594,9 +3625,21 @@ class Control:
         why = agent.check_netboot_fetch(key, name, when, sign, mac, self.clock())
         if why:
             return None, why
-        data = netbootmod.fetch(self.netboot_dir, name, mac, self.clock)
+        if name not in self._netboot_nodes():
+            return None, "%s does not run the netboot app" % name
+        try:
+            host = config.Fleet.load(self.fleet_path).hosts.get(name)
+            said = facts.parse(util.read_text(os.path.join(self.reports_dir, name + ".txt"))).get("encryption")
+        except (KiwiError, OSError, ValueError):
+            host, said = None, None
+        if host is None:
+            return None, "no such machine"
+        why = netbootmod.holder_refusal(host, said or "")
+        if why:
+            return None, why
+        data = netbootmod.fetch(self.netboot_dir, self.netboot_book, name, mac, self.clock)
         if data is None:
-            return None, "no installer waits for %s here" % mac
+            return None, "no installer for %s here" % mac
         blob = pieces.seal(key, data)
         return (blob, pieces.signature(key, blob)), None
 
@@ -4584,6 +4627,10 @@ class Control:
         last_status = 0
         while not stop.is_set():
             now = self.clock()
+            try:
+                self.netboot_sweep()        # an installer past its time goes, also while the store is closed
+            except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                util.warn("control: the installers that wait: %s" % e)
             try:
                 if self.locked():           # nothing to do it with until someone logs in, or the ring answers
                     if self.try_auto():

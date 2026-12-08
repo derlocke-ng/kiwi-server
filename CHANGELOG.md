@@ -1,12 +1,7 @@
 # Changelog
 
-## 2.337.2 — combined keys for a secret store are an option, not the default
+## Unreleased
 
-- **Combined keys for a secret store are an option, not the default.** 2.337.0 made every new store's keys
-  post-quantum when age allowed it. A new store is classic (X25519) again; combined keys (classic and
-  post-quantum together, X25519 with ML-KEM-768) are a choice when it is made: the first run's advanced
-  settings on the page and in the app, or `secrets init --combined-keys`. Stores made with combined keys
-  keep them.
 - **A classic secret store can move to combined keys, if you choose** (docs/security.md, Move a store to
   combined keys). The store's kind is shown as plain information: on the control page's Controllers ("Keys:
   classic", or "combined (classic + post-quantum)") and in the app's Locking. Beside a classic one, **Move to
@@ -19,6 +14,14 @@
   the store as it was stays beside it (`*.classic`) until **Delete it**. A computer joined to a control node
   has the node do it (`POST /api/store/move`), sending only the recovery key's public half and copy key.
   `kiwi-server secrets move-pq FLEET [--delete-old]`; refused, with what to do, where no age 1.3 is at hand.
+
+## 2.337.2 — combined keys for a secret store are an option, not the default
+
+- **Combined keys for a secret store are an option, not the default.** 2.337.0 made every new store's keys
+  post-quantum when age allowed it. A new store is classic (X25519) again; combined keys (classic and
+  post-quantum together, X25519 with ML-KEM-768) are a choice when it is made: the first run's advanced
+  settings on the page and in the app, or `secrets init --combined-keys`. Stores made with combined keys
+  keep them.
 
 ## 2.337.1 — a control node moves to the mesh part as the warning says
 

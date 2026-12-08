@@ -1097,7 +1097,7 @@ print("\n".join(d.get("sigs", [])))
         self.assertIn("--listen 0.0.0.0:8740 --https 0.0.0.0:8743", screen)
         self.assertIn("tcp dport 443 redirect to :8743", starter.PORT80_NFT)
         self.assertIn("Open https://kiwi.local or https://$addr", screen)
-        self.assertIn("It is the right one when it begins $fp", screen)
+        self.assertIn("the SHA-256 fingerprint begins $fp", screen)
 
     def test_several_disks_the_page_chooses_one(self):
         d = os.path.join(self.tmp, "page")

@@ -107,15 +107,16 @@ itself and sends the answers as JSON. The page and the app share one code path, 
 checks, the setup code and its count of wrong tries are the same. The phone's own
 controller key becomes the secret store's first controller (a controller is a computer or
 phone with its own key that may manage the network), so the phone manages the network at
-once, with no invite. These routes answer only while the machine waits for its first run;
-after that they give 409. None of them needs a login.
+once, with no invite. These routes answer only while the machine waits for its first run:
+after it, and while another network's control node adopts the machine, they give 409 with
+`error`. None of them needs a login.
 
 | Route | What it does |
 |---|---|
 | `GET /api/setup` | the questions as the page asks them: `steps` (each question with `id`, `label`, `help`, `type`, `options`, `default`, `when`, `advanced`, and `fields` for the machines), `found` (what this machine found: home network, router, time zone …), `free` (`addresses` that look free, `names` for machines), `starter`, `this_machine` (`{address, name}` on a starter, else `null`) and `code_state`: `"waiting"`, or `{"locked_until": T}` (seconds since 1970) after five wrong setup codes. Nothing secret is in it |
-| `POST /api/setup` | `{code, answers, password, controller: {name, key}, hoster}` gives `{recovery_key, token, network: {domain, control_url, ca}}`. `answers` holds `{question id: answer}` and `nodes: [{preset, address, name, target, disk}]`; without `nodes`, the machines the page starts with. `controller.key` is the phone's age public key. The secret store gets classic keys unless `answers.store_keys` is `combined` (hybrid keys: classical and post-quantum combined), and a controller key of the other kind is refused before anything is made. `recovery_key` is shown this once (`Cache-Control: no-store`, never logged); `token` is a bearer token for that controller, like the one `POST /api/controller/hello` gives, good for ten minutes; `ca` is the network's CA certificate |
+| `POST /api/setup` | `{code, answers, password, controller: {name, key}, hoster}` gives `{recovery_key, token, network: {domain, control_url, ca}, error}`. `answers` holds `{question id: answer}` and `nodes: [{preset, address, name, target, disk}]`; without `nodes`, the machines the page starts with. `controller.key` is the phone's age public key. The secret store gets classic keys unless `answers.store_keys` is `combined` (hybrid keys: classical and post-quantum combined), and a controller key of the other kind is refused before anything is made. `recovery_key` is shown this once (`Cache-Control: no-store`, never logged); `token` is a bearer token for that controller, like the one `POST /api/controller/hello` gives, good for ten minutes; `ca` is the network's CA certificate. Once the network is made, the answer is always 200 with `recovery_key`: if the token or the network's details could not be made, that one is `null` and `error` says what to do (log in on the control page with the password); else `error` is empty |
 | `POST /api/setup/hoster` | `{code, hoster}` (`netcup`) gives `{handle, url, user_code, state, error}`: the page's *Sign in and pick it*. The app opens `url` in a browser |
-| `GET /api/setup/hoster/{handle}` | how the sign-in goes: `state` (starting, signing-in, listed, failed), `url`, `user_code`, `error` and `servers: [{id, name, address}]` once listed. To use one, send `answers.provider_server` (its `id`), `answers.master_address` (its address) and `hoster` (the handle) with `POST /api/setup` |
+| `GET /api/setup/hoster/{handle}` | how the sign-in goes: `state` (starting, signing-in, listed, failed), `url`, `user_code`, `error` and `servers: [{id, name, address}]` once listed; 404 for a handle it does not know. To use one, send `answers.provider_server` (its `id`), `answers.master_address` (its address) and `hoster` (the handle) with `POST /api/setup` |
 
 A wrong answer gives 400 with `{error, wrong: {field: why}}`, as `POST /api/settings` does:
 a question's `id`, `nodes.0.address`, `password`, `controller.name`, `controller.key` or `code`.

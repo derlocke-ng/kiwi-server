@@ -3034,8 +3034,21 @@ def make_app(control: Control):
             if closed:
                 return closed
             return JSONResponse({"error": str(e), "wrong": {}}, status_code=400)
-        network = await run_in_threadpool(control.first_network)
-        return JSONResponse({"recovery_key": recovery, "token": control.controller_token(name), "network": network},
+        # the network is made: from here on the answer always carries the recovery key, which is shown this
+        # once (a retry gets 409). What fails of the rest is null, and `error` says what to do instead.
+        network = token = None
+        try:
+            network = await run_in_threadpool(control.first_network)
+        except Exception as e:      # noqa: BLE001 - whatever it was, the recovery key must still reach the app
+            util.warn("first-run setup: the network's details could not be read: %s" % e)
+        try:
+            token = control.controller_token(name)
+        except Exception as e:      # noqa: BLE001
+            util.warn("first-run setup: no token for the controller %s: %s" % (name, e))
+        error = "" if network is not None and token is not None else (
+            "The network is made. Write down the recovery key now: it is shown only this once. "
+            "Then log in on the control page with the password.")
+        return JSONResponse({"recovery_key": recovery, "token": token, "network": network, "error": error},
                             headers={"Cache-Control": "no-store"})
 
     @app.post("/api/setup/hoster")
@@ -3082,8 +3095,12 @@ def make_app(control: Control):
     @app.get("/api/setup/hoster/{handle}")
     def api_setup_hoster_state(handle: str):
         """{state (starting, signing-in, listed, failed), url, user_code, error, servers: [{id, name, address}]}:
-        how the sign-in goes; `servers` once listed. The handle is what the setup code gave."""
-        s = control.hoster_state(handle) if control.fresh() else None
+        how the sign-in goes; `servers` once listed. The handle is what the setup code gave. 409 as the other
+        setup routes after the first run or while this machine is taken into a network; 404: no such handle."""
+        closed = first_run_closed()
+        if closed:
+            return closed
+        s = control.hoster_state(handle)
         if s is None:
             return JSONResponse({"error": "no such sign-in"}, status_code=404)
         return JSONResponse({"state": s["state"], "url": s["url"], "user_code": s["user_code"], "error": s["error"],

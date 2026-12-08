@@ -2,6 +2,8 @@
 /api/setup/hoster, on a machine with nothing on it. The page's questions and the page's code path, as JSON;
 the phone's controller key becomes the secret store's first controller (docs/design/starter.md, From the
 Kiwi app). And the starter's QR code: the page certificate's whole SHA-256, which the app pins."""
+import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -72,6 +74,14 @@ class TestFirstRunApi(StoreBase):
                 "password": PW, "controller": {"name": name, "key": key}}
         body.update(more)
         return self.call("POST", "/api/setup", body)
+
+    def closed(self):
+        """(status, error) of each setup route, as docs/control.md says them: 409 once there is no first run here."""
+        _secret, public = store.keygen(False)
+        said = [self.call("GET", "/api/setup"), self.setup(None, public),
+                self.call("POST", "/api/setup/hoster", {"code": self.c.setup_code(), "hoster": "netcup"}),
+                self.call("GET", "/api/setup/hoster/x")]
+        return [(st, out.get("error") if isinstance(out, dict) else out) for st, out, _h in said]
 
     def nothing_made(self):
         self.assertTrue(self.c.fresh())
@@ -171,7 +181,8 @@ class TestFirstRunApi(StoreBase):
         st, out, headers = self.setup(None, public)
         self.assertEqual(st, 200, out)
         self.assertEqual(headers.get("Cache-Control"), "no-store")                 # the recovery key: shown once
-        self.assertEqual(set(out), {"recovery_key", "token", "network"})
+        self.assertEqual(set(out), {"recovery_key", "token", "network", "error"})
+        self.assertEqual(out["error"], "")
         self.assertRegex(out["recovery_key"], r"^AGE-SECRET-KEY-1[0-9A-Z]+$")
         self.assertFalse(self.c.fresh())
         self.assertEqual([n for n, _k in self.c.store.ways()], ["recovery", "control", "phone"])
@@ -195,11 +206,7 @@ class TestFirstRunApi(StoreBase):
         self.assertIn("with phone as its controller", audit)
         for secret_text in (out["recovery_key"], out["token"], secret):
             self.assertNotIn(secret_text, audit)
-        for path in ("/api/setup", "/api/setup/hoster/x"):
-            st, said, _h = self.call("GET", path)
-            self.assertIn(st, (404, 409), path)
-        st, said, _h = self.setup(None, public)
-        self.assertEqual((st, said["error"]), (409, "this machine has a network already: log in"))
+        self.assertEqual(self.closed(), [(409, "this machine has a network already: log in")] * 4)
         self.c.lock_store()
         self.assertTrue(self.c.login(PW))
 
@@ -278,12 +285,183 @@ class TestFirstRunApi(StoreBase):
         master = next(h for h in fleet["hosts"].values() if "master" in h)
         self.assertEqual(master["vps"], {"provider": "netcup", "server": 7})
         self.assertTrue(os.path.isfile(os.path.join(self.dir, "secrets", "netcup.token")))   # sealed with the others
+        st, out, _h = self.call("GET", "/api/setup/hoster/" + handle)          # the sign-in's state is over too
+        self.assertEqual((st, out), (409, {"error": "this machine has a network already: log in"}))
+
+    # ---- the network is made: the recovery key goes back, whatever fails after that ----------------
+    def test_the_recovery_key_comes_back_when_the_networks_details_fail(self):
+        _secret, public = store.keygen(False)
+        with mock.patch.object(self.c, "first_network", side_effect=OSError("the fleet file went away")):
+            st, out, headers = self.setup(None, public)
+        self.assertEqual(st, 200, out)
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        self.assertRegex(out["recovery_key"], r"^AGE-SECRET-KEY-1[0-9A-Z]+$")
+        self.assertIsNone(out["network"])
+        self.assertTrue(out["token"])
+        self.assertIn("Write down the recovery key now", out["error"])
+        self.assertIn("log in on the control page with the password", out["error"])
+        self.assertNotIn("fleet file", out["error"])                              # what to do, not what broke
+        self.assertFalse(self.c.fresh())
+        self.assertEqual(self.setup(None, public)[0], 409)                         # a retry: the network is there
+        self.c.lock_store()
+        self.assertTrue(self.c.login(PW))
+
+    def test_the_recovery_key_comes_back_when_the_token_fails(self):
+        _secret, public = store.keygen(False)
+        with mock.patch.object(self.c, "controller_token", side_effect=KeyError("phone")):
+            st, out, _h = self.setup(None, public)
+        self.assertEqual(st, 200, out)
+        self.assertRegex(out["recovery_key"], r"^AGE-SECRET-KEY-1[0-9A-Z]+$")
+        self.assertIsNone(out["token"])
+        self.assertEqual(out["network"]["domain"], "home")
+        self.assertIn("log in on the control page with the password", out["error"])
+        self.assertEqual([n for n, _k in self.c.store.ways()], ["recovery", "control", "phone"])
+
+    def test_the_recovery_key_comes_back_when_the_login_after_it_fails(self):
+        _secret, public = store.keygen(False)
+        with mock.patch.object(self.c, "login", side_effect=OSError("No space left on device")):
+            st, out, _h = self.setup(None, public)
+        self.assertEqual(st, 200, out)
+        self.assertRegex(out["recovery_key"], r"^AGE-SECRET-KEY-1[0-9A-Z]+$")
+        self.assertFalse(self.c.fresh())
+        self.assertTrue(self.c.login(PW))                                          # the page's login, later
+
+    # ---- a take-in by another network's control node and a first run here: one of the two -----------
+    KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK0wmN/Cr3JXqmLW7u+g9pTh+wyqDHpSQEdz2mt5tnUD kiwi-fleet"
+
+    def starter(self):
+        """This machine as a starter (KIWI_STARTER=1); the questions find no address of its own, so the
+        machines of CLASSIC stand as they are."""
+        from kiwiserver import setup as setupmod
+        real = setupmod.detect
+
+        def detect(probe=True):
+            return {k: v for k, v in real(probe=False).items() if k != "this"}
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(setupmod, "detect", detect))
+        stack.enter_context(mock.patch.dict(os.environ, {"KIWI_STARTER": "1"}))
+        return stack
+
+    def take_in(self, said, network="home", nonce="ab" * 16):
+        """A thread that takes this starter in as a control node does (Control.join_as_starter): the proof
+        of the code, never the code. What it gave, or why not, lands in `said`."""
+        mac = controlmod.join_mac(self.c.setup_code(), "kiwi-join-1", nonce, network, self.KEY)
+
+        def run():
+            try:
+                said.append(self.c.join_as_starter(nonce, mac, self.KEY, network, "192.168.1.2"))
+            except util.KiwiError as e:
+                said.append(str(e))
+        return threading.Thread(target=run)
+
+    def test_a_first_run_is_refused_while_a_take_in_is_under_way(self):
+        _secret, public = store.keygen(False)
+        inside, go, said, ran = threading.Event(), threading.Event(), [], []
+        real_run = subprocess.run
+
+        def ssh(argv, *a, **kw):                    # the slow step: the starter key lets the control node's key in
+            if argv[0] != "ssh":
+                return real_run(argv, *a, **kw)
+            ran.append(argv)
+            inside.set()
+            go.wait(30)
+            return subprocess.CompletedProcess(argv, 255, "", "Connection refused")
+        with self.starter(), mock.patch.object(controlmod.subprocess, "run", ssh):
+            t = self.take_in(said)
+            t.start()
+            self.assertTrue(inside.wait(10))
+            self.assertEqual(self.c.joined(), "home")                                 # marked before the slow step
+            again = []
+            second = self.take_in(again, network="other")
+            second.start()
+            second.join(10)
+            self.assertEqual(again, ["this machine is being taken into home already"])
+            # every first run: the API's, the page's, and one that got past the API's check just before
+            self.assertEqual(self.closed(), [(409, "this machine is being taken into home")] * 4)
+            body = self.page(dict({k: v for k, v in CLASSIC.items() if k != "nodes"}, **{
+                "nodes.0.preset": "cloud", "nodes.0.address": "192.168.1.30"}, password=PW, again=PW, code=self.c.setup_code()))
+            self.assertIn("this machine is being taken into home", body)
+            for run in (lambda: self.c.first_run(self.c.setup_code(), PW, dict(CLASSIC), "127.0.0.1"),
+                        lambda: self.c.restore_run(self.c.setup_code(), PW, b"copy", "AGE-SECRET-KEY-1X", "127.0.0.1")):
+                with self.assertRaises(util.KiwiError) as e:
+                    run()
+                self.assertEqual(str(e.exception), "this machine is being taken into home")
+            self.nothing_made()
+            go.set()
+            t.join(30)
+        self.assertEqual(said, ["this machine could not let the key in: Connection refused"])
+        self.assertEqual(len(ran), 1)
+        self.assertEqual(self.c.joined(), "")                                          # it failed: the mark is gone
+        with self.starter():
+            st, out, _h = self.setup(None, public)
+        self.assertEqual(st, 200, out)
+
+    def test_a_take_in_waits_for_a_first_run_under_way_and_is_refused(self):
+        _secret, public = store.keygen(False)
+        inside, go, said, got, ran = threading.Event(), threading.Event(), [], [], []
+        real_ca, real_run = controlmod._first_ca, subprocess.run
+
+        def slow_ca(*a, **kw):                      # the first run, in the middle of making the network
+            inside.set()
+            go.wait(30)
+            return real_ca(*a, **kw)
+        with self.starter(), mock.patch.object(controlmod, "_first_ca", slow_ca), \
+                mock.patch.object(controlmod.subprocess, "run",
+                                  lambda argv, *a, **kw: ran.append(argv) if argv[0] == "ssh" else real_run(argv, *a, **kw)):
+            first = threading.Thread(target=lambda: got.append(self.setup(None, public)))
+            first.start()
+            self.assertTrue(inside.wait(30))
+            t = self.take_in(said)
+            t.start()
+            t.join(0.5)
+            self.assertTrue(t.is_alive())                                              # it waits for the first run
+            go.set()
+            first.join(60)
+            t.join(30)
+        self.assertEqual(got[0][0], 200, got)
+        self.assertEqual(said, ["this machine is no starter waiting to be set up"])
+        self.assertEqual((ran, self.c.joined()), ([], ""))
+
+
+def b64url(hex_digest):
+    """The #fp of the starter's QR code: the SHA-256's 32 bytes in base64url without padding, 43 characters."""
+    return base64.urlsafe_b64encode(bytes.fromhex(hex_digest)).rstrip(b"=").decode()
+
+
+def run_screen(tmp, fp, address="192.168.1.57", encrypted=False, qr_code=False, code="abcd-1234"):
+    """The starter's screen script once, with the machine's tools stood in for: (the issue file it wrote,
+    the URLs it put into QR codes). `qr_code`: the real QR code (kiwi-server's, as the control image has
+    it), else QR[url] on one line. An empty `fp`, `address` or `code`: the machine does not know it yet."""
+    fake, issue = os.path.join(tmp, "fake"), os.path.join(tmp, "issue", "50-kiwi.issue")
+    urls = os.path.join(tmp, "qr-urls")
+    lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib")
+    tools = {
+        "systemctl": 'case "$1" in show) echo inv1 ;; *) exit 0 ;; esac',
+        "journalctl": 'echo "serving /fleet/fleet.yaml on https://0.0.0.0:8743 (http://0.0.0.0:8740 sends the browser '
+                      'there). Its page\'s certificate: %s"; echo "no network here yet: the page sets one up. Its setup '
+                      'code: %s"' % (fp, code),
+        "ip": 'echo "192.0.2.1 via 192.168.1.1 dev eth0 src %s uid 0"' % address if address else "exit 0",
+        "cryptsetup": "exit %d" % (0 if encrypted else 1),
+        # podman exec kn-control python3 -c CODE URL
+        "podman": 'eval "url=\\${$#}"; printf "%%s\\n" "$url" >> %s; ' % urls
+                  + ('shift 2; PYTHONPATH=%s exec "$@"' % lib if qr_code else 'echo "QR[$url]"'),
+        "sleep": 'kill -TERM "$PPID"',
+    }
+    for name, body in tools.items():
+        write(os.path.join(fake, name), "#!/bin/bash\n%s\n" % body)
+        os.chmod(os.path.join(fake, name), 0o755)
+    script = os.path.join(tmp, "screen.sh")
+    write(script, starter.screen_script().replace(starter.ISSUE, issue))
+    subprocess.run(["bash", script], env=dict(os.environ, PATH=fake + os.pathsep + os.environ["PATH"]),
+                   capture_output=True, text=True, timeout=60)
+    return util.read_text(issue), util.read_text(urls).split() if os.path.exists(urls) else []
 
 
 @unittest.skipUnless(_have_web() and have("openssl"), "fastapi, uvicorn or openssl not installed")
 class TestStarterFingerprint(StoreBase):
     """The starter's screen: the first 8 pairs of the page certificate's SHA-256 for a person, all of it in
-    the QR code for the Kiwi app (https://ADDR/#fp=<64 hex>), and both are the certificate the page serves."""
+    the QR code for the Kiwi app (https://ADDR/#fp=<43 characters base64url>), and both are the certificate
+    the page serves."""
 
     def test_the_qr_code_carries_the_certificate_the_page_serves(self):
         import uvicorn
@@ -308,30 +486,68 @@ class TestStarterFingerprint(StoreBase):
         with socket.create_connection(("127.0.0.1", port), timeout=10) as raw, ctx.wrap_socket(raw) as tls:
             served = hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest()
         self.assertEqual(served, fp.replace(":", "").lower())
-        # the screen script, with the machine's tools stood in for: what it shows and what its QR code holds
-        fake, issue = os.path.join(self.tmp, "fake"), os.path.join(self.tmp, "issue", "50-kiwi.issue")
-        tools = {
-            "systemctl": 'case "$1" in show) echo inv1 ;; *) exit 0 ;; esac',
-            "journalctl": 'echo "serving /fleet/fleet.yaml on https://0.0.0.0:8743 (http://0.0.0.0:8740 sends the browser '
-                          'there). Its page\'s certificate: %s"; echo "no network here yet: the page sets one up. Its setup '
-                          'code: abcd-1234"' % fp,
-            "ip": 'echo "192.0.2.1 via 192.168.1.1 dev eth0 src 192.168.1.57 uid 0"',
-            "cryptsetup": "exit 1",
-            "podman": 'eval "url=\\${$#}"; echo "QR[$url]"',
-            "sleep": 'kill -TERM "$PPID"',
-        }
-        for name, body in tools.items():
-            write(os.path.join(fake, name), "#!/bin/bash\n%s\n" % body)
-            os.chmod(os.path.join(fake, name), 0o755)
-        script = os.path.join(self.tmp, "screen.sh")
-        write(script, starter.screen_script().replace(starter.ISSUE, issue))
-        subprocess.run(["bash", script], env=dict(os.environ, PATH=fake + os.pathsep + os.environ["PATH"]),
-                       capture_output=True, text=True, timeout=60)
-        shown = util.read_text(issue)
-        self.assertIn("QR[https://192.168.1.57/#fp=%s]" % served, shown)
-        self.assertIn("It is the right one when it begins %s" % ":".join(fp.split(":")[:8]), shown)
+        # the screen script: what it shows and what its QR code holds
+        shown, urls = run_screen(self.tmp, fp)
+        self.assertEqual(urls, ["https://192.168.1.57/#fp=%s" % b64url(served)])
+        self.assertIn("QR[https://192.168.1.57/#fp=%s]" % b64url(served), shown)
+        self.assertRegex(urls[0], r"#fp=[A-Za-z0-9_-]{43}$")                       # base64url, no padding
+        # what the Kiwi app does with it: the 32 bytes back, compared with the certificate it is served
+        fp_text = urls[0].split("#fp=", 1)[1]
+        self.assertEqual(base64.urlsafe_b64decode(fp_text + "="), bytes.fromhex(served))
+        self.assertIn("the SHA-256 fingerprint begins %s" % ":".join(fp.split(":")[:8]), shown)
         self.assertIn("Setup code: abcd-1234", shown)
-        self.assertEqual(len(re.search(r"#fp=([0-9a-f]+)\]", shown).group(1)), 64)
+
+
+class TestStarterScreen(StoreBase):
+    """The starter's screen on a console of 80 x 24 (a serial console; a VGA text screen has 25 lines): agetty
+    shows a blank line, the issue files and the login prompt, and only the last 24 lines stay. The whole QR code,
+    the address, the fingerprint and the setup code are among them; no line wraps."""
+    FP = ":".join("%02X" % b for b in hashlib.sha256(b"the page's certificate").digest())
+    ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+    def console(self, shown):
+        """The console's lines as agetty leaves them: its blank line, the issue, the login prompt."""
+        return [""] + shown.split("\n")[:-1] + ["kiwi login: "]
+
+    def test_everything_that_matters_fits_on_24_lines(self):
+        from kiwiserver import qr
+        hexed = self.FP.replace(":", "").lower()
+        for address in ("192.168.100.200", "10.0.0.5"):
+            for encrypted in (True, False):
+                with self.subTest(address=address, encrypted=encrypted):
+                    tmp = os.path.join(self.tmp, "%s-%s" % (address, encrypted))
+                    shown, urls = run_screen(tmp, self.FP, address, encrypted, qr_code=True)
+                    url = "https://%s/#fp=%s" % (address, b64url(hexed))
+                    self.assertEqual(urls, [url])
+                    block = qr.text_blocks(url).split("\n")
+                    self.assertEqual(len(block), 19)                                    # version 4: 33 modules + the border
+                    lines = self.console(shown)
+                    at = lines.index(block[0])
+                    self.assertEqual(lines[at:at + len(block)], block)                  # the real QR code, whole
+                    last = lines[-24:]
+                    self.assertIn(block[0], last)                                       # its top row is still on the screen
+                    self.assertEqual(len(lines) - at, 24, lines[at:])                   # the QR code to the prompt: 24 lines
+                    after = "\n".join(lines[at + len(block):])
+                    self.assertIn("Scan with the Kiwi app, or open https://kiwi.local or https://%s\n" % address, after)
+                    self.assertIn("the SHA-256 fingerprint begins %s\n" % ":".join(self.FP.split(":")[:8]), after)
+                    self.assertIn("Setup code: abcd-1234\n", after)
+                    for line in lines:
+                        self.assertLess(len(self.ANSI.sub("", line)), 80, line)         # none wraps on 80 columns
+        # the longest address there is still makes a QR code of version 4 (19 lines); 64 hex digits made it 5 (21)
+        self.assertEqual(qr.version_for(len("https://255.255.255.255/#fp=" + b64url(hexed))), 4)
+        self.assertEqual(qr.version_for(len("https://10.0.0.5/#fp=" + hexed)), 5)
+
+    def test_without_an_address_a_code_or_a_fingerprint_no_line_wraps(self):
+        for case, fp, address, code, urls_made, says in (
+                ("no address", self.FP, "", "abcd-1234", [], "is the network cable in?"),
+                ("no code", self.FP, "192.168.100.200", "", [], "on a phone or computer in this home network."),
+                ("no fingerprint", "", "192.168.100.200", "abcd-1234", ["https://192.168.100.200/"], "Setup code: abcd-1234")):
+            with self.subTest(case):
+                shown, urls = run_screen(os.path.join(self.tmp, case.replace(" ", "-")), fp, address, code=code)
+                self.assertEqual(urls, urls_made)
+                self.assertIn(says, shown)
+                for line in shown.split("\n"):
+                    self.assertLess(len(self.ANSI.sub("", line)), 80, line)
 
 
 if __name__ == "__main__":

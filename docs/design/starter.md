@@ -130,13 +130,16 @@ it runs on:
 The Kiwi app can start a network from the phone with no browser in between. Its path:
 
 1. **Scan the QR code on the machine's screen.** It holds
-   `https://<address>/#fp=<64 hex digits>`: the SHA-256 fingerprint of the page's own
-   certificate, all of it. The part after `#` never leaves the phone. The app connects to
-   the address and accepts exactly that certificate and no other, so nobody else on the home
-   network can pose as the machine. The screen shows the first 8 pairs of the same
-   fingerprint for a person who compares it in a browser. Both come from the line
-   `Its page's certificate:` that `serve --https` writes when it makes the certificate at
-   each start, from the certificate file the page then serves.
+   `https://<address>/#fp=<43 characters>`: the SHA-256 fingerprint of the page's own
+   certificate, all 32 bytes of it, in base64url without padding (RFC 4648, section 5). The
+   part after `#` never leaves the phone. The app connects to the address and accepts exactly
+   that certificate and no other, so nobody else on the home network can pose as the machine.
+   The screen shows the first 8 pairs of the same fingerprint for a person who compares it in
+   a browser. Both come from the line `Its page's certificate:` that `serve --https` writes
+   when it makes the certificate at each start, from the certificate file the page then
+   serves. Base64url keeps the QR code at version 4 (19 lines), so on a console of 80 x 24
+   the QR code, the address, the fingerprint and the setup code are the last lines above the
+   login prompt; only the title and the disk's encryption scroll away.
 2. **Ask the questions natively.** `GET /api/setup` gives the page's questions, with their
    defaults, conditions (`when`) and help, and whether the setup code is accepted right now.
 3. **A rented master at netcup**: `POST /api/setup/hoster` with the setup code gives a sign-in

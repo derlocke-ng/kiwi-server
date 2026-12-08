@@ -321,7 +321,8 @@ class Control:
         self._arming = threading.Lock()       # see arm_auto
         self._join = None                     # the join code that is out, if one is
         self._setup_code = None               # the first run's code, while there is no network here yet
-        self._joined = ""                     # a starter: the network whose control node is taking it in
+        self._joined = ""                     # a starter: the network whose control node took it in
+        self._joining = ""                    # ... and the one taking it in right now (its slow SSH step)
         self._hoster = {}                     # the first run: a sign-in at a hoster, by its handle (hoster_start)
         self._tokens = {}                     # token -> (controller, expires): who may sync
         self._accounts_kept = {}              # the Accounts page's reads: argv -> (until, answer); "down" -> (until, error)
@@ -405,23 +406,41 @@ class Control:
     # authorized keys, through the starter key, and this machine's own host keys go back, so that
     # the control node knows it is talking to this machine and no other.
     def joined(self):
-        return self._joined
+        """The network whose control node took this starter in, or is taking it in right now: no first
+        run here then (first_run, restore_run, the API's first_run_closed)."""
+        return self._joined or self._joining
 
     def join_as_starter(self, nonce, mac, key, network, address="?"):
         """This starter is taken into a network: (its SSH host keys, its hostname, and the proof that
-        this machine, which shows the code, sent them). Once. The code never travels: `mac` proves it."""
-        from .cli import STARTER_KEY
-        if os.environ.get("KIWI_STARTER") != "1" or not self.fresh():
-            raise KiwiError("this machine is no starter waiting to be set up")
-        if self._joined:
-            raise KiwiError("this machine is being taken into %s already" % self._joined)
+        this machine, which shows the code, sent them). Once. The code never travels: `mac` proves it.
+        Checked and marked under the lock, as first_run is: a first run that starts during the slow SSH
+        step is refused, and one that runs already finishes first (then this machine is no starter)."""
         nonce, key, network_raw = str(nonce or ""), (key or "").strip(), str(network or "")
-        if not re.match(r"^[0-9a-f]{32}$", nonce) or not self.setup_code_ok(
-                None, address, mac=(("kiwi-join-1", nonce, network_raw, key), mac)):
-            raise KiwiError("that is not the code on this machine's screen")
-        if "\n" in key or not re.match(r"^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/]+={0,2}( [^\s]{0,80})?$", key):
-            raise KiwiError("that is not a public SSH key")
-        network = re.sub(r"[^A-Za-z0-9 ._-]", "", network_raw)[:60] or "a network"
+        with self.lock:
+            if os.environ.get("KIWI_STARTER") != "1" or not self.fresh():
+                raise KiwiError("this machine is no starter waiting to be set up")
+            if self.joined():
+                raise KiwiError("this machine is being taken into %s already" % self.joined())
+            if not re.match(r"^[0-9a-f]{32}$", nonce) or not self.setup_code_ok(
+                    None, address, mac=(("kiwi-join-1", nonce, network_raw, key), mac)):
+                raise KiwiError("that is not the code on this machine's screen")
+            if "\n" in key or not re.match(r"^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/]+={0,2}( [^\s]{0,80})?$", key):
+                raise KiwiError("that is not a public SSH key")
+            network = re.sub(r"[^A-Za-z0-9 ._-]", "", network_raw)[:60] or "a network"
+            self._joining = network
+        try:
+            host_keys, hostname = self._starter_key_in(key)
+            proof = join_mac(self.setup_code(), "kiwi-join-2", nonce, "\n".join(host_keys), hostname)
+            self._joined, self._setup_code = network, None        # the code worked once: no first run here any more
+        finally:
+            self._joining = ""                                    # taken in, or free for a first run again
+        self.audit("starter", "taken in by %s" % network, address=address)
+        return {"host_keys": host_keys, "hostname": hostname, "mac": proof}
+
+    def _starter_key_in(self, key):
+        """The slow step of join_as_starter: `key` into the admin user's authorized keys, through the
+        starter key. ([this machine's SSH host keys], its hostname)."""
+        from .cli import STARTER_KEY
         script = ('read -r k; h=/home/core/.ssh; grep -qxF "$k" "$h/authorized_keys" 2>/dev/null '
                   '|| printf "%s\\n" "$k" >> "$h/authorized_keys"; cat /etc/ssh/ssh_host_*_key.pub; hostname')
         try:
@@ -435,12 +454,7 @@ class Control:
         keys = [x for x in lines if re.match(r"^(ssh-ed25519|ecdsa-sha2-nistp\d+|ssh-rsa) ", x)]
         if r.returncode != 0 or not keys:
             raise KiwiError("this machine could not let the key in: %s" % (r.stderr.strip()[-200:] or "no answer"))
-        host_keys = [" ".join(k.split()[:2]) for k in keys]
-        hostname = lines[-1] if lines[-1] not in keys else ""
-        proof = join_mac(self.setup_code(), "kiwi-join-2", nonce, "\n".join(host_keys), hostname)
-        self._joined, self._setup_code = network, None        # the code worked once: no first run here any more
-        self.audit("starter", "taken in by %s" % network, address=address)
-        return {"host_keys": host_keys, "hostname": hostname, "mac": proof}
+        return [" ".join(k.split()[:2]) for k in keys], (lines[-1] if lines[-1] not in keys else "")
 
     def take_in(self, address, code, preset, name="", user="admin", ask=None, gateway="", modules=None):
         """A machine that runs the starter stick and waits on the home network: told the network's
@@ -522,8 +536,8 @@ class Control:
         with self.lock:
             if not self.fresh():
                 raise KiwiError("this machine has a network already")
-            if self._joined:
-                raise KiwiError("this machine is being taken into %s" % self._joined)
+            if self.joined():                   # (marked before its slow step: join_as_starter)
+                raise KiwiError("this machine is being taken into %s" % self.joined())
             if not self.setup_code_ok(code, address):
                 raise KiwiError("that is not the setup code")
             password = (password or "").strip()
@@ -573,9 +587,15 @@ class Control:
             self._setup_code = None
             self._hoster = {}
             shutil.rmtree(os.path.join(self.run, "hoster"), ignore_errors=True)
-        self.audit("admin", "first run: the network was made on this machine's page%s"
-                   % (", with %s as its controller" % controller[0] if controller is not None else ""), address=address)
-        return recovery, self.login(password, address)
+        # the network is made: whatever fails now, the recovery key goes back (it is shown only this once)
+        session = None
+        try:
+            self.audit("admin", "first run: the network was made on this machine's page%s"
+                       % (", with %s as its controller" % controller[0] if controller is not None else ""), address=address)
+            session = self.login(password, address)
+        except Exception as e:      # noqa: BLE001 - a full disk, say: logging in on the page works later
+            util.warn("first run: the network is made, but %s" % e)
+        return recovery, session
 
     def first_network(self):
         """What a controller needs of the network the first run made: {domain, control_url, ca}. `control_url`:
@@ -607,6 +627,8 @@ class Control:
         with self.lock:
             if not self.fresh():
                 raise KiwiError("this machine has a network already")
+            if self.joined():
+                raise KiwiError("this machine is being taken into %s" % self.joined())
             if not self.setup_code_ok(code, address):
                 raise KiwiError("that is not the setup code")
             password = (password or "").strip()

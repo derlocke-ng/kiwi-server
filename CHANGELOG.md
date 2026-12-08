@@ -5,7 +5,7 @@
 - **Start a network from the Kiwi app** (docs/control.md, From the Kiwi app; docs/design/starter.md). A machine
   that waits for its first run answers `GET /api/setup` with the page's questions (`steps`, `found`, `free`,
   `this_machine`, `code_state`) and `POST /api/setup` `{code, answers, password, controller: {name, key}, hoster}`
-  with `{recovery_key, token, network: {domain, control_url, ca}}`. The page and the API share one code path; the
+  with `{recovery_key, token, network: {domain, control_url, ca}, error}`. The page and the API share one code path; the
   phone's controller key becomes the secret store's first controller, so the phone manages the network at once.
   The store's keys are classic unless the answers choose hybrid keys (`store_keys: combined`), and a controller key
   of the other kind is refused before anything is made. Wrong answers give 400 with `wrong: {field: why}`; wrong
@@ -14,9 +14,18 @@
 - **The hosting provider's sign-in for the app**: `POST /api/setup/hoster` `{code, hoster}` gives `{handle, url,
   user_code}`, and `GET /api/setup/hoster/{handle}` gives `{state, servers: [{id, name, address}]}`, the same
   sign-in as the page's *Sign in and pick it*. The page's own sign-in now also knows the code netcup shows.
-- **The starter's QR code carries the page certificate's whole fingerprint**: `https://ADDR/#fp=<64 hex>`, so the
-  Kiwi app trusts exactly that certificate. The fingerprint is now worked out from the certificate file the page
-  serves (a test compares it with the certificate a connection gets).
+- **The starter's QR code carries the page certificate's whole fingerprint**: `https://ADDR/#fp=<43 characters>`, the
+  SHA-256's 32 bytes in base64url without padding, so the Kiwi app trusts exactly that certificate. The fingerprint
+  is now worked out from the certificate file the page serves (a test compares it with the certificate a connection
+  gets). The QR code stays at version 4, and the address, the fingerprint and the setup code come after it, right
+  above the login prompt: all of it fits on a console of 80 x 24, and no line wraps.
+- **The first run keeps its recovery key and is alone** (review of the above): once the network is made,
+  `POST /api/setup` always answers 200 with `recovery_key`; a token or network details that fail are `null`, and
+  `error` says to log in on the control page with the password. `GET /api/setup/hoster/{handle}` gives 409 after
+  the first run and while the machine is adopted, as the other setup routes and the docs say. When another
+  network's control node adopts the machine (`/api/join-me`), that is marked under the lock before its SSH step: a
+  first run or a restore from a copy that starts meanwhile is refused, one under way finishes first, and an
+  adoption that fails clears the mark.
 - **A new network has its CA certificate at once**: the first-run setup makes the network's CA as the first apply
   would (same folder, days and name constraints), so `GET /api/ca` answers right away. Without openssl the first
   apply makes it, as before.

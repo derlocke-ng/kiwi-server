@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.337.2 — combined keys for a secret store are an option, not the default
 
 - **Combined keys for a secret store are an option, not the default.** 2.337.0 made every new store's keys
   post-quantum when age allowed it. A new store is classic (X25519) again; combined keys (classic and

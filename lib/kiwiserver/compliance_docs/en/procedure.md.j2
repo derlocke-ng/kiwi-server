@@ -1,0 +1,92 @@
+{% import "words.j2" as w %}
+{% set by = f.by %}
+# Verfahrensdokumentation: an outline (GoBD Rz. 151 ff.)
+
+{{ w.draft(f) }}
+
+The GoBD ask a company to describe how its tax-relevant documents are received, kept and
+found again. This outline holds what the network knows about the parts where such documents
+commonly are. The rest is for the company and its tax advisor.
+
+{% if not f.tax %}
+This network has no part where tax-relevant documents commonly are (Paperless, Nextcloud,
+OpenCloud, BTCPay). Where it keeps such documents all the same: {{ w.BLANK }}
+{% endif %}
+
+## 1. General description
+
+| | |
+|---|---|
+| Company, and who is responsible for this documentation | {{ w.BLANK }} |
+| Which documents are kept here (invoices, contracts, letters …) | {{ w.BLANK }} |
+| How long each kind is kept (§ 147 AO: books 10 years, vouchers 8 years, letters 6 years) | {{ w.BLANK }} |
+
+{% if f.tax %}
+| Part | Machine | Site | System | Disk encrypted |
+|---|---|---|---|---|
+{% for a in f.tax %}
+| {{ w.DATA[a.part].name }} | {{ a.machine }} | {{ w.site(a.site) }} | {{ w.SYSTEM.get(by[a.machine].system, by[a.machine].system) }} | {{ w.DISK[by[a.machine].disk] }} |
+{% endfor %}
+{% endif %}
+
+## 2. User documentation
+
+{% for a in f.tax %}
+{% if a.part == "paperless" %}
+- **{{ w.DATA[a.part].name }} on {{ a.machine }}:** documents come in scanned or as files in its consume
+  folder. It reads their text (OCR, language `{{ a.ocr }}`) and files them with correspondent,
+  type and tags.
+{% elif a.part in ("cloud", "opencloud") %}
+- **{{ w.DATA[a.part].name }} on {{ a.machine }}:** people upload files themselves, from the
+  browser or from a sync app.
+{% elif a.part == "btcpay" %}
+- **{{ w.DATA[a.part].name }} on {{ a.machine }}:** invoices and payments are made by the shop.
+{% endif %}
+{% endfor %}
+- Logins: {{ ("one account per person (Kanidm); the parts " ~ f.signed_in|names("and") ~ " sign people in with it") if f.accounts and f.signed_in else "each part keeps its own accounts" }}.
+- Who may add, change and delete documents: {{ w.BLANK }}
+- Scanning paper and destroying it afterwards (GoBD Rz. 136 ff.): how, who checks: {{ w.BLANK }}
+
+## 3. Technical system documentation
+
+- The machines and their parts: {{ files.lists }}. Encryption: {{ files.crypto }}.
+- kiwi-server {{ f.version }} writes the machines' systems and parts. The parts run as
+  containers whose images are pinned by version.
+- The versions in use on the day this is signed: {{ w.BLANK }}
+- Interfaces to other software (accounting, export): {{ w.BLANK }}
+
+## 4. Operating documentation
+
+- Backups: {{ files.backup }}. They are not an archive (see there).
+- Updates: {{ files.tom }}, section 8.
+- Access for running the network: {{ files.tom }}, section 3.
+
+## 5. Internal control system (Rz. 100 ff.)
+
+| Control | How |
+|---|---|
+| Who checks that documents are complete and on time | {{ w.BLANK }} |
+| Who may change settings of the parts above | {{ w.BLANK }} |
+| How changes are recorded | {{ w.BLANK }} |
+
+## 6. Known gaps (Rz. 58, 107–111, 134)
+
+{% if f.tax|selectattr("part", "equalto", "paperless")|list %}
+- **Paperless:** a person with the right to it can change and delete documents. An archive
+  role that alone may delete, with a trash that is kept, is planned (an archive mode).
+{% endif %}
+{% if f.tax|selectattr("part", "equalto", "cloud")|list %}
+- **Nextcloud:** old versions are dropped when space runs low (versions on "auto"), its own
+  audit log (`admin_audit`) is off, and end-to-end encryption is on by default. The tax
+  office must be able to read the documents. A preset for companies is planned.
+{% endif %}
+- **No archive that cannot be changed.** The backups keep months, not years, and the copy at
+  another place is pruned the same way. Write-once storage for it is planned.
+
+## 7. Access for the tax office (Rz. 158 ff.)
+
+| Kind of access | How it is given |
+|---|---|
+| Direct access (Z1): the auditor reads in the system | {{ w.BLANK }} |
+| Indirect access (Z2): someone searches for the auditor | {{ w.BLANK }} |
+| Data on a medium (Z3), readable and unencrypted | {{ w.BLANK }} |

@@ -6,6 +6,7 @@ The computer that renders fetches them into the fleet's secrets (secrets/riseup/
 sealed with the other keys) and renews the certificate when fewer than RENEW_DAYS are left; the
 machine gets it as a custom OpenVPN config. A gateway that does not answer is skipped.
 """
+import contextlib
 import json
 import os
 import re
@@ -22,6 +23,18 @@ API = "https://api.black.riseup.net/3"
 CA = "https://black.riseup.net/ca.crt"
 RENEW_DAYS = 10         # the weekly update applies at least once before it runs out
 _done = {}              # path -> what was said, once per run
+_offline = []           # inside offline(): settle fetches and renews nothing
+
+
+@contextlib.contextmanager
+def offline():
+    """Within it, settle gives the block its custom OpenVPN config as the fleet holds it and never
+    asks Riseup: for what only describes the network (compliance.py) and must not touch it."""
+    _offline.append(1)
+    try:
+        yield
+    finally:
+        _offline.pop()
 
 
 def path_for(host):
@@ -142,7 +155,8 @@ def settle(host):
     if str(vc.get("vpn_type") or "openvpn") != "openvpn":
         raise KiwiError("%s: vpn-client: Riseup is reached over OpenVPN only (vpn_type openvpn)" % host.name)
     rel = path_for(host)
-    ensure(host.secrets.resolve_path(rel), location)
+    if not _offline:
+        ensure(host.secrets.resolve_path(rel), location)
     vc.update(vpn_provider="custom", vpn_type="openvpn", openvpn_config=rel)
     raw = dict(raw)
     raw["vpn-client"] = vc

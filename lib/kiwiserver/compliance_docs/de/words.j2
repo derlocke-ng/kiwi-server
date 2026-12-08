@@ -1,0 +1,104 @@
+{#- Die Wörter, die alle deutschen Dokumente teilen. Eine Lücke ist _[auszufüllen]_, eine offene
+    Entscheidung _[festzulegen]_: beides lässt sich leicht suchen. -#}
+{% set BLANK = "_[auszufüllen]_" %}
+{% set OPEN = "_[festzulegen]_" %}
+{% set KIND = {"master": "Master", "node": "Node", "bare": "Maschine ohne Teile"} %}
+{% set SYSTEM = {"ucore": "uCore (Fedora CoreOS)", "coreos": "Fedora CoreOS", "debian": "Debian", "armbian": "Armbian",
+                 "coreos-ram": "Fedora CoreOS, im Arbeitsspeicher"} %}
+{% set DISK = {"encrypted": "ja (LUKS2)", "ram": "nichts liegt auf einer Festplatte (läuft im Arbeitsspeicher)",
+               "accepted": "nein, von einer Person akzeptiert", "plain": "nein"} %}
+{% set UPDATES = {"ucore": "rpm-ostree legt das neue Image bereit; es startet mit dem nächsten Neustart im Wartungsfenster",
+                  "coreos": "Zincati holt Updates und legt sie bereit; Neustart nur im Wartungsfenster",
+                  "debian": "unattended-upgrades", "armbian": "unattended-upgrades",
+                  "coreos-ram": "ein neues Image mit neuen Installationsmedien; jeder Start beginnt mit dem Image"} %}
+{% set DAYS = {"Mon": "Mo", "Tue": "Di", "Wed": "Mi", "Thu": "Do", "Fri": "Fr", "Sat": "Sa", "Sun": "So"} %}
+{% set DATA = {
+  "accounts": {"name": "Konten (Kanidm)", "purpose": "ein Login für die Dienste des Netzwerks",
+               "who": "Personen mit einem Konto im Netzwerk; Personen, die eines beantragen",
+               "data": "Name, Benutzername, E-Mail-Adresse, Passwort-Hash, Passkeys und Schlüssel für den zweiten Faktor, Gruppenmitgliedschaften, Anträge auf ein Konto und Einladungscodes"},
+  "cloud": {"name": "Dateien (Nextcloud)", "purpose": "Dateien, Kontakte und Kalender ablegen und teilen",
+            "who": "Die Benutzer; Personen, die in den Dateien genannt sind oder sie teilen",
+            "data": "Dateien und ihre Versionen, Kontakte, Kalender, Freigaben, die Aktivitätsliste; Chats und Anrufe, wenn Talk an ist; Anmeldungen"},
+  "opencloud": {"name": "Dateien (OpenCloud)", "purpose": "Dateien ablegen und teilen",
+                "who": "Die Benutzer; Personen, die in den Dateien genannt sind oder sie teilen", "data": "Dateien, Freigaben, Benutzerkonten"},
+  "paperless": {"name": "Dokumente (Paperless)", "purpose": "Briefe, Rechnungen und Verträge ablegen",
+                "who": "Die Benutzer; Absender und Empfänger der Dokumente (Kunden, Lieferanten, Behörden)",
+                "data": "Gescannte Dokumente und ihr Text (OCR), Korrespondenten, Tags, Dokumenttypen, Benutzerkonten"},
+  "immich": {"name": "Fotos (Immich)", "purpose": "Fotos und Videos ablegen und teilen",
+             "who": "Die Benutzer; Personen auf den Fotos", "data": "Fotos und Videos mit Zeit und Ort (GPS), Alben, Freigaben"},
+  "xmpp": {"name": "Jabber (XMPP)", "purpose": "Chat", "who": "Die Benutzer und die Personen, mit denen sie schreiben",
+           "data": "Konten, Kontakte, Nachrichten, Gruppenräume, gesendete Dateien, wann Personen online sind"},
+  "vault": {"name": "Passwörter (Vaultwarden)", "purpose": "Passwörter verwahren", "who": "Die Benutzer",
+            "data": "Konten und E-Mail-Adressen; die Tresore (Passwörter, Notizen), verschlüsselt auf dem Gerät der Person, sodass der Server sie nicht lesen kann"},
+  "git": {"name": "Git (Forgejo)", "purpose": "Code und seine Geschichte", "who": "Die Benutzer und Mitwirkenden",
+          "data": "Konten, E-Mail-Adressen, Repositories, Issues, Commits mit Namen und E-Mail-Adressen"},
+  "firefox-sync": {"name": "Firefox Sync", "purpose": "dieselben Browserdaten auf mehreren Geräten", "who": "Die Benutzer",
+                   "data": "Lesezeichen, offene Tabs, Verlauf und Passwörter von Firefox, im Browser verschlüsselt"},
+  "authenticator": {"name": "Authenticator (2FAuth)", "purpose": "Codes für Logins mit zweitem Faktor", "who": "Die Benutzer",
+                    "data": "Die Geheimnisse ihrer Logins mit zweitem Faktor und die Konten, zu denen sie gehören"},
+  "paste": {"name": "Pastebin (PrivateBin)", "purpose": "Texte und Dateien per Link weitergeben", "who": "Personen, die etwas einstellen",
+            "data": "Texte und Dateien, im Browser verschlüsselt: der Server speichert, was er nicht lesen kann"},
+  "nostr-relay": {"name": "Relay (nostr)", "purpose": "die Ereignisse eines Hubs", "who": "Personen, die etwas veröffentlichen",
+                  "data": "Signierte Ereignisse: öffentliche Schlüssel, Beiträge, Zeiten"},
+  "btcpay": {"name": "Zahlungen (BTCPay)", "purpose": "Zahlungen annehmen", "who": "Kunden; die Mitarbeiter des Shops",
+             "data": "Rechnungen, Zahlungen, was ein Shop von seinen Käufern erfragt, Bitcoin-Adressen und Transaktionen"},
+  "vpn": {"name": "VPN und Namensauflösung", "signin": "ein Schlüssel je Gerät (WireGuard)", "purpose": "das VPN, über das Geräte die Dienste und das Internet erreichen",
+          "who": "Personen mit einem Gerät im VPN", "data": "Gerätenamen und Schlüssel, die Adresse, von der aus sich jedes Gerät verbindet, die Namen, die jedes Gerät abfragt (Pi-hole)"},
+  "control": {"name": "Kontrollseite", "signin": "das Passwort der Kontrollseite; jeder Computer, der das Netzwerk verwaltet, hat einen eigenen Schlüssel", "purpose": "den Betrieb des Netzwerks", "who": "Personen, die das Netzwerk verwalten",
+              "data": "Anmeldungen, das Audit-Log (was wann getan wurde), die Berichte der Maschinen, die Liste der Geräte"},
+} %}
+{% set PROCESSOR = {
+  "hoster": "Betreibt den Server des Masters %s. Alles, was über den Master läuft, läuft über seine Hardware.",
+  "exit": "Leitet den Verkehr des Netzwerks für %s ins Internet (der Ausgang). Er sieht, wohin der Verkehr geht, nicht welches Gerät im Netzwerk ihn geschickt hat. Manche Anbieter sehen sich als Verantwortliche, nicht als Auftragsverarbeiter: eine Frage für Ihre Rechtsberatung.",
+  "resolver": "Beantwortet die Namensabfragen des Netzwerks (DNS over TLS) für %s, über den Ausgang.",
+  "offsite": "Bewahrt an einem anderen Ort eine Kopie der Sicherungen auf, die %s hält. Sie werden verschlüsselt, bevor sie gehen: er hat nichts, was er lesen könnte.",
+  "acme": "Signiert die Zertifikate der öffentlichen Namen auf %s und erfährt so diese Namen.",
+  "notify": "Erhält die Meldungen des Netzwerks%s, wenn etwas nicht stimmt: Namen von Maschinen und Diensten.",
+} %}
+
+{% macro draft(f) -%}
+> **Entwurf.** Geschrieben von kiwi-server {{ f.version }} am {{ f.date }} aus der Fleet-Datei des Netzwerks.
+> Er ist keine Rechtsberatung und nicht vollständig. Ihr Datenschutzbeauftragter, Ihre Steuerberatung oder
+> Ihr IT-Sicherheitsbeauftragter prüft ihn und füllt die Lücken aus, markiert mit {{ BLANK }}. Offene
+> Entscheidungen sind mit {{ OPEN }} markiert.
+{%- endmacro %}
+
+{% macro kind(m) -%}
+{{ ("Standby für " ~ m.standby_of) if m.kind == "standby" else KIND.get(m.kind, m.kind) }}
+{%- endmacro %}
+
+{% macro site(s) -%}
+{{ "bei einem Hoster" if s == "hoster" else s }}
+{%- endmacro %}
+
+{% macro where(m) -%}
+{{ "bei einem Hoster" ~ (" (" ~ m.provider ~ ")" if m.provider else "") if m.site == "hoster" else "Standort " ~ m.site }}
+{%- endmacro %}
+
+{% macro opens(m) -%}
+{% if m.disk == "ram" %}nichts zu öffnen{% elif m.disk != "encrypted" %}keine Verschlüsselung{% elif m.opens == "by-a-person" %}eine Person, mit dem LUKS-Passwort (automatisches Entsperren aus){% elif m.rings %}{{ m.rings }} Ring{{ "e" if m.rings > 1 }} (Tang) von selbst, sonst das LUKS-Passwort{% if m.leash %}; sperrt sich selbst, wenn die Maschine fortgetragen wird (Leine){% endif %}{% else %}das LUKS-Passwort{% endif %}
+{%- endmacro %}
+
+{% macro disks(m) -%}
+{% for d in m.data_disks %}{{ d.at }}: {{ {"encrypted": "verschlüsselt", "plain": "unverschlüsselt, so gewählt", "as-found": "übernommen, wie sie war"}[d.state] }}{{ "; " if not loop.last }}{% else %}keine{% endfor %}
+{%- endmacro %}
+
+{% macro reach(g) -%}
+{% for r in g.reach %}{{ {"all": "alles im Netzwerk", "nodes": "jeden Node", "apps": "die Webseiten jedes Nodes", "@address": "eine Adresse", "@range": "einen Adressbereich"}.get(r, r) }}{{ ", " if not loop.last }}{% else %}nichts{% endfor %}
+{%- endmacro %}
+
+{% macro window(m) -%}
+{% if not m.updates.enabled %}keine automatischen Neustarts{% else %}{% for d in m.updates.days %}{{ DAYS.get(d, d) }}{{ ", " if not loop.last }}{% endfor %} um {{ m.updates.time }}, {{ m.updates.minutes }} Minuten{% endif %}
+{%- endmacro %}
+
+{% macro kept(k, v) -%}
+{% if k == "history_days" %}Nachrichten: {{ v }} Tage auf dem Server{% elif k == "file_days" %}Gesendete Dateien: {{ v }} Tage{{ " (0: bis das Konto gelöscht wird)" if v == 0 }}{% elif k == "paste_expire" %}Jeder Eintrag so lange, wie sein Verfasser wählt; die Seite schlägt {{ v }} vor{% elif k == "keep_days" %}{{ "Ereignisse: keine Grenze gesetzt" if not v else "Ereignisse, die mehr als " ~ v ~ " Tage zurückdatiert sind, werden abgelehnt" }}{% elif k == "nextcloud_activity" %}Die Aktivitätsliste: {{ v }} Tage (Vorgabe von Nextcloud); Dateien, Versionen und Papierkorb: {{ OPEN }} (Vorgaben von Nextcloud, „auto“){% elif k == "pihole_days" %}Namensabfragen mit der Adresse des Geräts: {{ v }} Tage (Vorgabe von Pi-hole; kiwi-server setzt keine){% elif k == "audit" %}Das Audit-Log: bis jemand es löscht (es wird nicht rotiert){% endif %}
+{%- endmacro %}
+
+{% macro processor(p) -%}
+{% if p.kind == "hoster" %}{{ p.name or BLANK }}{% elif p.kind == "exit" %}{{ p.name or "Ein VPN-Server Ihrer Wahl (custom): " ~ BLANK }}{% elif p.kind == "offsite" %}{{ p.name or p.host or BLANK }}{% else %}{{ p.name }}{% endif %}
+{%- endmacro %}
+
+{% macro does(p) -%}
+{{ PROCESSOR[p.kind]|format(p.machine) if p.kind != "notify" else PROCESSOR["notify"]|format({"mail": " per E-Mail", "ntfy": " über ntfy", "webhook": " über einen Webhook", "heartbeat": " (Heartbeat)"}.get(p.how, "")) }}
+{%- endmacro %}

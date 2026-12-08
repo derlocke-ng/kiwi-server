@@ -28,7 +28,13 @@ firewall:
     # a node's public sites: what the master hands on arrives at the mesh address on 8443, from the master only
     - "{% if via and public_names %}-t nat -A PREROUTING -s {{ via }} -d {{ vpn_ip }} -p tcp --dport 8443 -j DNAT --to-destination {{ proxy_ip }}:8443{% endif %}"
 
+# nginx's log files kept for a number of days (privacy.logs_days), by a small script; without, the
+# timer keeps today's and yesterday's as it always did
+derived:
+  logs_kept: "{{ 'yes' if public_names and logs_days | int > 0 else '' }}"
+
 validate:
+  - { when: "logs_days | int < 0", error: "logs_days is a number of days, 1 or more (0: today's and yesterday's)" }
   - { when: "public and not network_mode and not via", error: "reverse-proxy.public on a node needs a master that hands its public names on: kiwi-server sets that up in a fleet with a master (via)" }
   - { when: "module_config.get('onion', {}).get('tls') and not onion_fullchain_present", error: "onion.tls needs a certificate for the .onion addresses: kiwi-server issues one from the fleet's CA (reverse-proxy.onion_fullchain, onion_privkey)" }
   - { when: "public and not public_names", error: "reverse-proxy.public: no site has a name outside the fleet's domain (hub_domain, relay_domain)" }
@@ -48,6 +54,7 @@ templates:
   acme_timer: acme.timer.j2
   logs_service: nginx-logs.service.j2
   logs_timer: nginx-logs.timer.j2
+  logs_script: nginx-logs.sh.j2
 
 outputs:
   nginx: { path: "{{ container_prefix }}-nginx/nginx.conf", mode: 0644 }
@@ -61,6 +68,7 @@ outputs:
   acme_service: { kind: host_unit, name: "{{ container_prefix }}-acme.service", when: public_names }
   logs_service: { kind: host_unit, name: "{{ container_prefix }}-nginx-logs.service", when: public_names }
   logs_timer: { kind: host_unit, name: "{{ container_prefix }}-nginx-logs.timer", when: public_names }
+  logs_script: { path: "kiwi/nginx-logs.sh", mode: 0755, when: logs_kept }
   acme_timer: { kind: host_unit, name: "{{ container_prefix }}-acme.timer", when: public_names }
 
 storage:
@@ -116,6 +124,12 @@ settings:
     label: The master that hands on
     help: "Filled in by kiwi-server on a node whose proxy is open to the internet: the master's mesh address. The node's public sites answer it on port 8443 and learn each visitor's address from it."
     default: ""
+  - key: logs_days
+    type: int
+    group: Generated
+    label: Log files kept, in days
+    help: "With public sites, nginx writes its log files to disk for fail2ban: how many days of them are kept. kiwi-server fills it in from the fleet's privacy.logs_days. 0: today's and yesterday's. (What nginx also says on its output goes to the machine's journal, which privacy.logs_days limits as well.)"
+    default: 0
   - key: onion
     type: object
     group: Generated
@@ -162,6 +176,12 @@ settings:
     label: Requests per second from one address
     help: "For sites that strangers reach (a public name, a hidden service): how many requests a second one address may send, with four times that at once for a page that loads many files. Who asks faster gets an error, and on a master with fail2ban is banned when it goes on. A hidden service's visitors all look like one address, so there the limit is three times this for the whole site. Sites of the VPN are not limited. 0: no limit."
     default: 20
+  - key: tls_profile
+    type: enum
+    options: [standard, bsi]
+    label: TLS profile
+    help: "standard: TLS 1.2 and 1.3 as OpenSSL chooses, ChaCha20 and X25519 with ML-KEM among them. bsi: as the BSI's TR-02102-2 recommends: AES-GCM only, the NIST and Brainpool curves (P-256 and P-384 also combined with ML-KEM), no PKCS#1 v1.5 signatures. A browser that pairs ML-KEM only with X25519 then uses a classical curve alone (the TR accepts that until the end of 2031); a client without AES-GCM or these curves cannot connect."
+    default: standard
   - key: public
     type: bool
     label: Open to the internet

@@ -10,6 +10,10 @@ WWW_DATA=33
 # home folder on an SELinux host, so the script reads it)
 set -a; . {{ docker_dir }}/kiwi/cloud-accounts.env; set +a
 occ() { {{ runtime }} exec --user "$WWW_DATA" nextcloud-aio-nextcloud php /var/www/html/occ "$@"; }
+# occ writes the whole config.php from what it read when it started: one writer at a time, with
+# cloud-retention.sh (the same lock)
+occ_set() { flock -w 600 /run/kn-cloud-config.lock {{ runtime }} exec --user "$WWW_DATA" nextcloud-aio-nextcloud \
+    php /var/www/html/occ "$@"; }
 # the secret reaches the container in its environment (-e NAME takes the value from here): never on
 # this host's command lines; inside, occ takes it as an option for the moment it runs
 occ_secret() { {{ runtime }} exec -e KIWI_SECRET --user "$WWW_DATA" nextcloud-aio-nextcloud sh -c \
@@ -27,7 +31,7 @@ occ app:enable user_oidc >/dev/null
 occ config:app:set --value=1 user_oidc allow_multiple_user_backends >/dev/null
 # and nobody becomes one of them by having the same name: a sign-in whose name a local user has is
 # refused instead of joined to that user (user_oidc's "soft auto provisioning", on by default)
-occ config:system:set user_oidc soft_auto_provision --type=boolean --value=false >/dev/null
+occ_set config:system:set user_oidc soft_auto_provision --type=boolean --value=false >/dev/null
 occ_secret user_oidc:provider accounts --clientid={{ accounts_client }} \
     --discoveryuri={{ accounts_issuer }}/.well-known/openid-configuration --scope="openid email profile" \
     --mapping-uid=preferred_username --mapping-display-name=name --mapping-email=email --unique-uid=0 \

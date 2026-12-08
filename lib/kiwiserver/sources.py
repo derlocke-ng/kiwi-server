@@ -103,11 +103,25 @@ def fetch(src, cache=None):
     return _modules_in(checkout(src["name"], src["url"], src["commit"], cache))
 
 
+def _dest(name, url, commit, cache=None):
+    """Where a repository at a commit is kept in the cache."""
+    key = hashlib.sha256(url.encode()).hexdigest()[:10]
+    return os.path.join(cache or cache_dir(), "%s-%s-%s" % (name, key, commit[:12]))
+
+
+def cached(src, cache=None):
+    """The folder with a source's modules as this computer has it already, or None: never fetched."""
+    if src.get("path"):
+        folder = os.path.expanduser(src["path"])
+        return _modules_in(folder) if os.path.isdir(folder) else None
+    dest = _dest(src["name"], src["url"], src["commit"], cache)
+    return _modules_in(dest) if os.path.isdir(dest) else None
+
+
 def checkout(name, url, commit, cache=None):
     """A repository at a commit, fetched into the cache once, without its history: the folder."""
     cache = cache or cache_dir()
-    key = hashlib.sha256(url.encode()).hexdigest()[:10]
-    dest = os.path.join(cache, "%s-%s-%s" % (name, key, commit[:12]))
+    dest = _dest(name, url, commit, cache)
     src = {"name": name, "url": url, "commit": commit}
     if not os.path.isdir(dest):
         os.makedirs(cache, exist_ok=True)

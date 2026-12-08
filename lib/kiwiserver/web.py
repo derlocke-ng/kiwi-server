@@ -846,7 +846,7 @@ encrypted disk and joins it at its first start: a file of about 1.3 GB.</p><butt
 <dt>Where it is</dt><dd>{{ d.site }}</dd><dt>System</dt><dd>{{ f.os or "-" }}</dd>
 <dt>Runs on the hardware of</dt><dd>{{ box_of or ("its own" if f.box else "-") }}</dd>
 <dt>VPN</dt><dd>{% if f.vpn %}{{ f.vpn | map(attribute="link") | join(", ") }}{% else %}none{% endif %}</dd>
-{% if exit_master %}<dt>Internet{{ info("Everything of it goes through the VPN: through the first master, and through the second while the first does not answer. Its agent moves it.") }}</dt><dd>through {{ exit_master }}</dd>{% endif %}
+{% if exit_master %}<dt>Internet{{ info("Everything of it goes through the VPN: through the master its group leaves by (the first master, unless the group names another), and through the other while that one does not answer. Its agent moves it.") }}</dt><dd>through {{ exit_master }}</dd>{% endif %}
 <dt>Disk</dt><dd>{% if f.crypt %}encrypted{% if f.clevis %}, opens by the network's rings{% else %}, opens with its passphrase{% endif %}{% elif f.crypt == 0 %}not encrypted{% else %}-{% endif %}</dd>
 {% set u = f.updates %}<dt>Updates</dt><dd>{{ "-" if not u else "one waits for a restart" if u == "staged" else "none waiting" if u in ("none-staged", "0") else u ~ " waiting" }}</dd>
 <dt>Its agent</dt><dd>{% if f.agent %}version {{ f.agent }}{% if not takes %} (takes no orders: a new join code renews it){% endif %}{% else %}-{% endif %}</dd>
@@ -1101,6 +1101,15 @@ name="reset:{{ f.name }}" value="1"><span>As for every machine{% if to_text(f.ty
 <button class="primary" name="then" value="apply" title="Save, then apply {{ host or "every machine" }} and every other machine the change reaches">Save &amp; apply</button></div></form>{% endif %}
 <script>(function(){var e=location.hash&&document.getElementById(location.hash.slice(1));if(e){if(e.tagName=="DETAILS")e.open=true;
 e.querySelectorAll("details").forEach(function(d){d.open=true});e.scrollIntoView();e.style.outline="2px solid var(--accent)"}})()</script>
+{% if not host %}<div class="card" id="documents" style="scroll-margin-top:64px"><h2 style="margin-top:0">Documents for audits</h2>
+<p>Drafts of what an audit asks for, written from what the network knows: the technical and organisational measures,
+the record of processing, the crypto and backup concepts, an outline of a Verfahrensdokumentation (GoBD), and the
+machines with their parts. <span class="muted">Your data protection officer, tax advisor or security officer checks
+them and fills in the blanks. They hold no password, key or address.</span></p>
+{% if documents_error %}<p class="banner bad">{{ documents_error }}</p>{% endif %}
+<form method="get" action="/settings/documents.zip"><label for="doc-lang">Language</label>
+<select id="doc-lang" name="lang" style="width:auto;display:inline-block;padding:3px 8px"><option value="de" selected>Deutsch</option>
+<option value="en">English</option></select> <button>Download</button></form></div>{% endif %}
 {% if not host %}<div class="card"><h2 style="margin-top:0">Try the messages</h2><p>Sends one test message to every place set under
 "Messages when something is wrong" (save first). <span class="muted">Real ones come when something has been wrong for a
 while, and when it is fine again. What everyone on your network sees without a login is <a href="/status">the status page</a>.</span></p>
@@ -1383,7 +1392,9 @@ name="s.{{ w.name }}.{{ m.name }}.{{ s }}" style="width:auto"{% if s in o.servic
 {% if w.kind == "group" %}<p class="muted small" style="margin:4px 0 0">A linked network by its name (kiwi2): what it opens to this network. Without it, or <em>Everything</em>, the group reaches nothing of it.</p>{% endif %}
 {% if w.kind in ("group", "lan") %}<div style="margin-top:8px">
 {% if w.kind == "group" %}<label style="display:inline"><input type="checkbox" name="peers.{{ w.name }}" style="width:auto"{% if w.peers %} checked{% endif %}> Other devices on the VPN</label>
-<label style="display:inline;margin-left:12px"><input type="checkbox" name="internet.{{ w.name }}" style="width:auto"{% if w.internet %} checked{% endif %}> The Internet through the VPN</label>{% endif %}
+<label style="display:inline;margin-left:12px"><input type="checkbox" name="internet.{{ w.name }}" style="width:auto"{% if w.internet %} checked{% endif %}> The Internet through the VPN</label>
+{% if masters|length > 1 %}<label for="x-{{ w.name }}">Internet through{{ info("The master its devices leave through to the Internet. When that master does not answer, a desktop moves to the other by itself. A phone gets a new config: scan its QR code again.") }}</label>
+<select id="x-{{ w.name }}" name="exit.{{ w.name }}">{% for m in masters %}<option value="{{ m }}"{% if m == (w.exit or masters[0]) %} selected{% endif %}>{{ m }}</option>{% endfor %}</select>{% endif %}{% endif %}
 <label style="display:inline;margin-left:12px"><input type="checkbox" name="admin.{{ w.name }}" style="width:auto"{% if w.admin %} checked{% endif %}> The admin pages</label>
 <p class="muted" style="margin:4px 0 0">Admin pages are the network's controls: this control page, Portainer, Pi-hole, the
 VPN's device page, backups. Without this tick a group does not open them, also not with "everything", unless one is
@@ -1794,6 +1805,9 @@ share is under <a href="/settings">Settings for every machine</a>. Then <em>Appl
 <dt>…bring something back that broke?</dt><dd><a href="/recovery">Recovery</a> says what happens by
 itself and what to press: for a service's data, a lost machine, the master, a lost phone or computer. It also says
 now whether you could.</dd>
+<dt>…hand an auditor the documents about the network?</dt><dd><a href="/settings#documents">Settings for every
+machine</a>, <em>Documents for audits</em>: drafts of the measures, the record of processing, the crypto and backup
+concepts, for your data protection officer or tax advisor to check and complete.</dd>
 <dt>…add a machine?</dt><dd><a href="/machines/add">Add a machine</a>, at the top of <a href="/machines">Machines</a>: what it is, how it gets its system, what it does.</dd>
 <dt id="gone" style="scroll-margin-top:64px">…get a machine back that stopped answering?</dt><dd>Check that it is on and has a
 connection. A rented server: restart it in its provider's panel. This machine can do that by itself: under
@@ -3572,7 +3586,7 @@ def make_app(control: Control):
         return Response(text, media_type="text/plain; charset=utf-8", headers={"Cache-Control": "no-store"})
 
     # ---- settings: a machine's, and the defaults every machine inherits (form.py) -----------
-    def settings_page(request, host, typed=None, wrong=None, error=None, touched=()):
+    def settings_page(request, host, typed=None, wrong=None, error=None, touched=(), documents_error=None):
         rows = {h["name"]: h for h in (control.fleet_info() or {}).get("hosts") or []}
         if host is not None and host not in rows:
             return RedirectResponse("/", status_code=303)
@@ -3586,7 +3600,7 @@ def make_app(control: Control):
                     error=error, touched=list(touched), running=running, saved=request.query_params.get("saved"),
                     only=bool(host) and request.query_params.get("only") == "set",
                     open=[g["id"] for g in groups if any(f["name"] in touched for f in g["fields"])],
-                    same="as inherited" if host else "the usual")
+                    same="as inherited" if host else "the usual", documents_error=documents_error)
 
     def settings_change(host, groups, typed, secrets, u, apply=False):
         """Values against the form's fields (form.changes): only what changed is written; with `apply`,
@@ -3668,6 +3682,21 @@ def make_app(control: Control):
     @app.post("/settings")
     async def settings_do(request: Request):
         return await settings_post(request, None)
+
+    @app.get("/settings/documents.zip")
+    def audit_documents(request: Request, lang: str = "de"):
+        """The documents for audits as a zip (compliance.py): drafts from this node's copy of the
+        fleet, with no secret in them. Made in memory, nothing kept here."""
+        u = user(request)
+        if not u:
+            return login_page()
+        try:
+            name, data = control.audit_documents(lang, u)
+        except KiwiError as e:
+            return settings_page(request, None, documents_error="Nothing was written: %s" % e)
+        name = "".join(c if c.isalnum() or c in "._-" else "_" for c in name)
+        return Response(data, media_type="application/zip", headers={
+            "Content-Disposition": 'attachment; filename="%s"' % name, "Cache-Control": "no-store"})
 
     @app.get("/hosts/{name}/disks")
     def host_disks(request: Request, name: str):
@@ -4560,7 +4589,7 @@ def make_app(control: Control):
         try:
             a = control.access()
         except KiwiError as e:
-            return page("access.html", request, "/access", who=[], machines=[], loose=[], error=str(e))
+            return page("access.html", request, "/access", who=[], machines=[], loose=[], masters=[], error=str(e))
         for w in a["who"]:          # what the ticks do not show: single ports, addresses, names of no machine
             w["extra"] = ["%s:%s" % (n, p) for n, o in w["open"]["machines"].items() for p in o["ports"]] + w["open"]["other"]
         grouped = {d for w in a["who"] for d in w["devices"]}
@@ -4569,7 +4598,8 @@ def make_app(control: Control):
             hidden = control.onion()
         except KiwiError:
             hidden = {}
-        return page("access.html", request, "/access", who=a["who"], machines=a["machines"], loose=loose, hidden=hidden, **kw)
+        return page("access.html", request, "/access", who=a["who"], machines=a["machines"], loose=loose, hidden=hidden,
+                    masters=a.get("masters") or [], **kw)
 
     @app.post("/onion")
     async def onion_do(request: Request):
@@ -4634,6 +4664,8 @@ def make_app(control: Control):
                             reach += ["%s.%s" % (s, m["name"]) for s in m["services"] if "s.%s.%s.%s" % (n, m["name"], s) in form]
                     reach += [e for e in str(form.get("p." + n, "")).split() if e not in reach]
                 changes[n] = dict({"reach": reach}, **{k: "%s.%s" % (k, n) in form for k in ("peers", "internet", "admin")})
+                if form.get("exit." + n):           # two masters in use: the one its Internet goes through
+                    changes[n]["exit"] = str(form["exit." + n])
             done = control.save_access(changes, new=str(form.get("new", "")).strip().lower(),
                                        new_lan=str(form.get("new_lan", "")).strip(),
                                        new_as=str(form.get("new_as", "nothing")), user=u)
@@ -4650,7 +4682,9 @@ def make_app(control: Control):
 
     @app.get("/api/access")
     def api_access(request: Request):
-        """Who may reach what, as the page shows it: {master, who, machines} (`access --porcelain`)."""
+        """Who may reach what, as the page shows it: {master, masters, who, machines} (`access --porcelain`).
+        `masters`: the masters in use, the network's first first; a group's `exit` is the one of them its
+        Internet goes through ("": the first)."""
         if not bearer(request) and not user(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         try:
@@ -4660,10 +4694,11 @@ def make_app(control: Control):
 
     @app.post("/api/access")
     async def api_access_do(request: Request):
-        """{who: {name: {reach, peers, internet, admin}}, new, new_as, new_lan} -> {saved: [names]}. What a
+        """{who: {name: {reach, peers, internet, admin, exit}}, new, new_as, new_lan} -> {saved: [names]}. What a
         name leaves out stays as it is; `reach` is a list (machines, services like cloud.papaya,
-        ports like papaya:22, "apps", "all"); `new` makes a group starting with `new_as` (nothing,
-        apps, all); with `new_lan` (a subnet at home) it is a group of the home network."""
+        ports like papaya:22, "apps", "all"); `exit`: with two masters in use, the one a group's Internet
+        goes through; `new` makes a group starting with `new_as` (nothing, apps, all); with `new_lan`
+        (a subnet at home) it is a group of the home network."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -4681,6 +4716,8 @@ def make_app(control: Control):
                     raise KiwiError("%s: {reach: [...], peers, internet, admin}" % name)
                 changes[name] = dict({"reach": [str(e) for e in c["reach"]] if "reach" in c else now[name]["reach"]},
                                      **{k: (c[k] is True) if k in c else bool(now[name].get(k)) for k in ("peers", "internet", "admin")})
+                if c.get("exit"):
+                    changes[name]["exit"] = str(c["exit"])
             done = await run_in_threadpool(control.save_access, changes, str(body.get("new") or "").strip().lower(),
                                            str(body.get("new_as") or "nothing"), who, str(body.get("new_lan") or "").strip())
         except KiwiError as e:

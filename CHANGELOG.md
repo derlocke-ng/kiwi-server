@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.336.0 — two masters in use; desktops installed from the page; buttons instead of commands
 
 - **A board's encrypted image is built by the network itself** (the owner, 7 Dec 2026: every image built
   in). `armbian.builder: control` builds on the control node's machine, a machine's name on that

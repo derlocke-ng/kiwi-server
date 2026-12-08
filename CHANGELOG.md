@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **"Changes not applied yet" names only what is.** A machine is listed when what the network says for it
+  (its settings and files, its data disks, its post script, what other machines give it) is another than at its
+  last apply. A newer kiwi-server alone (its library, kiwi-stack, the role's steps, the control page's image of this
+  release) is no longer a change: those machines are `newer_release` in `list --porcelain` and `/api/machines`, and
+  Home and Kiwi Server's overview say so in one quiet line with *Update network*, which brings it to them. Before,
+  every release with a new library listed every machine, and the control node's own machine was listed after every
+  network update. A machine last applied by an older release counts as before until its next apply.
+- **Certificates are renewed in the last third of their life when that is shorter than the usual window.** A Riseup
+  certificate (ten days before it runs out) or a host certificate (`tls.cert_days` of 30 or fewer) that lived fewer
+  days than that was fetched or issued anew by every render, and its machine had changes not applied yet, always.
+  A render that renews a certificate notes it (`renewed` in the network's state), and the control node applies a
+  machine whose certificate was renewed after its last apply: before, the machine kept the old one until it ran
+  out (the control node's six-hour check found the new one not due, and Riseup dates its certificates back).
 - **The Kiwi Server app asks for Apply only when something is not applied** (the owner, 8 Dec 2026: "why always
   apply?"). A machine's view has one Apply, in its Actions: suggested, with the line *Changes not applied yet* under
   its name, only when it is in the listing's changed machines, its own settings were saved after its last apply, or it runs

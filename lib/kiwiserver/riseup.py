@@ -3,8 +3,9 @@
 Riseup hands every caller an anonymous client certificate, valid for about five weeks, its CA and
 the list of its gateways (api.black.riseup.net; the steps of github.com/BarbossHack/RiseupVPN-OpenVPN).
 The computer that renders fetches them into the fleet's secrets (secrets/riseup/<machine>.ovpn,
-sealed with the other keys) and renews the certificate when fewer than RENEW_DAYS are left; the
-machine gets it as a custom OpenVPN config. A gateway that does not answer is skipped.
+sealed with the other keys) and renews the certificate when fewer than RENEW_DAYS are left, or
+only the last third of its life when that is shorter (due); the machine gets it as a custom
+OpenVPN config. A gateway that does not answer is skipped.
 """
 import contextlib
 import json
@@ -16,12 +17,13 @@ import tempfile
 import time
 import urllib.request
 
-from . import util
+from . import certs, fleetstate, util
 from .util import KiwiError
 
 API = "https://api.black.riseup.net/3"
 CA = "https://black.riseup.net/ca.crt"
 RENEW_DAYS = 10         # the weekly update applies at least once before it runs out
+clock = time.time       # (the tests' clock)
 _done = {}              # path -> what was said, once per run
 _offline = []           # inside offline(): settle fetches and renews nothing
 
@@ -47,8 +49,9 @@ def _get(url, accept):
         return r.read().decode()
 
 
-def days_left(text):
-    """Days until the client certificate in an .ovpn's text runs out; None without one."""
+def lifetime(text):
+    """(not before, not after) of the client certificate in an .ovpn's text, in seconds since the
+    epoch; None without one."""
     m = re.search(r"<cert>\s*(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)", text or "", re.S)
     if not m:
         return None
@@ -56,10 +59,24 @@ def days_left(text):
         f.write(m.group(1) + "\n")
         f.flush()
         try:
-            end = ssl.cert_time_to_seconds(ssl._ssl._test_decode_cert(f.name)["notAfter"])
+            got = ssl._ssl._test_decode_cert(f.name)
+            return ssl.cert_time_to_seconds(got["notBefore"]), ssl.cert_time_to_seconds(got["notAfter"])
         except (ssl.SSLError, KeyError, ValueError):
             return None
-    return (end - time.time()) / 86400
+
+
+def days_left(text):
+    """Days until the client certificate in an .ovpn's text runs out; None without one."""
+    life = lifetime(text)
+    return None if life is None else (life[1] - clock()) / 86400
+
+
+def due(text):
+    """True when the certificate in an .ovpn's text is to be renewed: there is none, or fewer than
+    RENEW_DAYS are left, and never before the last third of its life. One that lived fewer than
+    RENEW_DAYS was renewed by every render, and its machine always had changes not applied yet."""
+    life = lifetime(text)
+    return life is None or life[1] - clock() < certs.renew_window(life[0], life[1], RENEW_DAYS)
 
 
 def _answers(ip, port):
@@ -115,23 +132,25 @@ def fetch(location="", proto="tcp", get=_get, answers=_answers):
     return config_text(key.group(0), cert.group(0), ca, remote, proto), remote
 
 
-def ensure(full, location="", proto="tcp", get=_get, answers=_answers):
-    """The .ovpn at `full` there and good for RENEW_DAYS more, fetched or renewed when not. Riseup
-    unreachable with an old one still good: it stays, with a warning."""
+def ensure(full, location="", proto="tcp", get=None, answers=None):
+    """The .ovpn at `full` there and not due, fetched or renewed when it is. Riseup unreachable with
+    an old one still good: it stays, with a warning. What this call did ("kept", "stale", "new"),
+    None when it was done once in this run already."""
     if full in _done:
-        return
+        return None
+    get, answers = get or _get, answers or _answers
     old = util.read_text(full) if os.path.isfile(full) else ""
     left = days_left(old)
-    if left is not None and left >= RENEW_DAYS:
+    if left is not None and not due(old):
         _done[full] = "kept"
-        return
+        return "kept"
     try:
         text, remote = fetch(location, proto, get, answers)
     except KiwiError as e:
         if left is not None and left > 0:
             util.warn("%s; the certificate in %s stays, %d days left" % (e, os.path.basename(full), left))
             _done[full] = "stale"
-            return
+            return "stale"
         raise
     os.makedirs(os.path.dirname(full), mode=0o700, exist_ok=True)
     fd = os.open(full + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -141,6 +160,7 @@ def ensure(full, location="", proto="tcp", get=_get, answers=_answers):
     util.say("riseup: %s %s, gateway %s (%s)" % ("a new certificate in" if old else "a certificate in",
                                                   os.path.basename(full), remote[2], remote[3]))
     _done[full] = "new"
+    return "new"
 
 
 def settle(host):
@@ -155,8 +175,14 @@ def settle(host):
     if str(vc.get("vpn_type") or "openvpn") != "openvpn":
         raise KiwiError("%s: vpn-client: Riseup is reached over OpenVPN only (vpn_type openvpn)" % host.name)
     rel = path_for(host)
-    if not _offline:
-        ensure(host.secrets.resolve_path(rel), location)
+    if not _offline and ensure(host.secrets.resolve_path(rel), location) == "new":
+        # noted: the machine has it only from an apply, which the control node then starts (riseup_due)
+        fleet_dir = getattr(getattr(host, "fleet", None), "dir", None)
+        if fleet_dir:
+            try:
+                fleetstate.note_renewed(fleet_dir, host.name, clock())
+            except OSError as e:
+                util.warn("riseup: the new certificate of %s was not noted: %s" % (host.name, e))
     vc.update(vpn_provider="custom", vpn_type="openvpn", openvpn_config=rel)
     raw = dict(raw)
     raw["vpn-client"] = vc

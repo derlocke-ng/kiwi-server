@@ -1403,14 +1403,14 @@ def line(r):
     if way == "in RAM":
         return "Runs in memory: nothing to unlock"
     if not r["rings"]:
-        return "Unlocked by you: Unlock, or its key at boot"
+        return "Unlocked by you: Unlock disk, or its LUKS password at boot"
     if not r.get("auto", True):
-        return "Unlocked by you (auto-unlock off): Unlock, or its key at boot"
+        return "Unlocked by you (automated unlocking off): Unlock disk, or its LUKS password at boot"
     if r.get("switch") and not r.get("switch_on", True):
-        return "Unlocked by you (auto-unlock off): Unlock, or its key at boot"
+        return "Unlocked by you (automated unlocking off): Unlock disk, or its LUKS password at boot"
     who = []
     for x in r["rings"]:
-        w = "this computer" if x["server"] == "operator" else (x["server"] or "nobody")
+        w = "this controller" if x["server"] == "operator" else (x["server"] or "nobody")
         if w not in who:
             who.append(w)
     n = int(r.get("threshold") or 1)
@@ -1419,7 +1419,7 @@ def line(r):
     if any(x["path"] != "the LAN" for x in r["rings"]):
         s += ", through a tunnel"
     if r.get("switch"):
-        s += " (auto-unlock on)"
+        s += " (automated unlocking on)"
     return s
 
 

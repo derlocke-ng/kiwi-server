@@ -278,7 +278,7 @@ class TestMovingAddress(unittest.TestCase):
         except ImportError:
             self.skipTest("the page's libraries are not here")
         self.assertEqual(web.tags(["gateway", "vip"], {"vip": {"address": "192.168.2.70", "holds": True}}),
-                         ["gateway", "holds 192.168.2.70"])
+                         ["gateway", "virtual IP 192.168.2.70"])
         self.assertEqual(web.tags(["gateway", "vip"], {"vip": {"address": "192.168.2.70", "holds": False}}), ["gateway"])
 
 

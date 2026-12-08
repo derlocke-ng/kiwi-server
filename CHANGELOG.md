@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **The control page says one name per thing** (the word list of 8 Dec 2026): NBDE, Tang server, LUKS
+  password, secret store, network backup, Back up / Restore / snapshot, Full tunnel / Split tunnel, Group,
+  controller (*Join as controller*, controller invite), desktop (enrolment code), app for what runs on a
+  machine, the state words OK / Warning / Critical / Unreachable / Pending, Audit log, Network map, the
+  Kiwi app first. Explanations sit behind an ⓘ. A machine's page offers *Apply* as its first button only
+  when a change waits; otherwise *Apply again* stays at the end of its Actions. The API answers under the
+  new names too (`/api/machines/NAME/…`, `/api/machines/report`, `/api/desktops`, `/api/desktops/report`,
+  `/api/desktops/enrol/CODE`, `/api/controller/join`, `/api/adopt`, `/api/store/rekey`, `/api/bundle/KIND`);
+  the old routes keep working. The Machines filter takes `app:` beside `part:`, and the old state words.
 - **One *Add a phone or computer*, on the control page, in the app and in the API** (docs/control.md, Add a
   phone or computer). It asks first what the new thing is: a *Smartphone*, or a *PC or laptop* (*Desktop*,
   *Managed desktop*, *Only its VPN*), then only what that kind needs. Home's tile, the Devices page's button,

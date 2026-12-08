@@ -14,19 +14,20 @@ FRESH = ("enroll", "build", "install", "invalid", "bare")      # a machine's pha
 # (key, one, many, level), the worst first: a site's state is the first of these one of its
 # machines has. Waiting for its key, asleep and being installed are their own, never "not reachable".
 STATES = (
-    ("bad", "has a problem", "have a problem", "bad"),
-    ("down", "not reachable", "not reachable", "bad"),
-    ("unlock", "waits for unlock", "wait for unlock", "warn"),
-    ("warn", "wants a look", "want a look", "warn"),
+    ("bad", "critical", "critical", "bad"),
+    ("down", "unreachable", "unreachable", "bad"),
+    ("unlock", "waiting for unlock", "waiting for unlock", "warn"),
+    ("warn", "warning", "warnings", "warn"),
     ("installing", "being installed", "being installed", "plain"),
-    ("new", "not set up yet", "not set up yet", "plain"),
-    ("unknown", "not checked yet", "not checked yet", "plain"),
-    ("asleep", "asleep", "asleep", "plain"),
-    ("ok", "fine", "fine", "ok"),
+    ("new", "not installed", "not installed", "plain"),
+    ("unknown", "pending", "pending", "plain"),
+    ("asleep", "suspended", "suspended", "plain"),
+    ("ok", "OK", "OK", "ok"),
 )
 WORDS = {k: one for k, one, _many, _level in STATES}
 LEVEL = {k: level for k, _one, _many, level in STATES}
 KEYS = ("state", "site", "part", "role")
+ALIAS = {"app": "part"}       # an app is what runs on a machine (the word list of 8 Dec 2026); part: stays
 
 
 MASTERS = "Masters"
@@ -34,11 +35,11 @@ MASTERS = "Masters"
 # what a machine is, in words: the page and the app say the same
 # what kind of machine it is, in the project's own words (the owner, 2 Dec 2026: "Master is named
 # Master … but nodes are called Home server (node); why not just call it what it is, a node")
-KIND = {"master": "Master", "node": "Node", "node-gw": "Node (gateway)", "node-cloud": "Node (cloud)", "bare": "Bare machine"}
+KIND = {"master": "Master", "node": "Node", "node-gw": "Gateway node", "node-cloud": "Node (cloud)", "bare": "Bare machine"}
 
 
 def kind(role, standby_of=""):
-    return ("Standby of %s" % standby_of) if standby_of else KIND.get(role, role or "")
+    return ("Standby master of %s" % standby_of) if standby_of else KIND.get(role, role or "")
 
 
 # the parts nearly every machine has: they say least about what a machine is for
@@ -71,7 +72,9 @@ def product_name(name, title=""):
 
 # People's computers (`clients:`) in the Machines table, at the site they stand at, under its
 # machines: what they are, whether they are on, their system. What is done with one is under Devices.
-DESKTOP_STATE = {"on": ("on", "ok"), "away": ("away", "dim"), "never": ("not joined", "dim")}
+DESKTOP_STATE = {"on": ("on", "ok"), "away": ("away", "dim"), "never": ("not joined", "dim")}     # API values: the Kiwi app reads them
+# what the pages show for them (the word list of 8 Dec 2026)
+DESKTOP_WORDS = {"on": "Reporting", "away": "Away", "not joined": "Not enrolled"}
 ELSEWHERE = "elsewhere"     # a place no machine of the network stands at (a laptop on the road)
 
 
@@ -91,7 +94,7 @@ def desktops(clients, reports=None, why=""):
             words, level = DESKTOP_STATE.get(report.get("state"), (str(report.get("state") or "?"), "dim"))
         out.append({"name": name, "kind": "Managed desktop" if block.get("kind") == "managed" else "Desktop",
                     "state": words, "level": level, "system": str(facts.get("os") or ""), "place": str(facts.get("place") or ""),
-                    "line": why if report is None else "runs on %s's hardware" % report["box_of"] if report.get("box_of") else ""})
+                    "line": why if report is None else "VM host %s" % report["box_of"] if report.get("box_of") else ""})
     return out
 
 
@@ -341,16 +344,22 @@ def parse(q):
     f = {k: [] for k in KEYS + ("text",)}
     for word in str(q or "").split()[:20]:
         key, sep, value = word.partition(":")
-        if sep and key.lower() in KEYS:
+        key = ALIAS.get(key.lower(), key.lower())
+        if sep and key in KEYS:
             if value:
-                f[key.lower()].append(value.lower())
+                f[key].append(value.lower())
         else:
             f["text"].append(word.lower())
     return f
 
 
+# the words before the word list of 8 Dec 2026: a filter kept in a bookmark still finds its machines
+OLD_WORDS = {"bad": "has a problem", "down": "not reachable", "unlock": "waits for unlock", "warn": "wants a look",
+             "new": "not set up yet", "unknown": "not checked yet", "asleep": "asleep", "ok": "fine"}
+
+
 def _state_is(key, value):
-    return value == key or value in slug(WORDS[key]).split("-") or value == slug(WORDS[key])
+    return value == key or any(value in slug(w).split("-") or value == slug(w) for w in (WORDS[key], OLD_WORDS.get(key, "")) if w)
 
 
 def match(m, f, titles=None):
@@ -498,10 +507,10 @@ def masters_in_use(listing):
 def answer_words(st):
     """Whether a master answers now, in words, from its state in the last look: (words, level)."""
     if st in ("ok", "warn", "bad"):
-        return "answers", "ok"
+        return "reachable", "ok"
     if st == "down":
-        return "does not answer", "bad"
-    return WORDS.get(st, "not checked yet"), "warn" if st == "unlock" else "plain"
+        return "unreachable", "bad"
+    return WORDS.get(st, "pending"), "warn" if st == "unlock" else "plain"
 
 
 def masters_now(masters, machines):
@@ -516,8 +525,8 @@ def masters_now(masters, machines):
         out.append(dict(x, state=st, answers=level == "ok", words=words, level=level))
     up = [x["name"] for x in out if x["answers"]]
     gone = [x["name"] for x in out if x["state"] == "down"]
-    line = ("%s %s not answer: %s carries the network until %s back" % (
-        " and ".join(gone), "does" if len(gone) == 1 else "do", " and ".join(up), "it is" if len(gone) == 1 else "they are")
+    line = ("%s %s unreachable: %s carries the network until %s back" % (
+        " and ".join(gone), "is" if len(gone) == 1 else "are", " and ".join(up), "it is" if len(gone) == 1 else "they are")
         if gone and up else "")
     return out, line
 

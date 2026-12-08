@@ -11,10 +11,15 @@
   as a `kiwi://` link (*Open in Kiwi app*): the invite, its name and group, and a one-time VPN config
   (`NAME-join`, only the network) so the Kiwi app reaches the control node from anywhere. The one-time place
   is in a group of its own, `kiwi-join`, that reaches only the control page (made, and applied on the masters
-  and the control node's machine, when the first code needs it). It is noted before it is made, ends with the
-  invite, two minutes after the phone made its own place or an hour after the join, and each master ends it by
-  itself as well (a timer there), also while the control node is locked. Its note stays until every master took
-  it off; one that is left over is a problem on Home and Devices. The Kiwi app's side is not built yet.
+  and the control node's machine, when the first code needs it; no code until each of them is known to have its
+  rules). It is noted before it is made, ends with the invite, two minutes after the phone made its own place or
+  an hour after the join, and each master and standby ends it by itself as well, also while the control node is
+  locked: a timer there waits for the VPN server, puts a key nobody holds in place at once, then deletes the place
+  through wg-easy's API (keys given meanwhile given again), and tries again when that fails; an apply sets the
+  timer again, or ends the place when its end has passed. Its note stays until every master took it off; one that
+  is left over is a problem on Home and Devices. A device name ending in `-join` is reserved for these places. The
+  Kiwi app's side is not built yet. Known gap, for every group (docs/network.md): on the master itself a group
+  reaches every port its VPN address listens on, not only DNS.
 - **Controller** is the checkbox's word (with an info mark: it may manage the network), and **Add controller**
   the Controllers page's button. It is ticked by itself only on a phone in a group that opens the admin pages,
   never without groups; only such a group may have it, and when the page cannot read what a group reaches it

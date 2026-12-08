@@ -3249,6 +3249,8 @@ class Control:
             raise KiwiError("the fleet is locked: log in")
         if not HOST.match(name or ""):
             raise KiwiError("a name for the computer: lowercase letters, digits and dashes, like annas-laptop")
+        if name.endswith("-join"):
+            raise KiwiError("a name ending in -join is a phone's one-time place on the VPN: give the computer another name")
         argv = list(self.kiwi) + ["client", "add", self.fleet_path, name] + (["--vpn"] if vpn else []) + \
             (["--group", group] if vpn and group else []) + (["--full"] if vpn and full else []) + \
             (["--managed"] if managed else [])
@@ -4038,6 +4040,8 @@ class Control:
             raise KiwiError("the fleet is locked: log in")
         if not HOST.match(name or ""):
             raise KiwiError("a name for the device: lowercase letters, digits and dashes, like annas-phone")
+        if name.endswith("-join"):
+            raise KiwiError("a name ending in -join is a phone's one-time place on the VPN: give the device another name")
         if public_key and not wgeasy.is_public_key(public_key):
             raise util.NamedError("not-a-key", "public_key is not a WireGuard public key (44 letters and digits ending in =)")
         if name in self.devices():
@@ -4127,50 +4131,66 @@ class Control:
     def join_group(self, user="admin"):
         """The group of the phones' one-time places on the VPN (access.JOIN_GROUP): it reaches this control
         page and nothing else (no other device, no Internet, no other admin page). Made the first time a phone's
-        code needs it, never offered as a choice. It works once the masters and this machine have it: until then
-        NamedError join-group-pending says so; the first time, when they had nothing else waiting, an apply of
-        them is started here."""
+        code needs it, never offered as a choice. A code is made only once every master and this machine are known
+        to have its rules: the apply that brought them ended well for each, or each was applied since the group was
+        made. Until then NamedError join-group-pending says what to do; the first time, when those machines had
+        nothing else waiting, their apply is started here. (Without its rules a master would give the one-time
+        address what the plain mesh gets.)"""
         from . import access as accessmod
         info = self.fleet_info() or {}
         me = self.control_machine()
         if not me:
             raise KiwiError("no machine of the network runs the control part")
         hosts = [me] + [h["name"] for h in info.get("hosts") or [] if h.get("role") == "master" and h["name"] != me]
-        waiting = [h for h in hosts if h in (info.get("changed") or [])]
-        mark = os.path.join(self.dir, "join-group.json")
-        if accessmod.JOIN_GROUP not in (info.get("groups") or {}):
+        markfile = os.path.join(self.dir, "join-group.json")
+        try:
+            mark = json.loads(util.read_text(markfile))
+        except (OSError, ValueError):
+            mark = {}
+        group = accessmod.JOIN_GROUP
+        if group not in (info.get("groups") or {}):
+            waiting = [h for h in hosts if h in (info.get("changed") or [])]
             with self.lock:
-                r = subprocess.run(list(self.kiwi) + ["access", self.fleet_path, accessmod.JOIN_GROUP, "--new", "control.%s" % me,
+                r = subprocess.run(list(self.kiwi) + ["access", self.fleet_path, group, "--new", "control.%s" % me,
                                                       "--peers", "no", "--internet", "no", "--admin", "no"],
                                    capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
                 if r.returncode:
                     raise KiwiError("the group of the one-time places was not made: %s"
                                     % (r.stderr.strip().splitlines() or ["?"])[-1].replace("error: ", ""))
                 self.save_fleet()
-            self.audit(user, "made the group %s: a phone's one-time place on the VPN reaches only this control page"
-                       % accessmod.JOIN_GROUP)
+            self.audit(user, "made the group %s: a phone's one-time place on the VPN reaches only this control page" % group)
             self.fleet_info(fresh=True)
-            if waiting:             # their other changes are not applied unasked
+            mark = {"made": int(self.clock())}
+            if not waiting:             # their other changes are never applied unasked
+                mark["job"] = self.start("apply", hosts, user=user)
+            os.makedirs(self.dir, exist_ok=True)
+            util.write_text(markfile, json.dumps(mark) + "\n", 0o600)
+            if waiting:
                 raise util.NamedError("join-group-pending", "the first phone code needs the group %s on %s: apply %s first "
                                       "(Home, Changes not applied yet), then make the code again"
-                                      % (accessmod.JOIN_GROUP, ", ".join(hosts), ", ".join(waiting)))
-            jid = self.start("apply", hosts, user=user)
-            os.makedirs(self.dir, exist_ok=True)
-            util.write_text(mark, json.dumps({"job": jid}) + "\n", 0o600)
+                                      % (group, ", ".join(hosts), ", ".join(waiting)))
             raise util.NamedError("join-group-pending", "the first phone code needs the group %s on %s: they take it now "
                                   "(Activity, job %s). Make the code again when that is done, in a few minutes"
-                                  % (accessmod.JOIN_GROUP, ", ".join(hosts), jid))
-        if waiting:
-            try:
-                jid = json.loads(util.read_text(mark)).get("job")
-            except (OSError, ValueError):
-                jid = None
-            job = self.job(jid) if jid else None
-            if job and job.get("state") in ("waiting", "running"):
-                raise util.NamedError("join-group-pending", "%s still take the group %s (Activity, job %s): make the code "
-                                      "again when that is done" % (", ".join(hosts), accessmod.JOIN_GROUP, jid))
-            raise util.NamedError("join-group-pending", "a phone's one-time place needs %s to have what the network says "
-                                  "for them: apply %s first (Home, Changes not applied yet)" % (", ".join(hosts), ", ".join(waiting)))
+                                  % (group, ", ".join(hosts), mark["job"]))
+        if "made" not in mark:          # made elsewhere, or before this was noted: an apply from now on proves it
+            mark = {"made": int(self.clock())}
+            os.makedirs(self.dir, exist_ok=True)
+            util.write_text(markfile, json.dumps(mark) + "\n", 0o600)
+        job = self.job(mark["job"]) if mark.get("job") else None
+        if job and job.get("state") in ("waiting", "running"):
+            raise util.NamedError("join-group-pending", "%s still take the group %s (Activity, job %s): make the code "
+                                  "again when that is done" % (", ".join(hosts), group, mark["job"]))
+        applied = {h["name"]: int(h.get("applied") or 0) for h in info.get("hosts") or []}
+        done = set(job.get("hosts") or []) if job and job.get("state") == "ok" else set()
+        missing = [h for h in hosts if h not in done and applied.get(h, 0) < mark["made"]]
+        if missing:
+            if job and job.get("state") not in ("ok", None):
+                raise util.NamedError("join-group-pending", "the apply that brings the group %s did not end well (Activity, "
+                                      "job %s): apply %s again, then make the code again"
+                                      % (group, mark["job"], ", ".join(missing)))
+            raise util.NamedError("join-group-pending", "%s %s not taken the group %s yet: apply %s (Machines), then make "
+                                  "the code again" % (", ".join(missing), "has" if len(missing) == 1 else "have", group,
+                                                      ", ".join(missing)))
 
     def _phone_codes_file(self):
         return os.path.join(self.dir, "phone-codes.json")
@@ -4192,11 +4212,17 @@ class Control:
                 os.makedirs(self.dir, exist_ok=True)
                 util.write_text(self._phone_codes_file(), json.dumps(held, sort_keys=True) + "\n", 0o600)
 
-    def _phone_code_drop(self, place):
+    def _phone_code_drop(self, place, due=None):
+        """A one-time place's note, forgotten: with `due`, only if it is still the one that was due then and no master
+        has the place (looked at under the lock: a new code for the same name may have noted it again meanwhile)."""
         with self._phone_lock:
             held = self._phone_codes()
-            if held.pop(place, None) is not None:
-                util.write_text(self._phone_codes_file(), json.dumps(held, sort_keys=True) + "\n", 0o600)
+            v = held.get(place)
+            if v is None or (due is not None and (v.get("until", 0) > due or self.place_anywhere(place))):
+                return False
+            held.pop(place)
+            util.write_text(self._phone_codes_file(), json.dumps(held, sort_keys=True) + "\n", 0o600)
+            return True
 
     def place_anywhere(self, place):
         """Is a device's place on any master still in the fleet (its config, or a second master's NAME@MASTER)?"""
@@ -4219,8 +4245,9 @@ class Control:
         if self.locked():
             raise KiwiError("the fleet is locked: log in")
         name = (name or "").strip().lower()
-        if not addone.PHONE_NAME.match(name):
-            raise KiwiError("a name for the phone: lowercase letters, digits and dashes, up to 28, like annas-phone")
+        if not addone.PHONE_NAME.match(name) or name.endswith("-join"):
+            raise KiwiError("a name for the phone: lowercase letters, digits and dashes, up to 28, like annas-phone; "
+                            "not ending in -join")
         if name in dict(self.controllers()):
             raise util.NamedError("computer-exists", "a controller called %s manages the network already: give the phone "
                                                      "another name" % name)
@@ -4317,9 +4344,9 @@ class Control:
                 self._phone_code_put(place, tries=tries, next=now + min(3600, 60 * 2 ** min(tries, 6)), said=str(e)[:300])
                 util.warn("control: the one-time place %s is still on the VPN (try %d): %s" % (place, tries, e))
                 continue
-            self._phone_code_drop(place)
-            self.audit("control", "the one-time place %s is off the VPN" % place)
-            gone.append(place)
+            if self._phone_code_drop(place, due=now):
+                self.audit("control", "the one-time place %s is off the VPN" % place)
+                gone.append(place)
         return gone
 
     def sweep_soon(self):

@@ -9084,6 +9084,20 @@ class TestManage(Base):
         d = os.path.join(self.tmp, "secrets", "devices")
         self.assertTrue(os.path.isfile(os.path.join(d, "annas-pixel-join.conf")))
         self.assertTrue(os.path.isfile(os.path.join(d, "annas-pixel-join@gate-b.conf")))
+        self.assertEqual(util.read_text(os.path.join(d, "annas-pixel-join.ends")), "1765203300\n")     # kept in the fleet
+        # an apply of a master, or of a standby, sets it again; past its end it ends at once
+        sent = []
+        with mock.patch.object(cli.backupmod, "end_key_at", lambda h, tgt, name, public, ends, now=False: sent.append(
+                (h.name, name, public, ends, now))), mock.patch.object(wgeasy, "public_key", pub):
+            for when in (1765203000, 1765203400):
+                cli.one_time_places(config.Fleet.load(f.path), types.SimpleNamespace(name="gate-c"), "root@gate-c", now=when)
+        key = "PRIV-" + a.clients[0]["id"]
+        self.assertEqual(sent, [("gate-c", "annas-pixel-join", pub(key), 1765203300, False),
+                                ("gate-c", "annas-pixel-join", pub(key), 1765203300, True)])
+        # the ending is a one-time place's: no device of its own may have it
+        rc, out, err = self.run_cli("enroll", f.path, "work-join", "--api", api)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("a phone's one-time place", err)
         # gate-b does not answer: off gate, the error names gate-b, and its config stays for the next try
         with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name):
             rc, out, err = self.run_cli("enroll", f.path, "annas-pixel-join", "--remove", "--api",
@@ -9098,9 +9112,70 @@ class TestManage(Base):
             rc, out, err = self.run_cli("enroll", f.path, "annas-pixel-join", "--remove", "--api", api)
         self.assertEqual(rc, 0, err)
         self.assertFalse(os.path.isfile(os.path.join(d, "annas-pixel-join@gate-b.conf")))
+        self.assertFalse(os.path.isfile(os.path.join(d, "annas-pixel-join.ends")))          # its end goes with its last place
         self.assertEqual([c["name"] for c in b.clients], [])
         with self.assertRaisesRegex(KiwiError, "no device name"):
             backup.end_unit("Annas Phone")
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed (the master's VPN server has it)")
+    def test_a_one_time_places_end_on_the_master_agrees_with_wg_easy(self):
+        """The master's end of a one-time place, as its timer runs it in wg-easy's container (node): a key nobody holds at
+        once, then the client deleted through wg-easy's API, so that wg-easy's memory, its state file and the interface
+        agree, and a key given meanwhile (a phone's own) is given again after wg-easy wrote its files from memory. The
+        timer waits for the VPN server, is tried again on failure, and is re-armed with a new end."""
+        import urllib.parse as up
+        from kiwiserver import backup
+        wg = os.path.join(self.tmp, "wg")
+        a = FakeWgEasy("w", state_dir=wg)
+        self.addCleanup(a.stop)
+        api = wgeasy.WgEasy(a.url, "w").login()
+        api.create("annas-phone")
+        api.create("annas-pixel-join")
+        own_priv, own = FakeWgEasy.keypair()
+        with open(os.path.join(wg, "wg0.json")) as fh:
+            state = json.load(fh)
+        phone = next(cid for cid, c in state["clients"].items() if c["name"] == "annas-phone")
+        live_key = state["clients"][phone]["publicKey"]
+        place_key = next(c["publicKey"] for c in state["clients"].values() if c["name"] == "annas-pixel-join")
+        state["clients"][phone].update(publicKey=own, privateKey="")         # given since wg-easy started (give_key)
+        util.write_text(os.path.join(wg, "wg0.json"), json.dumps(state))
+        util.write_text(os.path.join(wg, "wg0.conf"), util.read_text(os.path.join(wg, "wg0.conf")).replace(live_key, own))
+        port = up.urlsplit(a.url).port
+
+        def js(code):
+            return code.replace("/etc/wireguard/", wg + "/").replace("port:51821", "port:%d" % port)
+        dead = FakeWgEasy.keypair()[1]
+        r = subprocess.run(["node", "-e", js(backup._END_SWAP), place_key, dead], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(dead, util.read_text(os.path.join(wg, "wg0.conf")))        # at once: its key works no more
+        self.assertNotIn(place_key, util.read_text(os.path.join(wg, "wg0.conf")))
+        r = subprocess.run(["node", "-e", js(backup._END_DROP), "annas-pixel-join"], capture_output=True, text=True,
+                           env=dict(os.environ, PASSWORD="w"))
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "removed"), r.stderr)
+        self.assertEqual([c["name"] for c in a.clients], ["annas-phone"])        # gone from wg-easy's memory too
+        with open(os.path.join(wg, "wg0.json")) as fh:
+            state = json.load(fh)
+        self.assertEqual([(c["name"], c["publicKey"]) for c in state["clients"].values()], [("annas-phone", own)])
+        conf = util.read_text(os.path.join(wg, "wg0.conf"))
+        self.assertIn("PublicKey = %s" % own, conf)                              # the phone's own key, given again
+        self.assertNotIn("annas-pixel-join", conf)
+        r = subprocess.run(["node", "-e", js(backup._END_DROP), "annas-pixel-join"], capture_output=True, text=True,
+                           env=dict(os.environ, PASSWORD="w"))
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "gone"))           # a second try: nothing left to do
+        # the units: after the VPN server, tried again on failure, re-armed; its end passed: at once
+        sent = []
+
+        def runner(argv, input=None, capture_output=True, **kw):
+            sent.append(shlex.split(argv[-1])[-1])
+            return types.SimpleNamespace(returncode=0, stdout=b"ends\n", stderr=b"")
+        host = types.SimpleNamespace(name="sorbet")
+        backup.end_key_at(host, "root@sorbet", "annas-pixel-join", own, 1765203300, runner=runner)
+        backup.end_key_at(host, "root@sorbet", "annas-pixel-join", own, 1765203300, runner=runner, now=True)
+        for x in ("After=km-vpn-server.service", "Wants=km-vpn-server.service", "Restart=on-failure", "until ex true",
+                  "systemctl stop kiwi-join-end-annas-pixel-join.timer"):
+            self.assertIn(x, sent[0])
+        self.assertTrue(sent[0].endswith("systemctl restart kiwi-join-end-annas-pixel-join.timer && echo ends"))
+        self.assertTrue(sent[1].endswith("systemctl start --no-block kiwi-join-end-annas-pixel-join.service && echo ends"))
 
     def phone_key_run(self, apis, written, writes=True):
         """remote.run for the phone's own key: each master's wg-easy state file as `apis` (target: FakeWgEasy)
@@ -16192,13 +16267,21 @@ if args[0] == "enroll":
         self.assertEqual(self.c.devices(), [])                       # no code, no place until they have the group
         info["groups"][accessmod.JOIN_GROUP] = "10.8.9.0/24"
         info["changed"] = ["sorbet"]
-        with mock.patch.object(self.c, "job", lambda jid: {"state": "running"}):
-            self.assertIn("still take the group kiwi-join", self.ask("/add/phone", {"name": "annas-pixel", "group": "admins",
-                                                                                  "manage": "yes", "csrf": tok})[1])
+        phone = {"name": "annas-pixel", "group": "admins", "manage": "yes", "csrf": tok}
+        with mock.patch.object(self.c, "job", lambda jid: {"state": "running", "hosts": ["papaya", "sorbet"]}):
+            self.assertIn("still take the group kiwi-join", self.ask("/add/phone", phone)[1])    # a second click meanwhile
+        with mock.patch.object(self.c, "job", lambda jid: {"state": "failed", "hosts": ["papaya", "sorbet"]}):
+            self.assertIn("did not end well (Activity, job j1): apply papaya, sorbet again", self.ask("/add/phone", phone)[1])
+        info["changed"] = []                # nothing waits, but nobody applied them since the group was made: no code
+        self.assertIn("papaya, sorbet have not taken the group kiwi-join yet", self.ask("/add/phone", phone)[1])
+        info["hosts"][1]["applied"] = 1001  # papaya applied since; sorbet's job ended well
+        with mock.patch.object(self.c, "job", lambda jid: {"state": "ok", "hosts": ["sorbet"]}):
+            body = self.ask("/add/phone", {"name": "test-pixel", "group": "admins", "manage": "yes", "csrf": tok})[1]
+        self.assertIn("test-pixel: its QR code", body)
+        info["hosts"][0]["applied"] = 1001
         # never a new device's choice, nor its default
         self.assertNotIn(accessmod.JOIN_GROUP, [c["name"] for c in controlmod.Control.group_choices(self.c)])
         self.assertIsNone(accessmod.default_group({accessmod.JOIN_GROUP: {}, "admins": {"admin": True}}))
-        info["changed"] = []
         status, headers, body = self.fetch("/add/phone", {"name": "annas-pixel", "group": "admins", "manage": "yes", "csrf": tok})
         self.assertEqual(headers.get("Cache-Control"), "no-store")
         self.assertIn("annas-pixel: its QR code", body)
@@ -16213,7 +16296,7 @@ if args[0] == "enroll":
         self.assertLessEqual(len(link.encode()), 858)
         held = json.loads(util.read_text(os.path.join(self.c.dir, "phone-codes.json")))["annas-pixel-join"]
         self.assertEqual((held["for"], held["until"]), ("annas-pixel", 1000 + 900))      # the invite's time
-        self.assertEqual([i["for"] for i in self.c.invites_out()], ["annas-pixel"])
+        self.assertEqual(sorted(i["for"] for i in self.c.invites_out()), ["annas-pixel", "test-pixel"])
         # joined: an hour; its own place made (POST /api/devices from that phone): two minutes
         key = store.keygen(store.Store.for_fleet(self.f.path).pq())[1]
         self.assertEqual(self.c.join(got["code"], "", key), "annas-pixel")
@@ -16244,7 +16327,18 @@ if args[0] == "enroll":
         # a code never scanned: its place goes with the invite; a code withdrawn: at once; a try that broke off is used again
         self.ask("/add/phone", {"name": "bens-pixel", "group": "admins", "manage": "yes", "csrf": tok})
         now[0] += 901
-        self.assertEqual(self.c.sweep_phone_codes(), ["bens-pixel-join"])
+        self.assertEqual(self.c.sweep_phone_codes(), ["bens-pixel-join", "test-pixel-join"])
+        # a note is forgotten only while it is the one that was due and no master has the place
+        self.c._phone_code_put("dora-pixel-join", **{"for": "dora-pixel", "until": now[0] + 600})
+        self.assertFalse(self.c._phone_code_drop("dora-pixel-join", due=now[0]))
+        util.write_text(os.path.join(self.c.fleet_dir, "secrets", "devices", "dora-pixel-join.conf"), "[Interface]\n")
+        self.assertFalse(self.c._phone_code_drop("dora-pixel-join", due=now[0] + 600))
+        os.remove(os.path.join(self.c.fleet_dir, "secrets", "devices", "dora-pixel-join.conf"))
+        self.assertTrue(self.c._phone_code_drop("dora-pixel-join", due=now[0] + 600))
+        for bad in (lambda: self.c.add_device("work-join"), lambda: self.c.add_computer("desk-join"),
+                    lambda: self.c.phone_code(self.url, "x-join")):
+            with self.assertRaisesRegex(KiwiError, "-join"):
+                bad()
         self.c._phone_code_put("carla-pixel-join", **{"for": "carla-pixel", "until": now[0] + 5000, "joined": ""})
         util.write_text(os.path.join(self.c.fleet_dir, "secrets", "devices", "carla-pixel-join.conf"), "[Interface]\\n")
         self.ask("/add/phone", {"name": "carla-pixel", "group": "admins", "manage": "yes", "csrf": tok})

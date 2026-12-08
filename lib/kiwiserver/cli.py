@@ -4339,6 +4339,7 @@ def cmd_apply(args):
                 unlock.unbind_rings(h, tgt)     # rings taken out of the fleet: their bindings go too
             if backupmod.carries_wireguard(h):
                 backupmod.keep_wireguard(h, tgt)
+                one_time_places(fleet, h, tgt)
             wakemod.after_apply(h, tgt)     # its card's MAC for `wake`, and Wake-on-LAN on or off (network.wol)
             if "tang" in (h.modules or []):
                 from . import rings as ringsmod
@@ -5539,6 +5540,29 @@ def _master_of(fleet, roles, ms, name=None):
     raise KiwiError("no master in the fleet%s" % (" named %s" % name if name else ""))
 
 
+def one_time_places(fleet, h, tgt, now=None):
+    """After the apply of a machine that carries a VPN server (a master, a standby): each phone's one-time place the
+    fleet still has (NAME-join, its end in secrets/devices/NAME-join.ends) ends there by itself. Its timer is set
+    again (a RAM master started anew, a standby that got the master's peers), or, its end passed, it ends now."""
+    d = fleet.resolve_path("secrets/devices")
+    now = time.time() if now is None else now
+    for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if not f.endswith("-join.ends"):
+            continue
+        name = f[:-len(".ends")]
+        try:
+            ends = int(util.read_text(os.path.join(d, f)).strip())
+            public = wgeasy.public_key(wgeasy.private_key(util.read_text(os.path.join(d, name + ".conf"))))
+        except (OSError, ValueError, KiwiError):
+            continue                    # its config is gone: nothing of it to end
+        try:
+            backupmod.end_key_at(h, tgt, name, public, ends, now=ends <= now)
+            util.say("%s: the one-time place %s %s" % (h.name, name, "ends now" if ends <= now else "ends by itself at %s"
+                                                       % time.strftime("%H:%M UTC", time.gmtime(ends))))
+        except KiwiError as e:
+            util.warn("%s: the end of the one-time place %s is not set (%s)" % (h.name, name, e))
+
+
 def keep_identity(fleet, master, ssh=None):
     """The master's WireGuard state into the fleet's copy, and on to its standbys: a device added
     or removed there is added or removed on them too (a removed key must not keep working)."""
@@ -5634,6 +5658,9 @@ def cmd_enroll(args):
     host = fleet.hosts.get(name)
     if host is None and not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", name):
         raise KiwiError("%r is neither a fleet host nor a device name (lowercase letters, digits and dashes)" % name)
+    if host is None and name.endswith("-join") and not (args.remove or args.existing or getattr(args, "ends", None)):
+        raise KiwiError("a name ending in -join is a phone's one-time place on the VPN (docs/design/phone-vpn.md): "
+                        "give the device another name")
     client_name = host.hostname if host else name
     groups = vs.get("groups") or {}
     if args.group and args.group not in groups:
@@ -5741,6 +5768,11 @@ def cmd_enroll(args):
             os.remove(pubfile)
         if not was and not had:
             raise KiwiError("there is no device called %s" % name)
+        ends = fleet.resolve_path("secrets/devices/%s.ends" % name)
+        left = [f for f in os.listdir(os.path.dirname(dest)) if f == name + ".conf" or (f.startswith(name + "@") and f.endswith(".conf"))] \
+            if os.path.isdir(os.path.dirname(dest)) else []
+        if os.path.isfile(ends) and not left:      # off every master: its end goes too
+            os.remove(ends)
         if name.endswith("-join"):      # a one-time place: the master's own timer for it goes too
             try:
                 backupmod.drop_end(master, remote.reach(master, args.ssh), client_name)
@@ -5824,7 +5856,9 @@ def cmd_enroll(args):
                  "does that for this computer by itself)" % (name, ",".join(dict.fromkeys(domains))))
     if getattr(args, "ends", None) and not host:
         # a one-time place (a phone's way in, docs/design/phone-vpn.md): the master ends it by itself at that time,
-        # whoever is unlocked then. Not set, the place is not handed out: the caller takes it off again
+        # whoever is unlocked then. Not set, the place is not handed out: the caller takes it off again. Its end is
+        # kept beside its config: an apply sets it again where it got lost (a RAM master started anew, a standby)
+        util.write_text(fleet.resolve_path("secrets/devices/%s.ends" % name), "%d\n" % args.ends, 0o600)
         backupmod.end_key_at(master, remote.reach(master, args.ssh), client_name,
                              wgeasy.public_key(wgeasy.private_key(text)), args.ends)
         util.say("%s: %s ends by itself on %s at %s" % (master.name, name, master.name,
@@ -5833,6 +5867,12 @@ def cmd_enroll(args):
         keep_identity(fleet, master, args.ssh)
     except KiwiError as e:
         util.warn("%s: the fleet's copy of its WireGuard state was not refreshed: %s" % (master.name, e))
+    if getattr(args, "ends", None) and not host:
+        for s in fleet.standbys(master.name):       # a standby carries the master's peers: it ends it too
+            try:
+                backupmod.end_key_at(s, remote.reach(s), client_name, wgeasy.public_key(wgeasy.private_key(text)), args.ends)
+            except KiwiError as e:
+                util.warn("%s (standby): the end of %s is not set there yet; its next apply sets it (%s)" % (s.name, name, e))
     if host:
         util.say("%s's vpn-client picks it up by itself (wireguard_config falls back to secrets/<hostname>.conf) — "
                  "kiwi-server render %s" % (host.name, typed_path(fleet.path)))

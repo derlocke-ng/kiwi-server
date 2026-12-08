@@ -353,6 +353,17 @@ when it is named. `kiwi-server access` lists the admin pages of your network.
 A device outside every group reaches everything. The master is always
 reachable: it answers the names.
 
+Known gap: the master itself is reached by every group on every port its VPN
+address listens on, not only on DNS (53). Its admin pages are closed to a group
+without the admin switch, but its SSH port and Tor's SOCKS port (9050) are open,
+and through Tor's SOCKS port a group reaches the Internet also when its
+*Internet through the VPN* is off. The fix belongs to the master's VPN server
+module (kiwi-modules, `vpn-server`): only DNS for a group that has nothing else
+on the master. Found in review on 8 December 2026; not fixed yet.
+
+A phone's one-time place on the VPN is in a group of its own, `kiwi-join`, made
+when the first phone code needs it ([phone-vpn.md](design/phone-vpn.md#the-one-time-place)).
+
 ```bash
 kiwi-server access ~/kiwi/fleet.yaml
 ```

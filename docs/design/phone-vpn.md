@@ -101,18 +101,30 @@ app registers `kiwi://` and takes it straight into joining.
   its reach, the admin switch is off). The first phone code makes the group, then the
   masters and the control node's machine have to take it (an apply): the page starts
   that apply when nothing else waits on those machines, and otherwise asks you to apply
-  them first. Until then no code is made. The group is never offered as a choice.
+  them first. No code is made until every master and that machine are known to have
+  its rules: that apply ended well for each, or each was applied since the group was
+  made. The group is never offered as a choice. Known gap: on the master itself the
+  group, like every group, reaches every port the master's VPN address listens on
+  (SSH, Tor's SOCKS port), not only DNS ([network.md](../network.md#who-may-reach-what)).
+- **Its name.** A device name ending in `-join` is a one-time place's: no device or
+  computer of its own may have one.
 - **Its time.** It is noted before it is made, so that a place made only in part is
   found and taken off, or used again by the next try. Its time is the invite's: it goes
   when the invite runs out unused or is withdrawn, two minutes after the phone made its
   own place (`POST /api/devices` from that phone), and an hour after the join at the
   latest.
-- **The master ends it by itself.** When the place is made, each master gets a systemd
-  timer (`kiwi-join-end-NAME`, persistent: a master that was off does it when it starts)
-  for the end of the invite plus an hour. It gives the place a WireGuard key that nobody
-  holds, in wg-easy's state file and on the running interface, the way a phone's own key
-  is given: no restart. So the place ends also while the control node is locked or gone.
-  The timer and its script hold a name and a public key, no secret.
+- **The master ends it by itself.** When the place is made, each master and its standbys
+  get a systemd timer (`kiwi-join-end-NAME`, persistent: a machine that was off does it
+  when it starts) for the end of the invite plus an hour. Its service waits for the VPN
+  server, gives the place a WireGuard key that nobody holds at once (state file and
+  running interface, no restart), then deletes it through wg-easy's own API, so that
+  wg-easy's memory agrees, and gives the keys given since wg-easy started (a phone's own
+  key) again right after, as kiwi-server does around every change. A try that fails is
+  tried again. So the place ends also while the control node is locked or gone. The
+  timer and its script hold a name and a public key, no secret; wg-easy's password stays
+  in its container. The end is kept in the fleet beside the place's config
+  (`secrets/devices/NAME-join.ends`): an apply of a master or a standby sets the timer
+  again (a RAM master started anew), or ends the place at once when its end has passed.
 - **Every master confirms.** The control node takes the place off every master
   (`enroll --remove`, which goes on past a master that has it no longer). Its note stays
   until no master has it; a master that does not answer is tried again later and later,

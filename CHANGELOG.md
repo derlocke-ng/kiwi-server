@@ -10,10 +10,20 @@
   when a line is written, at most once an hour, while the fleet is open). Not set, every log is kept as
   before. A new network from `init` or the first run gets 7, 7 and 365; the commented example too. The
   page and the app show them under Settings → Privacy. The parts' days need kiwi-modules with
-  `dns.query_days`, `reverse-proxy.logs_days` and `fail2ban.logs_days` (its pull request of the same
-  name); kiwi-server fills them in where the module has them and the machine does not set them itself.
+  `dns.query_days`, `reverse-proxy.logs_days` and `fail2ban.logs_days` (kiwi-modules#236);
+  kiwi-server fills them in where the module has them and the machine does not set them itself.
   Days are 1 to 3650; `audit_days` on one machine is refused.
 
+## 2.336.0 — two masters in use; desktops installed from the page; buttons instead of commands
+
+- **A board's encrypted image is built by the network itself** (the owner, 7 Dec 2026: every image built
+  in). `armbian.builder: control` builds on the control node's machine, a machine's name on that
+  machine, as root and with Docker or Podman; an SSH name as before. The framework's checkout is made
+  inside the build container, as the folder's owner (CoreOS has no git). Tried: the preparation on the
+  existing sh3 builder; a whole build on a machine of the fleet not yet.
+- **The app's devices: Change, and no command.** Each phone or laptop under Devices says what goes through
+  its VPN and has *Change*, as on the control page; a split config's hint names *Add a computer* instead of
+  an `nmcli` line.
 - **A desktop's Internet goes through the master that answers** (agent 16; docs/design/two-masters.md).
   A desktop that sends everything through the VPN, with two masters: its second connection can carry the
   Internet but does not; every minute the agent asks each master through its own connection, moves the

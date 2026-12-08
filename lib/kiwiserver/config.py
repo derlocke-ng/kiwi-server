@@ -652,7 +652,7 @@ class Host:
             if not isinstance(ab.get("encrypt", False), bool):
                 errs.append("armbian.encrypt must be true or false")
             elif ab.get("builder") and not re.fullmatch(r"[A-Za-z0-9._@-]+", str(ab["builder"])):
-                errs.append("armbian.builder is an SSH name like sh3 or user@sh3")
+                errs.append("armbian.builder is `control`, a machine of the network, or an SSH name like sh3 or user@sh3")
             elif ab.get("builder") and not ab.get("encrypt"):
                 errs.append("armbian.builder builds an encrypted image: armbian.encrypt: true, or no builder")
             elif (c["unlock"].get("rings") or []) and not ab.get("encrypt"):

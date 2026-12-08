@@ -1,5 +1,8 @@
 """An encrypted board's image, built with Armbian's build framework (CRYPTROOT_ENABLE) on a
-machine with Docker: `armbian.builder`, its SSH name as this computer's ssh knows it.
+machine with Docker or Podman: `armbian.builder`. `control` is the machine with the network's control
+node, a machine's name of the fleet is that machine (reached as every apply reaches it); anything else
+is an SSH name as this computer's ssh knows it (a build machine of one's own). The owner, 7 Dec 2026:
+every image is built by the network itself, not on a machine only he has.
 
 The framework wants a privileged container; its own Docker mode also prunes the machine's images
 and volumes, so it runs natively in one container of kiwi-server's (`kiwi-armbian-build`, Ubuntu
@@ -30,10 +33,7 @@ SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
 PREPARE = r'''
 set -eu
 w=%(dir)s; ref=%(ref)s; c=%(c)s
-command -v docker >/dev/null || { echo "armbian.builder: no docker on $(hostname)" >&2; exit 1; }
-[ -d "$w/.git" ] || git clone -q https://github.com/armbian/build "$w"
-git -C "$w" fetch -q --depth 1 origin "$ref" && git -C "$w" -c advice.detachedHead=false checkout -q FETCH_HEAD
-mkdir -p "$w/userpatches"
+mkdir -p "$w"
 if ! docker inspect "$c" >/dev/null 2>&1; then
     docker run -d --privileged --name "$c" --tmpfs /secret:size=1m,mode=0700 -v /dev:/dev -v "$w:/armbian" %(image)s sleep infinity >/dev/null
 fi
@@ -58,7 +58,7 @@ dev_back() {    # $1: dev_keep's list from before
 }
 before=$(dev_keep)
 trap 'dev_back "$before"' EXIT
-docker exec -i "$c" bash -s <<'IN'
+docker exec -i -e KIWI_REF="$ref" "$c" bash -s <<'IN'
 set -eu
 export DEBIAN_FRONTEND=noninteractive
 command -v update-binfmts >/dev/null && command -v qemu-aarch64-static >/dev/null && command -v git >/dev/null || {
@@ -75,6 +75,14 @@ for a in arm aarch64; do
     fi
     [ -e /proc/sys/fs/binfmt_misc/qemu-$a ] || update-binfmts --import qemu-$a
 done
+# the framework's checkout, made here (git in the container: CoreOS has none) as the folder's owner on the
+# builder, so that what is written there later as that user still can be
+cd /armbian
+as() { HOME=/tmp setpriv --reuid="$(stat -c %%u .)" --regid="$(stat -c %%g .)" --clear-groups -- "$@"; }
+[ -d .git ] || { as git init -q . && as git remote add origin https://github.com/armbian/build; }
+as git -c safe.directory=/armbian fetch -q --depth 1 origin "$KIWI_REF"
+as git -c safe.directory=/armbian -c advice.detachedHead=false checkout -q FETCH_HEAD
+as mkdir -p userpatches
 IN
 '''
 
@@ -108,8 +116,53 @@ exit $rc
 '''
 
 
+# the container runtime the builder has: Docker, else Podman (a machine of the fleet runs Podman)
+RUNTIME = ('KIWI_RT=$(command -v docker || command -v podman) || { echo "armbian.builder: no docker or podman on $(hostname)" >&2; exit 1; }\n'
+           'docker() { command "$KIWI_RT" "$@"; }\n')
+
+
+class Builder:
+    """Where the image is built: (the ssh command before the remote command, a name to say, how the
+    remote command runs: as root for a machine of the fleet)."""
+
+    def __init__(self, host):
+        name = str(host.cfg["armbian"]["builder"])
+        fleet = host.fleet
+        machine = None
+        if name == "control":
+            found = [h for h in fleet.hosts.values() if "control" in _modules(h)]
+            if len(found) != 1:
+                raise KiwiError("%s: armbian.builder: control, but %s" % (host.name, "no machine has the control part"
+                                if not found else "several have it: name one"))
+            machine = found[0]
+        elif name in fleet.hosts:
+            machine = fleet.hosts[name]
+        if machine is not None:
+            from .. import remote
+            self.argv, self.name, self.root = ["ssh"] + remote.ssh_opts() + [remote.reach(machine)], machine.name, True
+        else:
+            self.argv, self.name, self.root = list(SSH) + [name], name, False
+
+    def run(self, command):
+        """A command line for the builder: as root on a machine of the fleet."""
+        return self.argv + (["sudo sh -c " + shlex.quote(command)] if self.root else [command])
+
+
+def _modules(h):
+    """A machine's parts: as resolved, else (its role not resolved here) as its block lists them."""
+    mods = list(getattr(h, "modules", None) or [])
+    if not mods:
+        block = h.cfg.get(h.role) if isinstance(h.cfg.get(h.role), dict) else {}
+        mods = list((block or {}).get("modules") or [])
+    return mods
+
+
 def _ssh(builder, script, stdin=None, stream=False):
-    cmd = SSH + [builder, "bash -s"]
+    if not isinstance(builder, Builder):       # (an SSH name, as before)
+        cmd = SSH + [builder, "bash -s"]
+    else:
+        cmd = builder.run("bash -s")
+    script = RUNTIME + script
     if stream:
         r = subprocess.run(cmd, input=(script.encode() if stdin is None else None))
         return r.returncode, ""
@@ -157,32 +210,32 @@ def compile_args(cfg):
 def image(host, out_img):
     """Build the board's encrypted image on its builder and fetch it to `out_img`."""
     cfg = host.cfg["armbian"]
-    builder, wdir = str(cfg["builder"]), str(cfg.get("builder_dir") or "/var/tmp/kiwi-armbian-build")
+    builder, wdir = Builder(host), str(cfg.get("builder_dir") or "/var/tmp/kiwi-armbian-build")
     if not cfg.get("board"):
         raise KiwiError("%s: armbian.board is needed to build its image" % host.name)
     q = {"dir": shlex.quote(wdir), "ref": shlex.quote(str(cfg.get("build_ref") or "main")), "c": CONTAINER,
          "image": IMAGE}
-    util.say("%s: preparing Armbian's build framework on %s (%s)" % (host.name, builder, wdir))
+    util.say("%s: preparing Armbian's build framework on %s (%s)" % (host.name, builder.name, wdir))
     rc, out = _ssh(builder, PREPARE % q)
     if rc != 0:
-        raise KiwiError("%s: the builder %s is not ready: %s" % (host.name, builder, out.strip()[-600:]))
+        raise KiwiError("%s: the builder %s is not ready: %s" % (host.name, builder.name, out.strip()[-600:]))
     from .. import unlock
     keys = unlock.authorized_line(host)      # kiwi-server's unlock key, as apply writes it later (22 Nov 2026: the admin's was refused)
     for name, text, mode in (("dropbear_authorized_keys", keys.rstrip("\n") + "\n", "0644"), ("customize-image.sh", customize(host), "0755")):
-        r = subprocess.run(SSH + [builder, "cat > %s && chmod %s %s" % (shlex.quote(wdir + "/userpatches/" + name), mode,
-                                                                          shlex.quote(wdir + "/userpatches/" + name))],
+        r = subprocess.run(builder.run("cat > %s && chmod %s %s" % (shlex.quote(wdir + "/userpatches/" + name), mode,
+                                                                     shlex.quote(wdir + "/userpatches/" + name))),
                            input=text.encode(), capture_output=True)
         if r.returncode != 0:
-            raise KiwiError("%s: could not write %s on %s" % (host.name, name, builder))
+            raise KiwiError("%s: could not write %s on %s" % (host.name, name, builder.name))
     key = luks.install_key(host)           # the one-time key: the first apply replaces it
-    r = subprocess.run(SSH + [builder, "docker exec -i %s sh -c 'umask 077; cat > /secret/pass'" % CONTAINER],
-                       input=key.encode(), capture_output=True)
+    r = subprocess.run(builder.run("$(command -v docker || command -v podman) exec -i %s sh -c 'umask 077; cat > /secret/pass'"
+                                   % CONTAINER), input=key.encode(), capture_output=True)
     if r.returncode != 0:
-        raise KiwiError("%s: the key did not reach the build container on %s" % (host.name, builder))
-    util.say("%s: building its encrypted image on %s (minutes; the kernel comes from Armbian's cache)" % (host.name, builder))
+        raise KiwiError("%s: the key did not reach the build container on %s" % (host.name, builder.name))
+    util.say("%s: building its encrypted image on %s (minutes; the kernel comes from Armbian's cache)" % (host.name, builder.name))
     rc, _ = _ssh(builder, BUILD % {"c": CONTAINER, "args": compile_args(cfg)}, stream=True)
     if rc != 0:
-        raise KiwiError("%s: Armbian's build failed on %s (its log: %s/output/logs)" % (host.name, builder, wdir))
+        raise KiwiError("%s: Armbian's build failed on %s (its log: %s/output/logs)" % (host.name, builder.name, wdir))
     board = str(cfg["board"]).lower()
     rc, out = _ssh(builder, "ls -t %s/output/images/*.img | grep -i -- '_%s_' | grep -- '-crypt_' | head -1"
                    % (shlex.quote(wdir), board.replace("'", "")))
@@ -191,9 +244,10 @@ def image(host, out_img):
         raise KiwiError("%s: no encrypted image of %s in %s/output/images" % (host.name, board, wdir))
     util.say("%s: fetching %s" % (host.name, os.path.basename(src)))
     os.makedirs(os.path.dirname(out_img), exist_ok=True)
-    r = subprocess.run(["scp", "-q", "-o", "BatchMode=yes", "%s:%s" % (builder, src), out_img + ".part"])
+    with open(out_img + ".part", "wb") as fh:          # read as the builder's user (root on a machine of the fleet)
+        r = subprocess.run(builder.run("cat %s" % shlex.quote(src)), stdout=fh)
     if r.returncode != 0:
-        raise KiwiError("%s: the image could not be fetched from %s" % (host.name, builder))
+        raise KiwiError("%s: the image could not be fetched from %s" % (host.name, builder.name))
     os.chmod(out_img + ".part", 0o600)
     os.replace(out_img + ".part", out_img)
     util.say("%s: %s. Flash it; at its first start its boot system asks for the key in %s: "

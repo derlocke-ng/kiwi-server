@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A job works with the copy just pushed.** A copy pushed to the control node over SSH was taken only at
+  its next minute's look: an apply started in between rendered the machine from the old one (lab: a part
+  just added was missing). A job's start takes it first, when nothing else holds the control node.
 - **fail2ban sees wrong Nextcloud logins** (kiwi-modules 0.152.2): the cloud part's jail read a log that
   Nextcloud AIO does not write; it follows `/var/www/html/data/nextcloud.log` now.
 - **Two masters on the control page and in the app** (docs/design/two-masters.md). With two masters in use:

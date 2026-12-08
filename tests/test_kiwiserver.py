@@ -12848,6 +12848,16 @@ class TestControl(StoreBase):
                        input=store.snapshot(tree), check=True)
         self.assertEqual(c.reload_if_pushed(), "reloaded")
         self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed")
+        # a job takes a copy pushed a moment ago, before the minute's loop does (lab, 8 Dec 2026)
+        write(os.path.join(tree, "new.conf"), "pushed again")
+        subprocess.run([store._tool("age"), "-e", "-R", st.recipients, "-o", st.file],
+                       input=store.snapshot(tree), check=True)
+        with c.lock:                                    # something holds the lock: a job's start does not wait for it
+            self.assertIsNone(c.reload_if_pushed(wait=False))
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed")
+        c.kiwi = [sys.executable, "-c", "pass"]
+        c.start("apply", [], user="admin", wait=True)
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed again")
         # ... and one whose control password is another: the old key no longer opens it
         keys = [k for n, k in st.ways() if n != "control"]
         r2 = os.path.join(self.tmp, "r2")

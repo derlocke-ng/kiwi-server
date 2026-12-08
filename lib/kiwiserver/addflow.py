@@ -195,7 +195,7 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
     if form == "desktop":
         from . import addone
         out = [_f("name", "Name", required=True, placeholder="annas-laptop"),
-               _f("vpn", "On the network's VPN", "check", default=True, info="Its VPN connection is set up on it by Kiwi Agent, and kept.")]
+               _f("vpn", "On the VPN", "check", default=True, info="Its machine agent sets up its VPN connection, and keeps it.")]
         if groups:
             out.append(_f("group", "Group", "choice", default=default_group or None, info=addone.GROUP_INFO,
                           choices=[{"value": g["name"], "label": g["name"] + (": %s" % g["says"] if g.get("says") else "")}

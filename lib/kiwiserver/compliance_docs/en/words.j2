@@ -82,7 +82,7 @@
 {%- endmacro %}
 
 {% macro reach(g) -%}
-{% for r in g.reach %}{{ {"all": "everything in the network", "nodes": "every node", "apps": "the web pages of every node"}.get(r, r) }}{{ ", " if not loop.last }}{% else %}nothing{% endfor %}
+{% for r in g.reach %}{{ {"all": "everything in the network", "nodes": "every node", "apps": "the web pages of every node", "@address": "an address", "@range": "an address range"}.get(r, r) }}{{ ", " if not loop.last }}{% else %}nothing{% endfor %}
 {%- endmacro %}
 
 {% macro window(m) -%}
@@ -94,7 +94,7 @@
 {%- endmacro %}
 
 {% macro processor(p) -%}
-{% if p.kind == "hoster" %}{{ p.name or BLANK }}{% elif p.kind == "exit" %}{{ p.name or "A WireGuard server of your choice (custom): " ~ BLANK }}{% elif p.kind == "offsite" %}{{ p.name or p.host or BLANK }}{% else %}{{ p.name }}{% endif %}
+{% if p.kind == "hoster" %}{{ p.name or BLANK }}{% elif p.kind == "exit" %}{{ p.name or "A VPN server of your choice (custom): " ~ BLANK }}{% elif p.kind == "offsite" %}{{ p.name or p.host or BLANK }}{% else %}{{ p.name }}{% endif %}
 {%- endmacro %}
 
 {% macro does(p) -%}

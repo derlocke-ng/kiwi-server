@@ -2,6 +2,8 @@
 {% set encrypted = f.machines|selectattr("disk", "in", ["encrypted", "ram"])|list %}
 {% set plain = f.machines|rejectattr("disk", "in", ["encrypted", "ram"])|list %}
 {% set hsts_off = f.machines|selectattr("proxy")|rejectattr("hsts")|list %}
+{% set exits = f.processors|selectattr("kind", "equalto", "exit")|map(attribute="proto")|unique|map("replace", "wireguard", "WireGuard")|map("replace", "openvpn", "OpenVPN")|list %}
+{% set managed = f.clients|selectattr("managed")|list %}
 # Technische und organisatorische Maßnahmen (Art. 32 DSGVO)
 
 {{ w.draft(f) }}
@@ -23,10 +25,12 @@ Das Netzwerk `{{ f.domain }}` hat {{ f.machines|length }} Maschinen. Sie stehen 
 
 ### Gespeicherte Daten
 
-kiwi-server verschlüsselt die Systemfestplatte jeder Maschine mit LUKS2, außer eine Person
-hat für diese Maschine anders entschieden. Kein Passwort und kein Schlüssel geht an eine
-Maschine, deren Festplatte nicht verschlüsselt ist: kiwi-server verweigert das, außer eine
-Person hat diese Festplatte für diese Maschine akzeptiert.
+Die Tabelle sagt für jede Maschine, ob ihre Systemfestplatte verschlüsselt ist (LUKS2), wie das
+Netzwerk sie schreibt. Unter uCore und Fedora CoreOS verschlüsselt kiwi-server sie, außer eine
+Person hat das für die Maschine abgeschaltet; unter Debian und Armbian ist sie verschlüsselt, wo
+die Einstellungen der Maschine es sagen. Kein Passwort und kein Schlüssel geht an eine Maschine,
+deren Festplatte nicht verschlüsselt ist: kiwi-server verweigert das, außer eine Person hat diese
+Festplatte für diese Maschine akzeptiert.
 {{ encrypted|length }} von {{ f.machines|length }} Maschinen sind mit verschlüsselter Festplatte geschrieben oder speichern nichts auf einer Festplatte.
 
 | Maschine | Festplatte verschlüsselt | Beim Start geöffnet durch | Datenfestplatten |
@@ -55,8 +59,10 @@ siehe {{ files.backup }}. Die Verfahren stehen in {{ files.crypto }}.
   Die Zertifikate kommen für Namen im Netzwerk von der eigenen Zertifizierungsstelle des
   Netzwerks, für öffentliche Namen von Let's Encrypt. HSTS (Browser nutzen nur HTTPS): {{ "an" if not hsts_off else "an, außer auf " ~ hsts_off|map(attribute="name")|list|names("und") }}.
 - **Sicherungen:** auf der Maschine verschlüsselt, dann über HTTPS an die Sicherungsmaschinen.
+{% if exits %}
 - **Der Weg ins Internet:** der Master schickt den Verkehr des Netzwerks durch den
-  WireGuard-Tunnel des Ausgangs-Anbieters; Namensabfragen gehen per DNS over TLS.
+  VPN-Tunnel des Ausgangs-Anbieters ({{ exits|names("und") }}); Namensabfragen gehen per DNS over TLS.
+{% endif %}
 - **Administration:** SSH mit Schlüsseln; die Host-Schlüssel der Maschinen sind fest hinterlegt.
 - **Die Berichte der Maschinen** an den Control-Node: HTTPS mit den Zertifikaten des
   Netzwerks, jeder Bericht signiert.
@@ -68,8 +74,17 @@ siehe {{ files.backup }}. Die Verfahren stehen in {{ files.crypto }}.
 
 ### Zugang zum Netzwerk
 
-- Nur {{ "die Master" if f.masters|length > 1 else "der Master" }} ({{ f.masters|names("und") or w.BLANK }}) {{ "sind" if f.masters|length > 1 else "ist" }} aus dem Internet erreichbar.
+{% if f.masters %}
+- Nur {{ "die Master" if f.masters|length > 1 else "der Master" }} ({{ f.masters|names("und") }}) {{ "sind" if f.masters|length > 1 else "ist" }} aus dem Internet erreichbar.
   Alles andere antwortet nur im VPN, außer ein Teil hat einen öffentlichen Namen.
+{% else %}
+- Das Netzwerk hat keinen Master: kiwi-server öffnet keine seiner Maschinen zum Internet. Wie
+  die Standorte von außen erreicht werden, wenn überhaupt: {{ w.BLANK }}
+{% endif %}
+{% if f.clients %}
+- **Computer von Personen**, um die sich das Netzwerk kümmert: {{ f.clients|map(attribute="name")|list|names("und") }}.
+  {{ ("Verwaltete (" ~ managed|map(attribute="name")|list|names("und") ~ ") nehmen ihre Anmeldungen aus den Konten des Netzwerks.") if managed else "Jeder gehört seiner Person." }}
+{% endif %}
 {% if f.groups %}
 - Geräte im VPN sind in Gruppen. Jede Gruppe erreicht nur, was für sie eingestellt ist:
 
@@ -106,9 +121,13 @@ siehe {{ files.backup }}. Die Verfahren stehen in {{ files.crypto }}.
 - **Lücke:** die Kontrollseite hat ein Passwort für alle, die das Netzwerk verwalten, ohne
   zweiten Faktor, und ihr Audit-Log kann ändern, wer diese Maschine betreibt.
 {% endif %}
+{% if f.netcopy.store %}
 - **Computer, die das Netzwerk verwalten,** öffnen seinen Geheimnisspeicher jeder mit einem
   eigenen Schlüssel. Ein verlorener wird auf der Kontrollseite (Controllers) oder in der App
   entfernt; danach werden seine Schlüssel ersetzt.
+{% else %}
+- **Der Computer, der das Netzwerk verwaltet,** hält seine Schlüssel als einfache Dateien (siehe Abschnitt 2).
+{% endif %}
 - **SSH** zu den Maschinen: nur mit Schlüsseln{{ "" if not f.ssh.password else ", außer " ~ f.ssh.password|names("und") ~ " (Passwort-Anmeldung an)" }}.
   Admin-Schlüssel: {% for k, n in f.ssh.kinds|dictsort %}{{ n }} × {{ k }}{{ ", " if not loop.last }}{% else %}keine{% endfor %}.
 {% if f.ssh.ca %}
@@ -129,8 +148,17 @@ siehe {{ files.backup }}. Die Verfahren stehen in {{ files.crypto }}.
 
 - **Sicherungen wachsen nur:** eine Maschine kann ihren Sicherungen etwas hinzufügen, aber
   nichts löschen. Nur der Betreiber entfernt alte („Prune now“).
+{% if f.netcopy.signed %}
 - **Kopien des Netzwerks sind signiert** mit einem Schlüssel aus dem Wiederherstellungsschlüssel;
   eine Kopie, die nicht die des Netzwerks ist, wird abgelehnt.
+{% elif f.netcopy.store %}
+- **Lücke:** Kopien des Netzwerks sind noch nicht signiert: der Speicher ist älter als die
+  Signaturen und bekommt seinen Signaturschlüssel, sobald jemand einmal den
+  Wiederherstellungsschlüssel dafür angibt.
+{% else %}
+- **Lücke:** Kopien des Netzwerks sind mit einer Passphrase verschlossen und nicht signiert (es
+  gibt keinen Geheimnisspeicher).
+{% endif %}
 - **Die Berichte der Maschinen sind signiert**, jede Maschine mit ihrem eigenen Schlüssel.
   Eine Maschine nimmt aus der Antwort keine Befehle an.
 - **Änderungen am Netzwerk** sind Änderungen an seiner Fleet-Datei. {{ "Die Kontrollseite schreibt in ihr Audit-Log, wer was getan hat." if f.control else "" }}
@@ -229,5 +257,5 @@ lange jedes aufbewahrt wird: {{ w.OPEN }}
 | Verträge mit Auftragsverarbeitern (Art. 28), siehe {{ files.processing }} | {{ w.BLANK }} |
 | Umgang mit einer Datenpanne: wer sie bemerkt, wer sie binnen 72 Stunden meldet (Art. 33) | {{ w.BLANK }} |
 | Löschen von Daten am Ende ihrer Frist, und von Personen, die gehen | {{ w.BLANK }} |
-| Wo der Wiederherstellungsschlüssel liegt, und wer an ihn herankommt | {{ w.BLANK }} |
+| {{ "Wo der Wiederherstellungsschlüssel liegt, und wer an ihn herankommt" if f.netcopy.store else "Wo die Passphrase der Kopien des Netzwerks liegt, und wer an sie herankommt" }} | {{ w.BLANK }} |
 | Überprüfung dieses Dokuments: wie oft, von wem | {{ w.BLANK }} |

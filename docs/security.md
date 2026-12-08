@@ -328,8 +328,12 @@ kiwi-server compliance ~/kiwi/fleet.yaml --lang de --zip ~/pruefunterlagen.zip
 - **They are written from the fleet file.** A machine whose settings changed and that was not
   applied since is described as the file says. kiwi-server asks no machine for them.
 - **They hold no secret:** no password, key, token, e-mail address or IP address. Of a place
-  at another provider they name the company or its host name only. Before anything is
-  written, each document is compared with every secret value of the network, the generated
-  ones included. A document that would show one is not written at all.
+  at another provider they name the company or its domain only, since some services put a
+  token in the host name. Before anything is written, each document is compared with every
+  secret value of the network: the generated ones, what the secret store keeps, and the key
+  material in its files. A document that would show one of them, or any IP address, is not
+  written at all.
+- **They leave no machine out.** A machine whose parts cannot be worked out from its
+  settings stops them, with the reason, so that no document says it holds nothing.
 - **They name the known gaps:** what kiwi-server does not do yet, such as a retention time
   for its logs, a test of a restore by itself, or an archive that cannot be changed.

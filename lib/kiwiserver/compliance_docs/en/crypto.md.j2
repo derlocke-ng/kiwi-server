@@ -4,6 +4,8 @@
 {% set encrypted = f.machines|selectattr("disk", "equalto", "encrypted")|map(attribute="name")|list %}
 {% set backed = f.backups|selectattr("backed")|map(attribute="machine")|list %}
 {% set offsite = f.stores|selectattr("offsite")|map(attribute="machine")|list %}
+{% set exits = f.processors|selectattr("kind", "equalto", "exit")|list %}
+{% set ovpn = exits|selectattr("proto", "equalto", "openvpn")|map(attribute="machine")|list %}
 # Crypto concept
 
 {{ w.draft(f) }}
@@ -18,7 +20,10 @@ applies to you: {{ w.BLANK }}
 
 | Use | Where | Algorithms | TR-02102 |
 |---|---|---|---|
-| The VPN: machines, devices, the exit{{ ", linked networks" if f.partners }} | every machine and device | WireGuard: Noise IK handshake, Curve25519 (X25519), ChaCha20-Poly1305, BLAKE2s | X25519 and ChaCha20-Poly1305 are not listed. WireGuard has no other algorithms to choose. |
+| The VPN: machines, devices{{ ", the exit" if exits|length > ovpn|length }}{{ ", linked networks" if f.partners }} | every machine and device | WireGuard: Noise IK handshake, Curve25519 (X25519), ChaCha20-Poly1305, BLAKE2s | X25519 and ChaCha20-Poly1305 are not listed. WireGuard has no other algorithms to choose. |
+{% if ovpn %}
+| The exit (OpenVPN) | {{ ovpn|names("and") }} | OpenVPN as the provider's configuration sets it: TLS for the handshake, a data cipher such as AES-256-GCM | The cipher and the key exchange in use: {{ w.BLANK }} |
+{% endif %}
 {% if proxies %}
 | Web pages (HTTPS) | nginx on {{ proxies|names("and") }} | TLS 1.2 and 1.3. No list of ciphers or curves is set: what OpenSSL offers by default, X25519 and ChaCha20-Poly1305 among them | TLS 1.3 recommended, TLS 1.2 still allowed. Some of the default suites and curves are not listed. |
 | Certificates for names in the network | the network's certificate authority | RSA 4096 bit, signatures with SHA-256. The authority is valid {{ f.tls.ca_days }} days, a machine's certificate {{ f.tls.cert_days }} days{{ "; the authority signs only names under the set domains" if f.tls.constraints }} | RSA with 3000 bit or more is listed. |
@@ -32,8 +37,17 @@ applies to you: {{ w.BLANK }}
 {% if f.ring_machines %}
 | Opening disks at start (rings) | Tang on {{ f.ring_machines|names("and") }}; Clevis on the machines it opens | Tang's keys: ECMR exchange and ES512 signatures on P-521 | P-521 is listed. |
 {% endif %}
+{% if f.netcopy.store %}
 | The network's secret store and its copies | the computers that manage the network{{ ", the control node" if f.control }} | age: X25519, HKDF-SHA-256, ChaCha20-Poly1305, HMAC-SHA-256{{ ". The control node's key comes from its password through scrypt (N = 2^16, r = 8, p = 1)" if f.control }} | X25519 and ChaCha20-Poly1305 are not listed; nor is scrypt (Argon2id is). |
+{% if f.netcopy.signed %}
 | Signature of a copy of the network | wherever a copy is made | HMAC-SHA-256, with a key derived from the recovery key | Listed. |
+{% else %}
+| Signature of a copy of the network | none yet: the store has no signing key | – | **Gap** |
+{% endif %}
+{% else %}
+| The network's keys | the computer that manages the network | none: plain files in the network's folder | **Gap** |
+| Copies of the network | wherever a copy is made | openssl: AES-256 in CBC mode, the key from a passphrase with PBKDF2 (HMAC-SHA-256, 600,000 rounds); not signed | AES-256 is listed. The key derivation: {{ w.BLANK }} |
+{% endif %}
 {% if backed %}
 | Backups | {{ backed|names("and") }} | restic: AES-256 in CTR mode, Poly1305-AES for integrity, the key from the password through scrypt | AES-256 is listed; Poly1305 and scrypt are not. |
 {% endif %}
@@ -51,11 +65,15 @@ applies to you: {{ w.BLANK }}
 
 | Key | Where it is | Who can use it |
 |---|---|---|
+{% if f.netcopy.store %}
 | The recovery key | where the operator keeps it: {{ w.BLANK }} | whoever holds it: it opens the secret store and every copy of the network |
-| The seed (32 random bytes) | in the secret store | the computers that manage the network; every generated password comes from it |
-| The certificate authority's key | in the secret store | the same |
+{% else %}
+| The passphrase of the copies | where the operator keeps it: {{ w.BLANK }} | whoever holds it: it opens every copy of the network |
+{% endif %}
+| The seed (32 random bytes) | {{ "in the secret store" if f.netcopy.store else "in the network's folder, not encrypted" }} | the computers that manage the network; every generated password comes from it |
+| The certificate authority's key | {{ "in the secret store" if f.netcopy.store else "in the network's folder, not encrypted" }} | the same |
 {% if encrypted %}
-| Each machine's disk key | in the secret store, and in the machine's LUKS header | the same; the rings open a disk without it |
+| Each machine's disk key | {{ "in the secret store" if f.netcopy.store else "in the network's folder, not encrypted" }}, and in the machine's LUKS header | the same; the rings open a disk without it |
 {% endif %}
 {% if f.ring_machines %}
 | The rings' keys | on {{ f.ring_machines|names("and") }}, and in their backups{{ ". The disk of " ~ f.ring_plain|names("and") ~ " is not encrypted" if f.ring_plain }} | the ring's machine |

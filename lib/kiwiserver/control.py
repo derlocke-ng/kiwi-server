@@ -605,8 +605,9 @@ class Control:
             raise KiwiError("the documents are written in %s, not %r" % (" or ".join(compliance.LANGS), lang))
         argv = list(self.kiwi) + ["compliance", self.fleet_path, "--lang", lang, "--zip", "-"]
         try:
-            r = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(),
-                               timeout=120)
+            with self.lock:                   # after the running job, as a copy: it may be changing the fleet
+                r = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir,
+                                   env=self._env(), timeout=120)
         except subprocess.TimeoutExpired:
             raise KiwiError("writing them took too long")
         if r.returncode != 0 or not r.stdout.startswith(b"PK"):

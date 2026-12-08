@@ -50,19 +50,29 @@ Drei Kopien, eine davon an einem anderen Ort (3-2-1):
 
 ## Das Netzwerk selbst
 
+{% if f.netcopy.store %}
 - **Eine Kopie des Netzwerks** enthält seine Fleet-Datei und seinen Geheimnisspeicher,
-  verschlüsselt mit age für die Schlüssel des Speichers, und signiert. Der
+  verschlüsselt mit age für die Schlüssel des Speichers{{ ", und signiert" if f.netcopy.signed else "; **Lücke:** sie ist noch nicht signiert" }}. Der
   Wiederherstellungsschlüssel öffnet sie.
+{% else %}
+- **Eine Kopie des Netzwerks** enthält seinen Ordner (die Fleet-Datei und ihre Schlüssel),
+  mit openssl (AES-256) und einer Passphrase verschlüsselt, und nicht signiert. Es gibt keinen
+  Geheimnisspeicher.
+{% endif %}
 - **Liegt auf:** {{ f.netcopy.hosts|names("und") ~ ", nach jeder Änderung; jede hält die neuesten " ~ f.netcopy.keep if f.netcopy.hosts else "den Maschinen, die eingerichtet sind, wenn jemand sie speichert („Save it now“ unter Backups), und dort, wohin eine Kopie geholt wird („Fetch a copy“)" }}.
 - **Die neueste hier vermerkte Kopie:** {{ f.netcopy.last or "keine" }}.
-- **Der Wiederherstellungsschlüssel** öffnet jede Kopie. Bewahren Sie ihn getrennt von den
+- **{{ "Der Wiederherstellungsschlüssel" if f.netcopy.store else "Die Passphrase" }}** öffnet jede Kopie. Bewahren Sie {{ "ihn" if f.netcopy.store else "sie" }} getrennt von den
   Kopien auf: {{ w.BLANK }}
 
 ## Wie lange
 
-- Die Sicherungen halten, was die Einstellungen jeder Sicherungsmaschine sagen (oben). Was auf
-  einer Maschine gelöscht wird, bleibt höchstens so viele Monate in den Sicherungen, dann ist
-  es fort.
+- **Alte Stände gehen nur, wenn jemand ausdünnt.** Eine Maschine kann ihren Sicherungen nur
+  etwas hinzufügen; was auf ihr gelöscht wurde, bleibt darin, bis der Betreiber ausdünnt: „Prune
+  now“ unter Backups, oder ein Timer, den kiwi-server auf einem Computer einrichtet, der das
+  Netzwerk verwaltet. Ausgedünnt halten die Sicherungen, was die Einstellungen jeder
+  Sicherungsmaschine sagen (oben).
+- Auf dem Computer, der dies geschrieben hat, ist ein Timer zum Ausdünnen {{ "eingerichtet" if f.prune.timer else "**nicht** eingerichtet" }}. Das letzte hier vermerkte Ausdünnen: {{ f.prune.last or "keines" }}.
+- Wie oft ausgedünnt wird: {{ w.OPEN }}
 - **Die Sicherungen sind kein Archiv.** Sie halten Monate, nicht die 6, 8 oder 10 Jahre nach
   § 147 AO, und sie können ausgedünnt werden. Unterlagen, die so lange aufzubewahren sind:
   {{ w.BLANK }}
@@ -94,7 +104,7 @@ Keine. Eine verlorene Maschine kommt aus ihren Sicherungen zurück, sobald sie n
    Maschine, mit *… is dead*. Er kommt aus der neuesten Sicherung; was danach kam, ist verloren.
 5. **Das Netzwerk selbst:** ein neuer Control-Node fragt auf seiner ersten Seite (*I already
    have a network*); auf einem Computer die App mit *Restore a network from a copy*. Beide
-   brauchen eine Kopie und den Wiederherstellungsschlüssel.
+   brauchen eine Kopie und {{ "den Wiederherstellungsschlüssel" if f.netcopy.store else "ihre Passphrase" }}.
 6. **Ein ganzer Standort:** zuerst das Netzwerk selbst, dann die Maschinen in dieser
    Reihenfolge: {{ f.order|join(", ") }}. Jede, deren Sicherungen noch da sind, holt ihre Daten
    von selbst zurück.

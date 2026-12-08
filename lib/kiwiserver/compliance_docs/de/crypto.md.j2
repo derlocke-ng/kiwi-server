@@ -4,6 +4,8 @@
 {% set encrypted = f.machines|selectattr("disk", "equalto", "encrypted")|map(attribute="name")|list %}
 {% set backed = f.backups|selectattr("backed")|map(attribute="machine")|list %}
 {% set offsite = f.stores|selectattr("offsite")|map(attribute="machine")|list %}
+{% set exits = f.processors|selectattr("kind", "equalto", "exit")|list %}
+{% set ovpn = exits|selectattr("proto", "equalto", "openvpn")|map(attribute="machine")|list %}
 # Kryptokonzept
 
 {{ w.draft(f) }}
@@ -18,7 +20,10 @@ Zeile gegen den für Sie geltenden Stand der TR-02102: {{ w.BLANK }}
 
 | Zweck | Wo | Verfahren | TR-02102 |
 |---|---|---|---|
-| Das VPN: Maschinen, Geräte, der Ausgang{{ ", verbundene Netzwerke" if f.partners }} | jede Maschine und jedes Gerät | WireGuard: Noise-IK-Handshake, Curve25519 (X25519), ChaCha20-Poly1305, BLAKE2s | X25519 und ChaCha20-Poly1305 sind nicht aufgeführt. WireGuard bietet keine anderen Verfahren zur Wahl. |
+| Das VPN: Maschinen, Geräte{{ ", der Ausgang" if exits|length > ovpn|length }}{{ ", verbundene Netzwerke" if f.partners }} | jede Maschine und jedes Gerät | WireGuard: Noise-IK-Handshake, Curve25519 (X25519), ChaCha20-Poly1305, BLAKE2s | X25519 und ChaCha20-Poly1305 sind nicht aufgeführt. WireGuard bietet keine anderen Verfahren zur Wahl. |
+{% if ovpn %}
+| Der Ausgang (OpenVPN) | {{ ovpn|names("und") }} | OpenVPN, wie die Konfiguration des Anbieters es setzt: TLS für den Handshake, eine Datenverschlüsselung wie AES-256-GCM | Die Verschlüsselung und der Schlüsselaustausch im Einsatz: {{ w.BLANK }} |
+{% endif %}
 {% if proxies %}
 | Webseiten (HTTPS) | nginx auf {{ proxies|names("und") }} | TLS 1.2 und 1.3. Keine Liste von Cipher-Suites oder Kurven gesetzt: was OpenSSL von sich aus anbietet, darunter X25519 und ChaCha20-Poly1305 | TLS 1.3 empfohlen, TLS 1.2 noch zulässig. Einige der voreingestellten Suites und Kurven sind nicht aufgeführt. |
 | Zertifikate für Namen im Netzwerk | die Zertifizierungsstelle des Netzwerks | RSA 4096 Bit, Signaturen mit SHA-256. Die Zertifizierungsstelle gilt {{ f.tls.ca_days }} Tage, das Zertifikat einer Maschine {{ f.tls.cert_days }} Tage{{ "; die Zertifizierungsstelle signiert nur Namen unter den eingestellten Domains" if f.tls.constraints }} | RSA ab 3000 Bit ist aufgeführt. |
@@ -32,8 +37,17 @@ Zeile gegen den für Sie geltenden Stand der TR-02102: {{ w.BLANK }}
 {% if f.ring_machines %}
 | Festplatten beim Start öffnen (Ringe) | Tang auf {{ f.ring_machines|names("und") }}; Clevis auf den Maschinen, die er öffnet | Die Schlüssel von Tang: ECMR-Austausch und ES512-Signaturen auf P-521 | P-521 ist aufgeführt. |
 {% endif %}
+{% if f.netcopy.store %}
 | Der Geheimnisspeicher des Netzwerks und seine Kopien | die Computer, die das Netzwerk verwalten{{ ", der Control-Node" if f.control }} | age: X25519, HKDF-SHA-256, ChaCha20-Poly1305, HMAC-SHA-256{{ ". Der Schlüssel des Control-Nodes entsteht aus seinem Passwort mit scrypt (N = 2^16, r = 8, p = 1)" if f.control }} | X25519 und ChaCha20-Poly1305 sind nicht aufgeführt; scrypt auch nicht (Argon2id schon). |
+{% if f.netcopy.signed %}
 | Signatur einer Kopie des Netzwerks | wo eine Kopie entsteht | HMAC-SHA-256, mit einem Schlüssel aus dem Wiederherstellungsschlüssel | Aufgeführt. |
+{% else %}
+| Signatur einer Kopie des Netzwerks | noch keine: der Speicher hat keinen Signaturschlüssel | – | **Lücke** |
+{% endif %}
+{% else %}
+| Die Schlüssel des Netzwerks | der Computer, der das Netzwerk verwaltet | keine: einfache Dateien im Ordner des Netzwerks | **Lücke** |
+| Kopien des Netzwerks | wo eine Kopie entsteht | openssl: AES-256 im CBC-Modus, der Schlüssel aus einer Passphrase mit PBKDF2 (HMAC-SHA-256, 600.000 Runden); nicht signiert | AES-256 ist aufgeführt. Die Schlüsselableitung: {{ w.BLANK }} |
+{% endif %}
 {% if backed %}
 | Sicherungen | {{ backed|names("und") }} | restic: AES-256 im CTR-Modus, Poly1305-AES für die Integrität, der Schlüssel aus dem Passwort mit scrypt | AES-256 ist aufgeführt; Poly1305 und scrypt nicht. |
 {% endif %}
@@ -51,11 +65,15 @@ Zeile gegen den für Sie geltenden Stand der TR-02102: {{ w.BLANK }}
 
 | Schlüssel | Wo er liegt | Wer ihn nutzen kann |
 |---|---|---|
+{% if f.netcopy.store %}
 | Der Wiederherstellungsschlüssel | wo der Betreiber ihn aufbewahrt: {{ w.BLANK }} | wer ihn hat: er öffnet den Geheimnisspeicher und jede Kopie des Netzwerks |
-| Der Seed (32 Zufallsbytes) | im Geheimnisspeicher | die Computer, die das Netzwerk verwalten; jedes erzeugte Passwort stammt aus ihm |
-| Der Schlüssel der Zertifizierungsstelle | im Geheimnisspeicher | dieselben |
+{% else %}
+| Die Passphrase der Kopien | wo der Betreiber sie aufbewahrt: {{ w.BLANK }} | wer sie hat: sie öffnet jede Kopie des Netzwerks |
+{% endif %}
+| Der Seed (32 Zufallsbytes) | {{ "im Geheimnisspeicher" if f.netcopy.store else "im Ordner des Netzwerks, unverschlüsselt" }} | die Computer, die das Netzwerk verwalten; jedes erzeugte Passwort stammt aus ihm |
+| Der Schlüssel der Zertifizierungsstelle | {{ "im Geheimnisspeicher" if f.netcopy.store else "im Ordner des Netzwerks, unverschlüsselt" }} | dieselben |
 {% if encrypted %}
-| Der Festplattenschlüssel jeder Maschine | im Geheimnisspeicher und im LUKS-Header der Maschine | dieselben; die Ringe öffnen eine Festplatte ohne ihn |
+| Der Festplattenschlüssel jeder Maschine | {{ "im Geheimnisspeicher" if f.netcopy.store else "im Ordner des Netzwerks, unverschlüsselt," }} und im LUKS-Header der Maschine | dieselben; die Ringe öffnen eine Festplatte ohne ihn |
 {% endif %}
 {% if f.ring_machines %}
 | Die Schlüssel der Ringe | auf {{ f.ring_machines|names("und") }} und in deren Sicherungen{{ ". Die Festplatte von " ~ f.ring_plain|names("und") ~ " ist nicht verschlüsselt" if f.ring_plain }} | die Maschine des Rings |

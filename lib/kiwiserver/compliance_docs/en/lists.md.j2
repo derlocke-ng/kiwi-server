@@ -22,6 +22,16 @@ kiwi-server shows it.
 | {{ m.name }} | {% for p in m.parts %}`{{ p }}` ({{ f.titles.get(p, p)|cell }}){{ ", " if not loop.last }}{% else %}none{% endfor %} |
 {% endfor %}
 
+{% if f.clients %}
+## People's computers
+
+| Computer | Kind |
+|---|---|
+{% for c in f.clients %}
+| {{ c.name }} | {{ "managed: its logins come from the network's accounts" if c.managed else "a person's own" }} |
+{% endfor %}
+
+{% endif %}
 ## Sites
 
 | Site | Machines | Address of the site |

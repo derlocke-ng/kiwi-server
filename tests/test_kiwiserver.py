@@ -14288,7 +14288,16 @@ class TestWeb(WebBase):
         self.assertIn('action="/settings/documents.zip"', page)
         self.assertIn('<option value="de" selected>Deutsch</option>', page)
         self.c.kiwi = [sys.executable, "-m", "kiwiserver"]             # the real command, on the node's open store
-        with mock.patch.dict(os.environ, {"PYTHONPATH": os.path.join(ROOT, "lib")}):
+        held, gate = [], self.c.lock
+
+        class Held:                                                     # it waits for a running job, as a copy does
+            def __enter__(self):
+                held.append(1)
+                return gate.__enter__()
+
+            def __exit__(self, *a):
+                return gate.__exit__(*a)
+        with mock.patch.dict(os.environ, {"PYTHONPATH": os.path.join(ROOT, "lib")}), mock.patch.object(self.c, "lock", Held()):
             for lang, draft in (("de", "**Entwurf.**"), ("en", "**Draft.**")):
                 status, headers, data = fetch("/settings/documents.zip?lang=" + lang)
                 self.assertEqual(status, 200, data[-500:])
@@ -14304,6 +14313,7 @@ class TestWeb(WebBase):
             status, _h, data = fetch("/settings/documents.zip?lang=fr")
         self.assertEqual(status, 200)
         self.assertIn("Nothing was written: the documents are written in de or en", data.decode())
+        self.assertEqual(held, [1, 1])
         self.assertIn("wrote the documents for audits", str(self.c.audit_tail(5)))
 
     def test_a_device_gets_a_qr_code(self):

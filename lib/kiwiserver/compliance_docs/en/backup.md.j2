@@ -49,16 +49,25 @@ Three copies, one of them at another place (3-2-1):
 
 ## The network itself
 
+{% if f.netcopy.store %}
 - **A copy of the network** holds its fleet file and its secret store, encrypted with age
-  for the store's keys and signed. The recovery key opens it.
+  for the store's keys{{ " and signed" if f.netcopy.signed else "; **gap:** it is not signed yet" }}. The recovery key opens it.
+{% else %}
+- **A copy of the network** holds its folder (the fleet file and its keys), encrypted with
+  openssl (AES-256) with a passphrase, and not signed. There is no secret store.
+{% endif %}
 - **Kept on:** {{ f.netcopy.hosts|names("and") ~ ", after every change; each keeps the newest " ~ f.netcopy.keep if f.netcopy.hosts else "the machines that are set up, when someone saves it (\"Save it now\" on the Backups page), and wherever a copy is fetched to (\"Fetch a copy\")" }}.
 - **The newest copy noted here:** {{ f.netcopy.last or "none" }}.
-- **The recovery key** opens every copy. Keep it apart from the copies: {{ w.BLANK }}
+- **{{ "The recovery key" if f.netcopy.store else "The passphrase" }}** opens every copy. Keep it apart from the copies: {{ w.BLANK }}
 
 ## For how long
 
-- The backups keep what each backup machine's settings say (above). Data deleted on a
-  machine stays in the backups for up to that many months, then it is gone.
+- **Old snapshots go only when someone prunes them.** A machine can only add to its backups,
+  so what was deleted on it stays in them until the operator prunes: "Prune now" on the
+  Backups page, or a timer kiwi-server sets up on a computer that manages the network. Pruned,
+  the backups keep what each backup machine's settings say (above).
+- On the computer that wrote this, a timer that prunes {{ "is set up" if f.prune.timer else "is **not** set up" }}. The last prune noted here: {{ f.prune.last or "none" }}.
+- How often pruning runs: {{ w.OPEN }}
 - **The backups are not an archive.** They keep months, not the 6, 8 or 10 years of § 147 AO,
   and they can be pruned. Documents that have to be kept that long: {{ w.BLANK }}
 
@@ -89,7 +98,7 @@ None. A lost machine comes back from its backups once it is installed anew.
    *… is dead*. It comes from the newest backup; what came after is lost.
 5. **The network itself:** a new control node asks on its first page (*I already have a
    network*); on a computer, the app's *Restore a network from a copy*. Both need a copy and
-   the recovery key.
+   {{ "the recovery key" if f.netcopy.store else "its passphrase" }}.
 6. **A whole site:** first the network itself, then the machines in this order:
    {{ f.order|join(", ") }}. Each one whose backups are left brings its data back by itself.
 

@@ -22,6 +22,16 @@ wie kiwi-server ihn zeigt.
 | {{ m.name }} | {% for p in m.parts %}`{{ p }}` ({{ f.titles.get(p, p)|cell }}){{ ", " if not loop.last }}{% else %}keine{% endfor %} |
 {% endfor %}
 
+{% if f.clients %}
+## Computer von Personen
+
+| Computer | Art |
+|---|---|
+{% for c in f.clients %}
+| {{ c.name }} | {{ "verwaltet: seine Anmeldungen kommen aus den Konten des Netzwerks" if c.managed else "gehört seiner Person" }} |
+{% endfor %}
+
+{% endif %}
 ## Standorte
 
 | Standort | Maschinen | Anschrift des Standorts |

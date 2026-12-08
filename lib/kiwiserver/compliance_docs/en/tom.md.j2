@@ -2,6 +2,8 @@
 {% set encrypted = f.machines|selectattr("disk", "in", ["encrypted", "ram"])|list %}
 {% set plain = f.machines|rejectattr("disk", "in", ["encrypted", "ram"])|list %}
 {% set hsts_off = f.machines|selectattr("proxy")|rejectattr("hsts")|list %}
+{% set exits = f.processors|selectattr("kind", "equalto", "exit")|map(attribute="proto")|unique|map("replace", "wireguard", "WireGuard")|map("replace", "openvpn", "OpenVPN")|list %}
+{% set managed = f.clients|selectattr("managed")|list %}
 # Technical and organisational measures (GDPR Art. 32)
 
 {{ w.draft(f) }}
@@ -23,9 +25,11 @@ The network `{{ f.domain }}` has {{ f.machines|length }} machines. They stand at
 
 ### Data at rest
 
-kiwi-server encrypts the system disk of every machine with LUKS2, unless a person chose
-otherwise for that machine. No password or key goes to a machine whose disk is not
-encrypted: kiwi-server refuses it, unless a person accepted that disk for that machine.
+The table says for each machine whether its system disk is encrypted (LUKS2), as the network
+writes it. On uCore and Fedora CoreOS kiwi-server encrypts it unless a person switched that off
+for the machine; on Debian and Armbian it is encrypted where the machine's settings say so. No
+password or key goes to a machine whose disk is not encrypted: kiwi-server refuses it, unless a
+person accepted that disk for that machine.
 {{ encrypted|length }} of {{ f.machines|length }} machines are written with an encrypted disk or keep nothing on a disk.
 
 | Machine | Disk encrypted | Opened at start by | Data disks |
@@ -54,8 +58,10 @@ Backups and copies of the network are encrypted before they leave a machine; see
   Certificates come from the network's own certificate authority for names in the network,
   and from Let's Encrypt for public names. HSTS (browsers use HTTPS only): {{ "on" if not hsts_off else "on, except on " ~ hsts_off|map(attribute="name")|list|names("and") }}.
 - **Backups:** encrypted on the machine, then sent over HTTPS to the backup machines.
+{% if exits %}
 - **The way to the Internet:** the master sends the network's traffic through the exit
-  provider's WireGuard tunnel; name lookups leave by DNS over TLS.
+  provider's VPN tunnel ({{ exits|names("and") }}); name lookups leave by DNS over TLS.
+{% endif %}
 - **Administration:** SSH with keys; the machines' host keys are pinned.
 - **The machines' reports** to the control node: HTTPS with the network's certificates,
   each report signed.
@@ -67,8 +73,17 @@ Backups and copies of the network are encrypted before they leave a machine; see
 
 ### Access to the network
 
-- Only the master{{ "s" if f.masters|length > 1 }} ({{ f.masters|names("and") or w.BLANK }}) can be reached from the Internet.
+{% if f.masters %}
+- Only the master{{ "s" if f.masters|length > 1 }} ({{ f.masters|names("and") }}) can be reached from the Internet.
   Everything else answers the VPN only, unless a part has a public name.
+{% else %}
+- The network has no master: kiwi-server opens none of its machines to the Internet. How the
+  sites are reached from outside, if at all: {{ w.BLANK }}
+{% endif %}
+{% if f.clients %}
+- **People's computers** the network looks after: {{ f.clients|map(attribute="name")|list|names("and") }}.
+  {{ ("Managed ones (" ~ managed|map(attribute="name")|list|names("and") ~ ") take their logins from the network's accounts.") if managed else "Each is its person's own." }}
+{% endif %}
 {% if f.groups %}
 - Devices on the VPN are in groups. Each group reaches only what is set for it:
 
@@ -105,8 +120,12 @@ Backups and copies of the network are encrypted before they leave a machine; see
 - **Gap:** the control page has one password for everyone who manages the network, without a
   second factor, and its audit log can be changed by whoever runs that machine.
 {% endif %}
+{% if f.netcopy.store %}
 - **Computers that manage the network** open its secret store each with a key of its own. A
   lost one is removed on the control page (Controllers) or in the app; then its keys are replaced.
+{% else %}
+- **The computer that manages the network** holds its keys as plain files (see section 2).
+{% endif %}
 - **SSH** to the machines: with keys only{{ "" if not f.ssh.password else ", except " ~ f.ssh.password|names("and") ~ " (password logins on)" }}.
   Admin keys: {% for k, n in f.ssh.kinds|dictsort %}{{ n }} × {{ k }}{{ ", " if not loop.last }}{% else %}none{% endfor %}.
 {% if f.ssh.ca %}
@@ -127,8 +146,16 @@ Backups and copies of the network are encrypted before they leave a machine; see
 
 - **Backups only grow:** a machine can add to its backups but cannot delete them. Only the
   operator removes old ones ("Prune now").
+{% if f.netcopy.signed %}
 - **Copies of the network are signed** with a key from the recovery key; a copy that is not
   the network's own is refused.
+{% elif f.netcopy.store %}
+- **Gap:** copies of the network are not signed yet: the store was made before copies were, and
+  gets its signing key once someone gives the recovery key for it.
+{% else %}
+- **Gap:** copies of the network are locked with a passphrase and not signed (there is no
+  secret store).
+{% endif %}
 - **The machines' reports are signed**, each machine with its own key. A machine takes no
   orders from the answer.
 - **Changes to the network** are changes to its fleet file. {{ "The control page writes who did what in its audit log." if f.control else "" }}
@@ -227,5 +254,5 @@ version of kiwi-server, which the machines take over by themselves.
 | Contracts with processors (Art. 28), see {{ files.processing }} | {{ w.BLANK }} |
 | Handling a data breach: who notices, who reports within 72 hours (Art. 33) | {{ w.BLANK }} |
 | Deleting data at the end of its period, and of people who leave | {{ w.BLANK }} |
-| Where the recovery key is kept, and who can reach it | {{ w.BLANK }} |
+| {{ "Where the recovery key is kept, and who can reach it" if f.netcopy.store else "Where the passphrase of the network's copies is kept, and who can reach it" }} | {{ w.BLANK }} |
 | Review of this document: how often, by whom | {{ w.BLANK }} |

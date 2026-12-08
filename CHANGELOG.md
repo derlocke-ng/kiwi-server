@@ -10,7 +10,9 @@
   steps by the page's buttons, an outline of a Verfahrensdokumentation (GoBD) and the machines with
   their parts. Each file says it is a draft and marks its blanks. No password, key, token, e-mail
   address or IP address goes in, and every document is compared with the network's secret values
-  before it is written. On the control page: Settings for every machine, *Documents for audits*,
+  (the store's included) and checked for addresses before it is written; a machine whose parts do
+  not resolve stops them. A network without a secret store, an OpenVPN exit, no master and people's
+  computers are each described as they are. On the control page: Settings for every machine, *Documents for audits*,
   *Download* (a zip, made on the control node); in the app the same place, *Save the documents…*.
 - **fail2ban sees wrong Nextcloud logins** (kiwi-modules 0.152.2): the cloud part's jail read a log that
   Nextcloud AIO does not write; it follows `/var/www/html/data/nextcloud.log` now.

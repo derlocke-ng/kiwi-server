@@ -10,15 +10,20 @@ English: one folder of templates per language (compliance_docs/<lang>/), the fac
 advisor or security officer, and has blanks for what the network cannot know.
 
 Nothing secret goes in. The facts hold names, kinds, numbers and switches: no password, key,
-token, e-mail address or IP address, and of a place at another provider only its host name.
-Before anything is written, every document is checked against the fleet's secret values
-(leaks): a document that shows one is not written at all.
+token, e-mail address or IP address, and of a place at another provider only its domain (some
+services put a token in the host name). Before anything is written, every document is checked
+against the fleet's and the store's secret values (leaks) and for addresses; a document that
+shows one is not written at all. Nor is anything written while a machine's parts cannot be
+worked out (unresolved): the documents would say it holds nothing.
 
-It reads what is on this computer (the fleet file, its state file) and contacts no machine.
+It reads what is on this computer (the fleet file, its state file, the store) and contacts no
+machine. (Resolving a machine whose exit is Riseup renews that exit's certificate when it is
+due, as every command that resolves the fleet does: riseup.settle.)
 """
 import datetime
 import io
 import ipaddress
+import json
 import os
 import re
 import urllib.parse
@@ -60,7 +65,7 @@ NEXTCLOUD_ACTIVITY_DAYS = 365   # Nextcloud's own default (activity_expire_days)
 NAMES = {"mullvad": "Mullvad", "protonvpn": "Proton VPN", "airvpn": "AirVPN", "ivpn": "IVPN",
          "windscribe": "Windscribe", "nordvpn": "NordVPN", "surfshark": "Surfshark", "expressvpn": "ExpressVPN",
          "private internet access": "Private Internet Access", "cyberghost": "CyberGhost", "torguard": "TorGuard",
-         "cloudflare": "Cloudflare", "google": "Google", "quad9": "Quad9", "quad9 unfiltered": "Quad9",
+         "riseup": "Riseup", "cloudflare": "Cloudflare", "google": "Google", "quad9": "Quad9", "quad9 unfiltered": "Quad9",
          "libredns": "LibreDNS", "cira family": "CIRA", "opendns": "OpenDNS"}
 # an offsite place by its host name
 PLACES = ((r"(^|\.)sd2dav\.1und1\.de$", "1&1 (SmartDrive)"), (r"(^|\.)your-storagebox\.de$", "Hetzner (Storage Box)"),
@@ -91,14 +96,58 @@ def _is_address(text):
         return False
 
 
+# second-level labels under a country's ending that are not a domain of their own (example.co.uk)
+_SECOND = {"co", "com", "net", "org", "gov", "ac", "edu", "or", "ne", "go", "ltd", "plc"}
+
+
+def _domain(host):
+    """The registrable domain of a host name (pipedream.net of abc123.m.pipedream.net): a token some
+    services put in the host name stays out. Without the public suffix list: the last two labels, three
+    under a country's ending with a second level (example.co.uk)."""
+    labels = [x for x in str(host or "").lower().split(".") if x]
+    if len(labels) <= 2:
+        return ".".join(labels)
+    n = 3 if labels[-2] in _SECOND and len(labels[-1]) == 2 else 2
+    return ".".join(labels[-n:])
+
+
 def _place_name(url):
     host = _host_of(url)
     if not host or _is_address(host):       # an address is not named: the place is a blank to fill in
         return "", ""
     for pattern, name in PLACES:
         if re.search(pattern, host):
-            return name, host
-    return "", host
+            return name, _domain(host)
+    return "", _domain(host)
+
+
+def _reach(x):
+    """A word for what a group reaches: a name as it is, an address or a range as "@address" or
+    "@range" (the templates say "an address", "an address range"); no address goes in a document."""
+    x = str(x)
+    try:
+        net = ipaddress.ip_network(x.split(":")[0] if x.count(":") == 1 else x, strict=False)
+    except ValueError:
+        return x
+    return "@address" if net.num_addresses == 1 else "@range"
+
+
+_V4 = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2})?(?!\d|\.\d)")
+_V6 = re.compile(r"(?<![\w:])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?:/\d{1,3})?(?![\w:])")
+
+
+def addresses(text):
+    """The IPv4 and IPv6 addresses (or ranges) a text holds."""
+    found = []
+    for cand in _V4.findall(text) + [m.group(0) for m in _V6.finditer(text)]:
+        if ":" in cand and sum(1 for g in cand.split("/")[0].split(":") if g) < 2:
+            continue                        # "::" and the like: not an address worth the name
+        try:
+            ipaddress.ip_interface(cand)
+        except ValueError:
+            continue
+        found.append(cand)
+    return found
 
 
 def _named(word):
@@ -150,10 +199,31 @@ def _keeps_data(ms, m):
         return False
 
 
+def unresolved(fleet, roles, ms, hosts):
+    """[(machine, why)] of the machines with parts whose parts could not be worked out from their
+    settings (recovery._resolved leaves them out): the documents would say they have none."""
+    from . import roles as rolesmod
+    out = []
+    for h in fleet.hosts.values():
+        role = roles.get(h.role)
+        if h.name in hosts or (role is not None and not role.stack):
+            continue                        # resolved, or a bare machine: it has no parts
+        why = "its role %s is not known" % h.role
+        if role is not None:
+            try:
+                rolesmod.resolve_settings(role, h, ms)
+                why = "its settings did not resolve"
+            except (KiwiError, KeyError, TypeError, ValueError, OSError, AttributeError) as e:
+                why = str(e).replace("\n", " ")[:200] or e.__class__.__name__
+        out.append((h.name, why))
+    return out
+
+
 def gather(fleet, roles, ms, now=None, hosts=None):
     """What the documents say, from the fleet alone: names, kinds, numbers and switches. `hosts`:
     the machines with their parts and settings resolved (recovery._resolved), when made already."""
-    from . import cli, control as controlmod, federation, partstandby, sshca, store as storemod
+    from . import backup as backupmod, cli, clientagent, control as controlmod, federation, partstandby, sshca, \
+        store as storemod
     now = now if now is not None else datetime.datetime.now()
     hosts = hosts if hosts is not None else recovery._resolved(fleet, roles, ms)
     titles = {}
@@ -237,8 +307,17 @@ def gather(fleet, roles, ms, now=None, hosts=None):
     store_exists = st.exists()
     computers = [n for n, _k in st.ways() if n != "recovery"] if store_exists else []
     copy = {"hosts": [str(x) for x in b.get("hosts") or []], "keep": int(b.get("keep") or 10),
-            "last": datetime.datetime.fromtimestamp(max(times), datetime.timezone.utc).strftime("%Y-%m-%d") if times else "",
-            "store": store_exists, "computers": len(computers), "control": "control" in computers}
+            "last": datetime.datetime.fromtimestamp(max(times)).strftime("%Y-%m-%d") if times else "",
+            "store": store_exists, "computers": len(computers), "control": "control" in computers,
+            # a store made before 2.170.0 signs its copies only once it has its copy key (backup.create_copy)
+            "signed": store_exists and os.path.isfile(fleet.resolve_path("secrets/" + storemod.COPY_KEY))}
+    # old snapshots go only when someone prunes: Prune now, or a timer on a computer that manages it
+    try:
+        last = json.loads(util.read_text(fleet.resolve_path("output/prune.json"))).get("time")
+    except (OSError, ValueError, AttributeError):
+        last = None
+    prune = {"timer": backupmod.timer_on(fleet.path),
+             "last": datetime.datetime.fromtimestamp(int(last)).strftime("%Y-%m-%d") if isinstance(last, (int, float)) else ""}
 
     # access
     masters = [h for h in fleet.masters()]
@@ -249,7 +328,7 @@ def gather(fleet, roles, ms, now=None, hosts=None):
         if not isinstance(g, dict):
             continue
         reach = g.get("reach", ["all"])
-        reach = [str(x) for x in (reach if isinstance(reach, list) else [reach])]
+        reach = list(dict.fromkeys(_reach(x) for x in (reach if isinstance(reach, list) else [reach])))
         groups.append({"name": str(name), "reach": reach, "admin": bool(g.get("admin")),
                        "peers": g.get("peers", True) is not False, "internet": g.get("internet", True) is not False})
     accounts = None
@@ -290,7 +369,13 @@ def gather(fleet, roles, ms, now=None, hosts=None):
         vc = _set(r, "vpn-client")
         if "vpn-client" in r.modules:
             p = str(vc.get("vpn_provider") or "custom")
-            processors.append({"kind": "exit", "name": "" if p == "custom" else _named(p), "machine": h.name})
+            written = str((((h.cfg.get(h.role) or {}).get("vpn-client")) or {}).get("vpn_provider") or "")
+            if written == "riseup":         # riseup.settle made it a custom OpenVPN config
+                p = "riseup"
+            proto = "openvpn" if (str(vc.get("vpn_type") or "wireguard") == "openvpn" or p == "riseup"
+                                  or (p == "custom" and vc.get("openvpn_config"))) else "wireguard"
+            processors.append({"kind": "exit", "name": "" if p == "custom" else _named(p), "machine": h.name,
+                               "proto": proto})
             processors.append({"kind": "resolver", "name": _named(vc.get("dot_providers") or "cloudflare"), "machine": h.name})
     for s in stores:
         if s["offsite"]:
@@ -304,11 +389,16 @@ def gather(fleet, roles, ms, now=None, hosts=None):
                       ("heartbeat", n.get("heartbeat"))):
         host = _host_of(url)
         if host and not _is_address(host):
-            processors.append({"kind": "notify", "name": host, "how": what, "machine": ""})
+            processors.append({"kind": "notify", "name": _domain(host), "how": what, "machine": ""})
     try:
         partners = sorted(federation.partners(fleet.dir))
     except KiwiError:
         partners = []
+    try:
+        clients = [{"name": n, "managed": str((b or {}).get("kind") or "personal") == "managed"}
+                   for n, b in sorted(clientagent.names(fleet).items())]
+    except KiwiError:
+        clients = []
 
     # the activities of the record of processing
     activities = []
@@ -357,7 +447,7 @@ def gather(fleet, roles, ms, now=None, hosts=None):
         "machines": machines, "by": by_name, "sites": sites, "titles": titles,
         "masters": [h.name for h in masters], "standbys": [(h.standby_of, h.name) for h in fleet.hosts.values() if h.standby_of],
         "ready": [{"machine": a, "part": p, "on": m} for a, p, m in partstandby.links(fleet)],
-        "backups": backups, "stores": stores, "netcopy": copy,
+        "backups": backups, "stores": stores, "netcopy": copy, "prune": prune, "clients": clients,
         "groups": groups, "admin_from_mesh": vs.get("admin_from_mesh", True) is not False if vs else None,
         "accounts": accounts, "signed_in": signed_in, "control": control,
         "ssh": {"kinds": key_kinds, "ca": sshca.exists(fleet), "password": [m["name"] for m in machines if m["ssh_password"]]},
@@ -402,10 +492,51 @@ def write(facts, lang):
     return out
 
 
+_TOKEN = re.compile(r"[A-Za-z0-9+/_=-]{20,}")     # key material in a file of the store: base64, hex, a token
+_STORE_FILES = 4000                                 # files of secrets/ looked at, at most
+_STORE_SIZE = 256 * 1024                            # and bytes of each
+
+
+def store_values(fleet):
+    """{value: where} of what the network's secrets/ holds: the seed, what `secrets keep` keeps
+    (pins.json: a mail password, an ntfy token), and every run of key material in its files."""
+    out = {}
+    try:
+        for k, v in (fleet.pins() or {}).items():
+            if isinstance(v, str) and len(v) >= _MIN:
+                out.setdefault(v, "secrets/pins.json %s" % k)
+    except (OSError, ValueError, AttributeError):
+        pass
+    top, seen = fleet.resolve_path("secrets"), 0
+    for root, _dirs, files in os.walk(top, followlinks=True):
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            seen += 1
+            if seen > _STORE_FILES:
+                return out
+            try:
+                if os.path.getsize(path) > _STORE_SIZE:
+                    continue
+                data = util.read_bytes(path)
+            except OSError:
+                continue
+            where = "secrets/" + os.path.relpath(path, top)
+            if name == "seed":
+                out.setdefault(data.hex(), where)
+                text = data.decode("latin-1").strip()
+                if len(text) >= _MIN:
+                    out.setdefault(text, where)
+            for tok in _TOKEN.findall(data.decode("utf-8", "replace")):
+                if re.search(r"\d", tok) and re.search(r"[A-Za-z]", tok):
+                    out.setdefault(tok, where)
+    return out
+
+
 def secret_values(fleet, hosts, ms):
     """{value: where} of everything that must never be in a document: every setting of a secret
-    kind (generated ones too), and every value of the fleet file under a key that names a secret
-    or holds an e-mail address."""
+    kind (generated ones too), every value of the fleet file under a key that names a secret or
+    holds an e-mail address, what an address with a secret in it carries besides its domain, and
+    what the store holds (store_values)."""
     out = {}
 
     def walk(node, path):
@@ -418,7 +549,9 @@ def secret_values(fleet, hosts, ms):
                         u = urllib.parse.urlsplit(v)
                     except ValueError:
                         continue
-                    for part in (u.path.strip("/"), u.query, u.username or "", u.password or ""):
+                    host = (u.hostname or "").lower()
+                    sub = host[:-len(_domain(host))].rstrip(".") if host and not _is_address(host) else ""
+                    for part in [u.path.strip("/"), u.query, u.username or "", u.password or "", sub] + sub.split("."):
                         if len(part) >= _MIN:
                             out.setdefault(part, ".".join(path + [str(k)]))
                 walk(v, path + [str(k)])
@@ -442,6 +575,8 @@ def secret_values(fleet, hosts, ms):
                 v = (h.module_settings.get(m) or {}).get(s.key)
                 if s.type == "secret" and isinstance(v, str) and len(v) >= _MIN:
                     out.setdefault(v, "%s.%s.%s" % (h.name, m, s.key))
+    for v, where in store_values(fleet).items():
+        out.setdefault(v, where)
     return out
 
 
@@ -451,13 +586,24 @@ def leaks(docs, secrets):
 
 
 def make(fleet, roles, ms, lang, now=None):
-    """{file name: Markdown}, checked: a document that would show a secret is never made."""
+    """{file name: Markdown}, checked: never made with a machine whose parts are not known, nor with
+    a document that would show a secret or an address."""
     hosts = recovery._resolved(fleet, roles, ms)
+    broken = unresolved(fleet, roles, ms, hosts)
+    if broken:
+        name, why = broken[0]
+        raise KiwiError("the parts of %s could not be worked out (%s). The documents would leave them out: "
+                        "nothing was written. Correct its settings first%s"
+                        % (name, why, "" if len(broken) == 1 else "; also %s" % ", ".join(n for n, _w in broken[1:])))
     docs = write(gather(fleet, roles, ms, now, hosts), lang)
     found = leaks(docs, secret_values(fleet, hosts, ms))
     if found:
         raise KiwiError("a document would show a secret (%s in %s): nothing was written. This is a fault of "
                         "kiwi-server; please report it" % (found[0][1], found[0][0]))
+    shown = [(name, a) for name, text in sorted(docs.items()) for a in addresses(text)]
+    if shown:
+        raise KiwiError("a document would show an address (%s): nothing was written. This is a fault of "
+                        "kiwi-server; please report it" % shown[0][0])
     return docs
 
 

@@ -46,10 +46,10 @@ Standort sagt, wo diese Maschine steht. Die Maßnahmen für alle stehen in {{ fi
 | Zweck | {{ w.BLANK }} (zum Beispiel: {{ d.purpose }}) |
 | Rechtsgrundlage (Art. 6, und Art. 9, wo er gilt) | {{ w.BLANK }} |
 | Betroffene Personen | {{ d.who }} |
-| Personenbezogene Daten | {{ d.data }}{% if a.faces %}. Gesichter, die maschinelles Lernen erkennt: biometrische Daten, wenn sie zur Identifizierung von Personen dienen (Art. 9){% endif %} |
+| Personenbezogene Daten | {{ d.data }}{% if a.part == "control" and f.clients %}, die Berichte der Computer von Personen{% endif %}{% if a.faces %}. Gesichter, die maschinelles Lernen erkennt: biometrische Daten, wenn sie zur Identifizierung von Personen dienen (Art. 9){% endif %} |
 | Anmeldung | {{ d.signin if d.signin is defined else ("mit den Konten des Netzwerks" if a.accounts else "eigene Konten") }} |
-| Empfänger | Die Personen, die der Verantwortliche zulässt{% if a.backup and a.backup.servers %}; seine Sicherungen auf {{ a.backup.servers|names("und") }}{% endif %}{% if a.backup and a.backup.offsite %}; verschlüsselt, die Kopie bei {{ a.backup.offsite|names("und") }}{% endif %}{% if a.site == "hoster" %}; der Hoster von {{ a.machine }}{% endif %}{% if a.part == "vpn" and outside %}; {{ outside|map(attribute="name")|reject("equalto", "")|list|names("und") or "der Ausgangs-Anbieter" }}{% endif %} |
-| Aufbewahrt | {% for k, v in a.kept %}{{ w.kept(k, v) }}. {% else %}{{ w.OPEN }}: kiwi-server setzt keine Grenze; die Daten bleiben, bis jemand sie löscht. {% endfor %}{% if a.backup and a.backup.months %}Gelöschte Daten bleiben bis zu {{ a.backup.months }} Monate in den Sicherungen.{% endif %} |
+| Empfänger | Die Personen, die der Verantwortliche zulässt{% if a.backup and a.backup.servers %}; seine Sicherungen auf {{ a.backup.servers|names("und") }}{% endif %}{% if a.backup and a.backup.offsite %}; verschlüsselt, die Kopie bei {{ a.backup.offsite|names("und") }}{% endif %}{% if a.site == "hoster" %}; der Hoster von {{ a.machine }}{% endif %}{% if a.part == "vpn" and outside %}; {{ outside|map(attribute="name")|reject("equalto", "")|unique|list|names("und") or "der Ausgangs-Anbieter" }}{% endif %} |
+| Aufbewahrt | {% for k, v in a.kept %}{{ w.kept(k, v) }}. {% else %}{{ w.OPEN }}: kiwi-server setzt keine Grenze; die Daten bleiben, bis jemand sie löscht. {% endfor %}{% if a.backup and a.backup.months %}Gelöschte Daten bleiben in den Sicherungen, bis sie ausgedünnt werden; ausgedünnt bis zu {{ a.backup.months }} Monate.{% endif %} |
 | Löschung auf Antrag (Art. 17) | {{ w.BLANK }} |
 
 {% else %}

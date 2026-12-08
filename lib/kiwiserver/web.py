@@ -1494,6 +1494,11 @@ the keys it saw: replace them under <a href="#lost">If a computer was lost or st
 {% if name not in ("control", "recovery") %}<form class="inline" method="post" action="/controllers/remove"
 onsubmit="return confirm('Remove {{ name }}? It can no longer open the network.')">{{ tok }}
 <input type="hidden" name="name" value="{{ name }}"><button>Remove</button></form>{% endif %}</div>{% endfor %}
+<p class="muted small">Keys: {% if keys_pq %}combined (classic + post-quantum){% else %}classic ·
+<a href="/controllers/move">Move to combined keys…</a>{% endif %}</p>
+{% if old_store %}<form method="post" action="/controllers/delete-old" class="muted small"
+onsubmit="return confirm('Delete the store as it was before the move? The old keys open it.')">{{ tok }}
+The store as it was before the move to combined keys is kept beside it. <button class="small">Delete it</button></form>{% endif %}
 <h2>Add a computer</h2>
 {% if invite %}<div class="card"><ol><li>On the new computer, open <strong>Kiwi Server</strong>.</li>
 <li>Choose <strong>Join a fleet</strong> and paste this link.</li></ol>
@@ -1571,6 +1576,34 @@ you for a week gets a key for a week.</p>
 <label for="d">For how many days</label><input id="d" name="days" type="number" min="1" max="365" value="30">
 <button>Let it in</button></form>{% endif %}</div>
 {% endblock %}""",
+
+    "keysmove.html": """{% extends "base.html" %}{% block main %}
+<p><a href="/controllers">← Controllers</a></p><h1>Move to combined keys</h1>
+{% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
+{% if done %}<p class="banner ok">The keys are combined now: classic and post-quantum together.</p>
+<div class="card">{% if done.dropped %}<p>These no longer open the network. Each joins again with an invite
+(<a href="/controllers">Add a computer</a>): <strong>{{ done.dropped|join(", ") }}</strong>.</p>{% endif %}
+<p>The password of this page stays the same. The old recovery key opens only the copies made before.</p>
+{% if done.old %}<p class="muted">The store as it was stays beside the new one until you delete it (Controllers).</p>{% endif %}</div>
+{% elif key %}<div class="card"><p><strong>Your new recovery key. Write it down now</strong>, on paper or in a password manager.</p>
+<pre style="white-space:pre-wrap;word-break:break-all">{{ key }}</pre>
+<p class="muted small">Nothing changes until you press the button below.</p>
+<form method="post" action="/controllers/move" autocomplete="off">{{ tok }}
+<label for="mv-typed">Its last 8 characters</label><input id="mv-typed" name="typed" required minlength="8" maxlength="8" autocomplete="off">
+<label for="mv-pw">The password of this page</label><input id="mv-pw" type="password" name="password" autocomplete="current-password" required>
+<button class="primary">Move to combined keys</button></form></div>
+{% elif plan["keys"] == "combined" %}<div class="card"><p>The store's keys are combined: classic and post-quantum together.</p>
+{% if plan.old %}<p class="muted">The store as it was before the move stays beside it until you delete it (Controllers).</p>{% endif %}</div>
+{% else %}<div class="card"><p>The store's keys are classic (X25519). Combined keys pair each with a post-quantum one
+(ML-KEM-768): the store stays shut while either holds.</p>
+<ul><li>You get a new recovery key to keep offline. The old one opens only the copies made before.</li>
+<li>{% if plan.join_again %}These can no longer open the network and join again with an invite:
+<strong>{{ plan.join_again|join(", ") }}</strong>. The Kiwi app on a phone makes classic keys only and cannot join again yet.
+{% else %}No computer has to join again.{% endif %}</li>
+<li>The password of this page stays the same.</li>
+<li>The store as it is stays beside the new one until you delete it.</li></ul>
+{% if plan.can %}<form method="post" action="/controllers/move-key">{{ tok }}<button class="primary">Show the new recovery key</button></form>
+{% else %}<p class="banner bad">{{ plan.why }}</p>{% endif %}</div>{% endif %}{% endblock %}""",
 
     "activity.html": """{% extends "base.html" %}{% block main %}
 <h1>Activity</h1><p class="muted">What was done here, by whom, newest first. A machine's own History is on its page.</p>
@@ -4987,7 +5020,14 @@ def make_app(control: Control):
 
     def controllers_page(request, **kw):
         return page("controllers.html", request, "/controllers", ways=control.controllers(), rot=control.rotation(),
-                    ca=control.sshca(), **kw)
+                    ca=control.sshca(), keys_pq=control.store.exists() and control.store.pq(),
+                    old_store=bool(control.store.old_files()), **kw)
+
+    def keys_move_page(request, **kw):
+        kw.setdefault("plan", control.keys_move_plan())
+        resp = page("keysmove.html", request, "/controllers", **kw)
+        resp.headers["Cache-Control"] = "no-store"          # it may show a recovery key: kept by no cache
+        return resp
 
     def sources_found(check=False):
         """The fleet's module sources (without paths on this machine); with `check`, each repository
@@ -5078,13 +5118,30 @@ def make_app(control: Control):
         removed = request.query_params.get("removed") or ""
         return controllers_page(request, removed=removed if re.match(r"^[A-Za-z0-9._-]{1,64}$", removed) else "")
 
+    @app.get("/controllers/move")
+    def keys_move(request: Request):
+        """A classic store to combined keys: what happens, then the new recovery key, then the move."""
+        if not user(request):
+            return login_page()
+        return keys_move_page(request)
+
     @app.post("/controllers/{what}")
     def controllers_do(request: Request, what: str, name: str = Form(""), csrf: str = Form(""),
                        old: str = Form(""), new: str = Form(""), again: str = Form(""), key: str = Form(""),
-                       days: int = Form(30)):
+                       days: int = Form(30), password: str = Form(""), typed: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
+        if what in ("move-key", "move"):
+            try:
+                if what == "move-key":
+                    return keys_move_page(request, key=control.keys_move_key())
+                return keys_move_page(request, done=control.keys_move(password, u, address(request), typed=typed))
+            except KiwiError as e:          # the key shown is still the one until it is used
+                return keys_move_page(request, error=str(e), key=control.keys_pending_key())
+        if what == "delete-old":
+            control.keys_delete_old(u)
+            return RedirectResponse("/controllers", status_code=303)
         try:
             if what == "invite":
                 link = control.new_invite(base_url(request), u)
@@ -5114,6 +5171,78 @@ def make_app(control: Control):
         if not pem:
             return JSONResponse({"error": "no CA yet"}, status_code=404)
         return {"ca": pem, "store": control.store.store_id(), "pq": control.store.pq()}
+
+    @app.post("/api/store/move")
+    async def api_store_move(request: Request):
+        """{id, password, key, recovery, copy_key} -> {dropped}: the store to combined keys, asked by a computer
+        that keeps its way with its new key (`key`, public). Of the new recovery key the node gets the public
+        half and the copy key only. `id` (32 hex digits, the computer's) is noted first: however the answer
+        gets lost, GET /api/store/move/<id> says how it ended. 409: busy, or asked before; nothing changed."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {id, password, key, recovery, copy_key}"}, status_code=400)
+        move_id = str(body.get("id") or "")
+        if move_id:
+            try:
+                await run_in_threadpool(control.keys_move_begin, move_id, who)
+            except KiwiError as e:
+                return JSONResponse({"error": str(e)}, status_code=409 if util.error_name(e) else 400)
+        try:
+            got = await run_in_threadpool(control.keys_move, str(body.get("password") or ""), who, address(request),
+                                          recovery=str(body.get("recovery") or ""), copy_key=str(body.get("copy_key") or ""),
+                                          stay={who: str(body.get("key") or "")}, move_id=move_id or None)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409 if util.error_name(e) else 400)     # busy, or locked
+        return {"dropped": got["dropped"]}
+
+    @app.get("/api/store/move/{move_id}")
+    def api_store_move_state(request: Request, move_id: str):
+        """How a computer's move ended, by its id: {state: running, done, failed, cancelled}. Asked by that
+        computer, with its token (made with its key of before or its new one)."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        got = control.keys_move_state(move_id, who=who)
+        if got is None:
+            return JSONResponse({"error": "unknown"}, status_code=404)
+        return got
+
+    @app.post("/api/store/move/{move_id}/cancel")
+    async def api_store_move_cancel(request: Request, move_id: str):
+        """{key} -> the move's state: an id this node does not know is answered from the store (is `key`
+        one of its keys?), else given up for good (kept on disk), so that a request that comes late
+        changes nothing. Only the computer itself, with its token."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request) or {}
+        got = await run_in_threadpool(control.keys_move_state, move_id, str(body.get("key") or ""), who)
+        if got is None:
+            return JSONResponse({"error": "unknown"}, status_code=404)
+        return got
+
+    @app.get("/api/store")
+    def api_store(request: Request):
+        """{keys: classic or combined, old: [files]}: the store's kind, and the files from before a move to
+        combined keys that this node still keeps."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        plan = control.keys_move_plan()
+        return {"keys": plan["keys"], "old": plan["old"]}
+
+    @app.post("/api/store/delete-old")
+    def api_store_delete_old(request: Request):
+        """-> {deleted: [files]}: the store as it was before the move to combined keys, deleted on this node."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        try:
+            return {"deleted": control.keys_delete_old(who)}
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
 
     @app.post("/api/join")
     async def api_join(request: Request):

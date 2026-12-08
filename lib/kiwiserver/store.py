@@ -88,6 +88,51 @@ def kind(pq):
     return "post-quantum" if pq else "classic"
 
 
+OLD = ".classic"                    # beside each file a move to combined keys replaced: the file as it was
+OLD_LIST = "secrets.classic.json"   # which those are, so they are deleted together
+NEW = ".pq-new"                     # a file of a move, written whole beside the one it replaces
+KEPT = ".before-move"               # a key file's content of before, beside it while a move is under way
+JOURNAL = "secrets.move.json"       # a move under way: what it replaces and how far it got (no secret in it)
+BEFORE = ":before-move"             # in the keyring beside this computer's key: its key of before, until a move is settled
+_MOVING = set()                     # the stores this process is moving now: recover_move leaves them alone
+PUSH_WAITS = "control/move-push.json"   # moved here, the synced copy not yet: the key of before is kept until it is
+
+
+def held_pq(value):
+    """Whether a key a keyring keeps for a store is post-quantum, also one with a password of its own
+    (wrapped): its length tells, 77 characters against 74 (checked with age 1.3.1, 8 December 2026)."""
+    value = str(value or "")
+    if is_wrapped(value):
+        try:
+            raw = base64.b64decode(value[len(WRAPPED):])
+        except ValueError:
+            return False
+        return len(raw) - 48 == len("AGE-SECRET-KEY-PQ-1") + 58
+    return is_pq(value)
+
+
+def key_in_file(path, pq=None):
+    """The age secret key in a file of keys: the first of the kind asked for (a file a move to combined
+    keys added the new key to holds the classic one of before too), else the first."""
+    with open(path) as f:
+        keys = [line.strip() for line in f if line.strip().upper().startswith("AGE-SECRET-KEY-")]
+    if not keys:
+        raise KiwiError("%s holds no age secret key" % path)
+    return next((k for k in keys if pq is None or is_pq(k) == bool(pq)), keys[0])
+
+
+def pq_possible():
+    """Whether combined keys can be made and used here: with this computer's age (1.3 or later), or the
+    age of a container image that is here already."""
+    return makes_pq() or _container() is not None
+
+
+def too_old_to_move():
+    return ("combined keys need age 1.3 or later, and this computer's age (%s) knows only classic ones: %s (a "
+            "container image with a newer age; it needs podman or docker), or install age 1.3 or later. Nothing changed"
+            % (age_version(), TOOLCHAIN_BUILD))
+
+
 class AgeTooOld(KiwiError):
     """Post-quantum keys, and no age here that knows them: neither this computer's nor one in a container image."""
 
@@ -366,6 +411,17 @@ def keyring_get(store_id):
     return (r.stdout.strip() or None) if r.returncode == 0 else None
 
 
+def keyring_clear(store_id):
+    tool = shutil.which("secret-tool")
+    if not tool:
+        return False
+    try:
+        r = subprocess.run([tool, "clear", *_KEYRING, store_id], capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return False
+    return r.returncode == 0
+
+
 class Store:
     def __init__(self, fleet_dir):
         self.dir = os.path.abspath(fleet_dir)
@@ -434,7 +490,8 @@ class Store:
                                 "does not encrypt for both at once: nothing was changed")
             raise
 
-    def _write_ways(self, ways, store_id):
+    @staticmethod
+    def _ways_text(ways, store_id):
         lines = ["# who can open secrets.age: one public key per way of unlocking it", "# store: %s" % store_id]
         for name, key in ways:
             note = "its secret key is in the keyring" if name == "desktop" else (
@@ -442,9 +499,12 @@ class Store:
                 "the control node's password makes its secret key" if name == "control" else
                 "its secret key is in that computer's keyring")
             lines += ["# %s (%s)" % (name, note), key]
+        return "\n".join(lines) + "\n"
+
+    def _write_ways(self, ways, store_id):
         tmp = util.tmp_name(self.recipients)
         with open(tmp, "w") as f:
-            f.write("\n".join(lines) + "\n")
+            f.write(self._ways_text(ways, store_id))
         os.chmod(tmp, 0o644)
         util.settle(tmp, self.recipients)
 
@@ -460,8 +520,10 @@ class Store:
 
     def join(self):
         """A key for this computer, kept in its keyring; the public half goes to a computer that
-        can open the store already (`add`). Refuses when this computer has a key for it."""
-        if keyring_get(self.store_id()):
+        can open the store already (`add`). Refuses when this computer has a key for it; one of the
+        other kind is from before the store moved to combined keys, opens nothing new and is replaced."""
+        held = keyring_get(self.store_id())
+        if held and held_pq(held) == self.pq():
             raise KiwiError("this computer's keyring already holds a key for this store: it can open it, or joined before "
                             "and waits for `kiwi-server secrets add` on another computer")
         secret, public = keygen(self.pq())
@@ -531,6 +593,354 @@ class Store:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
         os.replace(path + ".new", path)
+
+    # ---- a classic store moved to combined keys (docs/design/engine.md, Cryptography) ------
+    # A choice a person makes per network, never asked for. age encrypts a file for one kind of
+    # key only, so every way in gets a new key: the recovery key, the ways that stay (this computer,
+    # the control node's password), the copy key with the recovery key. The other ways go: those
+    # computers join again. Copies made before open only with the old recovery key.
+
+    def old_files(self):
+        """The files a move to combined keys replaced, as they were (<name>.classic beside each), kept
+        until the person deletes them: paths below the fleet directory."""
+        try:
+            listed = json.loads(util.read_text(os.path.join(self.dir, OLD_LIST)))
+        except (OSError, ValueError):
+            return []
+        files = listed.get("files") if isinstance(listed, dict) else None
+        return [p for p in (files or []) if isinstance(p, str) and p.endswith(OLD) and ".." not in p.split("/")
+                and not os.path.isabs(p) and os.path.isfile(os.path.join(self.dir, p))]
+
+    def delete_old(self):
+        """The files as they were before the move, deleted. Their names."""
+        gone = self.old_files()
+        for rel in gone:
+            os.remove(os.path.join(self.dir, rel))
+        if os.path.exists(os.path.join(self.dir, OLD_LIST)):
+            os.remove(os.path.join(self.dir, OLD_LIST))
+        return gone
+
+    def move_pq(self, stay, recovery=None, copy_key=None, also=None, writes=None, keyring=None, keyfile=None,
+                keep_before=False):
+        """This classic store encrypted anew for combined keys only (ML-KEM-768 with X25519).
+        `stay`: {way: its new combined key, secret or public}: the ways that go on opening it (this
+        computer, the control node's password); every other way but the recovery key is dropped.
+        `recovery`: the new recovery key, made before and kept (shown and typed back first), or its
+        public half together with `copy_key` (a control node that is given only that); None: made here.
+        `also`: {path: plain bytes} of files beside it encrypted for the store's keys (a control node's
+        fleet files, the last sync's base), encrypted anew for the new keys. `writes`: {path: bytes}
+        written in the same step (the control node's new salt). `keyring`: this computer's new key as
+        its keyring keeps it; `keyfile`: (path, new key, old key) for a computer whose key is in a file
+        instead: the new key is added to it, the old key's line and everything else stays (the file may
+        serve more than this store), written through a link to the file it names. `keep_before`: the key of before stays (beside the new one in the keyring, or
+        as <file>.before-move) until drop_before, after the synced copy took the move.
+        All of it or nothing: everything is made and checked first, beside the files it replaces
+        (<name>.pq-new), the files as they are stay beside as <name>.classic (until delete_old), and a
+        journal (secrets.move.json, no secret in it) says how far it got. A failure undoes it here; a
+        move cut off (a crash, a power cut) is finished at the next open once its files were being put
+        in place, else undone (recover_move). The store's lock is held from the start to the end:
+        locking it (by hand, after a while unused, with the screen) waits for the move.
+        {"recovery": its secret or None, "dropped": [ways], "old": [files]}."""
+        self.recover_move()
+        if not self.exists():
+            raise KiwiError("this fleet has no secret store")
+        if not self.is_open():
+            raise util.NamedError("store-locked", "the store is locked: kiwi-server secrets unlock first")
+        if self.pq():
+            raise KiwiError("this store's keys are combined already")
+        if not pq_possible():
+            raise AgeTooOld(too_old_to_move())
+        ways = self.ways()
+        names = [n for n, _k in ways]
+        for name in stay:
+            if name == "recovery" or name not in names:
+                raise KiwiError("%s is not one of the ways into this store (%s)" % (name, ", ".join(names)))
+        if self.old_files():
+            raise KiwiError("the files from before an earlier move are still beside the store (%s): delete them first"
+                            % ", ".join(self.old_files()))
+        new, check = {}, []
+        for name, key in stay.items():
+            key = str(key or "").strip()
+            if is_identity(key) and is_pq(key):
+                new[name] = public_of(key)
+                check.append(key)
+            elif is_public(key) and is_pq(key):
+                new[name] = key
+            else:
+                raise KiwiError("the new key for %s is not a combined age key" % name)
+        recovery = str(recovery or "").strip() or None
+        if recovery is None:
+            recovery, rec_public = keygen(True)
+        elif is_identity(recovery) and is_pq(recovery):
+            rec_public = public_of(recovery)
+        elif is_public(recovery) and is_pq(recovery) and copy_key:
+            rec_public, recovery = recovery, None
+        else:
+            raise KiwiError("the new recovery key is not a combined age key: nothing changed")
+        if recovery:
+            check.append(recovery)
+            copy_key = copy_key_from(recovery)
+        if not re.fullmatch(r"[0-9a-f]{64}", str(copy_key or "")):
+            raise KiwiError("the new copy key is not one: nothing changed")
+        if rec_public in new.values():
+            raise KiwiError("each way in needs a key of its own: nothing changed")
+        if keyfile is not None:
+            kpath, knew, kold = keyfile
+            if not (is_identity(knew) and is_pq(knew) and os.path.isfile(kpath)):
+                raise KiwiError("the new key for the key file is not a combined age key: nothing changed")
+            text = util.read_text(kpath)
+            if not any(line.strip() == str(kold or "").strip() for line in text.splitlines()):
+                raise KiwiError("%s does not hold this computer's key: nothing changed" % kpath)
+            # added, not swapped: the file may serve more than this store (a keys.txt of sops, say)
+            text = (text if text.endswith("\n") or not text else text + "\n") + \
+                "# combined key for this store, added by kiwi-server's move (%s)\n%s\n" % (time.strftime("%Y-%m-%d"), knew.strip())
+            keyfile = (os.path.realpath(kpath), text)
+        kept = [(n, new[n]) for n, _k in ways if n in new] + [("recovery", rec_public)]
+        dropped = [n for n in names if n not in new and n != "recovery"]
+        ram = self.runtime()
+        _MOVING.add(self.dir)
+        try:
+            with util.dir_lock(os.path.join(self.dir, "control")), util.dir_lock(ram):
+                if not self.is_open():          # locked meanwhile: by hand, unused for a while, the screen
+                    raise util.NamedError("store-locked", "the store was locked meanwhile: unlock it, then again")
+                old = self._move(kept, copy_key, check, also or {}, writes or {}, keyring, keyfile, keep_before)
+        finally:
+            _MOVING.discard(self.dir)
+        return {"recovery": recovery, "dropped": dropped, "old": old}
+
+    def _move(self, kept, copy_key, check, also, writes, keyring, keyfile, keep_before=False):
+        self.sync()
+        self._unchanged_on_disk()
+        sid = self.store_id()
+        tree = self._tree()
+        work = tempfile.mkdtemp(prefix="move-", dir=self.runtime())     # in RAM: the open tree as it will be
+        try:
+            copy = os.path.join(work, "secrets")
+            shutil.copytree(tree, copy, symlinks=True)
+            self._write_copy_key(os.path.join(copy, COPY_KEY), (copy_key + "\n").encode())
+            data = snapshot(copy)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        text = self._ways_text(kept, sid)
+        # in the order they are put in place: the store first, the list of its keys after the files
+        # encrypted for them, the salt last
+        files = [self.file] + list(also) + [self.recipients] + list(writes)
+        kf = keyfile[0] if keyfile else None            # (the file a link names: written there)
+        for path in files + ([kf] if kf else []):
+            for leftover in (path + OLD, path + NEW, path + KEPT):
+                if os.path.lexists(leftover) and not (leftover == path + OLD and path == kf):
+                    raise KiwiError("%s is in the way: nothing changed" % leftover)
+        j = {"what": "the store moving to combined keys: the files beside it ending in %s are the new ones, those "
+                     "ending in %s the ones of before" % (NEW, OLD), "phase": "staging", "store": sid,
+             "files": [{"path": self._rel(p), "had": os.path.isfile(p)} for p in files],
+             "keyring": keyring is not None, "keyfile": kf, "keep_before": bool(keep_before)}
+        self._write_journal(j)
+        try:
+            util.write_bytes(self.recipients + NEW, text.encode(), 0o644)
+            blob = encrypt_bytes(self.recipients + NEW, data, " the store")
+            util.write_bytes(self.file + NEW, blob, 0o600)
+            for secret in check:                # every new way whose secret is here opens it, before anything moves
+                r = _decrypt(secret, self.file + NEW)
+                if r.returncode != 0 or r.stdout != data:
+                    raise KiwiError("the store did not open with its new keys: nothing changed")
+            for path, plain in also.items():
+                util.write_bytes(path + NEW, encrypt_bytes(self.recipients + NEW, plain, " %s" % os.path.basename(path)), 0o600)
+            for path, b in writes.items():
+                util.write_bytes(path + NEW, b, 0o600)
+            for path in files:                  # what is there now, kept beside: the old store, until deleted
+                if os.path.isfile(path):
+                    util.write_bytes(path + OLD, util.read_bytes(path), os.stat(path).st_mode & 0o777)
+            if kf:
+                mode = os.stat(kf).st_mode & 0o777
+                util.write_bytes(kf + KEPT, util.read_bytes(kf), mode)
+                util.write_bytes(kf + NEW, keyfile[1].encode(), mode)
+            old = [self._rel(p + OLD) for p in files if os.path.isfile(p + OLD)]
+            util.write_text(os.path.join(self.dir, OLD_LIST), json.dumps(
+                {"what": "the files as they were before the store moved to combined keys", "files": old}, indent=1) + "\n", 0o600)
+            j["phase"] = "staged"
+            self._write_journal(j)
+            if keyring is not None:             # the key of before stays beside the new one until the end
+                before = keyring_get(sid)
+                if before is not None and not (keyring_put(sid + BEFORE, before) and keyring_get(sid + BEFORE) == before):
+                    raise KiwiError("the keyring did not keep this computer's key of before (secret-tool): nothing changed")
+                if not (keyring_put(sid, keyring) and keyring_get(sid) == keyring):
+                    raise KiwiError("no keyring took this computer's new key (secret-tool): nothing changed")
+            j["phase"] = "swapping"
+            self._write_journal(j)
+            for path in files + ([kf] if kf else []):
+                util.settle(path + NEW, path)
+            j["phase"] = "done"
+            self._write_journal(j)
+        except BaseException:
+            self._move_undo(j)
+            raise
+        # the open tree takes the new copy key: it is the store on disk again
+        self._write_copy_key(os.path.join(tree, COPY_KEY), (copy_key + "\n").encode())
+        with open(self._digest_file(), "w") as f:
+            f.write(hashlib.sha256(data).hexdigest())
+        self._remember_file()
+        self._move_ended(j)
+        return old
+
+    def _rel(self, path):
+        rel = os.path.relpath(os.path.abspath(path), self.dir)
+        return os.path.abspath(path) if rel.startswith("..") else rel
+
+    def _abs(self, path):
+        return path if os.path.isabs(path) else os.path.join(self.dir, path)
+
+    def _write_journal(self, j):
+        util.write_text(os.path.join(self.dir, JOURNAL), json.dumps(j, indent=1) + "\n", 0o600)
+
+    def _journal_files(self, j):
+        out = []
+        for f in j.get("files") or []:
+            p = str(f.get("path") or "")
+            if p and (os.path.isabs(p) or ".." not in p.split("/")):
+                out.append((self._abs(p), bool(f.get("had"))))
+        return out
+
+    def _move_undo(self, j):
+        """A move not finished, undone: the files and the keys as they were before it. The journal says
+        "undoing" first, so a crash on the way is undone further at the next open, never finished."""
+        renamed = bool(j.get("renamed", j.get("phase") in ("swapping", "done")))
+        if j.get("phase") != "undoing":
+            j.update(phase="undoing", renamed=renamed)
+            self._write_journal(j)
+        for path, had in self._journal_files(j):
+            if os.path.exists(path + NEW):
+                os.remove(path + NEW)               # not put in place
+            elif renamed:
+                if had and os.path.isfile(path + OLD):
+                    util.write_bytes(path, util.read_bytes(path + OLD), os.stat(path + OLD).st_mode & 0o777)
+                elif not had and os.path.exists(path):
+                    os.remove(path)
+            if had and os.path.exists(path + OLD):
+                os.remove(path + OLD)
+        kf = j.get("keyfile")
+        if kf:
+            if os.path.exists(kf + NEW):
+                os.remove(kf + NEW)
+            elif renamed and os.path.isfile(kf + KEPT):
+                util.write_bytes(kf, util.read_bytes(kf + KEPT), os.stat(kf + KEPT).st_mode & 0o777)
+        if j.get("keyring"):
+            sid = j.get("store") or self.store_id()
+            before = keyring_get(sid + BEFORE)
+            # put back, and read back, before its copy goes: else both stay, and the next open tries again
+            if before is not None and keyring_get(sid) != before and not (keyring_put(sid, before) and keyring_get(sid) == before):
+                raise util.NamedError("move-undo-key", "the move to combined keys is undone, but this computer's key of "
+                                      "before could not be put back in the keyring (secret-tool): both keys are kept, and "
+                                      "it is put back the next time the store opens with the keyring there")
+        if os.path.exists(os.path.join(self.dir, OLD_LIST)):
+            os.remove(os.path.join(self.dir, OLD_LIST))
+        self._drop_before(j)
+        os.remove(os.path.join(self.dir, JOURNAL))
+
+    def _move_finish(self, j):
+        """A move whose files were being put in place, finished: the rest of them put in place too."""
+        for path, _had in self._journal_files(j):
+            if os.path.exists(path + NEW):
+                util.settle(path + NEW, path)
+        kf = j.get("keyfile")
+        if kf and os.path.exists(kf + NEW):
+            util.settle(kf + NEW, kf)
+        self._move_ended(j)
+
+    def _move_ended(self, j):
+        """After a move: the key of before goes, or waits for the synced copy's push (keep_before)."""
+        if j.get("keep_before"):
+            util.write_text(os.path.join(self.dir, PUSH_WAITS), json.dumps(
+                {"what": "the store moved to combined keys here, and the synced copy (a folder, the control node) has "
+                         "not taken it yet: this computer keeps its key of before until it has", "store": j.get("store"),
+                 "keyring": j.get("keyring"), "keyfile": j.get("keyfile")}) + "\n", 0o600)
+        elif j.get("keyring") and not held_pq(keyring_get(j.get("store") or self.store_id())):
+            util.warn("this computer's new key is not in the keyring as it should be: its key of before stays beside it")
+        else:
+            self._drop_before(j)
+        os.remove(os.path.join(self.dir, JOURNAL))
+
+    def _drop_before(self, j):
+        if j.get("keyring"):
+            sid = j.get("store") or self.store_id()
+            if keyring_get(sid + BEFORE) is not None:
+                keyring_clear(sid + BEFORE)
+        kf = j.get("keyfile")
+        if kf and os.path.exists(kf + KEPT):
+            os.remove(kf + KEPT)
+
+    def key_before(self):
+        """While this computer keeps its key of before a move (the synced copy has not taken the move
+        yet): that key, ready for age, to open the other copy, which is still the classic one. Else None."""
+        try:
+            m = json.loads(util.read_text(os.path.join(self.dir, PUSH_WAITS)))
+        except (OSError, ValueError):
+            return None
+        if m.get("keyring"):
+            value = keyring_get((m.get("store") or self.store_id()) + BEFORE)
+            if value and is_wrapped(value):
+                return unwrap(value, self.password())
+            return value
+        kf = m.get("keyfile")
+        if kf and os.path.isfile(kf):
+            try:
+                return key_in_file(kf, False)
+            except KiwiError:
+                return None
+        return None
+
+    def before_kept(self):
+        """Whether this computer keeps its key of before a move until the synced copy takes the move."""
+        return os.path.isfile(os.path.join(self.dir, PUSH_WAITS))
+
+    def drop_before(self):
+        """The synced copy (a folder, the control node) took the move: the key of before goes. True when one went."""
+        path = os.path.join(self.dir, PUSH_WAITS)
+        try:
+            m = json.loads(util.read_text(path))
+        except (OSError, ValueError):
+            return False
+        if m.get("keyring") and not held_pq(keyring_get(m.get("store") or self.store_id())):
+            return False                    # the new key is not in place: the one of before stays
+        self._drop_before(m)
+        os.remove(path)
+        return True
+
+    def recover_move(self):
+        """A move to combined keys that was cut off (a crash, a power cut): finished when its new files
+        were being put in place, else undone. "finished", "undone" or None (nothing to do)."""
+        path = os.path.join(self.dir, JOURNAL)
+        if self.dir in _MOVING or not os.path.isfile(path):
+            return None
+        with util.dir_lock(os.path.join(self.dir, "control")):     # a move under way holds it: wait for its end
+            try:
+                j = json.loads(util.read_text(path))
+            except (OSError, ValueError):
+                return None                     # (it ended meanwhile)
+            if not isinstance(j, dict):
+                return None
+            done = j.get("phase") in ("swapping", "done")      # ("undoing": undone further, never finished)
+            try:
+                (self._move_finish if done else self._move_undo)(j)
+            except KiwiError as e:              # the keyring not there: tried again at the next open
+                util.warn(str(e))
+                return "undoing"
+            if done and self.is_open():
+                # the open tree holds the store as it was: it closes, unless something changed in it since
+                try:
+                    same = util.read_text(self._digest_file()) == hashlib.sha256(snapshot(self._tree())).hexdigest()
+                except OSError:
+                    same = False
+                if same:
+                    ram = self.runtime()
+                    os.remove(self.link)
+                    shutil.rmtree(ram, ignore_errors=True)
+                else:
+                    util.warn("what changed in the open store since the move was cut off is still in %s: the store on "
+                              "disk has its new keys" % self._tree())
+        util.note("a move to combined keys was cut off: %s" % (
+            "it is finished now, and the store opens with its new keys" if done else
+            "it is undone, and the store keeps its classic keys"))
+        return "finished" if done else "undone"
 
     def remove(self, name):
         ways = self.ways()
@@ -713,6 +1123,7 @@ class Store:
         return recovery[0], saved
 
     def unlock(self, identity):
+        self.recover_move()
         self._open(self._decrypt(identity))
         self._remember_file()
         if os.path.islink(self.link):
@@ -726,6 +1137,7 @@ class Store:
         One at a time (a lock in the open store's RAM): two at once could write the older
         snapshot last while the digest says the newer one, and a secret written in between
         never reached secrets.age."""
+        self.recover_move()
         if not self.is_open():
             return False
         with util.dir_lock(self.runtime()):
@@ -741,12 +1153,19 @@ class Store:
             return True
 
     def lock(self):
-        self.sync()
-        cancel_lock(self)
+        self.recover_move()
         ram = self.runtime()            # taken while the link still says where it is
-        if os.path.islink(self.link):
-            os.remove(self.link)
-        shutil.rmtree(ram, ignore_errors=True)
+        if not os.path.isdir(ram):
+            if os.path.islink(self.link):
+                os.remove(self.link)
+            cancel_lock(self)
+            return
+        with util.dir_lock(ram):        # after a move under way: it holds this lock to its end
+            self.sync()
+            cancel_lock(self)
+            if os.path.islink(self.link):
+                os.remove(self.link)
+            shutil.rmtree(ram, ignore_errors=True)
 
     password_given = None       # from --password-stdin (the app), else asked at the terminal
 
@@ -760,11 +1179,7 @@ class Store:
     def identity(self, path=None):
         """The key to open it with: a file named, the keyring, or typed."""
         if path:
-            with open(path) as f:
-                keys = [line.strip() for line in f if line.startswith("AGE-SECRET-KEY-")]
-            if not keys:
-                raise KiwiError("%s holds no age secret key" % path)
-            return keys[0]
+            return key_in_file(path, self.pq())
         key = keyring_get(self.store_id())
         if key and is_wrapped(key):         # this computer's key wants its password too
             return unwrap(key, self.password())

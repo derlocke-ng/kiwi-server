@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+- **A classic secret store can move to combined keys, if you choose** (docs/security.md, Move a store to
+  combined keys). The store's kind is shown as plain information: on the control page's Controllers ("Keys:
+  classic", or "combined (classic + post-quantum)") and in the app's Locking. Beside a classic one, **Move to
+  combined keys…** explains what happens, shows a new recovery key, and moves only after its last 8 characters
+  are typed back with the control password (and this computer's key password, if it has one). Every way in gets
+  a new combined key in one step: the new recovery key, the key of the computer that moves it, and the control
+  password's (the same password, a new salt). The copy key comes from the new recovery key. Every other
+  computer joins again with an invite; a key of the other kind left in its keyring is replaced when it does.
+  Everything is made and checked before a file is replaced, a failure on the way puts the old files back, and
+  the store as it was stays beside it (`*.classic`) until **Delete it**. A computer joined to a control node
+  has the node do it (`POST /api/store/move`), sending only the recovery key's public half and copy key.
+  `kiwi-server secrets move-pq FLEET [--delete-old]`; refused, with what to do, where no age 1.3 is at hand.
+  - **Never half done.** The new files are written and checked beside the old ones first, the list of the old
+    ones before anything is replaced, and a journal (`secrets.move.json`, no secret in it) says how far it got: a
+    move cut off by a crash or a power cut is finished at the next open once its files were being replaced, and
+    undone before; an undo cut off is undone further. A key of before is put back and read back before its copy
+    goes, else both stay. Locking the store (by hand, unused, the screen) waits for a move under way.
+  - **An answer that does not come decides nothing.** A computer that asks its control node keeps its old key
+    beside the new one and notes the request's id until the node says how it ended; a timeout or an error on the
+    node's side is asked about by that id (an id the node does not know is cancelled for good, so a late request
+    changes nothing; given-up ids are kept on disk, and only the computer itself may ask). Without an answer the app
+    says so and keeps both keys; the next sync settles it, or *Ask the control node again*. The node starts no move
+    while a task runs there longer than 15 seconds: busy, nothing changed. Whatever fails on the node after the
+    move (the audit's line on a full disk), the store says it is done.
+  - **From the newest copy.** A move on a computer that syncs through a folder or with the control node over SSH
+    takes what is newer there first, and refuses when it cannot; as its last step it sends the new store there, and
+    only then drops the key of before (a push that fails keeps it, says so, and the next push sends it). The control
+    node then locks and opens with its password at the next login.
+  - A computer whose key is in a file (`--identity FILE`, no keyring) gets the new key added to that file, in its
+    mode, through a link to the file it names; the old key's line stays for other tools that use the file.
+  - Until the folder or the control node has the moved store, its copy is read with the key of before, so a copy
+    another computer changed meanwhile is merged as before. A password-protected key settles a pending move at
+    the next unlock.
+  - The store as it was stays where the move ran: on the control node for a joined computer, which the app says
+    and deletes there (*Locking*, *Delete the store from before the move…*). The page that shows the new recovery
+    key is not cached, and the key is dropped from memory when its quarter of an hour is up.
 - **Sites for the Android app**: the app shows a network of many machines at several sites as the
   Machines and Devices pages do, from the same functions. `GET /api/machines` gives each machine
   `where`, the site the page shows it at, and `moved`, whether it reports from another site than its

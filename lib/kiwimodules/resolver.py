@@ -67,8 +67,10 @@ _WG_ADDRESS = re.compile(r"^\s*Address\s*=\s*([0-9.]+)(?:/\d+)?", re.M)
 def _mesh_address_from_wireguard(host, module_files, where):
     """A node's vpn_ip is the Address of the WireGuard config wg-easy issued
     for it: fill it in when it is empty, warn when the two disagree (the DNAT
-    rules and the fleet's DNS records would point at the wrong address)."""
-    data = module_files.get("vpn-client/wireguard_config")
+    rules and the fleet's DNS records would point at the wrong address). The
+    mesh part's first config (config_a) is that same config: a node moved
+    from vpn-client to mesh needs no vpn_ip of its own (lab, 8 Dec 2026)."""
+    data = module_files.get("vpn-client/wireguard_config") or module_files.get("mesh/config_a")
     if not data or "vpn-server" in (host.modules or []):
         return      # a master's client config is another network's (multi-hop): its own address is server_ip
     m = _WG_ADDRESS.search(data.decode("utf-8", "replace"))

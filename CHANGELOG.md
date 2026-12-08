@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **kiwi-modules 0.155.0 vendored**: a node on the mesh part takes its address from its first master's config,
+  as vpn-client did. A control node moved to the mesh part, as the warning of 2.337.0 says, no longer
+  fails validate for a missing `vpn_ip` (lab, 8 Dec 2026).
+
 ## 2.337.0 — data protection and audits; post-quantum secret stores; the exit per group
 
 - **No command in a problem's hint.** Three hints the page and the app show named commands to type: the

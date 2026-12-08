@@ -8568,7 +8568,7 @@ class Window(Adw.ApplicationWindow):
         first = Gtk.Box(spacing=8)
         first.append(Gtk.Label(label=name, xalign=0, css_classes=["heading"]))
         more = ([m["site"]] if g["masters"] and m["site"] != "home" else []) + ([m["mesh"]] if m.get("mesh") else []) + tags(m["modules"])
-        if not g["masters"] and m.get("written_site") and m["written_site"] != m["site"]:
+        if m.get("moved"):                  # (machtable.where)
             more.append("moved here")       # it reports from here; its settings name another site
         if more:                            # what it is for the others: gateway, control node, keeps backups
             first.append(caption(" · ".join(more)))
@@ -8622,7 +8622,7 @@ class Window(Adw.ApplicationWindow):
                           if st.get("applied") else "–")
         row = Gtk.ListBoxRow(activatable=True, selectable=False)
         row.ks_host = name
-        if not g["masters"] and m.get("written_site") and m["written_site"] != m["site"]:
+        if m.get("moved"):
             row.set_tooltip_text("%s reports from %s; its settings say %s" % (name, m["site"], m["written_site"]))
         for cell in (backup, applied):
             cell.set_width_chars(9)

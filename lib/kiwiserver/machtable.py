@@ -254,8 +254,9 @@ def where(machines, desks=()):
     the same place, and what has a gateway node as its router stands where that node stands. A place
     is called what most machines reporting from it have as their written site (`network.site`).
     A machine that reports no place stands where it is written; a desktop at a place no machine stands
-    at is `elsewhere`. Masters stay a group of their own. Sets m["site"] and m["written_site"],
-    and d["site"] for each desktop."""
+    at is `elsewhere`. Masters stay a group of their own. Sets m["site"], m["written_site"] and
+    m["moved"] (carried to another site than its settings say: "moved here" on the page), and
+    d["site"] for each desktop."""
     parent = {}
 
     def find(p):
@@ -287,6 +288,7 @@ def where(machines, desks=()):
         place = str(facts(m).get("place") or "")
         if not is_master(m) and place and find(place) in named:
             m["site"] = named[find(place)]
+        m["moved"] = not is_master(m) and str(m.get("site") or "home") != m["written_site"]
     for d in desks:
         place = d.get("place") or ""
         d["site"] = named.get(find(place), ELSEWHERE) if place and place in parent else ELSEWHERE
@@ -424,6 +426,28 @@ def table(machines, q="", titles=None, desks=()):
             "q": " ".join(str(q or "").split()), "filtered": len(shown) != len(machines) or len(seen) != len(desks),
             "desks": len(seen), "sites": sorted({m.get("site") or "home" for m in machines} | {d.get("site") for d in desks if d.get("site")},
                                                key=lambda s: s.lower())}
+
+
+# What a controller (the Android app) reads of the table (GET /api/machine-table): each row as the page
+# shows it, nothing more: no facts, no output, no address. A field the page adds later does not reach it.
+TABLE_MACHINE = ("name", "st", "role", "kind", "standby_of", "site", "moved")
+TABLE_DESKTOP = ("name", "state", "site")
+
+
+def table_json(t):
+    """table()'s answer as JSON for a controller: {all, shown, filtered, q, counts, sites, groups}, each
+    group {site, masters, level, fine, counts, machines, desktops}; a machine's `kind` is the Role
+    column's words (kind()), `moved` whether it was carried to another site (where())."""
+    def machine(m):
+        row = {k: m.get(k) for k in TABLE_MACHINE}
+        row.update(kind=kind(m.get("role"), m.get("standby_of") or ""), standby_of=m.get("standby_of") or "",
+                   site=str(m.get("site") or "home"), moved=bool(m.get("moved")))
+        return row
+    return {"all": t["all"], "shown": t["shown"], "filtered": t["filtered"], "q": t["q"], "counts": t["counts"],
+            "sites": t["sites"],
+            "groups": [{"site": g["site"], "masters": g["masters"], "level": g["level"], "fine": g["fine"], "counts": g["counts"],
+                        "machines": [machine(m) for m in g["machines"]],
+                        "desktops": [{k: d.get(k) for k in TABLE_DESKTOP} for d in g["desktops"]]} for g in t["groups"]]}
 
 
 def device_table(rows, q=""):

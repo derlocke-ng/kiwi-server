@@ -15725,9 +15725,13 @@ class TestWeb(WebBase):
                 mock.patch.object(self.c, "controllers", lambda: list(ways)), \
                 mock.patch.object(self.c, "remove", lambda name, user="admin": removed.append((name, user)) or ways.remove(
                     next(w for w in ways if w[0] == name))):
-            status, got = ask("GET", "/api/controllers", "tok")
+            rot = {"pending": ["fig"], "last": 1765000000, "seed_pending": [], "seed_last": None,
+                   "rings": [{"name": "infra", "pending": ["fig"], "under_way": True, "last": None}]}
+            with mock.patch.object(self.c, "rotation", lambda: rot):
+                status, got = ask("GET", "/api/controllers", "tok")
             self.assertEqual(status, 200)
             self.assertNotIn("age1", json.dumps(got))                                     # names, no keys
+            self.assertEqual(got["rotation"], rot)                                        # the page's `rot`: under way, fig waits
             rows = {r["name"]: r for r in got["controllers"]}
             self.assertEqual((rows["phone"]["me"], rows["phone"]["removable"]), (True, False))
             self.assertEqual((rows["laptop"]["me"], rows["laptop"]["removable"]), (False, True))

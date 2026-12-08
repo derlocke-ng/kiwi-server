@@ -24,6 +24,7 @@ pages:
   - ROADMAP.md: Roadmap
   - design/decisions.md: "Design: standing decisions"
   - design/engine.md: "Design: machines that keep themselves current"
+  - design/names.md: "Design: names are asked, not copied"
   - design/control-plane.md: "Design: the control plane"
   - design/controllers.md: "Design: controllers"
   - design/ram-master.md: "Design: a master in RAM"

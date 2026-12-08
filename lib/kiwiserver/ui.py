@@ -254,8 +254,10 @@ def home(net):
          "go": filtered([h for h, _p in n["attention"]]), "tip": "Machines with warnings"}]
     if n["backup"]:
         tiles.append({"value": n["backup"][0], "label": n["backup"][1], "level": n["backup"][2], "go": "/backups", "tip": "Backups"})
+    if net.get("device_count") is not None:
+        tiles.append({"value": str(net["device_count"]), "label": "devices on your VPN", "go": "/devices", "tip": "Devices"})
     tiles.append({"value": store[0], "label": store[1], "level": store[2], "go": None, "tip": ""})
-    parts = [{"kind": "tiles", "tiles": tiles, "most": 5 if n["backup"] else 4}]
+    parts = [summary(net, n), {"kind": "tiles", "tiles": tiles, "most": len(tiles)}]
     two, carries = machtable.masters_now(machtable.masters_in_use(net.get("info") or {}), [] if locked else ms)
     if two:
         parts.append(group("Masters", [row(x["name"], x.get("mesh") or "", pills=[(x["words"], x["level"] if x["level"] in ("ok", "warn", "bad") else "dim")],
@@ -274,7 +276,15 @@ def home(net):
             "Connect puts this controller on the network's VPN. Split tunnel: only your network goes through it; "
             "everything else on this computer stays as it is.", buttons=[button("Connect", "connect", "suggested")], lines=4)],
             where="app"))
-    # what waits on the control node (a machine gone, a service that does not answer, changes to apply): its own list
+    silent = net.get("silent") or []
+    if silent:
+        now = time.time()
+        parts.append(group("Services down", [row(x.get("label") or x.get("site") or "", "It does not answer at %s%s." % (
+            x.get("site") or "", ", for %s" % short(now - x["since"]) if x.get("since") else ""), dot="bad", lines=2,
+            buttons=[button("Open %s" % x["host"], "/hosts/%s" % x["host"])]) for x in silent],
+            info="Its machine answers and may say that everything runs: the service itself was asked for a page and gave none. "
+                 "Apply again on the machine's page sets it up again; its Logs are under Details there."))
+    # what waits on the control node (a machine gone, changes to apply, a newer release): its own list
     parts.append({"kind": "slot", "name": "notices", "where": "page"})
     if net.get("emergencies"):
         parts.append(group("Incident", [row(e.get("text") or e.get("key") or "", "Acknowledged by %s" % e["by"] if e.get("by") else "",
@@ -306,7 +316,37 @@ def home(net):
             rows.append(row("Tunnels", value="%d of %d connected" % (peers["recent"], peers["total"])))
     if rows:
         parts.append(group("Network", rows))
+    alone = not any(m["role"] == "master" for m in ms)
+    parts.append(group("Shortcuts", [
+        row("Machines", "The state of each, add one, update the network", go="/machines"),
+        row("Services", "Open what runs on them, with its logins", go="/services"),
+        row("Add smartphone or PC", "Without a master: your services at home" if alone else
+            "A smartphone or a PC: its VPN, a desktop, or a controller", go="add:device")]
+        + ([] if alone else [row("Access rules", "Which groups and linked networks reach which machine or service", go="/access")])))
     return {"key": "home", "title": "Home", "sub": checked_line(net), "parts": parts}
+
+
+def summary(net, n):
+    """Home's first line: how the network is, in one sentence (the control page's banner, now Kiwi Server's too)."""
+    ms = [m for m in net["machines"] if not m["standby_of"]]
+    running = [m for m in ms if m["phase"] not in FRESH + ("invalid",)]
+    bad = [m for m in ms if m["state"] in ("bad", "down")]
+    warn = [m for m in ms if m["state"] == "warn"]
+    silent = net.get("silent") or []
+    if ms and not running:
+        text, level = "Your network is made. Now its machines, one after the other.", "ok"
+    elif net.get("polling") or not net.get("checked"):
+        text, level = "Checking your machines… this takes a minute.", "dim"
+    elif bad:
+        text, level = "%d of %d machines %s critical or unreachable" % (len(bad), len(ms), "is" if len(bad) == 1 else "are"), "bad"
+    elif silent:
+        text, level = "%d %s unreachable" % (len(silent), "service is" if len(silent) == 1 else "services are"), "bad"
+    elif warn:
+        text, level = "Everything runs. %d %s." % (len(warn), "machine has a warning" if len(warn) == 1 else "machines have warnings"), "warn"
+    else:
+        text, level = "All %d machines are OK" % len(ms), "ok"
+    icon = {"ok": "emblem-ok-symbolic", "bad": "dialog-warning-symbolic", "warn": "dialog-warning-symbolic"}.get(level, "view-refresh-symbolic")
+    return group("", [row(text, icon=[icon, level, ""], lines=0, mark=("summary", level))])
 
 
 def checked_line(net):
@@ -410,6 +450,8 @@ def machine_overview(m):
         rows.append(go_row("Install firmware updates", "fwupd, the firmware updater, offers %s. %s" % (fw["list"], fw["restart"]),
                            "Install…", "firmware:%s" % name))
     parts.append(group("Actions", rows))
+    parts.append({"kind": "note", "text": "%s and %s: under ⋮ at the top." % (
+        ", ".join(label.rstrip("…") for _k, label, _l in areas.MACHINE_MENU[:-1]), areas.MACHINE_MENU[-1][1].rstrip("…"))})
     parts.append({"kind": "fold", "title": "Details: operating system, addresses, what is installed, runbook",
                   "parts": [{"kind": "slot", "name": "details"}]})
     return parts
@@ -921,7 +963,8 @@ def devices(net, q="", now=None):
                   "counts": [], "filter": None, "menu": [], "bar": None, "mark": "desktops",
                   "buttons": [button("Add desktop…", "add:desktop", "flat", icon="list-add-symbolic")],
                   "cols": DESKTOP_COLS, "hide": {"medium": ("box", "updates"), "narrow": ("box", "updates", "os", "vpn", "disk")},
-                  "widths": ("minmax(0,1fr)", "100px", "90px", "minmax(0,170px)", "minmax(0,120px)", "110px", "minmax(0,130px)", "34px"),
+                  "widths": ("minmax(130px,1fr)", "110px", "minmax(0,100px)", "minmax(0,180px)", "minmax(0,110px)", "110px",
+                             "minmax(0,130px)", "34px"),
                   "groups": [{"title": "", "slug": "", "n": len(drows), "rows": drows}] if drows else [],
                   "empty": "" if drows else "No desktop yet: Add desktop… enrols one with Kiwi Agent."})
     parts.append(group("This controller", [go_row("Connect this controller", "Puts this controller on the network's VPN: your "

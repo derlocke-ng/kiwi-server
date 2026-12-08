@@ -5345,7 +5345,8 @@ def status_from_control(fleet, args):
     if not rows or {h["host"] for h in rows} != names or not all(fresh(h) for h in rows):
         return None             # a machine it does not know yet, or an old word on one: asked from here
     # with the emergencies nobody has yet (Control.emergencies): the app shows them with "I have it"
-    return {"hosts": rows, "from": "control", "time": when, "emergencies": seen.get("emergencies") or []}
+    return {"hosts": rows, "from": "control", "time": when, "emergencies": seen.get("emergencies") or [],
+            "silent": seen.get("silent") or []}         # (the services that do not answer: Home's Services down)
 
 
 # a machine's look ends: one that hangs (switched off under an open connection) is unreachable after

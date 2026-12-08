@@ -472,6 +472,15 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
     if what == "onion" and "--show" in sys.argv:        # a person's key, made up: what Tor Browser asks for
         print("MADEUPKEYFORPREVIEWONLY" + "A" * 29)
         sys.exit(0)
+    if what == "unlock" and "--porcelain" in sys.argv:    # NBDE: which Tang servers unlock which machine's disk
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
+        from kiwiserver import unlock as _unlock
+        rows = nbde()
+        print(json.dumps({"machines": rows, "summary": list(_unlock.summary(rows))}))
+        sys.exit(0)
+    if what == "unlock":                # Unlock disk: nothing real is asked
+        print("error: the made-up network: nothing is unlocked", file=sys.stderr)
+        sys.exit(1)
     if what == "history":
         print(json.dumps(history(sys.argv[3] if len(sys.argv) > 3 else "papaya")))
         sys.exit(0)

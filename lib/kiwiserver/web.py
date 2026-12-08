@@ -2256,9 +2256,14 @@ def _cut(name, start, end, keep_start=True):
     return text[a if keep_start else a + len(start):b]
 
 
+# (the banner, the incidents and the services that do not answer: the shared Home says them; the page keeps its
+# reload while the machines are being checked)
 TEMPLATES["notices.html"] = ("{% if looking or not looked %}" + _cut("index.html", "{% elif looking or not looked %}", "{% elif bad %}", False)
-                             + "{% endif %}" + re.sub(r"\{% for e in emergencies or \[\] %\}.*?\{% endfor %\}", "",
-                                                      _cut("index.html", "{% set heed = ", "{% set todo = "), flags=re.S))
+                             .replace('<div class="banner warn">Checking your machines… this takes a minute.</div>', "")
+                             + "{% endif %}" + re.sub(r"\{% for (e in emergencies or \[\]|s in silent) %\}.*?\{% endfor %\}", "",
+                                                      _cut("index.html", "{% set heed = ", "{% set todo = "), flags=re.S)
+                             .replace("{% set heed = (gone or []) or (leftover or []) or silent or emergencies or ",
+                                      "{% set heed = (gone or []) or (leftover or []) or "))
 TEMPLATES["steps.html"] = _cut("index.html", '{% from "step.html" import step with context %}\n{% set fresh', "{% if wide %}")
 TEMPLATES["ctl-said.html"] = (_cut("controllers.html", "{% if changed %}", "{% macro dots").replace('href="#lost"', 'href="/controllers/lost"')
                               + _cut("controllers.html", "{% if invite %}", '<div class="card list">')
@@ -5496,11 +5501,16 @@ def make_app(control: Control):
     @app.get("/api/v1/status")
     def api_status(request: Request):
         """The last look at the machines: for the page's login and for a controller (the Android app).
-        Only reads, and is asked at every refresh: no line in the activity."""
+        Only reads, and is asked at every refresh: no line in the activity. With the emergencies nobody has yet (the
+        app shows them with Acknowledge) and the services that do not answer on machines that do (`silent`: [{host,
+        site, label, since}], Home's Services down)."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
-        # with the emergencies nobody has yet: the app shows them with "I have it"
-        return dict(control.status() or {}, emergencies=control.emergencies())
+        st = control.status() or {}
+        up = {h.get("host") for h in st.get("hosts") or [] if h.get("state") in ("ok", "warn", "bad")}
+        silent = [{k: x.get(k) for k in ("host", "site", "label", "since")} for x in control.health().get("services") or []
+                  if not x.get("ok") and x.get("host") in up]
+        return dict(st, emergencies=control.emergencies(), silent=silent)
 
     @app.get("/api/machines")
     @app.get("/api/v1/machines")
@@ -6522,7 +6532,9 @@ def make_app(control: Control):
             out.append(x)
         net = {"machines": out, "info": info or {}, "locked": locked, "checked": st.get("time") or 0, "polling": control.looking,
                "store": {"kind": "age", "open": not locked}, "here": {}, "emergencies": control.emergencies() or [],
-               "devices": len(control.devices())}
+               "device_count": len(control.devices())}
+        up = {m["name"] for m in ms if m["state"] in ("ok", "warn", "bad")}
+        net["silent"] = [x for x in control.health().get("services") or [] if not x["ok"] and x["host"] in up]
         net["side"] = "page"
         if full:
             kinds = control.controller_kinds()
@@ -6712,7 +6724,10 @@ def make_app(control: Control):
         place = uimod.devices(net, q)
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
         common = dict(kw, tok=tok, leftover=control.leftover_places(), alone=alone(), now=time.time())
-        slots = {"said": lambda _p: markupsafe.Markup(env.get_template("dev-said.html").render(**common)),
+        def said(_p):           # (its anchor alone is no message: nothing, and no gap above the tables)
+            text = env.get_template("dev-said.html").render(**common)
+            return markupsafe.Markup(text) if re.sub(r'<span id="add-computer"></span>|\s', "", text) else ""
+        slots = {"said": said,
                  "ordered": lambda _p: markupsafe.Markup(env.get_template("dev-ordered.html").render(**common))}
         body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/devices"))
         resp = page("ui.html", request, "/devices", adw=True, place=place, body=body, said="")

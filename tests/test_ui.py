@@ -113,12 +113,21 @@ def places():
 
 class PlacesTest(unittest.TestCase):
     def test_home_says_what_kiwi_server_says(self):
-        place = ui.home(made_up_net())
-        tiles = place["parts"][0]["tiles"]
+        place = ui.home(made_up_net(checked=1))
+        self.assertEqual(place["parts"][0]["rows"][0]["title"], "1 of 8 machines is critical or unreachable")    # the banner
+        tiles = place["parts"][1]["tiles"]
         self.assertEqual([(t["value"], t["label"]) for t in tiles][:3],
                          [("6/7", "machines reachable"), ("49/49", "containers running"), ("3", "warnings")])
         groups = [p.get("title") for p in place["parts"] if p["kind"] == "group"]
-        self.assertEqual(groups, ["This controller is not on your VPN yet", "Incident", "Problems", "Network"])
+        self.assertEqual(groups, ["", "This controller is not on your VPN yet", "Incident", "Problems", "Network", "Shortcuts"])
+        # the devices on the VPN a tile, the services that do not answer a group (the page's notices said them)
+        more = ui.home(made_up_net(checked=1, device_count=3, silent=[{"host": "papaya", "site": "cloud.papaya.example",
+                                                                         "label": "Nextcloud", "since": 0}]))
+        self.assertIn(("3", "devices on your VPN"), [(t["value"], t["label"]) for t in more["parts"][1]["tiles"]])
+        down = next(p for p in more["parts"] if p.get("title") == "Services down")
+        self.assertEqual([b["do"] for b in down["rows"][0]["buttons"]], ["/hosts/papaya"])
+        self.assertEqual(more["parts"][0]["rows"][0]["title"], "1 of 8 machines is critical or unreachable")
+        self.assertEqual(ui.home(made_up_net())["parts"][0]["rows"][0]["title"], "Checking your machines… this takes a minute.")
         problems = next(p for p in place["parts"] if p.get("title") == "Problems")
         self.assertEqual([r["title"] for r in problems["rows"]], ["quince", "medlar", "lime"])
         # a standby master is its master's, not a machine of its own: counted nowhere, named under Network
@@ -151,7 +160,7 @@ class PlacesTest(unittest.TestCase):
     def test_a_machines_overview_in_kiwi_servers_order(self):
         place = ui.machine_place(made_up_net(), "quince")
         kinds = [p.get("title") or p.get("name") or p["kind"] for p in ui.for_side(place["parts"], "app")]
-        self.assertEqual(kinds, ["Problems", "tiles", "Actions", "Details: operating system, addresses, what is installed, runbook"])
+        self.assertEqual(kinds, ["Problems", "tiles", "Actions", "note", "Details: operating system, addresses, what is installed, runbook"])
         self.assertEqual(place["hero"]["pill"], ("Warning", "warn"))
         self.assertEqual([t["key"] for t in place["tabs"]], ["overview", "services", "settings", "backups", "history"])
 

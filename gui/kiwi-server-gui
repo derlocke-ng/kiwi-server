@@ -6733,6 +6733,7 @@ class Window(Adw.ApplicationWindow):
         self.following = False    # a fetch after the control node said something changed (follow_there)
         self.writers = []         # the app's own commands that write the network's file right now (writing())
         self.emergencies = []     # the control node's emergencies: [{key, text, since, by}]
+        self.silent = []          # the control node's services that do not answer: [{host, site, label, since}]
         self.busy = False
         self._pulse = None
         self.current_scope = None
@@ -9810,7 +9811,14 @@ class Window(Adw.ApplicationWindow):
                 "kept_on": self.kept_on() if self.doc.path else "", "synced": self.synced_when() if self.doc.path else "",
                 "machines": ms, "info": self.fleet_info or {}, "store": store, "locked": self.locked(), "checked": self.checked,
                 "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
+                "silent": self.silent if self.doc.path else [], "device_count": self.device_count(),
                 "controllers": ctl, "sshca": ca, "titles": self.part_titles()}
+
+    def device_count(self):
+        """How many devices are on the VPN (their WireGuard configs here); None where it cannot be told."""
+        if not self.doc.path or self.locked():
+            return None
+        return len(machtable.device_names(os.path.join(self.doc.dir, "secrets", "devices")))
 
     def ui_action(self, do, label="", entry=None):
         """What a `do` of kiwiserver.ui means here: a callable, or None where this window has no way for it. `entry`: the
@@ -11247,6 +11255,7 @@ class Window(Adw.ApplicationWindow):
             before = {(h, p["text"]) for h, a in self.live.items() for p in a.get("problems") or []}
             self.live = {h["host"]: h for h in live["hosts"]}
             self.emergencies = live.get("emergencies") or []       # from the control node's look (Control.emergencies)
+            self.silent = live.get("silent") or []                 # its services that do not answer (Home: Services down)
             if self.checked:        # not at the first look: then everything would be new
                 for h, a in self.live.items():
                     for p in a.get("problems") or []:

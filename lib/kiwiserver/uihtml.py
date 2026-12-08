@@ -479,7 +479,7 @@ svg.ico.sym{width:16px;height:16px;flex:none;fill:currentColor;stroke:none}
 /* AdwExpanderRow: the row opens to its rows (a lighter list inside), its arrow turns; .property rows; an icon before
    the words; GtkSwitch */
 .boxed-list>*+.adw-exp,.boxed-list>.adw-exp+*{border-top:1px solid var(--adw-shade)}
-details.adw-exp>summary{list-style:none;display:block}details.adw-exp>summary::-webkit-details-marker{display:none}
+details.adw-exp{margin:0}details.adw-exp>summary{list-style:none;display:block;color:inherit}details.adw-exp>summary::-webkit-details-marker{display:none}
 .adw-exparrow{transform:rotate(90deg);transition:transform .2s;opacity:.8}details.adw-exp[open]>summary .adw-exparrow{transform:rotate(-90deg)}
 .adw-exp-in{border-top:1px solid var(--adw-shade);background:color-mix(in srgb,currentColor 2%,transparent)}
 .adw-exp-in>*+*{border-top:1px solid var(--adw-shade)}.boxed-list>.adw-exp:last-child .adw-exp-in{border-radius:0 0 12px 12px}

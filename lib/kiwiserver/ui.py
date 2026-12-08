@@ -24,6 +24,11 @@ A place is plain data (dicts and lists, JSON as it is: the Kiwi app could draw i
     tile   {value, label, level, go, tip}
            {kind: "table", counts, filter, buttons, menu, bar, cols, groups, empty}  the Machines table (machines())
            {kind: "note", text, links: [(label, go)]}  a dimmed line under the rest
+           {kind: "form", title, info, do, fields: [{name, label, hint, pattern, required}], submit}  a group of entry
+           rows (AdwEntryRow; on the page a form) and its button: `do` gets what was typed, by the fields' names
+           {kind: "table", …, widths, cols, groups: [{title, rows: [{name, sub, go, cells: {col: cell()}, menu}]}]}  a
+           table whose rows say their cells (Devices, Desktops)
+           {kind: "filters", items: [{label, on, do}], info}  linked toggle buttons, one of them on (the audit log's)
            {kind: "status", icon, title, desc}  AdwStatusPage: a place with nothing in it yet
 
 `do` and `go` say what happens, never how: a place ("/machines", "/hosts/quince?tab=settings") or something to do
@@ -971,6 +976,172 @@ def devices(net, q="", now=None):
                                                   "services open from here. Split tunnel: only your network goes through it.",
                                                   "Connect…", "connect")], where="app"))
     return {"key": "devices", "title": "Devices", "sub": "", "parts": parts}
+
+
+# ---- Help ----
+DOCS = (("Getting started", "from nothing to a running network", "docs/getting-started.md"),
+        ("Day to day", "what one does with a running network", "docs/using.md"),
+        ("Machines", "install, apply, update, rebuild", "docs/machines.md"),
+        ("The network", "the VPN, names, devices, linked networks", "docs/network.md"),
+        ("Backups", "what is backed up where, and restoring it", "docs/backups.md"),
+        ("Recovery", "a machine, a disk, the master, this controller", "docs/recovery.md"),
+        ("Security", "the secret store, encrypted disks, SSH", "docs/security.md"),
+        ("Control node", "the network without this controller, and the control page", "docs/control.md"),
+        ("Kiwi Server", "the desktop app for controllers", "docs/gui.md"))
+GLOSSARY = (
+    ("Network", "Everything the control node manages: masters, nodes, desktops, devices, controllers."),
+    ("Machine", "A server of your network: a master or a node."),
+    ("Master", "The machine in the middle, reachable from the Internet, usually a rented server. Every machine and device "
+               "connects to its VPN server; services may run on it too."),
+    ("Standby master", "A second master that takes over when the master is gone (failover)."),
+    ("Node", "A machine behind a master, at any site: at home, at a friend's, at an office. Your files, photos and passwords "
+             "live on nodes."),
+    ("Control node", "The node that holds the network data and serves the control page."),
+    ("Site", "Where machines stand: the LAN behind one router. Worked out from where each machine reports from."),
+    ("App", "What runs on a machine: Nextcloud, Immich, Pi-hole… Each comes from a module."),
+    ("Desktop", "A person's computer with Kiwi Agent, which the network looks after: its VPN, the network's CA, its OS "
+                "updates. A managed desktop has its settings locked by the network."),
+    ("Device", "A phone, tablet, laptop or router on the VPN by its WireGuard config only (a WireGuard peer). A laptop with "
+               "Kiwi Agent is a desktop."),
+    ("Controller", "A computer with the Kiwi Server app, or a phone with the Kiwi app, with its own controller key: it may "
+                   "manage the network."),
+    ("Group", "A block of VPN addresses with what it may reach (Access rules). A LAN group is a subnet or VLAN at a site."),
+    ("VPN", "The private network between your machines and devices, with the master in the middle. On it, your services "
+            "open from anywhere."),
+    ("Apply", "Set a machine up the way the settings say: needed after a change (Home lists what waits) or a repair, never "
+              "by habit. Safe to repeat."),
+    ("Secret store", "The network's secrets, stored encrypted on the control node and each controller. Your password opens it "
+                     "into memory; a reboot closes it again. A thief with a machine's disk gets nothing readable."),
+    ("NBDE", "Network-Bound Disk Encryption: Clevis on each machine unlocks its LUKS disk at boot while its Tang servers answer."))
+
+
+def help_place(version="", auto=None):
+    """Help: the documentation to read, How do I… (each question a row that opens to its answer and where to go), the
+    build tools, the glossary. Kiwi Server had the documentation and the tools; the control page How do I… and the
+    glossary: both have all of it now. `auto`: the control node's own unlocking ({ring, server}), the page's."""
+    read = [row(title, about, go="https://github.com/derlocke-ng/kiwi-server/blob/main/" + page, link=True) for title, about, page in DOCS]
+    how = [("…use my services on the go?", "Add your phone, scan its QR code with the Kiwi app (or, without it, the WireGuard "
+                                           "app), switch the VPN on.", "Add smartphone or PC", "add:device"),
+           ("…fix a critical machine?", "Open it from Home and read what it says: each problem names what helps, with its "
+                                        "button. If it is unreachable, check that it is on.", "Home", "/"),
+           ("…find the password of a service?", "Its machine's Logins list the user name of each service and show the "
+                                                "password when you ask.", "Services", "/services"),
+           ("…change a setting?", "Open the machine and choose Settings. What all machines share is under Settings for "
+                                  "every machine. Save and apply brings it to the machines.", "Settings", "/settings"),
+           ("…restore something that broke?", "Recovery says what happens by itself and what to press: for an app's data, "
+                                              "a lost machine, the master, a lost device or controller. It also says now "
+                                              "whether you could.", "Recovery", "/recovery"),
+           ("…hand an auditor the documents about the network?", "Settings for every machine, Documents for audits: drafts "
+                                                                "of the measures, the record of processing, the crypto and "
+                                                                "backup concepts, for your data protection officer or tax "
+                                                                "advisor to check and complete.", "Settings", "/settings"),
+           ("…add a machine?", "Add machine, at the top of Machines: kind, install method, preset and name.", "Add machine",
+            "add:machine"),
+           ("…get an unreachable machine back?", "Check that it is on and has a connection. A rented server: reboot it in its "
+                                                 "hosting provider's panel. The control node can do that by itself, by its "
+                                                 "runbook: in Settings for every machine, choose restart in the runbook "
+                                                 "settings. It then powers a master that has been unreachable for 15 minutes "
+                                                 "off and on at its hosting provider, at most three times a day, and the "
+                                                 "audit log says when.", "Settings", "/settings")]
+    rows = [row(q, expand=[row(a, lines=0, buttons=[button(label, do, "flat")])], mark=("question", str(i)))
+            for i, (q, a, label, do) in enumerate(how)]
+    rows.append(row("…get in after a power cut?", where="page", mark=("question", "power"), expand=[row(
+        ("Nothing to do: the control node opens its secret store by itself with the Tang server “%s” on %s. If that "
+         "machine is off, log in here once." % (auto["ring"], auto["server"])) if auto else
+        "Log in here once: that opens the secret store again. It can also open by itself with a Tang server on another of "
+        "your machines: the control node's settings, NBDE.", lines=0)]))
+    parts = [group("Read", read, desc="The documentation; a page opens in your browser."),
+             group("How do I…", rows),
+             group("Build tools", [go_row("Check tools", "Making install media and checking settings need a few programs; the "
+                                                         "check lists each one, and \"!!\" marks one that is missing.",
+                                          "Check tools", "doctor")]),
+             group("Glossary", [row(term, words, property=True, lines=0) for term, words in GLOSSARY]),
+             group("About", [row("Kiwi Server", "its version, and where it comes from", buttons=[button("About", "about")],
+                                 where="app"),
+                             row("Version", value=version or "?", where="page", anchor="about")],
+                   info="The control node looks after your network. A status check of every machine runs every ten "
+                        "minutes; from the control page you see their state, bring one up to date, add a device to your "
+                        "VPN and add a controller.")]
+    return {"key": "help", "title": "Help", "sub": "", "parts": parts}
+
+
+# ---- Audit log ----
+def audit_log(items, show="all", missing=(), host=None):
+    """The audit log as Kiwi Server has it (kiwiserver.timeline: the control node's tasks and its log, and a machine's own
+    journal when it is a machine's): the filters as linked toggle buttons, then a group per day, newest first, each
+    thing a row with when and who, and its state where it did not just work. `items`: timeline.merge's."""
+    from . import timeline
+    shown = timeline.keep(items, show)
+    parts = [{"kind": "filters", "items": [{"label": label, "on": key == show, "do": "show:%s" % key} for key, label in timeline.FILTERS],
+              "info": "What was done here, by whom, newest first." + ("" if host else " A machine's own audit log is on its page.")}]
+    if missing:
+        parts.append(group("", [row(m, dot="warn", lines=0) for m in missing]))
+    for day, entries in timeline.by_day(shown):
+        rows = []
+        for i in entries[:150]:
+            word = timeline.badge(i)
+            rows.append(row(i["what"] if host or not i.get("hosts") else "%s %s" % (i["what"], ", ".join(i["hosts"])),
+                            "\n".join(x for x in (" · ".join(x for x in (timeline.clock(i), i.get("who")) if x), i.get("detail")) if x),
+                            lines=3, go="/jobs/%s" % i["job"] if i.get("job") else None,
+                            pills=[(word, "bad" if i.get("state") == "failed" else "dim")] if word else []))
+        parts.append(group(day, rows))
+    if not shown:
+        parts.append({"kind": "status", "icon": "document-open-recent-symbolic", "title": "Nothing here",
+                      "desc": "Nothing of this kind in the last 30 days." if host
+                      else "Nothing of this kind since the control node's secret store was last opened."})
+    if not host:
+        parts.append(group("", [go_row("Close the secret store now", "Nothing is checked or done by itself until the next "
+                                                                     "login.", "Close…", "lock")], where="page"))
+    return {"key": "activity", "title": "Audit log of %s" % host if host else "Audit log", "sub": "", "parts": parts}
+
+
+# ---- Module sources ----
+def module_sources(sources, checked=False, said="", bad=False, error=""):
+    """Module sources as Kiwi Server has them (`sources FLEET list --porcelain`): each source a row with its version and
+    its modules, what a check found, Update, and under ⋮ its repository and Remove; Check for updates in the heading;
+    then a form to add one. `sources`: [{name, url, tag, commit, modules, error, newest: {tag, commit, error}}]."""
+    parts = []
+    if said or error:           # what the last change said: its first line, the rest under it
+        lines = [x for x in str(error or said).splitlines() if x.strip()] or [""]
+        parts.append(group("", [row(lines[0], "\n".join(lines[1:]), lines=0,
+                                    icon=["dialog-warning-symbolic", "bad", ""] if bad or error else ["emblem-ok-symbolic", "ok", ""])]))
+    if sources is None:
+        parts.append({"kind": "status", "icon": "dialog-warning-symbolic", "title": "The module sources could not be read",
+                      "desc": error or ""})
+        return {"key": "modules", "title": "Module sources", "sub": "", "parts": parts}
+    rows = []
+    for x in sources:
+        version = x.get("tag") or ("commit " + x["commit"][:12] if x.get("commit") else "a local folder")
+        new = x.get("newest") or {}
+        newer = bool(new.get("tag")) and new.get("commit") != x.get("commit")
+        pills = ([("could not ask", "dim")] if new.get("error") else [("%s is out" % new["tag"], "warn")] if newer
+                 else [("the newest", "dim")] if checked and x.get("url") else [])
+        menu = ([{"label": "Repository", "line": x["url"].split("//", 1)[-1], "do": x["url"]}] if x.get("url") else [])
+        menu.append({"label": "Remove…", "line": "Its modules can then no longer be used", "do": "source-remove:%s" % x["name"],
+                     "ask": ["Remove %s?" % x["name"], "Its modules can then no longer be used. A machine that uses them needs "
+                                                      "them taken off first.", "Remove"]})
+        rows.append(row(x["name"], "%s · %s" % (version, ("its modules: " + ", ".join(x["modules"])) if x.get("modules")
+                                                 else (x.get("error") or "no modules")),
+                        pills=pills, tip=new.get("error") or "", mark=("source", x["name"]), menu=menu,
+                        buttons=[button("Update to %s" % new["tag"] if newer else "Update", "source-update:%s" % x["name"],
+                                        "suggested" if newer else "")] if x.get("url") else []))
+    if not rows:
+        rows.append(row("None yet: only the built-in modules."))
+    parts.append(group("Module sources", rows, info="Modules besides the built-in ones, from a git repository of your own or "
+                                                    "a community one. Each is held at one version: nothing of it changes until "
+                                                    "you update it.",
+                       buttons=[button("Check for updates", "sources-check", "flat")] if sources else []))
+    parts.append({"kind": "form", "title": "Add a module source", "do": "source-add", "submit": button("Add it", "source-add", "suggested"),
+                  "info": "Its modules' templates and scripts run as root on the machines that use them: add only sources you "
+                          "trust. Then a machine takes them as apps in its settings, like the built-in ones.",
+                  "fields": [{"name": "url", "label": "Repository URL", "hint": "https://…",
+                              "pattern": r"https://[A-Za-z0-9.:-]+/[A-Za-z0-9._~/-]+", "required": True},
+                             {"name": "name", "label": "Name", "hint": "empty: from the URL", "pattern": "[a-z0-9][a-z0-9-]{0,39}"},
+                             {"name": "ref", "label": "Version", "hint": "empty: its newest version tag",
+                              "pattern": "[A-Za-z0-9][A-Za-z0-9._/-]{0,99}"}]})
+    parts.append({"kind": "note", "text": "How a source of your own is made:",
+                  "links": [("Modules", "https://kiwi-network.eu/docs/server/modules/")]})
+    return {"key": "modules", "title": "Module sources", "sub": "", "parts": parts}
 
 
 # ---- Controllers ----

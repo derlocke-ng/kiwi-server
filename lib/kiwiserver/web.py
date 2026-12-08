@@ -6423,6 +6423,8 @@ def make_app(control: Control):
     def help_page(request: Request):
         if not user(request):
             return login_page()
+        if not classic(request):
+            return shared_place(request, "/help", uimod.help_place(VERSION, control.auto_state()))
         return page("help.html", request, "/help", auto=control.auto_state())
 
     @app.get("/recovery")
@@ -6485,7 +6487,13 @@ def make_app(control: Control):
             return login_page()
         show = request.query_params.get("show", "all")
         show = show if show in dict(timeline.FILTERS) else "all"
-        days = timeline.by_day(timeline.keep(timeline.merge(jobs=control.jobs(40), log=control.audit_tail(200)), show))
+        items = timeline.merge(jobs=control.jobs(40), log=control.audit_tail(200))
+        if not classic(request):
+            net, _ms, _st, _info = page_net()
+            place = uimod.audit_log(items, show)
+            body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/activity"))
+            return page("ui.html", request, "/activity", live=True, adw=True, place=place, body=body, said="")
+        days = timeline.by_day(timeline.keep(items, show))
         return page("activity.html", request, "/activity", live=True, days=days, show=show, show_filters=timeline.FILTERS,
                     badge=timeline.badge, clock=timeline.clock)
 
@@ -6606,6 +6614,12 @@ def make_app(control: Control):
                 "delete-old-store": {"post": "/controllers/delete-old"}, "lost": {"href": "/controllers/lost"},
                 "rebuild": {"href": "/hosts/%s#rebuild" % host},
                 "device-qr": {"post": "/devices/show", "fields": {"name": host}},
+                "source-add": {"post": "/modules/add"}, "sources-check": {"href": "/modules?check=1"},
+                "show": {"href": "%s?show=%s" % (here, rest)}, "doctor": {"post": "/run", "fields": {"action": "doctor"}},
+                "about": {"href": "/help#about"},
+                "lock": {"post": "/lock", "confirm": "Close the secret store? Nothing is checked or done by itself until the next login."},
+                "source-update": {"post": "/modules/update", "fields": {"name": host}},
+                "source-remove": {"post": "/modules/remove", "fields": {"name": host}},
                 "device-tunnel": {"post": "/devices/through", "fields": {"name": host}},
                 "device-remove": {"post": "/devices/remove", "fields": {"name": host}},
                 "desk-order": {"post": "/devices/computer-" + rest.split(":")[0], "fields": {"name": host}},
@@ -6807,6 +6821,9 @@ def make_app(control: Control):
         if not user(request):
             return login_page()
         found, news = sources_found(bool(check))
+        if not classic(request):
+            got = [dict(x, newest=news.get(x["name"]) or {}) for x in found]
+            return shared_place(request, "/modules", uimod.module_sources(got, bool(check), said, False, error))
         return page("sources.html", request, "/modules", sources=found, news=news, checked=bool(check), said=said, error=error)
 
     @app.post("/modules/{what}")

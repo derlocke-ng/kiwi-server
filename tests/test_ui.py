@@ -4,6 +4,7 @@ and the page draws them (KIWI_UI=shared) with the same groups, rows and buttons.
 import os
 import re
 import sys
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -48,6 +49,8 @@ def dos(place):
             out += [r["switch"]["do"]] if r.get("switch") else []
         out += [go for _label, go in p.get("links") or []]
     out += [e["do"] for e in place.get("menu") or []]
+    out += [p["do"] for p in every(place["parts"]) if p["kind"] == "form"]
+    out += [i["do"] for p in every(place["parts"]) if p["kind"] == "filters" for i in p["items"]]
     return [d for d in out if d]
 
 
@@ -93,7 +96,23 @@ def made_up_devices(net):
     return dict(net, devices=rows, desktops_seen=desks)
 
 
+SOURCES = [{"name": "community", "url": "https://example.org/kiwi-modules-community", "tag": "v0.1.0", "commit": "a" * 40,
+            "modules": ["matrix", "mumble"], "newest": {"tag": "v0.2.0", "commit": "b" * 40}},
+           {"name": "mine", "url": "", "tag": "", "commit": "", "modules": [], "error": "a folder on the controller that added it"}]
+
+
+def made_up_log():
+    from kiwiserver import timeline
+    now = time.time()
+    return timeline.merge(jobs=[{"id": "j1", "action": "apply", "hosts": ["quince"], "state": "failed", "user": "admin",
+                                 "started": now - 60, "ended": now - 30}],
+                          log=[{"time": now - 3600, "user": "admin", "action": "saved", "hosts": ["papaya"], "detail": "the time zone"}])
+
+
 def places():
+    yield ui.help_place("2.999.0", {"ring": "lime-tang", "server": "lime"}), ("app", "page")
+    yield ui.audit_log(made_up_log()), ("app", "page")
+    yield ui.module_sources(SOURCES, checked=True), ("app", "page")
     yield ui.devices(made_up_devices(made_up_net())), ("app", "page")
     yield ui.recovery(made_up_recovery()), ("app", "page")
     yield ui.nbde(*made_up_nbde()), ("app", "page")
@@ -281,13 +300,51 @@ class PlacesTest(unittest.TestCase):
         self.assertIn("This controller", [p.get("title") for p in ui.for_side(place["parts"], "app")])
         self.assertNotIn("This controller", [p.get("title") for p in ui.for_side(place["parts"], "page")])
 
+    def test_help_has_both_sides(self):
+        place = ui.help_place("2.999.0")
+        self.assertEqual([p["title"] for p in place["parts"]], ["Read", "How do I…", "Build tools", "Glossary", "About"])
+        self.assertTrue(all(r["go"].startswith("https://") for r in place["parts"][0]["rows"]))
+        page = ui.for_side(place["parts"], "page")
+        self.assertIn("…get in after a power cut?", [r["title"] for r in page[1]["rows"]])
+        self.assertNotIn("…get in after a power cut?", [r["title"] for r in ui.for_side(place["parts"], "app")[1]["rows"]])
+        self.assertEqual([r["title"] for r in page[4]["rows"]], ["Version"])
+        self.assertNotIn("unlock: {", str(place))           # (no configuration to type: the owner, 7 Dec 2026)
+
+    def test_audit_log_as_kiwi_server(self):
+        place = ui.audit_log(made_up_log())
+        self.assertEqual([(i["label"], i["on"]) for i in place["parts"][0]["items"]][:2], [("All", True), ("Changes", False)])
+        days = [p for p in place["parts"] if p["kind"] == "group" and p["title"]]
+        rows = [r for p in days for r in p["rows"]]
+        self.assertTrue(rows and rows[0]["title"].endswith("quince"))
+        self.assertEqual(rows[0]["go"], "/jobs/j1")
+        self.assertIn("bad", [k for _w, k in rows[0]["pills"]])
+        self.assertEqual(ui.audit_log([])["parts"][-2]["kind"], "status")
+        self.assertNotIn("Close the secret store now", str(ui.for_side(ui.audit_log([], host="quince")["parts"], "page")))
+
+    def test_module_sources_as_kiwi_server(self):
+        place = ui.module_sources(SOURCES, checked=True, said="Added community.\nThe machines that use its modules take it.")
+        said, sources, form_ = place["parts"][:3]
+        self.assertEqual(said["rows"][0]["title"], "Added community.")
+        rows = {r["title"]: r for r in sources["rows"]}
+        self.assertEqual(rows["community"]["pills"], [("v0.2.0 is out", "warn")])
+        self.assertEqual([(b["label"], b["style"]) for b in rows["community"]["buttons"]], [("Update to v0.2.0", "suggested")])
+        self.assertEqual([e["label"] for e in rows["community"]["menu"]], ["Repository", "Remove…"])
+        self.assertFalse(rows["mine"]["buttons"])               # (a folder: nothing to update from)
+        self.assertEqual([b["label"] for b in sources["buttons"]], ["Check for updates"])
+        self.assertEqual((form_["kind"], [f["name"] for f in form_["fields"]]), ("form", ["url", "name", "ref"]))
+        self.assertEqual(ui.module_sources([])["parts"][0]["rows"][0]["title"], "None yet: only the built-in modules.")
+        self.assertEqual(ui.module_sources(None, error="no")["parts"][-1]["kind"], "status")
+
     def test_every_do_has_a_way_on_each_side_or_is_the_others(self):
         """What a button, a row, a tile or a menu entry does is looked up by each side in its own table: a `do` neither
         knows would be a dead button. Kiwi Server's table is in gui/kiwi-server-gui (ui_action), the page's in web.py
         (page_act); what only one side does is said here."""
         with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
             app = fh.read()
+        whole_app = app
         app = app[app.index("    def ui_action(self"):app.index("    def ui_then(self")]
+        # (what an area gives ui_draw as its own: `local={"show": …}`)
+        app += "".join(m.group(0) for m in re.finditer(r'local=\{[^}]*\}', whole_app))
         with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py")) as fh:
             page = fh.read()
         page = page[page.index("    def page_act(net"):page.index("    class PageCtx")]
@@ -426,6 +483,17 @@ class SharedPageTest(unittest.TestCase):
         self.assertIn('<section class="adw-group adw-grid" id="tbl-desktops">', body)
         self.assertNotIn("Connect this controller", body)
         self.assertIn("<h2>Devices on your VPN</h2>", case.ask("/devices?look=classic")[1])
+        status, body = case.ask("/help")                 # Help: Kiwi Server's documentation and the page's glossary
+        self.assertEqual(status, 200)
+        self.assertIn('<h2 class="heading">Glossary</h2>', body)
+        self.assertIn('data-go="https://github.com/derlocke-ng/kiwi-server/blob/main/docs/using.md"', body)
+        status, body = case.ask("/activity")             # the audit log: its filters, a group a day
+        self.assertEqual(status, 200)
+        self.assertIn('<nav class="adw-linked"><a class="adw-btn on" href="/activity?show=all"', body)
+        status, body = case.ask("/modules")              # Module sources: the list, the form to add one
+        self.assertEqual(status, 200)
+        self.assertIn('<form class="adw-form" method="post" action="/modules/add">', body)
+        self.assertIn('<input name="url" placeholder="https://…"', body)
         status, body = case.ask("/unlock")               # NBDE: the power cut, each machine with its switch
         self.assertEqual(status, 200)
         self.assertIn('<h2 class="heading">Each machine</h2>', body)

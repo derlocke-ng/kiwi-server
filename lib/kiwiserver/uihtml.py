@@ -167,6 +167,8 @@ def row(r, ctx):
     sub = esc(r.get("sub") or "").replace("\n", "<br>")
     if r.get("tip"):
         attrs += ' title="%s"' % esc(r["tip"])
+    if r.get("anchor"):                     # (an address leads to it: /help#about)
+        attrs += ' id="%s"' % esc(r["anchor"])
     if r.get("copy") and r.get("value") is None:
         sub = '<span class="sel">%s</span>' % sub
     return ('<div class="adw-row%s%s%s"%s>%s%s<span class="adw-rt"><span class="title">%s</span>%s</span>%s</div>' % (
@@ -374,6 +376,25 @@ def grid(p, ctx):
     return '<section class="adw-group adw-grid" id="%s">%s<style>%s</style></section>' % (ident, "".join(out), style)
 
 
+def form(p, ctx):
+    """A form of kiwiserver.ui: its heading as a group's, its fields as AdwEntryRows (the label small above what is
+    typed), its button under them."""
+    a = ctx.act(p["do"], p.get("title") or "")
+    if a is None or "post" not in a:
+        return ""
+    suffix = help_mark(p["info"], p.get("link") or "") if p.get("info") else ""
+    head = '<div class="adw-gh"><div class="adw-gl"><h2 class="heading">%s</h2></div>%s</div>' % (
+        esc(p.get("title") or ""), ('<div class="adw-hs">%s</div>' % suffix) if suffix else "") if p.get("title") or suffix else ""
+    rows = "".join('<label class="adw-row adw-entry"><span class="adw-elabel">%s</span><input name="%s" placeholder="%s"%s%s></label>' % (
+        esc(f["label"]), esc(f["name"]), esc(f.get("hint") or ""), (' pattern="%s"' % esc(f["pattern"])) if f.get("pattern") else "",
+        " required" if f.get("required") else "") for f in p["fields"])
+    b = p.get("submit") or {"label": "Save", "style": "suggested"}
+    return ('<section class="adw-group"><form class="adw-form" method="post" action="%s">%s%s%s<div class="boxed-list">%s</div>'
+            '<div><button class="adw-btn pill%s">%s</button></div></form></section>' % (
+                esc(a["post"]), ctx.tok, "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in a.get("fields", {}).items()),
+                head, rows, " suggested" if b.get("style") == "suggested" else "", esc(b["label"])))
+
+
 TABLE_JS = """<script>function mtn(){var t=document.getElementById('mt');if(!t)return;var m=t.querySelectorAll('input[name=host]:checked').length,
 d=t.querySelectorAll('input[name=desk]:checked').length,n=document.getElementById('mn'),said=[m?m+(m==1?' machine':' machines'):'',d?d+(d==1?' desktop':' desktops'):''].filter(Boolean);
 n.textContent=said.length?said.join(' and ')+' ticked:':n.dataset.hint;n.className=said.length?'heading':'dim';
@@ -398,6 +419,14 @@ def draw(parts, ctx):
                 theme_icon(p["icon"], "ico sym big"), esc(p["title"]), esc(p["desc"])))
         elif p["kind"] == "group":
             out.append(group(p, ctx))
+        elif p["kind"] == "form":
+            out.append(form(p, ctx))
+        elif p["kind"] == "filters":         # linked toggle buttons: one is on
+            links = [(i, ctx.act(i["do"], i["label"])) for i in p["items"]]
+            out.append('<div class="adw-gh"><nav class="adw-linked">%s</nav><span class="adw-fill"></span>%s</div>' % ("".join(
+                '<a class="adw-btn%s" href="%s"%s>%s</a>' % (" on" if i["on"] else "", esc(a["href"]), ' aria-current="page"' if i["on"] else "",
+                                                          esc(i["label"])) for i, a in links if a and "href" in a),
+                help_mark(p["info"]) if p.get("info") else ""))
         elif p["kind"] == "fold":
             inner = draw(p["parts"], ctx)
             out.append('<details class="adw-fold" id="details"%s><summary class="heading">%s%s</summary><div class="adw-col">%s</div></details>' % (
@@ -537,6 +566,14 @@ a.adw-tile:hover{background-image:linear-gradient(color-mix(in srgb,currentColor
 .adw-grid .adw-mline{gap:8px}.adw-fill{flex:1}.adw-grid .adw-tr{min-height:41px}.c-menu{display:flex;justify-content:flex-end}
 .adw-tr .mono{font-family:monospace;font-size:.82em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .adw-grid .adw-tr>span:not(.c-name){min-width:0}.adw-grid .adw-tr>.caption{overflow:hidden;text-overflow:ellipsis}
+.adw-form{display:flex;flex-direction:column;gap:12px;margin:0}.adw-form>div>.pill{margin-top:2px}
+.adw-row.adw-entry{flex-direction:column;align-items:stretch;justify-content:center;gap:0;cursor:text}
+.adw-elabel{font-size:smaller;opacity:.55;margin-top:6px}.adw-entry input{background:none;padding:0;min-height:26px;margin-bottom:4px;border-radius:0}
+.adw-entry input:focus{outline:none}.adw-entry:focus-within{box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--adw-accent) 50%,transparent)}
+.boxed-list>label.adw-row+label.adw-row{border-top:1px solid var(--adw-shade)}
+.adw-linked{display:inline-flex}.adw-linked>.adw-btn{border-radius:0}.adw-linked>.adw-btn:first-child{border-radius:9px 0 0 9px}
+.adw-linked>.adw-btn:last-child{border-radius:0 9px 9px 0}.adw-linked>.adw-btn+.adw-btn{margin-left:1px}
+.adw-linked>.adw-btn.on{background:color-mix(in srgb,currentColor 25%,transparent)}
 .adw-note,.adw-empty{margin:0}.adw-note a{color:var(--adw-accent);margin-left:8px}.adw-rt .sel{user-select:text;cursor:text}
 .adw-status{display:flex;flex-direction:column;align-items:center;text-align:center;gap:12px;padding:48px 12px}.adw-status .big{width:128px;height:128px;opacity:.55}
 .adw-status p{margin:0;max-width:60ch}

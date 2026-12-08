@@ -2558,6 +2558,12 @@ class SourcesDialog(Area):
         tb = Adw.ToolbarView()
         hb = Adw.HeaderBar()
         tb.add_top_bar(hb)
+        if not CLASSIC_UI:          # Module sources from kiwiserver.ui, as the control page draws it
+            col = Column()
+            col.show(self.win.ui_draw(uimod.module_sources(got, checked, said, bad, "" if got is not None else why)["parts"]))
+            tb.set_content(col.widget)
+            self.set_child(tb)
+            return False
         page = Adw.PreferencesPage()
         if said:
             g = Adw.PreferencesGroup()
@@ -2621,6 +2627,14 @@ class SourcesDialog(Area):
         tb.set_content(page)
         self.set_child(tb)
         return False
+
+    def add(self, typed):
+        """Add a module source from what was typed into the form ({url, name, ref})."""
+        link, n, v = (typed.get("url") or "").strip().rstrip("/"), (typed.get("name") or "").strip(), (typed.get("ref") or "").strip()
+        if not link.startswith("https://") or link.startswith("-") or n.startswith("-") or v.startswith("-"):
+            self.win.toast("The repository URL is the https address of a git repository")
+            return
+        self.run(["add", link] + (["--name", n] if n else []) + (["--ref", v] if v else []), "Adding %s…" % link)
 
     def confirm_remove(self, name):
         d = Adw.AlertDialog(heading="Remove %s?" % name, body="Its modules can then no longer be used. A machine that uses "
@@ -2899,7 +2913,8 @@ class ActivityDialog(Area):
                 b.set_group(first)
             b.connect("toggled", lambda btn, k=key: btn.get_active() and self.pick(k))
             chips.append(b)
-        hb.set_title_widget(chips)
+        if CLASSIC_UI:
+            hb.set_title_widget(chips)
         tb.add_top_bar(hb)
         self.items = timeline.merge(own=own, jobs=[j for j in (got or {}).get("jobs") or [] if self.mine(j)],
                                     log=[e for e in (got or {}).get("entries") or [] if self.mine(e)])
@@ -2915,6 +2930,17 @@ class ActivityDialog(Area):
 
     def fill(self):
         from kiwiserver import timeline
+        if not CLASSIC_UI:          # the audit log from kiwiserver.ui, as the control page draws it
+            missing = (["The control node did not answer (%s): what was done through it is not here." % self.why]
+                       if self.got is None else []) + (["%s did not answer: what it remembers itself is not here." % self.host]
+                                                        if self.host and self.own is None else [])
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, margin_top=18, margin_bottom=30, margin_start=14,
+                          margin_end=14)        # (a Column's measures, in the scrolling window this area has)
+            for w in self.win.ui_draw(uimod.audit_log(self.items, getattr(self, "which", "all"), missing, self.host)["parts"],
+                                      local={"show": self.pick}):
+                box.append(w)
+            self.scroll.set_child(Adw.Clamp(child=box, maximum_size=1040, tightening_threshold=760))
+            return
         page = Adw.PreferencesPage()
         missing = []
         if self.got is None:
@@ -9744,6 +9770,8 @@ class Window(Adw.ApplicationWindow):
         dlg.present(self)
 
     def help_parts(self):
+        if not CLASSIC_UI:          # Help from kiwiserver.ui, as the control page draws it
+            return self.ui_draw(uimod.help_place()["parts"])
         g = Adw.PreferencesGroup(title="Read", description="The documentation; a page opens in your browser.")
         for title, about, page in (
                 ("Getting started", "from nothing to a running network", "docs/getting-started.md"),
@@ -9826,6 +9854,10 @@ class Window(Adw.ApplicationWindow):
         path = self.doc.path
         if not do:
             return None
+        verb, _c, rest = do.partition(":")
+        own = (getattr(self, "ui_local", None) or {}).get(verb)
+        if own:                             # (the area being drawn has its own way: taken now, it is gone after the drawing)
+            return lambda: own(rest)
         if do.startswith("https://"):
             return lambda: Gtk.UriLauncher.new(do).launch(self, None, None)
         if do.startswith("/"):
@@ -9896,13 +9928,20 @@ class Window(Adw.ApplicationWindow):
             "copy": lambda: (self.get_clipboard().set(rest), self.toast("Address copied")),
             "restore": lambda: CopyDialog(self, restore=True).present(self),
             "rebuild": lambda: host in self.doc.hosts() and RebuildDialog(self, host).present(self),
-            "device-qr": lambda: self.devices_area(lambda a: a.done(0, "", host)),
-            "device-tunnel": lambda: self.devices_area(lambda a: a.ask_change(host, a.everything(
+            "device-qr": lambda: self.area_do("devices", lambda a: a.done(0, "", host)),
+            "device-tunnel": lambda: self.area_do("devices", lambda a: a.ask_change(host, a.everything(
                 os.path.join(self.doc.dir, "secrets", "devices", host + ".conf")))),
-            "device-remove": lambda: self.devices_area(lambda a: a.ask_remove(host)),
-            "desk-order": lambda: self.devices_area(lambda a: a.order(host, rest.split(":")[0])),
-            "desk-code": lambda: self.devices_area(lambda a: a.join_command(host)),
-            "desk-remove": lambda: self.devices_area(lambda a: a.ask_remove_computer(host)),
+            "device-remove": lambda: self.area_do("devices", lambda a: a.ask_remove(host)),
+            "desk-order": lambda: self.area_do("devices", lambda a: a.order(host, rest.split(":")[0])),
+            "desk-code": lambda: self.area_do("devices", lambda a: a.join_command(host)),
+            "desk-remove": lambda: self.area_do("devices", lambda a: a.ask_remove_computer(host)),
+            "lock": lambda: not self.locked() and self.toggle_store(),
+            "doctor": lambda: self.get_application().activate_action("doctor", None),
+            "about": lambda: self.get_application().activate_action("about", None),
+            "source-add": lambda typed: self.area_do("modules", lambda a: a.add(typed)),
+            "source-update": lambda: self.area_do("modules", lambda a: a.run(["update", host], "Updating %s…" % host)),
+            "source-remove": lambda: self.area_do("modules", lambda a: a.run(["remove", host], "Removing %s…" % host)),
+            "sources-check": lambda: self.area_do("modules", lambda a: a.load(check=True)),
             "move-gone": lambda: host in self.doc.hosts() and MoveDialog(self, host, gone=True).present(self),
             "ring": lambda: self.ring(rest.split(":")[0], host),
             "restore-all": lambda: self.spawn(["backups", path, host, "--restore"], "Restoring %s…" % host),
@@ -9923,14 +9962,15 @@ class Window(Adw.ApplicationWindow):
     UI_ASKS_ITSELF = ("apply", "firmware", "machine", "remove-controller", "revoke-invite", "device-tunnel", "device-remove",
                       "desk-remove")
 
-    def devices_area(self, then):
-        """Devices' own dialogs (its QR code, its questions) for a `do` of its rows: the area, made where it is not yet."""
-        holder = self.area_bins.get("devices")
+    def area_do(self, key, then):
+        """An area's own dialogs and commands (Devices' QR code, Module sources' update) for a `do` of its rows: the
+        area, made where it is not yet."""
+        holder = self.area_bins.get(key)
         area = holder.get_child() if holder is not None else None
-        if not isinstance(area, DeviceDialog):
-            self.select_scope(":devices")
+        if not isinstance(area, AREA_CLASSES[key]):
+            self.select_scope(":" + key)
             area = holder.get_child() if holder is not None else None
-        if isinstance(area, DeviceDialog):
+        if isinstance(area, AREA_CLASSES[key]):
             then(area)
 
     def invite_by_id(self, ident):
@@ -10048,13 +10088,41 @@ class Window(Adw.ApplicationWindow):
                 row.add_suffix(Gtk.Image(icon_name="adw-external-link-symbolic"))
         return row
 
-    def ui_draw(self, parts, slots=None, entry=None):
+    def ui_draw(self, parts, slots=None, entry=None, local=None):
         """The widgets of a place's parts: tiles, groups of rows, a fold, a table; a slot is drawn by `slots[name]()`.
-        `entry`: the search entry a table's filter is typed into (its owner keeps it, and draws again when it changes)."""
+        `entry`: the search entry a table's filter is typed into (its owner keeps it, and draws again when it changes).
+        `local`: {verb: then(rest)}, what a `do` means in the area being drawn (the audit log's filters)."""
+        before = getattr(self, "ui_local", None)
+        self.ui_local = local if local is not None else before
+        try:
+            return self.ui_parts(parts, slots, entry, local)
+        finally:
+            self.ui_local = before
+
+    def ui_parts(self, parts, slots, entry, local):
         out = []
         for p in uimod.for_side(parts, "app"):
             if p["kind"] == "table" and p.get("widths"):
                 out.append(self.ui_grid(p, entry))
+            elif p["kind"] == "form":
+                out.append(self.ui_form(p))
+            elif p["kind"] == "filters":        # linked toggle buttons, one of them on
+                line = Gtk.Box(spacing=6)
+                chips, first = Gtk.Box(css_classes=["linked"]), None
+                for i in p["items"]:
+                    then = self.ui_action(i["do"], i["label"])
+                    b = Gtk.ToggleButton(label=i["label"], active=i["on"], sensitive=then is not None)
+                    if first is None:
+                        first = b
+                    else:
+                        b.set_group(first)
+                    b.connect("toggled", lambda btn, t=then, was=i["on"]: btn.get_active() and not was and t and t())
+                    chips.append(b)
+                line.append(chips)
+                line.append(Gtk.Box(hexpand=True))
+                if p.get("info"):
+                    line.append(info_button(p["info"]))
+                out.append(line)
             elif p["kind"] == "tiles":
                 out.append(flow([tile(t["value"], t["label"], t.get("level"),
                                       (lambda then=self.ui_action(t["go"]): then and then()) if t.get("go") else None,
@@ -10071,7 +10139,7 @@ class Window(Adw.ApplicationWindow):
                 out.append(g)
             elif p["kind"] == "fold":
                 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, margin_top=14)
-                for w in self.ui_draw(p["parts"], slots, entry):
+                for w in self.ui_draw(p["parts"], slots, entry, local):
                     box.append(w)
                 fold = Gtk.Expander(expanded=self.details_open)
                 fold.set_label_widget(Gtk.Label(label=p["title"], xalign=0, wrap=True, css_classes=["heading"]))
@@ -10097,6 +10165,24 @@ class Window(Adw.ApplicationWindow):
                 made = (slots or {}).get(p["name"], lambda _p: None)(p)
                 out += [w for w in (made if isinstance(made, list) else [made]) if w is not None]
         return out
+
+    def ui_form(self, p):
+        """A form of kiwiserver.ui: a group of entry rows and its button, which hands what was typed to its `do`."""
+        g = Adw.PreferencesGroup(title=p.get("title") or "")
+        if p.get("info"):
+            g.set_header_suffix(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
+        typed = {}
+        for f in p["fields"]:
+            r = Adw.EntryRow(title="%s (%s)" % (f["label"], f["hint"]) if f.get("hint") else f["label"])
+            typed[f["name"]] = r
+            g.add(r)
+        then = self.ui_action(p["do"], p.get("title") or "")
+        b = p.get("submit") or {"label": "Save", "style": "suggested"}
+        go = Gtk.Button(label=b["label"], css_classes=["pill"] + (["suggested-action"] if b.get("style") == "suggested" else []),
+                        halign=Gtk.Align.START, margin_top=10, sensitive=then is not None)
+        go.connect("clicked", lambda *_: then and then({k: r.get_text() for k, r in typed.items()}))
+        g.add(go)
+        return g
 
     def ui_grid(self, p, entry=None):
         """A table of kiwiserver.ui whose rows say their cells (Devices, Desktops): a group with its ⓘ and its small flat

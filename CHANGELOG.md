@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A copy kept over SSH can settle a file changed on both sides.** `control pull` said "push --keep …" and
+  `push` said "pull first", and on this path neither took `--keep` (nor `push` the `--identity` key): the two
+  messages sent a person in a circle. Both take them now.
 - **A security policy, an SBOM with every release, and a weekly image scan** (proposal 10 of
   docs/design/compliance.md, the basics of the EU Cyber Resilience Act). `SECURITY.md` says how to report a
   vulnerability privately, how fast the answer and the fix come, that only the newest release gets fixes, and

@@ -3457,11 +3457,14 @@ class Control:
         (their pieces are not made, the control node takes no rotation step), or None. A network backup can be older
         than what the machines run: an app moved since would start again on its old machine, on the data left there
         (recovery audit, 9 Dec 2026). A person looks, then publishes."""
-        try:
-            got = json.loads(util.read_text(os.path.join(self.dir, self.RESTORED)))
-        except (OSError, ValueError):
+        path = os.path.join(self.dir, self.RESTORED)
+        if not os.path.lexists(path):
             return None
-        return got if isinstance(got, dict) else {}
+        try:                            # (there but unreadable: still restored; the pause never fails open)
+            got = json.loads(util.read_text(path))
+        except (OSError, ValueError):
+            got = None
+        return got if isinstance(got, dict) and got else {"at": None}
 
     def publish_restored(self, user="admin"):
         """The restored network reaches the machines: their pieces are made from it, as after any change."""

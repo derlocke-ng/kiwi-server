@@ -16163,6 +16163,22 @@ class TestWeb(WebBase):
                           ("kumquat", "friend", "friend", False), ("lychee", "home", "friend", True)])
         self.assertEqual([{k: v for k, v in h.items() if k not in ("where", "moved", "media")} for h in out["hosts"]], hosts)   # as they were
         self.assertEqual({h["name"]: h["media"] for h in out["hosts"]}, {h["name"]: {"state": "none", "size": 0} for h in hosts})
+        self.assertIsNone(out["restored"])                  # (nothing restored waits to be published)
+        # a restored network that waits: said, and published by a controller (Kiwi's banner and button)
+        util.write_text(os.path.join(self.c.dir, "restored.json"), '{"at": 1765300000}')
+        with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None), \
+                mock.patch.object(self.c, "publish", lambda wait=False: None):
+            self.assertEqual(get("/api/machines")[1]["restored"], {"at": 1765300000})
+            req = urllib.request.Request(self.url + "/api/restored/publish", data=b"", method="POST",
+                                         headers={"Authorization": "Bearer tok"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                self.assertEqual(json.loads(r.read()), {"published": True})
+            self.assertIsNone(get("/api/machines")[1]["restored"])
+        # a note that is there counts, whatever it holds: the pause never fails open (Kiwi's review)
+        for text in ("[]", "{}", "not json"):
+            util.write_text(os.path.join(self.c.dir, "restored.json"), text)
+            self.assertEqual(self.c.restored(), {"at": None}, text)
+        os.remove(os.path.join(self.c.dir, "restored.json"))
         # desktops: their site, "elsewhere" where no machine of the network stands
         out = said["/api/clients"][1]
         self.assertEqual([(r["name"], r["state"], r["where"]) for r in out["clients"]],

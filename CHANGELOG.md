@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Kiwi sees a restored network that waits**: `GET /api/machines` carries `restored` (`{at}`) while a restored
+  network waits to be published, and `POST /api/restored/publish` publishes it, as Home's banner does.
+
 - **The offsite copy never loses a repository by itself** (kiwi-modules 0.162.0, backup-server 1.2.0; recovery
   audit, 9 Dec 2026): a backup server installed anew erased its offsite copy at 05:30 while `bring-back` brought it
   home. Now nothing is deleted at the other place while it holds a repository the store has not; a repository here

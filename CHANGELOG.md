@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.340.0 — one look for Kiwi Server and the control page; Rotate keys with the CA and the masters' WireGuard keys; reinstall over the network from a machine's ⋮
 
 - **Swap in the clear is a warning**: a machine whose disk is encrypted but whose swap is not (a swap partition or
   file outside LUKS) says so: "it swaps to a disk in the clear (WHERE): what is in its memory can land there", with

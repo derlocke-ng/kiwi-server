@@ -783,6 +783,37 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         self.assertEqual(self.c.rotation_tick(), ["job"])
         self.assertNotIn("maintenance window", self.started[-1][4])
 
+    def test_a_kiwi_phone_holds_the_switch_back_until_it_was_told(self):
+        """A device Kiwi carries (it fetched its config through the API) and that has a tunnel to the master: the switch
+        in the window waits until Kiwi fetched vpn_next with the new key; then it is no device to update. A phone not
+        seen for 30 days holds nothing back (kiwi-app #100)."""
+        y = yaml_load(self.f.path)
+        y["hosts"]["gate"]["updates"] = {"enabled": False}
+        write(self.f.path, __import__("yaml").safe_dump(y))
+        conf = "[Interface]\nAddress = 10.8.0.7/32\n[Peer]\nPublicKey = %s\nEndpoint = gate.example:51820\n" % self.old
+        write(self.f.resolve_path("secrets/devices/annas-pixel.conf"), conf)
+        write(self.f.resolve_path("secrets/devices/old-tablet.conf"), conf)
+        self.c.note_phone("annas-pixel", [])                            # Kiwi fetched its config before the announcement
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        new = rotate.wireguard_under_way(self.f)["gate"]["new"]
+        for n in ("gate", "gateb", "ctl", "off", "deb2"):
+            self.report(n, "kiwi-engine agent 3", "kiwi-engine wg", "kiwi-engine server " + self.old)
+        self.assertEqual(self.c.rotation_tick(), [])                    # annas-pixel has not been told
+        row = next(m for m in self.c.rotation()["wireguard"] if m["name"] == "gate")
+        self.assertEqual([w["name"] for w in row["switch_waits"]], ["annas-pixel"])
+        self.assertEqual(row["devices"], ["annas-pixel", "old-tablet"])
+        info = self.c.device_info("annas-pixel")                        # Kiwi asks again (GET /api/devices/NAME)
+        self.assertEqual([x["new"] for x in info["vpn_next"]], [new])
+        self.c.note_phone("annas-pixel", info["vpn_next"])
+        row = next(m for m in self.c.rotation()["wireguard"] if m["name"] == "gate")
+        self.assertEqual((row["switch_waits"], row["devices"]), ([], ["old-tablet"]))   # (a plain WireGuard app: to update)
+        self.assertEqual(self.c.rotation_tick(), ["job"])
+        # a phone Kiwi left long ago holds nothing back
+        self.c.note_phone("old-tablet", [])
+        self.now += 31 * 86400
+        self.assertEqual(self.c.kiwi_phones(), {})
+        self.assertEqual(self.c.phone_waits(self.old, new), [])
+
 
 def yaml_load(path):
     import yaml

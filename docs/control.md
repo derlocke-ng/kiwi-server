@@ -673,8 +673,9 @@ rotation is under way.
    others (browsers take RSA and ECDSA, not Ed25519).
 5. **The WireGuard keys of the masters** (to try out). Per master: **Announce
    new key** (every machine and desktop learns it, nothing changes). The
-   control node switches in the master's maintenance window once every machine
-   and desktop with a tunnel to it has the key: its VPN server starts again
+   control node switches in the master's maintenance window once every machine,
+   desktop and phone Kiwi carries with a tunnel to it has the key (a phone counts
+   while Kiwi fetched its config within 30 days): its VPN server starts again
    with it, and machines and desktops follow by themselves within a few minutes
    (their tunnel to it is gone for about 3 to 4 minutes). **Switch now** does it
    at once. It finishes a day after they all answer through the new key, as the

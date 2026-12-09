@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: backup-server
   title: Backup server (restic)
-  version: 1.0.1
+  version: 1.1.0
   description: "Where the backup app of other machines stores its snapshots: restic's REST server behind the reverse proxy at backup.<hostname>. Each backup client reaches only its own repository, and can add to it but not delete."
   category: storage
   node_types: [node]
@@ -36,7 +36,8 @@ templates:
 # a third copy of the store at another place (offsite_url): rclone puts it there, encrypted once
 # more with a key from the network's seed, names included; the place sees nothing it could read
 outputs:
-  htpasswd: { path: "{{ container_prefix }}-backup-server/htpasswd", mode: 0600 }
+  # read again by the running server (live): a new or removed backup client restarts nothing
+  htpasswd: { path: "{{ container_prefix }}-backup-server/users/htpasswd", mode: 0600, live: true }
   offsite_script: { path: "kiwi/backup-offsite.sh", mode: 0755, when: offsite }
   offsite_env: { path: "{{ container_prefix }}-backup-server/offsite.env", mode: 0600, when: offsite }
   offsite_ca: { path: "{{ container_prefix }}-backup-server/offsite-ca.pem", mode: 0644, when: offsite_ca }

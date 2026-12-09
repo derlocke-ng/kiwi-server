@@ -25,4 +25,7 @@ services:
         max-size: 10m
     volumes:
       - {{ data_path }}:/data:z
-      - {{ docker_dir }}/{{ container_prefix }}-backup-server/htpasswd:/kiwi/htpasswd:ro,z
+      # its folder, not the file: rest-server reads the password file again when it changes (within 30 s), and a
+      # file mounted alone would keep the inode it had when the file is replaced (a new backup client then waited
+      # for a restart, on kiwi-server's engine for the server's maintenance window)
+      - {{ docker_dir }}/{{ container_prefix }}-backup-server/users:/kiwi:ro,z

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A new backup client works at once**: kiwi-modules 0.161.0, backup-server 1.1.0. The server's list of clients lies in
+  a folder of its own that the server mounts, and is read again when it changes (within 30 seconds), so a machine
+  that starts backing up to a server is let in without the server restarting, which the engine held for the
+  server's maintenance window. The update restarts each backup server once.
+
 - **The SSH host certificate travels in a machine's pieces** (engine step 2, "the steps that needed SSH"): the
   machine agent's report says the machine's SSH host key; the control node signs it into the machine's pieces
   (kept, so the pieces stay the same until 60 days before it ends, or the key or the machine's names change) and

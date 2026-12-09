@@ -11,6 +11,12 @@
 #   backup-offsite.sh restore NAME DIR    one machine's repository from the copy into DIR
 #   backup-offsite.sh bring-back [NAME...]   a store installed anew: every repository the copy holds
 #                                     (or the ones named) that this store has not, from the copy
+#   backup-offsite.sh forget NAME     a repository gone from this store on purpose: gone from the copy too
+#
+# The copy never loses a whole repository by itself: while the copy holds one this store has not (a store
+# installed anew whose repositories are not back yet, a repository that came back only half), it is brought
+# up to date without deleting anything. A repository comes back into a hidden folder and takes its name only
+# when it is whole, and the nightly copy waits while one comes back (the same lock).
 set -u
 dir={{ docker_dir }}/{{ container_prefix }}-backup-server
 data={{ data_path }}
@@ -72,7 +78,8 @@ if [[ -s $dir/offsite-ca.pem ]]; then     # a WebDAV server whose own CA signed 
     cp "$dir/offsite-ca.pem" "$run/ca.pem" && ca=(--ca-cert /kiwi/ca.pem)
 fi
 rclone() { "$rt" run --rm --env-file "$run/env" -v "$data:/data:ro,z" -v "$run:/kiwi:ro,z" "$image" "$@" "${ca[@]}"; }
-skip=(--exclude "/*/locks/**")
+skip=(--exclude "/*/locks/**" --exclude "/.*/**")      # (a repository still coming back: /.NAME.incoming)
+lock=$dir/offsite.lock
 {% if offsite_bwlimit %}
 skip+=(--bwlimit "{{ offsite_bwlimit }}")
 {% endif %}
@@ -83,7 +90,10 @@ case "${1:-}" in
              exit $? ;;
 {% raw %}
     bring-back)
-             # a repository this store has already is left as it is: the copy never replaces newer snapshots
+             # a repository this store has already is left as it is: the copy never replaces newer snapshots.
+             # It comes into a hidden folder and takes its name when whole: one cut off half way is not taken for
+             # one that is here (and the nightly copy, which waits for this lock, would not delete what it lacks)
+             exec 8>"$lock"; flock 8
              names=("${@:2}")
              if (( ${#names[@]} == 0 )); then mapfile -t names < <(rclone lsf --dirs-only kiwi: | sed 's|/$||'); fi
              (( ${#names[@]} )) || { echo "the copy holds nothing"; exit 1; }
@@ -92,18 +102,61 @@ case "${1:-}" in
                  [[ $n =~ ^[A-Za-z0-9._-]+$ ]] || { echo "$n: not a name of a repository"; rc=1; continue; }
                  if [[ -n $(ls -A "$data/$n" 2>/dev/null) ]]; then echo "$n: here already, left as it is"; continue; fi
                  echo "$n: from the copy"
-                 mkdir -p "$data/$n" && "$rt" run --rm --env-file "$run/env" -v "$data/$n:/back:z" -v "$run:/kiwi:ro,z" "$image" \
-                     copy "kiwi:$n" /back --transfers 4 "${ca[@]}" || { echo "$n: did not come back"; rc=1; }
+                 rm -rf "$data/.$n.incoming"
+                 if mkdir -p "$data/.$n.incoming" && "$rt" run --rm --env-file "$run/env" -v "$data/.$n.incoming:/back:z" -v "$run:/kiwi:ro,z" "$image" \
+                         copy "kiwi:$n" /back --transfers 4 "${ca[@]}"; then
+                     rmdir "$data/$n" 2>/dev/null       # (an empty folder a try before left)
+                     if [[ -e $data/$n ]]; then
+                         echo "$n: it is here meanwhile, left as it is (the copy's is in $data/.$n.incoming)"; rc=1
+                     else
+                         mv "$data/.$n.incoming" "$data/$n" || { echo "$n: did not come back"; rc=1; }
+                     fi
+                 else
+                     echo "$n: did not come back"; rc=1
+                 fi
              done
              exit $rc ;;
+    forget)  [[ ${2:-} =~ ^[A-Za-z0-9._-]+$ ]] || { echo "usage: backup-offsite.sh forget NAME"; exit 2; }
+             [[ -e $data/$2 ]] && { echo "$2 is in this store: it stays in the copy"; exit 1; }
+             exec 8>"$lock"; flock 8
+             rclone purge "kiwi:$2"; exit $? ;;
 {% endraw %}
 esac
+exec 8>"$lock"
+flock -n 8 || { echo "a repository is coming back from the copy: tonight's copy waits for tomorrow"; exit 0; }
 started=$(date +%s)
+# what the copy holds that this store has not: then nothing is deleted there (a store installed anew). A
+# repository here that is another one than the copy's of that name (its config differs: a machine installed
+# anew that began an empty one before its own came back) is left out both ways: the copy keeps its history
+missing=(); other=()
+if there=$(rclone lsf --dirs-only kiwi:); then
+    while IFS= read -r n; do
+        n=${n%/}
+        [[ -n $n ]] || continue
+        if [[ ! -d $data/$n ]]; then
+            missing+=("$n")
+        elif [[ -f $data/$n/config ]] && [[ "$(rclone cat "kiwi:$n/config" 2>/dev/null | sha256sum)" != "$(sha256sum < "$data/$n/config")" ]]; then
+            other+=("$n"); skip+=(--exclude "/$n/**")
+        fi
+    done <<< "$there"
+else
+    echo "what the copy at the other place holds could not be read: it is tried again tomorrow"
+    exit 1
+fi
+[[ -n "${other[*]}" ]] && echo "not brought to the copy: ${other[*]} here is another repository than the copy's of that name" \
+    "(the copy keeps its own, with its history: backup-offsite.sh restore NAME DIR fetches it)"
 # first what is new (the packs), then the rest with what was pruned: a copy cut off half way still
 # holds every snapshot that was whole before it began
-rclone copy /data kiwi: "${skip[@]}" --exclude "/*/snapshots/**" --exclude "/*/index/**" --transfers 4 --stats-one-line --stats 0 \
-    && rclone sync /data kiwi: "${skip[@]}" --transfers 4 --stats-one-line --stats 0
+rclone copy /data kiwi: "${skip[@]}" --exclude "/*/snapshots/**" --exclude "/*/index/**" --transfers 4 --stats-one-line --stats 0
 rc=$?
+if (( rc == 0 )) && [[ -n "${missing[*]}" ]]; then
+    # only what is new: what was pruned here stays there too, until the copy holds nothing this store has not
+    rclone copy /data kiwi: "${skip[@]}" --transfers 4 --stats-one-line --stats 0; rc=$?
+    echo "the copy at the other place holds what this store has not (${missing[*]}): nothing is deleted there." \
+         "backup-offsite.sh bring-back brings them here; one gone on purpose: backup-offsite.sh forget NAME"
+elif (( rc == 0 )); then
+    rclone sync /data kiwi: "${skip[@]}" --transfers 4 --stats-one-line --stats 0; rc=$?
+fi
 if (( rc == 0 )); then
     date -u +%FT%TZ > "$dir/offsite-last"
     echo "the copy at the other place is up to date ($(( $(date +%s) - started )) s)"

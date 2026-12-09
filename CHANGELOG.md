@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The offsite copy never loses a repository by itself** (kiwi-modules 0.162.0, backup-server 1.2.0; recovery
+  audit, 9 Dec 2026): a backup server installed anew erased its offsite copy at 05:30 while `bring-back` brought it
+  home. Now nothing is deleted at the other place while it holds a repository the store has not; a repository here
+  that is another one than the copy's of that name is left out both ways; `bring-back` gives a repository its name
+  only when it is whole, and the nightly copy waits while it runs.
+
 - **Save & apply applies a machine that keeps itself current when the change is one only an apply carries out**:
   its Tang servers (`unlock`), a warm standby (`keep_ready`), the runbook, the SSH port, a Tang server's settings.
   Before, such a machine only fetched its pieces, which do not carry those steps yet: a Tang server changed on the

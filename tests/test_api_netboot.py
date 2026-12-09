@@ -270,6 +270,10 @@ class TestNetbootApi(StoreBase):
         self.ended(got["job"])
         self.assertTrue(self.c.log(got["job"])[0].strip().endswith("--cancel"))
         self.assertEqual((self.c.audit_tail(1)[0]["netboot"], self.c.audit_tail(1)[0]["user"]), ("cancel", "phone"))
+        # Kiwi tells a cancel from a reinstall by the job's module (kiwi-app #97)
+        self.assertEqual(self.call("GET", "/api/jobs/%s" % got["job"])[1]["module"], "cancel")
+        self.assertEqual({j["id"]: j["module"] for j in self.call("GET", "/api/activity")[1]["jobs"]},
+                         {jid: "restart", got["job"]: "cancel"})
         self.assertEqual(self.call("DELETE", "/api/machines/fig/netboot", token=None)[0], 401)
         # its machine fetched it: said for an hour
         netboot.enqueue(self.c.netboot_dir, MAC, data, self.c.netboot_book)

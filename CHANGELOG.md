@@ -10,6 +10,8 @@
   runs the netboot app itself is refused with that reason, and `--cancel` no longer needs the netboot app to still
   run where it was asked. A machine's History names these jobs ("Started a reinstall over the network",
   "Cancelled a reinstall over the network").
+- **Jobs carry `module`** in `GET /api/jobs`, `GET /api/jobs/{job}` and `/api/activity`: what the job is about where
+  its action needs one (a reinstall over the network: `cancel` when it cancels one), so Kiwi tells the two apart.
 
 ## 2.339.1 — invites bind the network's CA by 128 bits; no stale restarts after an apply
 

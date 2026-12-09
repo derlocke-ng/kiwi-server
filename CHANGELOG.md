@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Save & apply applies a machine that keeps itself current when the change is one only an apply carries out**:
+  its Tang servers (`unlock`), a warm standby (`keep_ready`), the runbook, the SSH port, a Tang server's settings.
+  Before, such a machine only fetched its pieces, which do not carry those steps yet: a Tang server changed on the
+  page was never bound, and the machine would wait for its LUKS password once the old one went (recovery audit,
+  9 Dec 2026). Other changes still reach these machines through their pieces.
 - **Moves and switchovers go through the control node** (recovery audit, 9 Dec 2026): `move`, `move --gone` and
   `switchover` started on a controller whose network has a control node run there as a job, and Kiwi Server sends
   a move from a lost machine there too (it ran its own before). Done on a controller, the machines that keep

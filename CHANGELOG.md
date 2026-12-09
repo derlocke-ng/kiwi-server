@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Reinstall over the network from Kiwi and the page** (the API; the button follows): `GET
+  /api/machines/{name}/netboot` says where a machine's reinstall is at (none, waiting, held, fetched, failed, with
+  the reason) and whether one can be asked for, with `kiwi-server netboot`'s reason when not; `POST` starts it
+  (`restart`, `hours`), `DELETE` cancels it, each a netboot job in the audit log under the controller. `/api/machines`
+  carries `netboot` while one is under way. The CLI and the API check the same (`netboot.check`); a machine that
+  runs the netboot app itself is refused with that reason, and `--cancel` no longer needs the netboot app to still
+  run where it was asked. A machine's History names these jobs ("Started a reinstall over the network",
+  "Cancelled a reinstall over the network").
+
 ## 2.339.1 — invites bind the network's CA by 128 bits; no stale restarts after an apply
 
 - **Controller invites bind the network's CA by 128 bits** (security fix): an invite ended with 8 hex digits of

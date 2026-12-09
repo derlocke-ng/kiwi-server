@@ -8095,7 +8095,7 @@ def cmd_netboot(args):
                                             e.get("what"), e.get("detail") or ""))
         return
     host = fleet.select([args.host])[0]
-    if host.target not in ("coreos", "ucore", "debian"):
+    if host.target not in netbootmod.KINDS:
         raise KiwiError("%s: netboot installs CoreOS, uCore and Debian machines; %s is not one" % (host.name, host.target))
     mac = netbootmod.mac_of(fleet, host, args.mac)
     if args.out and args.cancel:
@@ -8112,29 +8112,29 @@ def cmd_netboot(args):
                                    at="%g" % args.hours):
             sys.exit(1)
         return
-    via = netbootmod.nodes(fleet, host, modules_of, args.via)[0]
     book = getattr(args, "book", None) or os.path.join(fleet_dir, "control", "netboot")
     if args.cancel:
-        if queue:
+        if queue:           # (its netboot node as the request named it: also when it runs the netboot app no more)
+            rec = netbootmod.booked(book).get(mac) or {}
             netbootmod.unqueue(queue, mac, book)
-            util.say("%s (%s): waits for no reinstall: the control node tells %s with its next report" % (host.name, mac, via.name))
+            util.say("%s (%s): waits for no reinstall: the control node tells %s with its next report"
+                     % (host.name, mac, rec.get("via") or "its netboot node"))
         else:
+            via = netbootmod.nodes(fleet, host, modules_of, args.via)[0]
             netbootmod.drop(remote.reach(via), mac)
             util.say("%s (%s): waits for no reinstall on %s" % (host.name, mac, via.name))
         netbootmod.boot_next(host, mac, False)
         return
-    if not host.cfg.get("disk"):
-        raise KiwiError("%s: disk: is required (auto, or the disk its installer wipes)" % host.name)
+    # its installer holds its secrets for up to a day on the netboot node: only a disk encrypted and bound to Tang
+    # servers, as the network writes it; over SSH also as the machine says (with a control node: when its agent fetches)
+    said = None
+    if args.yes:
+        said = (lambda n: (None, None)) if queue else (lambda n: netbootmod.measured(remote.reach(n)))
+    via, mac = netbootmod.check(fleet, host, modules_of, mac, args.via, said)
     if not args.yes and not args.out:
         util.say("%s (%s): at its next network boot (PXE) %s installs it again: its disk is wiped. Nothing done: add --yes"
                  % (host.name, mac, via.name))
         return
-    if args.yes:
-        # its installer holds its secrets for up to a day there: only a disk encrypted and bound to Tang servers, as
-        # the network writes it; over SSH also as the machine says (with a control node: when its agent fetches)
-        why = netbootmod.holder_refusal(via, *((None, None) if queue else netbootmod.measured(remote.reach(via))))
-        if why:
-            raise KiwiError(why)
     https = netbootmod.https_of(via)
     make_bare(fleet, [host], util.say)          # as its install media: the role and its secrets come with apply
     check(fleet, roles, ms, [host])

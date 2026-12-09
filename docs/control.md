@@ -339,7 +339,7 @@ purpose (an unencrypted disk on a machine that must start by itself, say) has
 and no notification is sent about it. For an unencrypted disk it is also the acceptance
 without which the machine gets none of its secrets ([Encrypted disks](security.md#encrypted-disks)).
 It is the machine's setting `quiet` (*Muted warnings*), which takes `disk-plain`,
-`data-disk-plain`, `clock`, `memory`, `failed-units`, `unhealthy` and `not-applied`.
+`data-disk-plain`, `swap-plain`, `clock`, `memory`, `failed-units`, `unhealthy` and `not-applied`.
 Something broken can never be muted.
 
 ### The role script

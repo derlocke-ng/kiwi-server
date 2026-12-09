@@ -524,6 +524,7 @@ HINTS = {
     "disk-plain": "No password or secret goes to a machine like this. Install it again with an encrypted disk, or mute "
                   "this warning.",
     "data-disk-plain": "Its data disk is encrypted when it is set up again empty, or mute this warning.",
+    "swap-plain": "Put its swap on the encrypted disk, use zram, or turn swap off; or mute this warning.",
 }
 # What a person can do about a problem, beside the hint: [{label, page, app, run}]. `page`: a
 # page of the control page; `app`: the app's own action for it; `run`: a job for this machine
@@ -569,6 +570,7 @@ def actions(key):
 
 # the warnings a machine may leave out (its setting `quiet`): never one that says something is broken
 QUIETABLE = {"disk-plain": "The disk is not encrypted", "data-disk-plain": "A data disk is not encrypted",
+             "swap-plain": "Swap in the clear",
              "clock": "The clock", "memory": "Little free memory", "failed-units": "Failed systemd units", "crash-loop": "A container that does not stay up",
              "unhealthy": "A container reports unhealthy", "not-applied": "No role applied yet"}
 
@@ -726,6 +728,11 @@ def assess(f, quiet=(), now=None):
         notes.append("the disk unlocks only with a typed LUKS password")
     elif encryption == "ram":
         notes.append("in RAM only: nothing stays on a disk")
+    swap = str(f.get("swap") or "")
+    if encryption not in (None, "", "none") and swap.startswith("plain"):
+        # (an encrypted disk with a swap beside it in the clear: what is in memory, passwords among it, can land there)
+        problems.append(warn("it swaps to a disk in the clear (%s): what is in its memory can land there"
+                             % (swap[5:].strip() or "a swap partition or file"), "swap-plain"))
     if f.get("plain_data_disks"):
         n = f["plain_data_disks"]
         problems.append(warn("%s not encrypted: whoever takes %s can read everything on %s"

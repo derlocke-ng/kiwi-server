@@ -111,7 +111,7 @@ Machines move one at a time; `apply` keeps working for those that have not moved
 |---|---|---|
 | 1 | The gates: secrets only onto encrypted disks; the role script removed after a failed run too; every container image pinned | tests |
 | 2 | The bundles, the asking machine agent, the three steps that needed SSH; CoreOS, Debian and Armbian together | the four checks below, in the lab |
-| 3 | Names are asked, not copied: one zone on the master, a second DNS server at each site | the lab |
+| 3 | Names are asked, not copied: one zone, answered by the masters and each site's gateway ([names.md](names.md)) | the lab |
 | 4 | The control node's data is the truth ([authority.md](authority.md), 1b); Kiwi Server and Kiwi, the Android app, show the control page | the lab |
 | 5 | Secrets as files; modules apart from releases; a testing and a stable line | tests |
 | 6 | Cryptography, hybrid: a classical and a post-quantum algorithm together wherever both exist (below); rotation of the CA and the WireGuard keys; AmneziaWG as an option | the lab |

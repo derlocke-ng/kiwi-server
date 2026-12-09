@@ -313,6 +313,7 @@ class Control:
         self._boots = {}                      # machine -> the boot its last report came from
         self._reported_at = {}                # machine -> when its last report was taken
         self._engine_said = {}                # machine -> what its last kept report said of its pieces (pieces.said)
+        self._host_keys_asked = {}            # machine -> the SSH host key its pieces were last made again for
         self._noted = {}                      # machine -> the pieces it runs that the fleet's memory knows of (_note_runs)
         self._pieces_making = threading.Lock()    # the machines' pieces: one making at a time (publish)
         self._pieces_stamp = None             # the network as it was when they were made last
@@ -4224,6 +4225,7 @@ class Control:
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
             fh.write(body)
         os.replace(tmp, path)
+        self._host_key_seen(name, body)
         before = self._boots.get(name)
         self._boots[name] = boot
         row = next((h for h in (self.status() or {}).get("hosts") or [] if h.get("host") == name), None)
@@ -4232,6 +4234,24 @@ class Control:
             # it is back (or started anew): look at it now, from its report, and give it what waited
             threading.Thread(target=self._back, args=(name,), daemon=True).start()
         return None
+
+    def _host_key_seen(self, name, body):
+        """A report whose SSH host key is not the one its pieces' host certificate is for (a machine installed anew,
+        or the first report since the network got an SSH CA): its pieces are made again, with a certificate for it."""
+        from . import config, sshca
+        key = sshca.reported_key(body)
+        if not key or key == sshca.cert_key(os.path.join(self.pieces_dir, "ssh-certs.json"), name):
+            return
+        if self._host_keys_asked.get(name) == key:
+            return              # (asked once for this key: a run that could not sign it is not asked for every minute)
+        try:
+            if not sshca.exists(config.Fleet.load(self.fleet_path)):
+                return
+        except (KiwiError, OSError, ValueError):
+            return
+        self._host_keys_asked[name] = key
+        self._pieces_stamp = None
+        self.publish()
 
     def _note_runs(self, name, engine):
         """A machine says it runs the pieces made for it, its whole role among them: it has what an apply of

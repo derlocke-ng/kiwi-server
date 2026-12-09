@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **The SSH host certificate travels in a machine's pieces** (engine step 2, "the steps that needed SSH"): the
+  machine agent's report says the machine's SSH host key; the control node signs it into the machine's pieces
+  (kept, so the pieces stay the same until 60 days before it ends, or the key or the machine's names change) and
+  the agent puts it into sshd, checked against its own key and by `sshd -t`. A machine installed anew gets a
+  certificate for its new key by itself; the control node's own machine gets one too. `apply` still signs one
+  over SSH as before.
+
 ## 2.340.0 — one look for Kiwi Server and the control page; Rotate keys with the CA and the masters' WireGuard keys; reinstall over the network from a machine's ⋮
 
 - **Swap in the clear is a warning**: a machine whose disk is encrypted but whose swap is not (a swap partition or

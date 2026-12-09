@@ -72,8 +72,11 @@ starts its apps from what is on its disk, so it starts without the control node.
 
 ## The steps that needed SSH
 
-- **SSH host certificate:** the machine agent sends the machine's SSH host key with its report;
-  the control node signs it and puts the certificate into the bundle.
+- **SSH host certificate** (built, 2.341): the machine agent sends the machine's SSH host key with its
+  report; the control node signs it and puts the certificate and the network's user CA into its pieces,
+  the same certificate each time until 60 days before it ends or the key or the machine's names change;
+  the agent puts them into sshd (checked against its own key, then `sshd -t`). The control node's own
+  machine gets one this way too. `apply` still signs one over SSH as before.
 - **Tang servers:** the bundle names the Tang servers, their Tang URLs and the threshold (how
   many must answer). The machine makes its own Clevis binding. When a Tang URL changes, the
   machines that use it bind again at once, before any restart.

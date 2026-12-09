@@ -32,6 +32,8 @@ kv swap "$kiwi_swap"
 PROBE = r"""
 kv() { printf '%s=%s\n' "$1" "$2"; }
 kv now "$(date +%s)"
+# its SSH host key (public): the control node signs it into its pieces (sshca.host_cert, docs/design/engine.md)
+[ -r /etc/ssh/ssh_host_ed25519_key.pub ] && kv sshhostkey "$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"
 kv applied "$(cat /var/lib/kiwi-server/role.done 2>/dev/null)"
 if [ -f /var/lib/kiwi-server/role.failed ]; then
     kv role_failed "$(head -n 3 /var/lib/kiwi-server/role.failed | tr '\n' ' ' | cut -c1-300)"

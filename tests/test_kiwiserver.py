@@ -16209,6 +16209,23 @@ class TestWeb(WebBase):
                 time.sleep(0.05)
             code, where = self.ask("/hosts/papaya/settings", {"csrf": csrf, "then": ""})[:2]
             self.assertEqual(where, "/hosts/papaya/settings?saved=0")              # Save alone applies nothing
+        # machines that keep themselves current fetch the change; one only an apply carries out (its Tang servers'
+        # binding, a warm standby, the runbook, the SSH port) still applies them (recovery audit, 9 Dec 2026)
+        web = sys.modules["kiwiserver.web"]
+        engine = {n: {"whole": True, "state": "current", "held": []} for n in ("papaya", "lime", "sorbet")}
+        for changed, hosts in (({("motd",): "hi"}, None), ({("unlock", "rings"): ["house"]}, ["papaya", "lime", "sorbet"])):
+            with mock.patch.object(self.c, "settings", lambda host: {"groups": []}), \
+                    mock.patch.object(self.c, "save_settings", lambda host, changes, user="admin": 1), \
+                    mock.patch.object(self.c, "fleet_info", lambda fresh=False: info), \
+                    mock.patch.object(self.c, "engine", lambda: engine), \
+                    mock.patch.object(web.formmod, "changes", lambda groups, values, c=changed: (c, {})):
+                code, where = self.ask("/hosts/papaya/settings", {"csrf": csrf, "then": "apply"})[:2]
+                jobs = re.findall(r"/jobs/([^/?]+)$", where)
+                self.assertEqual(self.c.job(jobs[0])["hosts"] if jobs else None, hosts, (changed, where))
+                for _ in range(200):
+                    if not jobs or self.c.job(jobs[0])["state"] in ("ok", "failed"):
+                        break
+                    time.sleep(0.05)
 
     def test_a_newer_release_is_one_quiet_line_with_the_network_update(self):
         """Review of #572: the machines a newer kiwi-server release has steps for, and nothing else

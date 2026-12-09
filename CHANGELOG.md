@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Reinstall over the network… in a machine's ⋮** (Kiwi Server and the control page, from `ui.py`): a question that
+  names the netboot node, with a *Restart it now* switch and a red *Reinstall*; greyed with the reason when it cannot
+  be. Then one line on top of the machine while it waits ("Waits for its reinstall on papaya until 14:20", a quiet
+  *Cancel*), when it fetched its installer, or when it did not happen (why, *Reinstall…*). The page's ⋮ of a machine
+  is drawn from the model now too. `kiwi-server netboot NETWORK MACHINE --porcelain` says the same as JSON.
 - **Reinstall over the network from Kiwi and the page** (the API; the button follows): `GET
   /api/machines/{name}/netboot` says where a machine's reinstall is at (none, waiting, held, fetched, failed, with
   the reason) and whether one can be asked for, with `kiwi-server netboot`'s reason when not; `POST` starts it
@@ -27,6 +32,7 @@
   compares 8 digits of its own with it and calls the network not trusted). `docs/design/phone-vpn.md` names a
   limit of Auto-connect: a hostile router that relays port 443 to a reachable endpoint of the network passes the
   site check.
+
 - **A desktop's page and a machine's Audit log tab on the model** too: `ui.desktop_place` (its hero, ⋮ with Remove…
   last, Overview with Update OS and Apply profile, Settings as one form read back by `ui.desktop_changes` on both sides,
   Jobs from `kiwi-server control orders --porcelain`); a machine's Audit log tab on the page is the Audit log's place.

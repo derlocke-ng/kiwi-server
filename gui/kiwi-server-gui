@@ -10207,6 +10207,7 @@ class Window(Adw.ApplicationWindow):
                           changed=self.fleet_info.get("changed") or [], last_seen=self.last_seen.get(h, 0),
                           locked=self.locked() or not self.doc.path)
         m["firmware"] = self.firmware_of(h)
+        m["netboot"] = self.netboot_of(h, ask=False) if own else None      # (asked where its own place is drawn)
         m["wol"] = own and bool(self.doc.get(h, ("network", "wol")) or self.doc.get("defaults", ("network", "wol")))
         m["sites"] = {site: site_labels(st).get(site) or "" for site in st.get("sites") or []}
         m["logins"] = st.get("logins") or []
@@ -10308,6 +10309,8 @@ class Window(Adw.ApplicationWindow):
                 next((lb for k, lb, _l, _s in areasmod.MACHINE_MENU if k == key), ""))
         table = {
             "check": self.refresh, "preview": lambda: (self.select_scope(host), self.preview_host()),
+            "netboot-cancel": lambda: (self.netboot_forget(host), self.spawn(
+                ["netboot", path, host, "--cancel"], "Cancelling the reinstall of %s…" % host)),
             "apply": lambda: self.confirm_apply(host), "apply-at": lambda: self.apply_at_dialog(host),
             "firmware": lambda: self.firmware_ask(host), "mute": lambda: self.leave_out(rest.split(":")[0], host),
             "ack": lambda: self.spawn(["control", "ack", path, rest], "Telling the control node…"),
@@ -11131,6 +11134,7 @@ class Window(Adw.ApplicationWindow):
                                                     "machine has the app Backup server.")]
             return self.host_columns["backups"].show(parts)
         if not CLASSIC_UI:
+            self.netboot_of(name)           # (its reinstall over the network: asked now and then while it is looked at)
             return self.host_columns["overview"].show(self.ui_draw(uimod.machine_overview(self.ui_machine(name)), self.ui_slots(name)))
         problems = self.problems_of(name)
         parts = []
@@ -11236,6 +11240,70 @@ class Window(Adw.ApplicationWindow):
         st, live = self.status.get(name) or {}, self.live.get(name) or {}
         return firmwaremod.offer(live.get("facts") or {}, name, st.get("target") or "", st.get("updates"),
                                  st.get("role") or "", st.get("modules") or [])
+
+    NETBOOT_AGAIN = 60          # seconds before a machine's reinstall over the network is asked again
+
+    def netboot_of(self, name, ask=True):
+        """A machine's reinstall over the network as last heard (ui.netboot_banner, ui.netboot_entry), or None. `ask`
+        (its Overview, its ⋮): asked again in the background when older than NETBOOT_AGAIN, and the Overview drawn again
+        with the answer. Only one machine's at a time is asked: the one being looked at."""
+        known = getattr(self, "_netboot", None)
+        if known is None or known[0] != self.doc.path:
+            known = self._netboot = (self.doc.path, {}, set())
+        path, said, asking = known
+        got = said.get(name)
+        if ask and path and not self.locked() and name not in asking and (got is None or time.time() - got[0] > self.NETBOOT_AGAIN):
+            asking.add(name)
+
+            def work():
+                rc, out, _err = run_cli(self.cli, ["netboot", path, name, "--porcelain"], timeout=60)
+                try:
+                    row = json.loads(out) if rc == 0 else None
+                except ValueError:
+                    row = None
+                GLib.idle_add(done, row)
+
+            def done(row):
+                asking.discard(name)
+                if self._netboot[0] != path:
+                    return False
+                said[name] = (time.time(), row if isinstance(row, dict) else None)
+                if self.current_scope == name and self.is_host() and self.host_stack.get_visible_child_name() == "overview":
+                    self.render_host(name)
+                return False
+            threading.Thread(target=work, daemon=True).start()
+        return got[1] if got else None
+
+    def netboot_forget(self, name):
+        """Asked again at the next drawing: after a reinstall was started or cancelled here."""
+        known = getattr(self, "_netboot", None)
+        if known:
+            known[1].pop(name, None)
+
+    def netboot_ask(self, name):
+        """Reinstall over the network…: the model's question (ui.netboot_ask) as an AdwAlertDialog with its switch as an
+        AdwSwitchRow, then `kiwi-server netboot NETWORK NAME --yes [--restart]` (with a control node, its job)."""
+        heading, body, verb, switch = uimod.netboot_ask(self.ui_machine(name))
+        dlg = Adw.AlertDialog(heading=heading, body=body)
+        box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+        row = Adw.SwitchRow(title=switch["label"], use_markup=False)
+        box.append(row)
+        dlg.set_extra_child(box)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", verb)
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+
+        def answered(_d, r):
+            if r != "go":
+                return
+            self.netboot_forget(name)
+            self.spawn(["netboot", self.doc.path, name, "--yes"] + (["--restart"] if row.get_active() else []),
+                       "Preparing the reinstall of %s over the network…" % name)
+        dlg.connect("response", answered)
+        dlg.present(self)
+        self.ks_netboot_dialog = dlg            # (the pictures open it)
+        return dlg
 
     def firmware_ask(self, name):
         """Install the firmware updates fwupd offers (kiwi-server firmware), after a question that lists them
@@ -11941,6 +12009,9 @@ class Window(Adw.ApplicationWindow):
                 "apply": lambda: self.confirm_apply(name),
                 "rebuild": lambda: RebuildDialog(self, name).present(self),
                 "remove": self.remove_host_dialog}
+        reinstall = uimod.netboot_entry(self.ui_machine(name))
+        then["netboot"] = None if reinstall.get("off") else (lambda: self.netboot_ask(name))
+        why = {"netboot": reinstall["line"]} if reinstall.get("off") else {}
         act = lambda action: (lambda: self.activate_action(action, None))    # noqa: E731
         # (sections with a line between, the last one Rebuild… and Remove…; Install media and Inspect before it)
         made = [(3, (None, "Install media", "", ["Install media", (None, "Make its install media…", "", act("win.build-host")),
@@ -11948,7 +12019,7 @@ class Window(Adw.ApplicationWindow):
                 (3, (None, "Inspect", "What kiwi-server makes of its settings",
                      ["Inspect", (None, "Role script", "", act("win.script-host")), (None, "Compose file", "", act("win.stack-host")),
                       (None, "Full status", "", act("win.status-host")), (None, "Render", "", act("win.render-host"))]))]
-        made += [(sec, (None, label, line if then[key] is not None else "It does not answer now", then[key]))
+        made += [(sec, (None, label, line if then[key] is not None else why.get(key) or "It does not answer now", then[key]))
                  for key, label, line, sec in areasmod.MACHINE_MENU if then[key] is not False]
         out, last = [], None
         for sec, entry in sorted(made, key=lambda x: x[0]):

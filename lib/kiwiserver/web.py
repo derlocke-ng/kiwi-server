@@ -1058,7 +1058,7 @@ no admins on it. The next Apply profile brings it.</p></form>
     "host.html": """{% extends "base.html" %}{% set bar = {"title": m.name, "sub": m.hostname, "back": "/machines", "to": "Machines"} %}
 {% set big = (" It is the master: the VPN and everything reached through it stop until it is back." if m.role == "master" else "")
    ~ (" It runs the control page: the page goes away until it is back." if "control" in (m.modules or []) else "") %}
-{% block acts %}{% from "menus.html" import item %}<details class="pm flat" data-menu="machine"><summary title="More for this machine" aria-label="More for this machine">{{ icon("view-more-symbolic" if adw_look() else "dots") }}</summary>
+{% block acts %}{% if acts_html %}{{ acts_html }}{% else %}{% from "menus.html" import item %}<details class="pm flat" data-menu="machine"><summary title="More for this machine" aria-label="More for this machine">{{ icon("view-more-symbolic" if adw_look() else "dots") }}</summary>
 <div class="pop" role="menu">
 <form method="post" action="/run" onsubmit="return confirm('Reboot {{ m.name }}? It is gone for a few minutes, then back by itself.{{ big }}')">{{ tok }}
 <input type="hidden" name="action" value="reboot"><input type="hidden" name="host" value="{{ m.name }}"><button class="mi" role="menuitem">{{ item(*machine_menu.reboot) }}</button></form>
@@ -1068,7 +1068,7 @@ no admins on it. The next Apply profile brings it.</p></form>
 <input type="hidden" name="action" value="apply"><input type="hidden" name="host" value="{{ m.name }}"><button class="mi" role="menuitem">{{ item(*machine_menu.apply) }}</button></form>
 {% if m.role == "node" %}<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="mtu"><input type="hidden" name="host" value="{{ m.name }}"><button class="mi" role="menuitem">{{ item(*machine_menu.mtu) }}</button></form>{% endif %}
 <hr>{% if m.phase == "applied" %}<a class="mi" role="menuitem" href="#rebuild">{{ item(*machine_menu.rebuild) }}</a>{% endif %}
-<a class="mi" role="menuitem" href="#remove">{{ item(*machine_menu.remove) }}</a></div></details>{% endblock %}{% block main %}{% if ui_hero %}<div class="adw-clamp">{% endif %}{% macro overview_details() %}{% if m.notes or m.facts %}<h2>Details</h2><div class="card"><dl>
+<a class="mi" role="menuitem" href="#remove">{{ item(*machine_menu.remove) }}</a></div></details>{% endif %}{% endblock %}{% block main %}{% if ui_hero %}<div class="adw-clamp">{% endif %}{% macro overview_details() %}{% if m.notes or m.facts %}<h2>Details</h2><div class="card"><dl>
 {% if m.facts.running is defined and m.facts.expected is defined %}<dt>Containers</dt><dd>{{ m.facts.running|length if m.facts.running is iterable and m.facts.running is not string else m.facts.running }} running</dd>{% endif %}
 {% if m.facts.backup and m.facts.backup.age is not none %}<dt>Last backup</dt><dd>{{ age(m.facts.backup.age) }} ago</dd>{% endif %}
 {% if m.facts.reboot %}<dt>OS updates</dt><dd>installed, it reboots in its maintenance window</dd>{% endif %}
@@ -4745,6 +4745,12 @@ def make_app(control: Control):
         shared = {}
         if not classic(request):            # Kiwi Server's hero, view switcher and Overview (kiwiserver.ui)
             net = page_net()[0]
+            for x in net["machines"]:       # its reinstall over the network in full: whether it can be, and why not
+                if x["name"] == name and not net["locked"]:
+                    try:
+                        x["netboot"] = control.netboot_state(name)
+                    except KiwiError:
+                        pass
             if any(x["name"] == name for x in net["machines"]):
                 place = uimod.machine_place(net, name, tab)
                 to = {"overview": "/hosts/%s" % name, "settings": "/hosts/%s/settings" % name}
@@ -4759,7 +4765,11 @@ def make_app(control: Control):
                     place = dict(place, parts=uimod.audit_log(timeline.merge(own=own, jobs=jobs, log=mine), show,
                                                               [] if own is not None else ["%s did not answer: what it remembers "
                                                                                           "itself is not here." % name], name)["parts"])
-                shared = dict(adw=True, ui_hero=uihtml.hero(place["hero"]),
+                # its ⋮ from the model too (Kiwi Server's machine_menu reads the same list), each entry as page_act says it
+                menu_ctx = PageCtx(request, net, {}, "/hosts/" + name)
+                acts = markupsafe.Markup(uihtml.menu(place["menu"], menu_ctx, "More for this machine").replace(
+                    'class="pm adw-menu" data-menu="row"', 'class="pm flat" data-menu="machine"', 1))
+                shared = dict(adw=True, ui_hero=uihtml.hero(place["hero"]), acts_html=acts,
                               ui_tabs=uihtml.view_switcher(place["tabs"], tab, lambda t: to.get(t["key"]) or "/hosts/%s?tab=%s" % (name, t["key"])),
                               ui_body=uihtml.draw(place["parts"], PageCtx(request, net, marks, "/hosts/%s?tab=%s" % (name, tab)
                                                                           if tab == "history" else "/hosts/" + name))
@@ -4833,6 +4843,30 @@ def make_app(control: Control):
         except KiwiError as e:
             return RedirectResponse("/hosts/%s/move?part=%s&to=%s&error=%s" % (name, urllib.parse.quote(part), urllib.parse.quote(to),
                                                                                 urllib.parse.quote(str(e))), status_code=303)
+        return RedirectResponse("/jobs/" + jid, status_code=303)
+
+    @app.post("/hosts/{name}/netboot")
+    def netboot_do(request: Request, name: str, restart: str = Form(""), csrf: str = Form("")):
+        """Reinstall over the network…, asked with its switch (ui.netboot_ask): the API's control.netboot_request."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            jid = control.netboot_request(name, u, restart=restart in ("1", "on", "yes"))
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-machine") else 400)
+        return RedirectResponse("/jobs/" + jid, status_code=303)
+
+    @app.post("/hosts/{name}/netboot/cancel")
+    def netboot_cancel_do(request: Request, name: str, csrf: str = Form("")):
+        """The banner's Cancel: it waits for no reinstall (control.netboot_cancel)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            jid = control.netboot_cancel(name, u)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-machine") else 400)
         return RedirectResponse("/jobs/" + jid, status_code=303)
 
     @app.post("/hosts/{name}/switch")
@@ -6837,11 +6871,16 @@ def make_app(control: Control):
         said = {h.get("host"): h for h in st.get("hosts") or []}
         locked = control.locked()
         changed = set(to_apply(ms, info))
+        try:
+            reinstalls = control.netboot_states() if not locked else {}      # (a reinstall over the network under way)
+        except (KiwiError, OSError, ValueError):
+            reinstalls = {}
         out = []
         for m in ms:
             if not m.get("role"):
                 continue                    # a look at a machine the fleet file no longer names
             listed = {k: m.get(k) for k in ("role", "standby_of", "hostname", "modules", "phase", "site", "vpn_ip", "applied", "wol", "engine")}
+            listed["netboot"] = reinstalls.get(m["name"])
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
             x["firmware"], x["page"], x["waiting"] = m.get("firmware"), m, bool(m.get("waiting"))
             x["sites"] = {site: healthmod.label(site) for site in m.get("sites") or []}
@@ -6899,6 +6938,8 @@ def make_app(control: Control):
                 key = rest.split(":")[0]
                 if key in ("rebuild", "remove"):
                     return {"href": "/hosts/%s#%s" % (host, key)}
+                if key == "netboot":        # (the model's question, with its switch: restart=1)
+                    return {"post": "/hosts/%s/netboot" % host}
                 m = (by.get(host) or {}).get("page") or {}
                 big = ((" It is the master: the VPN and everything reached through it stop until it is back." if m.get("role") == "master" else "")
                        + (" It runs the control page: the page goes away until it is back." if "control" in (m.get("modules") or []) else ""))
@@ -6906,6 +6947,8 @@ def make_app(control: Control):
                        "poweroff": "Power off %s? It stays off.%s" % (host, big),
                        "apply": "Apply %s again? Apps that changed restart for a moment." % host}.get(key)
                 return dict(run(key), confirm=ask) if ask else run(key)
+            if verb == "netboot-cancel":
+                return {"post": "/hosts/%s/netboot/cancel" % host}
             if verb == "firmware":
                 fw = (by.get(host) or {}).get("firmware")
                 return dict(run("firmware", at=fw["only"]), confirm=fw.get("ask") or "") if fw else None

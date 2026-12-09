@@ -736,6 +736,17 @@ def orders_api(fleet_dir, host=None, key=None):
     return out.get("orders") or []
 
 
+def netboot_api(fleet_dir, host, key=None):
+    """A machine's reinstall over the network as the control node says it (GET /api/machines/NAME/netboot)."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("GET", "/api/machines/%s/netboot" % host)
+    if status == 404 and isinstance(out, dict) and "machine" not in str(out.get("error") or ""):
+        raise KiwiError("the control node is too old to say: update it (kiwi-server apply <network> <its machine> --update)")
+    if status != 200 or not isinstance(out, dict):
+        raise KiwiError("the control node did not say (%s)" % _said(status, out))
+    return out
+
+
 MOVE_PENDING = "control/move-pending.json"  # a move asked of the control node whose end is not known yet (no secret)
 MOVE_CALL = 120         # seconds the request to move may take: the node waits 15 for a running task, then moves
 MOVE_WAIT = 120         # seconds this computer asks how a move ended when its answer did not come

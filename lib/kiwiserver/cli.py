@@ -8099,6 +8099,21 @@ def cmd_netboot(args):
                                             e.get("what"), e.get("detail") or ""))
         return
     host = fleet.select([args.host])[0]
+    if getattr(args, "porcelain", False):
+        # where its reinstall is at and whether it can be, as JSON (Kiwi Server's ⋮ and banner): the control node's
+        # word with one (GET /api/machines/NAME/netboot), else the same checks here (what waits is not known here)
+        if controlsync.remote_of(fleet_dir):
+            print(json.dumps(controlsync.netboot_api(fleet_dir, host.name)))
+            return
+        row = {"state": "none", "until": None, "node": None, "mac": None, "why": None, "at": None, "job": None,
+               "can": True, "cant_why": None}
+        try:
+            node, mac = netbootmod.check(fleet, host, modules_of, args.mac, args.via)
+            row.update(node=node.name, mac=mac)
+        except KiwiError as e:
+            row.update(can=False, cant_why=str(e))
+        print(json.dumps(row))
+        return
     if host.target not in netbootmod.KINDS:
         raise KiwiError("%s: netboot installs CoreOS, uCore and Debian machines; %s is not one" % (host.name, host.target))
     mac = netbootmod.mac_of(fleet, host, args.mac)

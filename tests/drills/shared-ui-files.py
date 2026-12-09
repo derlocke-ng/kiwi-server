@@ -54,6 +54,10 @@ controlmod.Control.phone_code = lambda self, base_url, name, group, user="admin"
     "name": name, "link": "%s/join#K7QX2-M0PD9-RTA4H-PCW3N-B5E8G" % (base_url or "https://control.papaya.example"),
     "until": int(__import__("time").time()) + 900, "vpn": True}
 controlmod.Control.partner_cas = lambda self: {}
+# a machine's reinstall over the network, as Kiwi Server's stand-in answers it (madeup.netboot)
+controlmod.Control.netboot_state = lambda self, name: madeup.netboot(name)
+controlmod.Control.netboot_states = lambda self, jobs=None: {
+    m[0]: madeup.netboot(m[0]) for m in madeup.MACHINES if madeup.netboot(m[0])["state"] != "none"}
 if os.environ.get("KIWI_SHOTS_ROTATION_WAITS"):     # (NAME,NAME: a rotation of the SSH keys that still waits for them)
     _waits = os.environ["KIWI_SHOTS_ROTATION_WAITS"].split(",")
     controlmod.Control.rotation = lambda self: {"pending": _waits, "last": None, "seed_pending": [], "seed_last": None, "rings": []}

@@ -722,7 +722,7 @@ did not take it off ({{ x.said }}).{{ info("It is tried again by itself, later e
 <form class="ra" method="post" action="/run-many" onsubmit="return confirm('Apply {{ changed|join(", ") }} now? Apps that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="apply">{% for h in changed %}<input type="hidden" name="host" value="{{ h }}">{% endfor %}
 <button class="primary">Apply {{ "it" if changed|length == 1 else "all " ~ changed|length }}</button></form></div>{% endif %}
-{% if newer %}<div class="row"><span class="dot warn"></span><span class="rt">A newer kiwi-server release has steps for {{ newer|length }} machine{{ "" if newer|length == 1 else "s" }}
+{% if newer %}<div class="row"><span class="dot warn"></span><span class="rt">A newer kiwi-server release changes {{ newer|length }} machine{{ "" if newer|length == 1 else "s" }}
 <small>{{ newer|join(", ") }}: a network update brings them.</small></span>
 <form class="ra" method="post" action="/run" onsubmit="return confirm('Update the network now? This takes a while; apps that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="update"><button>Update network</button></form></div>{% endif %}
@@ -3883,7 +3883,8 @@ def make_app(control: Control):
         info, master, schema, router = add_context()
         lone = not master
         kind = q.get("kind") if q.get("kind") in [k for k, _t, _x in addflow.KINDS] else ""
-        if kind == "desktop":           # (a desktop: the one Add smartphone or PC, at its desktop step)
+        if kind == "desktop" and not q.get("way"):     # (a desktop: the one Add smartphone or PC, at its desktop step;
+            # its own form stays at its way, the API's)
             return RedirectResponse("/add?kind=pc&way=desktop", status_code=303)
         w = addflow.way(kind, q.get("way") or "", lone, master) if kind else None
         return page("add.html", request, "/machines", kinds=addflow.KINDS, ask=addflow.ASK, kind=kind,
@@ -6673,7 +6674,8 @@ def make_app(control: Control):
             machines, error = [], "The NBDE overview could not be made: %s" % e
         said = unlockmod.summary(machines) if machines else None
         if not classic(request):
-            return shared_place(request, "/unlock", uimod.nbde(None if error else machines, said, error or ""))
+            waiting = [m["name"] for m in page_net()[0]["machines"] if m["locked"]]
+            return shared_place(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting))
         return page("unlock.html", request, "/unlock", machines=machines, error=error, said=said)
 
     @app.post("/unlock/{name}/opens")

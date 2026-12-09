@@ -346,7 +346,7 @@ def script(win):
             raise RuntimeError("Find: %r leads to %r, not to %r" % (typed, win.current_scope, lands))
     at("Find: every entry it knows, and a word it does not")
     kinds = {kind for kind, *_ in win.find_index()}
-    if kinds != {"machine", "area", "to do", "part", "service", "setting"}:
+    if kinds != {"machine", "area", "action", "app", "service", "setting"}:
         raise RuntimeError("Find knows %s" % sorted(kinds))
     win.find.set_text("no-such-thing-anywhere")
     win.find_changed()
@@ -411,15 +411,17 @@ def script(win):
                        and (x.get_label() or "").startswith("Apply") and x.get_label() != "Apply profile"]
             suggested = [x.get_label() for x in applies if "suggested-action" in x.get_css_classes()]
             menu = [e[1] for e in win.machine_menu() if e]
-            want = ("Apply" in rows, "Apply again" in rows, suggested)
+            waits = ("Changes not applied yet", "Not applied yet")     # (what waits is the row's title; its button Apply)
+            want = (any(r in waits for r in rows), "Apply again" in rows, suggested)
             if want != ((True, False, ["Apply"]) if changed else (False, False, [])):
                 raise RuntimeError("Apply with %s not applied: Apply %s, Apply again %s, suggested Apply buttons %s"
                                    % (changed or "nothing", *want))
             # in sight: Check now, Preview, Settings (and Apply when it waits); the rarer ones under ⋮, in the page's order
-            if [r for r in rows if r not in ("Apply", "Install firmware updates")] != ["Check now", "Preview", "Settings"]:
+            # (each action once, the row its button; Settings is its tab: the UX review of 8 Dec 2026)
+            if [r for r in rows if r not in waits + ("Install firmware updates…",)] != ["Check now", "Preview"]:
                 raise RuntimeError("a machine's Actions are %s" % rows)
             rarer = [n for k, n, _l, _s in gui.areasmod.MACHINE_MENU if k != "mtu" or win.value_of(node, "role", "") == "node"]
-            if menu[:len(rarer)] != rarer:
+            if [n for n in menu if n in rarer] != rarer or menu[-1] != "Remove…":
                 raise RuntimeError("a machine's ⋮ offers %s" % menu)
         win.fleet_info["changed"] = []
         win.update_changes()
@@ -626,7 +628,7 @@ def script(win):
         yield 300
     found = {title for _kind, title, _where, _then in win.find_index()}
     # (a machine nobody has installed yet has no logins, snapshots or parts to move; Preview it has)
-    for want in ("Preview %s" % node,) + (() if FRESH else ("Logins of %s…" % node, "Snapshots of %s…" % node,
+    for want in ("Preview %s" % node,) + (() if FRESH else ("Logins of %s…" % node, "Restore %s…" % node,
                                                            "Move an app of %s…" % node)):
         if want not in found:
             raise RuntimeError("Find does not know %r" % want)
@@ -823,8 +825,8 @@ def script(win):
             lychee = next(x for x in walk(win.m_body.widget) if getattr(x, "ks_host", None) == "lychee")
             if not any("moved here" in (x.get_label() or "") for x in walk(lychee) if isinstance(x, Gtk.Label)):
                 raise RuntimeError("lychee reports from the friend's and its settings say home: its row does not say it moved")
-        if not FRESH and not ("Managed desktop" in said["office-pc"] and "not enrolled" in said["office-pc"]
-                              and "Desktop" in said["annas-laptop"] and "Bluefin 43" in said["annas-laptop"] and "reporting" in said["annas-laptop"]):
+        if not FRESH and not ("Managed desktop" in said["office-pc"] and "Not enrolled" in said["office-pc"]
+                              and "Desktop" in said["annas-laptop"] and "Bluefin 43" in said["annas-laptop"] and "Reporting" in said["annas-laptop"]):
             raise RuntimeError("the desktops' rows say %s" % said)
         first = sorted(raw)[0]
         for text, want in (("state:down", []), ("role:node", []), (first, [first]), ("role:desktop", sorted(raw)), ("", sorted(raw))):
@@ -863,6 +865,10 @@ def script(win):
         said = [x.get_title() for x in walk(page) if isinstance(x, Adw.ActionRow)]
         if not FRESH and "Operating system" not in said:
             raise RuntimeError("a desktop's Overview says %s" % said)
+        # its Settings: one form from the model (kiwiserver.ui.desktop_settings), Save at its foot
+        if not any(isinstance(x, Adw.SwitchRow) and x.get_title() == "Managed desktop" for x in walk(page)) \
+                or not any(isinstance(x, Gtk.Button) and x.get_label() == "Save" for x in walk(page)):
+            raise RuntimeError("a desktop's Settings has no Managed desktop switch or no Save")
         at("Machines: a desktop's enrolment code")
         win.desk_join()
         yield from settled(600)
@@ -877,8 +883,9 @@ def script(win):
         at("Machines: a desktop's ⋮")             # the control page's desktop page has the same entries
         more = next((x for x in walk(page) if getattr(x, "ks_for", "") == "desktop-page"), None)
         entries = more.get_popover().fill() if more else []
-        if [e[1] for e in entries] != ["Enrolment code…", "Make install media…", "Install settings", "Remove…"]:
-            raise RuntimeError("a desktop's ⋮ offers %s" % [e[1] for e in entries])
+        if [e[1] for e in entries if e] != ["Enrolment code…", "Make install media…", "Install settings", "Remove…"] \
+                or entries[-2] is not None:         # (Remove… last, after a line)
+            raise RuntimeError("a desktop's ⋮ offers %s" % [e and e[1] for e in entries])
         entries[2][3]()
         yield 300
         if stack.get_visible_child_name() != "settings":

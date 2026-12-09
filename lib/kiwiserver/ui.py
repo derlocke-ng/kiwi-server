@@ -287,10 +287,10 @@ def numbers(ms):
 
 def store_tile(store, locked):
     if not store:
-        return ("–", "secrets", None)
+        return ("–", "secret store", None)
     if store.get("kind") == "plain":
-        return ("plain files", "secrets on disk", "warn")
-    return ("locked", "secrets", "warn") if locked else ("open", store.get("detail") or "secrets", None)
+        return ("plain files", "secret store: not protected", "warn")
+    return ("closed", "secret store", "warn") if locked else ("open", "secret store" + (": %s" % store["detail"] if store.get("detail") else ""), None)
 
 
 def home(net):
@@ -956,7 +956,8 @@ def machine_backups(m, net):
                             buttons=[button("Switch over", "switch:%s:%s" % (x["part"], name), "flat", [
                                 "Switch %s over to %s?" % (x["part"], x["ready_on"]), "It stops on %s, %s fetches the last of its "
                                 "data and starts it. %s has to answer for that." % (name, x["ready_on"], name), "Switch over"])]))
-        parts.append(group("Warm standby", rows, desc=STANDBY_DESC, key="move"))
+        parts.append(group("Warm standby", rows, desc="Move an app, or switch one over to where it is kept ready.", info=STANDBY_DESC,
+                           key="move"))
         targets = (net.get("move_to") or {}).get(name)
         if targets:
             titles = net.get("titles") or {}
@@ -1033,10 +1034,11 @@ NBDE_INFO = ("Network-Bound Disk Encryption: Clevis on each machine unlocks its 
              "that Tang server runs or is stopped, at once.")
 
 
-def nbde(machines, said, error=""):
+def nbde(machines, said, error="", waiting=()):
     """NBDE as Kiwi Server has it (`unlock --porcelain`, unlock.picture): what a power cut does, said once on top; then
     each machine, how its disk opens (unlock.line), its switch where it has a Tang server of its own, and the Tang
-    servers it is bound to inside it."""
+    servers it is bound to inside it. `waiting`: the machines that wait for unlock now (the last status check): Unlock disk
+    beside them, as on their own page."""
     if machines is None:
         return no_answer("unlock", "NBDE", error)
     if not machines:
@@ -1059,6 +1061,9 @@ def nbde(machines, said, error=""):
                               buttons=[button("Settings", "/hosts/%s?tab=settings" % m["name"], "flat")]))
         r = row(m["name"], m.get("line") or m["way"], lines=0, mark=("machine", m["name"]),
                 icon=["dialog-warning-symbolic", "warn", "After a power cut it waits for you"] if m.get("attention") else None)
+        if m["name"] in waiting:            # (it waits now: its one next step, as its banner says)
+            r["sub"] = "Waiting for unlock now. " + r["sub"]
+            r["buttons"] = [button("Unlock disk", "run:unlock:%s" % m["name"], "suggested")]
         if m.get("switch"):
             if not m.get("switch_on"):
                 r["buttons"] = [dict(button("Unlock window: %d min" % m.get("window", 5), "ring:window:%s" % m["switch"], "flat"),
@@ -1184,7 +1189,8 @@ def devices(net, q="", now=None):
     if net.get("locked"):
         empty, groups = "The secret store is closed: open it and the devices show.", []
     elif not t["all"]:
-        empty, groups = "No device yet. A phone or computer you add shows here, with its QR code again and a way off the VPN.", []
+        empty, groups = ("No device yet: %s puts a phone or a PC on the VPN. Each shows here with its QR code again and a way "
+                         "off the VPN." % areas.add_label("device")), []
     elif not t["shown"]:
         empty, groups = "No device matches.", []
     else:
@@ -1646,9 +1652,9 @@ def access(rules, hidden=None, loose=(), error="", saved=""):
     who = rules.get("who") or []
     machines = [m for m in rules.get("machines") or [] if not m.get("master")]
     masters = list(rules.get("masters") or [])
-    inner = [group("", desc="A device on the VPN belongs to a group: you choose it when you add the device. A linked network "
-                            "is another Kiwi network. Switch on what each may open. A machine: all of it. A service: only that one.",
-                   info=ACCESS_INFO, link="docs/network.md")]
+    inner = [group("", desc="Switch on what each group may open.",
+                   info="A device on the VPN belongs to a group: you choose it when you add the device. A linked network is another "
+                        "Kiwi network. A machine: all of it. A service: only that one. " + ACCESS_INFO, link="docs/network.md")]
     for w in who:
         n, kind = w["name"], w["kind"]
         is_group = kind in ("group", "lan")
@@ -1709,7 +1715,8 @@ def access(rules, hidden=None, loose=(), error="", saved=""):
             if inside:
                 rows.append(row(m["name"], ", ".join(s for s in sorted(mine)) or "none", expand=inside, mark=("onion", m["name"])))
         if rows:
-            inner.append(group("Onion services", rows + [field("", "tor", "hidden", "1")], desc=ONION_DESC, key="tor"))
+            inner.append(group("Onion services", rows + [field("", "tor", "hidden", "1")], info=ONION_DESC, key="tor",
+                               desc="Addresses that open with Tor Browser, without your VPN."))
     inner.append(group("New group", [
         field("Name", "new", "entry", hint="like kids"),
         field("Subnet", "new_lan", "entry", hint="empty: a VPN group",
@@ -1796,6 +1803,8 @@ def linked_networks(partners, cas=None, error="", saved=False, said=()):
         row("Another network of yours", "Its fleet file, on this computer: both are linked at once",
             buttons=[button("Open…", "link-fleet")], where="app")], desc=LINK_DESC if not partners else "", info=LINKED_INFO,
         link="docs/design/federation.md", key="link"))
+    if not partners:                    # (the long how-to behind the ⓘ beside the empty state's own words)
+        parts[-1] = dict(parts[-1], desc="Give each other your link files.", info=LINK_DESC + " " + LINKED_INFO)
     parts.append({"kind": "form", "title": "", "do": "link-take", "where": "page", "submit": button("Link network", "link-take", "suggested"),
                   "fields": [{"name": "card", "label": "Their link file", "kind": "text", "hint": "federation-card: 1 …", "required": True}]})
     if not partners:
@@ -1877,7 +1886,7 @@ def _invites(invites, xmpp, now):
             " · %s more" % short((i.get("until") or now) - now) if live else ""), pills=[] if live else [("expired", "dim")], gap=True,
             buttons=[button("Revoke", "invite-revoke:%s%s" % (tag, i["hint"]),
                             ask=["Revoke the code …%s?" % i["hint"], "Nobody can sign up with it any more.", "Revoke"])] if live else []))
-    return rows or [row("No invite codes yet")]
+    return rows or [row("No invite codes yet", "New invite code, below, makes one to give a person.", lines=0)]
 
 
 def _invite_form(xmpp):
@@ -1945,7 +1954,8 @@ def accounts(v, now=None):
                               {"label": "Delete…", "line": "The account only: their files stay in the apps", "do": "account-delete:" + p["name"], "apart": True,
                                "ask": ["Delete the account %s?" % p["name"], "Its person can no longer log in anywhere. Their files in "
                                        "Nextcloud or Forgejo stay.", "Delete"]}]))
-    parts.append(group("Accounts", rows or [row("No accounts yet")]))
+    parts.append(group("Accounts", rows or [row("No accounts yet", "New account, below, makes one with its reset link; or an "
+                                                                  "invite code lets a person sign up.", lines=0)]))
     parts.append({"kind": "form", "title": "New account", "do": "account-new", "key": "acc-name",       # (the + menu's Account leads here) "submit": button("Create account", "account-new", "suggested"),
                   "info": "It comes with a reset link that sets its password or a passkey: hand it to its person.",
                   "fields": [{"name": "name", "label": "Name", "hint": "lowercase letters and digits", "pattern": "[a-z][a-z0-9_-]{1,31}",
@@ -2005,7 +2015,7 @@ def controllers(net):
                         if x.get("removable") else []))
     keys = net.get("keys")
     if keys:
-        rows.append(row("Controller keys", "Hybrid: classical and post-quantum combined" if keys == "hybrid" else "Classic",
+        rows.append(row("Controller keys", "Hybrid: classical and post-quantum combined" if keys == "hybrid" else "Classical (X25519), the default",
                         buttons=[button("Rekey to hybrid…", "rekey")] if keys == "classic" and not net.get("rekey_pending") else [],
                         gap=True))
     if net.get("old_store"):
@@ -2130,7 +2140,7 @@ def find_index(net, settings=()):
             ("Back up the network to a file…", "", "backup-file"), ("Check now", "status check of every machine", "check"),
             ("Open or close the secret store", "", "store"), ("Preferences", "Kiwi Server's own", "preferences"),
             ("Start a new network…", "", "new"), ("Open fleet file…", "", "open"), ("Join as controller…", "", "join")):
-        out.append(("to do", title, where, do))
+        out.append(("action", title, where, do))
     titles = net.get("titles") or {}
     order = {"master": 0, "node": 1, "bare": 2}         # (masters, nodes, bare machines; each in the fleet file's order)
     for m in sorted([m for m in net["machines"] if not m["standby_of"]], key=lambda m: order.get(m["role"], 3)):
@@ -2138,23 +2148,23 @@ def find_index(net, settings=()):
         out.append(("machine", h, machtable.kind(m["role"], m["standby_of"]), "/hosts/" + h))
         for tab, words in (("services", "Services"), ("settings", "Settings"), ("backups", "Backups"), ("history", "Audit log")):
             out.append(("machine", "%s: %s" % (h, words), "", "/hosts/%s?tab=%s" % (h, tab)))
-        out.append(("to do", "Preview %s" % h, "what Apply would change", "preview:" + h))
+        out.append(("action", "Preview %s" % h, "what Apply would change", "preview:" + h))
         if m.get("sites") or m.get("logins"):
-            out.append(("to do", "Logins of %s…" % h, "user names and passwords", "logins:" + h))
+            out.append(("action", "Logins of %s…" % h, "user names and passwords", "logins:" + h))
         if not m["new"]:
-            out.append(("to do", "Apply %s" % h, "asks first", "apply:" + h))
+            out.append(("action", "Apply %s" % h, "asks first", "apply:" + h))
             if m["ok"]:
-                out.append(("to do", "Move an app of %s…" % h, "to another machine", "move:" + h))
-                out.append(("to do", "Reboot %s" % h, "asks first", "machine:reboot:" + h))
-                out.append(("to do", "Power off %s" % h, "asks first", "machine:poweroff:" + h))
+                out.append(("action", "Move an app of %s…" % h, "to another machine", "move:" + h))
+                out.append(("action", "Reboot %s" % h, "asks first", "machine:reboot:" + h))
+                out.append(("action", "Power off %s" % h, "asks first", "machine:poweroff:" + h))
                 if m["facts"].get("backup"):
                     # (found by "back up" and by "save")
-                    out.append(("to do", "Back up %s now" % h, "backs up its data now", "backup-now:" + h))
-                    out.append(("to do", "Snapshots of %s…" % h, "restore", "snapshots:" + h))
+                    out.append(("action", "Back up %s now" % h, "backs up its data now", "backup-now:" + h))
+                    out.append(("action", "Restore %s…" % h, "its snapshots", "snapshots:" + h))
         for site, label in (m.get("sites") or {}).items():
             out.append(("service", label or site, "%s · %s" % (h, site), "https://" + site))
         for mod in m["modules"]:
-            out.append(("part", titles.get(mod) or mod, "%s on %s" % (mod, h), "/hosts/%s?tab=settings&section=mod:%s" % (h, mod)))
+            out.append(("app", titles.get(mod) or mod, "%s on %s" % (mod, h), "/hosts/%s?tab=settings&section=mod:%s" % (h, mod)))
     out += [("setting", label, where, do) for label, where, do in settings]
     return out
 
@@ -2193,7 +2203,7 @@ def find(index, text, most=40):
     text = text.strip().lower()
     if not text:
         return []
-    words, order = text.split(), ("machine", "area", "to do", "part", "service", "setting")
+    words, order = text.split(), ("machine", "area", "action", "app", "service", "setting")
     hits = []
     for kind, title, where, do in index:
         name = title.lower()

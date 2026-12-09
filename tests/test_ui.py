@@ -409,6 +409,9 @@ class PlacesTest(unittest.TestCase):
         self.assertIn("Tang server lychee-tang on lychee", [r["title"] for r in rows["papaya"]["expand"]])
         self.assertNotIn("expand", rows["lime"])                    # not encrypted: nothing inside
         self.assertEqual(ui.nbde([], None)["parts"][0]["kind"], "status")
+        rows, said = made_up_nbde()             # (a machine that waits now: Unlock disk beside it, as on its page)
+        waits = ui.nbde(rows, said, "", [rows[0]["name"]])["parts"][1]["rows"][0]
+        self.assertEqual([b["do"] for b in waits["buttons"]], ["run:unlock:%s" % rows[0]["name"]])
 
     def test_devices_as_tables(self):
         net = made_up_devices(made_up_net())

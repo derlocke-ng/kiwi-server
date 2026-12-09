@@ -22721,7 +22721,7 @@ class TestRecovery(Base):
                          {"id": "control-places:quince", "ok": False,
                           "text": "quince, the control node, is on the VPN of sorbet only: when sorbet is unreachable, desktops, "
                                   "devices and people's browsers lose the control page.",
-                          "fix": "Give quince the `mesh` app instead of `vpn-client`, so it is on the VPN of sorbet-b too."})
+                          "fix": "Give quince the `mesh` app instead of `vpn-client`, so it is on the VPN of sorbet-b too.", "do": []})
         mesh = dict(quince, node={"vpn_ip": "10.8.0.9", "modules": ["mesh", "reverse-proxy", "control"]})
         _rep, checks = self.report(self.network(quince=mesh, **{"sorbet-b": second}))
         self.assertIs(checks["control-places:quince"]["ok"], True)
@@ -23548,7 +23548,7 @@ class TestRecovery(Base):
         cli.record_applied(f, "sorbet")
         _r, checks = self.report(f)
         self.assertIs(checks["master-vpn:sorbet"]["ok"], False)
-        self.assertIn("Apply sorbet once, on its page", checks["master-vpn:sorbet"]["fix"])
+        self.assertEqual(checks["master-vpn:sorbet"]["do"], [{"label": "Apply", "do": "apply:sorbet"}])
         write(f.resolve_path("secrets/wg-easy/sorbet.json"), '{"server": {"privateKey": "K"}}')
         rep, checks = self.report(f)
         self.assertIs(checks["master-vpn:sorbet"]["ok"], True)

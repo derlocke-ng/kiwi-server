@@ -71,7 +71,7 @@ CSS = b"""
 .ks-help > button, button.ks-help { opacity: .55; -gtk-icon-size: 14px; }
 .ks-help:hover > button, .ks-help > button:checked, button.ks-help:hover { opacity: 1; }
 /* a setting's value shows and is typed in place, as on the page: no pencil beside it (AdwEntryRow's edit icon) */
-row.entry > box.header > .editable-area > .edit-icon { -gtk-icon-size: 0; min-width: 0; min-height: 0; padding: 0; margin: 0; opacity: 0; }
+row.entry > box.header > .editable-area > .edit-icon { -gtk-icon-size: 1px; min-width: 0; min-height: 0; padding: 0; margin: 0; opacity: 0; }
 .ks-tile { padding: 12px 16px; }
 button.ks-tile-button { padding: 0; font-weight: inherit; }
 button.ks-side-count { padding: 1px 4px; min-height: 0; font-weight: inherit; }
@@ -1356,10 +1356,34 @@ class Form:
 def enter_does(widget, button):
     """Enter in every entry row under `widget` presses `button`, the form's primary one (the UX review of 8 Dec 2026:
     0 of Add machine's 20 entry rows reacted to Enter); one already wired to something else keeps that."""
+    signal = GObject.signal_lookup("entry-activated", Adw.EntryRow)
     for w in below(widget):
-        if isinstance(w, Adw.EntryRow) and not getattr(w, "ks_enter", False):
+        if isinstance(w, Adw.EntryRow) and not getattr(w, "ks_enter", False) \
+                and not GObject.signal_has_handler_pending(w, signal, 0, True):
             w.ks_enter = True
             w.connect("entry-activated", lambda *_: button.get_sensitive() and button.emit("clicked"))
+
+
+def enter_in_dialogs():
+    """Every dialog: Enter in an entry row presses its one suggested button, where it has exactly one in sight when it
+    opens (the UX review of 8 Dec 2026 found 5 of the app's 54 entry rows reacting to Enter). A row that does something
+    of its own on Enter keeps that."""
+    present = Adw.Dialog.present
+
+    def presented(dialog, parent=None):
+        present(dialog, parent)
+
+        def wire():
+            primary = [w for w in below(dialog) if isinstance(w, Gtk.Button) and w.has_css_class("suggested-action")
+                       and w.get_mapped()]
+            if len(primary) == 1:
+                enter_does(dialog, primary[0])
+            return False
+        GLib.timeout_add(300, wire)
+    Adw.Dialog.present = presented
+
+
+enter_in_dialogs()
 
 
 def below(widget):
@@ -1651,7 +1675,8 @@ class UnlockDialog(Area):
         if rows and not said:               # (an older kiwi-server: the power cut worked out here, as it does)
             from kiwiserver import unlock as unlockmod
             said = unlockmod.summary(rows)
-        place = uimod.nbde(rows, said, (err.splitlines() or [""])[-1])
+        waiting = [m["name"] for m in self.win.ui_net()["machines"] if m["locked"]] if self.win.doc.path else []
+        place = uimod.nbde(rows, said, (err.splitlines() or [""])[-1], waiting)
         shared_column(self.stack, self.win.ui_draw(place["parts"]))
         return False
 
@@ -9148,7 +9173,7 @@ class Window(Adw.ApplicationWindow):
                 box.append(w)
             return box
         stack.add_titled_with_icon(column(place["parts"]), "overview", "Overview", "computer-symbolic")
-        sheet = uimod.desktop_place(v, "settings")["parts"][0]
+        sheet = next(p for p in uimod.desktop_place(v, "settings")["parts"] if p["kind"] == "sheet")
         self.desk_fields = {}
         sbox = column(sheet["parts"], self.desk_fields)
         foot = Gtk.Box(spacing=12)
@@ -9159,6 +9184,8 @@ class Window(Adw.ApplicationWindow):
                 foot.append(w)
         foot.append(caption(sheet.get("note") or ""))
         sbox.append(foot)
+        if foot.get_first_child() is not None and isinstance(foot.get_first_child(), Gtk.Button):
+            enter_does(sbox, foot.get_first_child())        # (Enter in a field is Save, as the page's form)
         stack.add_titled_with_icon(sbox, "settings", "Settings", "emblem-system-symbolic")
         jobs = Adw.Bin()
         jobs.set_child(column(uimod.desktop_jobs(v)))
@@ -9525,7 +9552,7 @@ class Window(Adw.ApplicationWindow):
                 ("Start a new network…", "", self.new_dialog),
                 ("Open fleet file…", "", self.open_dialog),
                 ("Join as controller…", "", lambda: JoinDialog(self).present(self))):
-            out.append(("to do", title, where, then))
+            out.append(("action", title, where, then))
         titles, schemas = self.part_titles(), getattr(self, "module_schemas", None) or {}
         for h in self.sorted_hosts():
             st, live = self.status.get(h) or {}, self.live.get(h) or {}
@@ -9533,27 +9560,27 @@ class Window(Adw.ApplicationWindow):
             out.append(("machine", h, kind, lambda h=h: self.select_scope(h)))
             for tab, words in (("services", "Services"), ("settings", "Settings"), ("backups", "Backups"), ("history", "Audit log")):
                 out.append(("machine", "%s: %s" % (h, words), "", lambda h=h, tab=tab: self.open_tab(h, tab)))
-            out.append(("to do", "Preview %s" % h, "what Apply would change", lambda h=h: (self.select_scope(h), self.preview_host())))
+            out.append(("action", "Preview %s" % h, "what Apply would change", lambda h=h: (self.select_scope(h), self.preview_host())))
             if st.get("sites") or st.get("logins"):
-                out.append(("to do", "Logins of %s…" % h, "user names and passwords", lambda h=h: LoginsDialog(self, h).present(self)))
+                out.append(("action", "Logins of %s…" % h, "user names and passwords", lambda h=h: LoginsDialog(self, h).present(self)))
             if not self.is_new(h):
-                out.append(("to do", "Apply %s" % h, "asks first", lambda h=h: self.confirm_apply(h)))
+                out.append(("action", "Apply %s" % h, "asks first", lambda h=h: self.confirm_apply(h)))
                 if live.get("ok"):
-                    out.append(("to do", "Move an app of %s…" % h, "to another machine", lambda h=h: MoveDialog(self, h).present(self)))
-                    out.append(("to do", "Reboot %s" % h, "asks first", lambda h=h: self.power_ask(h, "restart", "Reboot")))
-                    out.append(("to do", "Power off %s" % h, "asks first", lambda h=h: self.power_ask(h, "off", "Power off")))
+                    out.append(("action", "Move an app of %s…" % h, "to another machine", lambda h=h: MoveDialog(self, h).present(self)))
+                    out.append(("action", "Reboot %s" % h, "asks first", lambda h=h: self.power_ask(h, "restart", "Reboot")))
+                    out.append(("action", "Power off %s" % h, "asks first", lambda h=h: self.power_ask(h, "off", "Power off")))
                     if (live.get("facts") or {}).get("backup"):
                         # (found by "back up" and by "save")
-                        out.append(("to do", "Back up %s now" % h, "backs up its data now", lambda h=h: self.spawn(
+                        out.append(("action", "Back up %s now" % h, "backs up its data now", lambda h=h: self.spawn(
                             ["backups", self.doc.path, h, "--now"], "Backing up %s…" % h)))
-                        out.append(("to do", "Snapshots of %s…" % h, "restore",
+                        out.append(("action", "Restore %s…" % h, "its snapshots",
                                     lambda h=h: SnapshotsDialog(self, h).present(self)))
             labels = site_labels(st)
             for site in st.get("sites") or []:
                 out.append(("service", labels.get(site) or site, "%s · %s" % (h, site),
                             lambda site=site: Gtk.UriLauncher.new("https://" + site).launch(self, None, None)))
             for m in st.get("modules") or []:
-                out.append(("part", titles.get(m) or m, "%s on %s" % (m, h), lambda h=h, m=m: self.open_settings(h, "mod:" + m)))
+                out.append(("app", titles.get(m) or m, "%s on %s" % (m, h), lambda h=h, m=m: self.open_settings(h, "mod:" + m)))
                 for stg in (schemas.get(m) or {}).get("settings") or []:
                     if stg.get("group") != "Generated":
                         out.append(("setting", stg["label"], "%s on %s" % (titles.get(m) or m, h),
@@ -10696,6 +10723,7 @@ class Window(Adw.ApplicationWindow):
                         halign=Gtk.Align.START, margin_top=10, sensitive=then is not None)
         go.connect("clicked", lambda *_: then and then({k: r.get_text() for k, r in typed.items()}))
         g.add(go)
+        enter_does(g, go)                   # (Enter in a field sends it, as the page's form)
         return g
 
     def ui_grid(self, p, entry=None):
@@ -10951,7 +10979,7 @@ class Window(Adw.ApplicationWindow):
         newer = [] if self.locked() else self.fleet_info.get("newer_release") or []
         if newer:           # only kiwi-server's own steps are newer for them: a network update brings them, never Apply
             g = Adw.PreferencesGroup()
-            row = Adw.ActionRow(use_markup=False, title="A newer kiwi-server release has steps for %s"
+            row = Adw.ActionRow(use_markup=False, title="A newer kiwi-server release changes %s: Update network brings it"
                                 % ("1 machine" if len(newer) == 1 else "%d machines" % len(newer)), subtitle=", ".join(newer))
             row.add_suffix(Gtk.Button(label="Update network…", valign=Gtk.Align.CENTER, action_name="win.update-all"))
             g.add(row)

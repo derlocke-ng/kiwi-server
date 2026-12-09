@@ -112,11 +112,21 @@ def script(win):
         name = "%s-%s" % (n, key)
         yield from shot(name, win)
         whole(name, win.pages.get_visible_child())
-    for name, tab in (("22-machine-services", "services"), ("23-machine-backups", "backups")):
+    for name, tab in (("22-machine-services", "services"), ("23-machine-backups", "backups"), ("26-machine-audit-log", "history")):
         win.select_scope(MACHINE)
         win.host_stack.set_visible_child_name(tab)
+        yield from settled(2500 if tab == "history" else 1200)
+        yield from shot(name, win)
+    for name, tab in (("24-desktop", "overview"), ("25-desktop-settings", "settings")):     # a desktop's page (desktop_place)
+        win.show_computer("annas-laptop")
+        yield from settled(900)
+        win.open_desk_tab(tab)
         yield from settled(1200)
         yield from shot(name, win)
+    win.select_scope("medlar")                  # (an unreachable machine: its banner, Preview that cannot work)
+    win.host_stack.set_visible_child_name("overview")
+    yield from settled(900)
+    yield from shot("27-machine-unreachable", win)
 
 
 shots["script"] = script

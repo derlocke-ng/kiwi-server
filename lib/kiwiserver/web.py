@@ -2320,7 +2320,7 @@ def _cut(name, start, end, keep_start=True):
 # (the banner, the incidents and the services that do not answer: the shared Home says them; the page keeps its
 # reload while the machines are being checked)
 # a network restored from a network backup that has not reached the machines yet (Control.restored): said first
-RESTORED_BANNER = ("{% if restored %}<div class=\"banner warn\"><strong>Restored from a network backup.</strong> The machines keep "
+RESTORED_BANNER = ("{% if restored is not none %}<div class=\"banner warn\"><strong>Restored from a network backup.</strong> The machines keep "
                    "what they run until the restored network is published: a network backup can be older than they are. "
                    "Check first whether an app was moved or a machine was added since that network backup.<form method=\"post\" "
                    "action=\"/restored/publish\" onsubmit=\"return confirm('Publish the restored network? Every machine then "

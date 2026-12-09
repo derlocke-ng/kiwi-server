@@ -16156,6 +16156,11 @@ class TestWeb(WebBase):
             with urllib.request.urlopen(req, timeout=10) as r:
                 self.assertEqual(json.loads(r.read()), {"published": True})
             self.assertIsNone(get("/api/machines")[1]["restored"])
+        # a note that is there counts, whatever it holds: the pause never fails open (Kiwi's review)
+        for text in ("[]", "{}", "not json"):
+            util.write_text(os.path.join(self.c.dir, "restored.json"), text)
+            self.assertEqual(self.c.restored(), {"at": None}, text)
+        os.remove(os.path.join(self.c.dir, "restored.json"))
         # desktops: their site, "elsewhere" where no machine of the network stands
         out = said["/api/clients"][1]
         self.assertEqual([(r["name"], r["state"], r["where"]) for r in out["clients"]],

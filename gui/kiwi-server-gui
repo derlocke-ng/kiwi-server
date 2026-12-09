@@ -12538,7 +12538,9 @@ class Window(Adw.ApplicationWindow):
             return None
         if not os.path.isfile(os.path.join(os.path.dirname(self.doc.path or ""), "control", "remote")):
             return None
-        if args[0] == "move":       # ["move", fleet, part, from, to, "--yes"]: the node moves it, and keeps what it changes
+        if args[0] == "move":       # ["move", fleet, part, from, to, "--yes"(, "--gone")]: the node moves it, and keeps what it changes
+            if len(args) == 7 and args[6] == "--gone":      # (from a machine that is lost: from its newest backup)
+                return ["control", "run", self.doc.path, "move-gone", args[3], args[4], "--part", args[2]]
             return ["control", "run", self.doc.path, "move", args[3], args[4], "--part", args[2]] if len(args) == 6 else None
         if args[0] == "switch":     # ["switch", fleet, part, from, "--yes"]
             controls = {n for n, h in (self.status or {}).items() if "control" in (h.get("modules") or [])}

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Moves and switchovers go through the control node** (recovery audit, 9 Dec 2026): `move`, `move --gone` and
+  `switchover` started on a controller whose network has a control node run there as a job, and Kiwi Server sends
+  a move from a lost machine there too (it ran its own before). Done on a controller, the machines that keep
+  themselves current followed the control node's older copy and took the app away from its new machine again.
+- **`move --gone` needs a quiet machine agent too**: a machine whose agent reported to the control node within the
+  last 10 minutes is not taken for lost, whatever one SSH try from here says (a cut between here and there).
+
 - **A new backup client works at once**: kiwi-modules 0.161.0, backup-server 1.1.0. The server's list of clients lies in
   a folder of its own that the server mounts, and is read again when it changes (within 30 seconds), so a machine
   that starts backing up to a server is let in without the server restarting, which the engine held for the

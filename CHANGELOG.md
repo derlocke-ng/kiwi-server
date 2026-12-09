@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.339.1 — invites bind the network's CA by 128 bits; no stale restarts after an apply
 
 - **Controller invites bind the network's CA by 128 bits** (security fix): an invite ended with 8 hex digits of
   the SHA-256 of the network's CA (32 bits). Whoever answers in the control node's place on the Wi-Fi where a

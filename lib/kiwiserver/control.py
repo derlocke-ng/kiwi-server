@@ -1333,12 +1333,12 @@ class Control:
     def new_invite(self, base_url, user="admin", meta=None):
         """A link for one computer, good for fifteen minutes: the control node's address and a
         code after the #, which a browser never sends anywhere. The code's last part names the
-        CA, so the computer knows it talks to this fleet before it sends anything. Several can be
-        out at once (a phone's and a laptop's); `meta`: what the invite was made for (a phone's
-        name, its group, its one-time place on the VPN: phone_code)."""
+        CA (32 hex digits, util.CA_MARK_DIGITS), so the computer knows it talks to this fleet before it
+        sends anything. Several can be out at once (a phone's and a laptop's); `meta`: what the invite
+        was made for (a phone's name, its group, its one-time place on the VPN: phone_code)."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        fp = hashlib.sha256(self.ca_pem().encode()).hexdigest()[:8]
+        fp = hashlib.sha256(self.ca_pem().encode()).hexdigest()[:util.CA_MARK_DIGITS]
         raw = "".join(pysecrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(20))
         code = "%s.%s" % (raw, fp)
         now = self.clock()
@@ -2021,8 +2021,10 @@ class Control:
             except KiwiError as e:
                 ok, why = False, "its CA could not be read: %s" % e
             pem = str(p.get("ca") or "") if ok else ""
-            out[name] = {"offered": ok, "why": why, "pem": pem,
-                         "mark": hashlib.sha256(pem.encode()).hexdigest()[:8] if pem else ""}
+            # its fingerprint as an invite of that network ends with (32 hex digits, 8 from older releases): for people
+            # to compare. Not what the CA is trusted by (it came over the link itself), so a reader that compares it
+            # may take an older node's 8; only an invite's mark must be long (util.CA_MARK_DIGITS)
+            out[name] = {"offered": ok, "why": why, "pem": pem, "mark": util.ca_mark(pem)}
         return out
 
     def federation_card(self):

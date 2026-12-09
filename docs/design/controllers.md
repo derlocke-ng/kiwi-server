@@ -26,7 +26,10 @@ step, a pull) far too much:
    before, three wrong guesses voided it).
 2. In Kiwi Server on the new controller: **Join as controller**, paste. It makes its controller key
    (age, in its keyring), checks the network's CA against the code before sending anything, sends
-   the public half, and fetches the network data.
+   the public half, and fetches the network data. The code ends with the first 32 hex digits
+   (128 bits) of the CA certificate's SHA-256. An older kiwi-server's invite ends with 8 (32 bits):
+   whoever answered in the control node's place on the Wi-Fi could make a CA that matched in
+   minutes and take the code. Such an invite is refused (found in a review, 9 December 2026).
 
 The controller invite is the owner's yes: it was made by someone logged in. There is no waiting
 list. A phone gets its controller invite and its VPN in one QR code (8 December 2026,

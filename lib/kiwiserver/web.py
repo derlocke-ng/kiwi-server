@@ -2627,9 +2627,12 @@ def shared_with_us(linked, hosts, state, now, cas=None):
 
 
 def ca_mark(pem):
-    """The CA's mark: the first eight hex digits of its certificate's SHA-256, as an invite link ends
-    with. A person compares it with what an app shows before trusting that app's network."""
-    return hashlib.sha256(pem.encode()).hexdigest()[:8] if pem else ""
+    """The CA's mark: the first 32 hex digits of its certificate's SHA-256, as a controller invite ends with
+    (util.ca_mark). A person compares it with what an app shows before trusting that app's network.
+    In the registry (`ca_mark`) it is only a check that the network still names the CA a phone took: the
+    registry comes over a connection checked against that CA already. So a reader may take the 8 digits an
+    older control node gives there; a controller invite's mark may never be that short (controlsync.join)."""
+    return util.ca_mark(pem)
 
 
 def tiles(machines):
@@ -7576,7 +7579,8 @@ def make_app(control: Control):
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=404)
 
-    JOB_FIELDS = ("id", "action", "hosts", "user", "state", "started", "ended", "rc")
+    # (module: what a job is about where the action needs it, e.g. a netboot's "cancel" or reinstall; null otherwise)
+    JOB_FIELDS = ("id", "action", "hosts", "user", "state", "started", "ended", "rc", "module")
 
     @app.get("/api/jobs")
     def api_jobs(request: Request):
@@ -7613,8 +7617,7 @@ def make_app(control: Control):
         Activity…): the newest tasks and the log of who did what. Names and times; no output, no secret."""
         if not bearer(request):
             return JSONResponse({"error": "who?"}, status_code=401)
-        keep = ("id", "action", "hosts", "user", "state", "started", "ended", "rc")
-        return {"jobs": [{k: j.get(k) for k in keep} for j in control.jobs(15)], "entries": control.audit_tail(40)}
+        return {"jobs": [{k: j.get(k) for k in JOB_FIELDS} for j in control.jobs(15)], "entries": control.audit_tail(40)}
 
     EVENT_QUIET = 20            # seconds: a comment then, so that no proxy closes a quiet stream
 

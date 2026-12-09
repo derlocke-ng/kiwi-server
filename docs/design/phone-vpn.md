@@ -82,7 +82,7 @@ https://control.HOST/#join=CODE&as=NAME&group=GROUP&vpn=CONFIG
 ```
 
 - `join`: the controller invite, as *Add controller* makes it. It works once, for fifteen
-  minutes; its last part names the network's CA.
+  minutes; its last part names the network's CA: the first 32 hex digits of its SHA-256.
 - `as`: the name the phone joins as, and its device name on the VPN.
 - `group`: the group the phone goes into on the VPN.
 - `vpn`: a WireGuard config with a one-time VPN key, `NAME-join`, made by
@@ -136,7 +136,8 @@ What Kiwi does with the code (to be built in kiwi-app; until then Kiwi refuses t
 and the earlier ways stay):
 
 1. Start its VPN with the one-time config.
-2. Join over it: `GET /api/ca`, check the CA against the invite, `POST /api/join`
+2. Join over it: `GET /api/ca`, check the CA against all of the invite's 32 hex digits
+   (refuse fewer: an older kiwi-server's invite has 8, which a forged CA can match), `POST /api/join`
    with `{code, name, key}`. An empty name takes `as`.
 3. Log in (`POST /api/controller/hello`), make its own WireGuard key and put the phone on the VPN with it:
    `POST /api/devices` with `{name, group, public_key}`, a full tunnel.
@@ -151,6 +152,23 @@ up to fifteen minutes); it voids nobody's invite.
 
 A phone that is no controller gets the device's QR code as before: in Kiwi, *More*, *VPN*,
 *Scan a device's QR code*, or in the WireGuard app.
+
+## How Kiwi knows a site, and its limit
+
+Auto-connect turns the VPN off on a Wi-Fi only when a machine of the network answers there, on
+port 443 at an address inside that Wi-Fi, with a certificate of the network's CA for one of the
+network's names. A Wi-Fi's router or name server can say anything, but cannot make such a
+certificate.
+
+**Limit:** it can forward the connection to a machine that has one. A hostile router that relays
+TCP port 443 at an inside address to any endpoint of the network it can reach (a master's public
+name, a service shared over a linked network) gets a real machine to answer, with its real
+certificate. Kiwi then takes that Wi-Fi for a
+site and turns the VPN off. So "no Wi-Fi can talk the VPN off" holds only against a Wi-Fi whose
+owner reaches no endpoint of the network, and anyone reaches a master's public name.
+
+**Possible fix (not built):** the control node tells the phone over the VPN which site it is at,
+and Kiwi turns the VPN off only on that word, not on a certificate seen on the Wi-Fi.
 
 ## Open
 

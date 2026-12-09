@@ -510,7 +510,10 @@ before the next try is looked at; it voids nobody's invite.
    link copied a moment ago is filled in already.
 
 That is all: the new controller makes its own controller key (in its keyring), checks that
-the controller invite is from this network, fetches the network data and opens it. Without
+the controller invite is from this network, fetches the network data and opens it. The check:
+the invite ends with the first 32 hex digits of the SHA-256 of the network's CA certificate,
+and the CA the control node shows must match all of them. An invite made by an older
+kiwi-server ends with 8 and is refused: make a new one. Without
 Kiwi Server: `kiwi-server control join ~/kiwi/fleet.yaml <link>`.
 
 A controller at home that is not on the VPN stays in sync too: when the control
@@ -559,7 +562,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/sshca` | *Create…* under *SSH CA*: gives `{made, fingerprint}`; each machine takes it at its next apply. 409: there is one already, or the secret store is closed |
 | `POST /api/sshca/sign` | *Sign SSH key*: `{public_key, days}` (one line of a `.pub` file; `days` from 1 to 365, 30 when left out) gives `{certificate, days}`, the certificate that lets that SSH key in on every machine as the network's admin user, to be saved beside the key with `-cert.pub` at the end of its name. 400: not a public SSH key, or `days` out of range; 409: no SSH CA yet |
 | `GET /api/hosts/{name}/firmware` | the firmware updates fwupd offers on the machine, as its page shows them: `firmware` is null when none is offered, else `list`, `count`, `only`, `restart`, `needs_restart`, `window`, `now`, `ask` and `ask_now` (the page's two questions). To install: `POST /api/jobs` with `action` `firmware` or `firmware-now`, `hosts: [name]` and `at` set to `only` |
-| `GET /api/activity` | the newest jobs and who did what (the audit log) |
+| `GET /api/activity` | the newest jobs and who did what (the audit log). A job has `id`, `action`, `hosts`, `user`, `state`, `started`, `ended`, `rc` and `module`: what the job is about where its action needs one (a reinstall over the network: `cancel` when it cancels one), else `null`. `GET /api/jobs` and `GET /api/jobs/{job}` give the same fields |
 | `GET /api/timeline?show=KEY` | the *Audit log* page as it shows it: `show` (the filter used), `filters` (`[key, label]` pairs: all, changes, backups, problems; another key shows all), and `days`, newest first, each with `day` (Today, Yesterday, then the weekday and the date) and `items`, at most 150 a day. An item has `what`, `detail`, `job` (the job's id, or empty), `state` (ok, failed, running, waiting, or empty), `badge` (the page's word for how it ended, empty when it went well), `clock` (HH:MM on the control node), `who`, `hosts` and `time` |
 | `GET /api/machines/{name}/history?show=KEY` | a machine's *History* tab: the same as `/api/timeline`, for that machine, with what the machine remembers itself of the last 30 days, and `own_answered`: `false` when the machine did not answer and that part is missing (the page says so). It asks the machine, so it takes a moment; 409 while the secret store is closed. `/api/hosts/{name}/history` is the same |
 | `GET /api/v1/events` | changes as they happen (server-sent events): `change` with `{"mark": …}` at once and whenever the last status check, a job, the audit log, the network data or a waiting apply changed; then ask for what you show. A comment every 20 seconds keeps the stream open through proxies; `gone` when the login ended |
@@ -623,7 +626,7 @@ gives, without a login, what the status page shows, as data for a program to rea
 | `games` | each game server with `name`, `title`, `address`, `state` |
 | `linked` | each linked network and what it shares with this one: `network` (its name here), `domain`, `services` with the fields above (`ok` and `uptime` are `null` where this network does not check them), and `ca`: its CA's certificate when your devices may import it (it signs only its own names), else `null`. Empty without linked networks and with `?machine=` |
 | `join`, `play`, `status` | the sign-up page, the game page, the status page |
-| `ca`, `ca_mark` | the network's CA (`/api/ca`), from which the `.home` names' certificates come, and its short fingerprint: the first eight hex digits of its SHA-256, as a controller invite ends with; the status page shows it too |
+| `ca`, `ca_mark` | the network's CA (`/api/ca`), from which the `.home` names' certificates come, and its fingerprint: the first 32 hex digits of its SHA-256, as a controller invite ends with (8 from an older control node); the status page shows it too |
 | `machine` | with `?machine=NAME`: that machine and whether it is reachable |
 
 Every machine with a reverse proxy leads there from `https://<its name>/.well-known/kiwi`

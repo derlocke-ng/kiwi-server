@@ -304,6 +304,20 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+# The mark of a network's CA: the start of the SHA-256 of its certificate's PEM text, in hex. A controller invite
+# ends with it, and a computer or phone that joins trusts the CA it is served only when the CA matches all of it.
+# 32 digits (128 bits): with the 8 of before (32 bits), whoever answered in the control node's place (a router or
+# a DNS server on the Wi-Fi) could make a PEM that matches in minutes on a GPU, and take the invite's code.
+CA_MARK_DIGITS = 32
+
+
+def ca_mark(pem):
+    """The mark of the CA certificate `pem` (text or bytes): CA_MARK_DIGITS hex digits; "" without one."""
+    if not pem:
+        return ""
+    return hashlib.sha256(pem.encode() if isinstance(pem, str) else pem).hexdigest()[:CA_MARK_DIGITS]
+
+
 def which(name):
     for d in os.environ.get("PATH", "").split(os.pathsep):
         p = os.path.join(d, name)

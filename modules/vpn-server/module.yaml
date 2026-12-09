@@ -189,7 +189,7 @@ settings:
   - key: ui_traffic_stats
     label: Traffic statistics
     type: bool
-    help: "On: wg-easy's admin page shows detailed traffic statistics for each VPN peer, received and sent."
+    help: "On: wg-easy's admin page shows detailed traffic statistics for each VPN peer, received and sent. wg-easy 7 only: wg-easy 15 has no such switch."
     default: true
   - key: extra_env
     type: map

@@ -137,7 +137,14 @@ class WgEasy15(WgEasy):
         return c
 
     def login(self):
-        self._call("GET", "/api/client")            # Basic authentication: a refused password says so here
+        try:                                        # Basic authentication: a refused password says so here
+            self._call("GET", "/api/client")
+        except KiwiError as e:
+            if " 401 " in str(e):
+                raise KiwiError("wg-easy refused its admin password (%s). Is two-factor login on for its admin user? Then its "
+                                "API takes no password, and kiwi-server cannot put devices on the VPN: turn it off on wg-easy's "
+                                "admin page (docs/design/wg-easy-15.md)" % e)
+            raise
         return self
 
     def clients(self):
@@ -168,6 +175,16 @@ class WgEasy15(WgEasy):
 
     def configuration(self, client_id):
         return self._call("GET", "/api/client/%s/configuration" % client_id, raw=True)
+
+
+def within(address, subnet):
+    """Is `address` (an IPv4 address, maybe with /32) a host address of `subnet` (not its network or broadcast
+    address: wg-easy 15, numbering through a /16, hands out x.x.0.255 too)? False for nothing or nonsense."""
+    try:
+        ip, net = ipaddress.IPv4Address(str(address or "").split("/")[0]), ipaddress.IPv4Network(str(subnet), strict=False)
+    except ValueError:
+        return False
+    return ip in net and (net.prefixlen >= 31 or ip not in (net.network_address, net.broadcast_address))
 
 
 def next_address(subnet, taken, exclude=()):

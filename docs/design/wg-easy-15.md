@@ -119,11 +119,11 @@ before the test.
 
 - `:15` updates itself (`AutoUpdate=registry`). It should be pinned by digest
   (15.5.0 is `sha256:709d053b…`) with the other images ([engine.md](engine.md), step 5).
-- A new device gets the lowest free address in the whole range. After `10.x.0.254`
-  that is a group's range. wg-easy 7 stopped at 254 instead.
-- With two-factor login on the admin user, wg-easy's API refuses Basic
-  authentication, and `enroll` stops working.
-- *Traffic statistics* (`ui_traffic_stats`) does nothing with wg-easy 15.
+- A new device gets the lowest free address in the whole range. kiwi-server moves a device without a group back
+  into the devices' range (`wg_subnet`), and refuses when that range is full instead of giving it a group's address.
+- With two-factor login on the admin user, wg-easy's API refuses Basic authentication, and `enroll` stops working;
+  kiwi-server says so when wg-easy refuses the password.
+- *Traffic statistics* (`ui_traffic_stats`) does nothing with wg-easy 15; its help says so.
 - Not tried: a standby master, a RAM master, a master on Fedora CoreOS, the
   live network.
 

@@ -5854,6 +5854,20 @@ def cmd_enroll(args):
         group = args.group
         if made and not group and not args.address and getattr(args, "group_if_new", None) in groups:
             group = args.group_if_new           # its group on the network's first master (two masters in use)
+        if made and not group and not args.address and wgeasy.line(vs) == "15" and vs.get("wg_subnet") \
+                and not wgeasy.within(c.get("address"), vs["wg_subnet"]):
+            # wg-easy 15 numbers on through the whole VPN range: past .254 it would hand out a group's addresses
+            try:
+                addr = wgeasy.next_address(vs["wg_subnet"], [x.get("address") for x in api.clients()], exclude=[c.get("address")])
+            except KiwiError:
+                api.delete(c["id"])         # (nothing half-made stays)
+                made.remove(c["id"])
+                raise KiwiError("no free address left in %s, the VPN range of devices without a group on %s: wg-easy 15 "
+                                "would hand out one of a group's range. %s was not added: put it in a group (--group), or "
+                                "remove a device" % (vs["wg_subnet"], master.name, client_name))
+            util.say("VPN address %s (wg-easy 15 gave %s, outside %s)" % (addr, c.get("address"), vs["wg_subnet"]))
+            hold(api)
+            api.set_address(c["id"], addr)
         if args.address or group:
             addr = args.address or wgeasy.next_address(groups[group]["subnet"], [x.get("address") for x in api.clients()],
                                                       exclude=[c.get("address")])

@@ -10309,6 +10309,34 @@ class TestManage(Base):
         self.assertIn("PrivateKey = \n", both)
         self.assertNotIn("PRIV-", both + util.read_text(os.path.join(d, "bens-phone@gate-b.conf")))
 
+    def test_wg_easy_15_never_hands_out_a_groups_address(self):
+        """wg-easy 15 numbers on through the whole VPN range: once the devices' range (wg_subnet) is full it would give
+        the next one an address of a group's range. kiwi-server refuses then, and nothing it made stays."""
+        api = FakeWgEasy15("w")
+        self.addCleanup(api.stop)
+        for i in range(2, 255):         # the devices' range 10.8.0.0/24 full: .2 to .254
+            api.clients.append({"id": api.next_id, "name": "d%d" % i, "ipv4Address": "10.8.0.%d" % i, "publicKey": "k%d" % i,
+                                **{k: None for k in wgeasy.WgEasy15.FIELDS if k not in ("name", "ipv4Address")}})
+            api.next_id += 1
+        f = self.manage_fleet(**{"vpn-server": {"wg_host": "vpn.example.org", "wg_password": "w", "wg_easy": "15",
+                                                "wg_subnet": "10.8.0.0/24", "wg_default_address": "10.8.0.x", "groups": {}}})
+
+        def run(tgt, script, data=None, runner=None, options=(), timeout=None):
+            if "kiwi-wg15.mjs export" in script:
+                return json.dumps({"server": {"privateKey": "S", "publicKey": "P", "address": "10.8.0.1"}, "clients": {}}).encode()
+            return b""
+        with mock.patch.object(remote, "run", run), mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name):
+            rc, out, err = self.run_cli("enroll", f.path, "tablet", "--api", api.url)
+        self.assertNotEqual(rc, 0, (out, err, [(c["name"], c["ipv4Address"]) for c in api.clients]))
+        self.assertIn("no free address left in 10.8.0.0/24", err)
+        self.assertNotIn("tablet", [c["name"] for c in api.clients])                    # (nothing half-made stays)
+        self.assertTrue(wgeasy.within("10.8.0.6/32", "10.8.0.0/29"))
+        self.assertFalse(wgeasy.within("10.8.0.7", "10.8.0.0/29"))
+        self.assertFalse(wgeasy.within(None, "10.8.0.0/29"))
+        self.assertFalse(wgeasy.within("10.8.0.255", "10.8.0.0/24"))                # (its broadcast address)
+        with self.assertRaisesRegex(KiwiError, "two-factor login"):                     # (refused: why it may be)
+            wgeasy.connect(api.url, "not-it", "15")
+
     def test_enroll_on_wg_easy_15(self):
         """docs/design/wg-easy-15.md: a master whose VPN server runs wg-easy 15 (vpn-server.wg_easy: 15) is spoken to
         through 15's API: Basic authentication, a device moved into its group's range by sending all of its fields

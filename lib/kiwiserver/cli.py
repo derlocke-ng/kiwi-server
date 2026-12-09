@@ -1467,7 +1467,7 @@ def cmd_remove(args):
             vs = master.module_settings.get("vpn-server") or {}
 
             def drop(url):
-                api = wgeasy.WgEasy(url, vs["wg_password"]).login()
+                api = wgeasy.connect(url, vs["wg_password"], wgeasy.line(vs))
                 c = api.client(h.hostname)
                 if c is not None:
                     api.delete(c["id"])
@@ -5830,7 +5830,7 @@ def cmd_enroll(args):
                       "its devices and machines were off the VPN for a few seconds" % (master.name, who))
 
     def enroll(url):
-        api = wgeasy.WgEasy(url, vs["wg_password"]).login()
+        api = wgeasy.connect(url, vs["wg_password"], wgeasy.line(vs))
         c = api.client(client_name)
         if own and any(x.get("publicKey") == own and x.get("name") != client_name for x in api.clients()):
             raise KiwiError("something else on the VPN of %s has this WireGuard key: a phone makes a key of its own" % master.name)
@@ -5854,7 +5854,7 @@ def cmd_enroll(args):
         return api.configuration(c["id"])
 
     def drop(url):
-        api = wgeasy.WgEasy(url, vs["wg_password"]).login()
+        api = wgeasy.connect(url, vs["wg_password"], wgeasy.line(vs))
         c = api.client(client_name)
         if c is not None:
             hold(api)
@@ -6296,7 +6296,7 @@ def _join_master(fleet, roles, ms):
     master = _master_of(fleet, roles, ms, None)
     vs = master.module_settings.get("vpn-server") or {}
     mesh = (master.role_settings or {}).get("mesh_subnet") or "10.8.0.0/16"
-    return master, vs.get("wg_password"), mesh
+    return master, (vs.get("wg_password"), wgeasy.line(vs)), mesh
 
 
 def _make_join(fleet, roles, ms, h, ssh=None):

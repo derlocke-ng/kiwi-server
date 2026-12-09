@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **wg-easy 15 for the master's VPN server, as an option** (docs/design/wg-easy-15.md, experimental): a master with
+  `vpn-server.wg_easy: 15` runs `ghcr.io/wg-easy/wg-easy:15` instead of wg-easy 7; the default stays 7. Its devices
+  move over on the first start with their WireGuard keys and VPN addresses, so no device needs a new config, and
+  `wg_easy: 7` takes them back. `enroll`, the control page, joining and removing a machine speak wg-easy 15's API;
+  a phone's own key and a second master's copy of a key go into its database with no restart and are no longer
+  written over by the next change; a one-time VPN key ends by wg-easy's own end time instead of a timer. The
+  network's copy keeps wg-easy 7's form. Tried on the lab's second master and put back to 7.
+  `tests/drills/wg-easy-15-lab.sh` is the drill.
 - **No held restarts after an apply**: a machine's page named restarts "in its maintenance window" from its report
   of before an apply, which had restarted them (the lab, 9 Dec 2026: ctl after it applied itself, a part it no
   longer had among them). A report older than the machine's last apply says nothing of held restarts any more, and

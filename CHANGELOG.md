@@ -17,6 +17,41 @@
   "Cancelled a reinstall over the network").
 - **Jobs carry `module`** in `GET /api/jobs`, `GET /api/jobs/{job}` and `/api/activity`: what the job is about where
   its action needs one (a reinstall over the network: `cancel` when it cancels one), so Kiwi tells the two apart.
+- **Rotating the CA and a master's WireGuard key** (docs/design/rotate-ca-vpn.md; a first version, tried in the lab):
+  - `kiwi-server rotate NETWORK ca [--key-type KIND]`: a new CA beside the old one, which signs a cross certificate
+    for it; every machine's certificate is issued again by the new CA with the same key. Both CAs are trusted
+    (`kiwiCA.pem` holds the new one, then the old one) until `--finish`; `--undo` makes the old one sign again.
+    Machines take both with their pieces, desktops with their profile (agent 19 also checks the control node with
+    the profile's CA), controllers with every pull (`control/ca.pem`).
+  - `tls.ca_key`: the kind of key a new CA gets (`rsa4096`, the default; `ecdsa-p384`, `ecdsa-p256`; `ed25519`,
+    which no browser takes). The machines' own certificate keys stay RSA-4096.
+  - `kiwi-server rotate NETWORK wireguard MASTER [--switch | --finish | --back | --cancel]` (`vpn-key` is the same):
+    the master's new WireGuard key is announced to every machine (`kiwi/wireguard-next` in its pieces) and desktop
+    (`vpn_next` in its profile), then the master's VPN server and its standby masters take it and every WireGuard
+    config the network keeps names it. A machine agent or desktop agent whose tunnel to that master stays silent for
+    150 s takes the other key itself. Devices with only a WireGuard app need their new WireGuard config; the
+    command and the control page name them.
+  - **Rotate keys** in Kiwi Server and on the control page, from one definition (`ui.rotate_keys`): SSH keys,
+    service secrets, Tang keys, the CA certificate (*Rotate…* keeps its kind of key, ⋮ for the others; *Finish now*,
+    ⋮ *Undo…*) and the masters' WireGuard keys (*Announce new key…*, *Switch now…*, *Finish now…*, ⋮ *Cancel…* and
+    *Back to the old key…*), each with who it waits for. Kiwi Server's is a dialog (`rotate NETWORK --porcelain`:
+    the control node's word, else the network's folder); Controllers' *Rotate keys* row also shows a CA or WireGuard
+    rotation under way.
+  - `GET /api/devices/{name}` carries `vpn_next` while a master's WireGuard key is being rotated: the Kiwi app follows
+    the switch as the agents do.
+  - **Finish waits for everyone.** Finishing is refused while a machine or desktop is behind: a machine agent older
+    than agent 2, one that has not reported the new CA or the new key, a standby master not switched; the message
+    and the row name them. The agents say what they have in their reports (machine agent 3, Kiwi Agent's agent 20:
+    the CA's fingerprints, the master keys their tunnels name, a master's own VPN server key). For the CA it also waits
+    for the restarts held for a machine's maintenance window: an app that reads the CA or the proxy's certificate only
+    at its start (Vault, Paperless, Immich, the backup client, Kanidm) has the old one until then. Once nothing waits,
+    the control node finishes by itself after a day (an audit line and a notification); the row says when, beside
+    **Finish now**. `--skip MACHINE` leaves one out on the command line.
+  - **The switch comes in the master's maintenance window**: the control node switches once every machine and
+    desktop with a tunnel to the master has the new key (at once when the master has no window). **Switch now**
+    stays. After **Back to the old key** it does not switch again by itself.
+- **A new certificate is served at once, nginx reloads** (kiwi-stack 0.9.51): the reverse proxy's certificates and
+  keys are written in place and nginx reloads, without a restart and without waiting for the maintenance window.
 
 ## 2.339.1 — invites bind the network's CA by 128 bits; no stale restarts after an apply
 

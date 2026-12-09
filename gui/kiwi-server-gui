@@ -1641,6 +1641,48 @@ def shared_column(stack, widgets):
     stack.set_visible_child_name("shared")
 
 
+class RotateDialog(Area):
+    """Rotate keys (kiwiserver.ui.rotate_keys, as the control page's /controllers/lost): what a lost or stolen controller
+    knew made new, and the CA and the masters' WireGuard keys; `rotate NETWORK --porcelain` says where each stands (the
+    control node's word with who a step waits for, else the network's folder)."""
+
+    def __init__(self, win):
+        super().__init__(title="Rotate keys", content_width=640, content_height=680)
+        self.win = win
+        self.status = Adw.StatusPage(title="Asking…", child=Adw.Spinner())
+        self.stack = Gtk.Stack()
+        self.stack.add_named(self.status, "wait")
+        tb = Adw.ToolbarView(content=self.stack)
+        tb.add_top_bar(Adw.HeaderBar())
+        self.set_child(tb)
+        threading.Thread(target=self.load, daemon=True).start()
+
+    def load(self):
+        rc, out, err = run_cli(self.win.cli, ["rotate", self.win.doc.path, "--porcelain"], timeout=120)
+        try:
+            got = json.loads(out) if rc == 0 else (err or out).strip().splitlines()[-1:] or ["no answer"]
+        except ValueError:
+            got = ["no answer"]
+        GLib.idle_add(self.show, got if isinstance(got, dict) else str(got[0]).replace("error: ", ""))
+
+    def show(self, rot):
+        place = uimod.rotate_keys(self.win.ui_net(), rot)
+        shared_column(self.stack, self.win.ui_draw(place["parts"], local={"rotate": self.step}))
+        return False
+
+    def step(self, rest, *_typed):
+        """A step of Rotate keys (its question was asked): `kiwi-server rotate NETWORK …`, then this dialog again."""
+        j = uimod.rotate_job(rest)
+        if not j:
+            return
+
+        def after():
+            self.win.sync(False, True)      # the other computers and the control node get the result
+            threading.Thread(target=self.load, daemon=True).start()
+        self.win._after_spawn = after
+        self.win.spawn(["rotate", self.win.doc.path] + j["argv"], j["busy"])
+
+
 class UnlockDialog(Area):
     """Who opens whom (`unlock FLEET --porcelain`, docs/design/unlock.md): how each machine's disk
     opens at boot, with which rings, and whether it comes back by itself after a power cut."""
@@ -1793,7 +1835,7 @@ class RecoveryDialog(Area):
                 "unlock": lambda: w.spawn(["unlock", w.doc.path, host], "Unlocking %s…" % host),
                 "copy": lambda: CopyDialog(w).present(w),
                 "restore-copy": lambda: CopyDialog(w, restore=True).present(w),
-                "rotate": w.rotate_dialog,
+                "rotate": w.rotate_dialog if CLASSIC_UI else (lambda: RotateDialog(w).present(w)),
                 "device": lambda: DeviceDialog(w).present(w)}.get(kind)
 
     def show(self, data, err):
@@ -4161,7 +4203,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
 # control page's, from kiwiserver's plain modules
 from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, firmware as firmwaremod, machtable, wgeasy  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
-from kiwiserver import ui as uimod  # noqa: E402
+from kiwiserver import rotate as rotatemod, ui as uimod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
 from kiwiserver.form import BASE_GROUPS, SECTION_TARGETS  # noqa: E402
 from kiwiserver.util import KiwiError, NAMES_ASKED, NAME_LINES, said as split_names, told  # noqa: E402
@@ -7071,7 +7113,8 @@ class Window(Adw.ApplicationWindow):
                          ("federation", lambda: self.doc.path and self.select_scope(":federation")),
                          ("sshca", lambda: self.doc.path and self.select_scope(":controllers")),
                          ("locking", lambda: self.doc.path and LockDialog(self).present(self)),
-                         ("rotate", self.rotate_dialog), ("connect", self.connect_dialog),
+                         ("rotate", lambda: self.doc.path and (self.rotate_dialog() if CLASSIC_UI else RotateDialog(self).present(self))),
+                         ("connect", self.connect_dialog),
                          ("recovery", lambda: self.doc.path and self.select_scope(":recovery")),
                          ("backups", lambda: self.doc.path and self.select_scope(":backups")),
                          ("unlock-picture", lambda: self.doc.path and self.select_scope(":unlock")),
@@ -10243,7 +10286,8 @@ class Window(Adw.ApplicationWindow):
                 "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
                 "silent": self.silent if self.doc.path else [], "device_count": self.device_count(),
                 "controllers": ctl, "sshca": ca, "titles": self.part_titles(),
-                "rotation_waits": sorted({n for v in self.rotation_pending().values() for n in v}) if self.doc.path else []}
+                "rotation_waits": sorted({n for v in self.rotation_pending().values() for n in v}) if self.doc.path else [],
+                "rotation_under_way": rotatemod.under_way_words(self.doc.dir) if self.doc.path else []}
 
     def device_count(self):
         """How many devices are on the VPN (their WireGuard configs here); None where it cannot be told."""
@@ -10331,7 +10375,7 @@ class Window(Adw.ApplicationWindow):
             "backup-file": lambda: CopyDialog(self).present(self), "preferences": lambda: PreferencesDialog(self).present(self),
             "new": self.new_dialog, "open": self.open_dialog, "join": lambda: JoinDialog(self).present(self),
             "revoke-invite": lambda: self.ask_revoke_invite(self.invite_by_id(rest)), "rekey": self.rekey,
-            "delete-old-store": lambda: LockDialog(self).present(self), "kept-on": self.kept_on_dialog, "lost": self.rotate_dialog,
+            "delete-old-store": lambda: LockDialog(self).present(self), "kept-on": self.kept_on_dialog, "lost": self.rotate_dialog if CLASSIC_UI else (lambda: RotateDialog(self).present(self)),
             "logins": lambda: LoginsDialog(self, host).present(self), "move": lambda: MoveDialog(self, host).present(self),
             "snapshots": lambda: SnapshotsDialog(self, host).present(self),
             "render-all": lambda: self.render(None), "build-all": lambda: self.confirm_build(None),

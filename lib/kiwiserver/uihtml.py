@@ -466,6 +466,11 @@ def form(p, ctx):
                         '<input class="adw-sw" type="checkbox" role="switch" name="%s" value="1"%s></span></label>' % (
                             esc(f["label"]), ('<span class="subtitle">%s</span>' % esc(f["hint"])) if f.get("hint") else "", esc(f["name"]),
                             " checked" if f.get("value") else ""))
+        elif kind == "password":        # (AdwPasswordEntryRow: nothing typed comes back into the page)
+            rows.append('<label class="adw-row adw-entry"><span class="adw-elabel">%s</span><input type="password" name="%s" '
+                        'autocomplete="%s"%s%s></label>' % (
+                            esc(f["label"]), esc(f["name"]), esc(f.get("autocomplete") or "new-password"),
+                            (' minlength="%d"' % int(f["minlength"])) if f.get("minlength") else "", " required" if f.get("required") else ""))
         else:
             rows.append('<label class="adw-row adw-entry"><span class="adw-elabel">%s</span><input name="%s" placeholder="%s" value="%s"%s%s%s></label>' % (
                 esc(f["label"]), esc(f["name"]), esc(f.get("hint") or ""), esc(f.get("value") or ""),

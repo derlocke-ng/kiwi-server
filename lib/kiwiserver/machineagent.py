@@ -269,6 +269,93 @@ netboot() {     # the control node's answer: the line "netboot AT SIGNATURE MAC=
         return 0
     done < "$1"
 }
+# ---- a master's new WireGuard key (docs/design/rotate-ca-vpn.md): the pieces name it beside the old one
+# (kiwi/wireguard-next: "ADDRESS OLD NEW" a line). While the master at ADDRESS does not answer through a tunnel that
+# names one of the two for 150 s, the tunnel takes the other one and starts again: forward when the master switched,
+# back when it went back. When its config names another key than the one it last answered with (its pieces brought
+# the new one), the tunnel only starts again with it. Nothing is asked of the control node: it may be reachable only
+# through that very tunnel
+wg_answers() {  # CONFIG ADDRESS
+    case $1 in
+        */kiwi/mesh/*.conf) local l=${1##*/}; ping -c 2 -W 2 -I "kiwi-mesh-${l%.conf}" "$2" >/dev/null 2>&1 ;;
+        *) "${STACK_RUNTIME:-podman}" exec "$STACK_VPN_CONTAINER" ping -c 2 -W 2 "$2" >/dev/null 2>&1 ;;
+    esac
+}
+wg_restart() {  # CONFIG: the tunnel that reads it, started again from it
+    case $1 in
+        */kiwi/mesh/*.conf)
+            local l=${1##*/}; l=${l%.conf}
+            # (systemd-networkd keeps a WireGuard interface's peers on a reload: it is made anew)
+            ip link delete "kiwi-mesh-$l" 2>/dev/null
+            bash "$STACK_DIR/kiwi/mesh.sh" >/dev/null 2>&1; networkctl reload 2>/dev/null; sleep 1
+            networkctl reconfigure "kiwi-mesh-$l" >/dev/null 2>&1 ;;
+        *)
+            if [ -f "${1%.conf}.resolved.conf" ]; then "$stack" endpoint >/dev/null 2>&1 || "$stack" vpn-restart >/dev/null 2>&1
+            else "$stack" vpn-restart >/dev/null 2>&1; fi ;;
+    esac
+}
+wg_next() {
+    local f addr old new c k to tag now since good
+    [ -s "$eng/current" ] || return 0
+    f="$eng/$(tr ' ' '-' < "$eng/current")/kiwi/wireguard-next"
+    if [ ! -s "$f" ]; then rm -f "$st"/wg-silent.* "$st"/wg-good.*; return 0; fi
+    [ -f /etc/kiwi-server/stack.env ] && . /etc/kiwi-server/stack.env
+    [ -n "${STACK_DIR:-}" ] || return 0
+    while read -r addr old new; do
+        case $addr in ""|*[!0-9.]*) continue ;; esac
+        case "$old$new" in ""|*[!A-Za-z0-9+/=]*) continue ;; esac
+        for c in "$STACK_DIR"/kiwi/mesh/*.conf ${STACK_VPN_CONTAINER:+"$STACK_DIR/$STACK_VPN_CONTAINER/wg0.conf"}; do
+            [ -f "$c" ] || continue
+            k=$(sed -n 's/^[[:space:]]*PublicKey[[:space:]]*=[[:space:]]*\([A-Za-z0-9+/=]*\).*/\1/p' "$c" | head -n 1)
+            [ "$k" = "$old" ] || [ "$k" = "$new" ] || continue
+            tag=$(printf '%s' "$c" | sha256sum | cut -c1-12); now=$(date +%s)
+            if wg_answers "$c" "$addr"; then echo "$k" > "$st/wg-good.$tag"; rm -f "$st/wg-silent.$tag"; continue; fi
+            since=$(cat "$st/wg-silent.$tag" 2>/dev/null)
+            case $since in ""|*[!0-9]*) echo "$now" > "$st/wg-silent.$tag"; continue ;; esac
+            [ $((now - since)) -ge 150 ] || continue
+            echo "$now" > "$st/wg-silent.$tag"                  # the next step only after another 150 s
+            good=$(cat "$st/wg-good.$tag" 2>/dev/null)
+            if [ -n "$good" ] && [ "$good" != "$k" ]; then
+                logger -t kiwi-agent "the master at $addr has not answered for 150 s: its tunnel starts again with the WireGuard key its pieces name"
+            else
+                to=$new; [ "$k" = "$new" ] && to=$old
+                sed -i "s|^\([[:space:]]*PublicKey[[:space:]]*=[[:space:]]*\)$k|\1$to|" "$c"
+                logger -t kiwi-agent "the master at $addr has not answered for 150 s: its tunnel takes the master's other WireGuard key (${to:0:8}...) now"
+            fi
+            wg_restart "$c"
+        done
+    done < "$f"
+}
+# ---- what a rotation waits for (docs/design/rotate-ca-vpn.md, "Finish"): the CA it checks the control node with (the
+# fingerprints of its certificates), the master keys its tunnels name, the new ones announced to it, and the key its
+# own VPN server answers with (a master). Public things only
+ca_prints() {   # FILE: the SHA-256 fingerprints of the certificates in it, lower case, without colons
+    awk '/-----BEGIN CERTIFICATE-----/ {c = ""} {c = c $0 "\n"} /-----END CERTIFICATE-----/ {
+        cmd = "openssl x509 -noout -fingerprint -sha256"; printf "%s", c | cmd; close(cmd) }' "$1" 2>/dev/null \
+        | sed 's/.*=//; s/://g' | tr 'A-F' 'a-f' | tr '\n' ' '
+}
+rot_says() {
+    local c k all="" nx="" f
+    [ -s "$d/ca.pem" ] && echo "kiwi-engine ca $(ca_prints "$d/ca.pem")"
+    [ -f /etc/kiwi-server/stack.env ] && . /etc/kiwi-server/stack.env
+    [ -n "${STACK_DIR:-}" ] || return 0
+    for c in "$STACK_DIR"/kiwi/mesh/*.conf ${STACK_VPN_CONTAINER:+"$STACK_DIR/$STACK_VPN_CONTAINER/wg0.conf"}; do
+        [ -f "$c" ] || continue
+        k=$(sed -n 's/^[[:space:]]*PublicKey[[:space:]]*=[[:space:]]*\([A-Za-z0-9+/=]*\).*/\1/p' "$c" | head -n 1)
+        [ -n "$k" ] && all="$all $k"
+    done
+    echo "kiwi-engine wg$all"
+    if [ -s "$eng/current" ]; then
+        f="$eng/$(tr ' ' '-' < "$eng/current")/kiwi/wireguard-next"
+        [ -s "$f" ] && nx=$(awk '{printf " %s", $3}' "$f")
+    fi
+    echo "kiwi-engine next$nx"
+    f="$STACK_DIR/${STACK_PREFIX:-km}-vpn-server/wg0.json"
+    if [ -s "$f" ]; then
+        k=$(sed -n '/"server"/,/}/s/.*"publicKey"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9+/=]*\)".*/\1/p' "$f" | head -n 1)
+        echo "kiwi-engine server $k"
+    fi
+}
 if [ "${1:-}" = last ]; then
     # its last report, when the machine goes down (kiwi-agent-last.service stops): why, so that a
     # restart and a crash are no longer the same silence (docs/design/authority.md, step 3). Only
@@ -286,11 +373,14 @@ if [ "${1:-}" = last ]; then
     wait=8
 else
     exec 9>"${KIWI_AGENT_RUN:-/run}/kiwi-agent.lock"; flock -n 9 || exit 0
+    (wg_next) || true               # (in a subshell: the stack's settings it reads stay there)
     timeout 45 bash "$d/facts.sh" > "$body" 2>/dev/null
     # what the orders came to, since the last report the control node took
     [ -s "$st/told" ] && cat "$st/told" >> "$body"
-    # the pieces it runs, and the ones that did not apply (agent 2: it runs the whole role its pieces bring)
-    echo "kiwi-engine agent 2" >> "$body"
+    # the pieces it runs, and the ones that did not apply (agent 2: it runs the whole role its pieces bring; agent 3:
+    # it says what a rotation of the CA or a master's WireGuard key waits for)
+    echo "kiwi-engine agent 3" >> "$body"
+    (rot_says) >> "$body" 2>/dev/null || true
     [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
     [ -s "$eng/failed" ] && echo "kiwi-engine failed $(cat "$eng/failed")" >> "$body"
     [ -s "$pending" ] && echo "kiwi-engine held $(tr '\n' ' ' < "$pending")" >> "$body"

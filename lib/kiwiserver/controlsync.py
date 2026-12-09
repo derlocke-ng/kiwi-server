@@ -414,6 +414,19 @@ def controllers_api(fleet_dir, remove=None, key=None):
     return out.get("controllers") or []
 
 
+def rotation_api(fleet_dir, key=None):
+    """The control node's rotations as its page shows them (GET /api/controllers, `rotation`): {ca: {waits, finishes,
+    ...}, wireguard: [{name, waits, switch_waits, ...}]}, names and dates only."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("GET", "/api/controllers")
+    if status != 200 or not isinstance(out, dict):
+        raise KiwiError("the control node did not say who the rotation waits for (%s)" % _said(status, out))
+    rot = out.get("rotation") or {}
+    if "ca" not in rot and "wireguard" not in rot:
+        raise KiwiError("the control node is older than this kiwi-server: finish it on its control page, or bring it up to date")
+    return rot
+
+
 def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=None):
     """Add a phone or computer through the control node (POST /api/add, addone.py): what the page's flow
     makes, for the desktop app. A phone that may manage the network gets its one QR code there: the
@@ -1160,12 +1173,31 @@ def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None)
     return len(blobs), api
 
 
+def follow_ca(fleet_dir):
+    """The CA this controller checks the control node with (control/ca.pem), as the network data has it now:
+    after a rotation of the CA, both while it is under way, then the new one (docs/design/rotate-ca-vpn.md).
+    Only from an open store: what it decrypted is the network's own."""
+    mine = os.path.join(fleet_dir, CA)
+    data = os.path.join(os.path.realpath(os.path.join(fleet_dir, "secrets")), "ca", "kiwiCA.pem")
+    if not (os.path.isfile(mine) and os.path.isfile(data)):
+        return False
+    now = util.read_text(data)
+    if "-----BEGIN CERTIFICATE-----" not in now or util.read_text(mine) == now:
+        return False
+    util.write_text(mine, now, 0o644)
+    return True
+
+
 def pull_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
     if settle_pending(fleet_dir, fleet_name):
         return 0                    # the node moved the keys: this copy is its copy now
     with one_sync(fleet_dir):
         n, api = _pull_api(fleet_dir, fleet_name, force, key, keep)
         trade_state(fleet_dir, api)
+        try:
+            follow_ca(fleet_dir)
+        except OSError:
+            pass
         return n
 
 

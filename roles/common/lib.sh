@@ -127,6 +127,15 @@ ks_put() { # TMP DEST MODE OWNER   — TMP becomes DEST; KS_WROTE: 1 when DEST w
             && [[ $(stat -c '%a %U:%G' -- "$dest" 2>/dev/null) == "$(printf '%o' "$((8#$mode))") $o:$g" ]]; then
         rm -f -- "$tmp"; KS_WROTE=0; return 0
     fi
+    if [[ -f $dest && ! -L $dest ]] && ks_tls_file "$dest"; then
+        # in place: the running proxy mounts this very file, and a bind mount keeps the inode it had
+        # (a rename would leave it the old certificate until its restart). Mode and owner first: a
+        # private key is never readable by others, not even for a moment
+        chmod "$mode" "$dest"; chown "$owner" "$dest"
+        cat -- "$tmp" > "$dest"
+        sync -- "$dest" 2>/dev/null || true
+        rm -f -- "$tmp"; KS_WROTE=1; return 0
+    fi
     chmod "$mode" "$tmp"
     chown "$owner" "$tmp"
     ks_replace "$tmp" "$dest"
@@ -871,6 +880,7 @@ declare -gA KS_BEFORE=() KS_BEFORE_NAMELESS=() KS_BEFORE_NAMES=()
 KS_CHANGED=()
 KS_NAMES_ONLY=()        # quadlets that changed in nothing but the names they give their container
 KS_LIVE_CHANGED=()      # files that changed and that their part reads again by itself (KS_STACK_LIVE)
+KS_TLS_CHANGED=()       # the reverse proxy's certificates and keys that changed: a reload takes them (ks_tls_file)
 KS_NAMES_FAILED=()
 
 # A quadlet without the names it gives its container (its AddHost lines). A new site on the machine
@@ -917,13 +927,25 @@ ks_live() { # PATH: one of KS_STACK_LIVE (relative to the stack folder)
     return 1
 }
 
+# The reverse proxy's TLS certificate chains and private keys (kiwi-modules' reverse-proxy writes them as
+# PREFIX-nginx/*.pem): nginx takes a new one with a reload, at once, and nothing restarts. They are written
+# in place (ks_put). Until 0.9.51 a changed certificate restarted nginx, and a machine of kiwi-server's
+# engine held that restart for its update window: the certificates a CA rotation issued again were served
+# only after the window, or after Now on each machine's page (lab, 9 Dec 2026).
+ks_tls_file() { # PATH
+    [[ -n ${KS_STACK_PREFIX:-} && -n ${KS_STACK_DIR:-} && $1 == *.pem && ${1%/*} == "$KS_STACK_DIR/$KS_STACK_PREFIX-nginx" ]]
+}
+
 ks_stack_compare() {    # KS_CHANGED: every file or quadlet that is new or different now
     local entry p q
-    KS_CHANGED=(); KS_LIVE_CHANGED=()
+    KS_CHANGED=(); KS_LIVE_CHANGED=(); KS_TLS_CHANGED=()
     for entry in "${KS_STACK_FILES[@]}"; do
         p=$KS_STACK_DIR/${entry%:*}
         [[ -f $p && ${KS_BEFORE[$p]:-} == "$(sha256sum < "$p")" ]] && continue
-        if [[ -f $p ]] && ks_live "$p"; then KS_LIVE_CHANGED+=("$p"); else KS_CHANGED+=("$p"); fi
+        if [[ -f $p ]] && ks_live "$p"; then KS_LIVE_CHANGED+=("$p")
+        # (one that was there before: a new one is a new mount, and its container restarts for that)
+        elif [[ -f $p && -n ${KS_BEFORE[$p]:-} ]] && ks_tls_file "$p"; then KS_TLS_CHANGED+=("$p")
+        else KS_CHANGED+=("$p"); fi
     done
     for q in "${KS_STACK_UNITS[@]}"; do
         p=${KS_SYSTEMD_DIR:-/etc/systemd/system}/$q
@@ -1061,6 +1083,7 @@ KS_PENDING=${KS_PENDING:-/etc/kiwi-server/restart-pending}
 # beside it: the names not handed over yet, and that the stack's units still have to run
 ks_pending_names() { echo "${KS_PENDING_NAMES:-${KS_PENDING%/*}/names-pending}"; }
 ks_pending_units() { echo "${KS_PENDING_UNITS:-${KS_PENDING%/*}/units-pending}"; }
+ks_pending_reloads() { echo "${KS_PENDING_RELOADS:-${KS_PENDING%/*}/reload-pending}"; }
 ks_stack_note_pending() {
     local svc q all=()
     install -d -m 0755 "$(dirname "$KS_PENDING")"
@@ -1070,8 +1093,14 @@ ks_stack_note_pending() {
     if (( ${#KS_NAMES_ONLY[@]} )); then
         for q in "${KS_NAMES_ONLY[@]}"; do basename "$q" .container; done > "$(ks_pending_names)"
     fi
-    if [[ ${KS_TIMES:-0} == 1 ]] && (( ${#KS_CHANGED[@]} + ${#KS_NAMES_ONLY[@]} + ${#KS_LIVE_CHANGED[@]} )); then    # with the times: what changed, by name
-        echo "[times] changed: ${KS_CHANGED[*]##*/}${KS_NAMES_ONLY[*]:+; names only: ${KS_NAMES_ONLY[*]##*/}}${KS_LIVE_CHANGED[*]:+; read again while running: ${KS_LIVE_CHANGED[*]##*/}}"
+    if [[ ${KS_TIMES:-0} == 1 ]] && (( ${#KS_CHANGED[@]} + ${#KS_NAMES_ONLY[@]} + ${#KS_LIVE_CHANGED[@]} + ${#KS_TLS_CHANGED[@]} )); then    # with the times: what changed, by name
+        echo "[times] changed: ${KS_CHANGED[*]##*/}${KS_NAMES_ONLY[*]:+; names only: ${KS_NAMES_ONLY[*]##*/}}${KS_LIVE_CHANGED[*]:+; read again while running: ${KS_LIVE_CHANGED[*]##*/}}${KS_TLS_CHANGED[*]:+; reloaded: ${KS_TLS_CHANGED[*]##*/}}"
+    fi
+    # the proxies that reload for their new certificates, at this apply or, when it ends before, at the next
+    local reloads=()
+    mapfile -t reloads < <(ks_stack_reload_due)
+    if (( ${#reloads[@]} )); then
+        printf '%s\n' "${reloads[@]}" > "$(ks_pending_reloads).tmp" && ks_replace "$(ks_pending_reloads).tmp" "$(ks_pending_reloads)"
     fi
     # something of the stack changed: its units (a part's setup that runs on the machine) have to
     # run again, at this apply or, when it ends before, at the next
@@ -1122,10 +1151,14 @@ ks_stack_restart_due() {        # what changed now, and what an earlier run did 
 }
 
 ks_stack_changed_services() {   # the containers whose quadlet, or a file they mount or read, changed
-    local svc q line src p hit
+    local svc q line src p hit files
     for svc in "${KS_STACK_SERVICES[@]}"; do
         q=$KS_QUADLET_DIR/$svc.container
         hit=0
+        # the proxy's certificates: the proxy reloads (ks_stack_tls_reload); another container that mounts them
+        # (Kanidm serves its sign-in with them) reads them at its start, and restarts as before
+        files=("${KS_CHANGED[@]}")
+        [[ $svc == "${KS_STACK_PREFIX:-}-nginx" ]] || files+=("${KS_TLS_CHANGED[@]}")
         for p in "${KS_CHANGED[@]}"; do
             [[ $p == "$q" ]] && { hit=1; break; }
         done
@@ -1136,7 +1169,7 @@ ks_stack_changed_services() {   # the containers whose quadlet, or a file they m
                     EnvironmentFile=/*) src=${line#EnvironmentFile=} ;;
                     *)                  continue ;;
                 esac
-                for p in "${KS_CHANGED[@]}"; do
+                for p in "${files[@]}"; do
                     [[ $p == "$src" || $p == "$src"/* ]] && { hit=1; break 2; }
                 done
             done < "$q"
@@ -1144,6 +1177,57 @@ ks_stack_changed_services() {   # the containers whose quadlet, or a file they m
         (( hit )) && echo "$svc"
     done
     return 0
+}
+
+ks_stack_reload_due() {     # the proxy, when it mounts a certificate or key of KS_TLS_CHANGED, or an earlier run did not get to it
+    local svc q line src p
+    {
+        for svc in "${KS_STACK_SERVICES[@]}"; do
+            [[ $svc == "${KS_STACK_PREFIX:-}-nginx" ]] || continue
+            q=$KS_QUADLET_DIR/$svc.container
+            [[ -f $q ]] || continue
+            while IFS= read -r line; do
+                case $line in Volume=/*) src=${line#Volume=}; src=${src%%:*} ;; *) continue ;; esac
+                for p in "${KS_TLS_CHANGED[@]}"; do
+                    [[ $p == "$src" || $p == "$src"/* ]] && { echo "$svc"; break 2; }
+                done
+            done < "$q"
+        done
+        if [[ -f $(ks_pending_reloads) ]]; then
+            while IFS= read -r svc; do
+                if [[ -n $svc && " ${KS_STACK_SERVICES[*]} " == *" $svc "* ]]; then echo "$svc"; fi
+            done < "$(ks_pending_reloads)"
+        fi
+    } | sort -u
+    return 0
+}
+
+# The proxies of ks_stack_reload_due take their new certificates: nginx checks its config with them and
+# reloads (its workers finish their connections; nothing restarts, whatever else of it waits for the update
+# window). One restarted just now read them at its start. One that refuses restarts instead, or, while
+# restarts are held (KS_HOLD_RESTARTS), waits for the window with them. False when something is left
+# for later: the caller keeps $KS_PENDING then.
+ks_stack_tls_reload() { # RESTARTED...   (the services this apply restarted)
+    local svc due=() left=0 held=0 keep=0
+    [[ ${KS_HOLD_RESTARTS:-0} == 1 ]] && held=1
+    mapfile -t due < <(ks_stack_reload_due)
+    for svc in "${due[@]}"; do
+        if (( ! held )) && [[ " $* " == *" $svc "* ]]; then continue; fi
+        systemctl is-active -q "$svc.service" 2>/dev/null || continue      # not running: it reads them when it starts
+        if podman exec "$svc" nginx -t >/dev/null 2>&1 && podman exec "$svc" nginx -s reload >/dev/null 2>&1; then
+            ks_say "$svc took its new TLS certificate with a reload, without a restart"
+        elif (( held )); then
+            ks_warn "$svc did not reload its new TLS certificate: it restarts in the update window"
+            { cat -- "$KS_PENDING" 2>/dev/null || true; echo "$svc"; } | sort -u > "$KS_PENDING.tmp"
+            ks_replace "$KS_PENDING.tmp" "$KS_PENDING"
+            KS_HELD=1; left=1
+        else
+            ks_warn "$svc did not reload its new TLS certificate: restarting it"
+            systemctl restart "$svc.service" || { ks_warn "$svc did not restart — kiwi-stack logs $svc"; left=1; keep=1; }
+        fi
+    done
+    (( keep )) || rm -f "$(ks_pending_reloads)"      # (one that did not restart: the next apply tries again)
+    (( ! left ))
 }
 
 # ---- a part's word on its new settings, before anything of the stack is written -----------
@@ -1773,11 +1857,12 @@ ks_stack_apply() {
             systemctl restart "$svc.service" || { ks_warn "$svc did not restart — kiwi-stack logs $svc"; failed=1; }
         done
         if (( ${#changed[@]} )); then ks_mesh_route_again; fi
+        ks_stack_tls_reload "${changed[@]}" || failed=1      # new certificates: at once, held restarts or not
         (( failed )) || rm -f "$KS_PENDING"
     else
         # the first apply, a stopped stack or a recreated network: everything from the start
         systemctl restart kiwi-stack.service || ks_die "kiwi-stack.service did not start — journalctl -u kiwi-stack"
-        rm -f "$KS_PENDING" "$(ks_pending_names)"
+        rm -f "$KS_PENDING" "$(ks_pending_names)" "$(ks_pending_reloads)"
         restarted=1
     fi
     ks_took "up, and the restarts of what changed"
@@ -1820,10 +1905,11 @@ ks_stack_parts() {
             systemctl restart "$svc.service" || { ks_warn "$svc did not restart — kiwi-stack logs $svc"; failed=1; }
         done
         if (( ${#changed[@]} )); then ks_mesh_route_again; fi
+        ks_stack_tls_reload "${changed[@]}" || failed=1      # new certificates: at once, held restarts or not
         (( failed )) || rm -f "$KS_PENDING"
     else
         systemctl restart kiwi-stack.service || ks_die "kiwi-stack.service did not start — journalctl -u kiwi-stack"
-        rm -f "$KS_PENDING" "$(ks_pending_names)"
+        rm -f "$KS_PENDING" "$(ks_pending_names)" "$(ks_pending_reloads)"
         restarted=1
     fi
     ks_say "checking that every container is running"

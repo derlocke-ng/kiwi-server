@@ -221,7 +221,7 @@ the docs write them as the code has them.
 | console password | the password at a machine's console | |
 | local admin user | a machine's local SSH user | |
 | in sync, out of sync | whether a controller agrees with the control node (*Sync now*) | [Syncthing](https://docs.syncthing.net/) |
-| Lost controller | what to do when a controller was lost or stolen | |
+| Rotate keys | the place where what a lost or stolen controller knew is made new (a controller's ⋮, *Lost or stolen…*), and the CA and the masters' WireGuard keys | not "Lost controller" |
 
 ## Backups
 

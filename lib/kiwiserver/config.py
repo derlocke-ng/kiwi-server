@@ -199,6 +199,8 @@ DEFAULTS = {
         "days": 3650,          # the CA
         "cert_days": 825,      # each host certificate (what browsers still accept)
         "name_constraints": [],  # e.g. [kiwi]: the CA may only sign names under these domains
+        "ca_key": "rsa4096",   # the CA's key: rsa4096, ecdsa-p384, ecdsa-p256 or ed25519 (certs.CA_KEYS); a
+                               # new CA (a new network, or `rotate ca`) is made with it
     },
     "post_script": "",
     # the hardware watchdog, where the machine has one: a machine that hangs, also in the
@@ -703,6 +705,8 @@ class Host:
         t = c.get("tls") or {}
         if not isinstance(t.get("name_constraints") or [], list):
             errs.append("tls.name_constraints must be a list of domains")
+        if str(t.get("ca_key") or "rsa4096").strip().lower() not in ("rsa4096", "ecdsa-p384", "ecdsa-p256", "ed25519"):
+            errs.append("tls.ca_key must be rsa4096, ecdsa-p384, ecdsa-p256 or ed25519")
         for k in ("days", "cert_days"):
             try:
                 if int(t.get(k) or 0) <= 0:

@@ -2118,11 +2118,11 @@ def controllers(net):
                            info="The secret store opens with this controller's key, in its keyring."))
     # a lost controller is rare: its steps are behind a controller's ⋮, under Recovery and in Find, not a group of their
     # own here (the owner, 9 Dec 2026: it "looks like it will crash by itself"); here only while a rotation waits
-    waits = net.get("rotation_waits") or []
-    if waits:
-        parts.append(group("Rotate keys", [go_row("Under way", "%s still on the old keys" % ", ".join(waits[:4])
-                                                  + (" and %d more" % (len(waits) - 4) if len(waits) > 4 else ""),
-                                                  "Continue…", "lost")],
+    waits, going = net.get("rotation_waits") or [], net.get("rotation_under_way") or []
+    if waits or going:              # (going: the CA certificate, a master's WireGuard key; waits: machines on old keys)
+        said = list(going) + (["%s still on the old keys" % ", ".join(waits[:4])
+                               + (" and %d more" % (len(waits) - 4) if len(waits) > 4 else "")] if waits else [])
+        parts.append(group("Rotate keys", [go_row("Under way", " · ".join(said), "Continue…", "lost")],
                            info="A rotation is finished when every machine has the new keys. A machine that was off gets "
                                 "them when you continue; one that is gone can be skipped there."))
     ca, link = net.get("sshca"), "docs/security.md#ssh"
@@ -2143,6 +2143,209 @@ def controllers(net):
                            info=SSHCA_INFO, link=link))
         parts.append({"kind": "slot", "name": "sshca-sign", "title": "Sign SSH key"})
     return {"key": "controllers", "title": "Controllers", "sub": "", "parts": parts}
+
+
+
+# ---- Rotate keys: a lost or stolen controller, and the CA or a master's WireGuard key made new ----
+# (reached from a controller's ⋮ Lost or stolen…, Recovery and Find; Controllers shows a row only while one is under way:
+# the owner, 9 Dec 2026, wanted none of it standing on Controllers)
+CA_KINDS = (("rsa4096", "RSA-4096", "The default: every browser and phone takes it"),
+            ("ecdsa-p384", "ECDSA P-384", "Smaller and faster; browsers and Android take it"),
+            ("ecdsa-p256", "ECDSA P-256", "As P-384, shorter"),
+            ("ed25519", "Ed25519", "No browser takes it: for curl and the network's own tools only"))
+
+
+def rotate_job(rest):
+    """A `rotate:…` do of Rotate keys as each side runs it: {fields} for the page's /run, {argv} after `kiwi-server
+    rotate NETWORK` for Kiwi Server, {busy} its words while it runs. None for what it is not."""
+    bits = rest.split(":")
+    what, arg = bits[0], bits[1:]
+    if what in ("ssh", "seed"):
+        action = "rotate" if what == "ssh" else "rotate-seed"
+        if arg[:1] == ["skip"] and len(arg) == 2:
+            return {"fields": {"action": action, "host": arg[1]}, "argv": [what, "--waive", arg[1]],
+                    "busy": "Skipping %s…" % arg[1]}
+        return {"fields": {"action": action}, "argv": [what],
+                "busy": "Rotating SSH keys…" if what == "ssh" else "Rotating service secrets…"} if not arg else None
+    if what == "ring" and arg:
+        if arg[1:2] == ["skip"] and len(arg) == 3:
+            return {"fields": {"action": "rotate-ring", "module": arg[0], "host": arg[2]},
+                    "argv": ["ring", arg[0], "--waive", arg[2]], "busy": "Skipping %s…" % arg[2]}
+        return {"fields": {"action": "rotate-ring", "module": arg[0]}, "argv": ["ring", arg[0]],
+                "busy": "Rotating Tang keys…"} if len(arg) == 1 else None
+    if what == "ca":
+        step = arg[0] if arg else ""
+        if step in ("finish", "undo"):
+            return {"fields": {"action": "rotate-ca", "at": step}, "argv": ["ca", "--" + step],
+                    "busy": "Finishing the CA's rotation…" if step == "finish" else "Back to the old CA…"}
+        if step and step not in dict((k, n) for k, n, _l in CA_KINDS):
+            return None
+        return {"fields": dict({"action": "rotate-ca"}, **({"module": step} if step else {})),
+                "argv": ["ca"] + (["--key-type", step] if step else []), "busy": "Rotating the CA…"}
+    if what == "wireguard" and arg:
+        step = arg[1] if len(arg) > 1 else ""
+        if step not in ("", "switch", "cancel", "finish", "back"):
+            return None
+        return {"fields": dict({"action": "rotate-wireguard", "module": arg[0]}, **({"at": step} if step else {})),
+                "argv": ["wireguard", arg[0]] + (["--" + step] if step else []),
+                "busy": {"": "Announcing a new WireGuard key…", "switch": "Switching to the new WireGuard key…",
+                         "cancel": "Forgetting the new WireGuard key…", "finish": "Finishing the WireGuard key's rotation…",
+                         "back": "Back to the old WireGuard key…"}[step]}
+    return None
+
+
+def _day(t):
+    return (t or "")[:10]
+
+
+def _names(xs, n=4):
+    xs = list(xs)
+    return ", ".join(xs[:n]) + (" and %d more" % (len(xs) - n) if len(xs) > n else "")
+
+
+def _who_why(waits):
+    return "; ".join("%s (%s)" % (w.get("name"), w.get("why")) if w.get("why") else str(w.get("name")) for w in waits)
+
+
+def _rotation_row(title, what, pending, last, idle, ask, skip_body):
+    """SSH keys, service secrets, a Tang server's keys: what waits (each machine skippable in ⋮), or when it was last done."""
+    if pending:
+        r = row(title, "Under way: %s still on the old ones" % _names(pending),
+                buttons=[button("Continue…", what, "suggested", [ask[0].replace("Rotate the ", "Continue rotating the ", 1),
+                                                                  "The machines that wait get the new ones now; "
+                                                                         "one that is off waits for the next time.", "Continue"])],
+                menu=[{"label": "Skip %s…" % n, "line": "Only for a machine that is gone or will be installed anew",
+                       "do": "%s:skip:%s" % (what, n), "ask": ["Skip %s?" % n, skip_body, "Skip"]} for n in pending])
+    else:
+        r = row(title, ("Last rotated %s" % _day(last)) if last else idle, buttons=[button("Rotate…", what, "", ask)])
+    return r
+
+
+def rotate_keys(net, rot):
+    """Rotate keys: what a lost controller knew made new, one after the other, and the network's CA and its masters'
+    WireGuard keys (docs/design/rotate-ca-vpn.md). `rot`: the control node's rotation (GET /api/controllers) or,
+    without one, what the network's folder says (rotate.overview). Each step's words are said once here; the page
+    and Kiwi Server run it by its `rotate:` do (rotate_job)."""
+    side_page = net.get("side") == "page"
+    if rot is None:
+        return {"key": "rotate", "title": "Rotate keys", "sub": "", "parts": [
+            {"kind": "status", "icon": "content-loading-symbolic", "title": "Asking…", "desc": ""}]}
+    if isinstance(rot, str):
+        return no_answer("rotate", "Rotate keys", rot)
+    parts = [{"kind": "note", "text": "A controller that was lost or stolen still knows the keys and secrets it saw: "
+                                      "rotate them, one after the other. A machine that is off waits; it gets the new "
+                                      "ones when you continue."}]
+    parts.append(group("SSH keys", [_rotation_row(
+        "SSH keys", "rotate:ssh", rot.get("pending") or [], rot.get("last"), "Every machine gets a new one; nothing restarts",
+        ["Rotate the SSH keys?", "Every machine gets a new SSH key; the old one stops working when the last machine "
+                                "has changed. Nothing restarts.", "Rotate"],
+        "Its old SSH key stops working when the others are done.")],
+        info="Every machine gets a new SSH key and SSH CA; the old ones work until the last machine has changed. A PC "
+             "or NAS you gave the network's SSH key by hand is not reached: it needs the new one."))
+    parts.append(group("Service secrets", [_rotation_row(
+        "Service secrets", "rotate:seed", rot.get("seed_pending") or [], rot.get("seed_last"),
+        "The passwords the apps use among themselves; some apps restart",
+        ["Rotate the service secrets?", "The passwords the apps use among themselves change, and every machine is "
+                                        "updated. Some apps restart for a moment.", "Rotate"],
+        "It takes the new secrets at its next update.")],
+        info="The passwords the apps use among themselves, and those of Pi-hole's and wg-easy's admin pages. Some apps "
+             "restart and may ask you to log in again. Database and admin passwords of Nextcloud, Immich and the like "
+             "stay as they are."))
+    rings = rot.get("rings") or []
+    if rings:
+        parts.append(group("Tang keys", [_rotation_row(
+            r["name"], "rotate:ring:%s" % r["name"], r.get("pending") or [], r.get("last"),
+            "Its Tang server makes new keys; every disk bound to it is bound again",
+            ["Rotate the Tang keys of %s?" % r["name"], "Its Tang server makes new keys, and every disk bound to it is "
+                                                         "bound to them again. Nothing restarts.", "Rotate"],
+            "It unlocks with the old Tang keys until they go, then only with its LUKS password.")
+            for r in rings], info=NBDE_INFO))
+    ca = rot.get("ca")
+    if ca:
+        kinds = dict((k, n) for k, n, _l in CA_KINDS)
+        kind = kinds.get(ca.get("kind") or "", ca.get("kind") or "")
+        if ca.get("under_way"):
+            rows = [row("CA certificate", "Under way since %s: the old and the new CA are trusted" % _day(ca.get("begun")),
+                        menu=[{"label": "Undo…", "line": "The old CA signs again", "do": "rotate:ca:undo",
+                               "ask": ["Undo the CA's rotation?", "The old CA signs again, and the new one is no longer "
+                                                                  "trusted.", "Undo"]}])]
+            if ca.get("waits"):
+                rows.append(row("Finish", "Waits for: %s" % _who_why(ca["waits"]), off=True))
+            else:
+                rows.append(row("Finish", ("Finishes by itself on %s" % ca["finishes_words"]) if ca.get("finishes_words")
+                                else "Only the new CA is trusted from then on",
+                                buttons=[button("Finish now…", "rotate:ca:finish", "suggested",
+                                                ["Finish the CA's rotation now?", "From now on only the new CA is trusted; a "
+                                                 "device with only the old CA certificate no longer reaches the machines.",
+                                                 "Finish"])]))
+            rows.append(row("kiwiCA.pem", "Both CA certificates, for phones and computers where it was imported by hand, "
+                                          "and for linked networks", buttons=[button("Download", "/api/client/ca", "flat")],
+                            where="page"))
+        else:
+            rows = [row("CA certificate", " · ".join(x for x in (kind, ("last rotated %s" % _day(ca.get("last"))) if ca.get("last") else "") if x),
+                        buttons=[button("Rotate…", "rotate:ca", "", ["Rotate the CA?", "Every machine gets a certificate from a "
+                                                                    "new CA; the old one stays trusted until the rotation "
+                                                                    "finishes.", "Rotate"])],
+                        menu=[{"label": "Rotate to %s…" % n, "line": line, "do": "rotate:ca:%s" % k,
+                               "ask": ["Rotate the CA to %s?" % n, "Every machine gets a certificate from a new %s CA; the old "
+                                                                   "one stays trusted until the rotation finishes." % n, "Rotate"]}
+                              for k, n, line in CA_KINDS])]
+        parts.append(group("CA certificate", rows,
+                           info="A new CA beside the old one. Every machine gets a certificate from the new CA at once; "
+                                "machines, desktops and controllers trust both. A day after every machine and desktop trusts "
+                                "the new CA, and the apps that read it at their start have restarted in their maintenance "
+                                "window, the control node finishes: from then on only the new CA is trusted."))
+    masters = rot.get("wireguard") or []
+    if masters:
+        rows = []
+        for w in masters:
+            m, do = w["name"], "rotate:wireguard:%s" % w["name"]
+            if not w.get("begun"):
+                rows.append(row(m, ("Last rotated %s" % _day(w.get("last"))) if w.get("last") else "Its VPN server's key",
+                                buttons=[button("Announce new key…", do, "", [
+                                    "Announce a new WireGuard key for %s?" % m, "Every machine and desktop learns it; "
+                                    "nothing changes until it switches.", "Announce"])]))
+            elif not w.get("switched"):
+                said = ("The switch waits for: %s" % _who_why(w["switch_waits"])) if w.get("switch_waits") else \
+                    ("Switches by itself %son %s" % ("in its maintenance window, " if w.get("window") else "", w["switches_words"])
+                     if w.get("switches_words") else "Announced %s" % _day(w.get("begun")))
+                rows.append(row(m, said, buttons=[button("Switch now…", do + ":switch", "suggested", [
+                    "Switch %s to its new WireGuard key now?" % m, "Its VPN server starts again; machines and desktops lose "
+                    "their tunnel to it for a few minutes and follow by themselves.", "Switch"])],
+                    menu=[{"label": "Cancel…", "line": "The new key is forgotten", "do": do + ":cancel",
+                           "ask": ["Forget the new WireGuard key of %s?" % m, "Nothing has switched yet.", "Forget"]}]))
+            else:
+                back = [{"label": "Back to the old key…", "line": "Machines and desktops go back by themselves",
+                         "do": do + ":back", "ask": ["Put the old WireGuard key on %s again?" % m, "Its VPN server starts "
+                                                     "again; machines and desktops go back by themselves.", "Back"]}]
+                if w.get("waits"):
+                    rows.append(row(m, "Switched; finish waits for: %s" % _who_why(w["waits"]), menu=back))
+                else:
+                    rows.append(row(m, ("Switched; finishes by itself on %s" % w["finishes_words"]) if w.get("finishes_words")
+                                    else "Switched %s" % _day(w.get("switched")),
+                                    buttons=[button("Finish now…", do + ":finish", "suggested", [
+                                        "Finish the rotation of %s's WireGuard key?" % m, "The announcement goes; every "
+                                        "machine and desktop keeps the new key.", "Finish"])], menu=back))
+            if w.get("devices") and w.get("begun"):
+                rows.append(row("Devices of %s to update" % m, "%s: a new WireGuard config each, from its QR code" % _names(w["devices"]),
+                                buttons=[button("Devices", "/devices", "flat")]))
+        parts.append(group("WireGuard keys of the masters", rows,
+                           info="Three steps per master. Announce: every machine and desktop learns its new WireGuard key; "
+                                "nothing changes yet. Switch, in the master's maintenance window once they all have it: its "
+                                "VPN server takes the new key; machines and desktops follow within a few minutes. Finish, a "
+                                "day after they all answer through the new key: the announcement goes. A device with only a "
+                                "WireGuard app does not follow by itself: it needs a new WireGuard config."))
+    if side_page:                   # (the page's own password: Kiwi Server has none)
+        parts.append({"kind": "form", "title": "Control page password", "do": "page-password", "where": "page",
+                      "submit": button("Change password", "page-password"),
+                      "fields": [{"kind": "password", "name": "old", "label": "Current password", "required": True,
+                                  "autocomplete": "current-password"},
+                                 {"kind": "password", "name": "new", "label": "New password (12 characters or more)",
+                                  "required": True, "minlength": 12},
+                                 {"kind": "password", "name": "again", "label": "New password again", "required": True,
+                                  "minlength": 12}]})
+    return {"key": "rotate", "title": "Rotate keys", "sub": "", "parts": parts,
+            "back": {"to": "/controllers", "label": "Controllers"}}
 
 
 # ---- around every place: the sidebar, the main menu, Find ----

@@ -274,8 +274,8 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
   it the one-time LUKS password of its new install media and nothing else, and
   no Tang server is forwarded to it before its first apply.
 - **Rotate a Tang server's keys**: `kiwi-server rotate fleet.yaml ring house`
-  (on the control page: **Controllers**, **Lost controller…**, **Rotate** at the
-  Tang server). The Tang server makes new Tang keys and keeps the old ones
+  (in Kiwi Server and on the control page: a controller's ⋮, **Lost or stolen…**,
+  then **Rotate…** at the Tang server under **Tang keys**). The Tang server makes new Tang keys and keeps the old ones
   hidden, every disk it unlocks is bound again to the new ones, and the old keys
   go only when the last machine has changed. A machine that is off meanwhile is
   unlocked with the old keys; the same command again takes it (`--waive NAME`

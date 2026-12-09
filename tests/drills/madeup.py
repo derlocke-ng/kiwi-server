@@ -482,6 +482,26 @@ def accounts(*argv, user="admin"):
     return {"state": "done"}
 
 
+# Rotate keys (Control.rotation, `rotate NETWORK --porcelain`): nothing under way, or a bit of everything: lime and quince
+# still on the old SSH keys, fig on lime-tang's old keys, a CA rotation waiting for deb2's held restart, crumble's new
+# WireGuard key announced (it switches in its maintenance window), sorbet's switched
+def rotation(busy=False):
+    if not busy:
+        return {"pending": [], "last": "2026-11-20T10:00:00", "seed_pending": [], "seed_last": None,
+                "rings": [{"name": "lime-tang", "pending": [], "under_way": False, "last": None}],
+                "ca": {"under_way": False, "begun": None, "kind": "rsa4096", "last": None},
+                "wireguard": [{"name": "papaya", "begun": None, "switched": None, "last": None, "devices": []}]}
+    return {"pending": ["lime", "quince"], "last": None, "seed_pending": [], "seed_last": None,
+            "rings": [{"name": "lime-tang", "pending": ["fig"], "under_way": True, "last": None}],
+            "ca": {"under_way": True, "begun": "2026-12-09T03:39:00", "kind": "ecdsa-p384", "last": None,
+                   "waits": [{"name": "quince", "why": "accounts restarts in its maintenance window, Sunday from 03:30"}]},
+            "wireguard": [{"name": "papaya", "begun": "2026-12-09T02:39:00", "switched": None, "last": None,
+                           "switches_words": "2026-12-13 03:30", "window": True, "devices": ["annas-pixel"]}]}
+
+
+ROTATION_UNDER_WAY = ["CA certificate", "WireGuard key of papaya"]
+
+
 # Reinstall over the network (GET /api/machines/NAME/netboot, `netboot NETWORK NAME --porcelain`): papaya runs the
 # netboot app at home; lime waits for its reinstall there, medlar's was lost, kumquat (at a friend's) has no netboot node
 def netboot(name, now=None):

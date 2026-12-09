@@ -573,7 +573,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/devices` | the devices on the VPN by name (`devices`), the groups, the group a new one goes into, and `rows`: what the Devices area shows of each device (`name`, `address`, `group`, `master`, the master's `site`, `split`, `places`, `internet`, `own_key`). `rows` never holds a key or a config |
 | `POST /api/devices` | a new device, as the Devices area adds one: `{name, group, split}` gives `{name, config, qr, dns_search}`. `config` holds the device's private key and is shown this once; `dns_search` is the NetworkManager line's domains for a split tunnel |
 | `POST /api/devices` with `public_key` | a new device with the WireGuard key the phone made (`{name, public_key, group, split}`, the public key only, 44 letters and digits ending in `=`): every master in use takes that public key and keeps no private key of it. `config` has an empty `PrivateKey =` line for the phone to fill in, `qr` is empty. The masters take the public key on their running VPN servers, with no restart (docs/design/phone-vpn.md) |
-| `GET /api/devices/{name}` | a device's WireGuard config: `{name, config, split, sum}`. `config` holds its private key; `sum` changes with the config, so Kiwi sees when to fetch it again |
+| `GET /api/devices/{name}` | a device's WireGuard config: `{name, config, split, sum, vpn_next}`. `config` holds its private key; `sum` changes with the config, so Kiwi sees when to fetch it again. `vpn_next`: while a master's WireGuard key is being rotated and the config's peer names it, `[{address, old, new}]` (the master's VPN address and both public keys): when that master stays silent through the tunnel for 150 s, Kiwi takes the other key, as the agents do; `[]` otherwise |
 | `PUT /api/devices/{name}` | `{split}`: a split tunnel (only the network through the device's VPN) or a full tunnel (everything), as *Change* in the Devices area; gives the same as `GET` |
 | `DELETE /api/devices/{name}` | takes a device off the VPN (a lost phone); the master forgets its public key at once |
 | `GET /api/invites` | the controller invites that are out: `{invites: [{id, for, by, made, expires, phone}]}`, never a code; `phone`: a phone's QR code with its one-time VPN key |
@@ -635,11 +635,13 @@ the network from a name typed in, or by asking the addresses of the LAN. Under t
 public name (`public_status_hostname`) the service directory holds only what is open to the
 Internet. Kiwi's user side reads it.
 
-## Lost controller
+## Rotate keys
 
-Remove it (above), then rotate what it knew: on the page and in Kiwi Server,
-**Controllers**, **Lost controller**. On the page each step is a line with its state (never rotated, when
-last, or under way and which machines wait); a click opens it, and a step under way is open.
+Remove a lost or stolen controller (above), then rotate what it knew: on the page and in Kiwi Server,
+**Controllers**, its ⋮, **Lost or stolen…** opens *Rotate keys* (also under Recovery and in Find). Each step
+is a row: what it does, when it was last done, or, while it is under way, which machines still wait (each
+can be skipped in its ⋮) with **Continue…**. Controllers itself shows a *Rotate keys* row only while a
+rotation is under way.
 
 1. **SSH keys.** Every machine gets a new admin SSH key and a new SSH CA. The old
    SSH key keeps working until the last machine has changed, so a machine that is
@@ -659,16 +661,41 @@ last, or under way and which machines wait); a click opens it, and a step under 
 3. **The page's password.** Give the current password and a new one. The old
    one opens nothing any more.
 
+4. **The CA certificate** (to try out). A new CA beside the old one: every
+   machine gets a certificate from it at once, and the machines, desktops and
+   controllers trust both with their next update. A device that has only the old
+   CA certificate still reaches every machine meanwhile. The control node
+   finishes a day after every machine and desktop trusts the new CA and the
+   apps that read it at their start have restarted, in their machine's
+   maintenance window (the row says when; **Finish now** does it at once). Until then the row names who it
+   waits for, and finishing is refused: it would cut them off. **Undo** goes
+   back to the old one. **Rotate…** keeps the kind of key; the row's ⋮ offers the
+   others (browsers take RSA and ECDSA, not Ed25519).
+5. **The WireGuard keys of the masters** (to try out). Per master: **Announce
+   new key** (every machine and desktop learns it, nothing changes). The
+   control node switches in the master's maintenance window once every machine
+   and desktop with a tunnel to it has the key: its VPN server starts again
+   with it, and machines and desktops follow by themselves within a few minutes
+   (their tunnel to it is gone for about 3 to 4 minutes). **Switch now** does it
+   at once. It finishes a day after they all answer through the new key, as the
+   CA does. Devices with only a WireGuard app need their new WireGuard config;
+   the page names them.
+
 ```bash
 kiwi-server rotate ~/kiwi/fleet.yaml          # what can be replaced, and when it last was
 kiwi-server rotate ~/kiwi/fleet.yaml ssh      # new SSH keys on every machine
 kiwi-server rotate ~/kiwi/fleet.yaml seed     # a new seed, every machine applied
+kiwi-server rotate ~/kiwi/fleet.yaml ca --key-type ecdsa-p384   # a new CA beside the old one
+kiwi-server rotate ~/kiwi/fleet.yaml ca --finish                # only the new one from now on
+kiwi-server rotate ~/kiwi/fleet.yaml wireguard sorbet           # announce sorbet's new WireGuard key
+kiwi-server rotate ~/kiwi/fleet.yaml wireguard sorbet --switch  # sorbet takes it now, not in its window
 ```
 
+How the CA and the WireGuard keys are rotated: [design/rotate-ca-vpn.md](design/rotate-ca-vpn.md).
 Not built yet: new database and admin passwords for the apps, new WireGuard
-keys for the machines, the LUKS passwords of the disks, a new
-certificate authority. An SSH key of your own in `admin.ssh_keys` is yours to
-rotate ([design/controllers.md](design/controllers.md)).
+keys for the machines themselves, the LUKS passwords of the disks. An SSH key
+of your own in `admin.ssh_keys` is yours to rotate
+([design/controllers.md](design/controllers.md)).
 
 ## Without a control node: a synced folder
 

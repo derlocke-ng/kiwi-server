@@ -708,12 +708,27 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
                        "case says too.",
                 "how": [_how("Devices", "kiwi-server device remove %s <device>" % f, "/devices", "device")]})
 
+    # a machine of the network taken (recovery audit, 9 Dec 2026: no case said what to do)
+    out.append({"id": "stolen", "title": "A machine was stolen",
+                "by_itself": "Its disk stays closed: it opens only with its Tang servers, which answer at home and, through "
+                             "the master, only the address it last connected from. Away from your network it waits for its "
+                             "LUKS password.",
+                "you": "Switch off automated unlocking for it under NBDE at once, then rotate its Tang servers' keys. Count "
+                       "what it held while it ran as known: the passwords of its apps, a warm standby's way to another "
+                       "machine's data, on a backup server the key of the copy at another place. So rotate the SSH keys and "
+                       "the service secrets too. Then install a new machine under its name: it brings its data back from "
+                       "its backups.",
+                "how": [_how("NBDE", "", "/unlock"),
+                        _how("Rotate keys", "kiwi-server rotate %s ring all\nkiwi-server rotate %s ssh\nkiwi-server rotate %s seed"
+                             % (f, f, f), "/controllers", "rotate")]})
+
     # a computer that manages the network
     out.append({"id": "computer", "title": "A controller was lost or stolen",
                 "by_itself": "Nothing. It can still open the secret store, and it knows what it saw.",
                 "you": "Remove it under Controllers, so it can no longer open the secret store or get anything new. "
                        "Then rotate the SSH keys and the service secrets. If it knew the password "
-                       "of the control page, change that too."
+                       "of the control page, change that too. Not rotated yet: the passwords of the machines' backups and "
+                       "the key of the copy at another place; with them it can still read those backups."
                 + (" The controllers that can open the secret store now: %s." % names(computers) if computers else ""),
                 "how": [_how("Controllers", "kiwi-server secrets remove %s %s" % (f, computers[0] if len(computers) == 1
                                                                                  else "<controller>"), "/controllers"),

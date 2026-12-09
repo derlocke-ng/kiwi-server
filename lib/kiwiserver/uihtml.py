@@ -641,7 +641,7 @@ def draw(parts, ctx):
         elif p["kind"] == "sheet":
             out.append(sheet(p, ctx))
         elif p["kind"] == "banner":          # AdwBanner: a machine's one state on top, with its one next step
-            out.append('<div class="adw-banner %s" role="status"><span>%s</span>%s</div>' % (
+            out.append('<div class="adw-banner" data-level="%s" role="status"><span>%s</span>%s</div>' % (
                 esc(p.get("level") or ""), esc(p["title"]), control(p["button"], ctx, "adw-btn") if p.get("button") else ""))
         elif p["kind"] == "group":
             out.append(group(p, ctx))

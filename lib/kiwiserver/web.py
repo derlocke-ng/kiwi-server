@@ -2319,7 +2319,14 @@ def _cut(name, start, end, keep_start=True):
 
 # (the banner, the incidents and the services that do not answer: the shared Home says them; the page keeps its
 # reload while the machines are being checked)
-TEMPLATES["notices.html"] = ("{% if looking or not looked %}" + _cut("index.html", "{% elif looking or not looked %}", "{% elif bad %}", False)
+# a network restored from a network backup that has not reached the machines yet (Control.restored): said first
+RESTORED_BANNER = ("{% if restored is not none %}<div class=\"banner warn\"><strong>Restored from a network backup.</strong> The machines keep "
+                   "what they run until the restored network is published: a network backup can be older than they are. "
+                   "Check first whether an app was moved or a machine was added since that network backup.<form method=\"post\" "
+                   "action=\"/restored/publish\" onsubmit=\"return confirm('Publish the restored network? Every machine then "
+                   "follows it, as after a change.')\" style=\"margin-top:8px\">{{ tok }}<button class=\"primary\">Publish the "
+                   "restored network</button></form></div>{% endif %}")
+TEMPLATES["notices.html"] = (RESTORED_BANNER + "{% if looking or not looked %}" + _cut("index.html", "{% elif looking or not looked %}", "{% elif bad %}", False)
                              .replace('<div class="banner warn">Checking your machines… this takes a minute.</div>', "")
                              + "{% endif %}" + re.sub(r"\{% for (e in emergencies or \[\]|s in silent) %\}.*?\{% endfor %\}", "",
                                                       _cut("index.html", "{% set heed = ", "{% set todo = "), flags=re.S)
@@ -5838,7 +5845,18 @@ def make_app(control: Control):
                         for h in info.get("hosts") or []]
         if "module_sources" in out:
             out["module_sources"] = [{k: v for k, v in x.items() if k != "path"} for x in out["module_sources"] or []]
+        # a network restored from a network backup that has not reached the machines yet: {at}, as Home's banner says
+        out["restored"] = control.restored()
         return out
+
+    @app.post("/api/restored/publish")
+    @app.post("/api/v1/restored/publish")
+    def api_restored_publish(request: Request):
+        """The restored network reaches the machines (Home's banner's Publish): {published}, false when nothing waited."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return {"published": control.publish_restored(who)}
 
     def step_json(m, busy=None):
         """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
@@ -7111,7 +7129,8 @@ def make_app(control: Control):
         wide = picture(ms, len(devs), 4, (info or {}).get("linked"))
         narrow = picture(ms, len(devs), 1, (info or {}).get("linked"))
         common = dict(machines=ms, tok=tok, gone=control.gone(), leftover=control.leftover_places(), silent=silent, now=time.time(),
-                      emergencies=[], changed=changed, looking=control.looking, looked=st.get("time"), alone=alone())
+                      emergencies=[], changed=changed, looking=control.looking, looked=st.get("time"), alone=alone(),
+                      restored=control.restored())
         slots = {"notices": lambda _p: markupsafe.Markup(env.get_template("notices.html").render(**common)),
                  "next": lambda _p: markupsafe.Markup(env.get_template("steps.html").render(**common)),
                  "picture": lambda p: slot_group(p, '<div class="card pic"><div class="wide">%s</div><div class="narrow">%s</div></div>'
@@ -7331,6 +7350,15 @@ def make_app(control: Control):
             return login_page()
         removed = request.query_params.get("removed") or ""
         return controllers_page(request, removed=removed if re.match(r"^[A-Za-z0-9._-]{1,64}$", removed) else "")
+
+    @app.post("/restored/publish")
+    def restored_publish(request: Request, csrf: str = Form("")):
+        """The restored network reaches the machines (Control.publish_restored): Home's banner's button."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        control.publish_restored(u)
+        return RedirectResponse("/", status_code=303)
 
     @app.get("/controllers/lost")
     def controllers_lost(request: Request):

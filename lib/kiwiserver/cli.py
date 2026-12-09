@@ -7789,6 +7789,28 @@ def certificate_again(fleet, p, tgt):
                   % (p["to"], p["name"], e))
 
 
+GONE_QUIET = 600        # seconds without a report from its agent before a machine may be taken for lost (move --gone)
+
+
+def control_hosts(fleet):
+    """The machines that run the control node (the `control` part)."""
+    return {h.name for h in fleet.hosts.values() if "control" in (h.modules or [])}
+
+
+def forward_to_control(fleet, action, hosts, part):
+    """A move or a switchover as a job on the control node, when this copy belongs to one and this is not it: the
+    control node keeps what it changes, and the machines that keep themselves current follow its copy (recovery
+    audit, 9 Dec 2026: done here, the next pieces took the app away from its new machine again). True when sent
+    there (it exits on failure); False: do it here."""
+    from . import controlsync
+    if os.environ.get("KIWI_CONTROL_HOST") or os.environ.get("KIWI_NO_FORWARD") or not controlsync.remote_of(fleet.dir):
+        return False
+    util.say("the control node does it, and keeps what it changes")
+    if not controlsync.run_api(fleet.dir, os.path.basename(fleet.path), action, list(hosts), None, module=part):
+        sys.exit(1)
+    return True
+
+
 def move_part(args, part, src_name, dst_name):
     """A part to another machine, with its data, its secrets and its name (partmove.py). Without
     --yes: the plan. --gone: the machine it leaves is dead, the part comes from its newest backup
@@ -7799,6 +7821,16 @@ def move_part(args, part, src_name, dst_name):
     gone = bool(getattr(args, "gone", False))
     p = partmove.plan(fleet, roles, ms, part, src_name, dst_name, applied=fleet_state(fleet).get("applied") or {},
                       render=lambda f, h: Renderer(f, roles, out_dir, None, ms).script(h), gone=gone)
+    reports = os.environ.get("KIWI_AGENT_REPORTS") or ""
+    if gone and not p["stops"] and reports:
+        # one SSH try that fails is no proof (a cut between here and there): its agent's last report says more
+        try:
+            ago = time.time() - os.stat(os.path.join(reports, src_name + ".txt")).st_mtime
+        except OSError:
+            ago = None
+        if ago is not None and ago < GONE_QUIET:
+            p["stops"].append("%s's machine agent reported to the control node %d minutes ago: it is not gone. A move "
+                              "without --gone stops %s there and makes one last backup" % (src_name, ago // 60, part))
     if not p["stops"] and src_name in fleet.hosts:
         try:
             remote.run(remote.reach(fleet.hosts[src_name], None), "true")
@@ -7823,6 +7855,8 @@ def move_part(args, part, src_name, dst_name):
             print("\nNothing was changed. With --yes it is done: kiwi-server move %s %s %s %s%s --yes"
                   % (typed_path(fleet.path), part, src_name, dst_name, " --gone" if gone else ""))
             return
+    if forward_to_control(fleet, "move-gone" if gone else "move", [src_name, dst_name], part):
+        return
     src, dst = fleet.hosts[src_name], fleet.hosts[dst_name]
     # rendered as an apply renders it: only then its settings hold what the network adds (20 Nov 2026:
     # resolved alone, a machine with a public name was refused for want of its master)
@@ -8059,6 +8093,8 @@ def cmd_switch(args):
     if not args.yes:
         print("\nNothing was changed. With --yes it is done: kiwi-server switchover %s %s --yes" % (typed_path(fleet.path), part))
         return
+    if src_name not in control_hosts(fleet) and forward_to_control(fleet, "switch", [src_name], part):
+        return                          # (the control node's own machine away: switched from here)
     src, dst = fleet.hosts[src_name], fleet.hosts[dst_name]
     began = time.time()                 # the part is away from here on, until the standby is applied
 

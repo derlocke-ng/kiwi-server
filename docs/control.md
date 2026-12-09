@@ -368,7 +368,14 @@ node is gone: **Restore network…**, above the questions. It asks for five thin
 | Setup code | from `podman logs kn-control`, as for a new network |
 | A new password, twice | 12 characters at least |
 
-The page then opens on Home, logged in, with the machines of the network.
+The page then opens on Home, logged in, with the machines of the network. Nothing of the
+restored network reaches the machines yet: they keep running what they run. A network backup can
+be older than they are, and an app moved since would start again on its old machine, on the data
+left there. Home says so in a banner; once you have checked what changed since that network
+backup, **Publish the restored network** lets the machines follow it, as after any change.
+
+The control node makes a network backup by itself once a day (to `backup.hosts`, or to every
+machine that is set up), beside the one each Apply makes and **Back up the network now**.
 
 A login ends 30 minutes after you last did something on the page (its own
 refreshes do not count), and 12 hours after you logged in whatever you do: a
@@ -573,6 +580,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/devices` | the devices on the VPN by name (`devices`), the groups, the group a new one goes into, and `rows`: what the Devices area shows of each device (`name`, `address`, `group`, `master`, the master's `site`, `split`, `places`, `internet`, `own_key`). `rows` never holds a key or a config |
 | `POST /api/devices` | a new device, as the Devices area adds one: `{name, group, split}` gives `{name, config, qr, dns_search}`. `config` holds the device's private key and is shown this once; `dns_search` is the NetworkManager line's domains for a split tunnel |
 | `POST /api/devices` with `public_key` | a new device with the WireGuard key the phone made (`{name, public_key, group, split}`, the public key only, 44 letters and digits ending in `=`): every master in use takes that public key and keeps no private key of it. `config` has an empty `PrivateKey =` line for the phone to fill in, `qr` is empty. The masters take the public key on their running VPN servers, with no restart (docs/design/phone-vpn.md) |
+| `POST /api/restored/publish` | a network restored from a network backup reaches the machines (Home's banner's **Publish the restored network**): `{published}`, false when nothing waited. `GET /api/machines` carries `restored` (`{at}`, or null) while it waits |
 | `GET /api/devices/{name}` | a device's WireGuard config: `{name, config, split, sum, vpn_next}`. `config` holds its private key; `sum` changes with the config, so Kiwi sees when to fetch it again. `vpn_next`: while a master's WireGuard key is being rotated and the config's peer names it, `[{address, old, new}]` (the master's VPN address and both public keys): when that master stays silent through the tunnel for 150 s, Kiwi takes the other key, as the agents do; `[]` otherwise |
 | `PUT /api/devices/{name}` | `{split}`: a split tunnel (only the network through the device's VPN) or a full tunnel (everything), as *Change* in the Devices area; gives the same as `GET` |
 | `DELETE /api/devices/{name}` | takes a device off the VPN (a lost phone); the master forgets its public key at once |
@@ -694,7 +702,9 @@ kiwi-server rotate ~/kiwi/fleet.yaml wireguard sorbet --switch  # sorbet takes i
 
 How the CA and the WireGuard keys are rotated: [design/rotate-ca-vpn.md](design/rotate-ca-vpn.md).
 Not built yet: new database and admin passwords for the apps, new WireGuard
-keys for the machines themselves, the LUKS passwords of the disks. An SSH key
+keys for the machines themselves, the LUKS passwords of the disks, the passwords
+of the machines' backups and the key of the copy at another place (a lost
+controller or a stolen backup server can still read those backups). An SSH key
 of your own in `admin.ssh_keys` is yours to rotate
 ([design/controllers.md](design/controllers.md)).
 

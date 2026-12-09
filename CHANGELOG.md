@@ -47,6 +47,10 @@
   and Add another; Remove… last in every ⋮, after a line; Machines' bar at the foot when something is ticked; empty
   states that say what to do; Find's kinds *action* and *app*, the desktop states Reporting · Away · Not enrolled;
   long explanations behind the ⓘ.
+- **Lost controller is no longer a group on Controllers** (the owner, 9 Dec 2026: it made the network look as if it
+  would break by itself): a controller's ⋮ has *Lost or stolen…*, and Recovery and Find lead to *Rotate keys* as
+  before; Controllers shows a *Rotate keys* row only while a rotation still waits for machines. The page's switches
+  and dialogs look as Kiwi Server's (26 px switch, AdwAlertDialog's background and heading).
 - **The control page at a phone's width as Kiwi Server at its narrowest** (the UX review's finding 14): under 760 px
   the header bar's first button (and the bottom bar's More) opens the sidebar over the page, with Find, ☰, +, the
   areas, the machines by state and the secret store; menus, a group's ⓘ and the Preferences come up as sheets from the

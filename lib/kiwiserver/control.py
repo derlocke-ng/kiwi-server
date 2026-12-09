@@ -4654,7 +4654,20 @@ class Control:
             return None
         allowed = re.search(r"^\s*AllowedIPs\s*=\s*(.*)$", config, re.M)
         return {"name": name, "config": config, "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1),
-                "sum": hashlib.sha256(config.encode()).hexdigest()[:16]}
+                "sum": hashlib.sha256(config.encode()).hexdigest()[:16], "vpn_next": self.device_vpn_next(config)}
+
+    def device_vpn_next(self, config):
+        """[{address, old, new}]: a master whose WireGuard key is being rotated (docs/design/rotate-ca-vpn.md) and
+        that this config's peer names, by either key: the Kiwi app follows as the agents do, taking the other key
+        when that master stays silent through its tunnel for 150 s. Public keys only; [] when none."""
+        from . import config as configmod, rotate
+        try:
+            under_way = rotate.wireguard_under_way(configmod.Fleet.load(self.fleet_path)).values()
+        except (KiwiError, OSError, ValueError):
+            return []
+        keys = set(re.findall(r"(?m)^\s*PublicKey\s*=\s*(\S+)\s*$", config))
+        return [{"address": e["address"], "old": e["old"], "new": e["new"]} for e in sorted(under_way, key=lambda e: e["address"])
+                if e.get("old") in keys or e.get("new") in keys]
 
     def set_device_split(self, name, split, user="admin"):
         """What goes through a device's VPN, changed: only the network (and the linked networks) or

@@ -553,6 +553,19 @@ class TestWhoARotationWaitsFor(_Rotations):
         self.assertFalse(certs.under_way(rotate.ca_dir(self.f)))
         self.assertEqual(self.waits(), {})                              # no rotation: nothing waits
 
+    def test_a_phones_config_says_the_announced_key(self):
+        """GET /api/devices/NAME's vpn_next: the Kiwi app follows a master's new WireGuard key as the agents do."""
+        import types
+        from kiwiserver import control as controlmod
+        ask = lambda conf: controlmod.Control.device_vpn_next(types.SimpleNamespace(fleet_path=self.f.path), conf)  # noqa: E731
+        conf = "[Interface]\nAddress = 10.9.0.7/32\n[Peer]\nPublicKey = %s\nEndpoint = gate.example:51820\n" % self.old
+        self.assertEqual(ask(conf), [])                                 # nothing announced
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        new = rotate.wireguard_under_way(self.f)["gate"]["new"]
+        self.assertEqual(ask(conf), [{"address": rotate.wireguard_under_way(self.f)["gate"]["address"], "old": self.old, "new": new}])
+        self.assertEqual(ask(conf.replace(self.old, new)), ask(conf))    # (after the switch: the same entry)
+        self.assertEqual(ask(conf.replace(self.old, "someone-else")), [])
+
     def test_after_going_back_the_control_node_does_not_switch_again_by_itself(self):
         from kiwiserver import remote
         rotate.wireguard(self.f, "gate", say=lambda *a: None)

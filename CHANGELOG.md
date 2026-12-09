@@ -37,6 +37,8 @@
     *Back to the old key…*), each with who it waits for. Kiwi Server's is a dialog (`rotate NETWORK --porcelain`:
     the control node's word, else the network's folder); Controllers' *Rotate keys* row also shows a CA or WireGuard
     rotation under way.
+  - `GET /api/devices/{name}` carries `vpn_next` while a master's WireGuard key is being rotated: the Kiwi app follows
+    the switch as the agents do.
   - **Finish waits for everyone.** Finishing is refused while a machine or desktop is behind: a machine agent older
     than agent 2, one that has not reported the new CA or the new key, a standby master not switched; the message
     and the row name them. The agents say what they have in their reports (machine agent 3, Kiwi Agent's agent 20:

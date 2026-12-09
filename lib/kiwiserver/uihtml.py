@@ -858,7 +858,7 @@ dialog.adw-alert::backdrop{background:rgb(0 0 6/32%)}dialog.adw-alert h2{font-si
 dialog.adw-alert p{margin:0 0 6px;overflow-wrap:anywhere}.adw-alert-b{display:flex;gap:12px;margin-top:18px}.adw-alert-b>.adw-btn{flex:1;border-radius:999px;min-height:40px}
 .adw-alert-b .destructive-t{color:var(--adw-destructive)}.adw-alert-b .suggested-t{color:var(--adw-accent)}
 .adw-alert-sw{display:flex;align-items:center;gap:12px;margin:14px 0 0;padding:0 12px;min-height:50px;border-radius:12px;text-align:left;
-background:color-mix(in srgb,currentColor 7%,transparent);cursor:pointer}.adw-alert-sw[hidden]{display:none}.adw-alert-sw>span{flex:1}
+background:var(--adw-card);box-shadow:0 0 0 1px rgb(0 0 6/3%),0 1px 3px 1px rgb(0 0 6/7%),0 2px 6px 2px rgb(0 0 6/3%);cursor:pointer}.adw-alert-sw[hidden]{display:none}.adw-alert-sw>span{flex:1}
 .pop .mi.off{cursor:default;opacity:.55}.pop .mi.off:hover{background:none}
 .adw-note,.adw-empty{margin:0}.adw-note a{color:var(--adw-accent);margin-left:8px}.adw-rt .sel{user-select:text;cursor:text}
 .adw-status{display:flex;flex-direction:column;align-items:center;text-align:center;gap:12px;padding:48px 12px}.adw-status .big{width:128px;height:128px;opacity:.55}

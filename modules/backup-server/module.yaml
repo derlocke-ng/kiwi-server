@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: backup-server
   title: Backup server (restic)
-  version: 1.1.0
+  version: 1.2.0
   description: "Where the backup app of other machines stores its snapshots: restic's REST server behind the reverse proxy at backup.<hostname>. Each backup client reaches only its own repository, and can add to it but not delete."
   category: storage
   node_types: [node]

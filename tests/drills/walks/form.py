@@ -1,10 +1,14 @@
 # Lab walk: a page's form sent back as it is shown, with some fields changed (engine-lab.sh walk FILE PATH
-# [NAME=VALUE...]): as a person changes a few fields and saves. Without NAME=VALUE: the form's field names.
+# [NAME=VALUE... NAME+=VALUE...]): as a person changes a few fields and saves; NAME+=VALUE ticks one more of a list
+# (a machine's modules). Without NAME=VALUE: the form's field names.
 import html.parser
-path, changes = sys.argv[1], dict(a.split("=", 1) for a in sys.argv[2:])
+path = sys.argv[1]
+changes = dict(a.split("=", 1) for a in sys.argv[2:] if "+=" not in a.split("=", 1)[0] + "=")
+more = [a.split("+=", 1) for a in sys.argv[2:] if "+=" in a]
 st, h, body = ask(path, None, cookie)
 action = path.split("?")[0]
-start = body.find('<form method="post" action="%s"' % action)
+m = re.search(r'<form[^>]*\smethod="post"[^>]*\saction="%s"' % re.escape(action), body)   # (the shared look puts a class first)
+start = m.start() if m else -1
 if start < 0:
     print("no form posting to %s on %s" % (action, path)); sys.exit(1)
 form_html = body[start:body.find("</form>", start)]
@@ -65,5 +69,10 @@ for k, v in changes.items():
         next(p for p in f.pairs if p[0] == k)[1] = v
     else:
         f.pairs.append([k, v])
+for k, v in more:
+    if k not in f.names:
+        print("no field %s" % k); sys.exit(1)
+    print("%s: + %r" % (k, v))
+    f.pairs.append([k, v])
 st, h, body = ask(action, [tuple(p) for p in f.pairs], cookie)
 print(st, h.get("location") or re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body))[:400])

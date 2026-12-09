@@ -23127,6 +23127,15 @@ class TestRecovery(Base):
         got = cli.backup_clients_of(f.hosts[server])
         self.assertIn(f.hosts[other].hostname, got)
         self.assertEqual(cli._backup_clients(f.hosts[server]), got)       # the bookkeeping sees it too
+        # and it has its password there, the one its backup app uses (the lab, 9 Dec 2026: named, no password, 401)
+        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+        b = r.script(f.hosts[server])[1]
+        lines = dict(line.split(":", 1) for line in b.files["kn-backup-server/users/htpasswd"][0].splitlines())
+        self.assertEqual(sorted(lines), got)
+        client = r.script(f.hosts[other])[1]
+        env = dict(x.split("=", 1) for x in client.files["kiwi/backup/restic.env"][0].splitlines() if "=" in x)
+        from kiwimodules.resolver import _htpasswd_sha
+        self.assertEqual(lines[f.hosts[other].hostname], _htpasswd_sha(env["RESTIC_REST_PASSWORD"]))
 
     def test_the_local_ai_is_reached_from_the_lan_and_the_vpn_only(self):
         """ai.listen (docs/design/ai.md): kiwi-server fills in the machine's home network and the mesh."""

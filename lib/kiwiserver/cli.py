@@ -313,7 +313,7 @@ def settings_errors(roles, ms, host):
         except KiwiError as e:
             return [str(e)]
     if "backup-server" in (host.modules or []):
-        host.module_settings["backup-server"]["clients"] = backup_clients_of(host)
+        fill_backup_clients(host)
     return stack_errors(ms, host, role)
 
 
@@ -848,7 +848,7 @@ class Renderer:
         if "netboot" in host.modules:
             self.fill_netboot(host)     # its LAN address and its certificate (the installers fetch over HTTPS)
         if "backup-server" in host.modules:
-            host.module_settings["backup-server"]["clients"] = backup_clients_of(host)
+            fill_backup_clients(host)
         if role.node_type != "master" and "reverse-proxy" in host.modules:
             # a VPN group that reaches this node for some services only: refused at its other names
             pages = self._admin.get(host.hostname) or []
@@ -1980,6 +1980,18 @@ def _backup_clients(host):
     if "backup-server" not in _modules_of(host) and "backup-server" not in host.role_settings_raw:
         return []
     return backup_clients_of(host)
+
+
+def fill_backup_clients(host):
+    """A backup server's clients as backup_clients_of says them, each with its password hash (client_hashes, as the
+    module generates them from the seed: backup/server_password) unless the fleet file writes the hashes. The hashes
+    were made from the written list alone before (the lab, 9 Dec 2026: a machine that backs up to a server that does
+    not list it was named but had no password there, 401 at every backup, the 23 Nov fix half done)."""
+    from kiwimodules.resolver import _htpasswd_sha
+    bs = host.module_settings["backup-server"]
+    bs["clients"] = backup_clients_of(host)
+    if not (host.role_settings_raw.get("backup-server") or {}).get("client_hashes"):
+        bs["client_hashes"] = {h: _htpasswd_sha(host.secrets.derive_secret(h, "backup", "server_password")) for h in bs["clients"]}
 
 
 def backup_clients_of(host):

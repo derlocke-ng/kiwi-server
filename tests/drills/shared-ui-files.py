@@ -49,6 +49,10 @@ def made_up_settings(self, host=None):
 controlmod.Control.settings = made_up_settings
 controlmod.Control.own_history = lambda self, name: None                    # (a machine's own journal: not asked here)
 controlmod.Control.federation = lambda self: madeup.partners()      # (Kiwi Server's pictures have the same beside the fleet file)
+# a phone's one QR code as the control node makes it (its place on the VPN wants a master that is set up: none here)
+controlmod.Control.phone_code = lambda self, base_url, name, group, user="admin": {
+    "name": name, "link": "%s/join#K7QX2-M0PD9-RTA4H-PCW3N-B5E8G" % (base_url or "https://control.papaya.example"),
+    "until": int(__import__("time").time()) + 900, "vpn": True}
 controlmod.Control.partner_cas = lambda self: {}
 raw = os.path.join(out, "raw-" + tag)
 tour["main"].__globals__["sys"].argv = [sys.argv[0], raw]

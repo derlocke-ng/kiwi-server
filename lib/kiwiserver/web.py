@@ -99,7 +99,9 @@ LIVE = """<script>(function () {
 # a popup menu (details.pm): placed where its button is (a table's scrolling would cut it off), the others closed,
 # closed by a click outside or Escape; a link to a fold (#rebuild, #remove, #link) opens it
 MENUS_JS = """<script>(function(){
-function place(d){var p=d.querySelector(':scope>.pop'),s=d.querySelector(':scope>summary');if(!p||!s)return;var r=s.getBoundingClientRect();
+var phone=matchMedia('(max-width:760px)');
+function place(d){var p=d.querySelector(':scope>.pop'),s=d.querySelector(':scope>summary');if(!p||!s)return;
+if(phone.matches&&document.querySelector('.adw-shell')){p.style.position=p.style.left=p.style.top=p.style.right='';return}var r=s.getBoundingClientRect();
 p.style.position='fixed';p.style.right='auto';var w=p.offsetWidth,l=d.classList.contains('start')?r.left:r.right-w;
 p.style.left=Math.max(8,Math.min(l,innerWidth-w-8))+'px';var h=p.offsetHeight,t=r.bottom+6;if(t+h>innerHeight-8&&r.top-6-h>8)t=r.top-6-h;p.style.top=t+'px'}
 function all(){document.querySelectorAll('details.pm[open]').forEach(place)}
@@ -375,7 +377,7 @@ button.hb{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;font-s
 {% macro theme() %}<button type="button" class="icon" title="Style" aria-label="Style" onclick="var d=document.documentElement,t=(d.dataset.theme||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'))=='dark'?'light':'dark';d.dataset.theme=t;document.cookie='kiwi_theme='+t+';path=/;max-age=31536000;samesite=strict'">{{ icon("moon") }}</button>{% endmacro %}
 {% macro brand() %}<a class="brand" href="{{ open_frame.home if open_frame else "/" }}">{{ icon("kiwi") }}<span>{% if open_frame %}{{ open_frame.name }}{% else %}Kiwi <small>{{ sh.domain }}</small>{% endif %}</span></a>{% endmacro %}
 {% from "menus.html" import addmenu with context %}
-<div class="shell">{% if not open_frame and sh.side %}{% set sd = sh.side %}<aside class="side adw-side">
+<div class="shell{% if not open_frame and sh.side %} adw-shell{% endif %}">{% if not open_frame and sh.side %}{% set sd = sh.side %}<aside class="side adw-side" id="adw-side" aria-label="Sidebar">
 {#- Kiwi Server's sidebar (kiwiserver.ui.sidebar): its header bar (the main menu, +, the network, Preferences), Find,
     the areas, the machines by their state and the secret store at its foot -#}
 <div class="adw-shb"><details class="pm start" data-menu="main"><summary class="adw-btn flat" title="Menu" aria-label="Menu">{{ icon("open-menu-symbolic") }}</summary>
@@ -395,7 +397,7 @@ title="A machine, an area, an app, a service, a setting, or something to do"></l
 <div class="adw-foot">{% if sd.states %}<div class="adw-states">{% for c in sd.states %}<a href="{{ c.go }}" title="Show {{ "this machine" if c.n == 1 else "these " ~ c.n ~ " machines" }}"><span class="ks-dot {{ c.dot }}"></span><span>{{ c.words }}</span><b>{{ c.n }}</b></a>{% endfor %}</div>{% endif %}
 {% if sd.store %}<div class="adw-store"{% if sd.store.tip %} title="{{ sd.store.tip }}"{% endif %}>{{ icon({"open": "changes-allow-symbolic", "warn": "dialog-warning-symbolic"}.get(sd.store.icon, "changes-prevent-symbolic")) }}<span>{{ sd.store.words }}</span>
 {% if sd.store.icon == "open" %}<form method="post" action="/lock">{{ tok }}<button class="adw-btn flat">{{ sd.store.button.label }}</button></form>{% else %}<a class="adw-btn flat" href="/login">{{ sd.store.button.label }}</a>{% endif %}</div>{% endif %}</div>
-<form id="adw-findpost" method="post" hidden>{{ tok }}</form></aside>""" + uihtml.FIND_JS + """
+<form id="adw-findpost" method="post" hidden>{{ tok }}</form></aside><div class="adw-scrim" data-side></div>""" + uihtml.FIND_JS + uihtml.SIDEBAR_JS + """
 {% else %}<aside class="side">{% if not open_frame %}<div class="brandrow">{{ brand() }}{{ addmenu() }}</div>{% else %}{{ brand() }}{% endif %}
 {{ links(navitems, "nav") }}
 <div class="foot">{% if open_frame %}<div class="row2">{{ theme() }}</div>{% elif sh.total %}<div class="health"><span class="t">Your machines</span>
@@ -411,12 +413,13 @@ title="A machine, an area, an app, a service, a setting, or something to do"></l
     name and one line about it in the middle, its own actions (its ⋮) on the right. A page names it with `bar` (title, sub,
     tip, info, back, to) and its actions in the block `acts`; an area of the menu needs neither: its name comes from the menu -#}
 {% block hb %}{% if hb_on %}<header class="hb">
-<div class="hb-s">{% if hb.back %}<a class="ib" href="{{ hb.back }}" data-back title="{{ hb.to }}" aria-label="Back to {{ hb.to }}" aria-keyshortcuts="Alt+ArrowLeft">{{ icon("go-previous-symbolic" if adw_look() else "back") }}</a>{% endif %}
+<div class="hb-s">{% if nav and not open_frame and shell is defined and shell and shell.side %}<button type="button" class="ib adw-sidebtn" data-side aria-controls="adw-side" aria-expanded="false" title="Show the sidebar" aria-label="Show the sidebar">{{ icon("sidebar-show-symbolic") }}</button>{% endif %}{% if hb.back %}<a class="ib" href="{{ hb.back }}" data-back title="{{ hb.to }}" aria-label="Back to {{ hb.to }}" aria-keyshortcuts="Alt+ArrowLeft">{{ icon("go-previous-symbolic" if adw_look() else "back") }}</a>{% endif %}
 {% if nav and not open_frame and tok %}<form method="post" action="/refresh">{{ tok }}<input type="hidden" name="back" value="{{ here or "/" }}"><button class="ib" title="Check now" aria-label="Check now">{{ icon("view-refresh-symbolic" if adw_look() else "refresh") }}</button></form>{% endif %}</div>
 <div class="hb-t"><div class="hb-h"><h1>{{ hbn.title }}</h1>{% if hb.info %}{{ info(hb.info) }}{% endif %}</div>{% if hb.sub %}<small{% if hb.tip %} title="{{ hb.tip }}"{% endif %}>{{ hb.sub }}</small>{% endif %}</div>
 <div class="hb-e">{% block acts %}{% endblock %}</div></header>{% endif %}{% endblock %}
 <main{% if adw %} class="adw-main"{% endif %}>{% block main %}{% endblock %}</main></div>
-<nav class="bar">{{ links(navitems[:3], "") }}{% if navitems|length > 3 or not open_frame %}<details><summary>{{ icon("more") }}<span>More</span></summary>
+<nav class="bar">{{ links(navitems[:3], "") }}{% if not open_frame and sh.side %}<button type="button" class="adw-sidemore" data-side aria-controls="adw-side" aria-expanded="false">{{ icon("more") }}<span>More</span></button>
+{% elif navitems|length > 3 or not open_frame %}<details><summary>{{ icon("more") }}<span>More</span></summary>
 <div class="sheet">{{ links(navitems[3:], "nav") }}{% if not open_frame %}<form method="post" action="/logout">{{ tok }}<button>Log out</button></form>{% endif %}</div></details>{% endif %}</nav></div>
 {% else %}{{ self.hb() }}<main>{{ self.main() }}</main>{% endif %}{% if live %}""" + LIVE + """{% endif %}""" + MENUS_JS + APP_JS + uihtml.ROW_JS + """{% if adw %}""" + uihtml.ALERT + """{% endif %}</body></html>"""
 
@@ -2079,12 +2082,23 @@ TEMPLATES["addone.html"] = """{% extends "base.html" %}{% set bar = {"title": "A
 The network has no VPN yet: the phone joins as controller on your LAN (Wi-Fi).{% endif %}</p>
 <p class="muted small">It works once, for fifteen minutes. Whoever scans it gets in as {{ made.name }}: do not send it around.
 A QR code you no longer need: <a href="/controllers?show=invites#invites">Revoke it</a>.</p>
+<p class="row" id="kiwi-wait" data-name="{{ made.name }}" hidden><span><span class="dot busy"></span><span>Waiting for {{ made.name }} to scan the QR code…</span></span></p>
 <p class="muted small">{{ aw.ANDROID_VPN }}</p>
 <p><a class="btn primary" id="kiwi-open" href="{{ aw.app_link(made.link) }}">Open in Kiwi app</a>
 <span class="muted small">on the phone itself: the same QR code as a link, which the Kiwi app opens</span></p>
 <details><summary>The same as a link</summary><pre id="pl">{{ made.link }}</pre>
 <button type="button" onclick="navigator.clipboard.writeText(document.getElementById('pl').textContent);this.textContent='Copied'">Copy the link</button></details>
 <div class="actions"><a class="btn primary" href="/devices">Done</a><a class="btn" href="/add">Add another</a></div></div>
+{#- while its invite is out the phone has not scanned it; when it is gone the phone is a controller, or the code ran out
+    or was revoked: the page asks what it lists already (/api/invites, /api/controllers), every 3 seconds, at most 16 minutes -#}
+<script>(function(){var w=document.getElementById('kiwi-wait');if(!w||!window.fetch)return;w.hidden=false;var n=w.dataset.name,
+t=w.querySelector('.dot+span'),d=w.querySelector('.dot'),end=Date.now()+16*60000;function say(x,c){t.textContent=x;d.className='dot '+c}
+function ask(u){return fetch(u,{credentials:'same-origin',headers:{'Accept':'application/json'}}).then(function(r){if(!r.ok)throw r;return r.json()})}
+function look(){ask('/api/invites').then(function(j){if((j.invites||[]).some(function(x){return x['for']==n})){if(Date.now()<end)setTimeout(look,3000);
+else say('This QR code no longer works: it ran out.','warn');return}return ask('/api/controllers').then(function(c){
+if((c.controllers||[]).some(function(x){return x.name==n}))say(n+' joined as controller.','ok');
+else say('This QR code no longer works: it ran out or was revoked.','warn')})}).catch(function(){if(Date.now()<end)setTimeout(look,6000)})}
+setTimeout(look,3000)})()</script>
 {% else %}<div class="card"><h2 style="margin-top:0">{{ made.name }} is ready</h2>
 {{ qr_steps(made.name, qr, made.kind == "phone") }}
 <form method="post" action="/devices/download">{{ tok }}<input type="hidden" name="name" value="{{ made.name }}"><button>Download config ({{ made.name }}.conf)</button></form>

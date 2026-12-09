@@ -814,6 +814,45 @@ class PlacesTest(unittest.TestCase):
         # libadwaita's button measures in the page's CSS: 34 px high, 5 px 10 px, 9 px corners, bold
         self.assertIn("min-height:34px;padding:5px 10px;border:0;border-radius:9px", uihtml.CSS)
 
+    def test_the_page_at_a_phones_width(self):
+        """Under 760 px the page is Kiwi Server at its narrowest (the UX review's finding 14, 8 Dec 2026); what a phone
+        does with it is pictured and checked by tests/drills/phone-width-shots.sh."""
+        class Ctx:
+            tok = ""
+            open_details = False
+
+            @staticmethod
+            def act(do, label=""):
+                return {"post": "/settings"} if do.startswith("settings-") else {"href": do} if do.startswith("/") \
+                    else {"post": "/run", "fields": {"a": do}}
+
+            @staticmethod
+            def slot(name, part):
+                return ""
+        phone = uihtml.CSS.split("@media (max-width:760px){\n.adw-shell .top", 1)[1]
+        for rule in ("aside.adw-side{display:flex;position:fixed", "html.adw-sideopen .adw-scrim", "details.pm>.pop{position:fixed;left:0;right:0;bottom:0",
+                     "dialog.adw-alert{width:100%", ".adw-btn,.adw-shell input,.adw-shell select{min-height:44px}"):
+            self.assertIn(rule, phone)
+        # a table at a phone's width: the columns Kiwi Server leaves out at 760 px go, the others give way, ⋮ is 44 px
+        net = made_up_devices(made_up_net())
+        html = str(uihtml.draw(ui.devices(net)["parts"], Ctx()))
+        narrow = re.search(r"#tbl-devices \.adw-tr\{grid-template-columns:([^}]*)\}[^@]*\.c-group\{display:none\}\}$", html.split("<style>")[1].split("</style>")[0])
+        self.assertEqual(narrow.group(1), "minmax(120px,1fr) minmax(0,230px) minmax(0,150px) 44px")
+        # Machines: Update network… goes into the ⋮ beside it, as in Kiwi Server's narrow window
+        machines = str(uihtml.draw(ui.machines(made_up_net())["parts"], Ctx()))
+        self.assertIn('class="adw-btn adw-wide">Update network…', machines)
+        self.assertIn('<button class="mi adw-narrow" role="menuitem"><span><b>Update network…</b>', machines)
+        self.assertIn('<label class="c-tick"><input type="checkbox" name="host" value="quince"', machines)     # the row's height to tap
+        # Settings: the sections in lists under their headings, a section's page with its back button; a section asked
+        # for by its address (or an error) opens at once
+        sets = made_up_settings(None)
+        html = str(uihtml.draw(sets["parts"], Ctx()))
+        self.assertIn('<div class="adw-sgroup"><a href="?section=', html)
+        self.assertIn('data-sback title="Back to the sections"', html)
+        self.assertIn('<form class="adw-settings" ', html)
+        sets["parts"][-1]["at"] = "base:LAN"
+        self.assertIn('<form class="adw-settings adw-in" ', str(uihtml.draw(sets["parts"], Ctx())))
+
 
 class SharedPageTest(unittest.TestCase):
     """The control page with KIWI_UI=shared: Home, Controllers and a machine from kiwiserver.ui, Find as JSON;
@@ -840,6 +879,11 @@ class SharedPageTest(unittest.TestCase):
         self.assertIn('class="side adw-side"', body)            # Kiwi Server's sidebar: Find, the store at its foot
         self.assertIn('placeholder="Find…  (Ctrl+K)"', body)
         self.assertNotIn('href="/help"><svg', body.split('class="adw-nav"')[1].split("</nav>")[0])   # Help: in the menu
+        # at a phone's width the sidebar opens over the page from the header bar's first button and from More
+        self.assertIn('<div class="shell adw-shell">', body)
+        self.assertIn('class="ib adw-sidebtn" data-side aria-controls="adw-side"', body)
+        self.assertIn('class="adw-sidemore" data-side aria-controls="adw-side"', body)
+        self.assertIn('<div class="adw-scrim" data-side></div>', body)
         # the made-up network's answers to `list` and `status`, as tests/drills/page-tour.py gives them
         import json
         import runpy

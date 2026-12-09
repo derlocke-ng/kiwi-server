@@ -129,6 +129,35 @@ def script(win):
     yield from shot("27-machine-unreachable", win)
 
 
+def narrow(win):
+    """Kiwi Server at its narrowest (KIWI_SHOTS_SIZE=480x844: the window's least width; under 760 px its sidebar is a
+    page of its own and its tables leave out columns), for tests/drills/phone-width-shots.sh: the places the control
+    page is shown at a phone's width beside it."""
+    yield 1200
+    win.open_path(shots["FLEET"], sync=False)
+    waited = 0
+    while (win.polling or not win.live) and waited < 60000:
+        yield 500
+        waited += 500
+    BASE[0] = shots["threading"].active_count()
+    yield from settled()
+    for name, scope in (("01-home", gui.FLEET), ("02-machines", ":machines"), ("03-machine", MACHINE), ("04-settings", "defaults"),
+                        ("05-devices", ":devices"), ("06-controllers", ":controllers"), ("07-access", ":access")):
+        if scope == "defaults":
+            win.open_settings(scope, "base:Machine")
+        else:
+            win.select_scope(scope)
+        if scope == MACHINE:
+            win.host_stack.set_visible_child_name("overview")
+        win.split.set_show_content(True)
+        yield from settled(3000 if scope in (":access", ":controllers") else 1200)
+        yield from shot(name, win)
+    win.split.set_show_content(False)
+    yield 600
+    yield from shot("00-sidebar", win)
+
+
 shots["script"] = script
 shots["main"].__globals__["script"] = script
+shots["main"].__globals__["narrow"] = narrow
 shots["main"]()

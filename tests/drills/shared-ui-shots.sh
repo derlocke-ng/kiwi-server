@@ -53,7 +53,7 @@ for tag in ("page", "page-classic"):
     rows = "".join('<a href="#"%s><span>%s</span><small>%s</small></a>' % (' class="first"' if not i else "", html.escape(h["title"]),
                                                                            html.escape(" · ".join(x for x in (h["kind"], h["where"]) if x)))
                    for i, h in enumerate(found))
-    f = home.replace('<aside class="side adw-side">', '<aside class="side adw-side finding">', 1).replace(
+    f = home.replace('<aside class="side adw-side"', '<aside class="side adw-side finding"', 1).replace(
         '<div class="adw-found" role="listbox" aria-label="Found"></div>', '<div class="adw-found" role="listbox" aria-label="Found">%s</div>' % rows, 1).replace(
         'placeholder="Find…  (Ctrl+K)"', 'placeholder="Find…  (Ctrl+K)" value="back"', 1)
     write(13, "find", f)

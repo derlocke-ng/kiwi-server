@@ -32,6 +32,15 @@ for f in "$in"/[0-9][0-9]-*.html; do
         --headless=new --no-sandbox --disable-gpu --hide-scrollbars --no-first-run --user-data-dir="$prof" \
         --window-size="${size/x/,}" --screenshot="$out/$b.png" "file://$f" >"$prof/log" 2>&1 || { [ -n "${KIWI_SHOTS_DEBUG:-}" ] && tail -n 20 "$prof/log" >&2; true; }
     [ -s "$out/$b.png" ] || { echo "add-shots: no picture of $b" >&2; continue; }
+    if [ -n "${KIWI_SHOTS_DOM:-}" ]; then
+        # what a script in the page says (phone-width-shots.sh) at the picture's size: in a frame of that size, since a
+        # window without a screen is not narrower than 500 px; the page posts its answer up, the frame's page keeps it
+        printf '<!doctype html><body style="margin:0"><iframe src="file://%s" style="width:%spx;height:%spx;border:0"></iframe><pre id="kiwi-said"></pre><script>addEventListener("message",function(e){document.getElementById("kiwi-said").textContent=e.data})</script></body>' \
+            "$f" "${size%x*}" "${size#*x}" >"$prof/frame.html"
+        flatpak run --command=/app/chromium/chrome --filesystem="$in":ro --filesystem="$prof" org.chromium.Chromium \
+            --headless=new --no-sandbox --disable-gpu --hide-scrollbars --no-first-run --user-data-dir="$prof" \
+            --window-size=1280,1000 --virtual-time-budget=4000 --dump-dom "file://$prof/frame.html" >"$out/$b.dom" 2>"$prof/log" || true
+    fi
     python3 - "$out/$b.png" "${KIWI_SHOTS_MIN:-0}" <<'PY'
 import sys
 from PIL import Image

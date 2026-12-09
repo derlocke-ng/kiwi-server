@@ -663,7 +663,8 @@ def machines(net, q="", now=None):
     table = {"kind": "table", "counts": counts, "groups": groups, "empty": empty, "cols": MACHINE_COLS, "hide": HIDE,
              "filter": {"q": t["q"], "placeholder": "Filter: a name, state:unreachable, site:%s, app:dns, role:node"
                                                     % machtable.slug("home" if "home" in t["sites"] or not t["sites"] else t["sites"][0])},
-             "buttons": [dict(button("Update network…", "update-all"),
+             # (narrow: "menu": under 760 px it goes into the ⋮ beside it, first, as Kiwi Server's narrow window has it)
+             "buttons": [dict(button("Update network…", "update-all"), narrow="menu",
                               tip="Every machine to the network's settings and the newest versions of what it runs"),
                          button("Add machine", "add:machine", "suggested")],
              "menu": [{"label": "Render every machine", "line": "Their files, to look at; nothing is applied", "do": "render-all"},
@@ -1197,7 +1198,7 @@ def devices(net, q="", now=None):
         empty = ""
     table = {"kind": "table", "title": "On your VPN", "info": DEVICES_INFO, "counts": counts, "groups": groups, "empty": empty,
              "cols": DEVICE_COLS, "hide": {"medium": (), "narrow": ("group",)}, "mark": "devices",
-             "widths": ("minmax(0,1fr)", "110px", "minmax(0,230px)", "150px", "34px"),
+             "widths": ("minmax(120px,1fr)", "110px", "minmax(0,230px)", "150px", "34px"),
              "filter": {"q": t["q"], "go": "/devices", "label": "Filter the devices",
                         "placeholder": "Filter: a piece of a name, a VPN address, group:NAME, site:NAME"}
              if t["all"] > 8 or t["q"] else None,

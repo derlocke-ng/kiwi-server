@@ -30,10 +30,12 @@ The menu is in groups: Home, Machines and Services; *Access* (Devices, Accounts,
 Access rules, Linked networks); *Safety* (Backups, Recovery, NBDE, Controllers); *More*.
 NBDE (Network-Bound Disk Encryption) means that each machine's disk is bound with Clevis
 to Tang servers on other machines, which unlock it at boot.
-On a computer the menu is at the side, with how the machines are below it; on a phone
-it is a bar at the bottom, with the rest under "More". The page follows the browser's
-light or dark setting, and the moon button switches it (kept in a cookie of that
-browser). Styles, drawings and the network map come from the node itself: nothing is
+On a computer the menu is at the side, with how the machines are below it. On a phone
+(under 760 px, as Kiwi Server's narrowest window) the header bar's first button opens that
+side over the page, with Find and ☰; a bar at the bottom keeps Home, Machines and Services,
+and its "More" opens the side as well. The page follows the browser's
+light or dark setting, and Style under ⚙ switches it (the moon button in the former look;
+kept in a cookie of that browser). Styles, drawings and the network map come from the node itself: nothing is
 fetched from anywhere else, so the page works when the Internet is down.
 
 Each place is drawn from the same definition as Kiwi Server's (see [Kiwi Server](gui.md#one-definition-of-each-place)):

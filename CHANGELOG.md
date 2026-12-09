@@ -16,6 +16,16 @@
   and Add another; Remove… last in every ⋮, after a line; Machines' bar at the foot when something is ticked; empty
   states that say what to do; Find's kinds *action* and *app*, the desktop states Reporting · Away · Not enrolled;
   long explanations behind the ⓘ.
+- **The control page at a phone's width as Kiwi Server at its narrowest** (the UX review's finding 14): under 760 px
+  the header bar's first button (and the bottom bar's More) opens the sidebar over the page, with Find, ☰, +, the
+  areas, the machines by state and the secret store; menus, a group's ⓘ and the Preferences come up as sheets from the
+  foot, a question as a bottom sheet; at least 44 px to tap; tables leave out the columns Kiwi Server leaves out and
+  give way instead of reaching past the screen (Devices' names no longer run into their addresses); *Update network…*
+  goes into the ⋮ beside it, as in Kiwi Server's narrow window; Settings' sections are a list that opens a section,
+  its back button (or the browser's) returns; Save at the foot stays in its place until something was changed; a
+  machine's tabs fit. From 760 to 860 px the sidebar stays beside the page, as in Kiwi Server. Adding a phone as
+  controller says live whether it has scanned its QR code yet. Pictures, and a check that nothing reaches past 390 px:
+  `tests/drills/phone-width-shots.sh`.
 - **Kiwi Server's settings look as the page's** (the owner, 9 Dec 2026): a small info mark instead of the "?", no pencil
   beside a value (it is typed in place), *set here* where a machine sets a value itself, and a Clevis binding's Tang
   servers as switches in sight on both sides.

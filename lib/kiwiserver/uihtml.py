@@ -125,12 +125,13 @@ def menu(entries, ctx, title):
         if a is None:
             continue
         inner = '<span><b>%s</b>%s</span>' % (esc(e["label"]), ('<small>%s</small>' % esc(e["line"])) if e.get("line") else "")
+        mi = "mi adw-narrow" if e.get("narrow") else "mi"         # (an entry only a narrow window has here: a button beside it on a wide one)
         if "href" in a:
-            items.append('<a class="mi" role="menuitem" href="%s"%s>%s</a>' % (
-                esc(a["href"]), ' target="_blank" rel="noopener"' if a["href"].startswith("http") else "", inner))
+            items.append('<a class="%s" role="menuitem" href="%s"%s>%s</a>' % (
+                mi, esc(a["href"]), ' target="_blank" rel="noopener"' if a["href"].startswith("http") else "", inner))
         else:                           # (inside a form of setting rows its form goes after that one: posted())
             items.append(posted(a, asks(None if a.get("confirm") else e.get("ask"), a.get("confirm") or "", e["label"]),
-                                '<button class="mi" role="menuitem">%s</button>' % inner, ctx, "mf"))
+                                '<button class="%s" role="menuitem">%s</button>' % (mi, inner), ctx, "mf adw-narrow" if e.get("narrow") else "mf"))
     items = ui.no_stray_lines(items, "<hr>")
     if not items:
         return ""
@@ -282,9 +283,11 @@ def table(p, ctx):
         esc(c["level"]), " on" if c["on"] else "", esc((ctx.act(c["go"]) or {}).get("href") or c["go"]), esc(c["tip"]),
         ' aria-pressed="true"' if c["on"] else "", esc(c["label"])) for c in p["counts"])
     f = p["filter"]
-    buttons = "".join(control(dict(b), ctx).replace("<a ", '<a title="%s" ' % esc(b["tip"]), 1) if b.get("tip") else control(b, ctx)
-                      for b in p["buttons"])
-    more = menu(_menu_entries(p["menu"], ctx), ctx, "For every machine")
+    buttons = "".join(control(dict(b), ctx, "adw-btn adw-wide" if b.get("narrow") == "menu" else "adw-btn").replace(
+        "<a ", '<a title="%s" ' % esc(b["tip"]), 1) if b.get("tip") else control(b, ctx) for b in p["buttons"])
+    narrow = [{"label": b["label"], "line": b.get("tip") or "", "do": b["do"], "narrow": True}
+              for b in p["buttons"] if b.get("narrow") == "menu"]
+    more = menu(_menu_entries(narrow + p["menu"], ctx), ctx, "For every machine")
     line = ('<div class="adw-mline"><form class="adw-filter" method="get" action="/machines" role="search">%s<input type="search" '
             'name="q" value="%s" placeholder="%s" aria-label="Filter the machines"%s></form>%s%s</div>' % (
                 theme_icon("system-search-symbolic"), esc(f["q"]), esc(f["placeholder"]), " autofocus" if f["q"] else "", buttons, more))
@@ -306,7 +309,7 @@ def table(p, ctx):
             for i, (w, lv) in enumerate(g["counts"]))
         ticks = bool(g["machines"] or g["desktops"])
         head = '<div class="adw-tr adw-thead">%s</div>' % "".join(
-            ('<span class="c-tick"><input type="checkbox" aria-label="Tick all of %s"%s onclick="mtall(this)"></span>' % (
+            ('<label class="c-tick"><input type="checkbox" aria-label="Tick all of %s"%s onclick="mtall(this)"></label>' % (
                 esc(g["title"]), "" if ticks else " disabled")) if k == "tick" else
             '<span class="c-%s"%s>%s</span>' % (k, (' title="%s"' % esc(tip)) if tip else "", esc(h)) for k, h, tip in p["cols"])
         rows = []
@@ -318,7 +321,7 @@ def table(p, ctx):
                 esc(a.get("href") or "#"), esc(r["name"]), ('<span class="caption dim">%s</span>' % esc(" · ".join(r["tags"]))) if r["tags"] else "",
                 esc(r["sub"]))
             words, level, tip = r["state"]
-            cells = ['<span class="c-tick">%s</span>' % tick, who,
+            cells = ['<label class="c-tick">%s</label>' % tick, who,
                      '<span class="c-state"><span class="ks-pill %s"%s>%s</span></span>' % (esc(level), (' title="%s"' % esc(tip)) if tip else "", esc(words))]
             if r.get("desk"):
                 cells += ['<span class="c-parts caption"%s>%s</span>' % ((' title="%s"' % esc(r["system"][1])) if r["system"][1] else "", esc(r["system"][0])),
@@ -407,13 +410,23 @@ def grid(p, ctx):
         out.append('<p class="caption dim adw-empty">%s</p>' % esc(p["empty"]))
     widths = list(p.get("widths") or [])
 
-    def template(hidden):
-        return " ".join(w for (k, _h, _t), w in zip(cols, widths) if k not in hidden)
+    def template(hidden, phone=False):
+        return " ".join(fits(k, w) if phone else w for (k, _h, _t), w in zip(cols, widths) if k not in hidden)
+
+    def fits(key, width):
+        """A column at a phone's width: the name keeps its least width, ⋮ is 44 px to tap, every other column gives way
+        rather than pushing the row past the screen (Kiwi Server's window is never narrower than 480 px)."""
+        if key == "name":
+            return width if re.match(r"minmax\(\d+px", width) and not width.startswith("minmax(0") else "minmax(96px,1fr)"
+        if key in ("menu", "tick"):
+            return "44px"
+        m = re.match(r"(?:minmax\(\w+,\s*)?(\d+px)\)?$", width)
+        return "minmax(0,%s)" % m.group(1) if m else width
     medium, narrow = p.get("hide", {}).get("medium") or (), p.get("hide", {}).get("narrow") or ()
     style = ("#%s .adw-tr{grid-template-columns:%s}@media (max-width:1150px){#%s .adw-tr{grid-template-columns:%s}%s}"
              "@media (max-width:760px){#%s .adw-tr{grid-template-columns:%s}%s}" % (
                  ident, template(()), ident, template(medium), "".join("#%s .c-%s{display:none}" % (ident, k) for k in medium),
-                 ident, template(narrow), "".join("#%s .c-%s{display:none}" % (ident, k) for k in narrow)))
+                 ident, template(narrow, True), "".join("#%s .c-%s{display:none}" % (ident, k) for k in narrow)))
     return '<section class="adw-group adw-grid" id="%s">%s<style>%s</style></section>' % (ident, "".join(out), style)
 
 
@@ -537,18 +550,28 @@ def apps(p, ctx):
     return "".join(out)
 
 
-SETTINGS_JS = """<script>function ksSec(k,push){var f=document.querySelector('.adw-settings');if(!f)return;var on=null;
+# (at a phone's width the sections are a list of their own: one opens its page, whose back button, or the browser's,
+# returns to the list; a page that was asked for by its address or by an error opens at once)
+SETTINGS_JS = """<script>var ksPhone=matchMedia('(max-width:760px)');
+function ksSec(k,push){var f=document.querySelector('.adw-settings');if(!f)return;var on=null;
 f.querySelectorAll('.adw-spage').forEach(function(x){var it=x.dataset.sec==k;x.hidden=!it;if(it)on=x});
-f.querySelectorAll('.adw-snav a[data-sec]').forEach(function(a){a.classList.toggle('on',a.dataset.sec==k)});
+f.querySelectorAll('.adw-snav a[data-sec]').forEach(function(a){a.classList.toggle('on',a.dataset.sec==k);
+if(a.dataset.sec==k){var t=document.getElementById('adw-stitle');if(t)t.textContent=a.textContent}});
 if(on&&push){var u=new URL(location);u.searchParams.set('section',k);u.hash='';history.replaceState(null,'',u)}return on}
+function ksIn(on){var f=document.querySelector('.adw-settings');if(f)f.classList.toggle('adw-in',on)}
 document.querySelectorAll('.adw-snav a[data-sec]').forEach(function(a){a.addEventListener('click',function(e){
-if(ksSec(a.dataset.sec,1)){e.preventDefault();window.scrollTo(0,0)}})});
+var k=a.dataset.sec;if(!ksSec(k,!ksPhone.matches))return;e.preventDefault();
+if(ksPhone.matches){ksIn(true);var u=new URL(location);u.searchParams.set('section',k);u.hash='';history.pushState({ksin:1},'',u)}window.scrollTo(0,0)})});
+document.querySelectorAll('[data-sback]').forEach(function(a){a.addEventListener('click',function(e){e.preventDefault();
+if(history.state&&history.state.ksin){history.back();return}ksIn(false);var u=new URL(location);u.searchParams.delete('section');
+history.replaceState(null,'',u);window.scrollTo(0,0)})});
+addEventListener('popstate',function(){var k=new URL(location).searchParams.get('section');ksIn(!!k);if(k)ksSec(k)});
 function ksAppFind(e){var w=e.value.toLowerCase().split(/\\s+/).filter(Boolean);document.querySelectorAll('.adw-cat').forEach(function(g){var any=0;
 g.querySelectorAll('[data-find]').forEach(function(r){var fit=w.every(function(x){return r.dataset.find.indexOf(x)>=0});r.hidden=!fit;any=any||fit});g.hidden=!any})}
 document.querySelectorAll('input[data-module]').forEach(function(c){c.addEventListener('change',function(){
 var a=document.querySelector('.adw-snav a[data-sec="mod:'+c.dataset.module+'"]');if(a)a.hidden=!c.checked})});
 (function(){var h=location.hash.slice(1),e=h&&document.getElementById(h);if(!e)return;var pg=e.closest('.adw-spage');
-if(pg)ksSec(pg.dataset.sec);e.querySelectorAll('details').forEach(function(d){d.open=true});if(e.tagName=='DETAILS')e.open=true;
+if(pg){ksSec(pg.dataset.sec);ksIn(true)}e.querySelectorAll('details').forEach(function(d){d.open=true});if(e.tagName=='DETAILS')e.open=true;
 var d=e.closest('details');if(d)d.open=true;e.scrollIntoView();e.classList.add('adw-hit')})()</script>"""
 
 
@@ -564,10 +587,12 @@ def pages(p, ctx):
     def inside():
         for it in p["items"]:
             if it.get("heading"):
-                nav.append('<h3 class="adw-shead caption-heading dim">%s</h3>' % esc(it["heading"]))
+                nav.append(['<h3 class="adw-shead caption-heading dim">%s</h3>' % esc(it["heading"])])
                 continue
             k = it["key"]
-            nav.append('<a href="?section=%s" data-sec="%s"%s%s%s>%s</a>' % (
+            if not nav:
+                nav.append([""])
+            nav[-1].append('<a href="?section=%s" data-sec="%s"%s%s%s>%s</a>' % (
                 esc(k), esc(k), ' class="on"' if k == first else "", " hidden" if it.get("off") else "",
                 (' title="%s"' % esc(it["tip"])) if it.get("tip") else "", esc(it["title"])))
             inner = []
@@ -575,7 +600,12 @@ def pages(p, ctx):
                 inner.append(apps(part, ctx) if part["kind"] == "apps" else str(draw([part], ctx)))
             body.append('<div class="adw-spage adw-col" id="s-%s" data-sec="%s"%s>%s</div>' % (
                 esc(k.replace(":", "-")), esc(k), "" if k == first else " hidden", "".join(inner)))
-        return '<nav class="adw-snav">%s%s</nav><div class="adw-spages">%s</div>' % ("".join(nav), only, "".join(body))
+        title = next((it["title"] for it in p["items"] if it.get("key") == first), "")
+        back = ('<div class="adw-sback"><a class="adw-btn flat circular" href="?" data-sback title="Back to the sections" '
+                'aria-label="Back to the sections">%s</a><h2 class="heading" id="adw-stitle">%s</h2></div>' % (
+                    theme_icon("go-previous-symbolic"), esc(title)))
+        groups = "".join('%s<div class="adw-sgroup">%s</div>' % (g[0], "".join(g[1:])) for g in nav if len(g) > 1)
+        return '<nav class="adw-snav">%s%s</nav><div class="adw-spages">%s%s</div>' % (groups, only, back, "".join(body))
     only = ""
     if p.get("only"):
         a = ctx.act(p["only"]["do"], p["only"]["label"])
@@ -583,7 +613,7 @@ def pages(p, ctx):
             only = '<a class="adw-only%s" href="%s">%s<span>%s</span></a>' % (
                 " on" if p["only"]["on"] else "", esc(a["href"]), '<span class="adw-tick"></span>', esc(p["only"]["label"]))
     said = ('<p class="adw-said dim">%s</p>' % esc(p["said"])) if p.get("said") else ""
-    made = form_of(p, ctx, inside, "adw-settings", bool(p.get("only")))
+    made = form_of(p, ctx, inside, "adw-settings adw-in" if p.get("at") else "adw-settings", bool(p.get("only")))
     return (said + made + SETTINGS_JS) if made else ""
 
 
@@ -908,9 +938,59 @@ input.adw-sw:checked{background:var(--adw-accent-bg)}input.adw-sw:checked::after
 .adw-check{display:flex;gap:6px;align-items:center;font-size:.85em;white-space:nowrap}.adw-search{width:100%;box-sizing:border-box;margin-top:8px}
 .adw-cat[hidden],.adw-cat [hidden]{display:none}.adw-hit{outline:2px solid var(--adw-accent);outline-offset:2px;border-radius:12px}
 .adw-set .mono{font-family:monospace}.adw-said{margin:0 0 12px}
-@media (max-width:860px){.adw-settings{grid-template-columns:minmax(0,1fr)}.adw-snav{position:static;flex-direction:row;flex-wrap:wrap;border-right:0;
-padding:0 0 10px;border-bottom:1px solid var(--adw-shade);margin-bottom:12px}.adw-shead{width:100%;margin:6px 4px 0}.adw-only{width:100%}
-.adw-sbar{bottom:calc(60px + env(safe-area-inset-bottom,0px));padding:8px 0}.adw-sbar>span{display:none}}
+.adw-sgroup{display:contents}.adw-sback,.adw-sidebtn,.adw-scrim,.adw-narrow{display:none}.c-tick{margin:0;display:flex;align-items:center;font-weight:400}
+/* from 760 to 860 px Kiwi Server's sidebar still stands beside the page (the page's own narrow frame stays the classic look's) */
+@media (min-width:761px) and (max-width:860px){.shell.adw-shell{display:grid}.adw-shell>aside.adw-side{display:flex}.adw-shell .top,.adw-shell .bar{display:none}
+.adw-settings{grid-template-columns:170px minmax(0,1fr);gap:0 16px}}
+/* a machine's tabs as Kiwi Server's narrow view switcher (its icon above its name) where the page's column is narrow */
+@media (max-width:860px){.adw-shell .adw-vs{gap:0;margin:6px 0 0}.adw-shell .adw-vs a{flex:1 1 0;min-width:0;flex-direction:column;gap:2px;padding:4px 2px;
+min-height:52px;font-size:.78em}.adw-vs a span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.adw-vs .ico{width:18px;height:18px}}
+/* A phone's width: the page as Kiwi Server at its narrowest (under 760 px). The header bar alone on top, its first button
+   (and the bottom bar's More) the sidebar over the page, with Find, ☰, +, the areas, the machines by state and the store;
+   menus, a group's ⓘ and the Preferences as sheets from the foot, a question as a bottom sheet; at least 44 px to tap;
+   tables leave out Kiwi Server's columns and give way rather than reach past the screen; Settings' sections a list that
+   opens a section (back returns to it); Save at the foot only once something was changed. */
+@media (max-width:760px){
+.adw-shell .top,.adw-shell .adw-wide{display:none}.adw-shell .pop .adw-narrow{display:flex}.adw-shell .pop form.adw-narrow{display:block}
+.adw-shell>aside.adw-side{display:flex;position:fixed;top:0;bottom:0;left:0;z-index:40;width:min(340px,88vw);height:auto;transform:translateX(-100%);
+visibility:hidden;transition:transform .2s ease,visibility 0s linear .2s;box-shadow:0 0 0 1px rgb(0 0 6/7%),0 4px 24px rgb(0 0 6/24%);overscroll-behavior:contain}
+html.adw-sideopen .adw-shell>aside.adw-side{transform:none;visibility:visible;transition:transform .2s ease}
+html.adw-sideopen .adw-scrim{display:block;position:fixed;inset:0;z-index:39;background:rgb(0 0 6/32%)}html.adw-sideopen{overflow:hidden}
+.adw-shell .adw-sidebtn{display:inline-flex}
+.adw-shell header.hb{grid-template-columns:auto minmax(0,1fr) auto;gap:4px;padding:4px 6px;min-height:52px}
+.adw-shell header.hb .ib,.adw-shell header.hb details.pm>summary{width:44px;height:44px}
+.adw-shell main.adw-main{padding:18px 12px calc(84px + env(safe-area-inset-bottom,0px))}
+.adw-shell .bar>a{min-height:44px}.adw-shell .bar>.adw-sidemore{display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 2px;min-height:44px;
+border-radius:8px;background:none;color:var(--muted);font:inherit;font-size:.74rem;font-weight:400}.adw-shell .bar .ico{width:22px;height:22px}
+.adw-shell .adw-shb{min-height:52px}.adw-shell .adw-shb details.pm>summary,.adw-shell .adw-shb .adw-btn{width:44px;height:44px}
+.adw-shell .adw-nav .nav{min-height:44px}.adw-shell .adw-foot{position:static}.adw-shell .adw-states a{min-height:44px;font-size:inherit}
+.adw-shell details.pm>.pop{position:fixed;left:0;right:0;bottom:0;top:auto;z-index:50;width:auto;min-width:0;max-width:none;max-height:75vh;overflow:auto;
+border:0;border-radius:12px 12px 0 0;padding:8px 8px calc(8px + env(safe-area-inset-bottom,0px));box-shadow:0 -4px 24px rgb(0 0 6/24%)}
+.adw-shell details.pm[open]>summary::before{content:"";position:fixed;inset:0;z-index:49;background:rgb(0 0 6/32%);cursor:default}
+.adw-shell .pop .mi{min-height:48px;white-space:normal}
+dialog.adw-alert{width:100%;max-width:100%;margin:auto 0 0;border-radius:13px 13px 0 0;padding:24px 18px calc(18px + env(safe-area-inset-bottom,0px))}
+dialog.adw-alert .adw-alert-b>.adw-btn{min-height:48px}
+.adw-shell button,.adw-shell .btn,.adw-shell .adw-btn,.adw-shell input,.adw-shell select{min-height:44px}
+.adw-shell input[type=checkbox],.adw-shell input[type=radio]{min-height:0}.adw-shell .adw-entry input{min-height:26px}.adw-shell .adw-switch{min-height:26px}
+.adw-shell .adw-btn.circular,.adw-shell details.pm>summary,.adw-shell details.adw-help>summary{width:44px;min-width:44px;height:44px;min-height:44px}
+.adw-shell .adw-hs>details.adw-help{height:44px}.adw-shell main details:not(.pm)>summary{min-height:44px}.adw-shell main details:not(.pm)>summary:not([class]){padding:11px 0}.adw-switch::before{content:"";position:absolute;inset:-9px -2px}
+.adw-counts{gap:6px 8px;padding:0}
+.adw-tr{grid-template-columns:44px minmax(96px,1fr) minmax(0,112px) minmax(0,72px);column-gap:8px;padding:7px 8px;min-height:48px}
+.adw-shell .adw-tr.adw-thead{min-height:44px}.adw-tr>.c-tick{align-self:stretch;margin:-7px 0 -7px -8px;padding-left:8px;justify-content:center}
+.c-tick input{margin:0;width:20px;height:20px}.adw-tr .ks-pill{max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
+.adw-shell .adw-mbar{bottom:calc(60px + env(safe-area-inset-bottom,0px))}
+.adw-settings{display:block}.adw-settings>.adw-snav{position:static;display:flex;flex-direction:column;gap:0;padding:0;border:0;margin:0}
+.adw-sgroup{display:flex;flex-direction:column;margin:0 0 24px;background:var(--adw-card);border-radius:12px;overflow:hidden;
+box-shadow:0 0 0 1px rgb(0 0 6/3%),0 1px 3px 1px rgb(0 0 6/7%),0 2px 6px 2px rgb(0 0 6/3%)}.adw-sgroup:not(:has(>a:not([hidden]))){display:none}
+.adw-snav .adw-sgroup>a{display:flex;align-items:center;gap:6px;min-height:50px;padding:0 14px;border-radius:0;white-space:normal}
+.adw-snav .adw-sgroup>a::after{content:"";flex:none;width:7px;height:7px;margin:0 4px 0 auto;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(-45deg);opacity:.55}
+.adw-snav .adw-sgroup>a.on{background:none;font-weight:400}.adw-sgroup>a~a{border-top:1px solid var(--adw-shade)}
+.adw-snav .adw-shead{margin:0 2px 10px;font-size:.8em}.adw-snav .adw-only{margin:0;padding:8px 4px;min-height:44px;border:0}
+.adw-settings>.adw-spages,.adw-settings.adw-in>.adw-snav{display:none}.adw-settings.adw-in>.adw-spages{display:block}
+.adw-sback{display:flex;align-items:center;gap:6px;margin:-8px 0 14px -6px}
+.adw-sbar{position:static;padding:12px 0 0;margin-top:18px;border-top:0;background:none}.adw-sbar>span{display:none}.adw-sbar>.adw-btn{flex:1}
+.adw-settings:not(.adw-in):not(.adw-dirty)>.adw-sbar{display:none}
+.adw-dirty>.adw-sbar{position:sticky;bottom:calc(60px + env(safe-area-inset-bottom,0px));padding:8px 0;border-top:1px solid var(--adw-shade);background:var(--adw-bg)}}
 """
 
 # Find (Ctrl+K) in the sidebar as Kiwi Server's: what is typed is asked of /find (kiwiserver.ui.find, the same code
@@ -933,7 +1013,17 @@ s.classList.add('finding')})}
 i.addEventListener('input',function(){clearTimeout(t);t=setTimeout(function(){show(i.value)},120)});
 i.addEventListener('keydown',function(e){if(e.key=='Enter'){e.preventDefault();var a=o.querySelector('a');if(a){i.value='';s.classList.remove('finding');go(a)}}
 else if(e.key=='Escape'){i.value='';show('')}});
-document.addEventListener('keydown',function(e){if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&(e.key=='k'||e.key=='K')){e.preventDefault();i.focus();i.select()}})})()</script>"""
+document.addEventListener('keydown',function(e){if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&(e.key=='k'||e.key=='K')){e.preventDefault();
+if(window.adwSide&&matchMedia('(max-width:760px)').matches)adwSide(true);i.focus();i.select()}})})()</script>"""
+
+# At a phone's width the sidebar is a page over the page (Kiwi Server's under 760 px is a page of its own): the header
+# bar's first button and the bottom bar's More open it, the shade beside it, Escape or a wider window close it.
+SIDEBAR_JS = """<script>(function(){var h=document.documentElement,s=document.getElementById('adw-side');if(!s)return;
+function set(on){h.classList.toggle('adw-sideopen',on);document.querySelectorAll('[data-side][aria-controls]').forEach(function(b){b.setAttribute('aria-expanded',on?'true':'false')})}
+window.adwSide=function(on){set(on===undefined?!h.classList.contains('adw-sideopen'):!!on)};
+document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('[data-side]');if(!b)return;e.preventDefault();adwSide(b.classList.contains('adw-scrim')?false:undefined)});
+document.addEventListener('keydown',function(e){if(e.key=='Escape'&&h.classList.contains('adw-sideopen')&&!document.querySelector('details.pm[open]')&&!s.classList.contains('finding'))set(false)});
+var wide=matchMedia('(min-width:761px)');(wide.addEventListener?wide.addEventListener('change',function(m){if(m.matches)set(false)}):0)})()</script>"""
 
 # The page's alert dialog, as Kiwi Server's AdwAlertDialog (the UX review of 8 Dec 2026: the page asked with the
 # browser's OK/Cancel): a form or a button with data-ask shows it first, its heading, its body, Cancel and the verb
@@ -954,8 +1044,10 @@ if(b.dataset.asked){delete b.dataset.asked;return}e.preventDefault();e.stopPropa
 # a row with somewhere to go opens it at a click anywhere on it (not on its own buttons): an AdwActionRow's activation;
 # a column as wide as Kiwi Server's AdwClamp gives it (1040 px at most, tightening from 760 px)
 ROW_JS = """<script>(function(){document.addEventListener('click',function(e){var r=e.target.closest&&e.target.closest('.adw-row[data-go],.adw-tr[data-go]');
-if(!r||e.target.closest('a,button,summary,form,details,input,select,textarea'))return;var g=r.dataset.go;
+if(!r||e.target.closest('a,button,summary,form,details,input,select,textarea,label'))return;var g=r.dataset.go;
 if(g=='button'){var b=r.querySelector('.adw-rs button,.adw-rs a');if(b)b.click()}else if(/^https?:/.test(g))window.open(g,'_blank','noopener');else location.href=g});
 function clamp(){var m=document.querySelector('main.adw-main');if(!m)return;var w=m.clientWidth,lo=760,hi=1040,up=lo+3*(hi-lo),c;
 if(w<=lo)c=w;else if(w>=up)c=hi;else{var p=(w-lo)/(up-lo);c=lo+(hi-lo)*(1-Math.pow(1-p,3))}m.style.setProperty('--clamp',Math.round(c-28)+'px')}
-clamp();addEventListener('resize',clamp)})()</script>"""
+clamp();addEventListener('resize',clamp);
+function dirty(e){var f=e.target.form;if(f&&f.querySelector(':scope>.adw-sbar'))f.classList.add('adw-dirty')}
+document.addEventListener('input',dirty);document.addEventListener('change',dirty)})()</script>"""

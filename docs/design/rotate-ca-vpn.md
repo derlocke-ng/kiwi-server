@@ -115,12 +115,29 @@ The command line: `kiwi-server rotate NETWORK ca [--key-type KIND] [--finish | -
 ## Open
 
 - The control node does not yet finish by itself when every machine and desktop has the new CA
-  or answers through the new key: a person presses *Finish*.
+  or answers through the new key: a person presses *Finish*. Nor does *Finish* refuse while a
+  machine still holds its nginx restart, or runs a machine agent from before agent 2, which never
+  updates itself through its pieces (the lab's `ctl` did; one apply fixed it). Such an agent
+  would be cut off by *Finish*.
+- A certificate that changes restarts nginx (kiwi-stack), and the restart waits for the
+  maintenance window. [engine.md](engine.md) says a certificate applies at once.
 - Kiwi Server (the desktop app) has no rows for these yet; the control page has.
 - The Kiwi app and linked networks, as in the table above.
 
 ## Tried
 
 On 9 December 2026, on the made-up network of `tests/drills/engine-lab.sh` (masters `gate` and
-`gateb`, control node `ctl`, node `deb2`, desktop `desk1`), with `tests/drills/rotate-lab.sh`.
-The results are in the pull request that brought this page.
+`gateb`, control node `ctl`, nodes `deb2`, `core1` and `arm1`, desktop `desk1`), with
+`tests/drills/rotate-lab.sh`:
+
+- **The CA**, from RSA-4096 to ECDSA P-384. While under way, every machine's web address
+  verified with only the new CA trusted and with only the old one (through the cross
+  certificate); every machine and `desk1` trusted both, and every agent kept reporting. After
+  *Finish*, only the new CA verified, the old one alone failed everywhere, and every agent still
+  reported. Each machine showed its new certificate only after *Now* (see above). Linked networks:
+  not tried, the lab has none.
+- **`gate`'s WireGuard key**, switched while the machines and `desk1` had only the announcement:
+  `ctl` and `deb2` (kernel WireGuard), `core1` and `arm1` (the vpn-client container) and `desk1`
+  (NetworkManager) took the new key themselves; their tunnels to `gate` answered again after
+  202 to 212 seconds. *Back to the old key* brought them back the same way (240 seconds), a second
+  switch forward again (227 seconds). Devices with only a WireGuard app: not tried with a device.

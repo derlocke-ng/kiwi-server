@@ -11,7 +11,8 @@ or changed.
 
 The control image has what the page needs (FastAPI, uvicorn, age). Then open
 http://127.0.0.1:8741: the password is printed. `-e KIWI_PREVIEW_TWO=1` (or `=failover`) gives
-the network a second master in use (madeup.py).
+the network a second master in use (madeup.py); `-e KIWI_PREVIEW_ROTATE=1` a rotation of the CA and of a
+master's WireGuard key under way (Controllers, Lost controller).
 """
 import json
 import os
@@ -70,6 +71,18 @@ def main():
     away = os.path.join(case.c.reports_dir, "clients", "laptop.txt")
     os.utime(away, (time.time() - 3 * 86400,) * 2)
     util.write_text(os.path.join(case.c.reports_dir, machine + ".txt"), "now=1\nbox=%s\n" % box, 0o600)
+    if os.environ.get("KIWI_PREVIEW_ROTATE"):
+        # Controllers, Lost controller (docs/design/rotate-ca-vpn.md): a rotation of the CA under way, one master's new
+        # WireGuard key announced, the other's never rotated. Files only: what the page reads, nothing that signs
+        sec = os.path.join(case.f.dir, "secrets")
+        for rel, text in (("ca/kiwiCA.pem", "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n"), ("ca/kiwiCA.cross.pem", "x"),
+                          ("wg-easy/sorbet.json", "{}"), ("wg-easy/crumble.json", "{}")):
+            util.write_text(os.path.join(sec, rel), text, 0o600)
+        old = next((t.split("PublicKey = ")[1].split()[0] for _d, t in madeup.devices() if "PublicKey = " in t), "O" * 43 + "=")
+        util.write_text(os.path.join(sec, "rotation.json"), json.dumps({
+            "ca": {"begun": time.strftime("%Y-%m-%dT%H:%M:%S"), "kind": "ecdsa-p384"},
+            "wireguard": {"sorbet": {"address": "10.10.0.1", "old": old, "new": "N" * 43 + "=",
+                                     "begun": time.strftime("%Y-%m-%dT%H:%M:%S"), "switched": None}}}), 0o600)
     print("http://127.0.0.1:%d   password: %s   (Ctrl+C ends it)" % (port, case.PW), flush=True)
     try:
         while True:

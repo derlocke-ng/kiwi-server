@@ -12,6 +12,9 @@
 - `tests/drills/move-lab.sh`: an app with data moves through the control node and back in the engine's lab
   (walks `move.py`, `form.py NAME+=VALUE` for a list, the new look's forms).
 
+- **An apply over SSH and the machine agent never apply at the same time** (recovery audit, 9 Dec 2026): both take
+  one lock on the machine (`/run/kiwi-apply.lock`). An apply waits up to 15 minutes for what the agent applies; the
+  agent leaves its pieces and the held restarts for the next minute while an apply runs, and keeps reporting.
 - **Recovery has "A machine was stolen"** (recovery audit, 9 Dec 2026): what protects it by itself, and the steps:
   automated unlocking off, its Tang servers' keys rotated, SSH keys and service secrets rotated (what it held while it
   ran counts as known), a new machine under its name. "A controller was lost" now says that the backups' passwords and

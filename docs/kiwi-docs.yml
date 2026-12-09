@@ -41,6 +41,7 @@ pages:
   - design/standby.md: "Design: a standby master"
   - design/two-masters.md: "Design: two masters, both in use"
   - design/phone-vpn.md: "Design: the phone's VPN in Kiwi"
+  - design/wg-easy-15.md: "Design: the VPN server on wg-easy 15"
   - design/compliance.md: "Design: GDPR, GoBD and the security rules of the EU and Germany"
   - design/encryption.md: "Design: encrypted disks by default"
   - design/unlock.md: "Design: NBDE"

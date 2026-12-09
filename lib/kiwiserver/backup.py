@@ -626,9 +626,76 @@ def _wireguard_file(host):
     return "%s/km-vpn-server/wg0.json" % ((host.role_settings or {}).get("docker_dir") or "/home/user/docker")
 
 
+def _wg15(host):
+    """Does this machine's VPN server run wg-easy 15 (vpn-server.wg_easy, docs/design/wg-easy-15.md)?"""
+    from .wgeasy import line
+    return line((getattr(host, "module_settings", None) or {}).get("vpn-server")) == "15"
+
+
+# a command inside the VPN server's container, docker's or podman's
+_EX = ("ex() { if command -v docker >/dev/null 2>&1 && docker inspect km-vpn-server >/dev/null 2>&1; then docker exec -i "
+       "km-vpn-server \"$@\"; else podman exec -i km-vpn-server \"$@\"; fi; }\n")
+# wg-easy 15's own state in its database; kiwi-wg15.mjs (the vpn-server module) reads and changes it beside wg-easy
+_WG15 = "node /etc/wireguard/kiwi-wg15.mjs"
+
+
+def _export15(host, tgt, runner):
+    """wg-easy 15's server keys and devices, in wg-easy 7's wg0.json form (the network's copy), from its running
+    container; None when it is not running wg-easy 15."""
+    d = shlex.quote(os.path.dirname(_wireguard_file(host)))
+    out = remote.run(tgt, _EX + "[ -s %s/wg-easy.db ] && [ -f %s/kiwi-wg15.mjs ] || exit 0\nex %s export || true"
+                     % (d, d, _WG15), runner=runner)
+    try:
+        state = json.loads(out)
+        return state if isinstance(state.get("clients"), dict) and state["server"]["privateKey"] else None
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def _put_back15(host, tgt, path, runner):
+    """wg-easy 15: the copy goes in as wg0.json where the machine has no database (a RAM master, a new one): its start
+    script moves the devices into the database. A standby master's database is made anew whenever the master's devices
+    changed (the checksum its start script kept of the wg0.json it moved in)."""
+    d = shlex.quote(os.path.dirname(_wireguard_file(host)))
+    data = util.read_bytes(path)
+    if getattr(host, "standby_of", None):
+        import hashlib
+        script = ('mkdir -p %s\n[ "$(cat %s/wg0.json.sha256 2>/dev/null)" = %s ] && [ -s %s/wg-easy.db ] && { echo present; exit 0; }\n'
+                  'umask 077\ncat > %s/wg0.json.new && mv %s/wg0.json.new %s/wg0.json\nrm -f %s/wg-easy.db %s/wg-easy.db-wal %s/wg-easy.db-shm\n'
+                  'systemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
+                  'echo restored' % (d, d, hashlib.sha256(data).hexdigest(), d, d, d, d, d, d, d))
+    else:
+        script = ('[ -s %s/wg-easy.db ] || [ -s %s/wg0.json ] && { echo present; exit 0; }\nmkdir -p %s\numask 077\n'
+                  'cat > %s/wg0.json.new && mv %s/wg0.json.new %s/wg0.json\necho restored' % (d, d, d, d, d, d))
+    return b"restored" in remote.run(tgt, script, data, runner=runner)
+
+
+def _back_to7(host, tgt, path, runner):
+    """The way back from wg-easy 15 to 7 (docs/design/wg-easy-15.md): a master whose VPN server has a wg-easy 15
+    database and is to run 7 gets its devices as wg0.json again, from its running wg-easy 15 (the network's copy
+    refreshed with it), else from the network's copy; the database goes."""
+    d = shlex.quote(os.path.dirname(_wireguard_file(host)))
+    state = _export15(host, tgt, runner)
+    if state is not None and not getattr(host, "standby_of", None):
+        data = (json.dumps(state, indent=2) + "\n").encode()
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        util.write_bytes(path, data, 0o600)
+    elif not os.path.isfile(path):
+        raise KiwiError("%s: its VPN server has wg-easy 15's devices and the network has no copy of them: start it with "
+                        "wg-easy 15 again (vpn-server.wg_easy: 15) and apply, then switch back" % host.name)
+    else:
+        util.warn("%s: wg-easy 15 did not answer: its devices go back to wg-easy 7 as the network's copy has them" % host.name)
+    remote.run(tgt, "umask 077\ncat > %s/wg0.json.new && mv %s/wg0.json.new %s/wg0.json\n"
+                    "rm -f %s/wg-easy.db %s/wg-easy.db-wal %s/wg-easy.db-shm %s/wg0.json.sha256 %s/kiwi-wg15.mjs %s/kiwi-wg15.sh"
+                    % (d, d, d, d, d, d, d, d, d), util.read_bytes(path), runner=runner)
+    return True
+
+
 def put_back_wireguard(host, tgt, runner=subprocess.run):
     """Only where the machine has none: what is there is newer than any copy."""
     path = _wireguard_copy(host)
+    if _wg15(host):
+        return os.path.isfile(path) and _put_back15(host, tgt, path, runner)
     if not os.path.isfile(path):
         return False
     f = shlex.quote(_wireguard_file(host))
@@ -638,13 +705,22 @@ def put_back_wireguard(host, tgt, runner=subprocess.run):
         script = ('mkdir -p "$(dirname %s)"\numask 027\ncat > %s.new\ncmp -s %s.new %s && { rm -f %s.new; echo present; exit 0; }\n'
                   'mv %s.new %s\nsystemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
                   'echo restored' % (f, f, f, f, f, f, f))
+    # a database of wg-easy 15 there: it ran 15 until now, its devices go back to wg0.json first
+    script = "[ -s %s ] && { echo wg15-db; exit 0; }\n" % shlex.quote(os.path.dirname(_wireguard_file(host)) + "/wg-easy.db") + script
     with open(path, "rb") as stored:
         out = remote.run(tgt, script, stored.read(), runner=runner)
+    if b"wg15-db" in out:
+        return _back_to7(host, tgt, path, runner)
     return b"restored" in out
 
 
 def wireguard_state(host, tgt, runner=subprocess.run):
-    """wg-easy's state file on this master, {server, clients}."""
+    """wg-easy's state file on this master, {server, clients}. wg-easy 15's database in the same form."""
+    if _wg15(host):
+        state = _export15(host, tgt, runner)
+        if state is None:
+            raise KiwiError("%s: its VPN server's state is not wg-easy 15's" % host.name)
+        return state
     out = remote.run(tgt, "cat %s" % shlex.quote(_wireguard_file(host)), runner=runner)
     try:
         state = json.loads(out)
@@ -664,7 +740,18 @@ _WG_SYNC = "bash -c 'wg syncconf wg0 <(wg-quick strip wg0)'"
 def _put_keys(host, tgt, state, changes, runner):
     """`changes` ({client id: (private, public)}) into wg-easy's state file and into the running interface, with no
     restart: in wg0.conf the client's PublicKey line, then wg syncconf. Only when that cannot be done is the VPN
-    server started again (its peers are gone for a few seconds). "live" or "restarted"."""
+    server started again (its peers are gone for a few seconds). "live" or "restarted".
+    wg-easy 15: in its database (kiwi-wg15.mjs keys, beside wg-easy) and in wg0.conf, then wg syncconf."""
+    if _wg15(host):
+        body = json.dumps({cid: [private, public] for cid, (private, public) in changes.items()}).encode()
+        for cid, (private, public) in changes.items():
+            state["clients"][cid].update(privateKey=private, publicKey=public)
+        done = remote.run(tgt, _EX + "if [ \"$(ex %s keys)\" = live ] && ex %s; then echo live; else\n"
+                          "systemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n"
+                          "echo restarted; fi" % (_WG15, _WG_SYNC), body, runner=runner)
+        if b"live" not in done and b"restarted" not in done:
+            raise KiwiError("%s: the WireGuard key was not written" % host.name)
+        return "live" if b"live" in done else "restarted"
     f = _wireguard_file(host)
     conf = f[:-len(".json")] + ".conf"
     lines, odd = [], False
@@ -751,6 +838,14 @@ def end_key_at(host, tgt, client, public, until, runner=subprocess.run, now=Fals
     unit = end_unit(client)
     if not _WG_KEY.fullmatch(public or ""):
         raise KiwiError("%s: not a WireGuard public key" % client)
+    if _wg15(host):
+        # wg-easy 15 ends a device itself (its expiresAt, looked at every minute, kept in its database and in the
+        # network's copy): no timer of the master's own
+        iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(until)))
+        done = remote.run(tgt, _EX + "ex %s expire %s %s" % (_WG15, shlex.quote(client), iso), runner=runner)
+        if b"ends" not in done and b"gone" not in done:
+            raise KiwiError("%s: the end of %s was not set there" % (host.name, client))
+        return
     when = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(int(until)))
     script = ("#!/bin/sh\n# kiwi-server: the one-time place %s on this machine's VPN ends (docs/design/phone-vpn.md)\n"
               "ex() { if command -v docker >/dev/null 2>&1 && docker inspect km-vpn-server >/dev/null 2>&1; then docker exec -i "
@@ -815,7 +910,10 @@ def keys_pending(host, tgt, listed, own=None, runner=subprocess.run):
     file, not in what wg-easy holds in memory (`listed`: its API's list of clients). A change through its API
     writes the file anew from memory, the old keys back in: these are given again right after (give_back).
     `own` ({client name: public key}): the keys phones made, as the fleet keeps them; one that is not in the file
-    (written over on wg-easy's own page) is given again too."""
+    (written over on wg-easy's own page) is given again too.
+    wg-easy 15 holds nothing in memory: it writes its WireGuard config from its database, a key given there stays."""
+    if _wg15(host):
+        return {}
     state = wireguard_state(host, tgt, runner)
     held = {str(c.get("id")): c.get("publicKey") for c in listed or [] if c.get("id")}
     out = {cid: (c.get("privateKey") or "", c.get("publicKey")) for cid, c in state["clients"].items()
@@ -842,6 +940,17 @@ def keep_wireguard(host, tgt, runner=subprocess.run):
     standby's: the master's peers are the ones it carries."""
     if getattr(host, "standby_of", None):
         return False
+    if _wg15(host):
+        state = _export15(host, tgt, runner)
+        if state is None:
+            return False                    # not started yet
+        out = (json.dumps(state, indent=2) + "\n").encode()
+        path = _wireguard_copy(host)
+        if os.path.isfile(path) and util.read_bytes(path) == out:
+            return False
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        util.write_bytes(path, out, 0o600)
+        return True
     f = shlex.quote(_wireguard_file(host))
     out = remote.run(tgt, "[ -s %s ] && cat %s || true" % (f, f), runner=runner)
     try:

@@ -1,12 +1,34 @@
 # vpn-server (wg-easy) — the entry point; start.sh (WG_POST_UP) sets the double hop and the isolation rules
 services:
   {{ container_prefix }}-vpn-server:
-    image: {{ image }}
+    image: {{ wg_image }}
     container_name: {{ container_prefix }}-vpn-server
+{% if wg15 %}
+    # wg-easy 15 keeps its settings in its database: kiwi-wg15.sh writes this network's there before each start
+    # (and moves the devices of wg-easy 7's wg0.json in, keys and addresses as they were), then starts wg-easy
+    entrypoint: ["/usr/bin/dumb-init"]
+    command: ["/bin/sh", "/etc/wireguard/kiwi-wg15.sh"]
+{% endif %}
     cap_add:
       - NET_ADMIN
       - SYS_MODULE
     environment:
+{% if wg15 %}
+      # the INIT_* values make its database on the first start; kiwi-wg15.mjs sets them again on every start
+      - INIT_ENABLED=true
+      - INIT_USERNAME=admin
+      - INIT_PASSWORD={{ wg_password }}
+      - INIT_HOST={{ wg_host }}
+      - INIT_PORT={{ wg_port }}
+      - INIT_DNS={{ server_ip }}
+      - INIT_IPV4_CIDR={{ mesh_subnet }}
+      - INIT_IPV6_CIDR=fdcc:ad94:bacf:61a4::cafe:0/112
+      - INIT_ALLOWED_IPS=0.0.0.0/0,::/0
+      - DISABLE_IPV6=true
+      - DISABLE_VERSION_CHECK=true
+      - KIWI_WG_MTU={{ wg_mtu }}
+      - KIWI_WG_KEEPALIVE=25
+{% else %}
       - WG_HOST={{ wg_host }}
       - PASSWORD={{ wg_password }}
       - WG_PORT={{ wg_port }}
@@ -17,6 +39,7 @@ services:
       - WG_DEFAULT_DNS={{ server_ip }}
       - WG_DEFAULT_ADDRESS={{ wg_default_address }}
       - WG_MTU={{ wg_mtu }}
+{% endif %}
 {% for k, v in extra_env.items() %}
       - {{ k }}={{ v }}
 {% endfor %}

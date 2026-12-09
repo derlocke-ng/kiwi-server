@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: vpn-server
   title: VPN server (wg-easy)
-  version: 1.3.0
+  version: 1.4.0
   description: "wg-easy — the entry point for every device, desktop and node; its default route points at the VPN client for the multihop"
   category: core
   node_types: [master]
@@ -28,16 +28,23 @@ templates:
   fed_dns: fed-dns.py.j2
   fed_dns_conf: fed-dns.json.j2
   wg_conntrack_service: kn-wg-conntrack.service.j2
+  wg15_start: kiwi-wg15.sh.j2
+  wg15_db: kiwi-wg15.mjs.j2
 
 derived:
   # a partner seen under another domain or mesh here (kiwi-server: federation.yaml seen_as)
   translated: "{{ 'yes' if (federation or {}).values() | selectattr('seen_as') | list else '' }}"
+  # wg-easy 15 (docs/design/wg-easy-15.md in kiwi-server): its settings in a database, written there before each start
+  wg15: "{{ 'yes' if wg_easy == '15' else '' }}"
+  wg_image: "{{ image or ('ghcr.io/wg-easy/wg-easy:15' if wg_easy == '15' else 'docker.io/weejewel/wg-easy:7') }}"
 
 outputs:
   start_script: { path: "{{ container_prefix }}-vpn-server/start.sh", mode: 0755 }
   fed_dns: { path: "{{ container_prefix }}-vpn-server/fed-dns/fed-dns.py", mode: 0644, when: translated }
   fed_dns_conf: { path: "{{ container_prefix }}-vpn-server/fed-dns/fed-dns.json", mode: 0644, when: translated }
   wg_conntrack_service: { kind: host_unit, name: kn-wg-conntrack.service }
+  wg15_start: { path: "{{ container_prefix }}-vpn-server/kiwi-wg15.sh", mode: 0755, when: wg15 }
+  wg15_db: { path: "{{ container_prefix }}-vpn-server/kiwi-wg15.mjs", mode: 0644, when: wg15 }
 
 storage:
   bind_mounts:
@@ -52,7 +59,7 @@ urls:
 logins:
   - label: VPN server (wg-easy)
     password: wg_password
-    note: "wg-easy asks for the password only."
+    note: "{{ 'wg-easy 15: the user name is admin.' if wg_easy == '15' else 'wg-easy asks for the password only.' }}"
 
 nginx:
   servers:
@@ -75,6 +82,9 @@ validate:
   # more (start.sh quotes them all the same, and Pi-hole's lines take the name ending and the address)
   - when: "(federation or {}).keys() | reject('whole', '[A-Za-z0-9._-]+') | list or (federation or {}).values() | map(attribute='endpoint') | reject('whole', '[][A-Za-z0-9.:_-]+') | list or (federation or {}).values() | map(attribute='public_key') | reject('whole', '[A-Za-z0-9+/=_-]+') | list or (federation or {}).values() | map(attribute='mesh') | reject('whole', '[0-9A-Fa-f.:/]+') | list or (federation or {}).values() | selectattr('domain') | map(attribute='domain') | reject('whole', '[A-Za-z0-9._-]+') | list or (federation or {}).values() | selectattr('dns') | map(attribute='dns') | reject('whole', '[][0-9A-Fa-f.:]+') | list"
     error: "federation.yaml: a partner's name, endpoint, public_key, mesh, domain or dns holds a character that is not its own (an address or a name, and nothing behind it)"
+  # wg-easy 15 numbers its devices in one range and gives itself its first address: the VPN subnet's
+  - when: "wg_easy == '15' and mesh_subnet is holding(server_ip) and (mesh_subnet | string).split('/')[0].rsplit('.', 1)[0] ~ '.1' != (server_ip | string)"
+    error: "wg-easy 15 gives itself the first address of the VPN subnet {{ mesh_subnet }}: server_ip is {{ server_ip }}"
   - when: "federation.values() | rejectattr('exit', 'sameas', true) | selectattr('exit') | map(attribute='exit') | sum(start=[]) | reject('in', (groups or {}).keys() | list + (['isolated'] if isolated_subnet else [])) | list"
     error: "federation.yaml: exit names groups this VPN does not have: {{ federation.values() | rejectattr('exit', 'sameas', true) | selectattr('exit') | map(attribute='exit') | sum(start=[]) | reject('in', (groups or {}).keys() | list + (['isolated'] if isolated_subnet else [])) | join(', ') }} (its groups: {{ (groups or {}).keys() | join(', ') }})"
 
@@ -179,7 +189,7 @@ settings:
   - key: ui_traffic_stats
     label: Traffic statistics
     type: bool
-    help: "On: wg-easy's admin page shows detailed traffic statistics for each VPN peer, received and sent."
+    help: "On: wg-easy's admin page shows detailed traffic statistics for each VPN peer, received and sent. wg-easy 7 only: wg-easy 15 has no such switch."
     default: true
   - key: extra_env
     type: map
@@ -192,7 +202,14 @@ settings:
     label: Link DNS image
     help: "Python for the small DNS of a linked network seen under another domain or VPN subnet (fed-dns.py): only with such a linked network."
     default: docker.io/library/python:3.13-alpine
+  - key: wg_easy
+    type: enum
+    group: Advanced
+    label: wg-easy version
+    help: "7: weejewel/wg-easy, its state in wg0.json. 15: wg-easy's maintained line, its state in a database; the devices, their WireGuard keys and VPN addresses move over when it first starts. Back to 7 the same way."
+    options: ["7", "15"]
+    default: "7"
   - key: image
     group: Advanced
-    help: "weejewel/wg-easy is the last line that takes WG_POST_UP and PASSWORD; ghcr.io/wg-easy/wg-easy:15 needs the INIT_* setup instead."
-    default: docker.io/weejewel/wg-easy:7
+    help: "Another container image than the one of the wg-easy version. Empty: docker.io/weejewel/wg-easy:7 or ghcr.io/wg-easy/wg-easy:15."
+    default: ""

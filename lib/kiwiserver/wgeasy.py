@@ -1,11 +1,12 @@
 """The master's wg-easy, driven from here: enrolling a node, a phone, a
 router means one API call instead of a trip to the web page.
 
-This speaks the API of the weejewel/wg-easy line, the image the vpn-server
-module runs: a session cookie from the admin password, clients as JSON, the
-client config as text. The newer wg-easy line has a different API; a second
-class with the same four methods is the place for it.
+WgEasy speaks the API of the weejewel/wg-easy line (7), the image the vpn-server
+module runs by default: a session cookie from the admin password, clients as JSON,
+the client config as text. WgEasy15 speaks wg-easy 15's (vpn-server.wg_easy: 15,
+docs/design/wg-easy-15.md) with the same methods; connect() picks one.
 """
+import base64
 import http.cookiejar
 import ipaddress
 import json
@@ -75,6 +76,115 @@ class WgEasy:
 
     def configuration(self, client_id):
         return self._call("GET", "/api/wireguard/client/%s/configuration" % client_id, raw=True)
+
+
+def line(settings):
+    """The wg-easy a master's VPN server runs, from its vpn-server settings: "15" or "7" (wg_easy)."""
+    return "15" if str((settings or {}).get("wg_easy") or "7").strip() == "15" else "7"
+
+
+def connect(url, password, which="7"):
+    """The API of the master's wg-easy, logged in: `which` from line()."""
+    return (WgEasy15 if which == "15" else WgEasy)(url, password).login()
+
+
+class WgEasy15(WgEasy):
+    """wg-easy 15's API (ghcr.io/wg-easy/wg-easy:15): Basic authentication with the admin user (no session),
+    numbered clients, `ipv4Address`, a client changed by sending all of its fields back. Its clients are handed
+    out as WgEasy's are: `id` as text, `address` beside `ipv4Address`."""
+
+    USER = "admin"
+    # what POST /api/client/ID takes (its ClientUpdateSchema in 15.5.0): every one of them, each time
+    FIELDS = ("name", "enabled", "expiresAt", "ipv4Address", "ipv6Address", "preUp", "postUp", "preDown", "postDown",
+              "allowedIps", "serverAllowedIps", "firewallIps", "mtu", "jC", "jMin", "jMax", "i1", "i2", "i3", "i4", "i5",
+              "contentPaddingAddition", "rekeyAfterTime", "rekeyTimeout", "rejectAfterTime", "keepaliveTimeout",
+              "maxHandshakeAttempts", "disableCookies", "persistentKeepalive", "serverEndpoint", "dns")
+
+    def __init__(self, url, password, user=USER):
+        super().__init__(url, password)
+        self.auth = "Basic " + base64.b64encode(("%s:%s" % (user, password)).encode()).decode()
+
+    def _call(self, method, path, body=None, raw=False):
+        data = None
+        headers = {"Accept": "application/json, text/plain", "Authorization": self.auth}
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(self.url + path, data=data, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                payload = resp.read()
+        except urllib.error.HTTPError as e:
+            detail = (e.read() or b"").decode(errors="replace").strip()
+            try:
+                got = json.loads(detail)
+                detail = got.get("message") or got.get("statusMessage") or detail
+            except (ValueError, AttributeError):
+                pass
+            e.close()
+            raise KiwiError("wg-easy %s %s: %s %s" % (method, path, e.code, str(detail)[:200]))
+        except urllib.error.URLError as e:
+            raise KiwiError("wg-easy at %s is not reachable: %s" % (self.url, e.reason))
+        if raw:
+            return payload.decode(errors="replace")
+        return json.loads(payload.decode() or "null") if payload else None
+
+    @staticmethod
+    def _plain(c):
+        c = dict(c)
+        c["id"] = str(c.get("id"))
+        c["address"] = c.get("ipv4Address")
+        return c
+
+    def login(self):
+        try:                                        # Basic authentication: a refused password says so here
+            self._call("GET", "/api/client")
+        except KiwiError as e:
+            if " 401 " in str(e):
+                raise KiwiError("wg-easy refused its admin password (%s). Is two-factor login on for its admin user? Then its "
+                                "API takes no password, and kiwi-server cannot put devices on the VPN: turn it off on wg-easy's "
+                                "admin page (docs/design/wg-easy-15.md)" % e)
+            raise
+        return self
+
+    def clients(self):
+        return [self._plain(c) for c in self._call("GET", "/api/client") or []]
+
+    def create(self, name, expires=None):
+        got = self._call("POST", "/api/client", {"name": name, "expiresAt": expires})
+        c = self._plain(self._call("GET", "/api/client/%s" % got["clientId"]))
+        if c.get("name") != name:
+            raise KiwiError("wg-easy made %r but does not list it" % name)
+        return c
+
+    def delete(self, client_id):
+        self._call("DELETE", "/api/client/%s" % client_id)
+
+    def _change(self, client_id, **values):
+        c = self._call("GET", "/api/client/%s" % client_id)
+        body = {k: c.get(k) for k in self.FIELDS}
+        body.update(values)
+        self._call("POST", "/api/client/%s" % client_id, body)
+
+    def set_address(self, client_id, address):
+        self._change(client_id, ipv4Address=address)
+
+    def set_expiry(self, client_id, when):
+        """`when` (ISO 8601 text, or None): wg-easy switches the client off itself then, within a minute."""
+        self._change(client_id, expiresAt=when)
+
+    def configuration(self, client_id):
+        return self._call("GET", "/api/client/%s/configuration" % client_id, raw=True)
+
+
+def within(address, subnet):
+    """Is `address` (an IPv4 address, maybe with /32) a host address of `subnet` (not its network or broadcast
+    address: wg-easy 15, numbering through a /16, hands out x.x.0.255 too)? False for nothing or nonsense."""
+    try:
+        ip, net = ipaddress.IPv4Address(str(address or "").split("/")[0]), ipaddress.IPv4Network(str(subnet), strict=False)
+    except ValueError:
+        return False
+    return ip in net and (net.prefixlen >= 31 or ip not in (net.network_address, net.broadcast_address))
 
 
 def next_address(subnet, taken, exclude=()):

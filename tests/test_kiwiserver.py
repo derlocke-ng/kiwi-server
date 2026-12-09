@@ -8859,6 +8859,108 @@ class FakeWgEasy:
         self.thread.join(5)
 
 
+class FakeWgEasy15(FakeWgEasy):
+    """wg-easy 15's API as 15.5.0 has it, as much as kiwi-server uses: Basic authentication as admin, numbered
+    clients with ipv4Address, a client changed by POSTing every field of its update schema (a missing one is
+    refused, as zod refuses it), an address outside its range refused. In-process, on a loopback port."""
+
+    RANGE = "10.8.0.0/16"
+
+    def __init__(self, password="w"):
+        self.password = password
+        self.clients = []
+        self.calls = []
+        self.next_id = 1
+        self.private = {}
+        fake = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                pass
+
+            def _send(self, code, payload=b"", ctype="application/json"):
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def _ok(self, method):
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n) or b"null") if n else None
+                fake.calls.append((method, self.path, body))
+                want = "Basic " + base64.b64encode(("admin:%s" % fake.password).encode()).decode()
+                if self.headers.get("Authorization") != want:
+                    self._send(401, b'{"statusMessage":"Session failed"}')
+                    return None, False
+                return body, True
+
+            def _client(self):
+                m = re.match(r"^/api/client/(\d+)(/configuration)?$", self.path)
+                return (fake.by_id(int(m.group(1))), m.group(2)) if m else (None, None)
+
+            def do_GET(self):
+                _b, ok = self._ok("GET")
+                if not ok:
+                    return
+                if self.path == "/api/client":
+                    return self._send(200, json.dumps([fake.public(c) for c in fake.clients]).encode())
+                c, conf = self._client()
+                if c is None:
+                    return self._send(404, b'{"statusMessage":"Client not found"}')
+                if conf:
+                    text = ("[Interface]\nPrivateKey = %s\nAddress = %s/32\nMTU = 1420\nDNS = 10.8.0.1\n\n[Peer]\n"
+                            "PublicKey = SERVERPUB\nPresharedKey = PSK\nAllowedIPs = 0.0.0.0/0, ::/0\n"
+                            "PersistentKeepalive = 25\nEndpoint = vpn.example.org:51820") % (fake.private[c["id"]], c["ipv4Address"])
+                    return self._send(200, text.encode(), ctype="application/octet-stream")
+                self._send(200, json.dumps(fake.public(c)).encode())
+
+            def do_POST(self):
+                body, ok = self._ok("POST")
+                if not ok:
+                    return
+                if self.path == "/api/client":
+                    taken = {c["ipv4Address"] for c in fake.clients}
+                    ip = next(str(a) for a in ipaddress.ip_network(fake.RANGE).hosts()
+                              if str(a) != "10.8.0.1" and str(a) not in taken)
+                    private, public = FakeWgEasy.keypair()
+                    fake.private[fake.next_id] = private
+                    c = {"id": fake.next_id, "name": body["name"], "expiresAt": body.get("expiresAt"), "ipv4Address": ip,
+                         "ipv6Address": "fdcc::%d" % fake.next_id, "enabled": True, "publicKey": public}
+                    c.update({k: None for k in wgeasy.WgEasy15.FIELDS if k not in c})
+                    fake.next_id += 1
+                    fake.clients.append(c)
+                    return self._send(200, json.dumps({"success": True, "clientId": c["id"]}).encode())
+                c, _conf = self._client()
+                if c is None:
+                    return self._send(404, b'{"statusMessage":"Client not found"}')
+                if sorted(body or {}) != sorted(wgeasy.WgEasy15.FIELDS):
+                    return self._send(400, b'{"statusMessage":"Invalid body"}')
+                if ipaddress.ip_address(body["ipv4Address"]) not in ipaddress.ip_network(fake.RANGE):
+                    return self._send(500, b'{"message":"IPv4 address is not within the CIDR range"}')
+                c.update(body)
+                self._send(200, b'{"success":true}')
+
+            def do_DELETE(self):
+                _b, ok = self._ok("DELETE")
+                if not ok:
+                    return
+                c, _conf = self._client()
+                if c is None:
+                    return self._send(404, b'{"statusMessage":"Client not found"}')
+                fake.clients.remove(c)
+                self._send(200, b'{"success":true}')
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    @staticmethod
+    def public(c):
+        return dict(c)
+
+
 class TestPrune(Base):
     FORGET = b'[{"keep": ["a", "b"], "remove": ["c", "d", "e"]}, {"keep": ["f"], "remove": null}]\n'
 
@@ -9682,6 +9784,41 @@ class TestKeepWireguard(Base):
         self.assertFalse(backup.put_back_wireguard(h, "core@m", runner=runner))
         self.assertEqual(sent, [])
 
+    def test_wg_easy_15_keeps_the_same_copy_and_the_way_back_takes_it(self):
+        """docs/design/wg-easy-15.md: the network's copy keeps wg-easy 7's form. On 15 it is exported from the
+        database (kiwi-wg15.mjs export) and goes back as wg0.json only where the machine has neither a database
+        nor a wg0.json (its start script moves it in). A master set to 7 again whose machine has a database: its
+        devices come from the running wg-easy 15, the copy is refreshed, wg0.json written, the database goes."""
+        f, h = self.host()
+        h.module_settings["vpn-server"]["wg_easy"] = "15"
+        sent, runner = self.run_with(self.STATE)
+        self.assertTrue(backup.keep_wireguard(h, "core@m", runner=runner))
+        self.assertIn("kiwi-wg15.mjs export", sent[0][0])
+        path = f.resolve_path("secrets/wg-easy/m.json")
+        self.assertEqual(json.loads(util.read_bytes(path)), json.loads(self.STATE))
+        sent, runner = self.run_with(b"restored\n")
+        self.assertTrue(backup.put_back_wireguard(h, "core@m", runner=runner))
+        self.assertIn("wg-easy.db ] || [ -s", sent[0][0])
+        self.assertIn("/wg0.json.new", sent[0][0])
+        self.assertEqual(json.loads(sent[0][1]), json.loads(self.STATE))
+        self.assertEqual(backup.keys_pending(h, "core@m", [{"id": "1", "publicKey": "X"}], runner=runner), {})
+        # back to 7: the database is seen first, the devices read from wg-easy 15, then written as wg0.json
+        h.module_settings["vpn-server"]["wg_easy"] = "7"
+        newer = b'{"server":{"privateKey":"K","publicKey":"P","address":"10.8.0.1"},"clients":{"1":{"name":"phone"}}}'
+        outs = iter([b"wg15-db\n", newer, b""])
+        sent = []
+
+        def runner7(argv, input=None, capture_output=True):
+            sent.append((argv[-1], input))
+            return subprocess.CompletedProcess(argv, 0, next(outs), b"")
+        self.assertTrue(backup.put_back_wireguard(h, "core@m", runner=runner7))
+        self.assertEqual(len(sent), 3)
+        self.assertIn("kiwi-wg15.mjs export", sent[1][0])
+        self.assertEqual(json.loads(util.read_bytes(path)), json.loads(newer))
+        self.assertIn("rm -f", sent[2][0])
+        self.assertIn("wg-easy.db", sent[2][0])
+        self.assertEqual(json.loads(sent[2][1]), json.loads(newer))
+
 
 class TestClientAddress(Base):
     def test_a_forwarded_address_is_believed_from_the_proxy_only(self):
@@ -10171,6 +10308,91 @@ class TestManage(Base):
         self.assertEqual((both.count("[Peer]"), both.count("PrivateKey")), (2, 1))
         self.assertIn("PrivateKey = \n", both)
         self.assertNotIn("PRIV-", both + util.read_text(os.path.join(d, "bens-phone@gate-b.conf")))
+
+    def test_wg_easy_15_never_hands_out_a_groups_address(self):
+        """wg-easy 15 numbers on through the whole VPN range: once the devices' range (wg_subnet) is full it would give
+        the next one an address of a group's range. kiwi-server refuses then, and nothing it made stays."""
+        api = FakeWgEasy15("w")
+        self.addCleanup(api.stop)
+        for i in range(2, 255):         # the devices' range 10.8.0.0/24 full: .2 to .254
+            api.clients.append({"id": api.next_id, "name": "d%d" % i, "ipv4Address": "10.8.0.%d" % i, "publicKey": "k%d" % i,
+                                **{k: None for k in wgeasy.WgEasy15.FIELDS if k not in ("name", "ipv4Address")}})
+            api.next_id += 1
+        f = self.manage_fleet(**{"vpn-server": {"wg_host": "vpn.example.org", "wg_password": "w", "wg_easy": "15",
+                                                "wg_subnet": "10.8.0.0/24", "wg_default_address": "10.8.0.x", "groups": {}}})
+
+        def run(tgt, script, data=None, runner=None, options=(), timeout=None):
+            if "kiwi-wg15.mjs export" in script:
+                return json.dumps({"server": {"privateKey": "S", "publicKey": "P", "address": "10.8.0.1"}, "clients": {}}).encode()
+            return b""
+        with mock.patch.object(remote, "run", run), mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name):
+            rc, out, err = self.run_cli("enroll", f.path, "tablet", "--api", api.url)
+        self.assertNotEqual(rc, 0, (out, err, [(c["name"], c["ipv4Address"]) for c in api.clients]))
+        self.assertIn("no free address left in 10.8.0.0/24", err)
+        self.assertNotIn("tablet", [c["name"] for c in api.clients])                    # (nothing half-made stays)
+        self.assertTrue(wgeasy.within("10.8.0.6/32", "10.8.0.0/29"))
+        self.assertFalse(wgeasy.within("10.8.0.7", "10.8.0.0/29"))
+        self.assertFalse(wgeasy.within(None, "10.8.0.0/29"))
+        self.assertFalse(wgeasy.within("10.8.0.255", "10.8.0.0/24"))                # (its broadcast address)
+        with self.assertRaisesRegex(KiwiError, "two-factor login"):                     # (refused: why it may be)
+            wgeasy.connect(api.url, "not-it", "15")
+
+    def test_enroll_on_wg_easy_15(self):
+        """docs/design/wg-easy-15.md: a master whose VPN server runs wg-easy 15 (vpn-server.wg_easy: 15) is spoken to
+        through 15's API: Basic authentication, a device moved into its group's range by sending all of its fields
+        back. A phone's own key and a one-time VPN key's end go into its database on the master (kiwi-wg15.mjs), live
+        and with no systemd timer; nothing is read before a change or given back after it: wg-easy 15 writes its
+        WireGuard config from its database, where a key given stays."""
+        import base64
+        api = FakeWgEasy15("w")
+        self.addCleanup(api.stop)
+        f = self.manage_fleet(**{"vpn-server": {"wg_host": "vpn.example.org", "wg_password": "w", "wg_easy": "15"}})
+        scripts = []
+
+        def run(tgt, script, data=None, runner=None, options=(), timeout=None):
+            scripts.append((script, data))
+            if "kiwi-wg15.mjs export" in script:
+                return json.dumps({"server": {"privateKey": "S", "publicKey": "P", "address": "10.8.0.1"}, "clients": {
+                    str(c["id"]): {"id": str(c["id"]), "name": c["name"], "address": c["ipv4Address"], "privateKey": "x",
+                                   "publicKey": c["publicKey"], "preSharedKey": "y", "enabled": True} for c in api.clients}}).encode()
+            return {"keys": b"live\n", "expire": b"ends\n"}.get(next((w for w in ("keys", "expire") if "kiwi-wg15.mjs " + w in script), ""), b"")
+
+        def enroll(*argv):
+            with mock.patch.object(remote, "run", run), mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name):
+                return self.run_cli("enroll", f.path, *argv, "--api", api.url)
+        rc, out, err = enroll("laptop", "--group", "family")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([(c["name"], c["ipv4Address"]) for c in api.clients], [("laptop", "10.8.5.2")])
+        self.assertIn("Address = 10.8.5.2/32", util.read_text(os.path.join(self.tmp, "secrets", "devices", "laptop.conf")))
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "secrets", "wg-easy", "gate.json")))     # the network's copy
+        self.assertFalse([c for c in api.calls if c[1].startswith("/api/wireguard") or c[1] == "/api/session"])
+        # the phone's own key: into the database and onto the running interface, the config without a private key
+        own = base64.b64encode(bytes(range(32))).decode()
+        scripts.clear()
+        rc, out, err = enroll("annas-phone", "--public-key", own)
+        self.assertEqual(rc, 0, err)
+        cid = str(next(c["id"] for c in api.clients if c["name"] == "annas-phone"))
+        keys = [(s, d) for s, d in scripts if "kiwi-wg15.mjs keys" in s]
+        self.assertEqual(len(keys), 1)
+        self.assertEqual(json.loads(keys[0][1]), {cid: ["", own]})
+        self.assertIn("wg syncconf", keys[0][0])
+        self.assertIn("PrivateKey = \n", util.read_text(os.path.join(self.tmp, "secrets", "devices", "annas-phone.conf")))
+        # a one-time VPN key: wg-easy 15 switches it off itself at its time; no timer on the master
+        scripts.clear()
+        ends = int(time.time()) + 600
+        rc, out, err = enroll("annas-phone-join", "--group", "family", "--ends", str(ends))
+        self.assertEqual(rc, 0, err)
+        expire = [s for s, _d in scripts if "kiwi-wg15.mjs expire" in s]
+        self.assertIn("expire annas-phone-join %s" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ends)), expire[0])
+        self.assertFalse([s for s, _d in scripts if "kiwi-join-end" in s])
+        # off again
+        rc, out, err = enroll("laptop", "--remove")
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("laptop", [c["name"] for c in api.clients])
+        # the wrong password: refused at the first call
+        with self.assertRaisesRegex(KiwiError, "401"):
+            wgeasy.connect(api.url, "nope", "15")
+        self.assertEqual((wgeasy.line({"wg_easy": 15}), wgeasy.line({"wg_easy": "7"}), wgeasy.line({})), ("15", "7", "7"))
 
     def masters_here(self, f, apis):
         """remote.run on each master's wg-easy folder here (`apis`: master name -> FakeWgEasy with a state_dir): the

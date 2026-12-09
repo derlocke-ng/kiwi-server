@@ -41,6 +41,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | [Linked networks](design/federation.md) | two networks sharing services |
 | [Two masters, both in use](design/two-masters.md) | two masters with their own VPN subnets and exits; the network stays up when one is down (being built) |
 | [The phone's VPN in Kiwi](design/phone-vpn.md) | Kiwi, the Android app, switches the VPN by network, takes what goes through it from the page, moves the Internet to the other master |
+| [The VPN server on wg-easy 15](design/wg-easy-15.md) | The master's VPN server on wg-easy's maintained line: what changes, moving a running master without new configs, the way back (experimental) |
 | [GDPR, GoBD and security rules](design/compliance.md) | what companies and public bodies need, what is there, what to build (proposal) |
 | [LAN groups and VLANs](design/lans.md) | a subnet or VLAN at a site given what it may reach |
 | [Autonomy and recovery](design/recovery.md) | what runs by itself when something breaks, and what is planned |

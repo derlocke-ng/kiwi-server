@@ -187,5 +187,5 @@ config again: on the LAN, or with the VPN off when it is a full tunnel through t
 ## Open
 
 - Between a public key given and wg-easy's next start, a change on wg-easy's own admin page writes
-  back the WireGuard key it made itself. After the move to wg-easy 15, check whether its API takes a
-  public key.
+  back the WireGuard key it made itself. With wg-easy 15 this no longer happens, and its next
+  release takes a public key through its API ([wg-easy-15.md](wg-easy-15.md)).

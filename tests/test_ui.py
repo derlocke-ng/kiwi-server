@@ -860,6 +860,19 @@ class SharedPageTest(unittest.TestCase):
             self.assertEqual(status, 200, name)
             self.assertIn('class="adw-hero"', body)
             self.assertIn('class="adw-vs"', body)
+        import yaml as _yaml                # a desktop's page: Kiwi Server's (desktop_place), drawn, not shown as text
+        with open(case.f.path) as fh:
+            fleet = _yaml.safe_load(fh)
+        fleet["clients"] = {"anna-pc": {}}
+        with open(case.f.path, "w") as fh:
+            _yaml.safe_dump(fleet, fh)
+        for tab in ("overview", "settings", "history"):
+            status, body = case.ask("/desktops/anna-pc?tab=%s" % tab)
+            self.assertEqual(status, 200, tab)
+            self.assertIn('class="adw-hero"', body)
+            self.assertNotIn("&lt;div", body, tab)
+        self.assertIn('<form class="adw-sheet adw-col" method="post" action="/desktops/anna-pc/save"',
+                      case.ask("/desktops/anna-pc?tab=settings")[1])
         status, body = case.ask("/hosts/quince?tab=history&show=failed")      # its Audit log tab: the Audit log's place
         self.assertEqual(status, 200)
         self.assertIn('href="/hosts/quince?tab=history&amp;show=all"', body)

@@ -4623,8 +4623,8 @@ def make_app(control: Control):
                 join_card(name, kw["join"]) if kw.get("join") else "", invite_card(name, kw["invite"]) if kw.get("invite") else "")))}, here)
             if request.query_params.get("saved") and not kw.get("said"):
                 kw["said"] = "Saved. Apply profile brings it to the desktop."
-            body = markupsafe.Markup(uihtml.hero(place["hero"]) + uihtml.view_switcher(place["tabs"], tab, lambda t: t["to"])
-                                     + '<div class="adw-col adw-ov">%s</div>' % uihtml.draw(place["parts"], ctx))
+            body = (uihtml.hero(place["hero"]) + uihtml.view_switcher(place["tabs"], tab, lambda t: t["to"])
+                    + markupsafe.Markup('<div class="adw-col adw-ov">%s</div>') % uihtml.draw(place["parts"], ctx))
             acts = markupsafe.Markup(uihtml.menu(place["menu"], ctx, "More for %s" % name).replace(
                 'class="pm adw-menu" data-menu="row"', 'class="pm flat" data-menu="desktop-page"', 1))
             return page("ui.html", request, "/machines", adw=True, place=place, body=body, acts_html=acts, said="")

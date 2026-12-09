@@ -24,7 +24,7 @@ PLACES = (("home", "/"), ("controllers", "/controllers"), ("machine", "/hosts/qu
           ("audit-log", "/activity"), ("sources", "/modules"), ("settings", "/settings"), ("machine-settings", "/hosts/quince/settings"),
           ("accounts", "/accounts"), ("access", "/access"), ("federation", "/federation"),
           ("machine-services", "/hosts/quince?tab=services"), ("machine-backups", "/hosts/quince?tab=backups"),
-          ("desktop", "/desktops/annas-laptop"), ("desktop-settings", "/desktops/annas-laptop?tab=settings"),
+          ("desktop", "/desktops/desk"), ("desktop-settings", "/desktops/desk?tab=settings"),     # (page-tour.py's desktops)
           ("machine-audit-log", "/hosts/quince?tab=history"), ("machine-unreachable", "/hosts/medlar"))
 if os.environ.get("KIWI_SHOTS_PLACES"):        # (NAME=ADDRESS|…: only these, settings-look-shots.sh)
     PLACES = tuple(tuple(x.split("=", 1)) for x in os.environ["KIWI_SHOTS_PLACES"].split("|") if "=" in x)
@@ -47,7 +47,6 @@ def made_up_settings(self, host=None):
 
 
 controlmod.Control.settings = made_up_settings
-controlmod.Control.clients = lambda self: madeup.clients()["clients"]      # (the desktops' reports, as Kiwi Server's stand-in)
 controlmod.Control.own_history = lambda self, name: None                    # (a machine's own journal: not asked here)
 controlmod.Control.federation = lambda self: madeup.partners()      # (Kiwi Server's pictures have the same beside the fleet file)
 controlmod.Control.partner_cas = lambda self: {}

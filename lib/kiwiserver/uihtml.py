@@ -733,11 +733,9 @@ button.adw-row.adw-act{width:100%;box-sizing:border-box;border:0;background:none
 .boxed-list>.adw-rowform:first-child button.adw-row{border-radius:12px 12px 0 0}.boxed-list>.adw-rowform:last-child button.adw-row{border-radius:0 0 12px 12px}
 .boxed-list>.adw-rowform:only-child button.adw-row{border-radius:12px}
 .adw-row.off{opacity:.55}
-.adw-banner{display:flex;align-items:center;gap:12px;padding:8px 12px 8px 18px;border-radius:12px;font-weight:700;
-background:color-mix(in srgb,var(--adw-accent-bg) 18%,transparent)}
-.adw-banner>span{flex:1;min-width:0}
-.adw-banner.bad{background:color-mix(in srgb,var(--adw-error-bg) 16%,transparent)}
-.adw-banner.warn{background:color-mix(in srgb,var(--adw-warning-bg) 20%,transparent)}.boxed-list>.adw-rowform+.adw-row,.boxed-list>.adw-row+.adw-rowform,.boxed-list>.adw-rowform+.adw-rowform{border-top:1px solid var(--adw-shade)}
+.adw-banner{display:flex;align-items:center;gap:12px;padding:6px 6px 6px 18px;font-weight:700;text-align:center;
+background:color-mix(in srgb,currentColor 10%,transparent)}
+.adw-banner>span{flex:1;min-width:0}.boxed-list>.adw-rowform+.adw-row,.boxed-list>.adw-row+.adw-rowform,.boxed-list>.adw-rowform+.adw-rowform{border-top:1px solid var(--adw-shade)}
 .adw-row.button-row{width:100%;box-sizing:border-box;min-height:54px;justify-content:center;font-weight:700;background:none;border-radius:12px;color:inherit;text-decoration:none}
 .adw-pwd{flex-wrap:wrap;padding-top:8px;padding-bottom:8px}.adw-pwd .rt{flex:1 1 100%}.adw-pwd .full{flex:1 1 100%;display:grid;gap:6px}
 .adw-pwd .ra{margin-left:auto}.adw-row.button-row:hover{background-color:color-mix(in srgb,currentColor 3%,transparent)}

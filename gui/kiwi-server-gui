@@ -10635,9 +10635,8 @@ class Window(Adw.ApplicationWindow):
                                     button_label=b.get("label") if then is not None else None)
                 if then is not None:
                     banner.connect("button-clicked", lambda *_a, t=then: t())
-                    if b.get("style") == "suggested":
-                        banner.set_button_style(Adw.BannerButtonStyle.SUGGESTED) if hasattr(Adw, "BannerButtonStyle") else None
-                banner.add_css_class({"bad": "error", "warn": "warning"}.get(p.get("level") or "", "accent"))
+                    if b.get("style") == "suggested" and hasattr(Adw, "BannerButtonStyle"):
+                        banner.set_button_style(Adw.BannerButtonStyle.SUGGESTED)
                 banner.ks_banner = p["title"]
                 out.append(banner)
             elif p["kind"] == "fold":

@@ -1312,6 +1312,15 @@ class Form:
 # ---------------------------------------------------------------------------
 # dialogs
 # ---------------------------------------------------------------------------
+def enter_does(widget, button):
+    """Enter in every entry row under `widget` presses `button`, the form's primary one (the UX review of 8 Dec 2026:
+    0 of Add machine's 20 entry rows reacted to Enter); one already wired to something else keeps that."""
+    for w in below(widget):
+        if isinstance(w, Adw.EntryRow) and not getattr(w, "ks_enter", False):
+            w.ks_enter = True
+            w.connect("entry-activated", lambda *_: button.get_sensitive() and button.emit("clicked"))
+
+
 def below(widget):
     """Every widget under this one, itself first."""
     stack = [widget] if widget is not None else []
@@ -2359,7 +2368,7 @@ class AccessDialog(Area):
         if data and self.onion:
             page.add(tor)
         more = Adw.PreferencesGroup(title="New group", description="It starts with nothing. A device joins it under "
-                                                                      "Devices, Add a phone or computer.")
+                                                                      "Devices, Add smartphone or PC.")
         self.new = Adw.EntryRow(title="Name, like family")
         more.add(self.new)
         self.new_lan = Adw.EntryRow(title="LAN group: its subnet, like 192.168.20.0/24 (empty: a VPN group)")
@@ -4757,19 +4766,31 @@ class AddMachineDialog(Adw.Dialog):
                             and not doc.get(h, ("standby_of",))), "")
         self.nav = Adw.NavigationView()
         self.set_child(self.nav)
-        g = Adw.PreferencesGroup()
+        g = Adw.PreferencesGroup(title=addflow.ASK["kind"])
         for key, title, text in addflow.KINDS:
             g.add(self.row(title, text, lambda k=key, t=title: self.ways_page(k, t)))
-        self.nav.add(self.page(addflow.ASK["kind"], g))
+        self.nav.add(self.page("Add machine", g))
 
     @staticmethod
     def page(title, *groups):
+        """A step: its groups; a form's primary button (go_button) in the header bar's end, always in sight, and Enter in
+        any of its entry rows presses it (the UX review of 8 Dec 2026: the button stood below ~40 switches)."""
         tv = Adw.ToolbarView()
-        tv.add_top_bar(Adw.HeaderBar())
+        hb = Adw.HeaderBar()
+        tv.add_top_bar(hb)
         pp = Adw.PreferencesPage()
+        primary = None
         for g in groups:
+            if isinstance(g, tuple):            # (go_button's: the label and what it does)
+                primary = Gtk.Button(label=g[0], css_classes=["suggested-action"])
+                primary.connect("clicked", lambda *_a, on=g[1]: on())
+                primary.ks_primary = g[0]
+                hb.pack_end(primary)
+                continue
             pp.add(g)
         tv.set_content(pp)
+        if primary is not None:
+            enter_does(pp, primary)
         return Adw.NavigationPage(title=title, child=tv)
 
     @staticmethod
@@ -4780,6 +4801,10 @@ class AddMachineDialog(Adw.Dialog):
         return r
 
     def ways_page(self, kind, title):
+        if kind == "desktop":           # (a desktop: the one Add smartphone or PC, at its desktop step)
+            self.close()
+            self.win.add_one_flow("desktop")
+            return
         self.kind = kind
         g = Adw.PreferencesGroup(title=title)
         for w in addflow.ways(kind, not self.master, self.master):
@@ -4817,29 +4842,30 @@ class AddMachineDialog(Adw.Dialog):
         start = Adw.ComboRow(title="Preset", model=Gtk.StringList.new([t for _k, t, _m in starts]))
         start.set_selected(next((i for i, (k, _t, _m) in enumerate(starts) if k == "cloud"), 0))
         g.add(start)
-        switches = {}
+        switches, folds = {}, []
         for title, xs in addflow.parts(catalogue):
-            ex = Adw.ExpanderRow(title=title, expanded=True)
+            ex = Adw.ExpanderRow(title=title, expanded=False)
             for x in xs:
                 r = Adw.SwitchRow(title=x["name"], subtitle=x["title"], use_markup=False)
                 switches[x["name"]] = r
                 ex.add_row(r)
+            folds.append((ex, [x["name"] for x in xs]))
             g.add(ex)
 
         def tick(*_):
             on = starts[start.get_selected()][2]
             for n, r in switches.items():
                 r.set_active(n in on)
+            for ex, names in folds:             # (only the categories with what the preset switches on stand open)
+                ex.set_expanded(any(n in on for n in names))
         start.connect("notify::selected", tick)
         tick()
         return g, (lambda: starts[start.get_selected()][0]), (lambda: [n for n, r in switches.items() if r.get_active()])
 
-    def go_button(self, label, on):
-        b = Gtk.Button(label=label, css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER, margin_top=12)
-        b.connect("clicked", lambda *_: on())
-        g = Adw.PreferencesGroup()
-        g.add(b)
-        return g
+    @staticmethod
+    def go_button(label, on):
+        """The form's primary button: page() puts it in the header bar and makes Enter press it."""
+        return (label, on)
 
     def run(self, args, msg, then=None, secret=None):
         """The command, as a job of the app; the network's file read again afterwards."""
@@ -5762,7 +5788,7 @@ class DeviceDialog(Area):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
         top = Adw.PreferencesGroup()
-        add = Adw.ButtonRow(title="Add a phone or computer…", start_icon_name="list-add-symbolic")
+        add = Adw.ButtonRow(title=areasmod.add_label("device"), start_icon_name="list-add-symbolic")
         add.add_css_class("suggested-action")
         add.connect("activated", lambda *_: self.add_one())
         top.add(add)
@@ -5870,11 +5896,14 @@ class DeviceDialog(Area):
         """Add a phone or computer: its first step (what it is), or straight to a kind's step."""
         self.nav.pop_to_tag("devices")
         texts = {k: x for k, _t, x in addone.KINDS}
-        self.nav.push(self.steps_page("Add a phone or computer", addone.ASK["kind"], [
+        self.nav.push(self.steps_page(areasmod.add_label("device").rstrip("…"), addone.ASK["kind"], [
             ("Smartphone", texts["phone"], lambda: self.show_form("phone")),
             ("PC or laptop", texts["pc"], self.pc_ways)]))
         if kind == "pc":
             self.pc_ways()
+        elif kind == "desktop":         # (Add desktop…, Add machine's desktop: the one flow at its desktop step)
+            self.pc_ways()
+            self.add_computer_page()
         elif kind == "phone":
             self.show_form("phone")
 
@@ -6566,7 +6595,7 @@ class DeviceDialog(Area):
         except OSError:
             whole = True
         if not whole:                       # imported as it is, its DNS line would take every name of the computer
-            box.append(Gtk.Label(label="Split tunnel: only the network goes through this one. For a PC, Add a phone or computer, "
+            box.append(Gtk.Label(label="Split tunnel: only the network goes through this one. For a PC, Add smartphone or PC, "
                                        "Desktop, does it all: the connection, and only the network's names asked through it.",
                                  wrap=True, xalign=0, css_classes=["dim-label"]))
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
@@ -7142,7 +7171,7 @@ class Window(Adw.ApplicationWindow):
         self.content_title = Adw.WindowTitle(title="")
         self.content_hb.set_title_widget(self.content_title)
         self.b_back = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text="Machines", visible=False)
-        self.b_back.connect("clicked", lambda *_: self.select_scope(":machines"))
+        self.b_back.connect("clicked", lambda *_: self.go_back())
         self.content_hb.pack_start(self.b_back)
         self.b_refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Check now", visible=False)
         self.b_refresh.connect("clicked", lambda *_: self.refresh())
@@ -8271,7 +8300,9 @@ class Window(Adw.ApplicationWindow):
     def update_header(self):
         scope, is_host = self.current_scope, self.is_host()
         self.b_more.set_visible(is_host)
-        self.b_back.set_visible((is_host or bool(self.desk_of(scope))) and not self.compact)
+        sub = self.area_nav() is not None
+        self.b_back.set_visible(((is_host or bool(self.desk_of(scope))) and not self.compact) or sub)
+        self.b_back.set_tooltip_text("Back" if sub else "Machines")
         self.b_refresh.set_visible(bool(self.doc.path))
         self.b_add.set_visible(bool(self.doc.path))
         self.find.set_visible(bool(self.doc.path))
@@ -9214,13 +9245,8 @@ class Window(Adw.ApplicationWindow):
             there.add_one(kind)
 
     def add_desktop(self, *_a):
-        """Add a machine, a desktop: the form for a person's computer, under Devices."""
-        if not self.doc.path:
-            return
-        self.select_scope(":devices")
-        there = self.area_bins["devices"].get_child() if "devices" in getattr(self, "area_bins", {}) else None
-        if isinstance(there, DeviceDialog):
-            there.add_computer_page()
+        """Add a machine, a desktop: the one Add smartphone or PC at its desktop step, under Devices."""
+        self.add_one_flow("desktop")
 
     def site_group(self, g, cols):
         """One site's machines (the masters are a group of their own, on top): a line that says how they are, then the rows."""
@@ -9449,8 +9475,8 @@ class Window(Adw.ApplicationWindow):
                 ("Update network…", "every machine", lambda: self.activate_action("win.update-all", None)),
                 ("Add machine…", "kind, install method", self.add_machine_flow),
                 ("Adopt a machine…", "", self.take_in_dialog),
-                ("Add a phone or computer…", "Devices: a smartphone or a PC", self.add_one_flow),
-                ("Add desktop…", "Devices: a desktop, a managed desktop, only its VPN", lambda: self.add_one_flow("pc")),
+                (areasmod.add_label("device"), "Devices: a smartphone or a PC", self.add_one_flow),
+                (areasmod.add_label("desktop"), "Devices: a desktop or a managed desktop", lambda: self.add_one_flow("desktop")),
                 ("Connect this controller…", "puts it on the VPN", self.connect_dialog),
                 ("Sync now", "with the other controllers", lambda: self.sync(True)),
                 ("Back up the network now", "to its backup servers", lambda: self.activate_action("win.backup-now", None)),
@@ -9593,6 +9619,26 @@ class Window(Adw.ApplicationWindow):
             return instead("document-save-symbolic", "Save your changes first",
                            "Access rules change the fleet file too.", "Save", lambda: self.save() and self.fill_area(key))
         holder.set_child(AREA_CLASSES[key](self).in_window())
+        nav = getattr(holder.get_child(), "nav", None)
+        if isinstance(nav, Adw.NavigationView):     # (its sub-pages: the back button in the header bar, update_header)
+            nav.connect("notify::visible-page", lambda *_: self.update_header())
+
+    def area_nav(self):
+        """The NavigationView of the area on show where it is on a sub-page of it (Devices → Add → PC or laptop →
+        Desktop): the header bar's back button takes it one page back (the UX review of 8 Dec 2026: no way back)."""
+        holder = getattr(self, "area_bins", {}).get(self.area_of(self.current_scope))
+        nav = getattr(holder.get_child() if holder is not None else None, "nav", None)
+        if isinstance(nav, Adw.NavigationView) and nav.get_visible_page() is not None \
+                and nav.get_previous_page(nav.get_visible_page()) is not None:
+            return nav
+        return None
+
+    def go_back(self):
+        nav = self.area_nav()
+        if nav is not None:
+            nav.pop()
+        else:
+            self.select_scope(":machines")
 
     def area_again(self, area):
         """An area said it is done (saved, or closed): it shows what is there now. When it started a job on
@@ -9710,7 +9756,7 @@ class Window(Adw.ApplicationWindow):
         self.header(g, "The computers and phones that manage this network with the Kiwi Server app or the Kiwi app; each "
                        "has its own controller key. Add controller makes a controller invite: pasted into the Kiwi Server app "
                        "on another computer, or scanned with the Kiwi app, it makes that computer or phone a controller. A new "
-                       "phone or PC: Add a phone or computer, with Controller ticked, does this and its VPN in one go.",
+                       "phone or PC: Add smartphone or PC, with Controller ticked, does this and its VPN in one go.",
                     ("list-add-symbolic", "Add controller…", self.move_dialog))
         invites = self.controller_list(g)
         parts = [g]
@@ -10210,7 +10256,7 @@ class Window(Adw.ApplicationWindow):
             "update-all": self.update_all, "settings-save": self.save,
             "settings-apply": lambda: self.save() and (self.confirm_apply(host) if host else self.update_all()),
             "add": lambda: {"machine": self.add_machine_flow, "device": self.add_one_flow,
-                                                           "desktop": lambda: self.add_one_flow("pc")}[rest](),
+                                                           "desktop": lambda: self.add_one_flow("desktop")}[rest](),
             "adopt": self.take_in_dialog, "backup-now": (lambda: self.spawn(["backups", path, host, "--now"], "Backing up %s…" % host))
             if host else (lambda: self.activate_action("win.backup-now", None)),
             "backup-file": lambda: CopyDialog(self).present(self), "preferences": lambda: PreferencesDialog(self).present(self),

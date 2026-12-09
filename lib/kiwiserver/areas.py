@@ -26,6 +26,15 @@ ADD = (("device", "Smartphone or PC", "Its VPN, a desktop, or a controller", "ph
        ("account", "Account", "A person's login for the apps", "people"),
        ("link", "Linked network", "Another Kiwi network, linked to this one", "link"),
        ("controller", "Controller", "A computer or phone that manages this network", "screen"))
+# a button that starts one of them says it by the entry's name (the UX review of 8 Dec 2026: the same thing was added
+# under three names); Add desktop… is the same flow at its desktop step (the word list: desktop, button Add desktop)
+ADD_LABELS = {"device": "Add smartphone or PC…", "desktop": "Add desktop…", "machine": "Add machine…", "controller": "Add controller…"}
+
+
+def add_label(key):
+    return ADD_LABELS.get(key) or "Add %s…" % next(n for k, n, _l, _p in ADD if k == key).lower()
+
+
 ADD_APP = "To which machine?"           # the App entry's own list: the machines, each to its apps in its Settings
 # a machine's rarer actions, under its ⋮; in sight stay Check now, Preview, Settings, and Apply when something waits:
 # (key, name, one line, section). A line between sections (GNOME HIG: what destroys stands last, in a section of its

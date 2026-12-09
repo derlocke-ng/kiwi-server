@@ -3883,6 +3883,8 @@ def make_app(control: Control):
         info, master, schema, router = add_context()
         lone = not master
         kind = q.get("kind") if q.get("kind") in [k for k, _t, _x in addflow.KINDS] else ""
+        if kind == "desktop":           # (a desktop: the one Add smartphone or PC, at its desktop step)
+            return RedirectResponse("/add?kind=pc&way=desktop", status_code=303)
         w = addflow.way(kind, q.get("way") or "", lone, master) if kind else None
         return page("add.html", request, "/machines", kinds=addflow.KINDS, ask=addflow.ASK, kind=kind,
                     kind_title=next((t for k, t, _x in addflow.KINDS if k == kind), ""), ways=addflow.ways(kind, lone, master),
@@ -6824,7 +6826,8 @@ def make_app(control: Control):
                 "remove-controller": {"post": "/controllers/remove", "fields": {"name": rest}},
                 "sshca-init": {"post": "/controllers/sshca-init"}, "update-all": {"post": "/run", "fields": {"action": "update"},
                                                                                    "confirm": "Update every machine now?"},
-                "add": {"href": "/machines/add" if rest == "machine" else "/add"}, "adopt": {"href": "/machines/add"},
+                "add": {"href": {"machine": "/machines/add", "desktop": "/add?kind=pc&way=desktop"}.get(rest, "/add")},
+                "adopt": {"href": "/machines/add"},
                 "backup-now": run("save") if host else {"post": "/run", "fields": {"action": "backup"}},
                 "logins": {"href": "/hosts/%s?tab=services#logins" % host}, "move": {"href": "/hosts/%s?tab=backups#move" % host},
                 "snapshots": {"href": "/backups/%s" % host}, "logout": {"post": "/logout"},

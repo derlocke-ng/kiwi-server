@@ -1195,7 +1195,7 @@ def devices(net, q="", now=None):
              "filter": {"q": t["q"], "go": "/devices", "label": "Filter the devices",
                         "placeholder": "Filter: a piece of a name, a VPN address, group:NAME, site:NAME"}
              if t["all"] > 8 or t["q"] else None,
-             "buttons": [button("Add smartphone or PC…", "add:device", "suggested")], "menu": [], "bar": None}
+             "buttons": [button(areas.add_label("device"), "add:device", "suggested")], "menu": [], "bar": None}
     parts = [{"kind": "slot", "name": "said", "where": "page"}, table]
     if t["filtered"] and t["shown"]:
         parts.append({"kind": "note", "text": "%d of %d shown." % (t["shown"], t["all"])})
@@ -1204,7 +1204,7 @@ def devices(net, q="", now=None):
     parts.append({"kind": "slot", "name": "ordered", "where": "page"})
     parts.append({"kind": "table", "title": "Desktops", "info": DESKTOPS_INFO, "link": "docs/machines.md#peoples-computers",
                   "counts": [], "filter": None, "menu": [], "bar": None, "mark": "desktops",
-                  "buttons": [button("Add desktop…", "add:desktop", "flat", icon="list-add-symbolic")],
+                  "buttons": [button(areas.add_label("desktop"), "add:desktop", "flat", icon="list-add-symbolic")],
                   "cols": DESKTOP_COLS, "hide": {"medium": ("box", "updates"), "narrow": ("box", "updates", "os", "vpn", "disk")},
                   "widths": ("minmax(130px,1fr)", "110px", "minmax(0,100px)", "minmax(0,180px)", "minmax(0,110px)", "110px",
                              "minmax(0,130px)", "34px"),
@@ -1974,8 +1974,8 @@ def accounts(v, now=None):
 # ---- Controllers ----
 CONTROLLERS_INFO = ("The computers and phones that manage this network with the Kiwi Server app or the Kiwi app; each has its own "
                     "controller key. Add controller makes a controller invite: pasted into the Kiwi Server app on another computer, "
-                    "or scanned with the Kiwi app, it makes that computer or phone a controller. A new phone or PC: Add a phone or "
-                    "computer, with Controller ticked, does this and its VPN in one go.")
+                    "or scanned with the Kiwi app, it makes that computer or phone a controller. A new phone or PC: Add smartphone or "
+                    "PC, with Controller ticked, does this and its VPN in one go.")
 SSHCA_INFO = ("With the network's SSH certificate authority (SSH CA), each machine shows a certificate for its SSH host key, and "
               "an SSH key signed here opens every machine for as long as you said, then no more. Someone who helps you for a week "
               "gets a certificate for a week.")
@@ -2123,8 +2123,8 @@ def find_index(net, settings=()):
         out.append(("area", title, group_, "/" if key == "home" else "/" + key))
     for title, where, do in (
             ("Update network…", "every machine", "update-all"), ("Add machine…", "kind, install method", "add:machine"),
-            ("Adopt a machine…", "", "adopt"), ("Add a phone or computer…", "Devices: a smartphone or a PC", "add:device"),
-            ("Add desktop…", "Devices: a desktop, a managed desktop, only its VPN", "add:desktop"),
+            ("Adopt a machine…", "", "adopt"), (areas.add_label("device"), "Devices: a smartphone or a PC", "add:device"),
+            (areas.add_label("desktop"), "Devices: a desktop or a managed desktop", "add:desktop"),
             ("Connect this controller…", "puts it on the VPN", "connect"), ("Sync now", "with the other controllers", "sync"),
             ("Back up the network now", "to its backup servers", "backup-now"),
             ("Back up the network to a file…", "", "backup-file"), ("Check now", "status check of every machine", "check"),

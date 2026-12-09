@@ -992,7 +992,7 @@ def script(win):
         ("Join as controller", lambda: gui.JoinDialog(win).present(win)),
         ("The control node's setup", lambda: gui.ControlSetupDialog(win).present(win)),
         ("Secret store", lambda: gui.LockDialog(win).present(win)),
-        ("Lost controller", win.rotate_dialog),
+        ("Rotate keys", win.rotate_dialog),
         ("Another controller", win.move_dialog),
         ("Connect this controller", win.connect_dialog),
         ("Move an app", lambda: gui.MoveDialog(win, node).present(win)),

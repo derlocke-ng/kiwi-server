@@ -1651,7 +1651,7 @@ Then a machine takes its modules in its settings, like the built-in ones.</p>
     "controllers.html": """{% extends "base.html" %}{% block main %}{% from "menus.html" import item %}
 {% if changed %}<p class="banner ok">The password is changed. Use the new one from now on.</p>{% endif %}
 {% if removed %}<p class="banner ok">{{ removed }} is removed: it gets nothing new. If it was lost or stolen, it still knows
-the secrets it saw: rotate them under <a href="#lost">Lost controller</a>.</p>{% endif %}
+the secrets it saw: <a href="/controllers/lost">Rotate keys</a>.</p>{% endif %}
 {% macro dots(label, kind) %}<details class="pm flat" data-menu="{{ kind }}"><summary title="{{ label }}" aria-label="{{ label }}">{{ icon("dots") }}</summary><div class="pop" role="menu">{{ caller() }}</div></details>{% endmacro %}
 <div class="gh" id="add" style="scroll-margin-top:64px"><h2>Controllers</h2><span>{{ info("The computers and phones that manage this network with the Kiwi Server app or the Kiwi app; each has its own controller key. Add controller makes a controller invite: pasted into the Kiwi Server app on another computer, or scanned with the Kiwi app, it makes that computer or phone a controller. A new phone or PC: Add smartphone or PC, with Controller ticked, does this and its VPN in one go.") }}
 <form class="inline" method="post" action="/controllers/invite">{{ tok }}<button class="hb">{{ icon("plus") }}Add controller…</button></form></span></div>
@@ -2289,7 +2289,7 @@ TEMPLATES["dev-said.html"] = ('{% from "menus.html" import item %}' + _cut("devi
                               + _cut("devices.html", "{% if removed %}", "{% if clients %}"))
 TEMPLATES["dev-ordered.html"] = '{% if ordered %}<p class="banner ok">{{ ordered }}</p>{% endif %}'
 TEMPLATES["ctl-sign.html"] = '<div class="card" style="padding:14px 16px">' + _cut("controllers.html", "{% if cert %}", "</form></div>{% endif %}") + "</form></div>"
-TEMPLATES["ctl-lost.html"] = ('{% extends "base.html" %}{% set bar = {"title": "Lost controller", "back": "/controllers", "to": "Controllers"} %}'
+TEMPLATES["ctl-lost.html"] = ('{% extends "base.html" %}{% set bar = {"title": "Rotate keys", "back": "/controllers", "to": "Controllers"} %}'
                               '{% block main %}' + _cut("controllers.html", '<div class="card list">\n<details class="lf"', '<div class="gh" id="ssh">')
                               + "{% endblock %}")
 
@@ -5463,7 +5463,7 @@ def make_app(control: Control):
             say["ok"] = "Done. The lines below say what was erased and what was kept."
             say["failed"] = "Not erased everywhere, so the account stays. The lines below say where; erase again when it answers."
         if j["action"] in ("rotate", "rotate-seed", "rotate-ring"):      # a machine that is off is no failure: it waits
-            say["failed"] = ("Not every machine could be changed. The ones that wait are listed under Controllers, Lost controller; "
+            say["failed"] = ("Not every machine could be changed. The ones that wait are listed under Controllers, Rotate keys; "
                              "the lines below say why.")
         back = ("/" if j["action"] == "remove" else "/backups" if j["action"] in ("save", "backup", "restore", "start-new", "prune") else "/controllers" if j["action"] in ("rotate", "rotate-seed", "rotate-ring")
                 else "/help" if j["action"] == "doctor"
@@ -6897,6 +6897,9 @@ def make_app(control: Control):
             net["keys"] = "hybrid" if control.store.exists() and control.store.pq() else "classic"
             net["invites"] = control.invites_out()
             net["old_store"] = bool(control.store.old_files())
+            rot = control.rotation()        # (the machines a rotation still waits for: Controllers shows it only then)
+            net["rotation_waits"] = sorted(set(rot["pending"]) | set(rot["seed_pending"])
+                                           | {n for r in rot["rings"] for n in r["pending"]})
         return net, ms, st, info
 
     def page_act(net, here="/"):
@@ -7261,7 +7264,8 @@ def make_app(control: Control):
 
     @app.get("/controllers/lost")
     def controllers_lost(request: Request):
-        """Lost controller: the rotations and the control page's password, Kiwi Server's Rotate its keys… as a page."""
+        """Rotate keys (a lost or stolen controller): the rotations and the control page's password, Kiwi Server's dialog
+        as a page."""
         if not user(request):
             return login_page()
         return page("ctl-lost.html", request, "/controllers", rot=control.rotation())

@@ -789,7 +789,7 @@ details.adw-exp{margin:0}details.adw-exp>summary{list-style:none;display:block;c
 .adw-row.property .title{font-size:smaller;opacity:.55}.adw-row.property .subtitle{font-size:inherit;opacity:1}
 .adw-ricon{display:inline-flex;flex:none;margin:0 6px 0 2px}.adw-ricon.ok{color:var(--adw-success)}.adw-ricon.warn{color:var(--adw-warning)}
 .adw-ricon.bad{color:var(--adw-error)}.adw-ricon.dim{opacity:.55}
-.adw-switch{width:48px;min-width:48px;height:26px;min-height:26px;padding:0;border-radius:14px;position:relative;background:color-mix(in srgb,currentColor 15%,transparent)}
+.adw-switch{box-sizing:border-box;flex:none;width:48px;min-width:48px;height:26px;min-height:26px;padding:0;border-radius:13px;position:relative;background:color-mix(in srgb,currentColor 15%,transparent)}
 .adw-switch>span{position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 2px 4px rgb(0 0 6/20%);transition:left .2s}
 .adw-switch.on,.adw-switch.on:hover{background:var(--adw-accent-bg)}.adw-switch.on>span{left:25px}
 /* dots and pills as Kiwi Server's (its own CSS: ks-dot, ks-pill) */
@@ -943,7 +943,7 @@ details.adw-gfold>summary::-webkit-details-marker{display:none}details.adw-gfold
 details.adw-gfold[open]>summary>.adw-exparrow{transform:rotate(-90deg)}details.adw-gfold>.boxed-list{margin-top:12px}
 .adw-status>div{display:flex;gap:12px;justify-content:center;margin-top:12px}
 label.adw-entry.adw-text textarea{width:100%;box-sizing:border-box;font-family:monospace;margin:2px 0 8px;background:none;padding:0}
-input.adw-sw{appearance:none;-webkit-appearance:none;width:48px;min-width:48px;height:26px;margin:0;border-radius:14px;position:relative;cursor:pointer;
+input.adw-sw{appearance:none;-webkit-appearance:none;box-sizing:border-box;flex:none;width:48px;min-width:48px;height:26px;min-height:26px;max-height:26px;padding:0;margin:0;border-radius:13px;position:relative;cursor:pointer;
 background:color-mix(in srgb,currentColor 15%,transparent);transition:background .2s}
 input.adw-sw::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 2px 4px rgb(0 0 6/20%);transition:left .2s}
 input.adw-sw:checked{background:var(--adw-accent-bg)}input.adw-sw:checked::after{left:25px}input.adw-sw:focus-visible{outline:2px solid var(--adw-accent)}

@@ -1135,7 +1135,7 @@ def nbde(machines, said, error="", waiting=()):
     parts.append(group("Each machine", rows, info=NBDE_INFO, link="docs/design/unlock.md"))
     parts.append({"kind": "note", "text": "Automated unlocking off does not protect a machine that is off or stolen (a Tang "
                                           "server answers anyone who reaches it): rotating its Tang servers' keys does.",
-                  "links": [("Lost controller", "lost")]})
+                  "links": [("Rotate keys", "lost")]})
     return {"key": "unlock", "title": "NBDE", "sub": "", "parts": parts}
 
 
@@ -2053,8 +2053,8 @@ def controllers(net):
     """The controllers and what to do about them, as the owner approved them (8 Dec 2026, PR 576): a group's heading has
     its title, its ⓘ and small flat buttons; every row is a name and what it is. The same groups in the same order on
     both sides (the owner: "still Controllers are very much different"): Controllers, Controller invites (while one is
-    open), Network data, This controller, Lost controller, SSH CA, Sign SSH key. Where one side cannot act, its row says
-    how it is there."""
+    open), Network data, This controller, Rotate keys (while one waits), SSH CA, Sign SSH key. Where one side cannot act,
+    its row says how it is there."""
     side_page = net.get("side") == "page"
     c = net.get("controllers")
     rows = []
@@ -2067,7 +2067,8 @@ def controllers(net):
     for x in c if isinstance(c, list) else []:
         rows.append(row(x["name"], x.get("words") or areas.controller_words(x["name"], x.get("kind")),
                         tag="this controller" if x.get("me") else "", mark=("controller", x["name"]), gap=True,
-                        menu=[{"label": "Remove…", "line": "It can no longer open the secret store",
+                        menu=[{"label": "Lost or stolen…", "line": "Remove it, then rotate the keys it knew", "do": "lost"},
+                              {"label": "Remove…", "line": "It can no longer open the secret store", "apart": True,
                                "do": "remove-controller:%s" % x["name"],
                                "ask": ["Remove %s?" % x["name"], "It can no longer open the secret store.", "Remove"]}]
                         if x.get("removable") else []))
@@ -2115,10 +2116,15 @@ def controllers(net):
         parts.append(group("This controller", [go_row("Secret store", "idle timeout, a password for the controller key, "
                                                                        "recovery key, hybrid keys", "Open…", "store-dialog")],
                            info="The secret store opens with this controller's key, in its keyring."))
-    parts.append(group("Lost controller", [go_row("Rotate its keys", "every machine gets new ones; the lost controller's stop "
-                                                                     "working", "Open…", "lost")],
-                       info="Removing a controller stops it from getting anything new. It still knows the secrets it saw: "
-                            "rotate them here, one after the other."))
+    # a lost controller is rare: its steps are behind a controller's ⋮, under Recovery and in Find, not a group of their
+    # own here (the owner, 9 Dec 2026: it "looks like it will crash by itself"); here only while a rotation waits
+    waits = net.get("rotation_waits") or []
+    if waits:
+        parts.append(group("Rotate keys", [go_row("Under way", "%s still on the old keys" % ", ".join(waits[:4])
+                                                  + (" and %d more" % (len(waits) - 4) if len(waits) > 4 else ""),
+                                                  "Continue…", "lost")],
+                           info="A rotation is finished when every machine has the new keys. A machine that was off gets "
+                                "them when you continue; one that is gone can be skipped there."))
     ca, link = net.get("sshca"), "docs/security.md#ssh"
     if net.get("locked"):
         parts.append(group("SSH CA", [row("Open the secret store", button_row=True, go="store")], info=SSHCA_INFO, link=link,

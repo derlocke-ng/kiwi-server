@@ -1452,8 +1452,8 @@ class Control:
             if name in self.controller_kinds():
                 self.note_kind(name)
         self._tokens = {t: v for t, v in self._tokens.items() if v[0] != name}
-        self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Controllers: "
-                         "Lost controller…)" % name)
+        self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Recovery: "
+                         "A controller was lost or stolen)" % name)
 
     def challenge(self, name):
         """A token only that controller can read: encrypted to its key. None when there is no
@@ -2191,42 +2191,7 @@ class Control:
         `exit` (two masters in use): the master a group's Internet goes through.
         Returns the names that changed."""
         from . import access as accessmod
-        rules = self.access()
-        now = {x["name"]: x for x in rules["who"]}
-        in_use = list(rules.get("masters") or [rules.get("master")])
-        todo = []
-        if new:
-            if not accessmod.NAME.match(new) or new in now:
-                raise KiwiError("a new group needs a name of its own: lowercase letters, digits and hyphens")
-            # what a new group starts with: nothing, every app, or everything with the admin pages
-            if new_lan:             # a group of the home network: a subnet at home (docs/design/lans.md)
-                todo.append((new, [new, "--new", "--lan", new_lan] + {"apps": ["apps"], "all": ["all", "--admin", "yes"]}.get(new_as, [])))
-            else:
-                todo.append((new, [new, "--new"] + {"apps": ["apps", "--peers", "yes"],
-                                                     "all": ["all", "--peers", "yes", "--admin", "yes"]}.get(new_as, [])))
-        for name, c in changes.items():
-            x = now.get(name)
-            if x is None:
-                raise KiwiError("no group or linked network called %s" % name)
-            reach = [str(e) for e in c.get("reach") or []]
-            for e in reach:
-                if not (accessmod.WORD.match(e) or accessmod._address(e)) or e.startswith("-"):
-                    raise KiwiError("%r is not a machine, a service like cloud.papaya or a port like papaya:22" % e)
-            argv = []
-            if sorted(reach) != sorted(x["reach"]):
-                argv = [name] + (reach or ["nothing"])
-            if x["kind"] in ("group", "lan"):
-                keys = accessmod.FLAGS if x["kind"] == "group" else ("admin",)       # the home's router decides the rest
-                flags = [("--%s" % k, "yes" if c.get(k) else "no") for k in keys if bool(c.get(k)) != bool(x[k])]
-                if flags:
-                    argv = (argv or [name, "--add"]) + [w for f in flags for w in f]
-            way = str(c.get("exit") or "")
-            if x["kind"] == "group" and way and len(in_use) > 1 and way != (x.get("exit") or in_use[0]):
-                if way not in in_use:
-                    raise KiwiError("%s: %s is not a master in use (there is: %s)" % (name, way, ", ".join(in_use)))
-                argv = (argv or [name, "--add"]) + ["--exit", way]
-            if argv:
-                todo.append((name, argv))
+        todo = accessmod.change_argv(self.access(), changes, new, new_lan, new_as)
         with self.lock:
             for name, argv in todo:
                 r = subprocess.run(list(self.kiwi) + ["access", self.fleet_path] + argv, capture_output=True, text=True,
@@ -4398,8 +4363,7 @@ class Control:
         """Every device with what its file says: [{name, address, group, split, places, internet}]. Its address and
         what goes through the tunnel are read; its key stays where it is. With two masters in use (two-masters.md):
         its address on each (`places`), and the master that carries its Internet (`internet`, its first peer)."""
-        import ipaddress
-        from . import machtable, wgeasy
+        from . import machtable
         names = self.devices()
         if not names:
             return []
@@ -4407,52 +4371,10 @@ class Control:
         info = self.fleet_info() or {}
         groups = info.get("groups") or {}
         two = machtable.masters_in_use(info)
-        # the master a device connects to (its Endpoint) and that master's site
         masters = {str(h.get("wg_host")): (h["name"], h.get("site") or "home") for h in info.get("hosts") or [] if h.get("wg_host")}
 
         def read():
-            nets = []
-            for g, cidr in groups.items():
-                try:
-                    nets.append((g, ipaddress.ip_network(str(cidr), strict=False)))
-                except ValueError:
-                    pass
-            out = []
-            for n in names:
-                try:
-                    text = util.read_text(os.path.join(d, n + ".conf"))
-                except OSError:
-                    text = ""
-                m = re.search(r"^\s*Address\s*=\s*([0-9A-Fa-f.:]+)", text, re.M)
-                allowed = re.search(r"^\s*AllowedIPs\s*=\s*(.*)$", text, re.M)
-                end = re.search(r"^\s*Endpoint\s*=\s*(\S+)", text, re.M)
-                at = masters.get(end.group(1).rsplit(":", 1)[0].strip("[]") if end else "", ("", ""))
-                addr, group = (m.group(1) if m else ""), ""
-                # with two masters its config has an address on each, its exit's first: the group is by the one
-                # in the groups' range
-                every = re.search(r"^\s*Address\s*=\s*(.*)$", text, re.M)
-                for a in [addr] + [x.strip().split("/")[0] for x in (every.group(1).split(",") if every else [])]:
-                    try:
-                        ip = ipaddress.ip_address(a) if a else None
-                        group = next((g for g, net in nets if ip is not None and ip in net), "")
-                    except ValueError:
-                        continue
-                    if group:
-                        break
-                row = {"name": n, "address": addr, "group": group, "master": at[0], "site": at[1],
-                       "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1), "places": [], "internet": "",
-                       "own_key": wgeasy.own_key(text)}         # its key made on the phone: nothing here to scan
-                if two:         # a phone's one config has both; a computer's agent has a config per master
-                    configs = {two[0]["name"]: text}
-                    for x in two[1:]:
-                        try:
-                            configs[x["name"]] = util.read_text(os.path.join(d, "%s@%s.conf" % (n, x["name"])))
-                        except OSError:
-                            pass
-                    row.update(places=machtable.device_places(list(configs.values()), two),
-                               internet=machtable.internet_of(configs, two, groups, info.get("exits")))
-                out.append(row)
-            return out
+            return machtable.device_rows(d, names, info)
         try:
             changed = os.stat(d).st_mtime_ns
         except OSError:

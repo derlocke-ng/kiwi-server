@@ -80,12 +80,20 @@ def main():
     util.write_text(os.path.join(case.c.reports_dir, machine + ".txt"), "now=1\nbox=%s\n" % box, 0o600)
 
     def ask(where):
-        """As the page is asked through the proxy at its own name: the links it makes carry that name."""
+        """As the page is asked through the proxy at its own name: the links it makes carry that name. "POST FORM
+        ADDRESS FIELDS": the form at FORM sent to ADDRESS with FIELDS (a=1&b=2) and its own token, as a click sends it."""
         import urllib.error
+        import urllib.parse
         import urllib.request
         headers = {"Cookie": case.cookie, "Host": "control.papaya.example", "X-Forwarded-Proto": "https"}
+        data = None
+        if where.startswith("POST "):
+            _post, page, where, fields = where.split(" ", 3)
+            tok = re.search(r'name="csrf" value="([^"]+)"', ask(page)).group(1)
+            data = urllib.parse.urlencode(dict(urllib.parse.parse_qsl(fields), csrf=tok)).encode()
+            headers = dict(headers, **{"Content-Type": "application/x-www-form-urlencoded"})
         try:
-            with urllib.request.urlopen(urllib.request.Request(case.url + where, headers=headers)) as r:
+            with urllib.request.urlopen(urllib.request.Request(case.url + where, data=data, headers=headers)) as r:
                 return r.read().decode()
         except urllib.error.HTTPError as e:
             with e:

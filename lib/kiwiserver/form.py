@@ -417,7 +417,8 @@ def _field(doc, host, path, spec, default):
     return {"path": list(path), "name": ".".join(path), "type": ftype, "label": spec["label"], "help": spec.get("help", ""),
             "options": _options(spec.get("options") or []), "placeholder": spec.get("placeholder", ""),
             "value": None if secret else cur, "inherited": None if secret else inh, "secret": secret,
-            "set": cur is not None, "inherited_set": bool(inh), "more": False}
+            "set": cur is not None, "inherited_set": bool(inh), "more": False,
+            "default": None if secret else default, "doc": spec.get("doc", "")}
 
 
 def _from_schema(doc, host, path, s, default):
@@ -428,6 +429,7 @@ def _from_schema(doc, host, path, s, default):
     if s.get("targets"):
         f["help"] = (f["help"] + " (%s only)" % "/".join(s["targets"])).strip()
     f["more"] = (s.get("group") or "") in MORE_GROUPS
+    f["group"] = s.get("group") or ""
     return f
 
 
@@ -517,7 +519,8 @@ def _role_groups(doc, host, role, mods):
         main.append({"path": [name, "modules"], "name": "%s.modules" % name, "type": "modules", "label": "Its apps",
                      "help": "What runs on it. An app that another one needs comes along by itself.",
                      "options": [{"value": m, "label": mods[m]["title"], "help": mods[m].get("description", ""),
-                                  "on": m in on, "needs": needs.get(m) or []} for m in offered],
+                                  "on": m in on, "needs": needs.get(m) or [],
+                                  "category": mods[m].get("category") or "", "source": mods[m].get("source") or ""} for m in offered],
                      "placeholder": "", "value": own, "inherited": inherited, "wanted": wanted, "secret": False,
                      "set": own is not None, "inherited_set": True, "more": False})
         defaults = dict(role.get("module_defaults") or {})
@@ -582,6 +585,12 @@ def groups(schema, targets, data, host=None):
     role = roles.get(doc.value(host, ("role",), "bare"))
     if role:
         out[1:1] = _role_groups(doc, host, role, mods)          # right after Machine, as in the app
+    from . import machtable
+    rings = machtable.ring_holders(doc.data if isinstance(doc.data, dict) else {})
+    for g in out:
+        for f in g["fields"]:       # the network's Tang servers, each to switch on in sight (a Clevis binding)
+            if tuple(f["path"]) in (("unlock", "rings"), ("unlock", "control")):
+                f["picks"] = [{"value": r, "label": r, "on": m} for r, m in rings.items()]
     for g in out:
         for f in g["fields"]:       # what is set stays in the list: a form sent back untouched must not drop it
             if f["type"] == "enum" and f["value"] is not None and str(f["value"]) not in [o["value"] for o in f["options"]]:

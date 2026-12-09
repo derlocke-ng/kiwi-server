@@ -148,6 +148,17 @@ def invite():
     return {"link": link, "qr": qr.svg(link)}
 
 
+CONTROLLERS = ("desktop", "office-laptop", "bens-pixel", "control", "recovery")      # the store's names (control controllers)
+CONTROLLER_KINDS = {"desktop": "computer", "office-laptop": "computer", "bens-pixel": "phone"}
+
+
+def open_invites():
+    """The controller invites out on the made-up control node (control invites --porcelain; the page's invites_out)."""
+    now = time.time()
+    return [{"id": "a1b2c3d4e5f6", "for": "annas-pixel", "by": "admin", "made": now - 120, "expires": now + 780, "phone": True},
+            {"id": "0f9e8d7c6b5a", "for": "work-laptop", "by": "admin", "made": now - 300, "expires": now + 600, "phone": False}]
+
+
 def page_clients(machine):
     """Three people's computers and what their agents said: a desktop on its own box, a pentest
     system on MACHINE's hardware, a laptop that is away. ({name: block}, {name: report}, MACHINE's box)."""
@@ -415,6 +426,13 @@ def clients():
         {"name": "office-pc", "state": "never", "facts": {}, "kind": "managed"}]}
 
 
+def partners():
+    """federation.yaml of the made-up network: kiwi2 linked, reaching papaya's files, its family's devices leaving through
+    it (as Linked networks shows a linked network on both sides)."""
+    return {"kiwi2": {"share": ["cloud.papaya"], "mesh": "10.10.0.0/16", "domain": "internal", "endpoint": "203.0.113.7:51821",
+                      "from": ["10.10.3.0/24"], "exit": ["family"]}}
+
+
 def access(listed):
     """What `kiwi-server access FLEET --porcelain` would say: three groups of the VPN with the made-up
     devices in them, and the linked network. The rows are made by the real access.view() from
@@ -470,6 +488,15 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
     if what == "onion" and "--show" in sys.argv:        # a person's key, made up: what Tor Browser asks for
         print("MADEUPKEYFORPREVIEWONLY" + "A" * 29)
         sys.exit(0)
+    if what == "unlock" and "--porcelain" in sys.argv:    # NBDE: which Tang servers unlock which machine's disk
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
+        from kiwiserver import unlock as _unlock
+        rows = nbde()
+        print(json.dumps({"machines": rows, "summary": list(_unlock.summary(rows))}))
+        sys.exit(0)
+    if what == "unlock":                # Unlock disk: nothing real is asked
+        print("error: the made-up network: nothing is unlocked", file=sys.stderr)
+        sys.exit(1)
     if what == "history":
         print(json.dumps(history(sys.argv[3] if len(sys.argv) > 3 else "papaya")))
         sys.exit(0)
@@ -479,9 +506,7 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         print(json.dumps(phone_code(rest[1] if len(rest) > 1 else "phone", group)))
         sys.exit(0)
     if what == "control" and sys.argv[2:3] == ["invites"]:     # control invites FLEET [--withdraw ID] --porcelain
-        now = time.time()
-        out = [{"id": "a1b2c3d4e5f6", "for": "annas-pixel", "by": "admin", "made": now - 120, "expires": now + 780, "phone": True},
-               {"id": "0f9e8d7c6b5a", "for": "work-laptop", "by": "admin", "made": now - 300, "expires": now + 600, "phone": False}]
+        out = open_invites()
         if "--withdraw" in sys.argv:
             out = [i for i in out if i["id"] != sys.argv[sys.argv.index("--withdraw") + 1]]
         print(json.dumps({"invites": out}))
@@ -489,8 +514,8 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
     if what == "control" and sys.argv[2:3] == ["controllers"]:     # control controllers FLEET [--remove NAME] --porcelain
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
         from kiwiserver.areas import NOT_REMOVED, controller_words
-        kinds = {"desktop": "computer", "office-laptop": "computer", "bens-pixel": "phone"}
-        names = ["desktop", "office-laptop", "bens-pixel", "control", "recovery"]
+        kinds = CONTROLLER_KINDS
+        names = list(CONTROLLERS)
         if "--remove" in sys.argv:
             names.remove(sys.argv[sys.argv.index("--remove") + 1])
         print(json.dumps({"controllers": [{"name": n, "words": controller_words(n, kinds.get(n)), "kind": kinds.get(n, ""), "me": n == "desktop",

@@ -4936,6 +4936,9 @@ def cmd_control(args):
         sys.exit(1)                     # the stream ended: whoever reads it opens it again
     if args.action in ("order", "orders"):     # an order for a machine's agent (machineagent.py), through the control node
         if args.action == "orders":
+            if args.porcelain:          # (Kiwi Server's desktop page: its Jobs, as the control page reads them)
+                print(json.dumps(list(controlsync.orders_api(fleet_dir, args.link, key))))
+                return
             for o in controlsync.orders_api(fleet_dir, args.link, key):
                 print("%s  %-9s %-8s %-7s %-14s %s" % (time.strftime("%d %b %H:%M", time.localtime(o.get("at") or 0)), o.get("host"),
                                                        o.get("state"), o.get("what"), o.get("target"), o.get("said") or ""))
@@ -5377,7 +5380,8 @@ def status_from_control(fleet, args):
     if not rows or {h["host"] for h in rows} != names or not all(fresh(h) for h in rows):
         return None             # a machine it does not know yet, or an old word on one: asked from here
     # with the emergencies nobody has yet (Control.emergencies): the app shows them with "I have it"
-    return {"hosts": rows, "from": "control", "time": when, "emergencies": seen.get("emergencies") or []}
+    return {"hosts": rows, "from": "control", "time": when, "emergencies": seen.get("emergencies") or [],
+            "silent": seen.get("silent") or []}         # (the services that do not answer: Home's Services down)
 
 
 # a machine's look ends: one that hangs (switched off under an open connection) is unreachable after

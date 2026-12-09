@@ -27,6 +27,97 @@
   compares 8 digits of its own with it and calls the network not trusted). `docs/design/phone-vpn.md` names a
   limit of Auto-connect: a hostile router that relays port 443 to a reachable endpoint of the network passes the
   site check.
+- **A desktop's page and a machine's Audit log tab on the model** too: `ui.desktop_place` (its hero, ⋮ with Remove…
+  last, Overview with Update OS and Apply profile, Settings as one form read back by `ui.desktop_changes` on both sides,
+  Jobs from `kiwi-server control orders --porcelain`); a machine's Audit log tab on the page is the Audit log's place.
+- **The UX review's findings, once in the model for both**: a problem's and a readiness gap's buttons do what helps
+  (`facts.ACTIONS` and recovery's `do`: Back up now, Restart, Log, Prune now…, Apply, Check now, Unlock disk, the right
+  settings section) instead of naming a place; problem rows with bordered buttons apart from the chevron, *Unreachable*
+  said once, the VPN question only in Kiwi Server; *Add smartphone or PC…* everywhere, *Add desktop…* and Add machine's
+  Desktop the same flow at its desktop step; Add machine's primary button in its header bar and Enter in a dialog's
+  entry rows presses its primary button; a machine's banner with its one next step (Unlock disk, Wake, Check now),
+  each action once, Preview off with its reason while it does not answer; NBDE offers Unlock disk beside a machine that
+  waits; a back button on Kiwi Server's sub-pages; Backups as one list with one ⓘ; a phone's last step ends with Done
+  and Add another; Remove… last in every ⋮, after a line; Machines' bar at the foot when something is ticked; empty
+  states that say what to do; Find's kinds *action* and *app*, the desktop states Reporting · Away · Not enrolled;
+  long explanations behind the ⓘ.
+- **Lost controller is no longer a group on Controllers** (the owner, 9 Dec 2026: it made the network look as if it
+  would break by itself): a controller's ⋮ has *Lost or stolen…*, and Recovery and Find lead to *Rotate keys* as
+  before; Controllers shows a *Rotate keys* row only while a rotation still waits for machines. The page's switches
+  and dialogs look as Kiwi Server's (26 px switch, AdwAlertDialog's background and heading).
+- **The control page at a phone's width as Kiwi Server at its narrowest** (the UX review's finding 14): under 760 px
+  the header bar's first button (and the bottom bar's More) opens the sidebar over the page, with Find, ☰, +, the
+  areas, the machines by state and the secret store; menus, a group's ⓘ and the Preferences come up as sheets from the
+  foot, a question as a bottom sheet; at least 44 px to tap; tables leave out the columns Kiwi Server leaves out and
+  give way instead of reaching past the screen (Devices' names no longer run into their addresses); *Update network…*
+  goes into the ⋮ beside it, as in Kiwi Server's narrow window; Settings' sections are a list that opens a section,
+  its back button (or the browser's) returns; Save at the foot stays in its place until something was changed; a
+  machine's tabs fit. From 760 to 860 px the sidebar stays beside the page, as in Kiwi Server. Adding a phone as
+  controller says live whether it has scanned its QR code yet. Pictures, and a check that nothing reaches past 390 px:
+  `tests/drills/phone-width-shots.sh`.
+- **Kiwi Server's settings look as the page's** (the owner, 9 Dec 2026): a small info mark instead of the "?", no pencil
+  beside a value (it is typed in place), *set here* where a machine sets a value itself, and a Clevis binding's Tang
+  servers as switches in sight on both sides.
+
+- **One definition of a place, drawn by Kiwi Server and by the control page** (the owner, 8 Dec 2026: "it still
+  differs a lot", then "like i prefer the gtk gui"). `lib/kiwiserver/ui.py` says a place once: its groups, rows,
+  buttons, tiles, tables and header, in Kiwi Server's words and order, with Find (Ctrl+K), the main menu and the
+  sidebar's foot. Kiwi Server draws them with libadwaita's widgets (`KIWI_UI=classic` draws the old code); the
+  control page draws them with `KIWI_UI=shared` (or `?look=shared`) as HTML in libadwaita's own measures (its 1.10
+  stylesheet), with Kiwi Server's sidebar, Find in the same place with the same results, and Help in the main menu.
+  On the model so far: Home, a machine's Overview, **Controllers** as approved in #576 (Add controller… in the
+  heading, descriptions behind the ⓘ, *this controller* as a tag, invites with ⋮ Revoke…; the same groups in the
+  same order on both sides; Lost controller is its own page on the control page) and **Machines** (Kiwi Server's
+  table: the counts as filters, the filter, the bar for the ticked ones, a fold per site; the standby master's row
+  now in Kiwi Server too, *Settings for every machine* in the ⋮ on both), **Services** and **Backups** by machine,
+  **Recovery** (the readiness checks with Kiwi Server's icons, each scenario a row that opens, a button for each step),
+  **NBDE** (the power cut once on top, each machine with its switch, the Tang servers it is bound to inside its row)
+  and **Devices** (the devices on the VPN and the desktops as tables: group, VPN address, traffic; state, OS, VPN,
+  disk, OS updates; under ⋮ what to do; Kiwi Server gains the page's columns, counts per group and filter, the page
+  Kiwi Server's Add desktop…), the **Audit log** (its filters as linked buttons, a group a day) and **Module sources**
+  (each source with Update, its repository and Remove under ⋮; the form to add one), and **Settings**, for every
+  machine and a machine's Settings tab (Kiwi Server's sections beside the one looked at: Machine with its next
+  install folded, Role, LAN, OS updates … Advanced, then Add or remove… and a section per app; on the page all of
+  them in one form whose Save and Save and apply stay at the foot, Enter is Save, and Apply is offered after a save
+  that changed something; *Only what it sets itself* on both; a setting sent back unchanged changes nothing). Home keeps the page's first
+  line (how the network is), its Devices tile and its Shortcuts on both sides, and Kiwi Server now lists the services
+  that do not answer (Services down; `/api/status` carries them as `silent`). **Accounts** (the numbers, sign-up
+  requests with Accept and Deny…, invite codes with a form to make one, each account opening to Admin, Desktop login
+  and the game page, Reset link, Erase everywhere… and Delete… under ⋮; single sign-on; XMPP's sign-up), **Access
+  rules** (each group with what it reaches now, opening to a switch per machine and service; the onion services; a
+  new group with its initial access; one form and one Save on both, read back the same way: `ui.access_changes`,
+  `access.change_argv`) and **Linked networks** (how to link one, then each linked network's settings in one form;
+  with none, a page that says so and offers *Link a network…*) are on the model, and a machine's **Services** tab
+  (its services, then its containers with ⋮ Restart, Stop…, Start, Log, and the kiwi-server units) and **Backups**
+  tab (its backups, then Warm standby: Move…, Switch over). The page's former look stays for a while: `?look=classic`
+  for one page, `KIWI_UI=classic` for all of it; the shared look is the page's default now. The page draws Kiwi Server's icons by the names Kiwi Server asks its icon theme for, from Papirus (bundled in
+  lib/kiwiserver/icons, GPL-3.0, its notice there).
+
+- **The inside of the control page looks like Kiwi Server's** (the owner, 8 Dec 2026: the page as an app, not a
+  website). Lists are libadwaita's boxed lists: rows of the same height with a line between them, what a row is or
+  does on the left with one grey line under it, its buttons on the right. A machine's *Actions*, its problems, Home's
+  notices and *Problems*, Controllers, NBDE, Backups, Recovery, the audit logs, Module sources and the restore
+  points are such rows; a group of settings is a list with a setting per row (its name on the left, its field on the
+  right) and the rarer groups are rows that open, in one list. Long explanations went behind an ⓘ beside the words
+  they explain. The numbers on Home, a machine, Services and Accounts are compact tiles: the number big, its words
+  small under it, without the bars. A machine's tabs are a view switcher in the middle with a drawing each, in Kiwi
+  Server's order (Overview, Services, Settings, Backups, Audit log); its settings show the same tabs, a desktop's
+  page its three. Colours, fonts, corners and buttons are libadwaita's, light and dark (Adwaita Sans where the
+  computer has it, the accent blue unless the network sets its own colour). The Devices and Desktops tables stay
+  tables, as the Machines table (ui.md). Nothing was taken away, every question before an action stays, and the
+  words are the same; it works without JavaScript and on a phone.
+
+- **The control page has Kiwi Server's header bar** (the owner, 8 Dec 2026: "the webui should look and work like an
+  app and not like a website: '<- Home' looks like from a website"). Every page has one bar at the top: the back
+  button (to the place above, as an icon with its name as tooltip) and *Check now* on the left, the place's name and
+  one line in the middle (*checked 18:06*, a machine's full name, *managed desktop*), the place's ⋮ on the right. The
+  "← Home", "← Machines", "← Devices" … links and the headings that said the bar's name again are gone; each back
+  link's place is the back button's, and an area of the menu needs none, as in Kiwi Server. Back goes the way one
+  came when one came from the place above, Alt+Left goes back, Escape closes a menu and the arrow keys go through
+  it. A machine's page and its settings light up Machines in the menu, as in Kiwi Server. A machine's and a
+  desktop's ⋮ sit at the bar's right end. Pages change without a flash where the browser can (view transitions),
+  the menu keeps where it was scrolled to, and a long page no longer shifts the content sideways. Without JavaScript
+  every part works as a plain page.
 - **No held restarts after an apply**: a machine's page named restarts "in its maintenance window" from its report
   of before an apply, which had restarted them (the lab, 9 Dec 2026: ctl after it applied itself, a part it no
   longer had among them). A report older than the machine's last apply says nothing of held restarts any more, and

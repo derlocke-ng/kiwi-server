@@ -1,7 +1,6 @@
 """Which services the network's accounts can sign people in to, and where each one lives."""
 import ast
 import os
-import re
 import sys
 import types
 import unittest
@@ -40,8 +39,9 @@ class TestConnectable(unittest.TestCase):
         self.assertEqual([m for m, _ in ast.literal_eval(value)], list(cli.CONNECTABLE))
         with open(os.path.join(root, "lib", "kiwiserver", "web.py")) as f:
             page = f.read()
-        offered = re.search(r'for m in \(("\w+"(?:, "\w+")*)\)\n', page).group(1)      # each by its module's title
-        self.assertEqual(re.findall(r'"(\w+)"', offered), list(cli.CONNECTABLE))
+        self.assertIn("for m in uimod.SSO_MODULES if m in", page)          # each by its module's title
+        from kiwiserver import ui
+        self.assertEqual(list(ui.SSO_MODULES), list(cli.CONNECTABLE))
 
 
     def test_the_app_offers_the_presets_the_first_run_knows(self):

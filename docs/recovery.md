@@ -211,9 +211,9 @@ anything new. Then rotate the SSH keys that open your machines, and the
 service secrets (the passwords inside your apps). If it knew the password of
 the control page, change that too.
 
-- In Kiwi Server: **Controllers**, **Lost controller…**
-- On the control page: **Controllers**, **Remove**, then the steps under
-  **Lost controller…**.
+- In Kiwi Server and on the control page: **Controllers**, the lost
+  controller's ⋮, **Lost or stolen…**: *Rotate keys* opens with each step.
+  **Remove…** in the same ⋮ takes it off.
 - In a terminal:
 
 ```bash
@@ -229,7 +229,7 @@ kiwi-server rotate ~/kiwi/fleet.yaml seed
 ```
 
 What is rotated and what is not yet:
-[Lost controller](control.md#lost-controller).
+[Rotate keys](control.md#rotate-keys).
 
 ## The controller or control node with the network data is lost
 

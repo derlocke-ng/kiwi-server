@@ -196,6 +196,42 @@ def window_of(updates):
     return "%s@%s+%d" % (",".join(days), at, length)
 
 
+def _window_starts(window, now, tz):
+    """[(start, end)] in seconds of the window's openings from the day before `now` on, for eight days; [] without one."""
+    import datetime
+    m = re.fullmatch(r"([A-Za-z,]+)@(\d\d):(\d\d)\+(\d+)", str(window or ""))
+    if not m:
+        return []
+    try:
+        from zoneinfo import ZoneInfo
+        zone = ZoneInfo(str(tz or "UTC"))
+    except Exception:           # noqa: BLE001 -- a name the system does not know: UTC
+        zone = datetime.timezone.utc
+    days = set(m.group(1).split(","))
+    today = datetime.datetime.fromtimestamp(now, zone).date()
+    out = []
+    for d in range(-1, 8):
+        day = today + datetime.timedelta(days=d)
+        if DAYS[day.weekday()] not in days:
+            continue
+        start = datetime.datetime(day.year, day.month, day.day, int(m.group(2)), int(m.group(3)), tzinfo=zone).timestamp()
+        out.append((start, start + 60 * int(m.group(4))))
+    return out
+
+
+def window_open(window, now, tz="UTC"):
+    """Is a machine's update window ("Sun,Sat@03:30+90", window_of) open at `now`, in its time zone?"""
+    return any(a <= now < b for a, b in _window_starts(window, now, tz))
+
+
+def window_next(window, now, tz="UTC"):
+    """When the window opens next (seconds; `now` while it is open), or None without one."""
+    for a, b in _window_starts(window, now, tz):
+        if b > now:
+            return max(a, now)
+    return None
+
+
 def request_signature(key_text, name, when, kind):
     """What a machine signs to fetch a piece."""
     text = "pieces\n%s\n%s\n%s" % (name, when, kind)

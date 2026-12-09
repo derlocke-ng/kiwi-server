@@ -746,7 +746,7 @@ class Renderer:
         pem = os.path.join(self.ca_dir(host), "kiwiCA.pem")
         if self._needs_ca:
             _key, pem = certs.ensure_ca(self.ca_dir(host), int(tls.get("days") or certs.DAYS),
-                                        tls.get("name_constraints") or [])
+                                        tls.get("name_constraints") or [], tls.get("ca_key"))
         return util.read_bytes(pem) if os.path.isfile(pem) else None
 
     def bundle(self, host, role):
@@ -1005,6 +1005,12 @@ class Renderer:
         whole = piecesmod.role_files(script, _system_print(full), rolesmod.stack_cli(), rolesmod.common_lib(), ca=ca,
                                      agent=machineagent.install_text(self.fleet, host, self.ms),
                                      key=machineagent.key(self.fleet, host))
+        # a master's new WireGuard key, announced (docs/design/rotate-ca-vpn.md): the machine agent takes it when the
+        # tunnel to that master stays silent, also when the control node is reachable only through it
+        from . import rotate as rotatemod
+        announced = rotatemod.next_lines(self.fleet)
+        if announced:
+            whole[rotatemod.NEXT_FILE] = (announced.encode(), 0o644)
         made = piecesmod.make(host, role, b, VERSION, self.ms, whole)
         made["parts"] = dict(b.service_modules)     # container -> the part it is of: what the page names
         made["print"], made["system"], made["data"] = _fingerprint(full), _system_print(full), _data_note(full)
@@ -4936,6 +4942,9 @@ def cmd_control(args):
         sys.exit(1)                     # the stream ended: whoever reads it opens it again
     if args.action in ("order", "orders"):     # an order for a machine's agent (machineagent.py), through the control node
         if args.action == "orders":
+            if args.porcelain:          # (Kiwi Server's desktop page: its Jobs, as the control page reads them)
+                print(json.dumps(list(controlsync.orders_api(fleet_dir, args.link, key))))
+                return
             for o in controlsync.orders_api(fleet_dir, args.link, key):
                 print("%s  %-9s %-8s %-7s %-14s %s" % (time.strftime("%d %b %H:%M", time.localtime(o.get("at") or 0)), o.get("host"),
                                                        o.get("state"), o.get("what"), o.get("target"), o.get("said") or ""))
@@ -5377,7 +5386,8 @@ def status_from_control(fleet, args):
     if not rows or {h["host"] for h in rows} != names or not all(fresh(h) for h in rows):
         return None             # a machine it does not know yet, or an old word on one: asked from here
     # with the emergencies nobody has yet (Control.emergencies): the app shows them with "I have it"
-    return {"hosts": rows, "from": "control", "time": when, "emergencies": seen.get("emergencies") or []}
+    return {"hosts": rows, "from": "control", "time": when, "emergencies": seen.get("emergencies") or [],
+            "silent": seen.get("silent") or []}         # (the services that do not answer: Home's Services down)
 
 
 # a machine's look ends: one that hangs (switched off under an open connection) is unreachable after
@@ -6284,7 +6294,7 @@ def cmd_ca(args):
     fleet, _roles, _ms = load(args, need_roles=False)
     tls = fleet.defaults.get("tls") or {}
     ca_dir = fleet.resolve_path(tls.get("ca_dir") or "secrets/ca")
-    key, pem = certs.ensure_ca(ca_dir, int(tls.get("days") or certs.DAYS), tls.get("name_constraints") or [])
+    key, pem = certs.ensure_ca(ca_dir, int(tls.get("days") or certs.DAYS), tls.get("name_constraints") or [], tls.get("ca_key"))
     if args.porcelain:
         print(json.dumps({"key": key, "cert": pem}))
         return
@@ -6649,6 +6659,48 @@ def share(fleet_path, action):
     return True
 
 
+def _rotation_waits(args, fleet, what, master=None):
+    """[(name, why)]: who finishing a rotation of the CA (what "ca") or of a master's WireGuard key waits for, as the
+    control node knows it from its agents' reports: on the control node itself (KIWI_AGENT_REPORTS), or asked over
+    its API. Without a control node there are no agents, and nobody to wait for. `--skip` leaves machines out."""
+    from . import controlsync, rotate
+    skip = set(args.waive or [])
+    reports = os.environ.get("KIWI_AGENT_REPORTS")
+    fleet_dir = os.path.dirname(os.path.abspath(args.fleet))
+    if reports is not None:
+        try:
+            seen = json.loads(util.read_text(os.environ.get("KIWI_AGENTS_SEEN") or ""))
+        except (OSError, ValueError):
+            seen = []
+        machines, desktops = rotate.agent_reports(fleet, reports, seen if isinstance(seen, list) else [])
+        # (the apps each machine's containers are of: the pieces' sums beside the reports, in the control node's memory)
+        parts = {n: (piecesmod.read_sums(os.path.join(os.path.dirname(reports), "pieces"), n) or {}).get("parts") or {}
+                 for n in machines}
+        got = (rotate.ca_waits(fleet, machines, desktops, parts=parts) if what == "ca" else
+               rotate.wireguard_waits(fleet, master, machines, desktops, step="finish"))
+    elif controlsync.remote_of(fleet_dir):
+        rot = controlsync.rotation_api(fleet_dir)
+        row = (rot.get("ca") or {}) if what == "ca" else next(
+            (m for m in rot.get("wireguard") or [] if m.get("name") == master), {})
+        got = [(str(w.get("name")), str(w.get("why"))) for w in row.get("waits") or []]
+    elif agentmod.control_host(fleet) is not None:
+        raise KiwiError("only the control node knows what its machines and desktops have: finish it on its control page")
+    else:
+        return []
+    return [(n, why) for n, why in got if n not in skip]
+
+
+def _rotation_tell(fleet, title, text):
+    """A step the control node took by itself, told on the network's notification channels (notify:)."""
+    from . import notify
+    network = str(fleet.defaults.get("domain") or "")
+    if not notify.channels(notify_config(fleet)):
+        util.note("nowhere to send notifications (notify: in the settings for every machine): only the audit log says it")
+        return
+    for name, ok, why in notify.send(notify_config(fleet), "Kiwi %s: %s" % (network, title), text.strip(" ."), "info", network):
+        (util.say if ok else util.warn)("%s: %s" % (name, "told" if ok else "not told: " + why))
+
+
 def cmd_rotate(args):
     """What a computer that managed this network could read, made new. Without an action: the
     list. `ssh`: a new admin key and SSH CA on every machine; the old ones work until the last
@@ -6663,6 +6715,12 @@ def cmd_rotate(args):
             rolesmod.resolve_settings(roles[h.role], h, ms)
         except (KiwiError, KeyError):
             pass
+    if not args.action and getattr(args, "porcelain", False):
+        # Rotate keys as JSON (Kiwi Server's dialog, kiwiserver.ui.rotate_keys): the control node's word with who each
+        # step waits for, else what this network's folder says
+        fleet_dir = os.path.dirname(os.path.abspath(args.fleet))
+        print(json.dumps(controlsync.rotation_api(fleet_dir) if controlsync.remote_of(fleet_dir) else rotate.overview(fleet)))
+        return
     if not args.action:
         ways = [n for n, _k in store.Store.for_fleet(args.fleet).ways()] if store.Store.for_fleet(args.fleet).exists() else []
         for what, state, how in rotate.plan(fleet, ways, ms):
@@ -6703,6 +6761,42 @@ def cmd_rotate(args):
             util.say("the other controllers and the control node have the result")
         if left:
             raise SystemExit(1)
+        return
+    if args.action == "ca":         # docs/design/rotate-ca-vpn.md: a new CA beside the old one, or the end of it
+        if sum(bool(x) for x in (args.finish, args.undo)) > 1:
+            raise KiwiError("--finish or --undo, not both")
+        waits = _rotation_waits(args, fleet, "ca") if args.finish else []
+        rotate.ca(fleet, key_type=args.key_type, finish=args.finish, undo=args.undo, why=args.why or "", waits=waits)
+        if args.finish and args.tell:
+            _rotation_tell(fleet, "the rotation of the CA is finished", (args.why or "") + ". From now on only the new CA "
+                           "is trusted; a phone or computer where kiwiCA.pem was imported by hand needs the new one.")
+        if share(args.fleet, "push"):
+            util.say("the other controllers and the control node have the result: the machines follow with their next pieces")
+        return
+    if args.action in ("wireguard", "vpn-key"):     # a master's WireGuard key: announced, switched, finished
+        masters = [h.name for h in fleet.hosts.values() if "vpn-server" in (h.modules or []) and not getattr(h, "standby_of", None)]
+        if not args.hosts and len(masters) == 1:
+            args.hosts = masters
+        if len(args.hosts) != 1:
+            raise KiwiError("which master? kiwi-server rotate %s wireguard <master> (%s)" % (args.fleet, ", ".join(masters) or "none"))
+        if sum(bool(x) for x in (args.switch, args.finish, args.back, args.cancel)) > 1:
+            raise KiwiError("one of --switch, --finish, --back, --cancel")
+        if args.switch or args.back:
+            remote.configure(fleet.resolve_path("secrets/known_hosts"), fleet_identities(fleet))
+        waits = _rotation_waits(args, fleet, "wireguard", args.hosts[0]) if args.finish else []
+        master = fleet.hosts.get(args.hosts[0])
+        window = piecesmod.window_words(piecesmod.window_of(master.updates())) if master is not None else ""
+        devices = rotate.wireguard(fleet, args.hosts[0], switch=args.switch, finish=args.finish, back=args.back,
+                                   cancel=args.cancel, why=args.why or "", waits=waits, window=window)
+        if args.tell and (args.switch or args.finish):
+            _rotation_tell(fleet, "%s %s" % (args.hosts[0], "has its new WireGuard key" if args.switch else
+                                             "finished the rotation of its WireGuard key"),
+                           (args.why or "") + (". Machines and desktops follow by themselves within a few minutes" +
+                                               ("; these devices need their new WireGuard config: %s" % ", ".join(devices)
+                                                if devices else "") + "." if args.switch else "."))
+        if share(args.fleet, "push"):
+            util.say("the other controllers and the control node have the result: the machines and desktops follow with "
+                     "their next pieces and profile")
         return
     for n in list(args.hosts) + list(args.waive or []):
         if n not in fleet.hosts:
@@ -7472,7 +7566,7 @@ def _fleet_ca(fleet, make=False):
     tls = fleet.defaults.get("tls") or {}
     ca = fleet.resolve_path(tls.get("ca_dir") or "secrets/ca")
     if make:
-        certs.ensure_ca(ca, int(tls.get("days") or certs.DAYS), tls.get("name_constraints") or [])
+        certs.ensure_ca(ca, int(tls.get("days") or certs.DAYS), tls.get("name_constraints") or [], tls.get("ca_key"))
     return ca
 
 
@@ -7557,7 +7651,7 @@ def _alias_certs(signer, owner, seen, signer_name):
         return
     tls = signer.defaults.get("tls") or {}
     signer_ca = signer.resolve_path(tls.get("ca_dir") or "secrets/ca")
-    certs.ensure_ca(signer_ca, int(tls.get("days") or certs.DAYS), tls.get("name_constraints") or [])
+    certs.ensure_ca(signer_ca, int(tls.get("days") or certs.DAYS), tls.get("name_constraints") or [], tls.get("ca_key"))
     owner_ca = owner.resolve_path((owner.defaults.get("tls") or {}).get("ca_dir") or "secrets/ca")
     domain = str(owner.defaults.get("domain") or "home")
     signed, later = [], []
@@ -8095,7 +8189,22 @@ def cmd_netboot(args):
                                             e.get("what"), e.get("detail") or ""))
         return
     host = fleet.select([args.host])[0]
-    if host.target not in ("coreos", "ucore", "debian"):
+    if getattr(args, "porcelain", False):
+        # where its reinstall is at and whether it can be, as JSON (Kiwi Server's ⋮ and banner): the control node's
+        # word with one (GET /api/machines/NAME/netboot), else the same checks here (what waits is not known here)
+        if controlsync.remote_of(fleet_dir):
+            print(json.dumps(controlsync.netboot_api(fleet_dir, host.name)))
+            return
+        row = {"state": "none", "until": None, "node": None, "mac": None, "why": None, "at": None, "job": None,
+               "can": True, "cant_why": None}
+        try:
+            node, mac = netbootmod.check(fleet, host, modules_of, args.mac, args.via)
+            row.update(node=node.name, mac=mac)
+        except KiwiError as e:
+            row.update(can=False, cant_why=str(e))
+        print(json.dumps(row))
+        return
+    if host.target not in netbootmod.KINDS:
         raise KiwiError("%s: netboot installs CoreOS, uCore and Debian machines; %s is not one" % (host.name, host.target))
     mac = netbootmod.mac_of(fleet, host, args.mac)
     if args.out and args.cancel:
@@ -8112,29 +8221,29 @@ def cmd_netboot(args):
                                    at="%g" % args.hours):
             sys.exit(1)
         return
-    via = netbootmod.nodes(fleet, host, modules_of, args.via)[0]
     book = getattr(args, "book", None) or os.path.join(fleet_dir, "control", "netboot")
     if args.cancel:
-        if queue:
+        if queue:           # (its netboot node as the request named it: also when it runs the netboot app no more)
+            rec = netbootmod.booked(book).get(mac) or {}
             netbootmod.unqueue(queue, mac, book)
-            util.say("%s (%s): waits for no reinstall: the control node tells %s with its next report" % (host.name, mac, via.name))
+            util.say("%s (%s): waits for no reinstall: the control node tells %s with its next report"
+                     % (host.name, mac, rec.get("via") or "its netboot node"))
         else:
+            via = netbootmod.nodes(fleet, host, modules_of, args.via)[0]
             netbootmod.drop(remote.reach(via), mac)
             util.say("%s (%s): waits for no reinstall on %s" % (host.name, mac, via.name))
         netbootmod.boot_next(host, mac, False)
         return
-    if not host.cfg.get("disk"):
-        raise KiwiError("%s: disk: is required (auto, or the disk its installer wipes)" % host.name)
+    # its installer holds its secrets for up to a day on the netboot node: only a disk encrypted and bound to Tang
+    # servers, as the network writes it; over SSH also as the machine says (with a control node: when its agent fetches)
+    said = None
+    if args.yes:
+        said = (lambda n: (None, None)) if queue else (lambda n: netbootmod.measured(remote.reach(n)))
+    via, mac = netbootmod.check(fleet, host, modules_of, mac, args.via, said)
     if not args.yes and not args.out:
         util.say("%s (%s): at its next network boot (PXE) %s installs it again: its disk is wiped. Nothing done: add --yes"
                  % (host.name, mac, via.name))
         return
-    if args.yes:
-        # its installer holds its secrets for up to a day there: only a disk encrypted and bound to Tang servers, as
-        # the network writes it; over SSH also as the machine says (with a control node: when its agent fetches)
-        why = netbootmod.holder_refusal(via, *((None, None) if queue else netbootmod.measured(remote.reach(via))))
-        if why:
-            raise KiwiError(why)
     https = netbootmod.https_of(via)
     make_bare(fleet, [host], util.say)          # as its install media: the role and its secrets come with apply
     check(fleet, roles, ms, [host])
@@ -8746,8 +8855,9 @@ USAGE = """kiwi-server — scripts, configs and install media for the machines o
   kiwi-server nbde <network>                    NBDE: which Tang servers unlock which machine (its Clevis binding)
   kiwi-server unlock <network> <machine>        unlock its disk at boot: forward a Tang server into its initramfs
                                                 (--manual: type its LUKS password)
-  kiwi-server rotate <network> [ssh|seed|ring NAME|ring all]
-                                                rotate keys: what is due, or one kind
+  kiwi-server rotate <network> [ssh|seed|ring NAME|ring all|ca|wireguard MASTER]
+                                                rotate keys: what is due, or one kind (ca and wireguard in steps:
+                                                --finish; wireguard --switch between)
   kiwi-server wake <network> <machine>          Wake-on-LAN: another machine of its LAN starts it
   kiwi-server netboot <network> [machine]       reinstall over the network: the netboot app of its site installs it
                                                 at its next network boot (PXE; --yes: hand it its installer)
@@ -9159,13 +9269,25 @@ def build_parser():
     s.add_argument("--days", type=int, default=sshca.USER_DAYS, help="sign: how long the SSH certificate is valid (default %(default)s)")
     s.add_argument("--known-hosts", metavar="FILE", help="trust: instead of ~/.ssh/known_hosts")
     s = sub("rotate", cmd_rotate); s.add_argument("fleet", metavar="network")
-    s.add_argument("action", nargs="?", choices=("ssh", "seed", "ring"), help="without: the list of what can be rotated. "
+    s.add_argument("action", nargs="?", choices=("ssh", "seed", "ring", "ca", "wireguard", "vpn-key"),
+                   help="without: the list of what can be rotated. "
                    "ssh: the admin SSH key and the SSH CA. seed: the service secrets that a restart can change. "
-                   "ring NAME: the Tang keys of a Tang server, and every disk bound to it bound again")
+                   "ring NAME: the Tang keys of a Tang server, and every disk bound to it bound again. "
+                   "ca: a new CA beside the old one (both trusted until --finish). "
+                   "wireguard MASTER: the master's WireGuard key, announced, then --switch, then --finish (vpn-key: the same)")
     s.add_argument("hosts", nargs="*", metavar="machine", help="only these machines (default: all that still wait); for ring: the Tang server's name first")
     s.add_argument("--skip", "--waive", dest="waive", action="append", metavar="MACHINE",
                    help="skip this machine (off for good, or about to be installed anew); --waive is its old name")
     s.add_argument("--why", help="a note for the audit log, e.g. laptop lost")
+    s.add_argument("--key-type", choices=("rsa4096", "ecdsa-p384", "ecdsa-p256", "ed25519"),
+                   help="ca: the new CA's kind of key (default: tls.ca_key, else rsa4096). Browsers and Android take RSA and ECDSA only")
+    s.add_argument("--finish", action="store_true", help="ca, wireguard: the rotation is done; the old CA or the announcement goes")
+    s.add_argument("--undo", action="store_true", help="ca: back to the old CA while the rotation is under way")
+    s.add_argument("--switch", action="store_true", help="wireguard: the master takes its new WireGuard key now")
+    s.add_argument("--back", action="store_true", help="wireguard: after the switch, the old WireGuard key on the master again")
+    s.add_argument("--cancel", action="store_true", help="wireguard: before the switch, the new WireGuard key forgotten")
+    s.add_argument("--tell", action="store_true", help="ca, wireguard: say the step on the network's notification channels "
+                   "(the control node's own steps)")
     s = sub("link", cmd_federate, aliases=["federate"]); s.add_argument("fleet", metavar="network")
     s.add_argument("other", nargs="?", help="the linked network's fleet file")
     s.add_argument("--invite", metavar="FILE", help="write this network's link file for a linked network run by someone else")

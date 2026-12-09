@@ -11,7 +11,7 @@ KINDS = (
     ("home", "Node", "A PC or a small server at a site: at home, at an office"),
     ("rented", "Master", "A rented server at a hosting provider (netcup or another); a second one: a standby master"),
     ("board", "Board", "A node on an Odroid, a Rock Pi and the like"),
-    ("desktop", "Desktop", "A person's PC or laptop with Kiwi Agent"),
+    ("desktop", "Desktop", "A person's PC or laptop with Kiwi Agent: Add smartphone or PC, at its desktop step"),
     ("router", "Router", "An OpenWrt router: your LAN onto the VPN"),
 )
 

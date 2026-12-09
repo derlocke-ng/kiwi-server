@@ -414,6 +414,19 @@ def controllers_api(fleet_dir, remove=None, key=None):
     return out.get("controllers") or []
 
 
+def rotation_api(fleet_dir, key=None):
+    """The control node's rotations as its page shows them (GET /api/controllers, `rotation`): {ca: {waits, finishes,
+    ...}, wireguard: [{name, waits, switch_waits, ...}]}, names and dates only."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("GET", "/api/controllers")
+    if status != 200 or not isinstance(out, dict):
+        raise KiwiError("the control node did not say who the rotation waits for (%s)" % _said(status, out))
+    rot = out.get("rotation") or {}
+    if "ca" not in rot and "wireguard" not in rot:
+        raise KiwiError("the control node is older than this kiwi-server: finish it on its control page, or bring it up to date")
+    return rot
+
+
 def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=None):
     """Add a phone or computer through the control node (POST /api/add, addone.py): what the page's flow
     makes, for the desktop app. A phone that may manage the network gets its one QR code there: the
@@ -437,11 +450,25 @@ def parse_invite(link):
     return url.rstrip("/"), frag.strip()
 
 
+def invite_mark(code):
+    """The mark of the network's CA that a controller invite's code ends with (util.ca_mark), in lower case. A
+    mark of fewer than 32 hex digits is refused: an older kiwi-server's invite ends with 8, and a CA that
+    matches 8 digits is made in minutes by whoever answers in the control node's place."""
+    mark = code.rsplit(".", 1)[-1].strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{1,64}", mark):
+        raise KiwiError("that is not a controller invite (the control page makes one: Controllers, Add controller)")
+    if len(mark) < util.CA_MARK_DIGITS:
+        raise KiwiError("this controller invite is from an older kiwi-server and is not safe to use: make a new one on the "
+                        "control page (Controllers, Add controller) once the control node is up to date. Nothing was sent")
+    return mark
+
+
 def join(fleet_dir, link, name, address=None, key_file=None):
     """This computer joins the fleet an invite is from, and fetches it. Makes its key (keyring,
-    or key_file), learns the fleet's CA and checks it against the invite before sending
-    anything, sends the public key. Returns the name it got."""
+    or key_file), learns the fleet's CA and checks it against all of the invite's mark (invite_mark)
+    before sending anything, sends the public key. Returns the name it got."""
     url, code = parse_invite(link)
+    mark = invite_mark(code)
     address = address or os.environ.get("KIWI_CONTROL_ADDRESS") or None     # where its name does not resolve
     if os.path.exists(os.path.join(fleet_dir, "secrets.age")) or remote_of(fleet_dir):
         raise KiwiError("%s holds a network already: join into an empty folder" % fleet_dir)
@@ -449,7 +476,7 @@ def join(fleet_dir, link, name, address=None, key_file=None):
     status, out = first.call("GET", "/api/ca")
     if status != 200 or not out.get("ca") or not out.get("store"):
         raise KiwiError("%s is not a control node, or has no CA to show yet" % url)
-    if hashlib.sha256(out["ca"].encode()).hexdigest()[:8] != code.rsplit(".", 1)[1]:
+    if not hashlib.sha256(out["ca"].encode()).hexdigest().startswith(mark):
         raise KiwiError("the network at %s is not the one this controller invite is from: nothing was sent" % url)
     if key_file and os.path.isfile(key_file):
         raise KiwiError("%s exists: a controller key file is written once" % key_file)
@@ -720,6 +747,17 @@ def orders_api(fleet_dir, host=None, key=None):
     if status != 200 or not isinstance(out, dict):
         raise KiwiError("the control node did not say (%s)" % _said(status, out))
     return out.get("orders") or []
+
+
+def netboot_api(fleet_dir, host, key=None):
+    """A machine's reinstall over the network as the control node says it (GET /api/machines/NAME/netboot)."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("GET", "/api/machines/%s/netboot" % host)
+    if status == 404 and isinstance(out, dict) and "machine" not in str(out.get("error") or ""):
+        raise KiwiError("the control node is too old to say: update it (kiwi-server apply <network> <its machine> --update)")
+    if status != 200 or not isinstance(out, dict):
+        raise KiwiError("the control node did not say (%s)" % _said(status, out))
+    return out
 
 
 MOVE_PENDING = "control/move-pending.json"  # a move asked of the control node whose end is not known yet (no secret)
@@ -1135,12 +1173,31 @@ def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None)
     return len(blobs), api
 
 
+def follow_ca(fleet_dir):
+    """The CA this controller checks the control node with (control/ca.pem), as the network data has it now:
+    after a rotation of the CA, both while it is under way, then the new one (docs/design/rotate-ca-vpn.md).
+    Only from an open store: what it decrypted is the network's own."""
+    mine = os.path.join(fleet_dir, CA)
+    data = os.path.join(os.path.realpath(os.path.join(fleet_dir, "secrets")), "ca", "kiwiCA.pem")
+    if not (os.path.isfile(mine) and os.path.isfile(data)):
+        return False
+    now = util.read_text(data)
+    if "-----BEGIN CERTIFICATE-----" not in now or util.read_text(mine) == now:
+        return False
+    util.write_text(mine, now, 0o644)
+    return True
+
+
 def pull_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
     if settle_pending(fleet_dir, fleet_name):
         return 0                    # the node moved the keys: this copy is its copy now
     with one_sync(fleet_dir):
         n, api = _pull_api(fleet_dir, fleet_name, force, key, keep)
         trade_state(fleet_dir, api)
+        try:
+            follow_ca(fleet_dir)
+        except OSError:
+            pass
         return n
 
 

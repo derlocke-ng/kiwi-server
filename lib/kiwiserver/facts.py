@@ -493,12 +493,12 @@ def parse(data, local_now=None):
 # what a person can do about each kind of problem: with it in the app, on the page and in messages
 HINTS = {
     "unreachable": "Is it on and on the network? Look at its screen or reboot it.",
-    "locked": "Its disk waits for its LUKS password: Unlock disk, or start the Tang servers it is bound to.",
+    "locked": "Its disk waits for its LUKS password, or for the Tang servers it is bound to.",
     "rebuilt": "When it is installed and on, unlock its disk if it is encrypted, then apply it.",
-    "role-failed": "Open the machine: the output of its last apply says where it stopped. Apply it again.",
+    "role-failed": "The output of its last apply says where it stopped (its Details). Apply it again.",
     "not-applied": "Apply it.",
-    "service": "Restart it under the machine's containers, and read its log there.",
-    "unhealthy": "Read its log under the machine's containers; a restart often helps.",
+    "service": "Restart it; its log says why it stopped.",
+    "unhealthy": "Its log says why; a restart often helps.",
     "tunnel": "Apply the machine. If it stays, read the VPN client's log.",
     "secureboot-ca": "The firmware updater fwupd brings the certificate: its update of the Secure Boot Signature "
                      "Database, installed on the machine, then a reboot. A firmware (BIOS) update does too. It adds "
@@ -506,28 +506,25 @@ HINTS = {
                      "the firmware takes changes signed by its maker only (its KEK has no Microsoft key, an ASUS "
                      "board, 23 Nov 2026): in its setup, Secure Boot, Key Management, Restore Factory Keys after a "
                      "BIOS update, or append the certificate to db from a USB stick.",
-    "restart-held": "It reboots in its next maintenance window. Sooner: Reboot on its page once the firmware update "
-                    "is written.",
-    "failed-units": "Their log and a restart are with the machine's systemd units: on its page or in Kiwi Server.",
-    "crash-loop": "Its log says why it stops (the machine's Containers, Logs): a setting, a full disk or its data.",
+    "restart-held": "It reboots in its next maintenance window, or sooner with Reboot once the firmware update is written.",
+    "failed-units": "Their log and a restart are with the machine's systemd units.",
+    "crash-loop": "Its log says why it stops: a setting, a full disk or its data.",
     "disk-full": "Remove what is not needed there, or give the machine a bigger disk.",
-    "backup-store-full": "Remove old snapshots (Backups, Prune), or give the backup server more space.",
+    "backup-store-full": "Prune removes old snapshots; or give the backup server more space.",
     "memory": "Fewer apps on it, or more memory.",
     "clock": "Apply the machine: its time service is set up again.",
     "clock-back": "It passes automatically at the time named. Sooner: restart the VPN at the other end (the master's VPN server, or this machine's VPN client).",
-    "backups-held": "Backups: what holds them is said there.",
-    # ("Back up now" is the machine's own button there; "Back up the network now" is the network backup)
-    "backup-none": "Backups: Back up now at this machine, and check that the backup server is reachable.",
-    "backup-old": "Backups: Back up now at this machine, and check that the backup server is reachable.",
+    "backups-held": "What holds them is said with its backups: restore them, or back up without restoring.",
+    "backup-none": "Check that the backup server is reachable.",
+    "backup-old": "Check that the backup server is reachable.",
     "copy-old": "Check that this backup server is reachable; the next backup goes there again.",
-    "restore-test": "Its backups may not restore that app. Recovery says what failed; Backups shows what is "
-                    "stored. An app whose test failed once is tested again the next day.",
+    "restore-test": "Its backups may not restore that app. An app whose test failed once is tested again the next day.",
     "certificate": "Apply the machine to renew it. A public name: its DNS record must point at the master.",
-    "standby-old": "Check that the machine that runs the app is reachable; its next apply sets up fetching the replica again. "
-                   "On this machine: journalctl -t kiwi-standby.",
-    "disk-plain": "No password or secret goes to a machine like this. Install it again with an encrypted disk, or accept "
-                  "it as it is: mute this warning in its settings.",
-    "data-disk-plain": "Its data disk is encrypted when it is set up again empty, or mute this warning in its settings.",
+    "standby-old": "Check that the machine that runs the app is reachable; its next apply sets up fetching the replica again.",
+    "disk-plain": "No password or secret goes to a machine like this. Install it again with an encrypted disk, or mute "
+                  "this warning.",
+    "data-disk-plain": "Its data disk is encrypted when it is set up again empty, or mute this warning.",
+    "swap-plain": "Put its swap on the encrypted disk, use zram, or turn swap off; or mute this warning.",
 }
 # What a person can do about a problem, beside the hint: [{label, page, app, run}]. `page`: a
 # page of the control page; `app`: the app's own action for it; `run`: a job for this machine
@@ -542,8 +539,18 @@ FIRMWARE = {"label": "Install firmware updates", "run": "firmware"}
 SECUREBOOT_OFFERED = ("fwupd, the firmware updater, offers the certificate: its update of the Secure Boot Signature "
                       "Database. Install firmware updates on its page, then a reboot. " + HINTS["secureboot-ca"].split(
                           "then a reboot. ", 1)[1])
+# `do`: what the button does in kiwiserver.ui's words ({host} the machine, {target} the container): Kiwi Server and the
+# control page draw it as a button (the UX review of 8 Dec 2026: a hint names no place a person has to walk to); an
+# entry with `do` only is the shared places' alone
+_BACK_UP = {"label": "Back up now", "do": "backup-now:{host}"}
+_ITS_BACKUPS = {"label": "Its backups", "do": "/hosts/{host}?tab=backups"}
+_CONTAINERS = {"label": "Containers", "do": "/hosts/{host}?tab=services#containers"}
 ACTIONS = {
     "unreachable": [_BREAKS],
+    "service": [{"label": "Restart", "do": "container:restart:{target}:{host}"}, {"label": "Log", "do": "container:logs:{target}:{host}"}],
+    "unhealthy": [{"label": "Restart", "do": "container:restart:{target}:{host}"}, {"label": "Log", "do": "container:logs:{target}:{host}"}],
+    "crash-loop": [_CONTAINERS], "failed-units": [_CONTAINERS],
+    "restart-held": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "locked": [_UNLOCK, _RINGS, _BREAKS],
     "rebuilt": [_UNLOCK, _RINGS, _BREAKS],
     "role-failed": [{"label": "Apply", "run": "apply"}],
@@ -551,7 +558,8 @@ ACTIONS = {
     "tunnel": [{"label": "Apply", "run": "apply"}],
     "clock": [{"label": "Apply", "run": "apply"}],
     "certificate": [{"label": "Apply", "run": "apply"}],
-    "backups-held": [_BACKUPS], "backup-none": [_BACKUPS], "backup-old": [_BACKUPS], "backup-store-full": [_BACKUPS],
+    "backups-held": [_ITS_BACKUPS, _BACKUPS], "backup-none": [_BACK_UP, _BACKUPS], "backup-old": [_BACK_UP, _BACKUPS],
+    "backup-store-full": [{"label": "Prune now…", "do": "prune:{host}"}, _BACKUPS], "copy-old": [_BACK_UP],
     "restore-test": [_BREAKS, _BACKUPS],
 }
 
@@ -562,6 +570,7 @@ def actions(key):
 
 # the warnings a machine may leave out (its setting `quiet`): never one that says something is broken
 QUIETABLE = {"disk-plain": "The disk is not encrypted", "data-disk-plain": "A data disk is not encrypted",
+             "swap-plain": "Swap in the clear",
              "clock": "The clock", "memory": "Little free memory", "failed-units": "Failed systemd units", "crash-loop": "A container that does not stay up",
              "unhealthy": "A container reports unhealthy", "not-applied": "No role applied yet"}
 
@@ -589,9 +598,9 @@ def assess(f, quiet=(), now=None):
             if booting and s["state"] in ("inactive", "activating", "created", "missing"):
                 notes.append("%s has not started yet: the machine just booted" % s["name"])
             else:
-                problems.append(bad("%s is not running (%s)" % (s["name"], s["state"]), "service"))
+                problems.append(dict(bad("%s is not running (%s)" % (s["name"], s["state"]), "service"), target=s["name"]))
         elif s["health"] == "unhealthy":
-            problems.append(warn("%s reports unhealthy" % s["name"], "unhealthy"))
+            problems.append(dict(warn("%s reports unhealthy" % s["name"], "unhealthy"), target=s["name"]))
         elif s["health"] == "starting":
             notes.append("%s is still starting" % s["name"])
     t = f.get("tunnel")
@@ -630,7 +639,7 @@ def assess(f, quiet=(), now=None):
             human(st["free_kib"]), ", about %s at last week's rate" % lasts(days) if days is not None else ""))
         if days is not None and days < BACKUP_FULL_SOON:
             problems.append((bad if days < 7 else warn)(
-                "the backups fill %s in about %s at last week's rate: kiwi-server prune" % (st["mount"], lasts(days)), "backup-store-full"))
+                "the backups fill %s in about %s at last week's rate" % (st["mount"], lasts(days)), "backup-store-full"))
     m = f.get("memory") or {}
     if m.get("total") and m["available"] / m["total"] < .05:
         problems.append(warn("only %d MiB of memory free" % (m["available"] / 1024), "memory"))
@@ -648,7 +657,7 @@ def assess(f, quiet=(), now=None):
     frag = f.get("fragmented")
     if frag and now - frag["at"] < FRAGMENT_SHOWN:
         notes.append("fragmented packets here (%d, last at %s): a tunnel's MTU is larger than its path carries; "
-                     "kiwi-server mtu measures it" % (frag["count"], time.strftime("%H:%M", time.localtime(frag["at"]))))
+                     "Measure the MTU, under the machine's ⋮, measures it" % (frag["count"], time.strftime("%H:%M", time.localtime(frag["at"]))))
     held = f.get("restart_held")
     if held and f.get("reboot"):        # never silent: who held its window's restart back, while the update still waits
         problems.append(warn("its reboot in the maintenance window was held back until the window's end by %s: the update "
@@ -719,6 +728,11 @@ def assess(f, quiet=(), now=None):
         notes.append("the disk unlocks only with a typed LUKS password")
     elif encryption == "ram":
         notes.append("in RAM only: nothing stays on a disk")
+    swap = str(f.get("swap") or "")
+    if encryption not in (None, "", "none") and swap.startswith("plain"):
+        # (an encrypted disk with a swap beside it in the clear: what is in memory, passwords among it, can land there)
+        problems.append(warn("it swaps to a disk in the clear (%s): what is in its memory can land there"
+                             % (swap[5:].strip() or "a swap partition or file"), "swap-plain"))
     if f.get("plain_data_disks"):
         n = f["plain_data_disks"]
         problems.append(warn("%s not encrypted: whoever takes %s can read everything on %s"

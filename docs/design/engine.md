@@ -111,7 +111,7 @@ Machines move one at a time; `apply` keeps working for those that have not moved
 |---|---|---|
 | 1 | The gates: secrets only onto encrypted disks; the role script removed after a failed run too; every container image pinned | tests |
 | 2 | The bundles, the asking machine agent, the three steps that needed SSH; CoreOS, Debian and Armbian together | the four checks below, in the lab |
-| 3 | Names are asked, not copied: one zone on the master, a second DNS server at each site | the lab |
+| 3 | Names are asked, not copied: one zone, answered by the masters and each site's gateway ([names.md](names.md)) | the lab |
 | 4 | The control node's data is the truth ([authority.md](authority.md), 1b); Kiwi Server and Kiwi, the Android app, show the control page | the lab |
 | 5 | Secrets as files; modules apart from releases; a testing and a stable line | tests |
 | 6 | Cryptography, hybrid: a classical and a post-quantum algorithm together wherever both exist (below); rotation of the CA and the WireGuard keys; AmneziaWG as an option | the lab |
@@ -145,7 +145,7 @@ choice:
 
 | Where | Today | Hybrid |
 |---|---|---|
-| The VPN | WireGuard: Curve25519, with a pre-shared key per device | a pre-shared key on every tunnel, and Rosenpass on top: its post-quantum exchange renews that key every few minutes |
+| The VPN | WireGuard: Curve25519, with a pre-shared key per device (none on the federation link) | an option per network, off by default: Rosenpass, whose post-quantum exchange renews the link's pre-shared key every two minutes ([federation.md](federation.md)); phones keep their fixed key |
 | HTTPS inside the network | whatever OpenSSL offers by default | as it is: OpenSSL 3.5's default puts `X25519MLKEM768` first and still takes classic X25519 (deb2's nginx, 8 Dec 2026); nothing forced |
 | SSH | OpenSSH's default | as it is: OpenSSH 9.9 and later offer `mlkem768x25519-sha256` first and still take classic ones (the lab's Debian 13 and CoreOS machines, 8 Dec 2026); nothing forced |
 | The secret store | age keys of one kind: classical since 2.335, because age does not encrypt for both kinds at once and the control node's password made a classical key | built, as an option (2.337.2): a secret store made with hybrid keys (first-run setup, advanced; `secrets init --combined-keys`) uses age's hybrid keys (ML-KEM-768 with X25519) for every way to open it; classic stays the default. The control node's password makes a hybrid key from the same 32 bytes. A controller key added later is of the secret store's kind. With an older age a new secret store stays classical, and `secrets init` says so. A controller whose age is older uses the age in kiwi-server's build tools image or the control image |

@@ -73,6 +73,88 @@ A drill like `tests/drills/multihop.py`: a device of A reaches the service B sha
 one B does not share, not B's other nodes; B's names resolve through A's Pi-hole; the link
 comes back after a reboot of either master (crumble is a RAM master).
 
+## Rosenpass on the link, as an option (design, 8 December 2026)
+
+Today the link is plain WireGuard: its key exchange (X25519) would fall to a future quantum
+computer, so traffic recorded today could be read then. Rosenpass closes that gap. It is an
+option of each network, off by default; without it the link stays plain WireGuard, as today.
+Designed, not built; it waits for the owner's word.
+
+**What it is.** A post-quantum key exchange ([rosenpass.eu](https://rosenpass.eu/), in Rust)
+beside WireGuard. A daemon at each end makes a new key with the other end about every two
+minutes and sets it as that WireGuard peer's pre-shared key. Classic McEliece 460896 key pairs
+authenticate the two ends; Kyber-512 (the third-round form of what became ML-KEM) makes a key
+stolen later useless for what was recorded before. WireGuard's X25519 still runs underneath, so
+the traffic stays secret while either holds ([whitepaper](https://rosenpass.eu/whitepaper.pdf),
+sections 2.1 and 3.2).
+
+**Why a new key does not interrupt the link.** WireGuard uses the pre-shared key only when it
+starts a new session, about every two minutes; the running session is not touched. Rosenpass
+sets the new key at both ends when its exchange is done, and the next session uses it. A
+session started in the moment when only one end has it fails and is tried again five seconds
+later, while the old session, valid for three minutes, still carries the traffic. The one gap
+is at the start: start.sh gives wg-fed a random key first, as Rosenpass's design asks, so the
+link carries nothing until the daemons' first exchange.
+
+**When it stops.** With no new key for three minutes (a daemon stopped, its port blocked),
+Rosenpass replaces the key with a random one: the link stops rather than go on without it. The
+daemon runs in the VPN server's network namespace, as fed-dns does, and restarts with it. The
+master's status says when the link waits for Rosenpass.
+
+**What a master needs.**
+
+- The daemon, from the project's image `ghcr.io/rosenpass/rosenpass`, pinned. The project builds
+  for x86-64 only, offers no .deb (its Debian guide uses its binary or a source build) and names
+  no Fedora package; an arm64 master needs our own build.
+- Its own UDP port, 51823 beside the link's 51822, published like it. Rosenpass keeps no state
+  for a sender it has not authenticated (its "biscuit" cookie), so the port can stay open.
+- A key pair per master, made once by kiwi-server and kept in the secrets store (secret key
+  13,568 bytes, public key 524,160 bytes). The secrets piece brings it, so a rebuilt or RAM
+  master keeps it.
+- The partner's public key, too big for a card. The masters send it over the link while it is
+  still plain WireGuard, once both sides have the option on, and show its fingerprint. Every
+  later exchange is authenticated with it. `federate A B` puts both keys in place itself.
+
+**How it is turned on.** The `vpn-server` setting `rosenpass` on the network's masters, or the
+switch under Linked networks on the page and in the app. A link uses it only when both networks
+have it on; otherwise it is plain WireGuard, and the status says which side has it off.
+
+**Where else it fits.** It needs a daemon at both ends.
+
+- Nodes with the `mesh` part, and desktops (Linux at both ends): it fits. On a master with
+  wg-easy, wg-easy writes its own pre-shared keys into wg0 whenever it saves its config, which
+  would undo Rosenpass's key; that is to be solved first. A node through gluetun (`vpn-client`)
+  needs the daemon in gluetun's namespace.
+- Phones: the WireGuard apps take no Rosenpass. They keep wg-easy's fixed pre-shared key per
+  device, as routers and exits to providers keep theirs.
+
+**What stays of PR #529, and what goes.** It keeps the list of every tunnel and its key
+([engine.md](engine.md)) and start.sh in the secrets piece (it holds the link's private key).
+The card-carried exchange goes: the cards' `kem`, `psk`, `for` and `written` fields, its two
+phases, the key `federate` writes into both stores, the ML-KEM key from the seed and its HKDF
+labels. `fed.psk` goes too: the daemon sets the key on wg-fed itself. So does this section's first
+version, an exchange part of our own.
+
+**Maturity.** Version 0.2.3 (3 August 2026), before its first major release. Radically Open
+Security tested it in early 2024: one moderate finding, fixed in 0.2.1. The protocol has a
+symbolic analysis (ProVerif); a cryptographic proof is in the works.
+
+**Lab trial.**
+
+1. gate and gateb (Debian 13) get a wg-fed link with Rosenpass at both ends. `wg show wg-fed
+   preshared-keys` changes about every two minutes; a ping every 100 ms for 30 minutes loses none.
+2. gate's VPN server restarted: how long until the link carries again. One daemon stopped: the
+   link stops after about three minutes and the status says so; started, it comes back.
+3. The option off on gateb: plain WireGuard again, as today.
+4. deb2 on the mesh, with Rosenpass to gateb (kernel WireGuard) and to gate (wg-easy), while a
+   client is added in gate's wg-easy: does deb2's link to gate hold?
+
+**Open for the owner.**
+
+1. A stopped daemon stops the link after three minutes (it fails closed). Right, or fall back to
+   plain WireGuard, which anyone who blocks Rosenpass's port could then force?
+2. Once the link works: the same option for nodes on the mesh and desktops, or the link only?
+
 ## The exit
 
 Decided on 14 November 2026, after the owner called the first plan weird: it had the entry

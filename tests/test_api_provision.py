@@ -174,13 +174,13 @@ class TestProvisionApi(StoreBase):
         hidden = {"csrf", "parts_shown", "then", "kind", "way", "back"}
         for (kind, way), w in ways.items():
             body = self.page("/machines/add?kind=%s&way=%s" % (kind, way))[1]
-            form = body.split('<form method="post"', 1)[1].split("</form>", 1)[0]
+            form = body.split("<main", 1)[1].split('<form method="post"', 1)[1].split("</form>", 1)[0]
             on_page = set(re.findall(r'\sname="([a-z_]+)"', form)) - hidden
             self.assertEqual({f["name"] for f in w["fields"]}, on_page, (kind, way))
             for f in w["fields"]:
                 if f["type"] not in ("sign-in", "server", "apps"):
                     self.assertIn(">%s" % f["label"], form, (kind, way, f["name"]))
-            self.assertEqual(addflow.ROUTES[w["form"]], re.search(r'action="([^"]+)"', body.split('<form method="post"', 1)[1]).group(1))
+            self.assertEqual(addflow.ROUTES[w["form"]], re.search(r'action="([^"]+)"', body.split("<main", 1)[1].split('<form method="post"', 1)[1]).group(1))
         # the router's address is on record: no field asks for it where the page asks only without one
         self.assertNotIn("gateway", [f["name"] for f in ways[("home", "media")]["fields"]])
         self.assertEqual(next(f for f in ways[("home", "debian")]["fields"] if f["name"] == "gateway")["default"], "192.168.1.1")
@@ -194,7 +194,7 @@ class TestProvisionApi(StoreBase):
         self.assertEqual([(f["name"], f["type"]) for f in netcup["fields"]],
                          [("hoster", "sign-in"), ("provider_server", "server"), ("address", "text"), ("name", "text")])
         body = self.page("/machines/add?kind=rented&way=netcup")[1]
-        form = body.split('<form method="post"', 1)[1].split("</form>", 1)[0]
+        form = body.split("<main", 1)[1].split('<form method="post"', 1)[1].split("</form>", 1)[0]
         self.assertEqual(set(re.findall(r'\sname="([a-z_]+)"', form)) - {"csrf", "way"}, {f["name"] for f in netcup["fields"]})
 
     # ---- adding ---------------------------------------------------------------------------------------------

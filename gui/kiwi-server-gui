@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 
 import yaml
 
@@ -65,6 +66,12 @@ CSS = b"""
 .ks-dot.asleep { background: none; box-shadow: inset 0 0 0 2px alpha(currentColor, .35); }
 .ks-pill.new { background: alpha(@accent_bg_color, .24); color: @accent_color; }
 .ks-help { min-width: 22px; min-height: 22px; padding: 0; }
+/* the page's (i) (the owner, 9 Dec 2026: "question mark sucks in the gtk gui, maybe use a smaller one or the info icon"):
+   one small info icon, dim until the pointer is on it */
+.ks-help > button, button.ks-help { opacity: .55; -gtk-icon-size: 14px; }
+.ks-help:hover > button, .ks-help > button:checked, button.ks-help:hover { opacity: 1; }
+/* a setting's value shows and is typed in place, as on the page: no pencil beside it (AdwEntryRow's edit icon) */
+row.entry > box.header > .editable-area > .edit-icon { -gtk-icon-size: 1px; min-width: 0; min-height: 0; padding: 0; margin: 0; opacity: 0; }
 .ks-tile { padding: 12px 16px; }
 button.ks-tile-button { padding: 0; font-weight: inherit; }
 button.ks-side-count { padding: 1px 4px; min-height: 0; font-weight: inherit; }
@@ -573,9 +580,7 @@ class Form:
             return
         self.doc.set(self.scope, field["path"], value)
         self.win.mark_dirty()
-        if field["path"] == ("target",):
-            GLib.idle_add(self.rebuild)
-        elif field["path"] == ("role",) or (len(field["path"]) == 2 and field["path"][1] in ("modules", "preset")):
+        if tuple(field["path"]) in (("target",), ("role",)) or (len(field["path"]) == 2 and field["path"][1] in ("modules", "preset")):
             self.rebuild_role_group()
 
     def role_name(self):
@@ -593,6 +598,8 @@ class Form:
         t = field["type"]
         if field["path"][-2:] == ("vpn-server", "groups"):
             row = self.groups_row(field)
+        elif tuple(field["path"]) in (("unlock", "rings"), ("unlock", "control")):
+            row = self.rings_row(field)
         elif t in ("text", "lines", "map", "object"):
             row = self.text_row(field)
         elif t == "bool":
@@ -605,6 +612,11 @@ class Form:
             look = Gtk.Button(label="Disks it has…", valign=Gtk.Align.CENTER, css_classes=["flat"])
             look.connect("clicked", lambda _b, f=field: DisksDialog(self.win, self.scope, lambda line: self.add_line(f, line)).present(self.win))
             row.add_suffix(look)
+        if self.scope not in (None, "defaults") and field.get("type") != "secret" and self.current(field) is not None:
+            # (this machine sets it itself: the page's tag, so one sees what differs from every machine)
+            tag = pill("set here", "dim")
+            tag.set_valign(Gtk.Align.CENTER)
+            row.add_suffix(tag)
         if field.get("help"):
             btn = help_button(field["help"], DOCS + field.get("doc", "docs/fleet.md"))
             if isinstance(row, Adw.ExpanderRow):
@@ -690,6 +702,35 @@ class Form:
         module's own default: infra)."""
         return machtable.ring_holders(self.doc.data)
 
+    def rings_row(self, field):
+        """The network's Tang servers to bind to, each a switch in sight (the owner, 9 Dec 2026: "same for the item to
+        select lists, the webui looks cleaner since we see what changes"): a row that stands open, what it says now
+        under its title; as the control page draws the same field (kiwiserver.ui.setting, kind multi)."""
+        cur = self.current(field)
+        inh = self.inherited(field)
+        inh = [str(x) for x in inh] if isinstance(inh, list) else str(inh or "").split()
+        names = [str(x) for x in (cur if isinstance(cur, list) else str(cur or "").split())] if cur is not None else []
+        rings = self.known_rings()
+        exp = Adw.ExpanderRow(title=field["label"], expanded=True)
+        exp.set_subtitle(" ".join(names) if cur is not None else
+                         ("every machine: %s" % " ".join(inh)) if inh and self.scope != "defaults" else
+                         " ".join(names) or "none")
+        switches = {}
+
+        def turned(*_a):
+            on = [r for r, sw in switches.items() if sw.get_active()]
+            self.write(field, on if on or cur is not None else None)
+            exp.set_subtitle(" ".join(on) or ("every machine: %s" % " ".join(inh) if inh and self.scope != "defaults" else "none"))
+        for ring in list(rings) + [n for n in names if n not in rings]:
+            sw = Adw.SwitchRow(title=ring, subtitle="on %s" % rings[ring] if ring in rings else "no machine runs it", active=ring in names,
+                               use_markup=False)
+            sw.connect("notify::active", turned)
+            switches[ring] = sw
+            exp.add_row(sw)
+        if not switches:
+            exp.add_row(Adw.ActionRow(title="No machine runs a Tang server yet (the tang app)", use_markup=False))
+        return exp
+
     def ring_picker(self, row):
         """A menu of the network's rings at a rings field: ticking one writes its name into the field."""
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=6, margin_bottom=6,
@@ -742,8 +783,7 @@ class Form:
                                 tooltip_text="Take it out of the secret store: the next apply gives the machine a generated one")
             forget.connect("clicked", lambda *_: self.forget_kept(field))
             row.add_suffix(forget)
-        if tuple(field.get("path") or ()) in (("unlock", "rings"), ("unlock", "control")):
-            row.add_suffix(self.ring_picker(row))       # the network's rings to tick, not names to know by heart
+
         if field["type"] == "file":
             btn = Gtk.Button(icon_name="document-open-symbolic", valign=Gtk.Align.CENTER,
                              tooltip_text="Choose a file")
@@ -945,55 +985,89 @@ class Form:
 
     # ---- assembly ----
     def build(self):
+        """The sections and their groups as kiwiserver.ui says them (ui.settings, from form.groups: the control page's
+        Settings draws the same place); each setting with this window's own row (row_for: it writes into the document
+        as it is typed), Add or remove…, Exposure and Documents for audits with theirs."""
         self.loading = True
-        target = self.effective_target()
-        advanced = []
-        # two lists: the machine itself (Machine, its role, LAN, Updates, NBDE, Advanced: the page's groups),
-        # then its parts with the way to add one (rebuild_role_group)
-        self.heading("This machine" if self.scope != "defaults" else "Every machine")
-        for title, fields in BASE_GROUPS:
-            key = base_key(fields)
-            if self.scope != "defaults" and target not in SECTION_TARGETS.get(title, (target,)):
+        from kiwiserver import form as formmod
+        host = None if self.scope == "defaults" else self.scope
+        schema = {"roles": self.roles, "modules": list(self.win.module_schemas.values())}
+        data = self.doc.data
+        if host is not None and host not in (data.get("hosts") or {}):     # (a standby master: listed, not in the file)
+            data = dict(data, hosts=dict(data.get("hosts") or {}, **{host: {}}))
+        try:
+            found = formmod.groups(schema, list(self.targets), data, host)
+        except Exception as e:              # (a fleet file the form cannot read: said, the rest of the window works)
+            found = []
+            self.win.toast("Settings could not be read: %s" % e)
+        control = self.win.control_host()
+        status = "https://control.%s/status" % ((self.win.status.get(control) or {}).get("hostname") or control) if control else ""
+        play = ((getattr(self.win, "fleet_info", None) or {}).get("play") or {}).get("site")
+        place = uimod.settings(found, host, extras={"status": status, "games": "https://%s/play/" % play if play else ""})
+        for it in place["parts"][0]["items"]:
+            if it.get("heading"):
+                self.heading(it["heading"])
                 continue
-            shown = [f for f in fields if self.visible(f)]
-            if not shown:
+            if it.get("off"):               # (an app that is not on: its section comes when it is switched on)
                 continue
-            g = Adw.PreferencesGroup(title=SECTION_LABELS.get(key, title) if key in ADVANCED_SECTIONS else title)
-            later = [f for f in shown if key == "hostname" and tuple(f["path"]) in INSTALL_FIELDS]
-            for f in shown:
-                if f not in later:
-                    g.add(self.row_for(f))
-            if later:
-                g.add(self.folded("For its next install", "Operating system, disks, keyboard and language", later))
-            if key == "notify" and self.scope == "defaults":
-                test = Adw.ButtonRow(title="Send test notification", start_icon_name="mail-send-symbolic")
-                test.connect("activated", lambda *_: self.test_message())
-                g.add(test)
-                control = self.win.control_host()
-                if control:     # what everyone on the network sees without a login, as the page says there
-                    host = (self.win.status.get(control) or {}).get("hostname") or control
-                    status = Adw.ButtonRow(title="Open the status page", end_icon_name="adw-external-link-symbolic")
-                    status.connect("activated", lambda *_, h=host: Gtk.UriLauncher.new(
-                        "https://control.%s/status" % h).launch(self.win, None, None))
-                    g.add(status)
-                    play = (getattr(self.win, "fleet_info", None) or {}).get("play") or {}
-                    if play.get("site"):    # where the people of its group start and stop the game servers
-                        games = Adw.ButtonRow(title="Open the game page", end_icon_name="adw-external-link-symbolic")
-                        games.connect("activated", lambda *_, site=play["site"]: Gtk.UriLauncher.new(
-                            "https://%s/play/" % site).launch(self.win, None, None))
-                        g.add(games)
-            if key in ADVANCED_SECTIONS:
-                advanced.append(g)
-                continue
-            self.section("base:" + title, title, [g])
-        if advanced:
-            self.section("base:Advanced", "Advanced", advanced)
-        if self.scope == "defaults":        # what the control page's Settings for every machine has below them
-            self.section("base:Documents", "Documents for audits", [self.documents_group()])
-        self.rebuild_role_group()
+            row, _page = self.section(it["key"], it["title"], self.model_groups(it["parts"], it.get("module")))
+            if it.get("tip"):
+                row.set_tooltip_text(it["tip"])
         self.loading = False
         self.select(getattr(self.win, "settings_section", None))
         self.show_only()
+
+    def model_groups(self, parts, module=None):
+        """The widgets of a section's parts (ui.settings)."""
+        name = self.role_name()
+        role = next((r for r in self.roles if r["name"] == name), None)
+        out = []
+        for p in parts:
+            if p["kind"] == "apps":
+                if role:
+                    out += self.parts_groups(role, name)
+            elif p["kind"] == "slot" and p["name"] == "documents":
+                out.append(self.documents_group())
+            elif p["kind"] == "group" and (p.get("key") or "").startswith("open:"):
+                g = self.open_group(role, name, module, self.win.module_schemas.get(module) or {}) if role and module else None
+                if g is not None:
+                    out.append(g)
+            elif p["kind"] == "group":
+                g = Adw.PreferencesGroup(title=p.get("title") or "", description=p.get("desc") or None)
+                if p.get("info"):
+                    g.set_header_suffix(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
+                for r in p["rows"]:
+                    w = self.model_row(r)
+                    if w is not None:
+                        g.add(w)
+                out.append(g)
+        return out
+
+    def model_row(self, r):
+        f = r.get("field")
+        if f:
+            path = tuple(f["path"])
+            doc = f.get("doc") or ("modules/%s/module.yaml" % path[1] if len(path) == 3 and path[0] == self.role_name()
+                                   else "roles/%s/role.yaml" % path[0] if len(path) == 2 and path[0] == self.role_name()
+                                   else "docs/fleet.md")
+            return self.row_for(dict(path=path, type=f["type"], label=r["title"], help=f.get("help") or "",
+                                     options=list(f.get("choices") or []), default=f.get("default"),
+                                     placeholder=f.get("placeholder") or "", doc=doc))
+        if r.get("expand"):
+            return self.folded(r["title"], r.get("sub") or "", [w for w in (self.model_row(x) for x in r["expand"]) if w is not None],
+                               settings=True)
+        if r.get("button_row"):
+            go = r.get("go") or ""
+            if go == "tell-test":
+                b = Adw.ButtonRow(title=r["title"], start_icon_name="mail-send-symbolic")
+                b.connect("activated", lambda *_: self.test_message())
+                return b
+            if go.startswith("https://"):
+                b = Adw.ButtonRow(title=r["title"], end_icon_name="adw-external-link-symbolic")
+                b.connect("activated", lambda *_, u=go: Gtk.UriLauncher.new(u).launch(self.win, None, None))
+                return b
+            return None
+        return Adw.ActionRow(title=r["title"], subtitle=r.get("sub") or "")
 
     def test_message(self):
         """One message on every channel that is set, as the control page's button does (saved first:
@@ -1264,91 +1338,54 @@ class Form:
         return f
 
     def rebuild_role_group(self):
-        """The role's page and one page per module, after Machine in the sidebar."""
-        current = self.stack.get_visible_child_name()
-        for row, page in self.role_parts:
-            self.side.remove(row)
-            if page is not None:
-                self.stack.remove(page)
-        self.role_parts = []
-        name = self.role_name()
-        role = next((r for r in self.roles if r["name"] == name), None)
-        if not role:
-            return
-        was = self.loading
-        self.loading = True
-        at = [2]                            # right after the heading and Machine
+        """After the role, its preset, its apps or its operating system changed: every section again from the model,
+        once the signal that wrote it is done (the section looked at stays)."""
+        if not getattr(self, "_again", False):
+            self._again = True
 
-        def add(*part, end=False):          # `end`: under everything else (the parts come last)
-            row = part[0] if len(part) == 1 else self.section(*part, at=None if end else at[0])[0]
-            self.role_parts.append((row, self.stack.get_child_by_name(part[0]) if len(part) > 1 else None))
-            if not end:
-                at[0] += 1
-        stack = bool(role.get("stack"))
-        groups = []
-        # what kind of machine it is, in words (the page's): "kiwi-node" was the entry's name, and it held the parts too
-        words = machtable.kind(name) if name in machtable.KIND else role["title"]
-        by_group = {}
-        for st in role["settings"]:
-            if st.get("group") == "Generated":         # kiwi-server fills these in: nothing to type
-                continue
-            by_group.setdefault(st.get("group") or "Settings", []).append(st)
-        for gname, items in by_group.items():
-            g = Adw.PreferencesGroup(title=gname if groups else words)
-            for st in items:
-                g.add(self.row_for(self._field((name, st["key"]), st, st.get("default"))))
-            groups.append(g)
-        if groups:
-            groups[0].set_header_suffix(info_button(role["description"] + (
-                "" if role.get("status") == "stable" else " [%s]" % role.get("status")), DOCS + "roles/%s/role.yaml" % name))
-            add("role", "Role", groups)
-        if stack:
-            mdefaults = dict(role.get("module_defaults") or {})
-            if role.get("presets"):
-                pr = self.doc.get(self.scope, (role["name"], "preset")) or self.doc.get("defaults", (role["name"], "preset"))
-                pr = pr if pr in role["presets"] else next(iter(role["presets"]))
-                for m, d in (role["presets"][pr].get("module_defaults") or {}).items():
-                    mdefaults[m] = {**(mdefaults.get(m) or {}), **d}
-            mods = [m for m in self.effective_modules(role) if self.win.module_schemas.get(m)]
-            add(self.heading("Its apps"), end=True)
-            # the way to add one comes first: under eleven parts nobody finds it
-            add("parts", "Add or remove…", self.parts_groups(role, name), end=True)
-            for m in mods:
-                schema = self.win.module_schemas[m]
-                g = Adw.PreferencesGroup(title=schema["title"])
-                if schema.get("description"):
-                    g.set_header_suffix(info_button(schema["description"], DOCS + "modules/%s/module.yaml" % m))
-                # what kiwi-server fills in is not shown; what is seldom changed is folded away under "More"
-                shown = [st for st in schema["settings"] if st.get("group") != "Generated"]
-                more = []
-                for st in shown:
-                    default = (mdefaults.get(m) or {}).get(st["key"], st.get("default"))
-                    row = self.row_for(self._field((name, m, st["key"]), st, default))
-                    if st.get("group") == "Advanced":
-                        more.append(row)
-                    else:
-                        g.add(row)
-                if more:
-                    g.add(self.folded("More", "Container images, versions and what is seldom changed", more, settings=True))
-                if not shown:
-                    g.add(Adw.ActionRow(title="No settings", subtitle="On or off, nothing else."))
-                groups_here = [g]
-                opened = self.open_group(role, name, m, schema)
-                if opened is not None:
-                    groups_here.append(opened)
-                add("mod:" + m, machtable.product_name(m, schema["title"]), groups_here, end=True)     # (the list is narrow; its page says it in full)
-                if machtable.product_name(m, schema["title"]) != schema["title"]:
-                    self.role_parts[-1][0].set_tooltip_text(schema["title"])
-        self.loading = was
-        if current and self.stack.get_child_by_name(current):
-            self.select(current)
-        if not was:                         # (called by itself, after a part was switched on or off: the filter holds)
-            self.show_only()
+            def again():
+                self._again = False
+                self.rebuild()
+                return False
+            GLib.idle_add(again)
 
 
 # ---------------------------------------------------------------------------
 # dialogs
 # ---------------------------------------------------------------------------
+def enter_does(widget, button):
+    """Enter in every entry row under `widget` presses `button`, the form's primary one (the UX review of 8 Dec 2026:
+    0 of Add machine's 20 entry rows reacted to Enter); one already wired to something else keeps that."""
+    signal = GObject.signal_lookup("entry-activated", Adw.EntryRow)
+    for w in below(widget):
+        if isinstance(w, Adw.EntryRow) and not getattr(w, "ks_enter", False) \
+                and not GObject.signal_has_handler_pending(w, signal, 0, True):
+            w.ks_enter = True
+            w.connect("entry-activated", lambda *_: button.get_sensitive() and button.emit("clicked"))
+
+
+def enter_in_dialogs():
+    """Every dialog: Enter in an entry row presses its one suggested button, where it has exactly one in sight when it
+    opens (the UX review of 8 Dec 2026 found 5 of the app's 54 entry rows reacting to Enter). A row that does something
+    of its own on Enter keeps that."""
+    present = Adw.Dialog.present
+
+    def presented(dialog, parent=None):
+        present(dialog, parent)
+
+        def wire():
+            primary = [w for w in below(dialog) if isinstance(w, Gtk.Button) and w.has_css_class("suggested-action")
+                       and w.get_mapped()]
+            if len(primary) == 1:
+                enter_does(dialog, primary[0])
+            return False
+        GLib.timeout_add(300, wire)
+    Adw.Dialog.present = presented
+
+
+enter_in_dialogs()
+
+
 def below(widget):
     """Every widget under this one, itself first."""
     stack = [widget] if widget is not None else []
@@ -1593,6 +1630,59 @@ def long_row(title, subtitle="", **kw):
     return row
 
 
+def shared_column(stack, widgets):
+    """An area's place from kiwiserver.ui, in a Column of its own, in place of its spinner."""
+    col = Column()
+    col.show(widgets)
+    old = stack.get_child_by_name("shared")
+    if old is not None:
+        stack.remove(old)
+    stack.add_named(col.widget, "shared")
+    stack.set_visible_child_name("shared")
+
+
+class RotateDialog(Area):
+    """Rotate keys (kiwiserver.ui.rotate_keys, as the control page's /controllers/lost): what a lost or stolen controller
+    knew made new, and the CA and the masters' WireGuard keys; `rotate NETWORK --porcelain` says where each stands (the
+    control node's word with who a step waits for, else the network's folder)."""
+
+    def __init__(self, win):
+        super().__init__(title="Rotate keys", content_width=640, content_height=680)
+        self.win = win
+        self.status = Adw.StatusPage(title="Asking…", child=Adw.Spinner())
+        self.stack = Gtk.Stack()
+        self.stack.add_named(self.status, "wait")
+        tb = Adw.ToolbarView(content=self.stack)
+        tb.add_top_bar(Adw.HeaderBar())
+        self.set_child(tb)
+        threading.Thread(target=self.load, daemon=True).start()
+
+    def load(self):
+        rc, out, err = run_cli(self.win.cli, ["rotate", self.win.doc.path, "--porcelain"], timeout=120)
+        try:
+            got = json.loads(out) if rc == 0 else (err or out).strip().splitlines()[-1:] or ["no answer"]
+        except ValueError:
+            got = ["no answer"]
+        GLib.idle_add(self.show, got if isinstance(got, dict) else str(got[0]).replace("error: ", ""))
+
+    def show(self, rot):
+        place = uimod.rotate_keys(self.win.ui_net(), rot)
+        shared_column(self.stack, self.win.ui_draw(place["parts"], local={"rotate": self.step}))
+        return False
+
+    def step(self, rest, *_typed):
+        """A step of Rotate keys (its question was asked): `kiwi-server rotate NETWORK …`, then this dialog again."""
+        j = uimod.rotate_job(rest)
+        if not j:
+            return
+
+        def after():
+            self.win.sync(False, True)      # the other computers and the control node get the result
+            threading.Thread(target=self.load, daemon=True).start()
+        self.win._after_spawn = after
+        self.win.spawn(["rotate", self.win.doc.path] + j["argv"], j["busy"])
+
+
 class UnlockDialog(Area):
     """Who opens whom (`unlock FLEET --porcelain`, docs/design/unlock.md): how each machine's disk
     opens at boot, with which rings, and whether it comes back by itself after a power cut."""
@@ -1619,6 +1709,20 @@ class UnlockDialog(Area):
         GLib.idle_add(self.show, got, err.strip())
 
     def show(self, got, err):
+        """NBDE from kiwiserver.ui (Kiwi Server's own drawing behind KIWI_UI=classic)."""
+        if CLASSIC_UI:
+            return self.show_classic(got, err)
+        rows = None if got is None else got.get("machines") or []
+        said = (got or {}).get("summary")
+        if rows and not said:               # (an older kiwi-server: the power cut worked out here, as it does)
+            from kiwiserver import unlock as unlockmod
+            said = unlockmod.summary(rows)
+        waiting = [m["name"] for m in self.win.ui_net()["machines"] if m["locked"]] if self.win.doc.path else []
+        place = uimod.nbde(rows, said, (err.splitlines() or [""])[-1], waiting)
+        shared_column(self.stack, self.win.ui_draw(place["parts"]))
+        return False
+
+    def show_classic(self, got, err):
         """One line per machine in plain words (unlock.line), the power cut said once on top."""
         if got is None:
             self.status.set_title("No answer")
@@ -1665,7 +1769,7 @@ class UnlockDialog(Area):
         self.page.add(g)
         note = Adw.PreferencesGroup(description="Automated unlocking off does not protect a machine that is off or stolen (a Tang server "
                                                 "answers anyone who reaches it): rotating its Tang servers' keys does "
-                                                "(Controllers, Lost controller, Rotate Tang keys).")
+                                                "(Recovery, A controller was lost or stolen).")
         self.page.add(note)
         self.stack.set_visible_child_name("list")
         return False
@@ -1731,10 +1835,18 @@ class RecoveryDialog(Area):
                 "unlock": lambda: w.spawn(["unlock", w.doc.path, host], "Unlocking %s…" % host),
                 "copy": lambda: CopyDialog(w).present(w),
                 "restore-copy": lambda: CopyDialog(w, restore=True).present(w),
-                "rotate": w.rotate_dialog,
+                "rotate": w.rotate_dialog if CLASSIC_UI else (lambda: RotateDialog(w).present(w)),
                 "device": lambda: DeviceDialog(w).present(w)}.get(kind)
 
     def show(self, data, err):
+        """Recovery from kiwiserver.ui (Kiwi Server's own drawing behind KIWI_UI=classic)."""
+        if CLASSIC_UI:
+            return self.show_classic(data, err)
+        place = uimod.recovery(data, (err.splitlines() or [""])[-1])
+        shared_column(self.stack, self.win.ui_draw(place["parts"]))
+        return False
+
+    def show_classic(self, data, err):
         if data is None:
             self.status.set_title("No answer")
             self.status.set_description(err.splitlines()[-1] if err else "")
@@ -1963,6 +2075,39 @@ class FederationDialog(Area):
                 self.data = yaml.safe_load(fh) or {}
         except OSError:
             self.data = {}
+        if not CLASSIC_UI:
+            self.build()
+            return
+        self.build_classic()
+
+    def build(self):
+        """Linked networks from kiwiserver.ui, as the control page draws it: how to link one, then each linked network's
+        settings; Save (the window's bar for changes) writes them, read by the same names as the page's form."""
+        self.fields = {}
+        place = uimod.linked_networks(self.data)
+        col = Column()
+        col.show(self.win.ui_draw(place["parts"], fields=self.fields, local={
+            "link": lambda _r: self.link_ways(), "link-card": lambda _r: self.write_card(), "link-take": lambda _r: self.take_card(),
+            "link-fleet": lambda _r: self.link(), "partner-ca": lambda name: self.save_ca(name)}))
+        save = Gtk.Button(label="Save", css_classes=["suggested-action"], sensitive=bool(self.data))
+        save.connect("clicked", lambda *_: self.save())
+        head = Adw.HeaderBar()
+        head.pack_end(save)
+        tb = Adw.ToolbarView(content=col.widget)
+        tb.add_top_bar(head)
+        self.set_child(tb)
+
+    def link_ways(self):
+        """Link a network…: the two link files, as the page says it."""
+        dlg = Adw.AlertDialog(heading="Link a network", body=uimod.LINK_DESC)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("ours", "Save this network's…")
+        dlg.add_response("theirs", "Open theirs…")
+        dlg.set_response_appearance("theirs", Adw.ResponseAppearance.SUGGESTED)
+        dlg.connect("response", lambda _d, r: self.write_card() if r == "ours" else self.take_card() if r == "theirs" else None)
+        dlg.present(self)
+
+    def build_classic(self):
         page = Adw.PreferencesPage()
         intro = Adw.PreferencesGroup(description="Networks linked to this one. Each sees only what is shared here.")
         intro.set_header_suffix(help_button("A linked network reaches the names listed under Shared here (a node, node:port "
@@ -2023,17 +2168,24 @@ class FederationDialog(Area):
         self.set_child(tb)
 
     def save(self):
-        leaving = [n for n, r in self.rows.items() if r[2].get_active()]
-        both = [n for n, r in self.rows.items() if r[2].get_active() and r[3].get_active()]
+        if not CLASSIC_UI:              # the fields by the page's names, read the same way (ui.federation_changes)
+            typed = {n: v for n, v in ((n, g()) for n, g in self.fields.items()) if v is not None}
+            changes = uimod.federation_changes(self.data, typed)
+        else:
+            changes = {name: {"share": share.get_text().split(), "from": frm.get_text().split(),
+                              "exit": (only.get_text().split() or True) if out.get_active() else False, "internet": let.get_active()}
+                       for name, (share, frm, out, let, only) in self.rows.items()}
+        leaving = [n for n, c in changes.items() if c["exit"]]
+        both = [n for n, c in changes.items() if c["exit"] and c["internet"]]
         if len(leaving) > 1 or both:
             self.win.toast("Two networks cannot be each other's exit" if both else
                            "Only one linked network can be the exit")
             return
-        for name, (share, frm, out, let, only) in self.rows.items():
-            entry = dict(self.data.get(name) or {}, share=share.get_text().split(), **{"from": frm.get_text().split()})
-            for key, row in (("exit", out), ("internet", let)):
-                if row.get_active():        # exit: the groups that leave that way, or every device
-                    entry[key] = (only.get_text().split() or True) if key == "exit" else True
+        for name, c in changes.items():
+            entry = dict(self.data.get(name) or {}, share=c["share"], **{"from": c["from"]})
+            for key in ("exit", "internet"):
+                if c[key]:                  # exit: the groups that leave that way, or every device
+                    entry[key] = c[key]
                 else:
                     entry.pop(key, None)
             self.data[name] = entry
@@ -2134,6 +2286,55 @@ class AccessDialog(Area):
         threading.Thread(target=work, daemon=True).start()
 
     def build(self, rc, out, err, onion):
+        if CLASSIC_UI:
+            return self.build_classic(rc, out, err, onion)
+        try:
+            data = json.loads(out) if rc == 0 else {}
+        except ValueError:
+            data = {}
+        orc, oout = onion
+        try:                                # (not read: not shown, and not touched by Save)
+            self.hidden = {"%s.%s" % (x["service"], x["host"]): x for x in json.loads(oout)["services"]} if orc == 0 else None
+        except (ValueError, KeyError, TypeError):
+            self.hidden = None
+        self.rules = data or None
+        grouped = {d for w in data.get("who") or [] for d in w.get("devices") or []}
+        loose = sorted(d for d in machtable.device_names(os.path.join(self.win.doc.dir, "secrets", "devices")) if d not in grouped) \
+            if data and not self.win.locked() else []
+        place = uimod.access(self.rules, self.hidden, loose, "" if data else "The rules could not be read: %s" % (
+            (err.strip().splitlines() or ["no answer"])[-1]))
+        self.fields = {}
+        col = Column()
+        col.show(self.win.ui_draw(place["parts"], fields=self.fields, local={
+            "onion-key": lambda rest: self.show_key(*rest.rsplit(":", 1)), "onion-new": lambda what: self.new_address(what, None)}))
+        # each machine's row says what the group reaches of it as the switches stand (with Every app on, a row said
+        # "nothing" for a machine whose every service the group opens)
+        rows = {getattr(w, "ks_machine"): w for w in below(col.widget) if getattr(w, "ks_machine", None)}
+        switches = [w for w in below(col.widget) if isinstance(w, Adw.SwitchRow) and getattr(w, "ks_field", "")[:2] in ("al", "ap", "m.", "s.")]
+
+        def says(*_a):
+            on = {n for n, g in self.fields.items() if g() == "yes"}
+            for w in self.rules["who"] if self.rules else []:
+                n = w["name"]
+                for m in [x for x in self.rules["machines"] if not x["master"]]:
+                    r = rows.get("%s.%s" % (n, m["name"]))
+                    if r is None:
+                        continue
+                    o = w["open"]["machines"].get(m["name"]) or {"ports": []}
+                    now = {"whole": "m.%s.%s" % (n, m["name"]) in on, "ports": o.get("ports") or [],
+                           "services": [x for x in m["services"] if "s.%s.%s.%s" % (n, m["name"], x) in on]}
+                    r.set_subtitle(uimod.reaches(dict(w, open=dict(w["open"], all="all." + n in on, apps="apps." + n in on)), m, now))
+        for w in switches:
+            w.connect("notify::active", says)
+        save = Gtk.Button(label="Save", css_classes=["suggested-action"], sensitive=bool(data))
+        save.connect("clicked", lambda *_: self.save())
+        head = Adw.HeaderBar()
+        head.pack_end(save)
+        tb = Adw.ToolbarView(content=col.widget)
+        tb.add_top_bar(head)
+        self.set_child(tb)
+
+    def build_classic(self, rc, out, err, onion):
         try:
             data = json.loads(out) if rc == 0 else {}
         except ValueError:
@@ -2275,7 +2476,7 @@ class AccessDialog(Area):
         if data and self.onion:
             page.add(tor)
         more = Adw.PreferencesGroup(title="New group", description="It starts with nothing. A device joins it under "
-                                                                      "Devices, Add a phone or computer.")
+                                                                      "Devices, Add smartphone or PC.")
         self.new = Adw.EntryRow(title="Name, like family")
         more.add(self.new)
         self.new_lan = Adw.EntryRow(title="LAN group: its subnet, like 192.168.20.0/24 (empty: a VPN group)")
@@ -2353,7 +2554,10 @@ class AccessDialog(Area):
                     if rc != 0 or not found:
                         self.win.alert("No new address", ((err or out).strip().replace("error: ", "").splitlines() or ["?"])[-1])
                     else:
-                        row.set_subtitle(found.group(1))
+                        service, _d, machine = what.partition(".")
+                        at = row or next((w for w in below(self) if getattr(w, "ks_field", "") == "on.%s.%s" % (machine, service)), None)
+                        if at is not None:
+                            at.set_subtitle(found.group(1))
                         self.win.toast("%s: new address, not applied yet on %s" % (what, what.partition(".")[2]))
                     return False
                 GLib.idle_add(done)
@@ -2362,6 +2566,8 @@ class AccessDialog(Area):
         dlg.present(self)
 
     def save(self):
+        if not CLASSIC_UI:
+            return self.save_shared()
         calls = []
         new = self.new.get_text().strip().lower()
         lan = self.new_lan.get_text().strip()
@@ -2391,10 +2597,40 @@ class AccessDialog(Area):
                 tor.append([what])
             tor += [[what, "--client", n] for n in names if not has or n not in has["clients"]]
             tor += [[what, "--remove", "--client", n] for n in (has["clients"] if has else []) if n not in names]
-        if not calls and not tor:
+        self.run_steps([("access", a) for a in calls] + [("onion", a) for a in tor])
+
+    def save_shared(self):
+        """The fields by the page's names, read back the same way (ui.access_changes, access.change_argv: the control
+        node runs the same commands), then the onion services."""
+        if not self.rules:
+            return
+        typed = {n: v for n, v in ((n, g()) for n, g in self.fields.items()) if v is not None}
+        try:
+            todo = accessmod.change_argv(self.rules, uimod.access_changes(self.rules, typed), typed.get("new", "").strip().lower(),
+                                         typed.get("new_lan", "").strip(), typed.get("new_as") or "nothing")
+        except KiwiError as e:
+            self.win.toast(str(e))
+            return
+        tor = []
+        if typed.get("tor") and self.hidden is not None:
+            wanted, anyway = uimod.onion_wanted(self.rules["machines"], typed)
+            for what, names in sorted(wanted.items()):
+                has = self.hidden.get(what)
+                if names is None:
+                    if has:
+                        tor.append([what, "--remove"])
+                    continue
+                if not has:
+                    tor.append([what] + (["--anyway"] if what in anyway else []))
+                tor += [[what, "--client", n] for n in names if not has or n not in has["clients"]]
+                tor += [[what, "--remove", "--client", n] for n in (has["clients"] if has else []) if n not in names]
+        self.run_steps([("access", argv) for _n, argv in todo] + [("onion", a) for a in tor])
+
+    def run_steps(self, steps):
+        if not steps:
             self.close()
             return
-        path, cli, steps = self.win.doc.path, self.win.cli, [("access", a) for a in calls] + [("onion", a) for a in tor]
+        path, cli = self.win.doc.path, self.win.cli
         self.win.toast("Saving…")
         mine = self.win.write_begins("saving the access rules")     # (no save of the app's older copy over the file meanwhile)
 
@@ -2525,6 +2761,12 @@ class SourcesDialog(Area):
         tb = Adw.ToolbarView()
         hb = Adw.HeaderBar()
         tb.add_top_bar(hb)
+        if not CLASSIC_UI:          # Module sources from kiwiserver.ui, as the control page draws it
+            col = Column()
+            col.show(self.win.ui_draw(uimod.module_sources(got, checked, said, bad, "" if got is not None else why)["parts"]))
+            tb.set_content(col.widget)
+            self.set_child(tb)
+            return False
         page = Adw.PreferencesPage()
         if said:
             g = Adw.PreferencesGroup()
@@ -2588,6 +2830,14 @@ class SourcesDialog(Area):
         tb.set_content(page)
         self.set_child(tb)
         return False
+
+    def add(self, typed):
+        """Add a module source from what was typed into the form ({url, name, ref})."""
+        link, n, v = (typed.get("url") or "").strip().rstrip("/"), (typed.get("name") or "").strip(), (typed.get("ref") or "").strip()
+        if not link.startswith("https://") or link.startswith("-") or n.startswith("-") or v.startswith("-"):
+            self.win.toast("The repository URL is the https address of a git repository")
+            return
+        self.run(["add", link] + (["--name", n] if n else []) + (["--ref", v] if v else []), "Adding %s…" % link)
 
     def confirm_remove(self, name):
         d = Adw.AlertDialog(heading="Remove %s?" % name, body="Its modules can then no longer be used. A machine that uses "
@@ -2866,7 +3116,8 @@ class ActivityDialog(Area):
                 b.set_group(first)
             b.connect("toggled", lambda btn, k=key: btn.get_active() and self.pick(k))
             chips.append(b)
-        hb.set_title_widget(chips)
+        if CLASSIC_UI:
+            hb.set_title_widget(chips)
         tb.add_top_bar(hb)
         self.items = timeline.merge(own=own, jobs=[j for j in (got or {}).get("jobs") or [] if self.mine(j)],
                                     log=[e for e in (got or {}).get("entries") or [] if self.mine(e)])
@@ -2882,6 +3133,17 @@ class ActivityDialog(Area):
 
     def fill(self):
         from kiwiserver import timeline
+        if not CLASSIC_UI:          # the audit log from kiwiserver.ui, as the control page draws it
+            missing = (["The control node did not answer (%s): what was done through it is not here." % self.why]
+                       if self.got is None else []) + (["%s did not answer: what it remembers itself is not here." % self.host]
+                                                        if self.host and self.own is None else [])
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, margin_top=18, margin_bottom=30, margin_start=14,
+                          margin_end=14)        # (a Column's measures, in the scrolling window this area has)
+            for w in self.win.ui_draw(uimod.audit_log(self.items, getattr(self, "which", "all"), missing, self.host)["parts"],
+                                      local={"show": self.pick}):
+                box.append(w)
+            self.scroll.set_child(Adw.Clamp(child=box, maximum_size=1040, tightening_threshold=760))
+            return
         page = Adw.PreferencesPage()
         missing = []
         if self.got is None:
@@ -2982,6 +3244,89 @@ class AccountsDialog(Area):
         self.load()
 
     def build(self, got):
+        if CLASSIC_UI:
+            return self.build_classic(got)
+        people, perr = got["people"]
+        play = got.get("play") or {}
+        self.play_group = play.get("group") or ""
+        hosts = got.get("hosts") or []
+        has = any("accounts" in (h.get("modules") or []) for h in hosts)
+        jr, ji = got["jrequests"][0], got["jinvites"][0]
+        titles, secrets_dir = self.win.part_titles(), os.path.join(self.win.doc.dir, "secrets", "accounts")
+        view = {"available": people is not None or has, "people": uimod.account_people(people or [], self.play_group),
+                "invites": got["invites"][0] or [], "waiting": [r for r in got["requests"][0] or [] if r.get("state") == "waiting"],
+                "jabber": None if jr is None and ji is None else {"waiting": [r for r in jr or [] if r.get("state") == "waiting"],
+                                                                 "invites": ji or []},
+                "error": "The accounts could not be asked: %s" % (perr or "no answer") if people is None and has else "",
+                "id_host": uimod.accounts_host(hosts), "play": bool(self.play_group),
+                "connectable": [{"host": h["name"], "module": m, "label": label if m == "control" else titles.get(m) or label,
+                                 "connected": os.path.isfile(os.path.join(secrets_dir, "%s-%s.json" % (h["name"], m)))}
+                                for h in hosts for m, label in self.CONNECTABLE if m in (h.get("modules") or [])]}
+        place = uimod.accounts(view)
+        col = Column()
+        col.show(self.win.ui_draw(place["parts"], local={
+            "signup-accept": lambda rest: self.answer("accept", rest), "signup-deny": lambda rest: self.answer("deny", rest),
+            "invite-revoke": lambda rest: self.answer("revoke", rest), "invite-make": self.make_invite,
+            "account-new": lambda _r, typed: self.create(typed.get("name", "")), "account-link": self.reset_link,
+            "account-delete": lambda name: self.act(["delete", name], "%s deleted" % name),
+            "account-erase": lambda name, typed=None: self.erase(name or (typed or dict()).get("name", "")),
+            "account-group": self.right, "sso": self.single_sign_on}))
+        head = Adw.HeaderBar()
+        again = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh")
+        again.connect("clicked", lambda *_: self.load())
+        head.pack_end(again)
+        tb = Adw.ToolbarView(content=col.widget)
+        tb.add_top_bar(head)
+        self.set_child(tb)
+
+    # the ways of Accounts' buttons (kiwiserver.ui.accounts), as `kiwi-server accounts` takes them
+    def answer(self, op, rest):
+        xmpp, _c, hint = rest.rpartition(":")
+        self.act([op, hint] + (["--jabber"] if xmpp else []), {"accept": "Accepted", "deny": "Denied", "revoke": "Code revoked"}[op])
+
+    def make_invite(self, rest, typed):
+        def number(text, most, usual):
+            try:
+                return max(1, min(most, int(str(text).strip())))
+            except ValueError:
+                return usual
+        extra = ["--jabber"] if rest == "xmpp" else []
+        uses, days = number(typed.get("uses", ""), 50, 1), number(typed.get("days", ""), 90, 14)
+        self.act(["invite"] + extra + ["--uses", str(uses), "--days", str(days), "--note", typed.get("note", "").strip()[:80]],
+                 "Invite code made", ("The invite code", "code", "Shown this once. It makes %d %s, for %d days." % (
+                     uses, "XMPP addresses" if extra else "accounts", days)))
+
+    def create(self, name):
+        name = name.strip().lower()
+        if name:
+            self.act(["create", name], "Account made", ("The account is made", "link", "Hand this reset link to its person: it sets "
+                                                        "the password or a passkey. It works for a day, once."))
+
+    def reset_link(self, name):
+        self.act(["link", name], "A reset link for %s" % name,
+                 ("Reset link for %s" % name, "link", "Hand it to its person. It works for a day, once."))
+
+    def erase(self, name):
+        if name.strip():
+            EraseDialog(self, name.strip().lower()).present(self)
+
+    def right(self, rest):
+        """Admin, Desktop login, the game page: on or off for one account."""
+        what, state, name = rest.split(":", 2)
+        on = state == "on"
+        if what == "computers":
+            self.act(["desktop", name, state], "%s %s" % (name, "logs in to the managed desktops" if on else "no longer logs in to the managed desktops"))
+        elif what == "games":
+            self.act(["member", self.play_group, name, state], "%s %s the game page" % (name, "may use" if on else "no longer uses"))
+        else:
+            self.act(["member", "admins", name, state], "%s %s" % (name, "is an admin from the next login" if on else
+                                                                   "is no admin from the next login (Immich keeps it: revoke it there)"))
+
+    def single_sign_on(self, rest):
+        module, _c, host = rest.partition(":")
+        self.act(["connect", host, module], "Single sign-on on %s, not applied yet on %s" % (host, host))
+
+    def build_classic(self, got):
         page = Adw.PreferencesPage()
         people, perr = got["people"]
         intro = Adw.PreferencesGroup(description=(
@@ -3741,6 +4086,8 @@ class DoctorDialog(Adw.Dialog):
 # pieces of the pages
 # ---------------------------------------------------------------------------
 FLEET = ":fleet"        # the overview's scope: a colon cannot be in a host name
+# KIWI_UI=classic: Home, Controllers and a machine's Overview drawn by their old code (to compare; kiwiserver.ui otherwise)
+CLASSIC_UI = os.environ.get("KIWI_UI") == "classic"
 POLL_SECONDS = 60
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended"}
@@ -3855,6 +4202,8 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
 # the network's areas (the sidebar) and the Machines table: the same list and the same table as the
 # control page's, from kiwiserver's plain modules
 from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, firmware as firmwaremod, machtable, wgeasy  # noqa: E402
+# each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
+from kiwiserver import rotate as rotatemod, ui as uimod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
 from kiwiserver.form import BASE_GROUPS, SECTION_TARGETS  # noqa: E402
 from kiwiserver.util import KiwiError, NAMES_ASKED, NAME_LINES, said as split_names, told  # noqa: E402
@@ -4453,6 +4802,13 @@ class AreaRow(Gtk.ListBoxRow):
 
     def update(self):
         win = self.win
+        if not CLASSIC_UI and self.key in ("machines", "home"):     # (kiwiserver.ui.sidebar: the same numbers as the page's)
+            what = uimod.sidebar(win.ui_net())["counts"].get(self.key) if win.doc.path else None
+            if self.key == "machines":
+                self.badge.set_child(Gtk.Label(label=str(what[1]), css_classes=["dim-label", "caption"]) if what else None)
+            else:
+                self.badge.set_child(pill(str(what[1]), "warn", "%d machines want a look" % what[1]) if what else None)
+            return
         if self.key == "machines":
             n = len(win.doc.hosts())
             self.badge.set_child(Gtk.Label(label=str(n), css_classes=["dim-label", "caption"]) if n else None)
@@ -4465,14 +4821,11 @@ DOCS = "https://github.com/derlocke-ng/kiwi-server/blob/main/"
 
 
 def help_button(text, link=None, info=False):
-    """A "?" beside a field or term: what it means, the documentation one click away. With
-    `info`, an (i) instead: the whole of a text too long for where it stands."""
-    if info:
-        b = Gtk.MenuButton(icon_name="help-about-symbolic", valign=Gtk.Align.CENTER, tooltip_text="More",
-                           css_classes=["flat", "circular", "ks-help"])
-    else:   # a plain "?", as in the other kiwi apps: Adwaita's question icon is a diamond that reads as a warning
-        b = Gtk.MenuButton(child=Gtk.Label(label="?", css_classes=["heading"]), valign=Gtk.Align.CENTER,
-                           tooltip_text="What is this?", css_classes=["flat", "circular", "ks-help"])
+    """An ⓘ beside a field or term: what it means, the documentation one click away; small and dim until the pointer
+    is on it, as the control page's (the owner, 9 Dec 2026: "question mark sucks in the gtk gui, … use the info icon").
+    `info`: its text can be selected (the whole of a text too long for where it stands)."""
+    b = Gtk.MenuButton(icon_name="help-about-symbolic", valign=Gtk.Align.CENTER, tooltip_text="More" if info else "What is this?",
+                       css_classes=["flat", "circular", "ks-help"])
     b.update_property([Gtk.AccessibleProperty.LABEL], ["More about this"])
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=10, margin_bottom=10,
                   margin_start=12, margin_end=12)
@@ -4518,19 +4871,31 @@ class AddMachineDialog(Adw.Dialog):
                             and not doc.get(h, ("standby_of",))), "")
         self.nav = Adw.NavigationView()
         self.set_child(self.nav)
-        g = Adw.PreferencesGroup()
+        g = Adw.PreferencesGroup(title=addflow.ASK["kind"])
         for key, title, text in addflow.KINDS:
             g.add(self.row(title, text, lambda k=key, t=title: self.ways_page(k, t)))
-        self.nav.add(self.page(addflow.ASK["kind"], g))
+        self.nav.add(self.page("Add machine", g))
 
     @staticmethod
     def page(title, *groups):
+        """A step: its groups; a form's primary button (go_button) in the header bar's end, always in sight, and Enter in
+        any of its entry rows presses it (the UX review of 8 Dec 2026: the button stood below ~40 switches)."""
         tv = Adw.ToolbarView()
-        tv.add_top_bar(Adw.HeaderBar())
+        hb = Adw.HeaderBar()
+        tv.add_top_bar(hb)
         pp = Adw.PreferencesPage()
+        primary = None
         for g in groups:
+            if isinstance(g, tuple):            # (go_button's: the label and what it does)
+                primary = Gtk.Button(label=g[0], css_classes=["suggested-action"])
+                primary.connect("clicked", lambda *_a, on=g[1]: on())
+                primary.ks_primary = g[0]
+                hb.pack_end(primary)
+                continue
             pp.add(g)
         tv.set_content(pp)
+        if primary is not None:
+            enter_does(pp, primary)
         return Adw.NavigationPage(title=title, child=tv)
 
     @staticmethod
@@ -4541,6 +4906,10 @@ class AddMachineDialog(Adw.Dialog):
         return r
 
     def ways_page(self, kind, title):
+        if kind == "desktop":           # (a desktop: the one Add smartphone or PC, at its desktop step)
+            self.close()
+            self.win.add_one_flow("desktop")
+            return
         self.kind = kind
         g = Adw.PreferencesGroup(title=title)
         for w in addflow.ways(kind, not self.master, self.master):
@@ -4578,29 +4947,30 @@ class AddMachineDialog(Adw.Dialog):
         start = Adw.ComboRow(title="Preset", model=Gtk.StringList.new([t for _k, t, _m in starts]))
         start.set_selected(next((i for i, (k, _t, _m) in enumerate(starts) if k == "cloud"), 0))
         g.add(start)
-        switches = {}
+        switches, folds = {}, []
         for title, xs in addflow.parts(catalogue):
-            ex = Adw.ExpanderRow(title=title, expanded=True)
+            ex = Adw.ExpanderRow(title=title, expanded=False)
             for x in xs:
                 r = Adw.SwitchRow(title=x["name"], subtitle=x["title"], use_markup=False)
                 switches[x["name"]] = r
                 ex.add_row(r)
+            folds.append((ex, [x["name"] for x in xs]))
             g.add(ex)
 
         def tick(*_):
             on = starts[start.get_selected()][2]
             for n, r in switches.items():
                 r.set_active(n in on)
+            for ex, names in folds:             # (only the categories with what the preset switches on stand open)
+                ex.set_expanded(any(n in on for n in names))
         start.connect("notify::selected", tick)
         tick()
         return g, (lambda: starts[start.get_selected()][0]), (lambda: [n for n, r in switches.items() if r.get_active()])
 
-    def go_button(self, label, on):
-        b = Gtk.Button(label=label, css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER, margin_top=12)
-        b.connect("clicked", lambda *_: on())
-        g = Adw.PreferencesGroup()
-        g.add(b)
-        return g
+    @staticmethod
+    def go_button(label, on):
+        """The form's primary button: page() puts it in the header bar and makes Enter press it."""
+        return (label, on)
 
     def run(self, args, msg, then=None, secret=None):
         """The command, as a job of the app; the network's file read again afterwards."""
@@ -5523,7 +5893,7 @@ class DeviceDialog(Area):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
         top = Adw.PreferencesGroup()
-        add = Adw.ButtonRow(title="Add a phone or computer…", start_icon_name="list-add-symbolic")
+        add = Adw.ButtonRow(title=areasmod.add_label("device"), start_icon_name="list-add-symbolic")
         add.add_css_class("suggested-action")
         add.connect("activated", lambda *_: self.add_one())
         top.add(add)
@@ -5585,8 +5955,33 @@ class DeviceDialog(Area):
         self.fill()
         scroll = Gtk.ScrolledWindow(child=Adw.Clamp(child=box, maximum_size=640), hscrollbar_policy=Gtk.PolicyType.NEVER,
                                     propagate_natural_height=True)
+        if not CLASSIC_UI:          # Devices from kiwiserver.ui, as the control page draws it (its tables)
+            self.q = Gtk.SearchEntry(hexpand=True)
+            self.q.connect("search-changed", lambda *_: self.draw_shared())
+            self.col = Column()
+            scroll = self.col.widget
+            self.draw_shared()
         self.nav.add(Adw.NavigationPage(title="Devices", child=scroll, tag="devices"))
         self.set_child(self.nav)
+
+    def draw_shared(self):
+        """The list from kiwiserver.ui.devices: the devices on the VPN (their WireGuard configs here), the desktops (how
+        the control node last heard of them)."""
+        if not hasattr(self, "col"):
+            return                          # (still being made: __init__ draws it at its end)
+        folder = os.path.join(self.win.doc.dir, "secrets", "devices") if self.win.doc.path else ""
+        info = self.win.fleet_info or {}
+        locked = self.win.locked()
+        reports, why = getattr(self, "people_reports", None), getattr(self, "people_why", "")
+        if locked and not why:
+            why = "the secret store is closed: open it and its state shows"
+        have = self.clients()
+        desks = [{"name": n, "kind": have[n].get("kind") or "",
+                  "report": None if reports is None or why else reports.get(n),
+                  "why": why or ("no report of it yet" if reports is not None and n not in reports else "")} for n in sorted(have)]
+        net = {"devices": [] if locked or not folder else machtable.device_rows(folder, machtable.device_names(folder), info),
+               "info": info, "locked": locked, "desktops_seen": desks}
+        self.col.show(self.win.ui_draw(uimod.devices(net, self.q.get_text())["parts"], entry=self.q))
 
     # ---- Add a phone or computer: what it is, then only what that kind needs ----
     def steps_page(self, title, heading, rows):
@@ -5606,11 +6001,14 @@ class DeviceDialog(Area):
         """Add a phone or computer: its first step (what it is), or straight to a kind's step."""
         self.nav.pop_to_tag("devices")
         texts = {k: x for k, _t, x in addone.KINDS}
-        self.nav.push(self.steps_page("Add a phone or computer", addone.ASK["kind"], [
+        self.nav.push(self.steps_page(areasmod.add_label("device").rstrip("…"), addone.ASK["kind"], [
             ("Smartphone", texts["phone"], lambda: self.show_form("phone")),
             ("PC or laptop", texts["pc"], self.pc_ways)]))
         if kind == "pc":
             self.pc_ways()
+        elif kind == "desktop":         # (Add desktop…, Add machine's desktop: the one flow at its desktop step)
+            self.pc_ways()
+            self.add_computer_page()
         elif kind == "phone":
             self.show_form("phone")
 
@@ -5702,6 +6100,8 @@ class DeviceDialog(Area):
 
     def fill(self):
         """The devices this network has, each with its code again and a way off the VPN."""
+        if not CLASSIC_UI:
+            return self.draw_shared()
         for row in self.have_rows:
             self.have.remove(row)
         self.have_rows = []
@@ -5779,6 +6179,13 @@ class DeviceDialog(Area):
     def fill_people(self, reports=None, why=""):
         """The network's people's computers, each with its join code again and a way out; how each is
         comes from the control node, asked beside the window."""
+        if not CLASSIC_UI:
+            self.people_reports, self.people_why = reports, why
+            self.people_locked = self.win.locked()
+            self.draw_shared()
+            if self.clients() and reports is None and not why and not self.people_locked:
+                self.ask_people()
+            return
         for row in self.people_rows:
             self.people.remove(row)
         self.people_rows = []
@@ -5812,19 +6219,23 @@ class DeviceDialog(Area):
         self.people.add(add)
         self.people_rows.append(add)
         if have and reports is None and not why:
-            path, cli = self.win.doc.path, self.win.cli
+            self.ask_people()
 
-            def work():
-                rc, out, err = run_cli(cli, ["client", "list", path, "--porcelain"], timeout=180)
-                try:
-                    got = {r["name"]: r for r in json.loads(out)["clients"]} if rc == 0 else None
-                except (ValueError, KeyError, TypeError):
-                    got = None
-                said = (err.strip().replace("error: ", "").splitlines() or ["the control node did not answer"])[-1]
-                if told(err, said, "not-joined", "join it first"):     # this copy of the network belongs to no control node
-                    said = "it reports to the control node, which this network does not have here (Controllers)"
-                GLib.idle_add(lambda: (self.fill_people(got, "" if got is not None else said), False)[1])
-            threading.Thread(target=work, daemon=True).start()
+    def ask_people(self):
+        """How the desktops are, asked of the control node beside the window (`client list --porcelain`)."""
+        path, cli = self.win.doc.path, self.win.cli
+
+        def work():
+            rc, out, err = run_cli(cli, ["client", "list", path, "--porcelain"], timeout=180)
+            try:
+                got = {r["name"]: r for r in json.loads(out)["clients"]} if rc == 0 else None
+            except (ValueError, KeyError, TypeError):
+                got = None
+            said = (err.strip().replace("error: ", "").splitlines() or ["the control node did not answer"])[-1]
+            if told(err, said, "not-joined", "join it first"):     # this copy of the network belongs to no control node
+                said = "it reports to the control node, which this network does not have here (Controllers)"
+            GLib.idle_add(lambda: (self.fill_people(got, "" if got is not None else said), False)[1])
+        threading.Thread(target=work, daemon=True).start()
 
     def add_computer_page(self, managed=False):
         """A desktop or a managed desktop, from Add a phone or computer: its name, whether it gets a place on the VPN,
@@ -6289,7 +6700,7 @@ class DeviceDialog(Area):
         except OSError:
             whole = True
         if not whole:                       # imported as it is, its DNS line would take every name of the computer
-            box.append(Gtk.Label(label="Split tunnel: only the network goes through this one. For a PC, Add a phone or computer, "
+            box.append(Gtk.Label(label="Split tunnel: only the network goes through this one. For a PC, Add smartphone or PC, "
                                        "Desktop, does it all: the connection, and only the network's names asked through it.",
                                  wrap=True, xalign=0, css_classes=["dim-label"]))
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
@@ -6658,6 +7069,7 @@ class Window(Adw.ApplicationWindow):
         self.following = False    # a fetch after the control node said something changed (follow_there)
         self.writers = []         # the app's own commands that write the network's file right now (writing())
         self.emergencies = []     # the control node's emergencies: [{key, text, since, by}]
+        self.silent = []          # the control node's services that do not answer: [{host, site, label, since}]
         self.busy = False
         self._pulse = None
         self.current_scope = None
@@ -6701,7 +7113,8 @@ class Window(Adw.ApplicationWindow):
                          ("federation", lambda: self.doc.path and self.select_scope(":federation")),
                          ("sshca", lambda: self.doc.path and self.select_scope(":controllers")),
                          ("locking", lambda: self.doc.path and LockDialog(self).present(self)),
-                         ("rotate", self.rotate_dialog), ("connect", self.connect_dialog),
+                         ("rotate", lambda: self.doc.path and (self.rotate_dialog() if CLASSIC_UI else RotateDialog(self).present(self))),
+                         ("connect", self.connect_dialog),
                          ("recovery", lambda: self.doc.path and self.select_scope(":recovery")),
                          ("backups", lambda: self.doc.path and self.select_scope(":backups")),
                          ("unlock-picture", lambda: self.doc.path and self.select_scope(":unlock")),
@@ -6864,7 +7277,7 @@ class Window(Adw.ApplicationWindow):
         self.content_title = Adw.WindowTitle(title="")
         self.content_hb.set_title_widget(self.content_title)
         self.b_back = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text="Machines", visible=False)
-        self.b_back.connect("clicked", lambda *_: self.select_scope(":machines"))
+        self.b_back.connect("clicked", lambda *_: self.go_back())
         self.content_hb.pack_start(self.b_back)
         self.b_refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Check now", visible=False)
         self.b_refresh.connect("clicked", lambda *_: self.refresh())
@@ -7133,7 +7546,7 @@ class Window(Adw.ApplicationWindow):
         if not self.doc.path:
             return
         control = self.control_host()
-        dlg = Adw.AlertDialog(heading="Lost controller")
+        dlg = Adw.AlertDialog(heading="Rotate keys")
         body = ("A lost controller knows the network's keys. Rotate them, one after the other.\n\n"
                 "SSH keys: every machine gets a new SSH key, and the old one stops working when the last "
                 "machine has changed. Nothing reboots.\n\n"
@@ -7877,7 +8290,8 @@ class Window(Adw.ApplicationWindow):
         while child is not None:
             self.side_counts.remove(child)
             child = self.side_counts.get_first_child()
-        counts = [] if self.locked() or not self.doc.path else machtable.table(self.table_machines())["counts"]
+        counts = [] if self.locked() or not self.doc.path else machtable.table(self.table_machines())["counts"] if CLASSIC_UI \
+            else uimod.counts(self.ui_net())["list"]        # (the same numbers as Home's, the page's and Machines')
         # (a large network has up to nine states: in two columns then, or the block covers the last areas)
         grid = Gtk.Grid(column_spacing=14, row_spacing=2, column_homogeneous=True)
         wide = 2 if len(counts) > 4 else 1
@@ -7931,7 +8345,7 @@ class Window(Adw.ApplicationWindow):
         elif key in self.area_columns:
             if key == "controllers":
                 self._sshca_asked = False       # each visit asks for its SSH certificates again
-                self._controllers_asked = False     # ...and for the controllers the control node knows
+                self._controllers_asked = False     # ...and for the controllers the control node knows, and its invites
             self.render_area(key)
             self.pages.set_visible_child_name(key)
         elif key in self.area_bins:
@@ -7992,7 +8406,9 @@ class Window(Adw.ApplicationWindow):
     def update_header(self):
         scope, is_host = self.current_scope, self.is_host()
         self.b_more.set_visible(is_host)
-        self.b_back.set_visible((is_host or bool(self.desk_of(scope))) and not self.compact)
+        sub = self.area_nav() is not None
+        self.b_back.set_visible(((is_host or bool(self.desk_of(scope))) and not self.compact) or sub)
+        self.b_back.set_tooltip_text("Back" if sub else "Machines")
         self.b_refresh.set_visible(bool(self.doc.path))
         self.b_add.set_visible(bool(self.doc.path))
         self.find.set_visible(bool(self.doc.path))
@@ -8249,7 +8665,9 @@ class Window(Adw.ApplicationWindow):
         self.m_menus = (every, small)
         line.append(self.m_every)
         top.append(line)
-        self.m_bar = Gtk.Box(spacing=8)          # (always there: when it came and went, the rows jumped under the pointer)
+        # (GNOME HIG's selection mode, the UX review of 8 Dec 2026: the bar for the ticked ones comes up at the foot when
+        # something is ticked; at the foot, the rows do not jump under the pointer as they did when it came and went on top)
+        self.m_bar = Gtk.Box(spacing=8, hexpand=True)
         self.m_bar_label = Gtk.Label(xalign=0, wrap=True, hexpand=True)     # (wraps: its one line was the widest thing of the window)
         self.m_bar.append(self.m_bar_label)
         self.m_bar_buttons = []
@@ -8268,11 +8686,13 @@ class Window(Adw.ApplicationWindow):
             b.connect("clicked", lambda _b, w=what: self.desk_order(sorted(self.ticked_desks), w))
             self.m_bar.append(b)
             self.m_desk_buttons.append(b)
-        top.append(self.m_bar)
+        self.m_actionbar = Gtk.ActionBar(revealed=False)
+        self.m_actionbar.set_center_widget(Adw.Clamp(child=self.m_bar, maximum_size=1040, tightening_threshold=760, hexpand=True))
         self.m_body = Column()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         box.append(Adw.Clamp(child=top, maximum_size=1040, tightening_threshold=760))
         box.append(self.m_body.widget)
+        box.append(self.m_actionbar)
         return box
 
     def part_titles(self):
@@ -8296,6 +8716,149 @@ class Window(Adw.ApplicationWindow):
         return out
 
     def render_machines(self):
+        if CLASSIC_UI:
+            return self.render_machines_classic()
+        net = self.ui_net()
+        raw = self.doc.data.get("clients")
+        net["desktops"] = machtable.desktops({str(n): b for n, b in raw.items()} if isinstance(raw, dict) else {},
+                                             None if self.locked() else self.computer_reports, "" if self.locked() else self.computer_why)
+        place = uimod.machines(net, self.m_filter.get_text())
+        t = place["parts"][0]
+        self.m_filter.set_placeholder_text(t["filter"]["placeholder"])
+        # what is ticked is what one sees: a machine the filter hides is not acted on behind one's back
+        self.ticked &= {n for g in t["groups"] for n in g["machines"]}
+        self.ticked_desks &= {n for g in t["groups"] for n in g["desktops"]}
+        child = self.m_counts.get_first_child()
+        while child is not None:
+            self.m_counts.remove(child)
+            child = self.m_counts.get_first_child()
+        for c in t["counts"]:               # a count is a filter: a click shows only those, a second one all again
+            b = Gtk.ToggleButton(label=c["label"], active=c["on"], css_classes=["ks-count", c["level"]], tooltip_text=c["tip"])
+            b.connect("clicked", lambda _b, then=self.ui_action(c["go"]): then and then())
+            self.m_counts.append(b)
+        for child in self.m_counts:
+            child.set_focusable(False)          # (the button in it takes the keyboard, not its cell)
+            child.set_halign(Gtk.Align.START)
+        cols = {k: Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for k, _h, _t in t["cols"] if k != "name"}
+        parts = [self.ui_site(g, t, cols) for g in t["groups"]]
+        if t["empty"]:
+            none = caption(t["empty"])
+            none.set_wrap(True)
+            none.set_ellipsize(0)
+            parts.append(none)
+        parts += self.ui_draw(place["parts"][1:])
+        self.m_body.show(parts)
+        self.update_m_bar()
+
+    def ui_site(self, g, t, cols):
+        """One site of the Machines table (kiwiserver.ui.machines): its line (how its machines are), its head, its rows."""
+        head = Gtk.Box(spacing=8)
+        head.append(Gtk.Label(label=g["title"], css_classes=["heading"]))
+        head.append(caption("(%d)" % g["n"]))
+        level = {"ok": "success", "warn": "warning", "bad": "error"}
+        if g["fine"]:
+            head.append(Gtk.Label(label="all OK", css_classes=["caption", "success"]))
+        else:
+            for i, (words, lv) in enumerate(g["counts"]):
+                head.append(Gtk.Label(label=("· " if i else "") + words, css_classes=["caption", level.get(lv, "dim-label")]))
+        lb = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"], margin_top=8)
+        names, desks = g["machines"], g["desktops"]
+        every = Gtk.CheckButton(active=bool(names or desks) and set(names) <= self.ticked and set(desks) <= self.ticked_desks,
+                                sensitive=bool(names or desks), valign=Gtk.Align.CENTER, tooltip_text="Tick all of %s" % g["title"])
+
+        def all_of_them(b):
+            (self.ticked.update if b.get_active() else self.ticked.difference_update)(names)
+            (self.ticked_desks.update if b.get_active() else self.ticked_desks.difference_update)(desks)
+            GLib.idle_add(self.render_machines)
+        every.connect("toggled", all_of_them)
+        row = Gtk.ListBoxRow(activatable=False, selectable=False, css_classes=["ks-thead"])
+        row.set_child(self.ui_cells(t, [(k, every if k == "tick" else Gtk.Label(label=h, xalign=0, tooltip_text=tip or None,
+                                                                               hexpand=k == "name"))
+                                        for k, h, tip in t["cols"]], cols))
+        lb.append(row)
+        for r in g["rows"]:
+            lb.append(self.ui_table_row(r, t, cols))
+        lb.connect("row-activated", lambda _l, row: getattr(row, "ks_go", None) and getattr(row, "ks_go")())
+        fold = Gtk.Expander(expanded=g["slug"] not in self.sites_closed)
+        fold.set_label_widget(head)
+        fold.set_child(lb)
+        fold.connect("notify::expanded", lambda e, _p, site=g["slug"]: (
+            self.sites_closed.discard(site) if e.get_expanded() else self.sites_closed.add(site)))
+        return fold
+
+    def ui_cells(self, t, cells, cols):
+        hide = t["hide"]["narrow" if self.compact else "medium"] if self.compact or self.medium else ()
+        box = Gtk.Box(spacing=14, margin_top=7, margin_bottom=7, margin_start=12, margin_end=12)
+        for key, w in cells:
+            if key in cols:
+                cols[key].add_widget(w)
+            w.set_visible(key not in hide)         # a smaller window shows fewer columns: who, how it is and its backup stay
+            box.append(w)
+        return box
+
+    def ui_table_row(self, r, t, cols):
+        """A machine or a desktop in the table, from its row of kiwiserver.ui.machines."""
+        name, desk = r["name"], r.get("desk")
+        mine = self.ticked_desks if desk else self.ticked
+        tick = Gtk.CheckButton(active=name in mine, sensitive=r["tick"], valign=Gtk.Align.CENTER, tooltip_text="Tick %s" % name)
+
+        def ticked(b):
+            (mine.add if b.get_active() else mine.discard)(name)
+            self.update_m_bar()
+        tick.connect("toggled", ticked)
+        who = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, hexpand=True, valign=Gtk.Align.CENTER)
+        first = Gtk.Box(spacing=8)
+        first.append(Gtk.Label(label=name, xalign=0, css_classes=["heading"]))
+        if r["tags"]:                       # what it is for the others: gateway, control node, keeps backups
+            first.append(caption(" · ".join(r["tags"])))
+        who.append(first)
+        who.append(caption(r["sub"]))
+        state = Gtk.Box(valign=Gtk.Align.CENTER)
+        state.set_size_request(112, -1)
+        state.append(pill(r["state"][0], r["state"][1], r["state"][2] or None))
+        if desk:
+            system = caption(r["system"][0])
+            system.set_max_width_chars(40)
+            system.set_width_chars(22)
+            system.set_tooltip_text(r["system"][1] or None)
+            cells = [("parts", system), ("use", caption("")), ("backup", caption("")), ("applied", caption(""))]
+        else:
+            chips, more, titles = r["parts"]
+            parts = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER, overflow=Gtk.Overflow.HIDDEN)
+            for x in chips:
+                parts.append(Gtk.Label(label=x, css_classes=["ks-part"]))
+            if more:
+                parts.append(Gtk.Label(label="+%d" % more, css_classes=["ks-part", "more"]))
+            if not chips:
+                parts.append(caption("–"))
+            parts.set_size_request(250, -1)
+            parts.set_tooltip_text(titles or None)   # what each is, in full
+            use = Gtk.Box(spacing=3, valign=Gtk.Align.CENTER)
+            use.set_size_request(96, -1)
+            for label, used in r["use"]:
+                bar = meter(used, tooltip_text="%s %d %%" % (label, used * 100))
+                bar.set_size_request(30, -1)
+                use.append(bar)
+            if not r["use"]:
+                use.append(caption("–"))
+            backup = caption(r["backup"][0])
+            if r["backup"][1]:
+                backup.set_css_classes(["caption", {"warn": "warning", "bad": "error"}[r["backup"][1]]])
+            applied = caption(r["applied"])
+            for cell in (backup, applied):
+                cell.set_width_chars(9)
+                cell.set_max_width_chars(9)
+            cells = [("parts", parts), ("use", use), ("backup", backup), ("applied", applied)]
+        row = Gtk.ListBoxRow(activatable=True, selectable=False, tooltip_text=r.get("tip") or None)
+        if desk:
+            row.ks_computer = name
+        else:
+            row.ks_host = name
+        row.ks_go = self.ui_action(r["go"])
+        row.set_child(self.ui_cells(t, [("tick", tick), ("name", who), ("state", state)] + cells, cols))
+        return row
+
+    def render_machines_classic(self):
         ms = self.table_machines()
         raw = self.doc.data.get("clients")
         desks = machtable.desktops({str(n): b for n, b in raw.items()} if isinstance(raw, dict) else {},
@@ -8382,6 +8945,8 @@ class Window(Adw.ApplicationWindow):
     def render_desktop(self, name):
         """A person's computer, as a machine is shown: who it is and how it is on top, then Overview,
         Settings and History, and its menu (Install media, Join code, Remove)."""
+        if not CLASSIC_UI:
+            return self.render_desktop_shared(name)
         block = self.clients_of().get(name)
         if block is None:                   # removed meanwhile
             return GLib.idle_add(lambda: (self.select_scope(":machines"), False)[1])
@@ -8611,6 +9176,113 @@ class Window(Adw.ApplicationWindow):
         stack.connect("notify::visible-child-name", lambda st, _p: setattr(self, "desk_tab", st.get_visible_child_name()))
         self.desk_bin.set_child(Gtk.ScrolledWindow(child=Adw.Clamp(child=page, maximum_size=900), hscrollbar_policy=Gtk.PolicyType.NEVER))
 
+    def render_desktop_shared(self, name):
+        """A desktop's page from kiwiserver.ui (desktop_place), as the control page draws it: who it is and its ⋮ on top,
+        then Overview, Settings (one form; Save writes the network's file) and Jobs (asked of the control node)."""
+        block = self.clients_of().get(name)
+        if block is None:                   # removed meanwhile
+            return GLib.idle_add(lambda: (self.select_scope(":machines"), False)[1])
+        report = (self.computer_reports or {}).get(name) if not self.locked() else None
+        f = (report or {}).get("facts") or {}
+        row = next(iter(machtable.desktops({name: block}, {name: report} if report else None,
+                                           "" if self.locked() else self.computer_why)), {})
+        machtable.where(self.table_machines(), [row])
+        conf = os.path.join(self.doc.dir, "secrets", "devices", name + ".conf")
+        v = {"name": name, "row": row, "report": report, "block": block, "rings": machtable.rings_of(self.doc.data),
+             "on_vpn": os.path.isfile(conf), "links": ", ".join(x.get("link") or "" for x in f.get("vpn") or [] if x.get("link")),
+             "added": machtable.added_mode(conf), "exit": machtable.desk_exit(f, machtable.masters_in_use(self.fleet_info)),
+             "install": machtable.install_of(block, str((self.doc.data.get("defaults") or {}).get("timezone") or "")),
+             "locked": self.locked(), "orders": None, "why": "Asking the control node…" if not self.locked() and self.doc.path
+             else "The secret store is closed: open it to ask the control node."}
+        place = uimod.desktop_place(v)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_bottom=18, margin_start=4, margin_end=4)
+        top = Gtk.Box(spacing=8)
+        hero = self.ui_hero(place["hero"])
+        hero.set_hexpand(True)
+        top.append(hero)
+        more = menu_button(lambda: self.ui_menu(place["menu"]), "More for %s" % name, css_classes=["flat"])
+        more.set_valign(Gtk.Align.START)
+        more.set_margin_top(18)
+        more.ks_for = "desktop-page"
+        top.append(more)
+        page.append(top)
+        stack = Adw.ViewStack(vexpand=True)
+        page.append(Adw.ViewSwitcher(stack=stack, policy=Adw.ViewSwitcherPolicy.WIDE, halign=Gtk.Align.CENTER))
+        page.append(stack)
+
+        def column(parts, fields=None):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, margin_top=12, margin_start=10, margin_end=10)
+            for w in self.ui_draw(parts, fields=fields):
+                box.append(w)
+            return box
+        stack.add_titled_with_icon(column(place["parts"]), "overview", "Overview", "computer-symbolic")
+        sheet = next(p for p in uimod.desktop_place(v, "settings")["parts"] if p["kind"] == "sheet")
+        self.desk_fields = {}
+        sbox = column(sheet["parts"], self.desk_fields)
+        foot = Gtk.Box(spacing=12)
+        for b in sheet["buttons"]:
+            w = self.ui_button(b)
+            if w is not None:
+                w.add_css_class("pill")
+                foot.append(w)
+        foot.append(caption(sheet.get("note") or ""))
+        sbox.append(foot)
+        if foot.get_first_child() is not None and isinstance(foot.get_first_child(), Gtk.Button):
+            enter_does(sbox, foot.get_first_child())        # (Enter in a field is Save, as the page's form)
+        stack.add_titled_with_icon(sbox, "settings", "Settings", "emblem-system-symbolic")
+        jobs = Adw.Bin()
+        jobs.set_child(column(uimod.desktop_jobs(v)))
+        stack.add_titled_with_icon(jobs, "history", "Jobs", "document-open-recent-symbolic")
+        if not self.locked() and self.doc.path:
+            path, cli = self.doc.path, self.cli
+
+            def work():
+                rc, out, err = run_cli(cli, ["control", "orders", path, name, "--porcelain"], timeout=60)
+                try:
+                    orders = list(reversed(json.loads(out)))[:40] if rc == 0 else None
+                except ValueError:
+                    orders = None
+                why = (err.strip().replace("error: ", "").splitlines() or ["The control node did not answer."])[-1] if orders is None else ""
+
+                def show():
+                    if jobs.get_root() is not None:
+                        jobs.set_child(column(uimod.desktop_jobs(dict(v, orders=orders, why=why))))
+                    return False
+                GLib.idle_add(show)
+            threading.Thread(target=work, daemon=True).start()
+        stack.set_visible_child_name(self.desk_tab if self.desk_tab in ("overview", "settings", "history") else "overview")
+        self.desk_stack = stack             # (its ⋮'s Install settings opens Settings)
+        stack.connect("notify::visible-child-name", lambda st, _p: setattr(self, "desk_tab", st.get_visible_child_name()))
+        self.desk_bin.set_child(Gtk.ScrolledWindow(child=Adw.Clamp(child=page, maximum_size=1040, tightening_threshold=760),
+                                                   hscrollbar_policy=Gtk.PolicyType.NEVER))
+
+    def desk_save(self, name):
+        """A desktop's Settings as one form (kiwiserver.ui.desktop_changes, as the control page reads its form): what
+        changed into the network's file, checked; then the file is saved."""
+        typed = {k: get() for k, get in (getattr(self, "desk_fields", None) or {}).items()}
+        typed = {k: x for k, x in typed.items() if x is not None}
+        have = dict(self.clients_of())
+        block = have.get(name) or {}
+        inst = machtable.install_of(block, str((self.doc.data.get("defaults") or {}).get("timezone") or ""))
+        rings = machtable.rings_of(self.doc.data)
+        settings, install = uimod.desktop_changes(block, inst, typed, rings)
+        if not settings and not install:
+            return self.toast("Nothing changed")
+        try:
+            if settings:
+                block = machtable.desk_settings(block, network_rings=rings, **settings)
+            if install:
+                block = machtable.desk_install(block, **install)
+        except KiwiError as e:
+            return self.toast(str(e))
+        have[name] = block
+        self.doc.data["clients"] = have
+        self.doc.dirty = True
+        self.mark_dirty()
+        if self.save():
+            self.toast("Saved. Apply profile brings it to %s." % name)
+        GLib.idle_add(lambda: (self.render_desktop(name), False)[1])
+
     def desk_order(self, names, what):
         """An update or its profile for these desktops, through the control node, one after the other."""
         area = self.devices_area()
@@ -8681,13 +9353,8 @@ class Window(Adw.ApplicationWindow):
             there.add_one(kind)
 
     def add_desktop(self, *_a):
-        """Add a machine, a desktop: the form for a person's computer, under Devices."""
-        if not self.doc.path:
-            return
-        self.select_scope(":devices")
-        there = self.area_bins["devices"].get_child() if "devices" in getattr(self, "area_bins", {}) else None
-        if isinstance(there, DeviceDialog):
-            there.add_computer_page()
+        """Add a machine, a desktop: the one Add smartphone or PC at its desktop step, under Devices."""
+        self.add_one_flow("desktop")
 
     def site_group(self, g, cols):
         """One site's machines (the masters are a group of their own, on top): a line that says how they are, then the rows."""
@@ -8842,6 +9509,8 @@ class Window(Adw.ApplicationWindow):
         (self.m_bar_buttons[-1].add_css_class if pending else self.m_bar_buttons[-1].remove_css_class)("suggested-action")
         for b in getattr(self, "m_desk_buttons", []):
             b.set_visible(bool(d))
+        if getattr(self, "m_actionbar", None) is not None:
+            self.m_actionbar.set_revealed(bool(n or d))
 
     def preview_ticked(self):
         names = sorted(self.ticked)
@@ -8894,7 +9563,18 @@ class Window(Adw.ApplicationWindow):
             self.form.select(section)
 
     def find_index(self):
-        """Everything Find leads to, from what is loaded: [(what it is, its name, where, what happens)]."""
+        """Everything Find leads to, from what is loaded: [(what it is, its name, where, what happens)]. The shared
+        index (kiwiserver.ui.find_index, the control page's Find too) with this window's settings forms."""
+        if not CLASSIC_UI:
+            net = self.ui_net()
+            settings = uimod.settings_index(BASE_GROUPS, getattr(self, "module_schemas", None) or {}, net,
+                                            self.current_scope if self.is_host() else "defaults")
+            out = []
+            for kind, title, where, do in uimod.find_index(net, settings):
+                then = self.ui_action(do, title)
+                if then is not None:
+                    out.append((kind, title, where, then))
+            return out
         out = []
         for key, title, _picture, group in areasmod.keys():
             scope = FLEET if key == "home" else "defaults" if key == "settings" else ":" + key
@@ -8903,8 +9583,8 @@ class Window(Adw.ApplicationWindow):
                 ("Update network…", "every machine", lambda: self.activate_action("win.update-all", None)),
                 ("Add machine…", "kind, install method", self.add_machine_flow),
                 ("Adopt a machine…", "", self.take_in_dialog),
-                ("Add a phone or computer…", "Devices: a smartphone or a PC", self.add_one_flow),
-                ("Add desktop…", "Devices: a desktop, a managed desktop, only its VPN", lambda: self.add_one_flow("pc")),
+                (areasmod.add_label("device"), "Devices: a smartphone or a PC", self.add_one_flow),
+                (areasmod.add_label("desktop"), "Devices: a desktop or a managed desktop", lambda: self.add_one_flow("desktop")),
                 ("Connect this controller…", "puts it on the VPN", self.connect_dialog),
                 ("Sync now", "with the other controllers", lambda: self.sync(True)),
                 ("Back up the network now", "to its backup servers", lambda: self.activate_action("win.backup-now", None)),
@@ -8915,7 +9595,7 @@ class Window(Adw.ApplicationWindow):
                 ("Start a new network…", "", self.new_dialog),
                 ("Open fleet file…", "", self.open_dialog),
                 ("Join as controller…", "", lambda: JoinDialog(self).present(self))):
-            out.append(("to do", title, where, then))
+            out.append(("action", title, where, then))
         titles, schemas = self.part_titles(), getattr(self, "module_schemas", None) or {}
         for h in self.sorted_hosts():
             st, live = self.status.get(h) or {}, self.live.get(h) or {}
@@ -8923,27 +9603,27 @@ class Window(Adw.ApplicationWindow):
             out.append(("machine", h, kind, lambda h=h: self.select_scope(h)))
             for tab, words in (("services", "Services"), ("settings", "Settings"), ("backups", "Backups"), ("history", "Audit log")):
                 out.append(("machine", "%s: %s" % (h, words), "", lambda h=h, tab=tab: self.open_tab(h, tab)))
-            out.append(("to do", "Preview %s" % h, "what Apply would change", lambda h=h: (self.select_scope(h), self.preview_host())))
+            out.append(("action", "Preview %s" % h, "what Apply would change", lambda h=h: (self.select_scope(h), self.preview_host())))
             if st.get("sites") or st.get("logins"):
-                out.append(("to do", "Logins of %s…" % h, "user names and passwords", lambda h=h: LoginsDialog(self, h).present(self)))
+                out.append(("action", "Logins of %s…" % h, "user names and passwords", lambda h=h: LoginsDialog(self, h).present(self)))
             if not self.is_new(h):
-                out.append(("to do", "Apply %s" % h, "asks first", lambda h=h: self.confirm_apply(h)))
+                out.append(("action", "Apply %s" % h, "asks first", lambda h=h: self.confirm_apply(h)))
                 if live.get("ok"):
-                    out.append(("to do", "Move an app of %s…" % h, "to another machine", lambda h=h: MoveDialog(self, h).present(self)))
-                    out.append(("to do", "Reboot %s" % h, "asks first", lambda h=h: self.power_ask(h, "restart", "Reboot")))
-                    out.append(("to do", "Power off %s" % h, "asks first", lambda h=h: self.power_ask(h, "off", "Power off")))
+                    out.append(("action", "Move an app of %s…" % h, "to another machine", lambda h=h: MoveDialog(self, h).present(self)))
+                    out.append(("action", "Reboot %s" % h, "asks first", lambda h=h: self.power_ask(h, "restart", "Reboot")))
+                    out.append(("action", "Power off %s" % h, "asks first", lambda h=h: self.power_ask(h, "off", "Power off")))
                     if (live.get("facts") or {}).get("backup"):
                         # (found by "back up" and by "save")
-                        out.append(("to do", "Back up %s now" % h, "backs up its data now", lambda h=h: self.spawn(
+                        out.append(("action", "Back up %s now" % h, "backs up its data now", lambda h=h: self.spawn(
                             ["backups", self.doc.path, h, "--now"], "Backing up %s…" % h)))
-                        out.append(("to do", "Snapshots of %s…" % h, "restore",
+                        out.append(("action", "Restore %s…" % h, "its snapshots",
                                     lambda h=h: SnapshotsDialog(self, h).present(self)))
             labels = site_labels(st)
             for site in st.get("sites") or []:
                 out.append(("service", labels.get(site) or site, "%s · %s" % (h, site),
                             lambda site=site: Gtk.UriLauncher.new("https://" + site).launch(self, None, None)))
             for m in st.get("modules") or []:
-                out.append(("part", titles.get(m) or m, "%s on %s" % (m, h), lambda h=h, m=m: self.open_settings(h, "mod:" + m)))
+                out.append(("app", titles.get(m) or m, "%s on %s" % (m, h), lambda h=h, m=m: self.open_settings(h, "mod:" + m)))
                 for stg in (schemas.get(m) or {}).get("settings") or []:
                     if stg.get("group") != "Generated":
                         out.append(("setting", stg["label"], "%s on %s" % (titles.get(m) or m, h),
@@ -8973,16 +9653,8 @@ class Window(Adw.ApplicationWindow):
         if not text:
             self.side_stack.set_visible_child_name("areas")
             return
-        words, order = text.split(), ("machine", "area", "to do", "part", "service", "setting")
-        hits = []
-        for kind, title, where, then in self.find_index():
-            name = title.lower()
-            if all(w in name or w in where.lower() or w == kind for w in words):
-                # a name that starts with what was typed first, then one that holds it, then where it is
-                hits.append(((0 if name.startswith(text) else 1 if all(w in name for w in words) else 2,
-                              order.index(kind), name), kind, title, where, then))
-        hits.sort(key=lambda h: h[0])
-        for _rank, kind, title, where, then in hits[:40]:
+        hits = uimod.find(self.find_index(), text)       # (the control page's Find ranks with the same code)
+        for kind, title, where, then in hits:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, margin_top=5, margin_bottom=5, margin_start=4, margin_end=4)
             box.append(Gtk.Label(label=title, xalign=0, ellipsize=3))
             box.append(caption(" · ".join(x for x in (kind, where) if x)))
@@ -9055,6 +9727,26 @@ class Window(Adw.ApplicationWindow):
             return instead("document-save-symbolic", "Save your changes first",
                            "Access rules change the fleet file too.", "Save", lambda: self.save() and self.fill_area(key))
         holder.set_child(AREA_CLASSES[key](self).in_window())
+        nav = getattr(holder.get_child(), "nav", None)
+        if isinstance(nav, Adw.NavigationView):     # (its sub-pages: the back button in the header bar, update_header)
+            nav.connect("notify::visible-page", lambda *_: self.update_header())
+
+    def area_nav(self):
+        """The NavigationView of the area on show where it is on a sub-page of it (Devices → Add → PC or laptop →
+        Desktop): the header bar's back button takes it one page back (the UX review of 8 Dec 2026: no way back)."""
+        holder = getattr(self, "area_bins", {}).get(self.area_of(self.current_scope))
+        nav = getattr(holder.get_child() if holder is not None else None, "nav", None)
+        if isinstance(nav, Adw.NavigationView) and nav.get_visible_page() is not None \
+                and nav.get_previous_page(nav.get_visible_page()) is not None:
+            return nav
+        return None
+
+    def go_back(self):
+        nav = self.area_nav()
+        if nav is not None:
+            nav.pop()
+        else:
+            self.select_scope(":machines")
 
     def area_again(self, area):
         """An area said it is done (saved, or closed): it shows what is there now. When it started a job on
@@ -9103,6 +9795,13 @@ class Window(Adw.ApplicationWindow):
         return row
 
     def services_parts(self):
+        if CLASSIC_UI:
+            return self.services_parts_classic()
+        net = self.ui_net()
+        net["onion"] = self.hidden_services() or {}
+        return self.ui_draw(uimod.services(net)["parts"])
+
+    def services_parts_classic(self):
         parts = []
         for h in self.sorted_hosts():
             st = self.status.get(h) or {}
@@ -9119,6 +9818,11 @@ class Window(Adw.ApplicationWindow):
         return parts
 
     def backups_parts(self):
+        if CLASSIC_UI:
+            return self.backups_parts_classic()
+        return self.ui_draw(uimod.backups(self.ui_net())["parts"])
+
+    def backups_parts_classic(self):
         g = Adw.PreferencesGroup(title="Network backup",
                                  description="Its settings and its keys: what sets every machine up again.")
         self.go_row(g, "Back up the network now", "to the network's backup servers", "Back up now",
@@ -9144,7 +9848,8 @@ class Window(Adw.ApplicationWindow):
         """A group's header, as libadwaita's own apps have it: its ⓘ, then small flat buttons (icon and label) on the
         title's line; [(icon, label, then)]."""
         head = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER)
-        head.append(info_button(info))
+        if info:
+            head.append(info_button(info))
         for icon, label, then in buttons:
             b = Gtk.Button(child=Adw.ButtonContent(icon_name=icon, label=label) if icon else Gtk.Label(label=label),
                            css_classes=["flat"], valign=Gtk.Align.CENTER)
@@ -9152,14 +9857,14 @@ class Window(Adw.ApplicationWindow):
             head.append(b)
         g.set_header_suffix(head)
 
-    def controllers_parts(self):
+    def controllers_parts_classic(self):
         # as the control page has it, in libadwaita's way (the owner, 8 Dec 2026: "Add Controllers looks ass", then
         # "not gut"): one row per controller, its invites in a group of their own, rows and buttons instead of links
         g = Adw.PreferencesGroup(title="Controllers")
         self.header(g, "The computers and phones that manage this network with the Kiwi Server app or the Kiwi app; each "
                        "has its own controller key. Add controller makes a controller invite: pasted into the Kiwi Server app "
                        "on another computer, or scanned with the Kiwi app, it makes that computer or phone a controller. A new "
-                       "phone or PC: Add a phone or computer, with Controller ticked, does this and its VPN in one go.",
+                       "phone or PC: Add smartphone or PC, with Controller ticked, does this and its VPN in one go.",
                     ("list-add-symbolic", "Add controller…", self.move_dialog))
         invites = self.controller_list(g)
         parts = [g]
@@ -9401,7 +10106,7 @@ class Window(Adw.ApplicationWindow):
             except (ValueError, KeyError, TypeError):
                 self._controllers = None
             self.toast("%s is removed: it gets nothing new. If it was lost or stolen, it still knows the secrets it saw: "
-                       "Lost controller, Rotate its keys" % name)
+                       "Recovery, A controller was lost or stolen" % name)
             self.sync(False)                # the secret store changed there
             if self.area_of(self.current_scope) == "controllers":
                 self.render_area("controllers")
@@ -9509,6 +10214,8 @@ class Window(Adw.ApplicationWindow):
         dlg.present(self)
 
     def help_parts(self):
+        if not CLASSIC_UI:          # Help from kiwiserver.ui, as the control page draws it
+            return self.ui_draw(uimod.help_place()["parts"])
         g = Adw.PreferencesGroup(title="Read", description="The documentation; a page opens in your browser.")
         for title, about, page in (
                 ("Getting started", "from nothing to a running network", "docs/getting-started.md"),
@@ -9531,7 +10238,728 @@ class Window(Adw.ApplicationWindow):
                     lambda: self.get_application().activate_action("about", None))
         return [g, tools]
 
+    # ---- the shared places (kiwiserver.ui): one definition, drawn here with libadwaita's widgets and on the control
+    # page as HTML in libadwaita's measures (the owner, 8 Dec 2026: "like i prefer the gtk gui": this is the reference)
+    def ui_machine(self, h):
+        st = dict(self.status.get(h) or {})
+        own = h in self.doc.data["hosts"]       # (FleetDoc.block makes a host it is asked about: never for a standby)
+        if not st.get("role"):
+            st["role"] = self.value_of(h, "role", "bare") if own else "bare"
+        st["phase"] = self.phase_of(h)
+        m = uimod.machine(h, st, self.live.get(h), saved_after=self.saved_at.get(h, 0),
+                          changed=self.fleet_info.get("changed") or [], last_seen=self.last_seen.get(h, 0),
+                          locked=self.locked() or not self.doc.path)
+        m["firmware"] = self.firmware_of(h)
+        m["netboot"] = self.netboot_of(h, ask=False) if own else None      # (asked where its own place is drawn)
+        m["wol"] = own and bool(self.doc.get(h, ("network", "wol")) or self.doc.get("defaults", ("network", "wol")))
+        m["sites"] = {site: site_labels(st).get(site) or "" for site in st.get("sites") or []}
+        m["logins"] = st.get("logins") or []
+        return m
+
+    def ui_net(self):
+        """What the shared places read, from what this window knows (`list` and `status --porcelain`, the store)."""
+        hosts = list(self.doc.hosts()) if self.doc.path else []
+        ms = [self.ui_machine(h) for h in hosts]
+        ms += [self.ui_machine(h) for h, st in sorted(self.status.items()) if h not in hosts and st.get("standby_of")]
+        s = self.store or {}
+        store = {} if not s else {"kind": "age" if s.get("store") else "plain", "open": bool(s.get("open")),
+                                  "detail": self.store_detail(), "opens_with": s.get("opens_with") or []}
+        known = getattr(self, "_controllers", None)
+        if known is None or known[0] != self.doc.path:
+            ctl, inv = None, None
+        else:
+            _path, rows, said, inv = known
+            if rows is None and said is None:
+                ctl = None
+            elif rows is None:          # not asked of a control node: the names that open this copy's secret store
+                ctl = said or [{"name": n, "words": areasmod.CONTROLLER_WORDS.get(n, ""), "me": False, "removable": False}
+                               for n in s.get("opens_with") or []]
+            else:
+                ctl = rows
+        ca = getattr(self, "_sshca", None)
+        ca = None if ca is None or ca[0] != self.doc.path else {
+            "made": ca[1] == 0, "fingerprint": (ca[2].splitlines()[0].split()[-1] if ca[2] else "") if ca[1] == 0 else ""}
+        return {"side": "app", "invites": inv, "old_store": bool(s.get("old")), "rekey_pending": bool(s.get("move_pending")),
+                "keys": ("hybrid" if s.get("keys") == "post-quantum" else "classic") if s.get("store") else None,
+                "kept_on": self.kept_on() if self.doc.path else "", "synced": self.synced_when() if self.doc.path else "",
+                "machines": ms, "info": self.fleet_info or {}, "store": store, "locked": self.locked(), "checked": self.checked,
+                "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
+                "silent": self.silent if self.doc.path else [], "device_count": self.device_count(),
+                "controllers": ctl, "sshca": ca, "titles": self.part_titles(),
+                "rotation_waits": sorted({n for v in self.rotation_pending().values() for n in v}) if self.doc.path else [],
+                "rotation_under_way": rotatemod.under_way_words(self.doc.dir) if self.doc.path else []}
+
+    def device_count(self):
+        """How many devices are on the VPN (their WireGuard configs here); None where it cannot be told."""
+        if not self.doc.path or self.locked():
+            return None
+        return len(machtable.device_names(os.path.join(self.doc.dir, "secrets", "devices")))
+
+    def ui_action(self, do, label="", entry=None):
+        """What a `do` of kiwiserver.ui means here: a callable, or None where this window has no way for it. `entry`: the
+        search entry of the place the `do` is in, for a filter's address ("/devices?q=group:family")."""
+        path = self.doc.path
+        if not do:
+            return None
+        verb, _c, rest = do.partition(":")
+        own = (getattr(self, "ui_local", None) or {}).get(verb)
+        if own:                             # (the area being drawn has its own way: taken now, it is gone after the drawing)
+            return lambda *typed: own(rest, *typed)
+        if do.startswith("https://"):
+            return lambda: Gtk.UriLauncher.new(do).launch(self, None, None)
+        if do.startswith("/"):
+            where, _q, query = do.split("#", 1)[0].partition("?")
+            q = dict(x.partition("=")[::2] for x in query.split("&") if x)
+            bits = where.strip("/").split("/")
+            if bits == [""]:
+                return lambda: self.select_scope(FLEET)
+            if bits[0] == "hosts" and len(bits) == 2:
+                if q.get("section"):
+                    return lambda: self.open_settings(bits[1], urllib.parse.unquote_plus(q["section"]))
+                return (lambda: self.open_tab(bits[1], q["tab"])) if q.get("tab") else (lambda: self.select_scope(bits[1]))
+            if bits[0] == "machines" and len(bits) == 1:
+                def machines():
+                    self.m_filter.set_text(urllib.parse.unquote_plus(q.get("q", "")))
+                    self.select_scope(":machines")
+                return machines
+            if entry is not None and bits == ["devices"]:       # (a count of the table: its filter)
+                return lambda: entry.set_text(urllib.parse.unquote_plus(q.get("q", "")))
+            if bits[0] == "desktops" and len(bits) == 2:
+                if q.get("tab"):
+                    return lambda: (self.show_computer(bits[1]), self.open_desk_tab(q["tab"]))
+                return lambda: self.show_computer(bits[1])
+            if bits[0] == "settings" and len(bits) == 1:
+                return ((lambda: self.open_settings("defaults", urllib.parse.unquote_plus(q["section"]))) if q.get("section")
+                        else (lambda: self.select_scope("defaults")))
+            if len(bits) == 1 and any(k == bits[0] for k, _t, _p, _g in areasmod.keys()):
+                return lambda: self.select_scope(":" + bits[0])
+            return None                     # a place only the control page has
+        verb, _c, rest = do.partition(":")
+        host = rest.split(":")[-1] if rest else ""
+
+        def sshca(args, msg):
+            def again():
+                self._sshca = None
+                if self.area_of(self.current_scope) == "controllers":
+                    self.render_area("controllers")
+            self._after_spawn = again
+            self.spawn(["sshca", path] + args, msg)
+        if verb == "run":
+            run = rest.split(":")[0]
+            return lambda: self.spawn([run, path, host], "%s: %s…" % (host, label))
+        if verb == "machine":
+            key = rest.split(":")[0]
+            return dict((e[1], e[3]) for e in self.machine_menu() if e).get(
+                next((lb for k, lb, _l, _s in areasmod.MACHINE_MENU if k == key), ""))
+        table = {
+            "check": self.refresh, "preview": lambda: (self.select_scope(host), self.preview_host()),
+            "netboot-cancel": lambda: (self.netboot_forget(host), self.spawn(
+                ["netboot", path, host, "--cancel"], "Cancelling the reinstall of %s…" % host)),
+            "apply": lambda: self.confirm_apply(host), "apply-at": lambda: self.apply_at_dialog(host),
+            "firmware": lambda: self.firmware_ask(host), "mute": lambda: self.leave_out(rest.split(":")[0], host),
+            "ack": lambda: self.spawn(["control", "ack", path, rest], "Telling the control node…"),
+            "protect": self.protect, "connect": self.connect_dialog, "store": self.toggle_store,
+            "add-controller": self.move_dialog, "invites": lambda: InvitesDialog(self).present(self),
+            "folder": lambda: FolderDialog(self).present(self), "control-setup": lambda: ControlSetupDialog(self).present(self),
+            "sync": lambda: self.sync(True), "diff": lambda: self.activate_action("win.diff", None),
+            "store-dialog": lambda: LockDialog(self).present(self),
+            "remove-controller": lambda: self.ask_remove_controller(rest),
+            "sshca-init": lambda: sshca(["init"], "Making the SSH certificate authority…"),
+            "sshca-trust": lambda: sshca(["trust"], "Trusting the SSH certificate authority…"),
+            "update-all": self.update_all, "settings-save": self.save,
+            "settings-apply": lambda: self.save() and (self.confirm_apply(host) if host else self.update_all()),
+            "add": lambda: {"machine": self.add_machine_flow, "device": self.add_one_flow,
+                                                           "desktop": lambda: self.add_one_flow("desktop")}[rest](),
+            "adopt": self.take_in_dialog, "backup-now": (lambda: self.spawn(["backups", path, host, "--now"], "Backing up %s…" % host))
+            if host else (lambda: self.activate_action("win.backup-now", None)),
+            "backup-file": lambda: CopyDialog(self).present(self), "preferences": lambda: PreferencesDialog(self).present(self),
+            "new": self.new_dialog, "open": self.open_dialog, "join": lambda: JoinDialog(self).present(self),
+            "revoke-invite": lambda: self.ask_revoke_invite(self.invite_by_id(rest)), "rekey": self.rekey,
+            "delete-old-store": lambda: LockDialog(self).present(self), "kept-on": self.kept_on_dialog, "lost": self.rotate_dialog if CLASSIC_UI else (lambda: RotateDialog(self).present(self)),
+            "logins": lambda: LoginsDialog(self, host).present(self), "move": lambda: MoveDialog(self, host).present(self),
+            "snapshots": lambda: SnapshotsDialog(self, host).present(self),
+            "render-all": lambda: self.render(None), "build-all": lambda: self.confirm_build(None),
+            "copy": lambda: (self.get_clipboard().set(rest), self.toast("Address copied")),
+            "restore": lambda: CopyDialog(self, restore=True).present(self),
+            "rebuild": lambda: host in self.doc.hosts() and RebuildDialog(self, host).present(self),
+            "device-qr": lambda: self.area_do("devices", lambda a: a.done(0, "", host)),
+            "device-tunnel": lambda: self.area_do("devices", lambda a: a.ask_change(host, a.everything(
+                os.path.join(self.doc.dir, "secrets", "devices", host + ".conf")))),
+            "device-remove": lambda: self.area_do("devices", lambda a: a.ask_remove(host)),
+            "desk-order": lambda: self.desk_order([host], rest.split(":")[0]),
+            "desk-code": (lambda: self.desk_join()) if self.desk_now() == host else
+            (lambda: self.area_do("devices", lambda a: a.join_command(host))),
+            "desk-remove": (lambda: self.desk_remove()) if self.desk_now() == host else
+            (lambda: self.area_do("devices", lambda a: a.ask_remove_computer(host))),
+            "desk-media": lambda: self.desk_now() == host and self.desk_media(), "desk-save": lambda: self.desk_save(host),
+            "lock": lambda: not self.locked() and self.toggle_store(),
+            "doctor": lambda: self.get_application().activate_action("doctor", None),
+            "about": lambda: self.get_application().activate_action("about", None),
+            "source-add": lambda typed: self.area_do("modules", lambda a: a.add(typed)),
+            "source-update": lambda: self.area_do("modules", lambda a: a.run(["update", host], "Updating %s…" % host)),
+            "source-remove": lambda: self.area_do("modules", lambda a: a.run(["remove", host], "Removing %s…" % host)),
+            "sources-check": lambda: self.area_do("modules", lambda a: a.load(check=True)),
+            "move-gone": lambda: host in self.doc.hosts() and MoveDialog(self, host, gone=True).present(self),
+            "switch": lambda: self.spawn(["switch", path, rest.split(":")[0], host, "--yes"],
+                                         "Switching %s over…" % rest.split(":")[0]),
+            "container": lambda: (ServiceLogDialog(self, host, rest.split(":")[1]).present(self) if rest.startswith("logs:") else
+                                  self.spawn(["service", path, host, rest.split(":")[1], rest.split(":")[0]],
+                                             "%s %s on %s…" % ({"restart": "Restarting", "stop": "Stopping", "start": "Starting"}.get(
+                                                 rest.split(":")[0], "Asking"), rest.split(":")[1], host))),
+            "move-plan": lambda: host in self.doc.hosts() and MoveDialog(self, host).present(self),
+            # (a sheet's Save: the area's, as the window's bar for changes does it)
+            "access-save": lambda: self.area_do("access", lambda a: a.save()),
+            "federation-save": lambda: self.area_do("federation", lambda a: a.save()),
+            "ring": lambda: self.ring(rest.split(":")[0], host),
+            "restore-all": lambda: self.spawn(["backups", path, host, "--restore"], "Restoring %s…" % host),
+            "start-new": lambda: self.spawn(["backups", path, host, "--new"], "Backing up %s…" % host),
+            "prune": lambda: self.spawn(["prune", path, host], "Pruning %s…" % host),
+            "ticked": lambda: {"status": self.poll, "plan": self.preview_ticked, "apply": self.apply_ticked,
+                               "desk-update": lambda: self.desk_order(sorted(self.ticked_desks), "update"),
+                               "desk-profile": lambda: self.desk_order(sorted(self.ticked_desks), "profile")}[rest]()}
+        return table.get(verb)
+
+    def ring(self, state, ring):
+        """A switched Tang server through the control node: on, off, or on for the unlock window; NBDE asks again after it."""
+        self.spawn(["control", "run", self.doc.path, "ring-" + state, "--part", ring],
+                   {"on": "Automated unlocking on…", "off": "Automated unlocking off…", "window": "Opening the unlock window…"}[state])
+        self.areas_stale.add("unlock")
+
+    # (what asks by itself before it does anything: the model's question is that one)
+    UI_ASKS_ITSELF = ("apply", "firmware", "machine", "remove-controller", "revoke-invite", "device-tunnel", "device-remove",
+                      "desk-remove")
+
+    def area_do(self, key, then):
+        """An area's own dialogs and commands (Devices' QR code, Module sources' update) for a `do` of its rows: the
+        area, made where it is not yet."""
+        holder = self.area_bins.get(key)
+        area = holder.get_child() if holder is not None else None
+        if not isinstance(area, AREA_CLASSES[key]):
+            self.select_scope(":" + key)
+            area = holder.get_child() if holder is not None else None
+        if isinstance(area, AREA_CLASSES[key]):
+            then(area)
+
+    def invite_by_id(self, ident):
+        known = getattr(self, "_controllers", None) or (None, None, None, [])
+        return next((i for i in known[3] or [] if i.get("id") == ident), {"id": ident})
+
+    def rekey(self):
+        """Rekey to hybrid…: the secret store's dialog, at its rekey."""
+        d = LockDialog(self)
+        d.present(self)
+        d.move_keys()
+
+    def ui_then(self, do, label="", ask=None):
+        then = self.ui_action(do, label)
+        if then is None or not ask or do.split(":")[0] in self.UI_ASKS_ITSELF:
+            return then
+
+        def asked():
+            dlg = Adw.AlertDialog(heading=ask[0], body=ask[1])
+            dlg.add_response("cancel", "Cancel")
+            dlg.add_response("go", ask[2])
+            dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE if ask[2] in ("Remove", "Revoke", "Delete", "Skip")
+                                        else Adw.ResponseAppearance.SUGGESTED)
+            dlg.set_close_response("cancel")
+            dlg.connect("response", lambda _d, r: r == "go" and then())
+            dlg.present(self)
+        return asked
+
+    def ui_button(self, b):
+        then = self.ui_then(b["do"], b["label"], b.get("ask"))
+        if then is None:
+            return None
+        style = {"suggested": "suggested-action", "destructive": "destructive-action", "flat": "flat"}.get(b.get("style") or "")
+        if b.get("only_icon"):
+            w = Gtk.Button(icon_name=b["icon"], valign=Gtk.Align.CENTER, css_classes=[style] if style else [], tooltip_text=b["label"])
+            w.connect("clicked", lambda *_: then())
+            return w
+        w = Gtk.Button(label=b["label"], valign=Gtk.Align.CENTER, css_classes=[style] if style else [])
+        w.connect("clicked", lambda *_: then())
+        return w
+
+    def ui_field(self, r):
+        """A setting of a sheet (ui.field): an AdwSwitchRow, AdwEntryRow (its hint in the title), AdwComboRow; what it holds
+        is read by name when the sheet is saved (self.ui_fields: {name: getter}), as the page's form sends it."""
+        f, fields = r["field"], getattr(self, "ui_fields", None)
+        if fields is None:
+            fields = {}
+        kind, name = f["kind"], f["name"]
+        if kind == "hidden":
+            fields[name] = lambda v=f["value"]: v
+            return None
+        if kind == "switch":
+            w = Adw.SwitchRow(use_markup=False, title=r["title"], subtitle=r.get("sub") or "", active=bool(f["value"]))
+            fields[name] = lambda w=w: "yes" if w.get_active() else None
+        elif kind == "choice":
+            opts = f.get("options") or []
+            w = Adw.ComboRow(use_markup=False, title=r["title"], subtitle=r.get("sub") or "",
+                             model=Gtk.StringList.new([o["label"] for o in opts]))
+            values = [str(o["value"]) for o in opts]
+            w.set_selected(values.index(str(f["value"])) if str(f["value"]) in values else 0)
+            fields[name] = lambda w=w, values=values: values[w.get_selected()] if values else ""
+        elif kind == "password":
+            w = Adw.PasswordEntryRow(use_markup=False, title="%s (%s)" % (r["title"], f["hint"]) if f.get("hint") else r["title"])
+            fields[name] = lambda w=w: w.get_text()
+        else:
+            w = Adw.EntryRow(use_markup=False, title="%s (%s)" % (r["title"], f["hint"]) if f.get("hint") else r["title"],
+                             text=str(f["value"] or ""))
+            if r.get("sub"):
+                w.set_tooltip_text(r["sub"])
+            fields[name] = lambda w=w: w.get_text()
+        if f.get("help"):
+            w.add_suffix(info_button(f["help"], DOCS + f["doc"] if f.get("doc") else None))
+        for b in r.get("buttons") or []:
+            x = self.ui_button(b)
+            if x is not None:
+                w.add_suffix(x)
+        mark = r.get("mark") or (None, None)
+        if mark[0]:
+            setattr(w, "ks_" + mark[0], mark[1])
+        return w
+
+    def ui_menu(self, menu):
+        """A ⋮'s entries for PopMenu: those this window has a way for, a line between sections (uimod.menu_lines)."""
+        out = [None if e is None else (None, e["label"], e.get("line") or "", self.ui_then(e["do"], e["label"], e.get("ask")))
+               for e in uimod.menu_lines(menu)]
+        return uimod.no_stray_lines([e for e in out if e is None or e[3] is not None])
+
+    def ui_row(self, r):
+        if r.get("field"):                  # a setting of a sheet
+            return self.ui_field(r)
+        if r.get("off"):                    # an action that cannot work now: insensitive, its reason as its subtitle
+            row = Adw.ActionRow(use_markup=False, title=r["title"], subtitle=r.get("sub") or "", subtitle_lines=0, sensitive=False)
+            return row
+        if r.get("act"):                    # the row is the action's button (activatable, nothing beside it)
+            then = self.ui_then(r.get("go"), r["title"], r.get("ask"))
+            if then is None:
+                return None
+            row = Adw.ActionRow(use_markup=False, title=r["title"], subtitle=r.get("sub") or "", subtitle_lines=0, activatable=True)
+            row.connect("activated", lambda *_: then())
+            mark = r.get("mark") or (None, None)
+            if mark[0]:
+                setattr(row, "ks_" + mark[0], mark[1])
+            row.ks_act = r.get("go")
+            return row
+        if r.get("button_row"):             # the whole row one button (AdwButtonRow)
+            row = Adw.ButtonRow(title=r["title"])
+            then = self.ui_action(r.get("go"), r["title"])
+            if then is not None:
+                row.connect("activated", lambda *_: then())
+            return row
+        lines = r.get("lines")
+        if r.get("expand"):                 # a row that opens to the rows inside (AdwExpanderRow)
+            row = Adw.ExpanderRow(use_markup=False, title=r["title"], subtitle=r.get("sub") or "", title_lines=lines or 0,
+                                  subtitle_lines=0)
+            for x in r["expand"]:
+                w = self.ui_row(x)
+                if w is not None:
+                    row.add_row(w)
+        elif lines is not None:
+            row = Adw.ActionRow(use_markup=False, title=r["title"], subtitle=r.get("sub") or "", title_lines=lines, subtitle_lines=0)
+        else:
+            row = plain_row(r["title"], r.get("sub") or "")
+        if r.get("property"):
+            row.add_css_class("property")
+        if r.get("dot"):
+            row.add_prefix(dot(r["dot"]))
+        if r.get("icon"):
+            name, level, tip = (list(r["icon"]) + ["", ""])[:3]
+            img = Gtk.Image(icon_name=name, valign=Gtk.Align.CENTER, tooltip_text=tip or None)
+            img.add_css_class({"ok": "success", "warn": "warning", "bad": "error", "dim": "dim-label"}.get(level, "dim-label"))
+            row.add_prefix(img)
+        if r.get("tip"):
+            row.set_tooltip_text(r["tip"])
+        if r.get("copy") and r.get("value") is None:
+            row.set_subtitle_selectable(True)
+        for text, kind in r.get("pills") or []:
+            row.add_suffix(pill(text, kind))
+        if r.get("value") is not None:
+            row.add_suffix(Gtk.Label(label=r["value"], xalign=1, wrap=True, natural_wrap_mode=Gtk.NaturalWrapMode.NONE,
+                                     max_width_chars=60, justify=Gtk.Justification.RIGHT, selectable=bool(r.get("copy")),
+                                     css_classes=["dim-label"]))
+        buttons = r.get("buttons") or []
+        for b in buttons:
+            w = self.ui_button(b)
+            if w is not None:
+                if b.get("tip"):
+                    w.set_tooltip_text(b["tip"])
+                row.add_suffix(w)
+        sw = r.get("switch")
+        then = self.ui_action(sw["do"], r["title"]) if sw else None
+        if then is not None:
+            w = Gtk.Switch(active=bool(sw.get("on")), valign=Gtk.Align.CENTER, tooltip_text=sw.get("tip") or None)
+            w.connect("notify::active", lambda s, _p, on=bool(sw.get("on")): s.get_active() != on and then())
+            row.add_suffix(w)
+        mark = r.get("mark") or (None, None)
+        if mark[0]:                         # (what a walk finds the row by: row.ks_controller = its name)
+            setattr(row, "ks_" + mark[0], mark[1])
+        if r.get("tag"):                    # ("this controller": a small tag, not words in the line)
+            row.add_suffix(pill(r["tag"], "acc"))
+        if r.get("info"):
+            row.add_suffix(info_button(r["info"]))
+        entries = self.ui_menu(r.get("menu"))
+        if entries:
+            more = menu_button(lambda entries=entries: entries, "More for %s" % r["title"], css_classes=["flat"])
+            more.ks_for = mark[1] if mark[0] == "for" else mark[0]
+            row.add_suffix(more)
+        elif r.get("gap"):
+            row.add_suffix(menu_gap())      # (the ⋮ column stays aligned)
+        if r.get("gap") or r.get("menu"):
+            row.add_css_class("ks-even")    # (a list's rows as high with one line as with two)
+        go = r.get("go")
+        then = self.ui_action(go) if go else None
+        if then is not None and not r.get("expand"):
+            row.set_activatable(True)
+            row.connect("activated", lambda *_: then())
+            if go.startswith("/") and not any(b["do"] == go for b in buttons):
+                row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+            elif r.get("link"):
+                row.add_suffix(Gtk.Image(icon_name="adw-external-link-symbolic"))
+        return row
+
+    def ui_draw(self, parts, slots=None, entry=None, local=None, fields=None):
+        """The widgets of a place's parts: tiles, groups of rows, a fold, a table; a slot is drawn by `slots[name]()`.
+        `entry`: the search entry a table's filter is typed into (its owner keeps it, and draws again when it changes).
+        `local`: {verb: then(rest)}, what a `do` means in the area being drawn (the audit log's filters).
+        `fields`: {}, filled with {name: getter} of a sheet's settings (the area reads them when it saves)."""
+        before, had = getattr(self, "ui_local", None), getattr(self, "ui_fields", None)
+        self.ui_local = local if local is not None else before
+        self.ui_fields = fields if fields is not None else had
+        try:
+            return self.ui_parts(parts, slots, entry, local)
+        finally:
+            self.ui_local, self.ui_fields = before, had
+
+    def ui_parts(self, parts, slots, entry, local):
+        out = []
+        for p in uimod.for_side(parts, "app"):
+            if p["kind"] == "table" and p.get("widths"):
+                out.append(self.ui_grid(p, entry))
+            elif p["kind"] == "form":
+                out.append(self.ui_form(p))
+            elif p["kind"] == "filters":        # linked toggle buttons, one of them on
+                line = Gtk.Box(spacing=6)
+                chips, first = Gtk.Box(css_classes=["linked"]), None
+                for i in p["items"]:
+                    then = self.ui_action(i["do"], i["label"])
+                    b = Gtk.ToggleButton(label=i["label"], active=i["on"], sensitive=then is not None)
+                    if first is None:
+                        first = b
+                    else:
+                        b.set_group(first)
+                    b.connect("toggled", lambda btn, t=then, was=i["on"]: btn.get_active() and not was and t and t())
+                    chips.append(b)
+                line.append(chips)
+                line.append(Gtk.Box(hexpand=True))
+                if p.get("info"):
+                    line.append(info_button(p["info"]))
+                out.append(line)
+            elif p["kind"] == "tiles":
+                out.append(flow([tile(t["value"], t["label"], t.get("level"),
+                                      (lambda then=self.ui_action(t["go"]): then and then()) if t.get("go") else None,
+                                      t.get("tip") or None) for t in p["tiles"]], p.get("most") or 4))
+            elif p["kind"] == "group":
+                g = Adw.PreferencesGroup(title=p.get("title") or "", description=p.get("desc") or None)
+                heads = [(b, self.ui_then(b["do"], b["label"], b.get("ask"))) for b in p.get("buttons") or []]
+                if heads:
+                    self.header(g, p.get("info") or "", *[(b.get("icon") or None, b["label"], then) for b, then in heads if then])
+                elif p.get("info") and not p.get("fold"):
+                    g.set_header_suffix(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
+                for r in p["rows"]:
+                    w = self.ui_row(r)
+                    if w is not None:
+                        g.add(w)
+                if p.get("fold"):
+                    self.ui_fold(g, p)
+                out.append(g)
+            elif p["kind"] == "sheet":          # (its Save: the area's, in the window's bar for changes)
+                out += self.ui_draw(p["parts"], slots, entry, local)
+            elif p["kind"] == "banner":         # a machine's one state on top, with its one next step (AdwBanner)
+                b = p.get("button") or {}
+                then = self.ui_then(b.get("do"), b.get("label") or "", b.get("ask")) if b else None
+                banner = Adw.Banner(title=p["title"], revealed=True, use_markup=False,
+                                    button_label=b.get("label") if then is not None else None)
+                if then is not None:
+                    banner.connect("button-clicked", lambda *_a, t=then: t())
+                    if b.get("style") == "suggested" and hasattr(Adw, "BannerButtonStyle"):
+                        banner.set_button_style(Adw.BannerButtonStyle.SUGGESTED)
+                banner.ks_banner = p["title"]
+                out.append(banner)
+            elif p["kind"] == "fold":
+                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, margin_top=14)
+                for w in self.ui_draw(p["parts"], slots, entry, local):
+                    box.append(w)
+                fold = Gtk.Expander(expanded=self.details_open)
+                fold.set_label_widget(Gtk.Label(label=p["title"], xalign=0, wrap=True, css_classes=["heading"]))
+                fold.set_child(box)
+                fold.connect("notify::expanded", lambda e, _p: setattr(self, "details_open", e.get_expanded()))
+                out.append(fold)
+            elif p["kind"] == "note":
+                box = Gtk.Box(spacing=8)
+                text = caption(p["text"])
+                text.set_wrap(True)
+                text.set_ellipsize(0)
+                text.set_natural_wrap_mode(Gtk.NaturalWrapMode.NONE)    # (as wide as its words, not squeezed by a link)
+                box.append(text)
+                for label, go in p.get("links") or []:
+                    then = self.ui_action(go)
+                    if then is not None:
+                        b = Gtk.Button(label=label, css_classes=["flat", "caption"], valign=Gtk.Align.CENTER)
+                        b.connect("clicked", lambda _b, t=then: t())
+                        box.append(b)
+                out.append(box)
+            elif p["kind"] == "status":
+                page = Adw.StatusPage(icon_name=p["icon"], title=p["title"], description=p["desc"])
+                box = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
+                for b in p.get("buttons") or []:
+                    w = self.ui_button(b)
+                    if w is not None:
+                        w.add_css_class("pill")
+                        box.append(w)
+                if box.get_first_child() is not None:
+                    page.set_child(box)
+                out.append(page)
+            elif p["kind"] == "slot":
+                made = (slots or {}).get(p["name"], lambda _p: None)(p)
+                out += [w for w in (made if isinstance(made, list) else [made]) if w is not None]
+        return out
+
+    def ui_fold(self, g, p):
+        """A group that folds (Access rules with more than two groups): its name and what it reaches now stand; a toggle
+        in its heading opens it to its rows. What was open stays open (self.ui_open, by the group's key)."""
+        body = next((x for x in below(g) if isinstance(x, Gtk.ListBox)), None)
+        if body is None:
+            return
+        opened = getattr(self, "ui_open", None)
+        if opened is None:
+            opened = self.ui_open = set()
+        key = p.get("key") or p.get("title") or ""
+        box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        if p.get("info"):
+            box.append(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
+        fold = Gtk.ToggleButton(icon_name="pan-down-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
+                                active=key in opened, tooltip_text="Open %s" % (p.get("title") or ""))
+
+        def turned(b, body=body):
+            body.set_visible(b.get_active())
+            b.set_icon_name("pan-up-symbolic" if b.get_active() else "pan-down-symbolic")
+            (opened.add if b.get_active() else opened.discard)(key)
+        fold.connect("toggled", turned)
+        turned(fold)
+        box.append(fold)
+        g.set_header_suffix(box)
+        g.ks_fold = fold
+
+    def ui_form(self, p):
+        """A form of kiwiserver.ui: a group of entry rows and its button, which hands what was typed to its `do`."""
+        g = Adw.PreferencesGroup(title=p.get("title") or "")
+        if p.get("info"):
+            g.set_header_suffix(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
+        typed = {}
+        for f in p["fields"]:
+            r = Adw.EntryRow(title="%s (%s)" % (f["label"], f["hint"]) if f.get("hint") else f["label"], text=f.get("value") or "")
+            if f.get("number"):
+                r.set_input_purpose(Gtk.InputPurpose.DIGITS)
+            typed[f["name"]] = r
+            g.add(r)
+        then = self.ui_action(p["do"], p.get("title") or "")
+        b = p.get("submit") or {"label": "Save", "style": "suggested"}
+        go = Gtk.Button(label=b["label"], css_classes=["pill"] + (["suggested-action"] if b.get("style") == "suggested" else []),
+                        halign=Gtk.Align.START, margin_top=10, sensitive=then is not None)
+        go.connect("clicked", lambda *_: then and then({k: r.get_text() for k, r in typed.items()}))
+        g.add(go)
+        enter_does(g, go)                   # (Enter in a field sends it, as the page's form)
+        return g
+
+    def ui_grid(self, p, entry=None):
+        """A table of kiwiserver.ui whose rows say their cells (Devices, Desktops): a group with its ⓘ and its small flat
+        buttons in the heading, the counts as toggle buttons, the filter's line with the other buttons, then a boxed list
+        (an expander per group where they have titles) of rows whose cells line up (size groups)."""
+        g = Adw.PreferencesGroup(title=p.get("title") or "")
+        flat = [(b, self.ui_then(b["do"], b["label"], b.get("ask"))) for b in p.get("buttons") or [] if b.get("style") == "flat"]
+        if flat:
+            self.header(g, p.get("info") or "", *[(b.get("icon") or None, b["label"], then) for b, then in flat if then])
+        elif p.get("info"):
+            g.set_header_suffix(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        if p.get("counts"):
+            counts = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=False, column_spacing=6, row_spacing=6,
+                                 min_children_per_line=2, max_children_per_line=12)      # (as Machines' counts)
+            for c in p["counts"]:
+                b = Gtk.ToggleButton(label=c["label"], active=c["on"], css_classes=["ks-count", c["level"]], tooltip_text=c["tip"],
+                                     halign=Gtk.Align.START)
+                b.connect("clicked", lambda _b, then=self.ui_action(c["go"], entry=entry): then and then())
+                counts.append(b)
+            box.append(counts)
+        f = p.get("filter")
+        others = [self.ui_button(b) for b in p.get("buttons") or [] if b.get("style") != "flat"]
+        others = [w for w in others if w is not None]
+        if (f and entry is not None) or others:
+            line = Gtk.Box(spacing=8)
+            if f and entry is not None:
+                if entry.get_parent() is not None:
+                    entry.get_parent().remove(entry)
+                entry.set_placeholder_text(f["placeholder"])
+                line.append(entry)
+            else:
+                line.append(Gtk.Box(hexpand=True))
+            for w in others:
+                line.append(w)
+            box.append(line)
+        cols = [c for c in p["cols"]]
+        hide = p["hide"]["narrow" if self.compact else "medium"] if self.compact or self.medium else ()
+        sizes = {k: Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for k, _h, _t in cols if k != "name"}
+        widths = dict(zip([k for k, _h, _t in cols], p.get("widths") or ()))
+
+        def line_of(cells):
+            row = Gtk.Box(spacing=14, margin_top=7, margin_bottom=7, margin_start=12, margin_end=12)
+            for key, w in cells:
+                px = re.search(r"(\d+)px", widths.get(key) or "")
+                if key in sizes:
+                    sizes[key].add_widget(w)
+                    if px and not (widths.get(key) or "").startswith("minmax"):
+                        w.set_size_request(int(px.group(1)), -1)
+                    elif px and isinstance(w, Gtk.Label):
+                        w.set_max_width_chars(int(px.group(1)) // 7)
+                w.set_visible(key not in hide)
+                row.append(w)
+            return row
+        for grp in p["groups"]:
+            lb = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+            head = Gtk.ListBoxRow(activatable=False, selectable=False, css_classes=["ks-thead"])
+            head.set_child(line_of([(k, Gtk.Label(label=h, xalign=0, tooltip_text=tip or None, hexpand=k == "name")) for k, h, tip in cols]))
+            lb.append(head)
+            for r in grp["rows"]:
+                cells = []
+                for k, _h, _t in cols:
+                    if k == "name":
+                        who = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, hexpand=True, valign=Gtk.Align.CENTER)
+                        who.append(Gtk.Label(label=r["name"], xalign=0, css_classes=["heading"]))
+                        if r.get("sub"):
+                            who.append(caption(r["sub"]))
+                        cells.append((k, who))
+                    elif k == "menu":
+                        entries = self.ui_menu(r.get("menu"))
+                        if entries:
+                            more = menu_button(lambda entries=entries: entries, "More for %s" % r["name"], css_classes=["flat"])
+                            more.ks_for = (r.get("mark") or ("", ""))[0]
+                            cells.append((k, more))
+                        else:
+                            cells.append((k, menu_gap()))
+                    else:
+                        c = r["cells"].get(k) or {"text": "–", "dim": True}
+                        if c.get("pill"):
+                            w = Gtk.Box(valign=Gtk.Align.CENTER)
+                            w.append(pill(c["text"], c["pill"], c.get("tip") or None))
+                        else:
+                            w = Gtk.Label(label=c["text"], xalign=0, ellipsize=3, tooltip_text=c.get("tip") or None,
+                                          css_classes=["caption"] + (["dim-label"] if c.get("dim") else []) + (["monospace"] if c.get("mono") else []))
+                        cells.append((k, w))
+                row = Gtk.ListBoxRow(activatable=bool(r.get("go")), selectable=False)
+                mark = r.get("mark") or (None, None)
+                if mark[0]:
+                    setattr(row, "ks_" + mark[0], mark[1])
+                row.ks_go = self.ui_action(r["go"]) if r.get("go") else None
+                row.set_child(line_of(cells))
+                lb.append(row)
+            lb.connect("row-activated", lambda _l, row: getattr(row, "ks_go", None) and row.ks_go())
+            if grp.get("title"):
+                head = Gtk.Box(spacing=8)
+                head.append(Gtk.Label(label=grp["title"], css_classes=["heading"]))
+                head.append(caption("(%d)" % grp["n"]))
+                fold = Gtk.Expander(expanded=True)
+                fold.set_label_widget(head)
+                lb.set_margin_top(8)
+                fold.set_child(lb)
+                box.append(fold)
+            else:
+                box.append(lb)
+        if p.get("empty"):
+            none = caption(p["empty"])
+            none.set_wrap(True)
+            none.set_ellipsize(0)
+            box.append(none)
+        g.add(box)
+        return g
+
+    def ui_hero(self, hero):
+        box = Gtk.Box(spacing=14, margin_top=16, margin_bottom=2, margin_start=14, margin_end=14)
+        big = dot(hero["dot"])
+        big.add_css_class("ks-big")
+        big.set_valign(Gtk.Align.START)
+        big.set_margin_top(13)
+        box.append(big)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, hexpand=True)
+        first = Gtk.Box(spacing=10)
+        first.append(Gtk.Label(label=hero["title"], xalign=0, css_classes=["title-1"]))
+        first.append(pill(*hero["pill"]))
+        col.append(first)
+        col.append(Gtk.Label(label=hero["line"], xalign=0, wrap=True, css_classes=["dim-label", "caption"]))
+        if hero.get("story"):
+            col.append(Gtk.Label(label=hero["story"], xalign=0, wrap=True, margin_top=2))
+        if hero.get("pending"):
+            col.append(Gtk.Label(label=hero["pending"], xalign=0, wrap=True, margin_top=2, css_classes=["warning", "heading"]))
+        if hero.get("chips"):
+            line = Gtk.Box(spacing=6, margin_top=4)
+            for text, kind in hero["chips"]:
+                line.append(pill(text, kind))
+            col.append(line)
+        box.append(col)
+        return box
+
+    def ui_slots(self, name=None):
+        """What the shared places leave to this window: its own guide, the network map, a machine's details."""
+        def nxt(_p):
+            fresh = [h for h in self.doc.hosts() if self.is_new(h)]
+            return self.guide_group(fresh) if fresh else self.whats_next_group() if self.doc.hosts() else None
+
+        def picture(p):
+            pic = self.picture()
+            if not pic:
+                return None
+            g = Adw.PreferencesGroup(title=p["title"], description=p["desc"])
+            g.add(Gtk.Frame(child=pic, css_classes=["card", "ks-picture"]))
+            return g
+
+        def next_step(p):
+            text, label, action = self.guide_step(name)
+            g = Adw.PreferencesGroup(title=p["title"])
+            row = Adw.ActionRow(use_markup=False, title=text, title_lines=4)
+            b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
+            b.connect("clicked", lambda _b, a=action: a())
+            row.add_suffix(b)
+            g.add(row)
+            return g
+
+        def details(_p):
+            st, live = self.status.get(name) or {}, self.live.get(name)
+            f = (live or {}).get("facts") or {}
+            return [g for g in (self.machine_group(f) if f else None, self.network_group(name, st, live, f),
+                                self.deploy_group(name, st, f),
+                                self.stops_group(name) if live and live.get("ok") and st.get("stops") else None) if g is not None]
+
+        def sign(_p):
+            gs = self.sshca_groups()
+            return gs[1] if len(gs) > 1 else None
+        return {"next": nxt, "picture": picture, "next-step": next_step, "locked": lambda _p: self.locked_group(name),
+                "wake": lambda _p: self.wake_group(name), "details": details, "sshca-sign": sign}
+
     def render_fleet(self):
+        if CLASSIC_UI:
+            return self.render_fleet_classic()
+        self.fleet_column.show(self.ui_draw(uimod.home(self.ui_net())["parts"], self.ui_slots()))
+
+    def controllers_parts(self):
+        if CLASSIC_UI:
+            return self.controllers_parts_classic()
+        self.controller_list(Adw.PreferencesGroup())        # (asks the control node for its controllers and invites, once per visit)
+        sign = self.sshca_groups()                           # (asks for the SSH CA, once per visit)
+        slots = dict(self.ui_slots(), **{"sshca-sign": lambda _p: sign[1] if len(sign) > 1 else None})
+        return self.ui_draw(uimod.controllers(self.ui_net())["parts"], slots)
+
+    def render_fleet_classic(self):
         n = self.numbers()
         parts = []
         if not self.store:
@@ -9598,7 +11026,7 @@ class Window(Adw.ApplicationWindow):
         newer = [] if self.locked() else self.fleet_info.get("newer_release") or []
         if newer:           # only kiwi-server's own steps are newer for them: a network update brings them, never Apply
             g = Adw.PreferencesGroup()
-            row = Adw.ActionRow(use_markup=False, title="A newer kiwi-server release has steps for %s"
+            row = Adw.ActionRow(use_markup=False, title="A newer kiwi-server release changes %s: Update network brings it"
                                 % ("1 machine" if len(newer) == 1 else "%d machines" % len(newer)), subtitle=", ".join(newer))
             row.add_suffix(Gtk.Button(label="Update network…", valign=Gtk.Align.CENTER, action_name="win.update-all"))
             g.add(row)
@@ -9665,6 +11093,8 @@ class Window(Adw.ApplicationWindow):
     def render_hero(self, name):
         """Who the machine is and how it is, above its tabs: its state in a word, what kind of machine
         it is and what it is for the others, and its story in a line."""
+        if not CLASSIC_UI:
+            return self.host_hero.set_child(self.ui_hero(uimod.machine_place(self.ui_net(), name)["hero"]))
         st, live = self.status.get(name) or {}, self.live.get(name) or {}
         f = live.get("facts") or {}
         state = self.state_of(name)
@@ -9724,6 +11154,14 @@ class Window(Adw.ApplicationWindow):
         f = (live or {}).get("facts") or {}
         state = self.state_of(name)
         tab = self.host_stack.get_visible_child_name()
+        if tab in ("services", "backups") and not CLASSIC_UI:      # from kiwiserver.ui, as the control page draws them
+            net = self.ui_net()
+            m = next((x for x in net["machines"] if x["name"] == name), None) or self.ui_machine(name)
+            if tab == "services":
+                net["onion"] = self.hidden_services() or {}
+                return self.host_columns["services"].show(self.ui_draw(uimod.machine_services(m, net)))
+            net["standby"] = {name: [{"part": part, "ready_on": on} for part, on in sorted((st.get("keep_ready") or {}).items())]}
+            return self.host_columns["backups"].show(self.ui_draw(uimod.machine_backups(m, net)))
         if tab == "services":
             parts = [g for g in (self.web_group(name, st, f), self.services_group(f, name) if f else None) if g is not None]
             if not parts:
@@ -9739,6 +11177,9 @@ class Window(Adw.ApplicationWindow):
                                         description="A machine backs up when it has the app Backup and another "
                                                     "machine has the app Backup server.")]
             return self.host_columns["backups"].show(parts)
+        if not CLASSIC_UI:
+            self.netboot_of(name)           # (its reinstall over the network: asked now and then while it is looked at)
+            return self.host_columns["overview"].show(self.ui_draw(uimod.machine_overview(self.ui_machine(name)), self.ui_slots(name)))
         problems = self.problems_of(name)
         parts = []
         if state == "new":
@@ -9844,6 +11285,70 @@ class Window(Adw.ApplicationWindow):
         return firmwaremod.offer(live.get("facts") or {}, name, st.get("target") or "", st.get("updates"),
                                  st.get("role") or "", st.get("modules") or [])
 
+    NETBOOT_AGAIN = 60          # seconds before a machine's reinstall over the network is asked again
+
+    def netboot_of(self, name, ask=True):
+        """A machine's reinstall over the network as last heard (ui.netboot_banner, ui.netboot_entry), or None. `ask`
+        (its Overview, its ⋮): asked again in the background when older than NETBOOT_AGAIN, and the Overview drawn again
+        with the answer. Only one machine's at a time is asked: the one being looked at."""
+        known = getattr(self, "_netboot", None)
+        if known is None or known[0] != self.doc.path:
+            known = self._netboot = (self.doc.path, {}, set())
+        path, said, asking = known
+        got = said.get(name)
+        if ask and path and not self.locked() and name not in asking and (got is None or time.time() - got[0] > self.NETBOOT_AGAIN):
+            asking.add(name)
+
+            def work():
+                rc, out, _err = run_cli(self.cli, ["netboot", path, name, "--porcelain"], timeout=60)
+                try:
+                    row = json.loads(out) if rc == 0 else None
+                except ValueError:
+                    row = None
+                GLib.idle_add(done, row)
+
+            def done(row):
+                asking.discard(name)
+                if self._netboot[0] != path:
+                    return False
+                said[name] = (time.time(), row if isinstance(row, dict) else None)
+                if self.current_scope == name and self.is_host() and self.host_stack.get_visible_child_name() == "overview":
+                    self.render_host(name)
+                return False
+            threading.Thread(target=work, daemon=True).start()
+        return got[1] if got else None
+
+    def netboot_forget(self, name):
+        """Asked again at the next drawing: after a reinstall was started or cancelled here."""
+        known = getattr(self, "_netboot", None)
+        if known:
+            known[1].pop(name, None)
+
+    def netboot_ask(self, name):
+        """Reinstall over the network…: the model's question (ui.netboot_ask) as an AdwAlertDialog with its switch as an
+        AdwSwitchRow, then `kiwi-server netboot NETWORK NAME --yes [--restart]` (with a control node, its job)."""
+        heading, body, verb, switch = uimod.netboot_ask(self.ui_machine(name))
+        dlg = Adw.AlertDialog(heading=heading, body=body)
+        box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+        row = Adw.SwitchRow(title=switch["label"], use_markup=False)
+        box.append(row)
+        dlg.set_extra_child(box)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", verb)
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+
+        def answered(_d, r):
+            if r != "go":
+                return
+            self.netboot_forget(name)
+            self.spawn(["netboot", self.doc.path, name, "--yes"] + (["--restart"] if row.get_active() else []),
+                       "Preparing the reinstall of %s over the network…" % name)
+        dlg.connect("response", answered)
+        dlg.present(self)
+        self.ks_netboot_dialog = dlg            # (the pictures open it)
+        return dlg
+
     def firmware_ask(self, name):
         """Install the firmware updates fwupd offers (kiwi-server firmware), after a question that lists them
         and says what restarts it: Install (its update window finishes them), or Install and restart now."""
@@ -9900,7 +11405,8 @@ class Window(Adw.ApplicationWindow):
             dlg = Adw.AlertDialog(heading=ask[0], body=ask[1])
             dlg.add_response("cancel", "Cancel")
             dlg.add_response("go", ask[2])
-            dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+            dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE if ask[2] in ("Remove", "Revoke", "Delete", "Skip")
+                                        else Adw.ResponseAppearance.SUGGESTED)
             dlg.set_close_response("cancel")
             dlg.connect("response", lambda _d, r: r == "go" and self.spawn(args, msg))
             dlg.present(self)
@@ -10495,6 +12001,7 @@ class Window(Adw.ApplicationWindow):
             before = {(h, p["text"]) for h, a in self.live.items() for p in a.get("problems") or []}
             self.live = {h["host"]: h for h in live["hosts"]}
             self.emergencies = live.get("emergencies") or []       # from the control node's look (Control.emergencies)
+            self.silent = live.get("silent") or []                 # its services that do not answer (Home: Services down)
             if self.checked:        # not at the first look: then everything would be new
                 for h, a in self.live.items():
                     for p in a.get("problems") or []:
@@ -10546,15 +12053,24 @@ class Window(Adw.ApplicationWindow):
                 "apply": lambda: self.confirm_apply(name),
                 "rebuild": lambda: RebuildDialog(self, name).present(self),
                 "remove": self.remove_host_dialog}
-        out = [(None, label, line if then[key] is not None else "It does not answer now", then[key])
-               for key, label, line in areasmod.MACHINE_MENU if then[key] is not False]
+        reinstall = uimod.netboot_entry(self.ui_machine(name))
+        then["netboot"] = None if reinstall.get("off") else (lambda: self.netboot_ask(name))
+        why = {"netboot": reinstall["line"]} if reinstall.get("off") else {}
         act = lambda action: (lambda: self.activate_action(action, None))    # noqa: E731
-        out.append(None)
-        out.append((None, "Install media", "", ["Install media", (None, "Make its install media…", "", act("win.build-host")),
-                                                 (None, "Open the output folder", "", act("win.folder-host"))]))
-        out.append((None, "Inspect", "What kiwi-server makes of its settings",
-                    ["Inspect", (None, "Role script", "", act("win.script-host")), (None, "Compose file", "", act("win.stack-host")),
-                     (None, "Full status", "", act("win.status-host")), (None, "Render", "", act("win.render-host"))]))
+        # (sections with a line between, the last one Rebuild… and Remove…; Install media and Inspect before it)
+        made = [(3, (None, "Install media", "", ["Install media", (None, "Make its install media…", "", act("win.build-host")),
+                                                  (None, "Open the output folder", "", act("win.folder-host"))])),
+                (3, (None, "Inspect", "What kiwi-server makes of its settings",
+                     ["Inspect", (None, "Role script", "", act("win.script-host")), (None, "Compose file", "", act("win.stack-host")),
+                      (None, "Full status", "", act("win.status-host")), (None, "Render", "", act("win.render-host"))]))]
+        made += [(sec, (None, label, line if then[key] is not None else why.get(key) or "It does not answer now", then[key]))
+                 for key, label, line, sec in areasmod.MACHINE_MENU if then[key] is not False]
+        out, last = [], None
+        for sec, entry in sorted(made, key=lambda x: x[0]):
+            if last is not None and sec != last:
+                out.append(None)
+            out.append(entry)
+            last = sec
         return out
 
     def add_machine_flow(self, *_a):

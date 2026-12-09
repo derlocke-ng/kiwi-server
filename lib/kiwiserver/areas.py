@@ -26,15 +26,26 @@ ADD = (("device", "Smartphone or PC", "Its VPN, a desktop, or a controller", "ph
        ("account", "Account", "A person's login for the apps", "people"),
        ("link", "Linked network", "Another Kiwi network, linked to this one", "link"),
        ("controller", "Controller", "A computer or phone that manages this network", "screen"))
+# a button that starts one of them says it by the entry's name (the UX review of 8 Dec 2026: the same thing was added
+# under three names); Add desktop… is the same flow at its desktop step (the word list: desktop, button Add desktop)
+ADD_LABELS = {"device": "Add smartphone or PC…", "desktop": "Add desktop…", "machine": "Add machine…", "controller": "Add controller…"}
+
+
+def add_label(key):
+    return ADD_LABELS.get(key) or "Add %s…" % next(n for k, n, _l, _p in ADD if k == key).lower()
+
+
 ADD_APP = "To which machine?"           # the App entry's own list: the machines, each to its apps in its Settings
 # a machine's rarer actions, under its ⋮; in sight stay Check now, Preview, Settings, and Apply when something waits:
-# (key, name, one line)
-MACHINE_MENU = (("reboot", "Reboot…", "Gone for a few minutes, then back by itself"),
-                ("poweroff", "Power off…", "It stays off until someone powers it on"),
-                ("mtu", "Measure the MTU", "How big a packet gets through its tunnel. Changes nothing"),
-                ("apply", "Apply again…", "Sets it up again the way the settings say"),
-                ("rebuild", "Rebuild…", "For a machine that is lost or was replaced"),
-                ("remove", "Remove…", "It leaves the network for good"))
+# (key, name, one line, section). A line between sections (GNOME HIG: what destroys stands last, in a section of its
+# own; the UX review of 8 Dec 2026); Kiwi Server's Install media and Inspect come before the last one.
+MACHINE_MENU = (("reboot", "Reboot…", "Gone for a few minutes, then back by itself", 1),
+                ("poweroff", "Power off…", "It stays off until someone powers it on", 1),
+                ("apply", "Apply again…", "Sets it up again the way the settings say", 2),
+                ("mtu", "Measure the MTU", "How big a packet gets through its VPN tunnel. Changes nothing", 2),
+                ("netboot", "Reinstall over the network…", "Its disk is wiped at its next network boot", 4),
+                ("rebuild", "Rebuild…", "For a machine that is lost or was replaced", 4),
+                ("remove", "Remove…", "It leaves the network for good", 4))
 # what the list of controllers (Controllers, on the page and in Kiwi Server) says each one is: the keys that are not a
 # controller of their own, the first controller, and the others by what they joined as
 CONTROLLER_WORDS = {"control": "the control node: your password", "recovery": "your recovery key, on paper",
@@ -70,6 +81,20 @@ ICONS = {
     "stack": '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 16l9 5 9-5"/>',
     "plus": '<path d="M12 5v14M5 12h14"/>',
     "dots": '<path stroke-width="3" d="M12 5h.01M12 12h.01M12 19h.01"/>',
+    # the control page's header bar, as Kiwi Server's: back (go-previous) and Check now (view-refresh)
+    "back": '<path d="M15 5l-7 7 7 7"/>',
+    "refresh": '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/>',
+    # a machine's tabs, as Kiwi Server's view switcher: Settings (emblem-system), Backups (drive-harddisk), Audit log
+    # and Jobs (document-open-recent); Overview has "screen" (computer), Services "grid" (view-app-grid)
+    "gear": '<path d="M19.3 10.5L21.5 10.8L21.5 13.2L19.3 13.5L18.2 16.1L19.6 17.9L17.9 19.6L16.1 18.2L13.5 19.3L13.2 21.5L10.8 21.5'
+            'L10.5 19.3L7.9 18.2L6.1 19.6L4.4 17.9L5.8 16.1L4.7 13.5L2.5 13.2L2.5 10.8L4.7 10.5L5.8 7.9L4.4 6.1L6.1 4.4L7.9 5.8'
+            'L10.5 4.7L10.8 2.5L13.2 2.5L13.5 4.7L16.1 5.8L17.9 4.4L19.6 6.1L18.2 7.9z"/><circle cx="12" cy="12" r="3"/>',
+    # the page's copy of Kiwi Server's frame: open-menu, system-search, go-next (kiwiserver.ui, uihtml)
+    "menu": '<path d="M4 7h16M4 12h16M4 17h16"/>',
+    "find": '<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/>',
+    "go": '<path d="M9 5l7 7-7 7"/>',
+    "disk": '<rect x="3" y="13" width="18" height="7" rx="2"/><path d="M4.5 13.5L7.5 5h9l3 8.5"/><path d="M16.5 16.5h.01"/>',
+    "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
 }
 
 

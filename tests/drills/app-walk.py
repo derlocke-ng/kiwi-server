@@ -87,6 +87,13 @@ def close_dialogs(win):
         d.force_close()
 
 
+def said_by(row):
+    """What a row says: an AdwActionRow its subtitle, a table's row (kiwiserver.ui) its cells."""
+    if isinstance(row, Adw.ActionRow):
+        return row.get_subtitle() or ""
+    return " · ".join(x.get_label() for x in walk(row) if isinstance(x, Gtk.Label) and x.get_label())
+
+
 def words(w):
     """What a page says in its groups and rows (titles and descriptions)."""
     out = []
@@ -186,6 +193,16 @@ def script(win):
             area = win.area_bins[key].get_child()
             if not isinstance(area, gui.AREA_CLASSES[key]):
                 raise RuntimeError("the area %s holds %r" % (title, area))
+            if key in ("recovery", "unlock") and not FRESH and not gui.CLASSIC_UI:
+                waited = 0          # (it asks kiwi-server beside the window: drawn from kiwiserver.ui when the answer came)
+                while area.stack.get_visible_child_name() != "shared" and waited < 20000:
+                    yield 300
+                    waited += 300
+                opens = [x for x in walk(area) if isinstance(x, Adw.ExpanderRow)
+                         or (key == "unlock" and getattr(x, "ks_machine", None))]     # (NBDE: a row per machine)
+                if area.stack.get_visible_child_name() != "shared" or not opens:
+                    raise RuntimeError("%s from kiwiserver.ui shows %r, with %d rows" % (
+                        title, area.stack.get_visible_child_name(), len(opens)))
             if key == "devices" and area.groups:
                 # a new device is offered the group without the admin pages, not the first by alphabet (in both
                 # networks of this walk another group sorts first; the app dropped the listing's default until 1 Dec 2026)
@@ -198,8 +215,9 @@ def script(win):
                 if len(chips) < 2 or not all(x.get_mapped() for x in chips):
                     raise RuntimeError("Activity as a page has lost its filter: %d shown of %d"
                                        % (sum(x.get_mapped() for x in chips), len(chips)))
-                for chip in chips:
-                    at("the area %s, filtered by %s" % (title, chip.get_label()))
+                for label in [x.get_label() for x in chips]:     # (each filter draws the list anew, its buttons too)
+                    chip = next(x for x in walk(area) if isinstance(x, Gtk.ToggleButton) and x.get_label() == label)
+                    at("the area %s, filtered by %s" % (title, label))
                     chip.set_active(True)
                     yield from settled(200)
             if not FRESH and key in ("accounts", "access", "devices"):  # the made-up network answers for them (madeup.py):
@@ -208,6 +226,8 @@ def script(win):
                     said += [x.get_subtitle() or "" for x in walk(area) if isinstance(x, (Adw.ActionRow, Adw.ExpanderRow))]
                     said += [x.get_title() or "" for x in walk(area) if isinstance(x, Adw.ActionRow)]
                     said += [x.get_label() or "" for x in walk(area) if isinstance(x, Gtk.Button)]
+                    if not gui.CLASSIC_UI:      # (Devices from kiwiserver.ui: tables, their cells are labels)
+                        said += [x.get_label() or "" for x in walk(area) if isinstance(x, Gtk.Label)]
                     # what a device and a desktop offer is under its row's ⋮ (the owner, 8 Dec 2026: popup menus)
                     menus = [x for x in walk(area) if isinstance(x, Gtk.MenuButton) and getattr(x, "ks_for", "")]
                     if {m.ks_for for m in menus} != {"device", "desktop"}:
@@ -217,12 +237,15 @@ def script(win):
                         yield 150
                         said += [x.get_label() or "" for x in walk(m.get_popover()) if isinstance(x, Gtk.Label)]
                         m.popdown()
-                for word in {"accounts": ("The accounts", "anna", "Sign-up requests", "emil"),
+                for word in {"accounts": ("The accounts" if gui.CLASSIC_UI else "Accounts", "anna", "Sign-up requests", "emil"),
                              "access": ("family", "guests", "kiwi2", "annas-phone"),
                              "devices": ("Desktops", "annas-laptop", "reporting · Bluefin 43 · VPN kiwi-home · encrypted, bound to Tang servers",
                                          "VM host annas-laptop", "managed desktop · not enrolled",
                                          "Add desktop…", "Update OS", "Apply profile", "Enrolment code…", "Remove…",
-                                         "through the VPN", "Change to", "Show QR code")}[key]:
+                                         "through the VPN", "Change to", "Show QR code") if gui.CLASSIC_UI else
+                             ("Desktops", "annas-laptop", "Reporting", "Bluefin 43", "kiwi-home", "encrypted, NBDE", "managed desktop",
+                              "Not enrolled", "Add desktop…", "Update OS", "Apply profile", "Enrolment code…", "Remove…",
+                              "Full tunnel", "Change to", "Show QR code", "Add smartphone or PC…")}[key]:
                     if not any(word in s for s in said):
                         raise RuntimeError("the area %s does not show %r: %s" % (title, word, [s for s in said if s][:16]))
                 if key == "devices":
@@ -234,15 +257,15 @@ def script(win):
                     win.locked = lambda: True
                     try:
                         area.fill_people()
-                        rows = [x.get_subtitle() or "" for x in walk(area) if getattr(x, "ks_desktop", None)]
+                        rows = [said_by(x) for x in walk(area) if getattr(x, "ks_desktop", None)]
                     finally:
                         win.locked = real_locked
                     if not any("secret store is closed" in s for s in rows):
                         raise RuntimeError("Devices with the secrets locked says %s" % rows)
                     win.render_current()
                     yield from settled(900)
-                    rows = [x.get_subtitle() or "" for x in walk(area) if getattr(x, "ks_desktop", None)]
-                    if not any(s.startswith("reporting · Bluefin") for s in rows):
+                    rows = [said_by(x) for x in walk(area) if getattr(x, "ks_desktop", None)]
+                    if not any(s.startswith("reporting · Bluefin") or ("Reporting" in s and "Bluefin" in s) for s in rows):
                         raise RuntimeError("Devices after the secrets opened again says %s" % rows)
                     at("Devices: a desktop's enrolment code")
                     area.join_command("annas-laptop")
@@ -323,7 +346,7 @@ def script(win):
             raise RuntimeError("Find: %r leads to %r, not to %r" % (typed, win.current_scope, lands))
     at("Find: every entry it knows, and a word it does not")
     kinds = {kind for kind, *_ in win.find_index()}
-    if kinds != {"machine", "area", "to do", "part", "service", "setting"}:
+    if kinds != {"machine", "area", "action", "app", "service", "setting"}:
         raise RuntimeError("Find knows %s" % sorted(kinds))
     win.find.set_text("no-such-thing-anywhere")
     win.find_changed()
@@ -388,15 +411,17 @@ def script(win):
                        and (x.get_label() or "").startswith("Apply") and x.get_label() != "Apply profile"]
             suggested = [x.get_label() for x in applies if "suggested-action" in x.get_css_classes()]
             menu = [e[1] for e in win.machine_menu() if e]
-            want = ("Apply" in rows, "Apply again" in rows, suggested)
+            waits = ("Changes not applied yet", "Not applied yet")     # (what waits is the row's title; its button Apply)
+            want = (any(r in waits for r in rows), "Apply again" in rows, suggested)
             if want != ((True, False, ["Apply"]) if changed else (False, False, [])):
                 raise RuntimeError("Apply with %s not applied: Apply %s, Apply again %s, suggested Apply buttons %s"
                                    % (changed or "nothing", *want))
             # in sight: Check now, Preview, Settings (and Apply when it waits); the rarer ones under ⋮, in the page's order
-            if [r for r in rows if r not in ("Apply", "Install firmware updates")] != ["Check now", "Preview", "Settings"]:
+            # (each action once, the row its button; Settings is its tab: the UX review of 8 Dec 2026)
+            if [r for r in rows if r not in waits + ("Install firmware updates…",)] != ["Check now", "Preview"]:
                 raise RuntimeError("a machine's Actions are %s" % rows)
-            rarer = [n for k, n, _l in gui.areasmod.MACHINE_MENU if k != "mtu" or win.value_of(node, "role", "") == "node"]
-            if menu[:len(rarer)] != rarer:
+            rarer = [n for k, n, _l, _s in gui.areasmod.MACHINE_MENU if k != "mtu" or win.value_of(node, "role", "") == "node"]
+            if [n for n in menu if n in rarer] != rarer or menu[-1] != "Remove…":
                 raise RuntimeError("a machine's ⋮ offers %s" % menu)
         win.fleet_info["changed"] = []
         win.update_changes()
@@ -457,6 +482,10 @@ def script(win):
         win.select_scope(":access")
         yield from settled(900)
         area = win.area_bins["access"].get_child()
+        if not gui.CLASSIC_UI:          # (from kiwiserver.ui: the switches by the names the page's form sends)
+            by = {x.ks_field: x for x in walk(area) if isinstance(getattr(x, "ks_field", None), str)}
+            folds = {x.get_title(): x.ks_fold for x in walk(area) if isinstance(x, Adw.PreferencesGroup) and getattr(x, "ks_fold", None)}
+            area.rows = {n: {"apps": by["apps." + n], "all": by["all." + n], "fold": folds.get(n)} for n in ("family", "guests")}
         r = area.rows["family"]                 # Every app is on there (madeup.py), and family is the first group
         if r["apps"].get_mapped() or not area.rows["guests"].get("fold"):   # five to choose from: each folded to its line
             raise RuntimeError("Access rules with five groups and networks: a group's switches stand open")
@@ -465,7 +494,8 @@ def script(win):
         if not r["apps"].get_mapped() or area.rows["guests"]["apps"].get_mapped():
             raise RuntimeError("Access rules: opening family shows its switches %s, guests' %s"
                                % (r["apps"].get_mapped(), area.rows["guests"]["apps"].get_mapped()))
-        row = next(x for x in walk(area) if isinstance(x, Adw.ExpanderRow) and x.get_title() == node)
+        row = next(x for x in walk(area) if isinstance(x, Adw.ExpanderRow) and x.get_title() == node
+                   and getattr(x, "ks_machine", "family.").startswith("family."))
         said = [row.get_subtitle()]
         r["apps"].set_active(False)
         said.append(row.get_subtitle())
@@ -569,14 +599,17 @@ def script(win):
         yield from settled(500)
         tiles = {next((c.get_label() for c in walk(b) if isinstance(c, Gtk.Label) and "dim-label" in c.get_css_classes()), ""): b
                  for b in walk(win.fleet_column.widget) if isinstance(b, Gtk.Button) and "ks-tile-button" in b.get_css_classes()}
-        if not {"machines reachable", "containers running", "warnings"} <= set(tiles):
+        # (the third tile counts the machines that are critical or have warnings, by their state as every count does: the
+        # UX review of 8 Dec 2026; its words say which: "with warnings", "critical", "1 critical · 2 with warnings")
+        worry = next((w for w in tiles if "warning" in w or "critical" in w), "warnings")
+        if not {"machines reachable", "containers running", worry} <= set(tiles):
             raise RuntimeError("Home's tiles to click: %s" % sorted(tiles))
-        tiles["warnings"].emit("clicked")
+        tiles[worry].emit("clicked")
         yield from settled(500)
         shown = [x.get_label() for x in walk(win.m_body.widget) if isinstance(x, Gtk.Label) and "heading" in x.get_css_classes()]
         # (the filter is made from the states the counted machines are in: quince and lime want a look, medlar is down)
-        if win.current_scope != ":machines" or win.m_filter.get_text() != "state:down state:warn" or "medlar" not in shown \
-                or "papaya" in shown:
+        want, there, away = ("state:down state:warn", "medlar", "papaya") if gui.CLASSIC_UI else ("state:warn", "quince", "medlar")
+        if win.current_scope != ":machines" or win.m_filter.get_text() != want or there not in shown or away in shown:
             raise RuntimeError("the tile 'warnings' leads to %r, filter %r, machines %s"
                                % (win.current_scope, win.m_filter.get_text(), shown))
         win.m_filter.set_text("")
@@ -595,7 +628,7 @@ def script(win):
         yield 300
     found = {title for _kind, title, _where, _then in win.find_index()}
     # (a machine nobody has installed yet has no logins, snapshots or parts to move; Preview it has)
-    for want in ("Preview %s" % node,) + (() if FRESH else ("Logins of %s…" % node, "Snapshots of %s…" % node,
+    for want in ("Preview %s" % node,) + (() if FRESH else ("Logins of %s…" % node, "Restore %s…" % node,
                                                            "Move an app of %s…" % node)):
         if want not in found:
             raise RuntimeError("Find does not know %r" % want)
@@ -612,7 +645,8 @@ def script(win):
         win.select_scope(":access")
         yield from settled(900)
         area = win.area_bins["access"].get_child()
-        area.rows["family"]["apps"].set_active(False)
+        (area.rows["family"]["apps"] if gui.CLASSIC_UI else      # (from kiwiserver.ui: the switch by the name the page sends)
+         next(x for x in walk(area) if getattr(x, "ks_field", None) == "apps.family")).set_active(False)
         saved, real_save, real_area = [], win.save, area.save
         win.save, area.save = (lambda: saved.append("settings") or True), (lambda: saved.append("access"))
         win.busy = True
@@ -680,7 +714,7 @@ def script(win):
             waited += 500
         yield from settled(900)
         area = win.area_bins["devices"].get_child()
-        rows = {x.get_title(): x.get_subtitle() for x in walk(area) if getattr(x, "ks_desktop", None)}
+        rows = {x.ks_desktop: said_by(x) for x in walk(area) if getattr(x, "ks_desktop", None)}
         if "walk-laptop" not in rows or "control node" not in rows["walk-laptop"]:
             raise RuntimeError("a computer added: the file has %s, Devices shows %s" % (win.doc.data.get("clients"), rows))
         area.remove_computer("walk-laptop")
@@ -742,7 +776,9 @@ def script(win):
     win.select_scope(":machines")
     yield from settled()
     rows = [x for x in walk(win.m_body.widget) if getattr(x, "ks_host", None)]
-    if sorted(r.ks_host for r in rows) != sorted(hosts):
+    # (the machines of the network, and a master's standby under it, as the control page lists them)
+    standbys = [h for h, st in win.status.items() if st.get("standby_of") and h not in hosts]
+    if sorted(r.ks_host for r in rows) != sorted(list(hosts) + standbys):
         raise RuntimeError("the table lists %s, the network has %s" % (sorted(r.ks_host for r in rows), sorted(hosts)))
     for text in ("state:down", "site:home part:dns", "role:node pap", "nothing-of-that-name", ""):
         at("Machines: filtered by %r" % text)
@@ -789,8 +825,8 @@ def script(win):
             lychee = next(x for x in walk(win.m_body.widget) if getattr(x, "ks_host", None) == "lychee")
             if not any("moved here" in (x.get_label() or "") for x in walk(lychee) if isinstance(x, Gtk.Label)):
                 raise RuntimeError("lychee reports from the friend's and its settings say home: its row does not say it moved")
-        if not FRESH and not ("Managed desktop" in said["office-pc"] and "not enrolled" in said["office-pc"]
-                              and "Desktop" in said["annas-laptop"] and "Bluefin 43" in said["annas-laptop"] and "reporting" in said["annas-laptop"]):
+        if not FRESH and not ("Managed desktop" in said["office-pc"] and "Not enrolled" in said["office-pc"]
+                              and "Desktop" in said["annas-laptop"] and "Bluefin 43" in said["annas-laptop"] and "Reporting" in said["annas-laptop"]):
             raise RuntimeError("the desktops' rows say %s" % said)
         first = sorted(raw)[0]
         for text, want in (("state:down", []), ("role:node", []), (first, [first]), ("role:desktop", sorted(raw)), ("", sorted(raw))):
@@ -829,6 +865,10 @@ def script(win):
         said = [x.get_title() for x in walk(page) if isinstance(x, Adw.ActionRow)]
         if not FRESH and "Operating system" not in said:
             raise RuntimeError("a desktop's Overview says %s" % said)
+        # its Settings: one form from the model (kiwiserver.ui.desktop_settings), Save at its foot
+        if not any(isinstance(x, Adw.SwitchRow) and x.get_title() == "Managed desktop" for x in walk(page)) \
+                or not any(isinstance(x, Gtk.Button) and x.get_label() == "Save" for x in walk(page)):
+            raise RuntimeError("a desktop's Settings has no Managed desktop switch or no Save")
         at("Machines: a desktop's enrolment code")
         win.desk_join()
         yield from settled(600)
@@ -843,8 +883,9 @@ def script(win):
         at("Machines: a desktop's ⋮")             # the control page's desktop page has the same entries
         more = next((x for x in walk(page) if getattr(x, "ks_for", "") == "desktop-page"), None)
         entries = more.get_popover().fill() if more else []
-        if [e[1] for e in entries] != ["Enrolment code…", "Make install media…", "Install settings", "Remove…"]:
-            raise RuntimeError("a desktop's ⋮ offers %s" % [e[1] for e in entries])
+        if [e[1] for e in entries if e] != ["Enrolment code…", "Make install media…", "Install settings", "Remove…"] \
+                or entries[-2] is not None:         # (Remove… last, after a line)
+            raise RuntimeError("a desktop's ⋮ offers %s" % [e and e[1] for e in entries])
         entries[2][3]()
         yield 300
         if stack.get_visible_child_name() != "settings":
@@ -951,7 +992,7 @@ def script(win):
         ("Join as controller", lambda: gui.JoinDialog(win).present(win)),
         ("The control node's setup", lambda: gui.ControlSetupDialog(win).present(win)),
         ("Secret store", lambda: gui.LockDialog(win).present(win)),
-        ("Lost controller", win.rotate_dialog),
+        ("Rotate keys", win.rotate_dialog),
         ("Another controller", win.move_dialog),
         ("Connect this controller", win.connect_dialog),
         ("Move an app", lambda: gui.MoveDialog(win, node).present(win)),
@@ -995,8 +1036,9 @@ def script(win):
         if d is None:                               # (this passed with nothing opened: the review of this walk)
             nothing.append(name)
         if d is not None and isinstance(d.get_child(), gui.ActivityDialog):   # a machine's History: each of its filters
-            for chip in [x for x in walk(d) if isinstance(x, Gtk.ToggleButton)]:
-                at("the dialog %s, filtered by %s" % (name, chip.get_label()))
+            for label in [x.get_label() for x in walk(d) if isinstance(x, Gtk.ToggleButton)]:
+                chip = next(x for x in walk(d) if isinstance(x, Gtk.ToggleButton) and x.get_label() == label)   # (drawn anew)
+                at("the dialog %s, filtered by %s" % (name, label))
                 chip.set_active(True)
                 yield from settled(200)
         close_dialogs(win)

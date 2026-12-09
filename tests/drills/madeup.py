@@ -33,7 +33,7 @@ def facts(load, cpus, mem, disks, running, backup=None, up=400000):
 MACHINES = [
     ("sorbet", "master", ["vpn-client", "vpn-server", "dns", "reverse-proxy", "backup"], ["wg", "pihole"], "ok", [],
      facts(0.21, 2, (4, 1.3), [("/var", 60, 14)], 9, 7 * 3600)),
-    ("papaya", "node", ["vpn-client", "reverse-proxy", "cloud", "vault", "immich", "paperless", "gateway", "backup", "backup-server", "control", "accounts"],
+    ("papaya", "node", ["vpn-client", "reverse-proxy", "cloud", "vault", "immich", "paperless", "gateway", "backup", "backup-server", "control", "accounts", "netboot"],
      ["cloud", "vault", "photos", "paperless", "control", "id"], "ok", [], facts(0.9, 4, (16, 9.2), [("/var", 230, 61), ("/var/mnt/data", 1800, 1210)], 21, 5 * 3600)),
     ("lychee", "node", ["vpn-client", "reverse-proxy", "portainer", "backup-server", "tang", "backup"], ["portainer"], "ok", [],
      facts(0.1, 2, (4, 1.1), [("/var", 480, 395)], 6, 6 * 3600)),
@@ -135,7 +135,8 @@ def phone_code(name, group=""):
     from kiwiserver import addone, qr
     config = ("[Interface]\nPrivateKey = made-up\nAddress = 10.9.2.9/32\nDNS = 10.9.0.1\n\n[Peer]\nPublicKey = made-up\n"
               "AllowedIPs = 10.9.0.0/16\nEndpoint = sorbet.example:51820\n")
-    link = addone.phone_link("https://control.papaya.example", "madeupinvitecode0000.1a2b3c4d", name, group, config)
+    code = "madeupinvitecode0000.1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"           # its CA's mark: 32 hex digits
+    link = addone.phone_link("https://control.papaya.example", code, name, group, config)
     return {"kind": "phone", "name": name, "link": link, "qr": qr.svg(link), "until": time.time() + 900, "vpn": True}
 
 
@@ -143,8 +144,19 @@ def invite():
     """What `kiwi-server control invite FLEET --porcelain` would say: a made-up invite link and its picture."""
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
     from kiwiserver import qr
-    link = "https://control.papaya.example/#join=madeupinvitecode0001.1a2b3c4d"
+    link = "https://control.papaya.example/#join=madeupinvitecode0001.1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"
     return {"link": link, "qr": qr.svg(link)}
+
+
+CONTROLLERS = ("desktop", "office-laptop", "bens-pixel", "control", "recovery")      # the store's names (control controllers)
+CONTROLLER_KINDS = {"desktop": "computer", "office-laptop": "computer", "bens-pixel": "phone"}
+
+
+def open_invites():
+    """The controller invites out on the made-up control node (control invites --porcelain; the page's invites_out)."""
+    now = time.time()
+    return [{"id": "a1b2c3d4e5f6", "for": "annas-pixel", "by": "admin", "made": now - 120, "expires": now + 780, "phone": True},
+            {"id": "0f9e8d7c6b5a", "for": "work-laptop", "by": "admin", "made": now - 300, "expires": now + 600, "phone": False}]
 
 
 def page_clients(machine):
@@ -414,6 +426,13 @@ def clients():
         {"name": "office-pc", "state": "never", "facts": {}, "kind": "managed"}]}
 
 
+def partners():
+    """federation.yaml of the made-up network: kiwi2 linked, reaching papaya's files, its family's devices leaving through
+    it (as Linked networks shows a linked network on both sides)."""
+    return {"kiwi2": {"share": ["cloud.papaya"], "mesh": "10.10.0.0/16", "domain": "internal", "endpoint": "203.0.113.7:51821",
+                      "from": ["10.10.3.0/24"], "exit": ["family"]}}
+
+
 def access(listed):
     """What `kiwi-server access FLEET --porcelain` would say: three groups of the VPN with the made-up
     devices in them, and the linked network. The rows are made by the real access.view() from
@@ -463,12 +482,65 @@ def accounts(*argv, user="admin"):
     return {"state": "done"}
 
 
+# Rotate keys (Control.rotation, `rotate NETWORK --porcelain`): nothing under way, or a bit of everything: lime and quince
+# still on the old SSH keys, fig on lime-tang's old keys, a CA rotation waiting for deb2's held restart, crumble's new
+# WireGuard key announced (it switches in its maintenance window), sorbet's switched
+def rotation(busy=False):
+    if not busy:
+        return {"pending": [], "last": "2026-11-20T10:00:00", "seed_pending": [], "seed_last": None,
+                "rings": [{"name": "lime-tang", "pending": [], "under_way": False, "last": None}],
+                "ca": {"under_way": False, "begun": None, "kind": "rsa4096", "last": None},
+                "wireguard": [{"name": "papaya", "begun": None, "switched": None, "last": None, "devices": []}]}
+    return {"pending": ["lime", "quince"], "last": None, "seed_pending": [], "seed_last": None,
+            "rings": [{"name": "lime-tang", "pending": ["fig"], "under_way": True, "last": None}],
+            "ca": {"under_way": True, "begun": "2026-12-09T03:39:00", "kind": "ecdsa-p384", "last": None,
+                   "waits": [{"name": "quince", "why": "accounts restarts in its maintenance window, Sunday from 03:30"}]},
+            "wireguard": [{"name": "papaya", "begun": "2026-12-09T02:39:00", "switched": None, "last": None,
+                           "switches_words": "2026-12-13 03:30", "window": True, "devices": ["annas-pixel"]}]}
+
+
+ROTATION_UNDER_WAY = ["CA certificate", "WireGuard key of papaya"]
+
+
+# Reinstall over the network (GET /api/machines/NAME/netboot, `netboot NETWORK NAME --porcelain`): papaya runs the
+# netboot app at home; lime waits for its reinstall there, medlar's was lost, kumquat (at a friend's) has no netboot node
+def netboot(name, now=None):
+    now = now or time.time()
+    mac = "52:54:00:%s" % ":".join(("%06x" % (sum(map(ord, name)) * 2654435 % 0xffffff))[i:i + 2] for i in (0, 2, 4))
+    row = {"state": "none", "until": None, "node": "papaya", "mac": mac, "why": None, "at": None, "job": None,
+           "can": True, "cant_why": None}
+    if name == "lime":
+        row.update(state="held", until=int(now) + 5 * 3600 + 1200, at=int(now) - 600)
+    elif name == "medlar":
+        row.update(state="failed", at=int(now) - 3000, why="the control node restarted before papaya fetched its installer")
+    elif name == "kumquat":
+        row.update(node=None, mac=None, can=False,
+                   cant_why="kumquat: no machine at its site (friend) runs the netboot app: add netboot to a node there")
+    elif name in ("papaya", "sorbet", "guava"):
+        reason = {"papaya": "papaya runs this control node: reinstalling it would wipe the network data it keeps while the "
+                            "job runs on it",
+                  "sorbet": "sorbet: no machine at its site (hoster) runs the netboot app: add netboot to a node there",
+                  "guava": "guava: its MAC address is not known: set it in its settings (network.mac, aa:bb:cc:dd:ee:ff), "
+                           "or apply it once: an apply learns it"}[name]
+        row.update(node=None if name != "guava" else "papaya", mac=None, can=False, cant_why=reason)
+    return row
+
+
 if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py list|status|secrets|onion ...
     what = sys.argv[1] if len(sys.argv) > 1 else ""
     listed, status = answers()
     if what == "onion" and "--show" in sys.argv:        # a person's key, made up: what Tor Browser asks for
         print("MADEUPKEYFORPREVIEWONLY" + "A" * 29)
         sys.exit(0)
+    if what == "unlock" and "--porcelain" in sys.argv:    # NBDE: which Tang servers unlock which machine's disk
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
+        from kiwiserver import unlock as _unlock
+        rows = nbde()
+        print(json.dumps({"machines": rows, "summary": list(_unlock.summary(rows))}))
+        sys.exit(0)
+    if what == "unlock":                # Unlock disk: nothing real is asked
+        print("error: the made-up network: nothing is unlocked", file=sys.stderr)
+        sys.exit(1)
     if what == "history":
         print(json.dumps(history(sys.argv[3] if len(sys.argv) > 3 else "papaya")))
         sys.exit(0)
@@ -478,9 +550,7 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         print(json.dumps(phone_code(rest[1] if len(rest) > 1 else "phone", group)))
         sys.exit(0)
     if what == "control" and sys.argv[2:3] == ["invites"]:     # control invites FLEET [--withdraw ID] --porcelain
-        now = time.time()
-        out = [{"id": "a1b2c3d4e5f6", "for": "annas-pixel", "by": "admin", "made": now - 120, "expires": now + 780, "phone": True},
-               {"id": "0f9e8d7c6b5a", "for": "work-laptop", "by": "admin", "made": now - 300, "expires": now + 600, "phone": False}]
+        out = open_invites()
         if "--withdraw" in sys.argv:
             out = [i for i in out if i["id"] != sys.argv[sys.argv.index("--withdraw") + 1]]
         print(json.dumps({"invites": out}))
@@ -488,8 +558,8 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
     if what == "control" and sys.argv[2:3] == ["controllers"]:     # control controllers FLEET [--remove NAME] --porcelain
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
         from kiwiserver.areas import NOT_REMOVED, controller_words
-        kinds = {"desktop": "computer", "office-laptop": "computer", "bens-pixel": "phone"}
-        names = ["desktop", "office-laptop", "bens-pixel", "control", "recovery"]
+        kinds = CONTROLLER_KINDS
+        names = list(CONTROLLERS)
         if "--remove" in sys.argv:
             names.remove(sys.argv[sys.argv.index("--remove") + 1])
         print(json.dumps({"controllers": [{"name": n, "words": controller_words(n, kinds.get(n)), "kind": kinds.get(n, ""), "me": n == "desktop",
@@ -505,6 +575,9 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         for ago, w, state, said in ((26, "update", "ok", "started"), (3, "profile", "ok", "")):
             print("%s  %-9s %-8s %-7s %-14s %s" % (time.strftime("%d %b %H:%M", time.localtime(now - ago * 3600)), sys.argv[-1],
                                                    state, w, "-", said))
+        sys.exit(0)
+    if what == "netboot" and "--porcelain" in sys.argv:     # netboot FLEET NAME --porcelain: its reinstall, made up
+        print(json.dumps(netboot([x for x in sys.argv[2:] if not x.startswith("--")][1])))
         sys.exit(0)
     if what == "accounts":              # accounts FLEET list|requests|invites|… : the made-up sign-up below
         print(json.dumps(accounts(*sys.argv[3:])))

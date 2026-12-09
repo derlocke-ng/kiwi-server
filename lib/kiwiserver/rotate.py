@@ -8,14 +8,20 @@ The seed: a new one, so every generated secret that its containers read at every
 (`rotate: restart` in the module) changes at the machine's next apply. The others live in
 a database or an account: they are pinned to the value they have (secrets/pins.json) until
 their module has a step that changes them there.
+
+The network's CA and a master's WireGuard key (docs/design/rotate-ca-vpn.md): the CA with an
+overlap (a new CA, cross-signed by the old one, both trusted until finish); the WireGuard key in
+three steps (announced to every machine and desktop, switched on the master, finished), so that
+the machines follow by themselves even when the control node is reachable only through the VPN.
 """
 import json
 import os
+import re
 import shlex
 import subprocess
 import time
 
-from . import config, remote, sshca, util
+from . import certs, config, remote, sshca, util
 from .util import KiwiError
 
 STATE = "secrets/rotation.json"
@@ -418,6 +424,546 @@ def ring(fleet, name, servers, rebind, names=(), waive=(), why="", say=util.say)
     return []
 
 
+# ---- the network's CA (docs/design/rotate-ca-vpn.md) ---------------------------------------------
+def ca_dir(fleet):
+    tls = fleet.defaults.get("tls") or {}
+    return fleet.resolve_path(tls.get("ca_dir") or "secrets/ca")
+
+
+def _partners(fleet):
+    try:
+        from . import federation as fedmod
+        return sorted(fedmod.partners(os.path.dirname(fleet.path)))
+    except (KiwiError, OSError, ValueError, AttributeError):
+        return []
+
+
+def ca_state(fleet, state=None):
+    """{under_way, begun, kind, last, now}: the CA's rotation as the page and the list show it."""
+    state = load(fleet) if state is None else state
+    d = ca_dir(fleet)
+    pem = os.path.join(d, "kiwiCA.pem")
+    now = ""
+    if os.path.isfile(pem):
+        try:
+            now = certs.CA_KEYS.get(certs.key_kind(util.read_text(pem)), (None, None, "RSA"))[2]
+        except KiwiError:
+            now = ""
+    st = state.get("ca") or {}
+    return {"under_way": certs.under_way(d), "begun": st.get("begun"), "kind": now,
+            "last": (state.get("last") or {}).get("ca"), "partners": _partners(fleet)}
+
+
+def ca(fleet, key_type=None, finish=False, undo=False, why="", say=util.say, waits=()):
+    """The network's CA rotated: begun (a new CA beside the old one, every machine's certificate issued
+    again by it), finished (the old one goes), or undone (the old one signs again). What a machine,
+    desktop or controller trusts follows with its next pieces, profile or sync. `waits`: who does not trust
+    the new CA yet (ca_waits): a finish is refused while there is one."""
+    tls = fleet.defaults.get("tls") or {}
+    d = ca_dir(fleet)
+    state = load(fleet)
+    if finish and waits and certs.under_way(d):
+        raise KiwiError("not finished: it waits for %s. Finishing now would cut them off" % waits_words(waits))
+    if undo:
+        labels = certs.undo_rotation(d)
+        state["ca"] = None
+        _save(fleet, state)
+        say("the old CA signs again and is the only one trusted; %d certificates of the machines issued again by it" % len(labels))
+        return labels
+    if finish:
+        certs.finish_rotation(d)
+        state.setdefault("last", {})["ca"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        state["ca"] = None
+        _save(fleet, state)
+        say("the old CA is gone: only the new one is trusted from the next pieces, profiles and syncs on. A phone or a "
+            "computer where kiwiCA.pem was imported by hand needs the new one")
+        return []
+    if certs.under_way(d):
+        say("a rotation of the CA is under way since %s: both CAs are trusted. Finish it (--finish) once every machine, "
+            "desktop and linked network has the new one; --undo goes back" % ((state.get("ca") or {}).get("begun") or "?")[:16])
+        return []
+    kind = certs.ca_key_kind(key_type or tls.get("ca_key"))
+    labels = certs.begin_rotation(d, kind, int(tls.get("days") or certs.DAYS), tls.get("name_constraints") or [])
+    state["ca"] = {"begun": time.strftime("%Y-%m-%dT%H:%M:%S"), "why": why, "kind": kind}
+    _save(fleet, state)
+    say("a new CA (%s) beside the old one, which signed a cross certificate for it; %d certificates of the machines "
+        "issued again by the new one" % (certs.CA_KEYS[kind][2], len(labels)))
+    say("every machine, desktop and controller trusts both with its next pieces, profile or sync; a client that has only "
+        "the old CA still reaches every machine through the cross certificate")
+    if _partners(fleet):
+        say("linked networks (%s) know the old CA: give them a new link file before you finish" % ", ".join(_partners(fleet)))
+    return labels
+
+
+# ---- a master's WireGuard key (docs/design/rotate-ca-vpn.md) ----------------------------------------
+NEXT_FILE = "kiwi/wireguard-next"       # in a machine's pieces: "ADDRESS OLD NEW" a line, per master under way
+
+
+def _wg_copy(fleet, master):
+    return fleet.resolve_path("secrets/wg-easy/%s.json" % master)
+
+
+def _wg_key(fleet, master, which):
+    return fleet.resolve_path("secrets/wg-easy/%s.%s.key" % (master, which))
+
+
+def new_private_key():
+    """A WireGuard private key (base64), clamped as `wg genkey` makes it."""
+    import base64
+    k = bytearray(os.urandom(32))
+    k[0] &= 248
+    k[31] &= 127
+    k[31] |= 64
+    return base64.b64encode(bytes(k)).decode()
+
+
+def wireguard_under_way(fleet, state=None):
+    """{master: its entry}: the masters whose WireGuard key is being rotated."""
+    state = load(fleet) if state is None else state
+    return {m: e for m, e in (state.get("wireguard") or {}).items() if e}
+
+
+def overview(fleet):
+    """What Rotate keys shows without a control node, from the network's folder (the control node's own, with who each
+    step waits for: Control.rotation): the machines still on old keys, when each was last done, the CA and the masters
+    whose VPN server the network keeps (secrets/wg-easy/MASTER.json)."""
+    state = load(fleet)
+    last = state.get("last") or {}
+    named = sorted({str(r) for h in fleet.hosts.values() for r in (h.cfg.get("unlock") or {}).get("rings") or []} - {"operator"})
+    d = ca_dir(fleet)
+    ca = None
+    if os.path.isfile(os.path.join(d, "kiwiCA.pem")):
+        ca = {"under_way": certs.under_way(d), "begun": (state.get("ca") or {}).get("begun"),
+              "kind": (state.get("ca") or {}).get("kind"), "last": last.get("ca")}
+    wg_dir = fleet.resolve_path("secrets/wg-easy")
+    masters = []
+    for f in sorted(os.listdir(wg_dir)) if os.path.isdir(wg_dir) else []:
+        if f.endswith(".json") and not f.startswith("."):
+            m = f[:-len(".json")]
+            e = (state.get("wireguard") or {}).get(m) or {}
+            masters.append({"name": m, "begun": e.get("begun"), "switched": e.get("switched"), "last": last.get("wireguard:" + m)})
+    return {"pending": pending(fleet, state), "last": last.get("ssh"), "seed_pending": seed_pending(fleet, state),
+            "seed_last": last.get("seed"),
+            "rings": [{"name": r, "pending": ring_pending(fleet, r, state), "under_way": bool((state.get("rings") or {}).get(r)),
+                       "last": last.get("ring:" + r)} for r in named],
+            "ca": ca, "wireguard": masters}
+
+
+def under_way_words(fleet_dir):
+    """What a rotation of the CA or of a master's WireGuard key has under way, in words, from the network's folder
+    (Controllers' Rotate keys row, both sides: shown only then)."""
+    try:
+        state = json.loads(util.read_text(os.path.join(fleet_dir, STATE)))
+    except (OSError, ValueError):
+        state = {}
+    out = ["CA certificate"] if certs.under_way(os.path.join(fleet_dir, "secrets", "ca")) else []
+    return out + ["WireGuard key of %s" % m for m, e in sorted((state.get("wireguard") or {}).items()) if e]
+
+
+def next_lines(fleet, state=None):
+    """The lines of kiwi/wireguard-next (ADDRESS OLD NEW), or '' when no master's key is being rotated."""
+    rows = sorted(wireguard_under_way(fleet, state).values(), key=lambda e: e["address"])
+    return "".join("%s %s %s\n" % (e["address"], e["old"], e["new"]) for e in rows)
+
+
+def _configs(fleet):
+    """Every WireGuard config the network keeps: its machines' (secrets/*.conf) and its devices' and
+    desktops' (secrets/devices/*.conf)."""
+    out = []
+    for d in ("secrets", "secrets/devices"):
+        p = fleet.resolve_path(d)
+        for f in sorted(os.listdir(p)) if os.path.isdir(p) else []:
+            if f.endswith(".conf") and not f.startswith("."):
+                out.append(os.path.join(p, f))
+    return out
+
+
+def _peer_key(text, old, new):
+    """The config with the [Peer] PublicKey `old` as `new`, or None when it has no such peer."""
+    import re
+    pat = re.compile(r"(?m)^([ \t]*PublicKey[ \t]*=[ \t]*)%s[ \t]*$" % re.escape(old))
+    return pat.sub(lambda m: m.group(1) + new, text) if pat.search(text) else None
+
+
+def _rekey_configs(fleet, old, new):
+    """Every config the network keeps that names `old` as its master's key names `new`. Their names."""
+    done = []
+    for path in _configs(fleet):
+        got = _peer_key(util.read_text(path), old, new)
+        if got is not None:
+            util.write_text(path, got, os.stat(path).st_mode & 0o777)
+            done.append(os.path.basename(path)[:-len(".conf")])
+    return done
+
+
+def plain_devices(fleet, key):
+    """The devices with a plain WireGuard config naming this master's key: no agent follows for them, each needs
+    its new WireGuard config. Machines and desktops are left out: their agents follow."""
+    from . import clientagent
+    try:
+        desktops = set(clientagent.names(fleet))
+    except KiwiError:
+        desktops = set()
+    out = []
+    p = fleet.resolve_path("secrets/devices")
+    for f in sorted(os.listdir(p)) if os.path.isdir(p) else []:
+        if not f.endswith(".conf") or f.startswith("."):
+            continue
+        name = f[:-len(".conf")].split("@")[0]
+        if name in desktops or name in out:
+            continue
+        if _peer_key(util.read_text(os.path.join(p, f)), key, key) is not None:
+            out.append(name)
+    return out
+
+
+def _master_put(h, tgt, private, public, runner):
+    """The master's VPN server (wg-easy) with this server key; it starts again with it (its tunnels stop for a
+    few seconds). The state file as it is there now, with the new key, is returned."""
+    import json
+    from . import backup as backupmod
+    st = backupmod.wireguard_state(h, tgt, runner)
+    st["server"]["privateKey"], st["server"]["publicKey"] = private, public
+    f = shlex.quote(backupmod._wireguard_file(h))
+    script = ('cat > %s.new && { chmod --reference=%s %s.new 2>/dev/null || chmod 600 %s.new; } && mv %s.new %s\n'
+              'systemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
+              'echo given' % (f, f, f, f, f, f))
+    out = remote.run(tgt, script, (json.dumps(st, indent=2) + "\n").encode(), runner=runner)
+    if b"given" not in out:
+        raise KiwiError("%s: its VPN server did not take the new WireGuard key" % h.name)
+    return st
+
+
+def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False, cancel=False, why="",
+              say=util.say, runner=subprocess.run, waits=(), window=""):
+    """A master's WireGuard key rotated in three steps: begun (the new key made and announced: every machine's
+    pieces and every desktop's profile name it beside the old one), switch (the master's VPN server and its
+    standby masters take it; every config the network keeps names it; machines and desktops whose tunnel to it
+    stays silent take it themselves), finish (the announcement goes). `back`: after the switch, the old key on the
+    master again; `cancel`: before it, the new key forgotten. Returns the devices that need a new WireGuard config.
+    Announced, the control node switches it in the master's maintenance window (`window`, as a person reads it)
+    once every machine and desktop with a tunnel to it has the new key; the switch is at once with `switch`.
+    `waits`: who a finish waits for (wireguard_waits): refused while there is one."""
+    import json
+    from . import wgeasy
+    h = fleet.hosts.get(master)
+    if h is None or getattr(h, "standby_of", None) or "vpn-server" not in (h.modules or []):
+        raise KiwiError("%s is not a master of this network with a VPN server" % master)
+    state = load(fleet)
+    rot = state.setdefault("wireguard", {})
+    entry = rot.get(master)
+    reach = reach or remote.reach
+    standbys = [x for x in fleet.hosts.values() if getattr(x, "standby_of", None) == master]
+
+    def stamp():
+        return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+    if cancel:
+        if not entry:
+            raise KiwiError("no rotation of %s's WireGuard key is under way" % master)
+        if entry.get("switched"):
+            raise KiwiError("%s has its new WireGuard key already: --back puts the old one on it again" % master)
+        rot[master] = None
+        _save(fleet, state)
+        for p in (_wg_key(fleet, master, "next"),):
+            if os.path.isfile(p):
+                os.remove(p)
+        say("the new WireGuard key of %s is forgotten: the machines and desktops drop it with their next pieces and profile" % master)
+        return []
+    if back:
+        if not entry or not entry.get("switched"):
+            raise KiwiError("%s has not taken a new WireGuard key: nothing to go back from" % master)
+        old_private = util.read_text(_wg_key(fleet, master, "old")).strip()
+        st = _master_put(h, reach(h), old_private, entry["old"], runner)
+        util.write_text(_wg_copy(fleet, master), json.dumps(st, indent=2) + "\n", 0o600)
+        for x in standbys:
+            from . import backup as backupmod
+            try:
+                backupmod.put_back_wireguard(x, reach(x), runner)
+            except KiwiError as e:
+                say("%s (its standby master) still has the new WireGuard key: %s" % (x.name, e))
+        names = _rekey_configs(fleet, entry["new"], entry["old"])
+        entry["switched"] = None
+        entry["switch"] = "hand"        # (the control node does not switch again by itself: a person went back)
+        _save(fleet, state)
+        say("%s has its old WireGuard key again; %d configs name it again. Machines and desktops that took the new one "
+            "go back by themselves the same way" % (master, len(names)))
+        return plain_devices(fleet, entry["old"])
+    if finish:
+        if not entry or not entry.get("switched"):
+            raise KiwiError("%s has not taken its new WireGuard key yet: switch first (--switch)" % master)
+        if waits:
+            raise KiwiError("not finished: it waits for %s. Finishing now would cut them off" % waits_words(waits))
+        rot[master] = None
+        state.setdefault("last", {})["wireguard:" + master] = stamp()
+        _save(fleet, state)
+        for which in ("next", "old"):
+            if os.path.isfile(_wg_key(fleet, master, which)):
+                os.remove(_wg_key(fleet, master, which))
+        say("the rotation of %s's WireGuard key is finished: the machines and desktops drop the announcement with their "
+            "next pieces and profile" % master)
+        return []
+    if switch:
+        if not entry:
+            raise KiwiError("announce the new WireGuard key first: kiwi-server rotate <network> wireguard %s" % master)
+        if entry.get("switched"):
+            say("%s has its new WireGuard key since %s" % (master, entry["switched"][:16]))
+            return plain_devices(fleet, entry["new"])
+        copy = _wg_copy(fleet, master)
+        if os.path.isfile(copy):        # the old private key, for the way back (--back)
+            util.write_text(_wg_key(fleet, master, "old"), json.loads(util.read_text(copy))["server"]["privateKey"] + "\n", 0o600)
+        private = util.read_text(_wg_key(fleet, master, "next")).strip()
+        st = _master_put(h, reach(h), private, entry["new"], runner)
+        util.write_text(copy, json.dumps(st, indent=2) + "\n", 0o600)       # (a RAM master gets it back from here)
+        for x in standbys:              # the same key answers on each standby master
+            from . import backup as backupmod
+            try:
+                backupmod.put_back_wireguard(x, reach(x), runner)
+                say("%s (its standby master) has the new WireGuard key" % x.name)
+            except KiwiError as e:
+                say("%s (its standby master) waits: %s. Apply it when it is reachable" % (x.name, e))
+        devices = plain_devices(fleet, entry["old"])
+        names = _rekey_configs(fleet, entry["old"], entry["new"])
+        entry["switched"] = stamp()
+        _save(fleet, state)
+        say("%s answers with its new WireGuard key; %d configs the network keeps name it. Machines and desktops follow by "
+            "themselves: with their next pieces or profile, or after 150 s without an answer" % (master, len(names)))
+        if devices:
+            say("devices with a plain WireGuard app need their new WireGuard config (Devices, its QR code): %s" % ", ".join(devices))
+        return devices
+    if entry:
+        say("the new WireGuard key of %s is announced since %s%s" % (
+            master, entry["begun"][:16], "; switched %s: the control node finishes it by itself a day after every machine "
+            "and desktop answers through it (--finish: now)" % entry["switched"][:16] if entry.get("switched") else
+            ": %s (--switch: now)" % (
+                "the control node switches it in its maintenance window (%s) once every machine and desktop has it" % window
+                if window and entry.get("switch") == "window" else
+                "the control node switches it once every machine and desktop has it" if entry.get("switch") == "window" else
+                "it switches when a person says so")))
+        return plain_devices(fleet, entry["new"] if entry.get("switched") else entry["old"])
+    copy = _wg_copy(fleet, master)
+    if not os.path.isfile(copy):
+        raise KiwiError("%s: its VPN server's state is not in the network data yet (secrets/wg-easy/%s.json): apply it once"
+                        % (master, master))
+    old = json.loads(util.read_text(copy))["server"]["publicKey"]
+    address = str((h.module_settings.get("vpn-server") or {}).get("server_ip") or "")
+    if not address:
+        raise KiwiError("%s: its VPN address (vpn-server.server_ip) is not known" % master)
+    private = new_private_key()
+    util.write_text(_wg_key(fleet, master, "next"), private + "\n", 0o600)
+    rot[master] = {"address": address, "old": old, "new": wgeasy.public_key(private), "begun": stamp(), "switched": None,
+                   "why": why, "switch": "window"}
+    _save(fleet, state)
+    devices = plain_devices(fleet, old)
+    say("%s has a new WireGuard key, announced to every machine (with its next pieces) and desktop (with its next profile); "
+        "nothing changes yet. The control node switches it %s once they all have it; --switch does it now" % (
+            master, "in its maintenance window (%s)" % window if window else "(it has no maintenance window)"))
+    if devices:
+        say("after the switch, devices with a plain WireGuard app need their new WireGuard config: %s" % ", ".join(devices))
+    return devices
+
+
+# ---- who a rotation waits for (docs/design/rotate-ca-vpn.md, "Finish") ---------------------------
+# Finishing cuts off whatever has not got the new CA or the master's new WireGuard key: an agent that checks the
+# control node with the old CA alone, a tunnel that names the old key while the announcement leaves the pieces. So a
+# finish is refused while one of them is behind, and the control node finishes by itself once nothing has been
+# behind for FINISH_AFTER. The agents say what they have in their reports (machineagent.SCRIPT, clientagent.FACTS).
+SAYS = 3                # the machine agent that says which CA it trusts and which WireGuard keys its tunnels name
+DESK_SAYS = 20          # the same on a desktop (Kiwi Agent's agent)
+FINISH_AFTER = 24 * 3600    # seconds after which the control node finishes a rotation that waits for nobody
+
+
+def pem_prints(text):
+    """The SHA-256 fingerprints (hex, lower case) of the certificates in PEM text, as `openssl x509 -fingerprint
+    -sha256` gives them without the colons."""
+    import base64
+    import hashlib
+    out = []
+    for c in certs.certificates(text):
+        body = "".join(line.strip() for line in c.splitlines() if line.strip() and not line.startswith("-----"))
+        try:
+            out.append(hashlib.sha256(base64.b64decode(body)).hexdigest())
+        except ValueError:
+            continue
+    return out
+
+
+def new_ca_print(fleet):
+    """The fingerprint of the CA that signs now (the new one while a rotation is under way), or None."""
+    pem = os.path.join(ca_dir(fleet), "kiwiCA.pem")
+    try:
+        got = pem_prints(certs.first_cert(util.read_text(pem)))
+    except (OSError, KiwiError):
+        return None
+    return got[0] if got else None
+
+
+def told(text):
+    """What a machine's report says for a rotation: {agent, ca: [fingerprints] or None, wg: [keys its tunnels name] or
+    None, next: [new keys announced to it] or None, server: its VPN server's key or None}. None: not said."""
+    out = {"agent": 0, "ca": None, "wg": None, "next": None, "server": None, "held": []}
+    for line in str(text or "").splitlines():
+        parts = line.split()
+        if len(parts) < 2 or parts[0] != "kiwi-engine":
+            continue
+        if parts[1] == "held":          # what waits to restart in its maintenance window
+            out["held"] = parts[2:22]
+        if parts[1] == "agent" and len(parts) > 2 and parts[2].isdigit():
+            out["agent"] = int(parts[2])
+        elif parts[1] in ("ca", "wg", "next"):
+            out[parts[1]] = parts[2:22]
+        elif parts[1] == "server":
+            out["server"] = parts[2] if len(parts) > 2 else ""
+    return out
+
+
+def desk_told(text):
+    """The same for a desktop's report (clientagent.FACTS: agent, ca, wg, next)."""
+    out = {"agent": 0, "ca": None, "wg": None, "next": None, "server": None, "held": []}
+    for line in str(text or "").splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        if parts[0] == "agent" and len(parts) > 1 and parts[1].isdigit():
+            out["agent"] = int(parts[1])
+        elif parts[0] in ("ca", "wg", "next"):
+            out[parts[0]] = parts[1:21]
+    return out
+
+
+def agent_reports(fleet, reports_dir, seen=()):
+    """({machine: its last report or None}, {desktop: its last report or None}): those whose agents must have what a
+    rotation brings. A machine that was applied once, or that reported; a desktop that reported (now, or once:
+    `seen`, the names the control node keeps on its disk; the reports themselves are in its memory)."""
+    from . import clientagent, fleetstate
+
+    def read(path):
+        try:
+            return util.read_text(path)
+        except OSError:
+            return None
+    try:
+        applied = fleetstate.read(os.path.dirname(os.path.abspath(fleet.path))).get("applied") or {}
+    except (OSError, ValueError, AttributeError):
+        applied = {}
+    machines = {}
+    for n in sorted(fleet.hosts):
+        text = read(os.path.join(reports_dir, n + ".txt")) if reports_dir else None
+        if text is not None or (isinstance(applied, dict) and n in applied) or n in seen:
+            machines[n] = text
+    desktops = {}
+    try:
+        names = sorted(clientagent.names(fleet))
+    except KiwiError:
+        names = []
+    for n in names:
+        text = read(clientagent.report_path(reports_dir, n)) if reports_dir else None
+        if text is not None or n in seen:
+            desktops[n] = text
+    return machines, desktops
+
+
+def _agent_why(t, desktop):
+    """Why an agent cannot say yet, or ''."""
+    if desktop:
+        return "" if t["agent"] >= DESK_SAYS else "its Kiwi Agent does not say yet what it has: it updates itself with its next profile"
+    if t["agent"] < 2:
+        return "its machine agent is older than agent 2 and cannot take its pieces: apply it once"
+    if t["agent"] < SAYS:
+        return "its machine agent does not say yet what it has: it gets a newer one with its next pieces"
+    return ""
+
+
+def ca_waits(fleet, machines, desktops, skip=(), parts=None):
+    """[(name, why)]: the machines and desktops that do not trust the new CA yet, and the machines whose apps still
+    wait to restart (held for the maintenance window): an app that reads the CA or the proxy's certificate only when it
+    starts (Vault, Paperless, Immich, the backup client, Kanidm) has the old one until then. `parts`: {machine:
+    {container: its app}} (the pieces' sums), to name them as every list does. Empty when no rotation is under way."""
+    if not certs.under_way(ca_dir(fleet)):
+        return []
+    new = new_ca_print(fleet)
+    out = []
+    for kind, got in (("machine", machines), ("desktop", desktops)):
+        for n in sorted(got):
+            if n in skip:
+                continue
+            text = got[n]
+            if text is None:
+                out.append((n, "has not reported to the control node since it started"))
+                continue
+            t = desk_told(text) if kind == "desktop" else told(text)
+            why = _agent_why(t, kind == "desktop")
+            if why:
+                out.append((n, why))
+            elif new not in (t["ca"] or []):
+                out.append((n, "does not trust the new CA yet"))
+            elif kind == "machine" and t["held"]:
+                out.append((n, _held_why(fleet, n, t["held"], (parts or {}).get(n) or {})))
+    return out
+
+
+def _held_why(fleet, name, held, parts):
+    """"accounts restarts in its maintenance window, Sunday from 03:30": what still waits on a machine."""
+    from . import pieces
+    names = list(dict.fromkeys(str(parts.get(c) or re.sub(r"^k[mn]-", "", c)) for c in held))
+    h = fleet.hosts.get(name)
+    when = pieces.window_words(pieces.window_of(h.updates())) if h is not None else ""
+    return "%s restart%s in its maintenance window%s" % (", ".join(names), "s" if len(names) == 1 else "",
+                                                         ", " + when if when else "")
+
+
+def wireguard_waits(fleet, master, machines, desktops, skip=(), step="finish"):
+    """[(name, why)]: who the rotation of the master's WireGuard key waits for. step "switch": the machines and
+    desktops with a tunnel to it that have not got the announcement (the new key). step "finish": the master and its
+    standby masters that do not answer with the new key, and the machines and desktops whose tunnels still name the
+    old one. Empty when the master's key is not being rotated."""
+    e = wireguard_under_way(fleet).get(master)
+    if not e:
+        return []
+    old, new = e["old"], e["new"]
+    out = []
+    if step == "finish":
+        for n in [master] + sorted(x.name for x in fleet.hosts.values() if getattr(x, "standby_of", None) == master):
+            if n in skip:
+                continue
+            text = machines.get(n)
+            t = told(text) if text is not None else None
+            what = "the master" if n == master else "its standby master"
+            if t is None:
+                out.append((n, "%s has not reported to the control node since it started" % what))
+            elif _agent_why(t, False):
+                out.append((n, _agent_why(t, False)))
+            elif t["server"] != new:
+                out.append((n, "its VPN server does not answer with the new WireGuard key yet" if n == master else
+                            "its VPN server (standby master of %s) does not answer with the new WireGuard key yet" % master))
+    for kind, got in (("machine", machines), ("desktop", desktops)):
+        for n in sorted(got):
+            if n in skip or n == master or (kind == "machine" and getattr(fleet.hosts.get(n), "standby_of", None) == master):
+                continue
+            text = got[n]
+            if text is None:
+                out.append((n, "has not reported to the control node since it started"))
+                continue
+            t = desk_told(text) if kind == "desktop" else told(text)
+            why = _agent_why(t, kind == "desktop")
+            if why:
+                out.append((n, why))
+                continue
+            keys = t["wg"] or []
+            if old not in keys and new not in keys:
+                continue                # no tunnel to this master
+            if step == "switch" and new not in (t["next"] or []) and new not in keys:
+                out.append((n, "has not got the new WireGuard key of %s yet" % master))
+            elif step == "finish" and old in keys:
+                out.append((n, "its tunnel to %s still names the old WireGuard key" % master))
+    return out
+
+
+def waits_words(waits):
+    """"ctl (why), desk1 (why)": who a step waits for, in a line."""
+    return ", ".join("%s (%s)" % (n, why) for n, why in waits)
+
+
 def plan(fleet, control_ways=(), ms=None):
     """[(what, state, how)]: what a computer that managed this network could read, and how
     each is replaced."""
@@ -457,6 +1003,14 @@ def plan(fleet, control_ways=(), ms=None):
     else:
         rows.append(("Generated passwords (databases, admin logins)", "", "rotate seed"))
     rows.append(("WireGuard keys of the machines", "not built yet", "a later release"))
+    wg = wireguard_under_way(fleet, state)
+    for m in sorted(x.name for x in fleet.hosts.values()
+                    if "vpn-server" in (x.modules or []) and not getattr(x, "standby_of", None)):
+        e = wg.get(m)
+        when = ("switched %s, still announced" % e["switched"][:16] if e and e.get("switched") else
+                "announced %s, not switched" % e["begun"][:16] if e else
+                "rotated %s" % last["wireguard:" + m][:10] if last.get("wireguard:" + m) else "never rotated")
+        rows.append(("The WireGuard key of the master %s" % m, when, "rotate wireguard %s" % m))
     from . import unlock as unlockmod
     try:
         served = sorted(r for r, (srv, _p) in unlockmod.ring_servers(fleet, lambda x: None).items()
@@ -469,7 +1023,11 @@ def plan(fleet, control_ways=(), ms=None):
         when = ("under way: %s still on the old keys" % ", ".join(waits) if waits or (state.get("rings") or {}).get(r)
                 else "rotated %s" % last["ring:" + r][:10] if last.get("ring:" + r) else "never rotated")
         rows.append(("The Tang keys of the Tang server %s" % r, when, "rotate ring %s" % r))
-    rows.append(("The network's CA certificate", "not built yet", "a later release; every device imports the new one"))
+    c = ca_state(fleet, state)
+    rows.append(("The network's CA certificate%s" % (" (%s)" % c["kind"] if c["kind"] else ""),
+                 "under way since %s: both trusted" % (c["begun"] or "?")[:16] if c["under_way"] else
+                 "rotated %s" % c["last"][:10] if c["last"] else "never rotated",
+                 "rotate ca --finish" if c["under_way"] else "rotate ca"))
     outside = [(n, w) for n, w in (("secrets/netcup.token", "the hosting provider's API token"),)
                if os.path.isfile(fleet.resolve_path(n))]
     for _n, what in outside:

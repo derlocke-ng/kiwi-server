@@ -264,8 +264,11 @@ nothing on them changes. Nobody can change the network until it is back.
 Another controller that can open the secret store goes on as before.
 
 **What you do.** Restore the network from a network backup, with the recovery
-key. Then remove the lost one and rotate the SSH keys and service secrets, as
-in the case above.
+key. On a control node the machines follow the restored network only when you
+publish it (Home's banner): first check whether an app was moved or a machine
+added since that network backup. Then remove the lost one and rotate the SSH keys
+and service secrets, as in the case above. The control node makes a network
+backup by itself every day, so the newest is at most a day old.
 
 - On a new control node: its first page, **I already have a network**
   ([Restore a network from a network backup](control.md#restore-a-network-from-a-network-backup)).

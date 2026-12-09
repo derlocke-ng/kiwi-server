@@ -5269,6 +5269,24 @@ class TestSetup(Base):
         self.assertEqual(image(True, "mango"), ["kiwi-server-control:2"])     # its own update: the newest of the major tag
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
+    def test_a_move_on_a_copy_with_a_control_node_is_done_there(self):
+        """Recovery audit (9 Dec 2026), G4: a move or a switchover started on a controller whose network has a control
+        node goes there as a job (the node keeps what it changes; machines that keep themselves current follow its
+        copy). On the control node itself, or without one: here. Kiwi Server's move-gone goes there too."""
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}, "b": {}}})
+        sent = []
+        with mock.patch.object(controlsync, "run_api", lambda d, n, action, hosts, key, **kw: sent.append((action, hosts, kw.get("module"))) or True):
+            self.assertFalse(cli.forward_to_control(f, "move", ["a", "b"], "paste"))           # no control node: here
+            write(os.path.join(os.path.dirname(f.path), "control", "remote"), json.dumps({"url": "https://control.x"}))
+            self.assertTrue(cli.forward_to_control(f, "move-gone", ["a", "b"], "paste"))
+            self.assertEqual(sent, [("move-gone", ["a", "b"], "paste")])
+            with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "ctl"}):                    # the control node itself
+                self.assertFalse(cli.forward_to_control(f, "move", ["a", "b"], "paste"))
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
+            app = fh.read()
+        self.assertIn('"move-gone", args[3], args[4], "--part", args[2]]', app)
+        self.assertIn("reported to the control node %d minutes ago: it is not gone", util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "cli.py")))
+
     def test_a_part_moves_to_another_machine_with_its_secrets_and_its_name(self):
         """partmove: the plan, what stops it, the fleet file after it, the secrets pinned to the new
         machine, and the old machine's way into its backups for the one restore."""
@@ -15212,6 +15230,7 @@ class TestControl(StoreBase):
         write(os.path.join(self.tmp, "notes", "router.txt"), "192.168.1.1\n")
         f = self.fleet({"defaults": self.base_defaults(backup={"extra": ["notes"]}), "hosts": {"a": {}}})
         self.control().set_password(self.PW)        # and the page of a node that is gone: control
+        write(os.path.join(self.tmp, ".kiwi-state.json"), '{"applied": {"a": 1700000000}}')   # what was set up: it travels too
         copy = backup.create_copy(f)
         with open(f.path, "rb") as fh:
             fleet_file = fh.read()
@@ -15254,8 +15273,29 @@ class TestControl(StoreBase):
         self.assertTrue(c.restore_run(c.setup_code(), new, copy, recovery, address="192.168.1.9"))
         self.assertFalse(c.fresh())
         self.assertEqual(sorted(n for n in os.listdir(folder) if not os.path.islink(os.path.join(folder, n))),
-                         ["control", "federation.yaml.age", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
-        self.assertEqual(sorted(os.listdir(c.dir)), ["audit.jsonl", "salt"])
+                         [".kiwi-state.json", "control", "federation.yaml.age", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
+        self.assertEqual(json.loads(util.read_text(os.path.join(folder, ".kiwi-state.json"))), {"applied": {"a": 1700000000}})
+        self.assertEqual(sorted(os.listdir(c.dir)), ["audit.jsonl", "restored.json", "salt"])
+        # nothing of it reaches the machines until a person publishes it (recovery audit, 9 Dec 2026)
+        self.assertIsNotNone(c.restored())
+        made = []
+        with mock.patch.object(controlmod.subprocess, "run", lambda *a, **kw: made.append(a) or subprocess.CompletedProcess(a, 0, "", "")):
+            c.publish(wait=True)
+            self.assertEqual(made, [])
+            self.assertEqual(c.rotation_tick(), [])
+            self.assertTrue(c.publish_restored("admin"))
+        self.assertIsNone(c.restored())
+        self.assertIn("the restored network reaches the machines now", json.dumps(c.audit_tail(3)))
+        # a network backup once a day by itself (the copy it came from is from 1700000000 at the latest: due now)
+        started = []
+        with mock.patch.object(c, "start", lambda action, hosts=(), **kw: started.append((action, kw.get("user"))) or "job"):
+            self.assertEqual(c.copy_tick(now=2_000_000_000), "job")
+            self.assertEqual(started, [("backup", "control")])
+            self.assertIsNone(c.copy_tick(now=2_000_000_000 + 60))         # (not again within its retry time)
+            fleetstate = sys.modules["kiwiserver.fleetstate"]
+            fleetstate.change(folder, lambda st: st.setdefault("copy", {}).setdefault("hosts", {}).update(a=2_000_100_000))
+            c._copy_tried = -1e12
+            self.assertIsNone(c.copy_tick(now=2_000_100_000 + 3600))       # one was made within the day: none
         # the keyring's way and the old page's password are gone from the store; the recovery key stays
         self.assertEqual([n for n, _k in c.store.ways()], ["recovery", "control"])
         with open(os.path.join(folder, "fleet.yaml"), "rb") as fh:
@@ -15277,7 +15317,7 @@ class TestControl(StoreBase):
         name, again = c.network_copy()
         self.assertRegex(name, r"^fleet-fleet-\d{8}T\d{6}Z\.tar$")
         fleet_name, plain, _kept = backup.open_copy(again, recovery)
-        self.assertEqual((fleet_name, sorted(plain)), ("fleet.yaml", ["federation.yaml", "fleet.yaml"]))
+        self.assertEqual((fleet_name, sorted(plain)), ("fleet.yaml", [".kiwi-state.json", "federation.yaml", "fleet.yaml"]))
         self.assertEqual(plain["fleet.yaml"], fleet_file)
         c.lock_store()
         with self.assertRaisesRegex(KiwiError, "closed"):
@@ -16123,6 +16163,22 @@ class TestWeb(WebBase):
                           ("kumquat", "friend", "friend", False), ("lychee", "home", "friend", True)])
         self.assertEqual([{k: v for k, v in h.items() if k not in ("where", "moved", "media")} for h in out["hosts"]], hosts)   # as they were
         self.assertEqual({h["name"]: h["media"] for h in out["hosts"]}, {h["name"]: {"state": "none", "size": 0} for h in hosts})
+        self.assertIsNone(out["restored"])                  # (nothing restored waits to be published)
+        # a restored network that waits: said, and published by a controller (Kiwi's banner and button)
+        util.write_text(os.path.join(self.c.dir, "restored.json"), '{"at": 1765300000}')
+        with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None), \
+                mock.patch.object(self.c, "publish", lambda wait=False: None):
+            self.assertEqual(get("/api/machines")[1]["restored"], {"at": 1765300000})
+            req = urllib.request.Request(self.url + "/api/restored/publish", data=b"", method="POST",
+                                         headers={"Authorization": "Bearer tok"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                self.assertEqual(json.loads(r.read()), {"published": True})
+            self.assertIsNone(get("/api/machines")[1]["restored"])
+        # a note that is there counts, whatever it holds: the pause never fails open (Kiwi's review)
+        for text in ("[]", "{}", "not json"):
+            util.write_text(os.path.join(self.c.dir, "restored.json"), text)
+            self.assertEqual(self.c.restored(), {"at": None}, text)
+        os.remove(os.path.join(self.c.dir, "restored.json"))
         # desktops: their site, "elsewhere" where no machine of the network stands
         out = said["/api/clients"][1]
         self.assertEqual([(r["name"], r["state"], r["where"]) for r in out["clients"]],
@@ -20980,7 +21036,9 @@ class TestFirstRunPage(StoreBase):
         self.assertFalse(c2.locked())
         # at rest: the encrypted files only, as after a first run
         rest = self.disk_of(folder)
-        self.assertEqual(sorted(rest), ["control/audit.jsonl", "control/salt", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
+        # (and the note that the restored network waits to be published: a time, nothing secret)
+        self.assertEqual(sorted(rest), ["control/audit.jsonl", "control/restored.json", "control/salt", "fleet.yaml.age",
+                                        "secrets.age", "secrets.recipients"])
         for name, blob in rest.items():
             for plain in (b"203.0.113.7", b"AGE-SECRET-KEY", recovery.lower().encode(), new.encode(), self.PW.encode()):
                 self.assertNotIn(plain, blob, name)

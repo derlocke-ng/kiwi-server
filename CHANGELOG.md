@@ -6,6 +6,8 @@
   automated unlocking off, its Tang servers' keys rotated, SSH keys and service secrets rotated (what it held while it
   ran counts as known), a new machine under its name. "A controller was lost" now says that the backups' passwords and
   the offsite key are not rotated yet.
+- **Kiwi sees a restored network that waits**: `GET /api/machines` carries `restored` (`{at}`) while a restored
+  network waits to be published, and `POST /api/restored/publish` publishes it, as Home's banner does.
 
 - **The offsite copy never loses a repository by itself** (kiwi-modules 0.162.0, backup-server 1.2.0; recovery
   audit, 9 Dec 2026): a backup server installed anew erased its offsite copy at 05:30 while `bring-back` brought it
@@ -18,6 +20,21 @@
   Before, such a machine only fetched its pieces, which do not carry those steps yet: a Tang server changed on the
   page was never bound, and the machine would wait for its LUKS password once the old one went (recovery audit,
   9 Dec 2026). Other changes still reach these machines through their pieces.
+- **A control node restored from a network backup waits before the machines follow** (recovery audit, 9 Dec
+  2026): a network backup can be older than what the machines run, and the machines followed it at once, so an
+  app moved since started again on its old machine, on the data left there. Now nothing reaches the machines (no
+  pieces, no rotation step) until **Publish the restored network** on Home's banner.
+- **Network backups carry the network's state** (what was set up and applied, names and times): after a restore,
+  a move and *This machine is lost* work again (before, every machine counted as "not set up yet" and `move --gone`
+  was impossible).
+- **The control node makes a network backup by itself once a day**: a change that reaches the machines through
+  their pieces made none, and the newest network backup is what a lost control node comes back from.
+- **Moves and switchovers go through the control node** (recovery audit, 9 Dec 2026): `move`, `move --gone` and
+  `switchover` started on a controller whose network has a control node run there as a job, and Kiwi Server sends
+  a move from a lost machine there too (it ran its own before). Done on a controller, the machines that keep
+  themselves current followed the control node's older copy and took the app away from its new machine again.
+- **`move --gone` needs a quiet machine agent too**: a machine whose agent reported to the control node within the
+  last 10 minutes is not taken for lost, whatever one SSH try from here says (a cut between here and there).
 
 - **A new backup client works at once**: kiwi-modules 0.161.0, backup-server 1.1.0. The server's list of clients lies in
   a folder of its own that the server mounts, and is read again when it changes (within 30 seconds), so a machine

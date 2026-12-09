@@ -1657,8 +1657,8 @@ class Control:
             if name in self.controller_kinds():
                 self.note_kind(name)
         self._tokens = {t: v for t, v in self._tokens.items() if v[0] != name}
-        self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Controllers: "
-                         "Lost controller…)" % name)
+        self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Recovery: "
+                         "A controller was lost or stolen)" % name)
 
     def challenge(self, name):
         """A token only that controller can read: encrypted to its key. None when there is no
@@ -2065,9 +2065,13 @@ class Control:
         jid = time.strftime("%Y%m%d-%H%M%S-") + pysecrets.token_hex(3)
         meta = {"id": jid, "action": action, "hosts": list(hosts), "user": user,
                 "state": "waiting", "started": None, "ended": None, "rc": None}
+        if action == "netboot":         # reinstall (restart: now) or cancel: what its state and History say
+            meta["module"] = module.strip()
         self._write(meta)
         if action in CHANGES:
             more = {k: v for k, v in (("part", module.strip()), ("from", at.strip())) if v and action == "restore"}
+            if action == "netboot" and module.strip():
+                more = {"netboot": module.strip()}
             if action == "service":
                 more = {"part": "%s: %s" % (module.strip(), at.strip())}
             if action in ("move", "move-gone", "switch"):
@@ -2169,7 +2173,8 @@ class Control:
                         self.audit(meta["user"], meta["action"], hosts=names, job=meta["id"], result=res)
             else:
                 self.audit(meta["user"], meta["action"], hosts=meta["hosts"], job=meta["id"], result=meta["state"],
-                           **(self._erase_said(meta) if meta["action"] == "erase" else {}))
+                           **(self._erase_said(meta) if meta["action"] == "erase" else {}),
+                           **({"netboot": meta["module"]} if meta["action"] == "netboot" and meta.get("module") else {}))
         try:
             self.fleet_info(fresh=True)         # an apply changes what the next step is
         except (OSError, ValueError):
@@ -2411,42 +2416,7 @@ class Control:
         `exit` (two masters in use): the master a group's Internet goes through.
         Returns the names that changed."""
         from . import access as accessmod
-        rules = self.access()
-        now = {x["name"]: x for x in rules["who"]}
-        in_use = list(rules.get("masters") or [rules.get("master")])
-        todo = []
-        if new:
-            if not accessmod.NAME.match(new) or new in now:
-                raise KiwiError("a new group needs a name of its own: lowercase letters, digits and hyphens")
-            # what a new group starts with: nothing, every app, or everything with the admin pages
-            if new_lan:             # a group of the home network: a subnet at home (docs/design/lans.md)
-                todo.append((new, [new, "--new", "--lan", new_lan] + {"apps": ["apps"], "all": ["all", "--admin", "yes"]}.get(new_as, [])))
-            else:
-                todo.append((new, [new, "--new"] + {"apps": ["apps", "--peers", "yes"],
-                                                     "all": ["all", "--peers", "yes", "--admin", "yes"]}.get(new_as, [])))
-        for name, c in changes.items():
-            x = now.get(name)
-            if x is None:
-                raise KiwiError("no group or linked network called %s" % name)
-            reach = [str(e) for e in c.get("reach") or []]
-            for e in reach:
-                if not (accessmod.WORD.match(e) or accessmod._address(e)) or e.startswith("-"):
-                    raise KiwiError("%r is not a machine, a service like cloud.papaya or a port like papaya:22" % e)
-            argv = []
-            if sorted(reach) != sorted(x["reach"]):
-                argv = [name] + (reach or ["nothing"])
-            if x["kind"] in ("group", "lan"):
-                keys = accessmod.FLAGS if x["kind"] == "group" else ("admin",)       # the home's router decides the rest
-                flags = [("--%s" % k, "yes" if c.get(k) else "no") for k in keys if bool(c.get(k)) != bool(x[k])]
-                if flags:
-                    argv = (argv or [name, "--add"]) + [w for f in flags for w in f]
-            way = str(c.get("exit") or "")
-            if x["kind"] == "group" and way and len(in_use) > 1 and way != (x.get("exit") or in_use[0]):
-                if way not in in_use:
-                    raise KiwiError("%s: %s is not a master in use (there is: %s)" % (name, way, ", ".join(in_use)))
-                argv = (argv or [name, "--add"]) + ["--exit", way]
-            if argv:
-                todo.append((name, argv))
+        todo = accessmod.change_argv(self.access(), changes, new, new_lan, new_as)
         with self.lock:
             for name, argv in todo:
                 r = subprocess.run(list(self.kiwi) + ["access", self.fleet_path] + argv, capture_output=True, text=True,
@@ -3931,6 +3901,109 @@ class Control:
         self.audit("control", text, host=host, hosts=sorted({h for h in (rec.get("name"), node) if h and h != "?"}))
         if what in ("lost", "gone", "failed"):
             util.warn("control: " + text)
+        if host != "?":
+            self._netboot_note(host, what, rec, node)
+
+    @property
+    def _netboot_said_path(self):
+        """On disk: the control node's last word of each machine's reinstall (netboot.said_entry), no secret."""
+        return os.path.join(self.dir, "netboot-said.json")
+
+    def _netboot_said_now(self):
+        try:
+            data = json.loads(util.read_text(self._netboot_said_path))
+        except (OSError, ValueError):
+            return {}
+        return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+
+    def _netboot_note(self, host, what, rec, node):
+        from . import netboot as netbootmod
+        with self._netboot_lock:
+            said = self._netboot_said_now()
+            said[host] = netbootmod.said_entry(what, rec, node, self.clock)
+            old = self.clock() - 2 * netbootmod.HOURS * 3600
+            said = {k: v for k, v in said.items() if float(v.get("t") or 0) >= old}     # a day after its time: gone
+            util.write_text(self._netboot_said_path, json.dumps(said, sort_keys=True) + "\n", 0o600)
+
+    def netboot_states(self, jobs=None):
+        """{machine: {state, until, node, mac, why, at, job}}: the machines whose reinstall over the network is under
+        way or just ended (netboot.states); the others: none. Cheap: no fleet file is read, nothing asked."""
+        from . import netboot as netbootmod
+
+        def job_said(jid):          # the job's reason: its log's last line (the CLI's error)
+            lines = [x.strip() for x in self.log(jid)[0].splitlines() if x.strip()]
+            return lines[-1].replace("error: ", "", 1)[:300] if lines else ""
+        try:
+            jobs = self.jobs(40) if jobs is None else jobs
+        except (OSError, ValueError):
+            jobs = []
+        return netbootmod.states(netbootmod.booked(self.netboot_book, self.clock), self._netboot_said_now(), jobs,
+                                 self.clock, job_said)
+
+    def netboot_state(self, name):
+        """A machine's reinstall over the network, for its page and Kiwi (GET /api/machines/NAME/netboot): what
+        netboot_states says (state none when nothing) and whether a reinstall can be asked for as things are: `can`,
+        `cant_why` (the CLI's reason: no netboot node at its site, a netboot node whose disk is not encrypted and bound
+        to Tang servers, no MAC address known, the machine is the netboot node itself ...). `node` and `mac`: the
+        ones a reinstall would use, while nothing is under way. NamedError no-such-machine; KiwiError: the store is
+        closed."""
+        from . import config, facts, netboot as netbootmod
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        if not HOST.match(name or ""):
+            raise util.NamedError("no-such-machine", "not a machine's name: %r" % name)
+        info = self.fleet_info() or {}
+        mods = {h.get("name"): list(h.get("modules") or []) for h in info.get("hosts") or []}
+        try:
+            fleet = config.Fleet.load(self.fleet_path)
+        except (KiwiError, OSError, ValueError) as e:
+            raise KiwiError("the fleet file could not be read: %s" % e)
+        host = fleet.hosts.get(name)
+        if host is None or name not in mods:
+            raise util.NamedError("no-such-machine", "there is no machine called %s" % name)
+        row = dict(self.netboot_states().get(name) or {"state": "none", "until": None, "node": None, "mac": None,
+                                                         "why": None, "at": None, "job": None})
+
+        def said(node):             # what the netboot node said of its disk and swap in its last report
+            try:
+                seen = facts.parse(util.read_text(os.path.join(self.reports_dir, node.name + ".txt")))
+            except (OSError, ValueError):
+                seen = {}
+            return seen.get("encryption") or "", seen.get("swap") or ""
+        cant = None
+        if name == os.environ.get("KIWI_CONTROL_HOST"):
+            cant = ("%s runs this control node: reinstalling it would wipe the network data it keeps while the job runs "
+                    "on it" % name)
+        else:
+            try:
+                node, mac = netbootmod.check(fleet, host, lambda h: mods.get(h.name) or [], said=said)
+                row.update(node=row["node"] or node.name, mac=row["mac"] or mac)
+            except KiwiError as e:
+                cant = str(e)
+        return dict(row, can=cant is None, cant_why=cant)
+
+    def netboot_request(self, name, user, restart=False, hours=None):
+        """Reinstall it over the network, as the CLI does with a control node: a netboot job (its installer made here,
+        fetched by its netboot node). The job's id. KiwiError with the reason it cannot (NamedError
+        cannot-netboot: as things are)."""
+        from . import netboot as netbootmod
+        hours = netbootmod.hours_of(netbootmod.HOURS if hours is None else hours)
+        st = self.netboot_state(name)
+        if not st["can"]:
+            raise util.NamedError("cannot-netboot", st["cant_why"])
+        busy = next((j for j in self.jobs(40) if j.get("action") == "netboot" and j.get("hosts") == [name]
+                     and j.get("state") in ("waiting", "running") and netbootmod.job_what(j) == "reinstall"), None)
+        if busy:
+            raise util.NamedError("cannot-netboot", "%s: its installer is being made already (job %s)" % (name, busy["id"]))
+        return self.start("netboot", [name], user=user, at="%g" % hours, module="restart" if restart else "")
+
+    def netboot_cancel(self, name, user):
+        """It waits for no reinstall: a netboot job with cancel (the netboot node drops its installer with its next
+        report, a BootNext is taken back). The job's id; NamedError nothing-waits when nothing waits."""
+        st = self.netboot_state(name)
+        if st["state"] not in ("waiting", "held", "failed"):
+            raise util.NamedError("nothing-waits", "%s waits for no reinstall" % name)
+        return self.start("netboot", [name], user=user, module="cancel")
 
     def netboot_sweep(self):
         """Past their time, or lost by a restart of this control node: said in the audit log, gone from here."""
@@ -4517,8 +4590,7 @@ class Control:
         """Every device with what its file says: [{name, address, group, split, places, internet}]. Its address and
         what goes through the tunnel are read; its key stays where it is. With two masters in use (two-masters.md):
         its address on each (`places`), and the master that carries its Internet (`internet`, its first peer)."""
-        import ipaddress
-        from . import machtable, wgeasy
+        from . import machtable
         names = self.devices()
         if not names:
             return []
@@ -4526,52 +4598,10 @@ class Control:
         info = self.fleet_info() or {}
         groups = info.get("groups") or {}
         two = machtable.masters_in_use(info)
-        # the master a device connects to (its Endpoint) and that master's site
         masters = {str(h.get("wg_host")): (h["name"], h.get("site") or "home") for h in info.get("hosts") or [] if h.get("wg_host")}
 
         def read():
-            nets = []
-            for g, cidr in groups.items():
-                try:
-                    nets.append((g, ipaddress.ip_network(str(cidr), strict=False)))
-                except ValueError:
-                    pass
-            out = []
-            for n in names:
-                try:
-                    text = util.read_text(os.path.join(d, n + ".conf"))
-                except OSError:
-                    text = ""
-                m = re.search(r"^\s*Address\s*=\s*([0-9A-Fa-f.:]+)", text, re.M)
-                allowed = re.search(r"^\s*AllowedIPs\s*=\s*(.*)$", text, re.M)
-                end = re.search(r"^\s*Endpoint\s*=\s*(\S+)", text, re.M)
-                at = masters.get(end.group(1).rsplit(":", 1)[0].strip("[]") if end else "", ("", ""))
-                addr, group = (m.group(1) if m else ""), ""
-                # with two masters its config has an address on each, its exit's first: the group is by the one
-                # in the groups' range
-                every = re.search(r"^\s*Address\s*=\s*(.*)$", text, re.M)
-                for a in [addr] + [x.strip().split("/")[0] for x in (every.group(1).split(",") if every else [])]:
-                    try:
-                        ip = ipaddress.ip_address(a) if a else None
-                        group = next((g for g, net in nets if ip is not None and ip in net), "")
-                    except ValueError:
-                        continue
-                    if group:
-                        break
-                row = {"name": n, "address": addr, "group": group, "master": at[0], "site": at[1],
-                       "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1), "places": [], "internet": "",
-                       "own_key": wgeasy.own_key(text)}         # its key made on the phone: nothing here to scan
-                if two:         # a phone's one config has both; a computer's agent has a config per master
-                    configs = {two[0]["name"]: text}
-                    for x in two[1:]:
-                        try:
-                            configs[x["name"]] = util.read_text(os.path.join(d, "%s@%s.conf" % (n, x["name"])))
-                        except OSError:
-                            pass
-                    row.update(places=machtable.device_places(list(configs.values()), two),
-                               internet=machtable.internet_of(configs, two, groups, info.get("exits")))
-                out.append(row)
-            return out
+            return machtable.device_rows(d, names, info)
         try:
             changed = os.stat(d).st_mtime_ns
         except OSError:

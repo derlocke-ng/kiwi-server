@@ -471,9 +471,12 @@ kiwi-server netboot fleet.yaml papaya --yes --restart
   boot from the network (BootNext), so its disk stays first in its boot order; `--restart` restarts it at once.
   Afterwards it starts from its disk, and the first apply brings its role, as after install media.
 - `kiwi-server netboot fleet.yaml` lists what waits on each netboot node and what happened lately;
-  `--cancel` takes a machine off again. The control node's audit log says when the netboot node holds an
-  installer, when the machine fetched it, and when one was lost (a restart of the control node before the netboot
-  node fetched it): then start it again.
+  `--cancel` takes a machine off again. In Kiwi Server and on the control page it is *Reinstall over the network…*
+  in the machine's ⋮, and a line on top of the machine while it waits, with *Cancel*. With a control node, Kiwi and
+  the control page ask the same of it through `/api/machines/NAME/netboot` ([control.md](control.md)): whether a
+  reinstall can be asked for and why not, where it is at, and the job that starts or cancels it. The control node's
+  audit log says when the netboot node holds an installer, when the machine fetched it, and when one was lost (a
+  restart of the control node before the netboot node fetched it): then start it again.
 
 Status: *to try out*. Tested on virtual machines (`tests/drills/netboot-vm.sh`, `tests/drills/netboot-pull.sh`):
 CoreOS and an encrypted Debian with UEFI and Secure Boot on, CoreOS with BIOS. Not tested on real hardware. A
@@ -541,7 +544,7 @@ and updates it when you ask. A desktop is the installed system, not the hardware
 booted in two PCs is one desktop on two PCs. The [design](design/clients.md) says what comes
 next.
 
-**Add one on the control page or in Kiwi Server:** *Add a phone or computer*, *PC or laptop*,
+**Add one on the control page or in Kiwi Server:** *Add smartphone or PC*, *PC or laptop*,
 *Desktop* (or *Managed desktop*). Give it a name, and leave *On the VPN* ticked for a desktop that
 goes out of the house. A pentest system belongs in a VPN group of its own, which reaches the
 Internet and nothing at home. The control page shows its enrolment code, like

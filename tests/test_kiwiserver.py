@@ -11229,8 +11229,10 @@ class StoreBase(Base):
                     '  store) cat > "$FAKE_KEYRING/item" ;;\n'
                     '  lookup) [ -f "$FAKE_KEYRING/item" ] && cat "$FAKE_KEYRING/item" ;;\nesac\n')
         os.chmod(tool, 0o755)
-        env = mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.run_dir, "FAKE_KEYRING": self.keyring,
-                                           "PATH": fakebin + os.pathsep + os.environ.get("PATH", "")})
+        # (the page's tests read its former templates, KIWI_UI=classic; the shared look's: tests/test_ui.py)
+        env = mock.patch.dict(os.environ, dict({"XDG_RUNTIME_DIR": self.run_dir, "FAKE_KEYRING": self.keyring,
+                                                "PATH": fakebin + os.pathsep + os.environ.get("PATH", "")},
+                                               **({} if os.environ.get("KIWI_UI") else {"KIWI_UI": "classic"})))
         env.start()
         self.addCleanup(env.stop)
         timer = mock.patch.object(store, "schedule_lock", lambda *_a: False)
@@ -13176,7 +13178,7 @@ peers=4 3
         state, problems, _ = assessed(15 * 1048576)          # 23 days
         self.assertEqual(state, "warn")
         self.assertIn("fill /mnt/backups in about 23 days", problems[0]["text"])
-        self.assertIn("kiwi-server prune", problems[0]["text"])
+        self.assertIn("prune:{host}", [a.get("do") for a in problems[0]["actions"]])     # (Prune now… as its button)
         self.assertEqual(assessed(60 * 1048576)[0], "bad")   # 5 days
         _, _, notes = facts.assess(facts.parse(base + store))
         self.assertIn("backups here: none yet; 50 GB free", notes)
@@ -15961,9 +15963,9 @@ class TestWeb(WebBase):
             self.c._gen = getattr(self.c, "_gen", 0) + 1
         look(two, down=["gate-b"])
         home = self.ask("/")[1]
-        self.assertIn("<strong>Masters", home)
-        self.assertRegex(home, r'<b>gate</b></a></td>\s*<td><code class="sm">10\.8\.0\.0/16</code></td><td><span class="badge ok">reachable</span>')
-        self.assertRegex(home, r'<b>gate-b</b></a></td>\s*<td><code class="sm">10\.9\.0\.0/16</code></td><td><span class="badge bad">unreachable</span>')
+        self.assertIn("<h2>Masters", home)
+        self.assertRegex(home, r'href="/hosts/gate"><span class="rt">gate<small><code>10\.8\.0\.0/16</code></small></span>\s*<span class="badge ok">reachable</span>')
+        self.assertRegex(home, r'href="/hosts/gate-b"><span class="rt">gate-b<small><code>10\.9\.0\.0/16</code></small></span>\s*<span class="badge bad">unreachable</span>')
         self.assertIn("gate-b is unreachable: gate carries the network until it is back.", home)
         table = self.ask("/machines")[1]
         self.assertRegex(table, r'<b>gate-b</b></a> <span class="sm" title="[^"]*">10\.9\.0\.0/16</span>')
@@ -16161,7 +16163,7 @@ class TestWeb(WebBase):
                           for n in ("papaya", "lime", "sorbet")], "changed": [], "newer_release": ["lime", "sorbet"]}
         util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps(info))
         body = self.ask("/")[1]
-        self.assertIn("A newer kiwi-server release has steps for 2 machines", body)
+        self.assertIn("A newer kiwi-server release changes 2 machines", body)
         line = body[body.index("A newer kiwi-server release"):]
         line = line[:line.index("</form>")]
         self.assertIn('<input type="hidden" name="action" value="update"><button>Update network</button>', line)
@@ -16369,7 +16371,7 @@ class TestWeb(WebBase):
         self.assertIn("<a href=\"/hosts/papaya\">papaya</a>", there)
         self.assertIn("Standby master of sorbet", self.ask("/machines")[1])            # not a second master
         code, body = self.ask("/hosts/papaya")
-        self.assertIn('<p class="muted">Node', body)                              # what it is, in the project's word
+        self.assertRegex(body, r'<p class="lead"><span class="badge warn">Warning</span>\s*<span>Node')   # what it is, in the project's word
         self.assertNotIn(">Power on<", body)
         self.assertIn("Changes nothing.", body)                                   # each button says what it does
         self.assertIn("2 hours ago", body)
@@ -16399,14 +16401,15 @@ class TestWeb(WebBase):
                          (303, "/machines"))                                     # only check, preview, apply
         # a machine's page in tabs, with its parts' state on top (after Foreman), and its history
         body = self.ask("/hosts/papaya")[1]
-        self.assertIn('<a href="/hosts/papaya" class="on">Overview</a>', body)
+        self.assertRegex(body, r'<nav class="tabs vs"><a href="/hosts/papaya" class="on" aria-current="page"><svg[^>]*>.*?</svg><span>Overview</span></a>')
+        self.assertIn('<a href="/hosts/papaya/settings"><svg', body)                # Settings is a tab, as in Kiwi Server
         self.assertIn('class="chip ok">backup 2 hours ago</span>', body)
         self.c.audit("admin", "apply", hosts=["papaya"], job="j1", result="failed")
         self.c.audit("admin", "apply", hosts=["sorbet"], job="j2", result="ok")
         body = self.ask("/hosts/papaya")[1]
         self.assertIn('class="chip bad">last apply: failed', body)
         body = self.ask("/hosts/papaya?tab=history")[1]
-        self.assertIn('class="on">Audit log</a>', body)
+        self.assertRegex(body, r'class="on" aria-current="page"><svg[^>]*>.*?</svg><span>Audit log</span></a>')
         self.assertIn("did not work", body)
         self.assertNotIn("j2", body)                                             # another machine's
         self.assertIn("show=problems", body)                                     # one list, with its filters
@@ -16415,7 +16418,7 @@ class TestWeb(WebBase):
         self.assertNotIn(failed, self.ask("/hosts/papaya?tab=history&show=backups")[1])
         self.assertNotIn("Changes nothing.", body)                               # the overview is its own tab
         self.assertIn("Back up now", self.ask("/hosts/papaya?tab=backups")[1])
-        self.assertIn('class="on">Overview</a>', self.ask("/hosts/papaya?tab=nonsense")[1])
+        self.assertRegex(self.ask("/hosts/papaya?tab=nonsense")[1], r'class="on" aria-current="page"><svg[^>]*>.*?</svg><span>Overview</span></a>')
         self.assertNotIn("Back up without restoring", self.ask("/backups")[1])                       # nothing waits
         self.assertNotIn("Prune now", self.ask("/backups")[1])                       # nor keeps backups
         util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time(), "hosts": [
@@ -17389,7 +17392,7 @@ if args[0] == "enroll":
         body = self.ask("/devices/show", {"name": "kids-phone", "csrf": tok})[1]
         self.assertIn("Open the Kiwi app on the phone: VPN", body)
         self.assertNotIn("Install the", body)
-        self.assertIn('href="/add"><b>Add smartphone or PC</b>', self.ask("/")[1])
+        self.assertIn('href="/add"><span class="rt">Add smartphone or PC<small>', self.ask("/")[1])
         self.assertIn("Add controller", self.ask("/controllers")[1])
 
     def test_a_phones_one_code_and_its_one_time_place(self):
@@ -20162,8 +20165,8 @@ class TestFirstRunPage(StoreBase):
         self.assertNotIn("timezone", before["hosts"][node])
         status, body, _ = self.ask(page, cookie=cookie)
         self.assertEqual(status, 200)
-        for said in ("Settings of " + node, "<h2 style=\"margin-top:0\">Machine</h2>", "<summary>Files (Nextcloud)</summary>", ">Save</button>",
-                     "<summary>NBDE</summary>", "Clevis binding", "Tang servers for the secret store", "Tagged VLANs"):
+        for said in ("Settings of " + node, "<h2>Machine</h2>", "<summary>Files (Nextcloud)</summary>", ">Save</button>",
+                     "NBDE", "Clevis binding", "Tang servers for the secret store", "Tagged VLANs"):
             self.assertIn(said, body)
         status, where, _ = self.change(page, cookie, {"f:timezone": "Europe/Vienna", "f:updates.time": "04:15"})
         self.assertEqual((status, where), (303, page + "?saved=1"))
@@ -20288,7 +20291,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(status, 200)
         self.assertIn("Not saved: SSH port: a whole number is needed", body)
         self.assertIn('name="f:admin.ssh_port" value="abc"', body)
-        self.assertRegex(body, r'<details class="card"[^>]* open><summary>Local admin user</summary>')      # where the mistake is
+        self.assertRegex(body, r'<details class="fold"[^>]* open><summary>Local admin user</summary>')      # where the mistake is
         self.assertEqual(util.read_text(path), text)                                        # the file, to the letter
         self.assertEqual(util.sha256_file(os.path.join(self.dir, "fleet.yaml.age")), age)
         self.assertNotIn("settings changed", str(self.c.audit_tail(5)))
@@ -21801,13 +21804,14 @@ class TestFirstRunPage(StoreBase):
         there = self.ask("/machines", cookie=cookie)[1]                      # and under the machines, as a desktop
         # (its report names no router: it is at no site any machine stands at)
         self.assertRegex(there, r'<b>elsewhere</b> <span class="muted">\(1\)</span>')
-        self.assertRegex(there, r'<b>pentest-1</b></a></td>\s*<td><span class="badge[^"]*">(reporting|away)</span></td><td class="w2">Desktop</td>')
+        self.assertRegex(there, r'<b>pentest-1</b></a></td>\s*<td><span class="badge[^"]*">(Reporting|Away)</span></td><td class="w2">Desktop</td>')
         self.assertIn("Kali GNU/Linux Rolling", there)
         self.assertNotIn("<b>pentest-1</b>", self.ask("/machines?q=state:down", cookie=cookie)[1])     # a filter by state is about the machines
         # its own page, as a machine has one: Overview, Settings, History, and what is done with it
         self.assertIn('<a href="/desktops/pentest-1"><b>pentest-1</b></a>', there)
         mine = self.ask("/desktops/pentest-1", cookie=cookie)[1]
-        for words in ("Kali GNU/Linux Rolling", "the VM host %s" % machine, "Enrolment code", "Make install media", "Install settings", "Remove pentest-1?", "Remove…", "data-menu=\"desktop-page\"",
+        for words in ("Kali GNU/Linux Rolling", "the VM host %s" % machine, "Enrolment code", "Make install media", "Install settings",
+                      'data-menu="desktop-page"', "<b>Remove…</b>", "Remove pentest-1? The network refuses its reports",     # its ⋮, in the header bar
                       'href="/desktops/pentest-1?tab=settings"', 'href="/desktops/pentest-1?tab=history"'):
             self.assertIn(words, mine)
         self.assertNotIn("Update OS", mine)                                 # an agent of 2.329.0 takes no orders
@@ -22448,6 +22452,51 @@ class TestFirstRunPage(StoreBase):
             with self.assertRaises(KiwiError):
                 self.c.argv("apply", [node, "sorbet"], "192.168.1.30")
 
+    def test_every_place_has_kiwi_servers_header_bar(self):
+        """The owner, 8 Dec 2026: "the webui should look and work like an app and not like a website: '<- Home' looks
+        like from a website". Every place has Kiwi Server's header bar: back to the place above and Check now as icons on
+        the left, the place's name and one line in the middle, its ⋮ on the right; no "← X" link, no second heading."""
+        cookie, _csrf = self.made()
+        node = self.node()
+
+        def bar(path):
+            body = self.ask(path, cookie=cookie)[1]
+            self.assertNotIn("← ", body, path)
+            at = body.index('<header class="hb">')
+            main = body[body.index("<main>"):]
+            self.assertNotIn("<h1", main, path)                          # the bar's title is the page's one heading
+            return body[at:body.index("</header>", at)], main
+        util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time() - 120, "hosts": []}))
+        head, _ = bar("/")
+        for words in ("<h1>Home</h1>", '<small title="Checked 2 minutes ago. A status check runs every ten minutes by itself.">checked ',
+                      'action="/refresh"', 'name="back" value="/"', 'title="Check now"'):
+            self.assertIn(words, head)
+        self.assertNotIn("data-back", head)                                 # an area of the menu has nothing above it
+        for path, title in (("/machines", "Machines"), ("/devices", "Devices"), ("/controllers", "Controllers"),
+                            ("/unlock", "NBDE"), ("/access", "Access rules"), ("/federation", "Linked networks"),
+                            ("/recovery", "Recovery"), ("/settings", "Settings for every machine"), ("/help", "Help")):
+            head, _ = bar(path)
+            self.assertIn("<h1>%s</h1>" % title, head)
+            self.assertNotIn("data-back", head)
+        head, main = bar("/hosts/%s" % node)
+        self.assertIn("<h1>%s</h1>" % node, head)
+        self.assertIn('href="/machines" data-back title="Machines"', head)    # the place above, as in Kiwi Server
+        self.assertIn('data-menu="machine"', head)                          # its ⋮ on the right, its confirms with it
+        self.assertIn("return confirm('Reboot %s?" % node, head)
+        self.assertNotIn('data-menu="machine"', main)
+        self.assertIn('name="back" value="/hosts/%s"' % node, head)          # Check now comes back here
+        self.assertIn('<a class="nav on" href="/machines">', self.ask("/hosts/%s" % node, cookie=cookie)[1])
+        self.assertIn('href="/hosts/%s" data-back title="%s"' % (node, node), bar("/hosts/%s/settings" % node)[0])
+        for path, back in (("/machines/add", "/machines"), ("/add", "/devices")):
+            self.assertIn('href="%s" data-back' % back, bar(path)[0])
+        # Check now comes back to the page it was pressed on, and only to a page of this control page
+        csrf = re.search(r'name="csrf" value="([^"]+)"', self.ask("/", cookie=cookie)[1]).group(1)
+        for back, to in (("/hosts/%s?tab=backups" % node, "/hosts/%s?tab=backups" % node), ("//elsewhere.example/x", "/"),
+                         ("https://elsewhere.example/", "/"), ("/\\elsewhere.example", "/"), ("", "/")):
+            status, where, _ = self.ask("/refresh", {"csrf": csrf, "back": back}, cookie=cookie)
+            self.assertEqual((status, where), (303, to), back)
+        self.assertNotIn('<header class="hb">', self.ask("/login")[1])       # no bar before the login
+
     def test_controllers_is_one_list_with_add_controller_in_its_heading(self):
         """Controllers (the owner, 8 Dec 2026: "Add Controllers looks ass"): one list of the controllers, each with its note
         and a ⋮ where it can be removed, Add controller… in the heading line, the invites not used yet under Invites with
@@ -22687,7 +22736,7 @@ class TestRecovery(Base):
                          {"id": "control-places:quince", "ok": False,
                           "text": "quince, the control node, is on the VPN of sorbet only: when sorbet is unreachable, desktops, "
                                   "devices and people's browsers lose the control page.",
-                          "fix": "Give quince the `mesh` app instead of `vpn-client`, so it is on the VPN of sorbet-b too."})
+                          "fix": "Give quince the `mesh` app instead of `vpn-client`, so it is on the VPN of sorbet-b too.", "do": []})
         mesh = dict(quince, node={"vpn_ip": "10.8.0.9", "modules": ["mesh", "reverse-proxy", "control"]})
         _rep, checks = self.report(self.network(quince=mesh, **{"sorbet-b": second}))
         self.assertIs(checks["control-places:quince"]["ok"], True)
@@ -23246,7 +23295,7 @@ class TestRecovery(Base):
         oks = [c["ok"] for c in rep["checks"]]
         self.assertEqual(oks, sorted(oks, key=lambda o: {False: 0, None: 1, True: 2}[o]))      # gaps first
         self.assertIs(checks["copy"]["ok"], False)                  # never made
-        self.assertIn('"Download network backup" on the Backups page or in Kiwi Server', checks["copy"]["fix"])     # buttons, no command
+        self.assertEqual([d["do"] for d in checks["copy"]["do"]], ["backup-now", "backup-file"])     # buttons, no command
         self.assertIs(checks["data:quince"]["ok"], False)           # data, no backup
         self.assertIn("vault", checks["data:quince"]["text"])
         self.assertIs(checks["data:lychee"]["ok"], False)           # the ring keys are data too
@@ -23254,7 +23303,7 @@ class TestRecovery(Base):
         self.assertNotIn("data:sorbet", checks)                     # tor's state is made anew; the VPN state the fleet keeps
         self.assertIs(checks["keys"]["ok"], False)                  # no store, no recovery key
         self.assertIsNone(checks["recovery-key"]["ok"])
-        self.assertTrue(all(set(c) == {"id", "ok", "text", "fix"} for c in rep["checks"]))
+        self.assertTrue(all(set(c) == {"id", "ok", "text", "fix", "do"} for c in rep["checks"]))
 
     def test_the_copy_is_noted_where_and_when_backup_stored_it(self):
         f = self.network()
@@ -23313,7 +23362,7 @@ class TestRecovery(Base):
         _r, checks = self.report(f, looked(last=1, age=40 * 3600, held="", copies=[]), now=now)
         self.assertIs(checks["data:papaya"]["ok"], False)
         self.assertIn("40 hours old", checks["data:papaya"]["text"])
-        self.assertIn('"Back up now" on the Backups page', checks["data:papaya"]["fix"])
+        self.assertEqual(checks["data:papaya"]["do"], [{"label": "Back up now", "do": "backup-now:papaya"}])
         _r, checks = self.report(f, looked(last=0, age=None, held="", copies=[]), now=now)
         self.assertIs(checks["data:papaya"]["ok"], False)
         _r, checks = self.report(f, {"hosts": [{"host": "papaya", "ok": False, "facts": {}}]}, now=now)
@@ -23367,7 +23416,7 @@ class TestRecovery(Base):
             cli.change_state(f, lambda st: st["applied"].update(papaya=int(now - 20 * 86400)))
             _r, checks = self.report(f, looked(), now=now)
             self.assertIs(checks["restore:papaya"]["ok"], False)                 # applied 20 days ago, never tested: a gap
-            self.assertIn("Apply papaya", checks["restore:papaya"]["fix"])
+            self.assertEqual(checks["restore:papaya"]["do"], [{"label": "Apply", "do": "apply:papaya"}])
             _r, checks = self.report(f, looked(test("vault", True, 3 * 86400)), now=now)
             c = checks["restore:papaya"]
             self.assertIs(c["ok"], True, c["text"])
@@ -23390,7 +23439,7 @@ class TestRecovery(Base):
             self.assertIs(c["ok"], False)
             self.assertEqual(c["text"], "papaya: restore of cloud last tested 2 days ago, failed: its database dump is not whole. "
                                         "The last test of paste failed too.")
-            self.assertIn("Back up now", c["fix"])
+            self.assertIn("backup-now:papaya", [d["do"] for d in c["do"]])
             self.assertNotIn("kiwi-server", c["fix"] + c["text"])               # buttons, never a command
             _r, checks = self.report(f, looked(test("vault", True, 86400, read=True, dump=False)), now=now)
             self.assertIn("read without writing them", checks["restore:papaya"]["text"])
@@ -23400,7 +23449,7 @@ class TestRecovery(Base):
             # set, and the machine not applied since: its timer is not there yet
             _r, checks = self.report(f, looked(on=False), now=now)
             self.assertIsNone(checks["restore:papaya"]["ok"])
-            self.assertIn("Apply papaya", checks["restore:papaya"]["fix"])
+            self.assertEqual(checks["restore:papaya"]["do"], [{"label": "Apply", "do": "apply:papaya"}])
             # a part it could not test (no room for its database part): a question mark, not a gap
             _r, checks = self.report(f, looked(test("vault", True, 86400),
                                                test("vault", False, 3600, "no room in /var/tmp to restore its database part",
@@ -23424,7 +23473,7 @@ class TestRecovery(Base):
         _r, checks = self.report(f)
         self.assertIs(checks["unlock:papaya"]["ok"], False)
         self.assertIn("If lychee is lost, papaya waits for unlock", checks["unlock:papaya"]["text"])
-        self.assertIn("Until then: Unlock disk on its page", checks["unlock:papaya"]["fix"])
+        self.assertIn("run:unlock:papaya", [d["do"] for d in checks["unlock:papaya"]["do"]])
         node = {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
         f = self.network(quince={"network": {"address": "192.168.2.31/24"}, "role": "node",
                                  "node": dict(node, modules=["vpn-client", "reverse-proxy", "tang"], tang={"rings": {"attic": 7501}})},
@@ -23514,7 +23563,7 @@ class TestRecovery(Base):
         cli.record_applied(f, "sorbet")
         _r, checks = self.report(f)
         self.assertIs(checks["master-vpn:sorbet"]["ok"], False)
-        self.assertIn("Apply sorbet once, on its page", checks["master-vpn:sorbet"]["fix"])
+        self.assertEqual(checks["master-vpn:sorbet"]["do"], [{"label": "Apply", "do": "apply:sorbet"}])
         write(f.resolve_path("secrets/wg-easy/sorbet.json"), '{"server": {"privateKey": "K"}}')
         rep, checks = self.report(f)
         self.assertIs(checks["master-vpn:sorbet"]["ok"], True)

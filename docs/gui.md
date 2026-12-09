@@ -26,7 +26,7 @@ machines), and a padlock opens and closes the secret store (the encrypted file
 that holds the network's secrets).
 
 **The +** beside the network's name opens one menu of what to add, the same as
-the control page's: *Smartphone or PC* (*Add a phone or computer*), *Machine*
+the control page's: *Smartphone or PC* (*Add smartphone or PC*), *Machine*
 (*Add machine*), *App* (which machine, then the apps in its Settings), *Account*,
 *Linked network* and *Controller* (*Add controller*). Each opens the flow its
 area has.
@@ -48,6 +48,14 @@ has it: a machine or one of its tabs, an area, an app on a machine, a service
 to open, a setting (it leads to the section that holds it), or something to do
 ("update network", "reboot papaya", "back up lime", "add device"). Enter
 takes the first; a click any of them.
+
+## One definition of each place
+
+Kiwi Server is the reference: the control page draws each place from the same definition
+(`kiwiserver.ui`), with the same groups, rows, buttons, words and icons (Papirus). What is
+added to a place appears in both. Settings, Access rules and Linked networks are forms
+saved with one *Save*. `KIWI_UI=classic` draws the places with Kiwi Server's former code
+for a while, to compare.
 
 ## A new network
 
@@ -203,7 +211,7 @@ same as on the control page:
 | Area | What it holds |
 |---|---|
 | Services | every machine's services, each opened with a click; onion addresses; *Logins…* |
-| Devices | *Add a phone or computer…*; the devices (phones and laptops) on your VPN, each with a ⋮: *Show QR code*, *Change to split tunnel…* or *Change to full tunnel…*, *Remove…*; *Desktops*: the state of each, and in its ⋮ *Update OS*, *Apply profile*, *Enrolment code…* and *Remove…*; *Add desktop*; *This controller* |
+| Devices | *Add smartphone or PC…*; the devices (phones and laptops) on your VPN, each with a ⋮: *Show QR code*, *Change to split tunnel…* or *Change to full tunnel…*, *Remove…*; *Desktops*: the state of each, and in its ⋮ *Update OS*, *Apply profile*, *Enrolment code…* and *Remove…*; *Add desktop*; *This controller* |
 | Accounts | the accounts of the people who use the network's services |
 | Access rules | which group of devices and which linked network may reach what: each with what it reaches now, opening to its switches |
 | Linked networks | other networks linked to this one, and what each side opens |
@@ -275,12 +283,12 @@ control node last heard of it: Reporting or Away, its operating system, its VPN,
 its updates. A desktop's ⋮ holds what one can do with it: *Update OS* and
 *Apply profile* (jobs its machine agent takes within a minute), *Enrolment code…* (a new
 one-time code that Kiwi Agent on it takes to enrol) and *Remove…*. *Add desktop* opens
-*Add a phone or computer* at *PC or laptop*. The code, the jobs and the reports go through
+*Add smartphone or PC* at *PC or laptop*. The code, the jobs and the reports go through
 the control node: without one, the desktops are listed by name.
 
-*Add a phone or computer…* (on *Devices*, and in the menu's search) asks what the new thing
+*Add smartphone or PC…* (on *Devices*, and in the menu's search) asks what the new thing
 is, then only what that kind needs, as the control page does
-([control.md](control.md#add-a-phone-or-computer)):
+([control.md](control.md#add-smartphone-or-pc)):
 
 - *Smartphone*: a name, a *Group* (each with what it may reach) and *Controller* (it may
   manage the network). With it, the control node makes the phone's one QR code

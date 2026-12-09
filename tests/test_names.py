@@ -417,6 +417,18 @@ class TestNames(unittest.TestCase):
         self.assertEqual(self.raised(controlmod.Control.set_device_split, node, "annas-phone", True), "no-such-device")
         self.assertEqual(self.raised(controlmod.Control.remove_device, node, "annas-phone"), "no-such-device")
 
+    def test_cannot_netboot(self):
+        """A reinstall over the network asked for while it cannot be (GET's cant_why), or while one is being made."""
+        node = types.SimpleNamespace(netboot_state=lambda name: {"can": False, "cant_why": "no netboot node"}, jobs=lambda n: [])
+        self.assertEqual(self.raised(controlmod.Control.netboot_request, node, "fig", "phone"), "cannot-netboot")
+        busy = {"action": "netboot", "hosts": ["fig"], "state": "running", "id": "j1"}
+        node = types.SimpleNamespace(netboot_state=lambda name: {"can": True, "cant_why": None}, jobs=lambda n: [busy])
+        self.assertEqual(self.raised(controlmod.Control.netboot_request, node, "fig", "phone"), "cannot-netboot")
+
+    def test_nothing_waits(self):
+        node = types.SimpleNamespace(netboot_state=lambda name: {"state": "none"})
+        self.assertEqual(self.raised(controlmod.Control.netboot_cancel, node, "fig", "phone"), "nothing-waits")
+
     # ---- notes: an outcome the app acts on ----------------------------------------------------
 
     def test_source_unchanged(self):

@@ -1041,6 +1041,37 @@ def grow(host, tgt, key=None):
     return bool(grown)
 
 
+# CoreOS: the network in the initramfs, which only an install with a Tang binding asked for (its Ignition kargs): bound
+# later, the disk waited for its LUKS password at every boot, its Tang servers never reached (the lab's power cut,
+# 9 Dec 2026). stdin: the kargs, a line each (coreos._unlock_kargs). An ip= the machine has already stays as it is.
+# stdout: "updated" when kargs were added (they hold from the next boot on).
+BOOT_NETWORK_COREOS = r'''
+set -e
+cur=" $(rpm-ostree kargs 2>/dev/null) "
+add=()
+while IFS= read -r k; do
+    [ -n "$k" ] || continue
+    case $k in ip=*) case $cur in *" ip="*) continue ;; esac ;; esac
+    case $cur in *" $k "*) continue ;; esac
+    add+=("--append-if-missing=$k")
+done
+if [ ${#add[@]} -gt 0 ]; then
+    rpm-ostree kargs "${add[@]}" >/dev/null
+    # written now, not at the next clean shutdown: rpm-ostree stages the change, and a power cut threw it away (the
+    # lab, 9 Dec 2026: the disk waited for its password again)
+    ostree admin finalize-staged >/dev/null 2>&1 || true
+    echo updated
+fi
+'''
+
+
+def boot_network_kargs(host):
+    """The kargs that bring up the network in a CoreOS machine's initramfs, as its install would have them (the same
+    static address its settings give it, or DHCP)."""
+    from .targets import coreos as coreos_t
+    return coreos_t._unlock_kargs(host, [True])
+
+
 def bind(host, tgt, servers, force=False):
     """Bind the disk to the host's rings; what is already right stays as it is. `force`: bound
     again even so, to the rings' keys as they are now (a ring's keys were rotated)."""
@@ -1055,6 +1086,8 @@ def bind(host, tgt, servers, force=False):
     if not coreos and b"updated" in remote.run(tgt, PREPARE_DEBIAN, (_ip_setting(host) + "\n" + iface + "\n").encode()):
         util.say("%s: the initramfs now brings up the network at boot" % host.name)
     changed = _rebind(host, tgt, key, wanted_tree, force=force)
+    if coreos and b"updated" in remote.run(tgt, BOOT_NETWORK_COREOS, ("\n".join(boot_network_kargs(host)) + "\n").encode()):
+        util.say("%s: its boot brings up the network for its Tang servers from the next boot on" % host.name)
     if not coreos and b"removed" in remote.run(tgt, REMOVE_KEY_ONLY):
         util.say("%s: its disk unlocks automatically again: it reboots for updates in its maintenance window again" % host.name)
     if host.target == "armbian":        # the encrypted volume to the size of its disk, once

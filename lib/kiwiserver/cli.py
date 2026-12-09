@@ -4273,6 +4273,16 @@ SELF_APPLY = ("if systemctl is-active -q kiwi-self-apply.service 2>/dev/null; th
               "systemctl reset-failed kiwi-self-apply 2>/dev/null; systemd-run --collect --unit=kiwi-self-apply bash -c %s")
 
 
+def self_apply(update=False, role=None):
+    """What the control node's own machine runs to apply itself (SELF_APPLY). At its end, however it
+    ended, its agent reports at once, as after any other apply (machineagent.after_apply): the page
+    showed the report from before it, restarts that no longer waited among it (9 Dec 2026, the lab)."""
+    body = ("{ " + (role or run_role()) + "; }" + (" && { " + UPDATE_OWN_GUARDED + "\n}" if update else "")
+            + " && { [ ! -x %s ] || %s; }" % (startermod.DONE, startermod.DONE))
+    return SELF_APPLY % shlex.quote("%s; rc=$?; systemctl start --no-block %s.service 2>/dev/null; exit $rc"
+                                    % (body, agentmod.UNIT))
+
+
 def cmd_apply(args):
     """Re-render a host and run the role script on it: settings changed, a
     certificate renewed, a module added — without a reinstall."""
@@ -4363,9 +4373,7 @@ def cmd_apply(args):
                 # a machine the starter stick installed takes away what the starter needed, when the role is in
                 # asked a second time while it still applies itself (a second "Set it up"): that is no error,
                 # the first one goes on (20 Nov 2026: "Unit kiwi-self-apply.service was already loaded")
-                out = remote.run(tgt, SELF_APPLY % shlex.quote(
-                    "{ " + run_role() + "; }" + (" && { " + UPDATE_OWN_GUARDED + "\n}" if update else "")
-                    + " && { [ ! -x %s ] || %s; }" % (startermod.DONE, startermod.DONE))).decode(errors="replace")
+                out = remote.run(tgt, self_apply(update)).decode(errors="replace")
                 if "kiwi-self-apply: running" in out:
                     util.say("%s: it is applying itself already: nothing started a second time; on the machine: "
                              "journalctl -u kiwi-self-apply -f" % h.name)

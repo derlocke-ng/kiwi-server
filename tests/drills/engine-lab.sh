@@ -12,7 +12,8 @@
 #   engine-lab.sh state               what each machine runs: its pieces, what failed, its agent's last words
 #   engine-lab.sh desk-media NAME DEST  a desktop's install media made on its page (Make them, Fetch), to DEST on the VM host
 #   engine-lab.sh check2 [ADDRESS]    step 2's second check: the control node stopped, a machine (deb2) restarted: its
-#                                     parts and its mesh come back by themselves (passed 8 Dec 2026 in 144 s)
+#                                     parts and its mesh come back by themselves (passed 8 Dec 2026 in 144 s; counted
+#                                     only on its new boot)
 #
 # The network (made by hand on 7 Dec 2026, see notes at the end): gate 192.168.122.250 (master), ctl
 # 10.79.0.20 (control node), deb2 10.79.0.21 (a node with a web part); all Debian 13 cloud images taken
@@ -137,18 +138,27 @@ PY
       cat "$file"; } > "$L/walk.py"
     on "$CTL" 'cat > /tmp/walk.py && sudo podman cp /tmp/walk.py kn-control:/tmp/walk.py; rm -f /tmp/walk.py' < "$L/walk.py"
     rm -f "$L/walk.py"
-    printf '%s\n' "${LAB_CONTROL_PASSWORD:-kiwilab-control1}" | on "$CTL" "sudo podman exec -i kn-control python3 /tmp/walk.py $(printf "%q " "$@")" ;;
+    # no arguments: none (printf %q of nothing is '', one empty argument: words.py then read only Home)
+    args=""; [ $# -gt 0 ] && args=$(printf "%q " "$@")
+    printf '%s\n' "${LAB_CONTROL_PASSWORD:-kiwilab-control1}" | on "$CTL" "sudo podman exec -i kn-control python3 /tmp/walk.py $args" ;;
 check2)
     m=${2:-10.79.0.21}
     say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
     parts() { on "$m" 'sudo podman ps --format "{{.Names}}" | grep "^kn-" | sort | tr "\n" " "' 2>/dev/null; }
     say "control node: $(on "$CTL" 'sudo systemctl stop kn-control; systemctl is-active kn-control')"
-    before=$(parts); say "$m before: $before"
+    # its boot's id: the parts are counted only once it really started again (8 Dec 2026: the reboot took longer
+    # than the first wait, the parts were counted on the old boot and the check passed before the machine went down)
+    boot() { on "$m" 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null; }
+    b0=$(boot); before=$(parts); say "$m before: $before"
     on "$m" 'sudo systemctl reboot' >/dev/null 2>&1 || true
-    sleep 20; t0=$SECONDS; now=""
-    while [ $((SECONDS - t0)) -lt 300 ]; do now=$(parts); [ -n "$before" ] && [ "$now" = "$before" ] && break; sleep 10; done
-    say "$m after its restart ($((SECONDS - t0 + 20)) s): $now"
-    [ "$now" = "$before" ] && say "pass: every part is back" || say "FAIL: not every part is back"
+    t0=$SECONDS; now=""; b=$b0
+    while [ $((SECONDS - t0)) -lt 420 ]; do
+        b=$(boot)
+        if [ -n "$b" ] && [ "$b" != "$b0" ]; then now=$(parts); [ -n "$before" ] && [ "$now" = "$before" ] && break; fi
+        sleep 10
+    done
+    say "$m after its restart ($((SECONDS - t0)) s, $([ -n "$b" ] && [ "$b" != "$b0" ] && echo "started again" || echo "NOT started again")): $now"
+    [ -n "$b" ] && [ "$b" != "$b0" ] && [ "$now" = "$before" ] && say "pass: every part is back" || say "FAIL: not every part is back"
     say "control node: $(on "$CTL" 'sudo systemctl start kn-control; sleep 15; systemctl is-active kn-control')" ;;
 state)
     for a in $MACHINES; do

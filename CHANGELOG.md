@@ -61,6 +61,13 @@
   desktop's ⋮ sit at the bar's right end. Pages change without a flash where the browser can (view transitions),
   the menu keeps where it was scrolled to, and a long page no longer shifts the content sideways. Without JavaScript
   every part works as a plain page.
+- **No held restarts after an apply**: a machine's page named restarts "in its maintenance window" from its report
+  of before an apply, which had restarted them (the lab, 9 Dec 2026: ctl after it applied itself, a part it no
+  longer had among them). A report older than the machine's last apply says nothing of held restarts any more, and
+  the control node's own machine reports at once when it has applied itself, as other machines already do.
+
+## 2.339.0 — one Add for phones and computers; one word per thing; Apply only when something waits; reinstall over the network
+
 - **Reinstall over the network** (`kiwi-server netboot`, docs/design/local-first.md, 2): the `netboot` app of a
   node (kiwi-modules) installs a machine of its site at its next network boot (PXE), with the installer its
   install media carry, made by the same functions: Fedora CoreOS's live PXE system with the options of `iso

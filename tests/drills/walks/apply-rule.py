@@ -11,7 +11,8 @@ print("Home:", st, "primary Apply buttons: %d" % len(re.findall(r'<button class=
 for n in names:
     st, h, body = ask("/hosts/" + n, None, cookie)
     primary = len(re.findall(r'<button class="primary">Apply</button>', body))
-    again = len(re.findall(r"<button>Apply again</button>", body))
+    # a plain button before 8 Dec 2026 (#576); since then an entry of the machine's ⋮ menu
+    again = len(re.findall(r"<button>Apply again</button>|<b>Apply again…</b>", body))
     t = text(body)
     i = t.find("Nothing is waiting")
     why = t[i:i + 60] if i >= 0 else ""

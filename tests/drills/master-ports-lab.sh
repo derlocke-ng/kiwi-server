@@ -20,6 +20,7 @@ trap 'kc enroll /fleet/fleet.yaml "$name" --remove --master "$master" >/dev/null
 kc enroll /fleet/fleet.yaml "$name" --group "$group" --split --master "$master" 2>&1 | grep -v -i -e privatekey -e presharedkey | tail -n 2
 read -r -d '' check <<SH || true
 sed '/^DNS/d' > /etc/wireguard/p.conf; chmod 600 /etc/wireguard/p.conf
+grep -q '^\[Peer\]' /etc/wireguard/p.conf || { echo "no WireGuard config came"; exit 1; }
 wg-quick up p >/dev/null 2>&1 || { echo "wg-quick failed"; exit 1; }
 sleep 2; M=$vip
 r() { if "\$@" >/dev/null 2>&1; then echo -n "ok "; else echo -n "-- "; fi; }
@@ -30,6 +31,8 @@ for p in 8081 51821 443 80; do echo -n "\$p:"; r nc -z -w4 \$M \$p; done
 echo -n "control-page:"; [ -n "\$ip" ] && r nc -z -w4 \$ip 443 || echo -n "?? "
 echo
 SH
-lab on "$ctl" "sudo podman exec kn-control cat /fleet/secrets/devices/$name.conf" \
+# the first master's config is NAME.conf, another master's NAME@MASTER.conf (8 Dec 2026: gateb's was not found,
+# and an empty config gave answers that meant nothing)
+lab on "$ctl" "sudo podman exec kn-control sh -c 'cat /fleet/secrets/devices/$name@$master.conf 2>/dev/null || cat /fleet/secrets/devices/$name.conf'" \
     | lab on "$probe" "sudo podman run --rm -i --cap-add NET_ADMIN --tmpfs /etc/wireguard:mode=0700 --entrypoint sh docker.io/weejewel/wg-easy:7 -c $(printf %q "$check")" \
     | sed "s/^/$group from $probe to $master ($vip): /"

@@ -4686,6 +4686,72 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"job": jid}
 
+    # ---- reinstall over the network (netboot.py), for Kiwi and the page: the CLI's checks, the control node's job --
+    NETBOOT_SHOWN = ("state", "until", "node", "mac", "why", "at", "job", "can", "cant_why")
+
+    def netboot_refused(e):
+        """The answer to a KiwiError of control.netboot_*: 404 no such machine, 503 the store closed, 409 not as things
+        are (the CLI's reason), 400 a wrong value."""
+        if util.named(e, "no-such-machine"):
+            return JSONResponse({"error": str(e)}, status_code=404)
+        if control.locked():
+            return JSONResponse({"error": str(e)}, status_code=503)
+        return JSONResponse({"error": str(e)}, status_code=409 if util.named(e, ("cannot-netboot", "nothing-waits")) else 400)
+
+    @app.get("/api/machines/{name}/netboot")
+    @app.get("/api/hosts/{name}/netboot")
+    def api_netboot(request: Request, name: str):
+        """A machine's reinstall over the network: {state, until, node, mac, why, at, job, can, cant_why}. `state`:
+        none, waiting (its installer is being made by `job`, or waits on the control node), held (its netboot node
+        holds it: its disk is wiped at its next network boot), fetched (it installs itself), failed (`why`). `until`
+        (how long it waits) and `at`: seconds since 1970. `can`: a reinstall can be asked for as things are, else
+        `cant_why`, the CLI's reason. Only reads."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        try:
+            st = control.netboot_state(name)
+        except KiwiError as e:
+            return netboot_refused(e)
+        return JSONResponse({k: st.get(k) for k in NETBOOT_SHOWN}, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/machines/{name}/netboot")
+    @app.post("/api/hosts/{name}/netboot")
+    async def api_netboot_start(request: Request, name: str):
+        """{restart, hours} -> {job}: reinstall it over the network, as `kiwi-server netboot NETWORK NAME --yes`:
+        its installer is made here and waits for its netboot node; its disk is wiped at its next network boot.
+        `restart: true` restarts it once the netboot node holds the installer; `hours` (more than 0, at most 24,
+        24 when left out): how long it waits. In the audit log under the controller asking. 409 with the CLI's reason
+        when it cannot be (GET says `cant_why`), or while its installer is being made already."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        raw = (await request.body()).strip()
+        try:
+            body = json.loads(raw) if raw else {}
+        except ValueError:
+            body = None
+        if (not isinstance(body, dict) or set(body) - {"restart", "hours"} or not isinstance(body.get("restart", False), bool)
+                or isinstance(body.get("hours"), bool)):
+            return JSONResponse({"error": "a JSON object: {restart: true or false, hours}"}, status_code=400)
+        try:
+            jid = await run_in_threadpool(control.netboot_request, name, who, body.get("restart", False), body.get("hours"))
+        except KiwiError as e:
+            return netboot_refused(e)
+        return {"job": jid}
+
+    @app.delete("/api/machines/{name}/netboot")
+    @app.delete("/api/hosts/{name}/netboot")
+    def api_netboot_cancel(request: Request, name: str):
+        """It waits for no reinstall: {job}, the job that tells its netboot node to drop the installer and takes a
+        one-time network boot back, in the audit log under the controller asking. 409 when nothing waits."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        try:
+            return {"job": control.netboot_cancel(name, who)}
+        except KiwiError as e:
+            return netboot_refused(e)
+
     @app.post("/hosts/{name}/script")
     async def host_script(request: Request, name: str):
         """The role script, as plain text: like "Show password", in the audit by name only. A POST:
@@ -5033,7 +5099,8 @@ def make_app(control: Control):
         if not j:
             return RedirectResponse("/activity", status_code=303)
         what = " ".join(j["hosts"]) or "all machines"
-        title = "%s %s" % (VERB.get(j["action"], j["action"]), what if j["action"] in ("status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "start-new", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now") else "")
+        said = "netboot-cancel" if j["action"] == "netboot" and j.get("module") == "cancel" else j["action"]
+        title = "%s %s" % (VERB.get(said, said), what if j["action"] in ("status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "start-new", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "netboot") else "")
         say = {"waiting": "Waiting for another job to finish…", "running": "Working… this can take a few minutes.",
                "ok": "Done.", "failed": "That did not work. The lines below say why."}
         if j["action"] == "plan":
@@ -5346,11 +5413,14 @@ def make_app(control: Control):
         # (`moved`), as the Machines page works them out (machtable.where)
         at = {m["name"]: m for m in placed([])[0]}
         busy = control.building()
+        nb = control.netboot_states()       # a reinstall over the network under way: its state (none: left out)
         out["hosts"] = [dict({k: v for k, v in h.items() if k not in ("dir", "iso")},
                              where=str((at.get(h.get("name")) or {}).get("site") or h.get("site") or "home"),
                              moved=bool((at.get(h.get("name")) or {}).get("moved")),
                              media={k: v for k, v in control.media_state(h.get("name") or "", building=busy).items()
-                                    if k in ("state", "size")})
+                                    if k in ("state", "size")},
+                             **({"netboot": {k: nb[h["name"]][k] for k in ("state", "until", "node", "why", "job")}}
+                                if h.get("name") in nb else {}))
                         for h in info.get("hosts") or []]
         if "module_sources" in out:
             out["module_sources"] = [{k: v for k, v in x.items() if k != "path"} for x in out["module_sources"] or []]

@@ -158,7 +158,7 @@ describe() {    # every disk, for a message: name, size, model, and why it is le
     while IFS='|' read -r name _type rm ro tran size model; do
         model=$(printf '%b' "$model")
         why=
-        if [ "$name" = "$live" ]; then why="the stick this started from"
+        if [ "$name" = "$live" ]; then why="the starter stick this started from"
         elif [ "$tran" = usb ]; then why="USB, left alone"
         elif [ "$rm" = 1 ]; then why="removable, left alone"
         elif [ "$ro" = 1 ]; then why="read-only"
@@ -222,7 +222,7 @@ choose_encryption() {   # the disk is encrypted, or the person typed PLAIN (or p
     why=$(cannot_encrypt)
     [ -n "$why" ] || return 0
     lines=("kiwi: this machine's disk cannot be encrypted: $why." \
-           "Encrypted is how Kiwi installs. Switch the TPM on and start the machine again from the stick," \
+           "Encrypted is how Kiwi installs. Switch the TPM on and start the machine again from the starter stick," \
            "or type PLAIN and press Enter to install WITHOUT encryption: everything on this disk could then be read by whoever takes it.")
     mkdir -p "$PAGE_DIR"
     rm -f "$PAGE_DIR/yes"
@@ -315,7 +315,7 @@ fail() {
     # (the stick holds no secret: the lines are safe to show)
     [ -n "${PAGE_DIR:-}" ] && journalctl -u kiwi-starter-install -n 30 --no-pager -o cat > "$PAGE_DIR/details.tmp" 2>/dev/null \
         && mv -f "$PAGE_DIR/details.tmp" "$PAGE_DIR/details"
-    show "kiwi: the install stopped: $*" "Nothing was restarted. Look at the machine's disks, then start it again from the stick."
+    show "kiwi: the install stopped: $*" "Nothing was restarted. Look at the machine's disks, then start it again from the starter stick."
     keep_saying "kiwi: the install stopped: $*"
 }
 
@@ -373,17 +373,17 @@ main() {
         install)
             echo installing > "$PAGE_DIR/state"
             install_to "$disks" || return 1
-            show "kiwi: installed: take the stick out" "The installed system starts now." \
+            show "kiwi: installed: take the starter stick out" "The installed system starts now." \
                 "Installing. This page changes when the machine has started again."
             sleep 5
-            start_installed "$disks" || fail "installed, but the installed system did not start: take the stick out and restart the machine"
+            start_installed "$disks" || fail "installed, but the installed system did not start: take the starter stick out and reboot the machine"
             ;;
         installed)
-            show "kiwi: this machine is installed already: take the stick out" "The installed system on ${disks#/dev/} starts now."
+            show "kiwi: this machine is installed already: take the starter stick out" "The installed system on ${disks#/dev/} starts now."
             sleep 5
             start_installed "$disks" || {
-                show "kiwi: this machine is installed already: take the stick out" "Then restart the machine."
-                keep_saying "kiwi: this machine is installed already: take the stick out, then restart the machine"
+                show "kiwi: this machine is installed already: take the starter stick out" "Then reboot the machine."
+                keep_saying "kiwi: this machine is installed already: take the starter stick out, then reboot the machine"
             }
             ;;
         several)
@@ -400,10 +400,10 @@ main() {
             echo installing > "$PAGE_DIR/state"
             show "kiwi: ${chosen#/dev/} chosen: erasing it and installing." "Installing. This page changes when the machine has started again."
             install_to "$chosen" || return 1
-            show "kiwi: installed: take the stick out" "The installed system starts now." \
+            show "kiwi: installed: take the starter stick out" "The installed system starts now." \
                 "Installing. This page changes when the machine has started again."
             sleep 5
-            start_installed "$chosen" || fail "installed, but the installed system did not start: take the stick out and restart the machine"
+            start_installed "$chosen" || fail "installed, but the installed system did not start: take the starter stick out and reboot the machine"
             ;;
         small)
             mapfile -t lines < <(describe)
@@ -552,6 +552,9 @@ SCREEN_SH = r"""#!/bin/bash
 # Kiwi Server starter: the address, the setup code and a QR code of the address on the
 # screen (/etc/issue.d and every console). Written again when the address changes or the
 # control container starts anew: the code is read from the log of its current start only.
+# The QR code carries the page certificate's whole SHA-256 after a # (https://ADDR/#fp=<43 characters
+# base64url>, a QR code of version 4: 19 lines): a browser never sends it anywhere, and the Kiwi app
+# trusts exactly that certificate.
 set -u
 ISSUE=@ISSUE@
 UNIT=kn-control.service
@@ -572,16 +575,22 @@ setup_code() {      # from this start of the container only: a code of an earlie
         sed -n 's/.*Its setup code: \([0-9a-f]\{4\}-[0-9a-f]\{4\}\).*/\1/p' | tail -n1
 }
 
-fingerprint() {     # the page's certificate of this start, as a browser shows it (the first 8 pairs)
+fingerprint() {     # the page's certificate of this start: its SHA-256, all 32 pairs, as the control image said it
     local id
     id=$(systemctl show -p InvocationID --value "$UNIT" 2>/dev/null)
     [ -n "$id" ] || return 0
     journalctl -q -o cat "_SYSTEMD_INVOCATION_ID=$id" 2>/dev/null |
-        sed -n "s/.*Its page's certificate: \([0-9A-F:]*\).*/\1/p" | tail -n1 | cut -d: -f1-8
+        sed -n "s/.*Its page's certificate: \([0-9A-F:]*\).*/\1/p" | tail -n1
 }
 
 qr() {  # the control image has kiwi-server's QR encoder; text blocks for a terminal
     podman exec kn-control python3 -c 'import sys; from kiwiserver import qr; print(qr.text_blocks(sys.argv[1]))' "$1" 2>/dev/null
+}
+
+b64url() {  # 64 hex digits -> the 32 bytes in base64url without padding (RFC 4648, section 5): 43 characters
+    local h=$1 esc=
+    while [ -n "$h" ]; do esc+="\\x${h:0:2}"; h=${h:2}; done
+    printf '%b' "$esc" | base64 -w0 | tr '/+' '_-' | tr -d '='
 }
 
 last=
@@ -589,33 +598,41 @@ while :; do
     id=$(systemctl show -p InvocationID --value "$UNIT" 2>/dev/null)
     addr=$(address)
     code=$(setup_code)
-    fp=$(fingerprint)
-    state="$id|$addr|$code|$fp"
+    whole=$(fingerprint)
+    fp=$(printf '%s' "$whole" | cut -d: -f1-8)                  # as a browser shows it: the first 8 pairs
+    hex=$(printf '%s' "$whole" | tr -d : | tr 'A-F' 'a-f')     # all of it, for the QR code
+    state="$id|$addr|$code|$whole"
     if [ "$state" != "$last" ]; then
-        lines=("Kiwi Server")
-        if [ -z "$addr" ]; then
-            lines+=("This machine waits for an address from the router: is the network cable in?")
-        else
-            lines+=("Open https://kiwi.local or https://$addr" "on a phone or computer in this home network.")
-            [ -n "$fp" ] && lines+=("The browser warns once: this machine made its own certificate." \
-                                    "It is the right one when it begins $fp")
+        block=
+        if [ -n "$addr" ] && [ -n "$code" ]; then
+            url="https://$addr/"
+            [ ${#hex} -eq 64 ] && url="https://$addr/#fp=$(b64url "$hex")"
+            block=$(qr "$url") || block=
+            [ -n "$block" ] || state=      # the container is not there yet: try again
         fi
+        # a console of 24 lines (serial, VGA text) shows only the last ones: what the person needs comes
+        # after the QR code, right above the login prompt, every line under 80 characters; what may
+        # scroll away comes first
+        lines=("Kiwi Server")
         if cryptsetup status root >/dev/null 2>&1; then
-            lines+=("This machine's disk is encrypted. Its TPM opens it until a network takes it in.")
+            lines+=("This machine's disk is encrypted. Its TPM opens it until a network adopts it.")
         else
             lines+=("This machine's disk is NOT encrypted: whoever takes the disk can read it.")
         fi
+        [ -n "$block" ] && mapfile -t qrl <<< "$block" && lines+=("${qrl[@]}")
+        if [ -z "$addr" ]; then
+            lines+=("This machine waits for an address from the router: is the network cable in?")
+        elif [ -n "$block" ]; then
+            lines+=("Scan with the Kiwi app, or open https://kiwi.local or https://$addr")
+        else
+            lines+=("Open https://kiwi.local or https://$addr" "on a phone or computer in this home network.")
+        fi
+        [ -n "$addr" ] && [ -n "$fp" ] && lines+=("The browser warns once: the SHA-256 fingerprint begins $fp")
         if [ -n "$code" ]; then
             lines+=("Setup code: $code")
         elif ! systemctl is-active -q "$UNIT"; then
             lines+=("The page is starting (the first start fetches it, a few minutes).")
         fi
-        block=
-        if [ -n "$addr" ] && [ -n "$code" ]; then
-            block=$(qr "https://$addr/") || block=
-            [ -n "$block" ] || state=      # the container is not there yet: try again
-        fi
-        [ -n "$block" ] && mapfile -t qrl <<< "$block" && lines+=("${qrl[@]}")
         show "${lines[@]}"
         last=$state
     fi
@@ -660,7 +677,7 @@ if [ "$joined" = joined ]; then
         rm -rf @FLEET_DIR@
     fi
 elif ! grep -q '^# kiwi-server stack' "$q" 2>/dev/null; then
-    echo "kiwi-starter-done: the stack has not taken over the control part: nothing is taken away" >&2
+    echo "kiwi-starter-done: the Compose project has not taken over the control app: nothing is taken away" >&2
     exit 1
 fi
 systemctl disable --now kiwi-starter-screen.service kiwi-starter-port80.service 2>/dev/null

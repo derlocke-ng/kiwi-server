@@ -5,6 +5,40 @@ run included. Compared command by command and setting by setting, first on 14 No
 at kiwi-server 2.80.2. The first section is the state today; the sections after it are the
 review as it grew.
 
+## One definition (9 December 2026, branch shared-ui)
+
+Every place is said once in `lib/kiwiserver/ui.py` and drawn by both: Kiwi Server (`ui_draw`) and the page
+(`uihtml.draw`); `tests/test_ui.py` checks that every button of a place has a way on each side. The page's
+default is the shared look (`?look=classic` / `KIWI_UI=classic`: its former templates). Gaps closed on the way:
+Kiwi Server gained the page's Desktop login and expired invite codes in Accounts, Initial access for a new group
+and the devices in no group in Access rules; the page gained Kiwi Server's Shared here (editable) in Linked
+networks and one Save for the access rules and the onion services together.
+
+| Who lacks it | What | Where it is |
+|---|---|---|
+| The page | Linking a network from its fleet file on this computer | Kiwi Server (the page takes a pasted link file) |
+| The page | A desktop's page from the model | still the page's own template (`/desktops/NAME`) |
+
+## Header bar (8 December 2026, branch app-bar)
+
+The page has the app's content header bar: back (the app's `go-previous`, to Machines from a machine or a desktop)
+and Check now (`view-refresh`) on the left, the place's title and subtitle in the middle (the app's `update_header`:
+*checked …* for Home and Machines, a machine's hostname, *desktop* / *managed desktop*, *what a machine does not set
+itself*), the ⋮ on the right. Left as they are: the app's window buttons, output and log buttons (a browser has its
+own); the page's sub-pages (a machine's settings, Disks, Move, Restore, a job) have a back button to where they were
+reached from, where the app has tabs or dialogs.
+
+## Popup menus (8 December 2026, branch popup-menus)
+
+The + beside the network's name and a machine's ⋮ read one list each (`areas.ADD`, `areas.MACHINE_MENU`): the same
+entries in the same order and words on the page and in the app. Device and desktop rows have one ⋮ on both.
+
+| Who lacks it | What | Where it is |
+|---|---|---|
+| ~~The app~~ | ~~The list of controllers, each with *Remove…*~~ | done: Controllers lists them through the control node |
+| The page | *Install media* and *Inspect* under a machine's ⋮ (the page has *The role script* and the install media on the machine's page) | the app |
+| ~~The page~~ | ~~Apply over an IP address~~ | done: the card on a machine's page whose name does not resolve |
+
 ## State on 1 December 2026 (after 2.332.0; the app's restructure, built on branches, not released)
 
 The review of 1 December 2026 found the app's window with places for machines only. The app takes the page's structure, step by step, each step
@@ -154,24 +188,53 @@ Left: a module source that is a folder on this computer (`add --path`) is for th
 ## The Android app (kiwi-app, from 18 November 2026)
 
 A controller like a second computer: it joins with the invite link and reads the control node's API.
-The routes in the middle column are in the control node's code today. The right column was not
-checked again on 20 November 2026 (kiwi-app is another repository); `notes/TODO.md`, item 20,
-says the app uses status, machines, activity and the registry only.
+The routes in the middle column are in the control node's code today. The right column is what the
+kiwi-app session reported on 8 December 2026 for kiwi-app 0.1.75 to 0.1.140 ("built" there; 0.1.107 and later
+not tried on a phone yet); kiwi-app is another repository and was not read for this.
 
 | What | API | Android |
 |---|---|---|
-| Home, Machines, Services, read only | `/api/status`, `/api/machines` (2.190.0) | in work |
+| Home, Machines, Services, read only | `/api/status`, `/api/machines` (2.190.0) | built; a machine's containers and units from the facts in `/api/status` (kiwi-app 0.1.75); `where`/`moved`, `places`, `vpn_ip`, the groups' `exits` (kiwi-app 0.1.107) |
+| The Machines page's table: masters, sites, moved, desktops, counts that filter, the page's filter words; Home's card per site | `GET /api/machine-table?q=` (2.338.0) | built (kiwi-app 0.1.107) |
 | Activity | `/api/activity` | built |
+| Changes as they happen, and "someone has it" for an emergency | `/api/v1/events`, `POST /api/v1/ack` | built (kiwi-app 0.1.75) |
 | A machine's logins and passwords | `/api/hosts/{name}/logins` (a controller too: 2.194.0) | built (kiwi-app 0.1.29) |
 | The registry, for the people who use the network | `/api/registry`, `/.well-known/kiwi` (2.193.0) | built (kiwi-app 0.1.29): services, game servers, sign-up and status page, in a web view that checks certificates against the fleet's CA |
 | The CA's mark and each service's Android app | `ca_mark`, `services[].android` in the registry (2.196.0); the mark on the status page | for the app to show and use |
-| Devices: list, add (config, QR code, a split config's DNS line), remove | `/api/devices`, `DELETE /api/devices/{name}` (2.213.0) | for the app: the phone puts itself on the VPN |
-| Actions as jobs (apply, update, check, plan, backup …) and their logs | `POST /api/jobs`, `/api/jobs/{job}/log` | for the app |
-| Accounts: the lists and every button of the Accounts page | `/api/accounts` (2.213.0) | for the app |
-| Settings: every machine's and the defaults', Save and Save & apply | `/api/settings` (2.213.0) | for the app |
-| Who may reach what, and what the linked networks may reach | `/api/access`, `/api/federation` (2.213.0) | for the app |
-| Backups (save now, restore, prune, a new history) and a service's container (restart, stop, start, logs) | `POST /api/jobs` with `save`, `restore`, `prune`, `start-new`, `service` | for the app |
-| Module sources | `/api/modules` (2.213.0) | for the app |
+| Devices: the list, a device's config, what goes through it | `GET /api/devices`, `GET` and `PUT /api/devices/{name}` | built (kiwi-app 0.1.75); by the master's site and group from `rows` (kiwi-app 0.1.107) |
+| Devices: add (config, QR code, a split config's DNS line), remove | `POST /api/devices`, `DELETE /api/devices/{name}` (2.213.0) | for the app |
+| The phone's own WireGuard key: the device added with the public key the phone made | `POST /api/devices` with `public_key` (2.338.0) | built (kiwi-app 0.1.107): the private half never leaves the phone; a lost answer keeps the key for a retry |
+| Add a phone or computer: one flow (smartphone; PC: desktop, managed desktop, only its VPN), a phone's one QR code (invite + one-time VPN) | `GET`/`POST /api/add` (unreleased); the one QR code's link (docs/design/phone-vpn.md, One QR code) | for the app: reading the one QR code (start the one-time VPN, join, own place, take `NAME-join` off) and adding another phone from the app |
+| Home's *Still to set up* after the app's own first run: a button per step (VPN place, install media, install at the hoster, Set it up with the address the router gave), and a lost machine's first install again | `GET /api/steps` (unreleased); the jobs by `POST /api/jobs` | for the app |
+| Another computer: the invite link | `POST /api/invite` | built (kiwi-app 0.1.75) |
+| Actions as jobs (apply, update, check, plan, backup …) and their logs | `POST /api/jobs`, `/api/jobs/{job}/log` | built (kiwi-app 0.1.75) |
+| Accounts: the lists and every button of the Accounts page, Jabber too | `/api/accounts` (2.213.0) | built (kiwi-app 0.1.75) |
+| Settings: every machine's and the defaults', Save and Save & apply | `/api/settings` (2.213.0) | built (kiwi-app 0.1.75) |
+| Who may reach what, and what the linked networks may reach | `/api/access`, `/api/federation` (2.213.0) | built (kiwi-app 0.1.75) |
+| People's computers: the list, *Update now*, *Apply its profile*, a join code | `/api/clients`, `POST /api/orders` (update, profile), `POST /api/client/invite` | built (kiwi-app 0.1.75); by site from `where` (kiwi-app 0.1.107) |
+| A desktop's *Remove…* | `DELETE /api/desktops/{name}` (unreleased) | for the app |
+| Erase a person everywhere | `POST /api/accounts/where`, then the erase job (2.337.0) | built (kiwi-app 0.1.107): from a person's dialog |
+| Backups (save now, restore, prune, a new history) and a service's container (restart, stop, start, logs) | `POST /api/jobs` with `save`, `restore`, `prune`, `start-new`, `service` | jobs built (kiwi-app 0.1.75); *Prune now* on a machine with `backup_store`, *Save* and *Bring back* only with the backup part (kiwi-app 0.1.107) |
+| A part back to a chosen time: what a machine's backups hold | `GET /api/hosts/{name}/snapshots` (2.338.0); then `POST /api/jobs` `{action: restore, hosts, module, at}` | built (kiwi-app 0.1.107): *Bring something back* on a machine with the backup part |
+| Module sources | `/api/modules` (2.213.0) | built (kiwi-app 0.1.75) |
+| Combined keys: the phone's key of the store's kind; Keys: classic/combined; delete the store as it was before a move | `pq` in `/api/ca`, `/api/store`, `/api/store/delete-old` (2.338.0) | built (kiwi-app 0.1.113); the move itself stays the page's and the desktop app's |
+| Firmware updates on a machine | `GET /api/hosts/{name}/firmware`; `POST /api/jobs` `firmware`, `firmware-now` with `at` (2.338.1) | built (kiwi-app 0.1.115) |
+| Computers that manage the network; a lost or stolen one: Remove, Replace the keys, Replace the secrets, Leave X out, a ring's Replace | `GET`, `DELETE /api/controllers` with `rotation`; `POST /api/jobs` `rotate`, `rotate-seed`, `rotate-ring` (2.338.1) | built (kiwi-app 0.1.115, 0.1.117) |
+| Switch off; Measure the MTU on a node | `POST /api/jobs` | built (kiwi-app 0.1.117) |
+| A problem's hint and its buttons (Apply, firmware, switch with its part, Disk unlock) | `/api/status` | built (kiwi-app 0.1.119); Recovery and Backups left to the page and the desktop app |
+| Moving a machine's apps: warm standby rows with Switch, Move an app with its plan, Keep it ready | `GET /api/hosts/{name}/move`, `POST /api/hosts/{name}/keep-ready` (2.338.1); `POST /api/jobs` `move`, `move-gone`, `switch` | built (kiwi-app 0.1.120 to 0.1.140) |
+| Add machine: every kind and install method with its form's fields (node with install media, starter stick, running Debian or board, bare, board's disk image, master at netcup or elsewhere, standby master, desktop, router) | `GET`/`POST /api/machines/add`, `POST /api/machines/take-in`, `POST /api/machines/adopt`, `POST /api/routers` (unreleased) | built (kiwi-app 0.1.120 to 0.1.140): every kind and way, adopting by setup code or password, routers |
+| A login at the hosting provider for a running network, its servers listed, a master installed there | `POST /api/hosters/{provider}/login`, `GET …/login/{handle}`; then `POST /api/machines/add` and the `setup` job of its `next` (unreleased) | built (kiwi-app 0.1.120 to 0.1.140): the login and the server list |
+| Install media onto the phone: a machine's ISO or a board's disk image, a desktop's ISO, with SHA-256 and resume; make and remove them; a desktop's install settings | `GET`/`POST /api/machines/{name}/media`, `/api/desktops/{name}/media`, `?info=1`, `GET`/`PUT /api/desktops/{name}/install`; `media` in `/api/steps` and `/api/machines` (unreleased) | built (kiwi-app 0.1.120 to 0.1.140): download with resume and SHA-256, a desktop's install settings; writing a USB stick or an SD card stays with a computer |
+| The starter stick's ISO | not on the control node; the GitHub release has it | the app links the release |
+| Link a new network by its link file | `POST /api/federation/invite`, `POST /api/federation/accept` (unreleased) | built (kiwi-app 0.1.120 to 0.1.140) |
+| Remove a desktop | `DELETE /api/desktops/{name}` (unreleased) | built (kiwi-app 0.1.120 to 0.1.140) |
+| Rekey to hybrid: what it would do (who joins again, why not), then the rekey with the phone's new key | `GET /api/store` with `can`, `why`, `join_again` (unreleased); `POST /api/store/move`, `GET /api/store/move/{id}` (2.338.0) | coming |
+| A machine's History and the Audit log, with their filters | `GET /api/machines/{name}/history?show=`, `GET /api/timeline?show=` (unreleased); `/api/activity` stays | for the app |
+| Controllers: the control page's password, the SSH CA (create, sign an SSH key), Close the secret store now | `POST /api/control/password`, `GET`/`POST /api/sshca`, `POST /api/sshca/sign`, `POST /api/store/lock` (unreleased) | for the app |
+| Reinstall over the network: whether it can be (and why not), where it is at (waiting, held by the netboot node, fetched, failed), start it (with a restart, how many hours) and cancel it | `GET`, `POST`, `DELETE /api/machines/{name}/netboot`; `netboot` in `/api/machines` (unreleased) | for the app |
+| The VPN as a Quick Settings tile; a WireGuard config, a controller invite or a link file shared into Kiwi from another app | Android only | coming |
+| Documents for audits | page and desktop app | not in the app |
 | Game servers | the play page is for the people who play; for an admin, a game server's container is a `service` job | nothing left |
 
 ## Since 2.216.0 (19 November 2026)

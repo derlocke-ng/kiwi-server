@@ -156,9 +156,9 @@ class Signup:
                 said = e.read().decode(errors="replace")[:200]
             if "exist" in said.lower() or e.code == 409:
                 raise KiwiError("that name is taken")
-            raise KiwiError("Jabber did not take it (%s %s)" % (e.code, said))
+            raise KiwiError("XMPP did not take it (%s %s)" % (e.code, said))
         except (urllib.error.URLError, OSError) as e:
-            raise KiwiError("Jabber does not answer just now (%s)" % getattr(e, "reason", e))
+            raise KiwiError("XMPP does not answer just now (%s)" % getattr(e, "reason", e))
         if exists_is_error and answer == 0:        # check_account: 0 is "it exists"
             raise KiwiError("that name is taken")
         return answer
@@ -357,19 +357,19 @@ def draw_picture(text):
 
 
 # ---- the page ---------------------------------------------------------------------------------
-JOIN = """{% extends "base.html" %}{% block title %}{{ brand }}: {{ "a Jabber address" if jabber else "an account" }}{% endblock %}{% block main %}
+JOIN = """{% extends "base.html" %}{% block title %}{{ brand }}: {{ "an XMPP address" if jabber else "an account" }}{% endblock %}{% block main %}
 <style>main{max-width:760px}.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}@media (max-width:680px){.two{grid-template-columns:1fr}}
 .link{font-size:1.05rem;word-break:break-all}.big{font-size:1.25rem;font-weight:700;letter-spacing:.02em;word-break:break-all}</style>
 <div class="row" style="margin-top:8px"><h1 style="display:flex;align-items:center;gap:10px;margin:0"><span style="width:26px;height:26px;display:inline-flex">{{ icon("kiwi") }}</span>{{ brand }}</h1>
-{% if not jabber %}<a class="small" href="{{ ("http://" ~ page_host) if over_tor else ("https://" ~ id_host) }}/ui/login">I have an account: sign in</a>{% endif %}</div>
-<p class="sub">{% if jabber %}A Jabber address at {{ host }}: chat with anyone on Jabber (XMPP), in an app like Conversations, Monal, Dino or Gajim.
+{% if not jabber %}<a class="small" href="{{ ("http://" ~ page_host) if over_tor else ("https://" ~ id_host) }}/ui/login">I have an account: log in</a>{% endif %}</div>
+<p class="sub">{% if jabber %}An XMPP address at {{ host }}: chat with anyone over XMPP (Jabber), in an app like Conversations, Monal, Dino or Gajim.
 {% else %}One account for the services of this network.{% endif %} No email address is asked{% if not jabber %}: write down your name and
 keep the link you get until you have set your password{% endif %}.{% if onion %} Over Tor this page is <code>{{ onion }}</code>.{% endif %}</p>
 {% if error %}<div class="banner bad">{{ error }}</div>{% endif %}
-{% if made %}<div class="card"><h2 style="margin-top:0">{{ "Your Jabber address is ready" if made.address else "Your account " ~ name ~ " is made" }}</h2>
+{% if made %}<div class="card"><h2 style="margin-top:0">{{ "Your XMPP address is ready" if made.address else "Your account " ~ name ~ " is made" }}</h2>
 {% if made.address %}<p class="big">{{ made.address }}</p>
-{% if made.password %}<p>Its password, shown this once: <b class="big">{{ made.password }}</b><br><span class="muted small">Sign in with it in your app, then change it there.</span></p>
-{% else %}<p>Sign in with it and your password in your app.</p>{% endif %}
+{% if made.password %}<p>Its password, shown this once: <b class="big">{{ made.password }}</b><br><span class="muted small">Log in with it in your app, then change it there.</span></p>
+{% else %}<p>Log in with it and your password in your app.</p>{% endif %}
 {% else %}<p>Set its password{% if not over_tor %} (or a passkey){% endif %} now. The link works for a day, once:</p>{% if over_tor %}<p class="small">Over Tor a password is the way: a passkey belongs to the network's usual name ({{ id_host }}).</p>{% endif %}
 <p><a class="btn primary link" href="{{ made.link }}">Set my password</a></p>{% endif %}
 <p class="muted small">Lost {{ "the password" if made.address else "it" }}? The people who run this network can help.</p></div>
@@ -400,14 +400,14 @@ placeholder="lowercase letters and digits">
 <label for="o-name">Your name (before the @)</label><input id="o-name" name="name" pattern="[a-z][a-z0-9_-]{1,31}" required autocomplete="username"
 placeholder="lowercase letters and digits">
 <label for="o-pw">A password</label><input id="o-pw" name="password" type="password" minlength="10" required autocomplete="new-password">
-<label for="o-pic">The letters in the picture</label>
+<label for="o-pic">CAPTCHA: the letters in the picture</label>
 <img src="/join/picture/{{ picture }}" alt="Letters to type in the box below" width="300" height="90" style="display:block;max-width:100%;height:auto;border-radius:8px;margin:4px 0 6px">
 <input id="o-pic" name="answer" required autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="12">
 <input type="hidden" name="picture" value="{{ picture }}">
 <div class="actions"><button class="{{ "primary" if not ways.invites and not ways.requests else "" }}">Make my address</button></div>
 <p class="muted small">One new address per Internet address in ten minutes. Your app can do this too.</p></form>{% endif %}
 </div>
-{% if jabber %}<p class="muted small">To change your password, use your Jabber app. Lost it? The people who run this network can help.</p>{% endif %}
+{% if jabber %}<p class="muted small">To change your password, use your XMPP app. Lost it? The people who run this network can help.</p>{% endif %}
 {% if ways.requests %}<form method="get" action="/join/status" class="row" style="margin-top:6px;justify-content:flex-start">
 <input name="code" placeholder="ask-xxxx-xxxx-xxxx" style="max-width:260px" aria-label="Request code"><button>See how my request is</button></form>{% endif %}
 {% endif %}

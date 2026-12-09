@@ -101,7 +101,7 @@ nginx:
     - server_name: "{{ nc_hostname or 'cloud.' ~ hostname }}"
       # its name on the VPN stays, and sends the browser on to the name it was given
       alias: "{{ 'cloud.' ~ hostname if nc_hostname else '' }}"
-      # usable as a hidden service: its page, its files and a login (WebDAV) were tried through Tor
+      # usable as an onion service: its page, its files and a login (WebDAV) were tried through Tor
       onion: true
       proxy_pass: "http://nextcloud-aio-apache:{{ apache_port }}"
       comment: Nextcloud
@@ -148,32 +148,32 @@ fail2ban:
 
 settings:
   - key: nc_hostname
-    label: Nextcloud hostname
+    label: Host name
     help: "Empty: cloud.<hostname>."
     default: ""
   - key: admin_password
     type: secret
     generate: true
     label: Admin password
-    help: "The password of the Nextcloud user `admin`, set on the first start. Empty: generated from the fleet's seed."
+    help: "The password of the Nextcloud user `admin`, set on the first start. Empty: generated from the network's seed."
   - key: nextcloud_datadir
     label: Data directory
-    help: "Where the files live, e.g. a big disk mounted at /mnt/data/nextcloud. Empty: <stack directory>/knnc-data. Do not change after the first start."
+    help: "Where the files live, e.g. a big disk mounted at /mnt/data/nextcloud. Empty: <Compose project directory>/knnc-data. Do not change after the first start."
     default: ""
   - key: nextcloud_mount
-    label: Host directory Nextcloud may reach
+    label: External storage directory
     help: "For external storage inside Nextcloud, e.g. /mnt/. Must not be the data directory. Empty: none."
     default: ""
   - key: shared_folders
     type: map
-    label: Folders everyone can see
-    help: "Name=host path, e.g. Photos=/mnt/data/shared/Photos: a folder in every user's Nextcloud, which other apps on this host can use as well. It becomes the property of Nextcloud's user (uid 33). An entry taken out again stays in Nextcloud until an admin removes it under Administration, External storage."
+    label: Shared folders
+    help: "Name=path on the machine, e.g. Photos=/mnt/data/shared/Photos: a folder in every user's Nextcloud, which other apps on this machine can use as well. It becomes the property of Nextcloud's user (uid 33). An entry taken out again stays in Nextcloud until an admin removes it under Administration, External storage."
     default: {}
     key_pattern: '[A-Za-z0-9_-]+'
     pattern: '/[A-Za-z0-9._/-]+'
   - key: read_only_folders
     type: map
-    label: Folders everyone can read
+    label: Read-only shared folders
     help: "The same, but nothing can be changed through Nextcloud and the owner stays as it is: uid 33 must be able to read them. For what another app produces."
     default: {}
     key_pattern: '[A-Za-z0-9_-]+'
@@ -186,7 +186,7 @@ settings:
   - key: audit_log
     type: bool
     label: Audit log
-    help: "On: Nextcloud's audit log (the app admin_audit) stays on and records every sign-in and every file opened, changed, shared or deleted, by whom and from which address. It is the file audit.log beside nextcloud.log. Off: left as Nextcloud has it; a new Nextcloud has it on. On with company."
+    help: "On: Nextcloud's audit log (the app admin_audit) stays on and records every login and every file opened, changed, shared or deleted, by whom and from which address. It is the file audit.log beside nextcloud.log. Off: left as Nextcloud has it; a new Nextcloud has it on. On with company."
     default: false
   - key: versions_keep_days
     type: int
@@ -210,71 +210,74 @@ settings:
     default: 0
   - key: collabora
     type: bool
-    group: Services
+    group: Optional containers
     label: Collabora Online
     help: Office documents in the browser. Not together with OnlyOffice.
     default: true
   - key: onlyoffice
     type: bool
-    group: Services
+    group: Optional containers
     label: OnlyOffice
     help: "Office documents in the browser with OnlyOffice. Not together with Collabora: turn that off first."
     default: false
   - key: talk
     type: bool
-    group: Services
+    group: Optional containers
     label: Talk (calls)
-    help: "Publishes the TURN port (talk_port) on the host."
+    help: "Publishes the TURN port (talk_port) on the machine."
     default: false
   - key: talk_recording
     type: bool
-    group: Services
+    group: Optional containers
     label: Talk recording
     help: "Lets moderators record Talk calls; the recordings are kept as files in Nextcloud. Needs talk."
     default: false
   - key: imaginary
     type: bool
-    group: Services
+    group: Optional containers
     label: Imaginary (previews)
     help: "Picture previews made in a container of their own: faster, and also for HEIC, TIFF and SVG. Off: Nextcloud makes the previews it can by itself."
     default: true
   - key: clamav
     type: bool
-    group: Services
+    group: Optional containers
     label: ClamAV (virus scan of uploads)
     help: "Scans uploaded files for viruses, up to upload_limit in size. Its container wants about a gigabyte of memory."
     default: false
   - key: fulltextsearch
     type: bool
-    group: Services
+    group: Optional containers
     label: Full-text search
     help: Elasticsearch — needs a few GB of RAM.
     default: false
   - key: whiteboard
     type: bool
-    group: Services
+    group: Optional containers
     label: Whiteboard
     help: "A whiteboard several people draw on at the same time, in Nextcloud's Whiteboard app."
     default: false
   - key: cors_origins
     type: list
-    label: Hubs elsewhere that may use the calendar
-    help: "Origins of kiwi hubs on other servers whose calendar app may talk to this Nextcloud from the browser, e.g. https://derlocke-ng.github.io (Armory). Empty: none; a hub of this fleet reaches it through its own container (hub.caldav)."
+    label: CORS allowed origins
+    help: "Origins of kiwi hubs on other servers whose calendar app may talk to this Nextcloud from the browser, e.g. https://derlocke-ng.github.io (Armory). Empty: none; a hub of this network reaches it through its own container (hub.caldav)."
     default: []
     pattern: 'https://[A-Za-z0-9.-]+(:[0-9]+)?'
   - key: apache_port
     type: int
     group: Advanced
-    help: The port Nextcloud's apache listens on behind nginx; never published on the host.
+    help: The port Nextcloud's apache listens on behind nginx; never published on the machine.
     default: 11000
   - key: upload_limit
+    label: Upload limit
     help: "The largest file one upload may be, e.g. 50G or 512M. Also the largest file ClamAV scans."
     default: 50G
   - key: max_time
+    label: Request time limit (seconds)
     type: int
     help: "How long, in seconds, one request may run before it is cut off, e.g. a slow upload. The default is 100 hours."
     default: 360000
   - key: memory_limit
+    label: PHP memory limit
     help: "The memory one Nextcloud PHP process may use, e.g. 512M or 4096M. Raise it when previews or apps fail for lack of memory."
     default: 4096M
   - key: startup_apps
@@ -292,12 +295,12 @@ settings:
   - key: enable_dri_device
     type: bool
     label: Hardware transcoding (/dev/dri)
-    help: Only if the host has /dev/dri; the container fails to start otherwise.
+    help: Only if the machine has /dev/dri; the container fails to start otherwise.
     default: false
   - key: keep_disabled_apps
     type: bool
     group: Advanced
-    help: "Off: when a service here is switched off, e.g. collabora, Nextcloud's app for it is removed as well. On: the app stays installed without the service."
+    help: "Off: when an optional container here is switched off, e.g. collabora, Nextcloud's app for it is removed as well. On: the app stays installed without the container."
     default: false
   - key: install_latest_major
     type: bool
@@ -314,7 +317,7 @@ settings:
   - key: talk_port
     type: int
     group: Advanced
-    help: "The port of Talk's TURN server, published on the host for TCP and UDP while talk is on. Callers outside the network must be able to reach it."
+    help: "The port of Talk's TURN server, published on the machine for TCP and UDP while talk is on. Callers outside the network must be able to reach it."
     default: 3478
   - key: collabora_dictionaries
     group: Advanced
@@ -347,57 +350,57 @@ settings:
         run: |-
           psql -v ON_ERROR_STOP=1 -U nextcloud -d nextcloud_database -c "ALTER USER oc_nextcloud WITH PASSWORD '$NEW'" -c "ALTER USER nextcloud WITH PASSWORD '$NEW'"
     group: Generated
-    help: "Empty: generated from the fleet's seed, the same at every render."
+    help: "Empty: generated from the network's seed, the same at every render."
   - key: redis_password
     type: secret
     generate: true
     rotate: restart
     group: Generated
-    help: "The password of Nextcloud's Redis cache, which the whiteboard uses as well. Empty: generated from the fleet's seed."
+    help: "The password of Nextcloud's Redis cache, which the whiteboard uses as well. Empty: generated from the network's seed."
   - key: turn_secret
     type: secret
     generate: true
     group: Generated
-    help: "Shared by Nextcloud and Talk's TURN server, which lets callers through with it. Empty: generated from the fleet's seed."
+    help: "Shared by Nextcloud and Talk's TURN server, which lets callers through with it. Empty: generated from the network's seed."
   - key: signaling_secret
     type: secret
     generate: true
     group: Generated
-    help: "Shared by Nextcloud and Talk's signaling server. Empty: generated from the fleet's seed."
+    help: "Shared by Nextcloud and Talk's signaling server. Empty: generated from the network's seed."
   - key: talk_internal_secret
     type: secret
     generate: true
     rotate: restart
     group: Generated
-    help: "Shared by Talk's signaling server and its recording server. Empty: generated from the fleet's seed."
+    help: "Shared by Talk's signaling server and its recording server. Empty: generated from the network's seed."
   - key: recording_secret
     type: secret
     generate: true
     group: Generated
-    help: "Shared by Nextcloud and Talk's recording server. Empty: generated from the fleet's seed."
+    help: "Shared by Nextcloud and Talk's recording server. Empty: generated from the network's seed."
   - key: onlyoffice_secret
     type: secret
     generate: true
     rotate: restart
     group: Generated
-    help: "Signs what Nextcloud and OnlyOffice send each other. Empty: generated from the fleet's seed."
+    help: "Signs what Nextcloud and OnlyOffice send each other. Empty: generated from the network's seed."
   - key: imaginary_secret
     type: secret
     generate: true
     rotate: restart
     group: Generated
-    help: "Shared by Nextcloud and Imaginary. Empty: generated from the fleet's seed."
+    help: "Shared by Nextcloud and Imaginary. Empty: generated from the network's seed."
   - key: fulltextsearch_password
     type: secret
     generate: true
     group: Generated
-    help: "The password of Elasticsearch's user elastic, which Nextcloud signs in with. Empty: generated from the fleet's seed."
+    help: "The password of Elasticsearch's user elastic, which Nextcloud logs in with. Empty: generated from the network's seed."
   - key: whiteboard_secret
     type: secret
     generate: true
     rotate: restart
     group: Generated
-    help: "Signs the tokens Nextcloud hands to the whiteboard server. Empty: generated from the fleet's seed."
+    help: "Signs the tokens Nextcloud hands to the whiteboard server. Empty: generated from the network's seed."
   - key: extra_env
     type: map
     group: Advanced
@@ -406,16 +409,16 @@ settings:
     default: {}
   - key: accounts_client
     group: Generated
-    help: "Set by kiwi-server when the network's accounts sign people in here (kiwi-server accounts <fleet> connect <host> cloud): the client's name in Kanidm."
+    help: "Set by kiwi-server when the network's accounts log people in here (kiwi-server accounts <network> connect <machine> cloud): the client's name in Kanidm."
     default: ""
   - key: accounts_issuer
     group: Generated
-    help: "Set by kiwi-server with accounts_client: where Nextcloud asks Kanidm about the person signing in."
+    help: "Set by kiwi-server with accounts_client: where Nextcloud asks Kanidm about the person logging in."
     default: ""
   - key: accounts_secret
     type: secret
     group: Generated
-    help: "Set by kiwi-server with accounts_client: the client's secret, from the fleet's store."
+    help: "Set by kiwi-server with accounts_client: the client's secret, from the network's secret store."
     default: ""
   - key: image_prefix
     group: Advanced
@@ -423,5 +426,5 @@ settings:
     default: ghcr.io/nextcloud-releases/
   - key: image_tag
     group: Advanced
-    help: "The tag of all the AIO container images this module runs, which pins their version. Change it to try another version or to pin a newer one. The default, latest, follows each new release."
+    help: "The tag of all the AIO container images this app runs, which pins their version. Change it to try another version or to pin a newer one. The default, latest, follows each new release."
     default: latest

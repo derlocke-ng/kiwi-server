@@ -1,0 +1,1153 @@
+"""One definition of a place (lib/kiwiserver/ui.py), drawn by Kiwi Server and by the control page (uihtml.py): the
+places from the made-up network say what Kiwi Server says, every `do` has a way on each side or is the other side's,
+and the page draws them (KIWI_UI=shared) with the same groups, rows and buttons."""
+import json
+import os
+import re
+import sys
+import time
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, "lib"), os.path.join(ROOT, "tests", "drills"), os.path.join(ROOT, "tests")]
+
+from kiwiserver import form, ui, uihtml  # noqa: E402
+import madeup  # noqa: E402
+
+
+def made_up_net(**more):
+    listed, status = madeup.answers()
+    said = {h["host"]: h for h in status["hosts"]}
+    ms = [ui.machine(h["name"], h, said.get(h["name"]), changed=["papaya"], last_seen=1) for h in listed["hosts"]]
+    sites = {h["name"]: h.get("sites") or [] for h in listed["hosts"]}
+    for m in ms:
+        m["sites"] = {x: "" for x in sites.get(m["name"]) or []}
+    return dict({"machines": ms, "info": listed, "store": {"kind": "age", "open": True}, "locked": False, "checked": 0,
+                 "here": {"on_vpn": False}, "emergencies": [{"key": "x", "text": "sorbet is gone"}],
+                 "controllers": [{"name": "desktop", "words": "", "kind": "computer", "me": True, "removable": False},
+                                 {"name": "office-laptop", "words": "", "kind": "computer", "me": False, "removable": True}],
+                 "sshca": {"made": False}, "keys": "classic"}, **more)
+
+
+def every(parts):
+    for p in parts:
+        yield p
+        if p["kind"] == "fold":
+            yield from every(p["parts"])
+        if p["kind"] == "pages":            # (Settings: each section's parts)
+            yield from every([x for it in p["items"] for x in it.get("parts") or []])
+        if p["kind"] == "sheet":            # (Access rules, Linked networks: one form of groups)
+            yield from every(p["parts"])
+
+
+# a role and two modules as `roles --porcelain` says them, for Settings
+SCHEMA = {"roles": [{"name": "bare", "title": "Bare system", "description": "A clean machine.", "settings": []},
+                    {"name": "node", "title": "Node", "description": "A machine at home.", "stack": True,
+                     "presets": {"cloud": {"title": "Files and passwords", "modules": ["cloud", "vault"]}, "none": {"modules": []}},
+                     "settings": [{"key": "preset", "type": "enum", "label": "Preset", "options": ["cloud", "none"]},
+                                  {"key": "swap", "type": "int", "label": "Swap (GB)", "default": 0}]}],
+          "modules": [{"name": "cloud", "title": "Files (Nextcloud)", "description": "Files and calendars.", "category": "productivity",
+                       "node_types": ["node"], "sites": [{"key": "cloud", "tor": True, "setting": "hostname"}],
+                       "settings": [{"key": "hostname", "type": "string", "label": "Host name"},
+                                    {"key": "image", "type": "string", "label": "Image", "group": "Advanced"}]},
+                      {"name": "vault", "title": "Passwords (Vaultwarden)", "description": "Passwords.", "category": "security",
+                       "node_types": ["node"], "settings": [{"key": "signups", "type": "bool", "label": "Sign-ups"}]},
+                      {"name": "games", "title": "Game servers", "description": "Games.", "category": "gaming",
+                       "node_types": ["node"], "settings": []}]}
+FLEET = {"defaults": {"domain": "example", "timezone": "Europe/Berlin", "notify": {"ntfy": {"topic": "x"}}},
+         "hosts": {"quince": {"role": "node", "node": {"preset": "cloud", "cloud": {"image": "nextcloud:30"}},
+                              "network": {"dhcp": False}}}}
+
+
+def made_up_settings(host, **kw):
+    import copy
+    return ui.settings(form.groups(SCHEMA, ["ucore", "debian"], copy.deepcopy(FLEET), host), host, **kw)
+
+
+def dos(place):
+    out = []
+    for p in every(place["parts"]):
+        for t in p.get("tiles") or []:
+            out.append(t.get("go"))
+        out += [b["do"] for b in p.get("buttons") or []] + [e["do"] for e in p.get("menu") or []]
+        out += [c["go"] for c in p.get("counts") or []] + [r["go"] for g in p.get("groups") or [] for r in g["rows"]]
+        out += [e["do"] for g in p.get("groups") or [] for r in g["rows"] for e in r.get("menu") or []]
+        out += [b["do"] for b in ((p.get("bar") or {}).get("machines") or []) + ((p.get("bar") or {}).get("desktops") or [])]
+        for r in [x for r in p.get("rows") or [] for x in [r] + (r.get("expand") or [])]:
+            out += [r.get("go")] + [b["do"] for b in r.get("buttons") or []] + [e["do"] for e in r.get("menu") or []]
+            out += [r["switch"]["do"]] if r.get("switch") else []
+        out += [go for _label, go in p.get("links") or []]
+    out += [e["do"] for e in place.get("menu") or []]
+    out += [p["do"] for p in every(place["parts"]) if p["kind"] == "form"]
+    out += [b["do"] for p in every(place["parts"]) if p["kind"] in ("pages", "sheet") for b in p["buttons"]]
+    out += [i["do"] for p in every(place["parts"]) if p["kind"] == "filters" for i in p["items"]]
+    return [d for d in out if d]
+
+
+def made_up_recovery(with_do=False):
+    """A recovery report (recovery.report) of the shape `recovery --porcelain` gives: a gap, a check that cannot be
+    told, a ready one; a scenario with a step on each side, one only Kiwi Server has, one only the page names."""
+    from kiwiserver import recovery
+    gaps = [recovery._check("x", False, "a gap", "", do) for do in (
+        (("Back up now", "backup-now"), ("Back up to a file…", "backup-file")), (("Check now", "check:quince"), ("Apply", "apply:quince")),
+        (("Protect", "protect"),), (("Add controller…", "add-controller"), ("Set up control node…", "control-setup")),
+        (("NBDE settings", "/hosts/quince?tab=settings&section=base:NBDE"), ("Unlock disk", "run:unlock:quince")))] if with_do else []
+    return {"looked": 1, "checks": gaps + [
+                                    {"id": "copy", "ok": False, "text": "No network backup yet", "fix": "Back up the network."},
+                                    {"id": "key", "ok": None, "text": "Your recovery key cannot be checked from here", "fix": "Find it."},
+                                    {"id": "data", "ok": True, "text": "quince backs up", "fix": ""}],
+            "cases": [{"id": "network", "title": "The network data is lost", "by_itself": "Nothing.", "you": "Restore it.",
+                       "how": [{"label": "Restore network", "command": "x", "page": None, "app": "restore-copy"},
+                               {"label": "Download network backup", "command": "x", "page": "/backups/network.tar", "app": "copy"}]},
+                      {"id": "machine", "title": "A machine is lost", "by_itself": "Nothing.", "you": "Rebuild it.",
+                       "how": [{"label": "Rebuild quince", "command": "x", "page": "/hosts/quince#rebuild", "app": "rebuild:quince"},
+                               {"label": "quince's app elsewhere", "command": "x", "page": "/hosts/quince?tab=services#move",
+                                "app": "move:quince"},
+                               {"label": "Unlock the disk of quince", "command": "x", "page": "/hosts/quince", "app": "unlock:quince"},
+                               {"label": "Restore on quince", "command": "x", "page": "/backups/quince", "app": "snapshots:quince"}]},
+                      {"id": "computer", "title": "A controller was lost", "by_itself": "Nothing.", "you": "Remove it.",
+                       "how": [{"label": "Controllers", "command": "x", "page": "/controllers", "app": None},
+                               {"label": "Rotate keys", "command": "x", "page": "/controllers", "app": "rotate"},
+                               {"label": "Devices", "command": "x", "page": "/devices", "app": "device"}]}]}
+
+
+def made_up_nbde():
+    from kiwiserver import unlock
+    rows = madeup.nbde()
+    return rows, unlock.summary(rows)
+
+
+def made_up_devices(net):
+    """The made-up devices as both sides read them (machtable.device_rows over their WireGuard configs) and the desktops
+    as `client list --porcelain` says them."""
+    import tempfile
+    from kiwiserver import machtable
+    with tempfile.TemporaryDirectory() as d:
+        for name, text in madeup.devices():
+            with open(os.path.join(d, name + ".conf"), "w") as fh:
+                fh.write(text)
+        rows = machtable.device_rows(d, machtable.device_names(d), dict(net["info"], groups={"family": "10.9.3.0/24",
+                                                                                            "guests": "10.9.4.0/24"}))
+    desks = [{"name": c["name"], "kind": c.get("kind") or "", "report": c} for c in madeup.clients()["clients"]]
+    return dict(net, devices=rows, desktops_seen=desks)
+
+
+SOURCES = [{"name": "community", "url": "https://example.org/kiwi-modules-community", "tag": "v0.1.0", "commit": "a" * 40,
+            "modules": ["matrix", "mumble"], "newest": {"tag": "v0.2.0", "commit": "b" * 40}},
+           {"name": "mine", "url": "", "tag": "", "commit": "", "modules": [], "error": "a folder on the controller that added it"}]
+
+
+def made_up_log():
+    from kiwiserver import timeline
+    now = time.time()
+    return timeline.merge(jobs=[{"id": "j1", "action": "apply", "hosts": ["quince"], "state": "failed", "user": "admin",
+                                 "started": now - 60, "ended": now - 30}],
+                          log=[{"time": now - 3600, "user": "admin", "action": "saved", "hosts": ["papaya"], "detail": "the time zone"}])
+
+
+def made_up_tabs(net, name):
+    """What a machine's Services and Backups tabs read besides the machine: an app another machine keeps ready, where its
+    apps could move."""
+    return dict(net, standby={name: [{"part": "cloud", "ready_on": "lime", "age": 30}]}, move_to={name: ["lime"]}, onion={})
+
+
+def made_up_access():
+    """Access rules of the made-up network (`access --porcelain`, `onion --porcelain`), as both sides read them."""
+    listed, _status = madeup.answers()
+    return madeup.access(listed), {"%s.%s" % (x["service"], x["host"]): x for x in madeup.hidden()["services"]}
+
+
+def made_up_partners():
+    listed, _status = madeup.answers()
+    return {x["name"]: {"share": list(x["reach"]), "mesh": x["mesh"], "domain": x["domain"], "endpoint": "203.0.113.7:51821",
+                        "exit": ["family"], "internet": False, "from": ["10.10.3.0/24"]} for x in listed["linked"]}
+
+
+def made_up_accounts(**more):
+    return dict({"available": True, "people": ui.account_people(madeup.accounts("list"), "players"), "invites": madeup.accounts("invites"),
+                 "waiting": madeup.accounts("requests"), "jabber": {"waiting": madeup.accounts("requests", "--jabber"),
+                                                                    "invites": madeup.accounts("invites", "--jabber")},
+                 "id_host": "id.papaya.example", "play": True,
+                 "connectable": [{"host": "papaya", "module": "cloud", "label": "Nextcloud", "connected": True},
+                                 {"host": "medlar", "module": "git", "label": "Forgejo", "connected": False}]}, **more)
+
+
+def sent_by(page):
+    """What a browser sends of the first form in `page`: {name: [values]} (a switch only when on)."""
+    import html as htmlmod
+    page = page.split("</form>")[0]
+    sent = {}
+    for m in re.finditer(r'<input([^>]*)>|<select[^>]*name="([^"]+)"[^>]*>(.*?)</select>|<textarea[^>]*name="([^"]+)"[^>]*>(.*?)'
+                         r'</textarea>', page, re.S):
+        if m.group(1) is not None:
+            a = dict(re.findall(r'(\w[\w-]*)="([^"]*)"', m.group(1)))
+            if "name" in a and a.get("type") != "search" and (a.get("type") != "checkbox" or " checked" in m.group(1)):
+                sent.setdefault(htmlmod.unescape(a["name"]), []).append(htmlmod.unescape(a.get("value", "")))
+        elif m.group(2):
+            opts = re.findall(r'<option value="([^"]*)"( selected)?', m.group(3))
+            sent.setdefault(htmlmod.unescape(m.group(2)), []).append(next((o for o, sel in opts if sel), opts[0][0]))
+        else:
+            sent.setdefault(htmlmod.unescape(m.group(4)), []).append(htmlmod.unescape(m.group(5)))
+    return sent
+
+
+class SheetCtx:
+    """The page's ways, as far as a drawing needs them: a sheet's Save posts, a place is a link."""
+    tok, open_details = "", False
+
+    @staticmethod
+    def act(do, label=""):
+        return {"href": do} if do.startswith(("/", "https://")) else {"post": "/" + do.split(":")[0]}
+
+    @staticmethod
+    def slot(name, part):
+        return ""
+
+
+def made_up_desktop(name="annas-laptop", **more):
+    """A desktop as both sides read it: its row (machtable.desktops), its report, its block in the fleet file."""
+    from kiwiserver import machtable
+    rep = next(c for c in madeup.clients()["clients"] if c["name"] == name)
+    block = {"kind": rep["kind"]} if rep.get("kind") else {}
+    row = machtable.desktops({name: block}, {name: rep} if rep.get("facts") else None, "no report of it yet")[0]
+    row["site"] = "home"
+    return dict({"name": name, "row": row, "report": rep if rep.get("facts") else None, "block": block,
+                 "rings": ["lime-tang", "kumquat-tang"], "on_vpn": True, "links": "kiwi-home", "added": "full",
+                 "install": machtable.install_of(block, "Europe/Berlin"), "exit": "", "locked": False,
+                 "orders": [{"what": "update", "at": 1, "state": "ok", "said": ""}], "luks": "abcd", "media": 0}, **more)
+
+
+def made_up_rotation(under_way=False):
+    """Rotate keys' state as the control node says it (Control.rotation): nothing under way, or a bit of everything."""
+    if not under_way:
+        return {"pending": [], "last": "2026-11-20T10:00:00", "seed_pending": [], "seed_last": None,
+                "rings": [{"name": "lime-tang", "pending": [], "under_way": False, "last": None}],
+                "ca": {"under_way": False, "begun": None, "kind": "rsa4096", "last": None},
+                "wireguard": [{"name": "crumble", "begun": None, "switched": None, "last": None, "devices": []}]}
+    return {"pending": ["lime", "quince"], "last": None, "seed_pending": [], "seed_last": None,
+            "rings": [{"name": "lime-tang", "pending": ["fig"], "under_way": True, "last": None}],
+            "ca": {"under_way": True, "begun": "2026-12-09T03:39:00", "kind": "ecdsa-p384", "last": None,
+                   "waits": [{"name": "deb2", "why": "accounts restarts in its maintenance window, Sunday from 03:30"}]},
+            "wireguard": [{"name": "crumble", "begun": "2026-12-09T02:39:00", "switched": None, "last": None,
+                           "switches_words": "2026-12-13 03:30", "window": True, "devices": ["annas-pixel"]},
+                          {"name": "sorbet", "begun": "2026-12-08T02:39:00", "switched": "2026-12-09T03:30:00", "last": None,
+                           "finishes_words": "2026-12-10 03:30", "devices": []}]}
+
+
+def places():
+    yield ui.help_place("2.999.0", {"ring": "lime-tang", "server": "lime"}), ("app", "page")
+    for tab in ("overview", "settings", "history"):
+        yield ui.desktop_place(made_up_desktop(), tab), ("app", "page")
+        yield ui.desktop_place(made_up_desktop("office-pc"), tab), ("app", "page")
+    yield ui.audit_log(made_up_log(), "all", ["quince did not answer"], "quince"), ("app", "page")
+    yield ui.access(*made_up_access(), loose=["lone-phone"]), ("app", "page")
+    yield ui.linked_networks(made_up_partners()), ("app", "page")
+    yield ui.linked_networks({}), ("app", "page")
+    yield ui.accounts(made_up_accounts()), ("app", "page")
+    yield ui.accounts({"available": False}), ("app", "page")
+    yield ui.audit_log(made_up_log()), ("app", "page")
+    yield ui.module_sources(SOURCES, checked=True), ("app", "page")
+    yield ui.devices(made_up_devices(made_up_net())), ("app", "page")
+    yield ui.recovery(made_up_recovery(True)), ("app", "page")
+    yield ui.nbde(*made_up_nbde()), ("app", "page")
+    net = made_up_net(invites=madeup.open_invites(), old_store=True, control="papaya.example")
+    yield ui.home(net), ("app", "page")
+    for side in ("app", "page"):            # (a place made for one side: what is in it is that side's)
+        yield ui.controllers(dict(net, side=side)), (side,)
+        yield ui.controllers(made_up_net(sshca={"made": True, "fingerprint": "SHA256:x"}, side=side)), (side,)
+        yield ui.controllers(made_up_net(locked=True, side=side)), (side,)
+    for side in ("app", "page"):
+        for busy in (False, True):
+            yield ui.rotate_keys(dict(net, side=side), made_up_rotation(busy)), (side,)
+    for m in net["machines"]:
+        yield ui.machine_place(net, m["name"]), ("app", "page")
+        for tab in ("services", "backups"):
+            yield ui.machine_place(made_up_tabs(net, m["name"]), m["name"], tab), ("app", "page")
+    yield ui.backups(net), ("app", "page")
+    yield ui.services(dict(net, onion={"cloud.papaya": {"address": "abc.onion", "clients": []}})), ("app", "page")
+    yield made_up_settings(None, extras={"status": "/status", "games": "https://games.example/play/"}), ("app", "page")
+    yield made_up_settings("quince"), ("app", "page")
+    yield ui.machines(dict(net, desktops=[{"name": "anna-pc", "kind": "Desktop", "state": "on", "level": "ok", "system": "Fedora",
+                                           "line": "", "place": ""}])), ("app", "page")
+
+
+class PlacesTest(unittest.TestCase):
+    def test_home_says_what_kiwi_server_says(self):
+        place = ui.home(made_up_net(checked=1))
+        self.assertEqual(place["parts"][0]["rows"][0]["title"], "1 of 9 machines is critical or unreachable")    # the banner
+        tiles = place["parts"][1]["tiles"]
+        self.assertEqual([(t["value"], t["label"]) for t in tiles][:3],
+                         [("7/9", "machines reachable"), ("49/49", "containers running"), ("2", "with warnings")])
+        # one count of the machines by state for every summary (the UX review of 8 Dec 2026): the banner, the tiles, the
+        # sidebar's foot and the Machines table say the same numbers
+        net = made_up_net(checked=1)
+        side = {x["words"]: x["n"] for x in ui.sidebar(net)["states"]}
+        table = ui.machines(net)["parts"][0]["counts"]
+        self.assertEqual(table[0]["label"], "%d machines" % sum(side.values()))
+        self.assertEqual({c["label"].split(" ", 1)[1]: int(c["label"].split(" ")[0]) for c in table[1:]}, side)
+        self.assertEqual(ui.sidebar(net)["counts"]["machines"], ("n", sum(side.values())))
+        self.assertEqual(tiles[2]["value"], str(side.get("warnings", 0) + side.get("critical", 0)))
+        groups = [p.get("title") for p in place["parts"] if p["kind"] == "group"]
+        self.assertEqual(groups, ["", "This controller is not on your VPN yet", "Incident", "Problems", "Network", "Shortcuts"])
+        # the devices on the VPN a tile, the services that do not answer a group (the page's notices said them)
+        more = ui.home(made_up_net(checked=1, device_count=3, silent=[{"host": "papaya", "site": "cloud.papaya.example",
+                                                                         "label": "Nextcloud", "since": 0}]))
+        self.assertIn(("3", "devices on your VPN"), [(t["value"], t["label"]) for t in more["parts"][1]["tiles"]])
+        down = next(p for p in more["parts"] if p.get("title") == "Services down")
+        self.assertEqual([b["do"] for b in down["rows"][0]["buttons"]], ["/hosts/papaya"])
+        self.assertEqual(more["parts"][0]["rows"][0]["title"], "1 of 9 machines is critical or unreachable")
+        self.assertEqual(ui.home(made_up_net())["parts"][0]["rows"][0]["title"], "Checking your machines… this takes a minute.")
+        problems = next(p for p in ui.for_side(place["parts"], "app") if p.get("title") == "Problems")
+        self.assertEqual([r["title"] for r in problems["rows"]], ["quince", "medlar", "lime"])
+        # (the UX review of 8 Dec 2026: "Unreachable." said once; the VPN question only on a controller, never on the
+        # control page; a button for what helps, apart from the chevron that opens the machine)
+        medlar = {side: next(r for g in ui.for_side(place["parts"], side) if g.get("title") == "Problems" for r in g["rows"]
+                             if r["title"] == "medlar")["sub"] for side in ("app", "page")}
+        self.assertIn(ui.ON_VPN.strip(), medlar["app"])
+        self.assertNotIn("VPN", medlar["page"])
+        self.assertNotIn("(Unreachable", medlar["page"] + medlar["app"])
+        self.assertTrue(all(b["style"] != "flat" for r in problems["rows"] for b in r["buttons"] if b["label"] != "Mute"))
+        # a standby master is its master's, not a machine of its own: counted nowhere, named under Network
+        net = next(p for p in place["parts"] if p.get("title") == "Network")
+        self.assertIn(("Standby master", "sorbet-b, 192.168.1.70"), [(r["title"], r.get("value")) for r in net["rows"]])
+
+    def test_each_side_draws_its_own(self):
+        place = ui.home(made_up_net())
+        app = [p.get("title") or p.get("name") for p in ui.for_side(place["parts"], "app")]
+        page = [p.get("title") or p.get("name") for p in ui.for_side(place["parts"], "page")]
+        self.assertIn("This controller is not on your VPN yet", app)
+        self.assertNotIn("This controller is not on your VPN yet", page)
+        self.assertIn("notices", page)
+        self.assertNotIn("notices", app)
+        # Controllers: the same groups in the same order on both sides (the owner, 8 Dec 2026), as he approved them
+        # (PR 576): Add controller… in the heading, the controller keys a row of the list, descriptions behind the ⓘ
+        # (a lost controller is rare: its steps behind a controller's ⋮, a group of their own only while a rotation waits)
+        groups = ["Controllers", "Controller invites", "Network data", "This controller", "SSH CA"]
+        for side in ("app", "page"):
+            ctl = ui.controllers(made_up_net(side=side, invites=madeup.open_invites()))
+            drawn = [p for p in ui.for_side(ctl["parts"], side) if p["kind"] == "group"]
+            self.assertEqual([p["title"] for p in drawn], groups, side)
+            self.assertEqual([p["title"] for p in drawn if p.get("desc")], [], side)
+            self.assertEqual([b["label"] for b in drawn[0]["buttons"]], ["Add controller…"])
+            first = drawn[0]["rows"]
+            self.assertEqual([(r["title"], r.get("tag")) for r in first[:2]], [("desktop", "this controller"), ("office-laptop", "")])
+            self.assertEqual(first[-1]["title"], "Controller keys")
+            self.assertEqual([e["label"] for r in drawn[1]["rows"] for e in r["menu"]], ["Revoke…", "Revoke…"])
+        self.assertNotIn("Controller invites", [p.get("title") for p in ui.controllers(made_up_net(side="app"))["parts"]])
+        laptop = next(r for r in ui.controllers(made_up_net(side="app"))["parts"][0]["rows"] if r["title"] == "office-laptop")
+        self.assertEqual([e and e["label"] for e in ui.menu_lines(laptop["menu"])], ["Lost or stolen…", None, "Remove…"])
+        for side in ("app", "page"):
+            ctl = ui.controllers(made_up_net(side=side, rotation_waits=["lime", "quince"]))
+            titles = [p["title"] for p in ui.for_side(ctl["parts"], side) if p["kind"] == "group"]
+            self.assertEqual(titles[titles.index("This controller") + 1], "Rotate keys", side)
+            waits = next(p for p in ctl["parts"] if p.get("title") == "Rotate keys")["rows"][0]
+            self.assertEqual((waits["sub"], waits["go"]), ("lime, quince still on the old keys", "lost"))
+
+    def test_a_machines_overview_in_kiwi_servers_order(self):
+        place = ui.machine_place(made_up_net(), "quince")
+        kinds = [p.get("title") or p.get("name") or p["kind"] for p in ui.for_side(place["parts"], "app")]
+        self.assertEqual(kinds, ["Problems", "tiles", "Actions", "note", "Details: operating system, addresses, what is installed, runbook"])
+        self.assertEqual(place["hero"]["pill"], ("Warning", "warn"))
+        self.assertEqual([t["key"] for t in place["tabs"]], ["overview", "services", "settings", "backups", "history"])
+
+    def test_machines_is_kiwi_servers_table(self):
+        net = made_up_net(desktops=[{"name": "anna-pc", "kind": "Desktop", "state": "on", "level": "ok", "system": "Fedora 43",
+                                     "line": "", "place": ""}])
+        place = ui.machines(net)
+        t = place["parts"][0]
+        self.assertEqual([c[1] for c in t["cols"]], ["", "MACHINE", "STATE", "APPS", "LOAD", "BACKUP", "APPLIED"])
+        self.assertEqual(t["counts"][0]["label"], "%d machines" % len(net["machines"]))
+        self.assertEqual(t["groups"][0]["title"], "Masters")          # the masters a group of their own, on top
+        rows = {r["name"]: r for g in t["groups"] for r in g["rows"]}
+        self.assertEqual(rows["quince"]["state"][:2], ("warning", "warn"))
+        self.assertTrue(rows["anna-pc"]["desk"])
+        self.assertEqual([b["label"] for b in t["buttons"]], ["Update network…", "Add machine"])
+        self.assertIn("Settings for every machine", [e["label"] for e in t["menu"]])
+        # a count is a filter, and a second click takes it out again
+        down = next(c for c in t["counts"] if "unreachable" in c["label"])
+        self.assertEqual(down["go"], "/machines?q=state%3Adown")
+        again = next(c for c in ui.machines(net, "state:down")["parts"][0]["counts"] if "unreachable" in c["label"])
+        self.assertTrue(again["on"])
+        self.assertEqual(again["go"], "/machines")
+        self.assertEqual(ui.machines(net, "state:down")["parts"][-1]["where"], "page")    # "N of M shown": its address
+        self.assertIn("No machine matches", ui.machines(net, "nothing-like-it")["parts"][0]["empty"])
+
+    def test_services_by_machine_as_kiwi_server(self):
+        net = made_up_net()
+        place = ui.services(net)
+        groups = [p for p in place["parts"] if p["kind"] == "group"]
+        self.assertTrue(groups)
+        self.assertEqual([t["label"] for t in place["parts"][0]["tiles"]], ["on the Internet", "onion services"])
+        first = next(r for g in groups for r in g["rows"] if r.get("link"))
+        self.assertTrue(first["go"].startswith("https://"))
+        # where the control node watches them: up or down, and the up and down tiles
+        site = first["sub"].split(" ")[0]
+        watched = ui.services(dict(net, health={site: {"asked": True, "down": True, "bars": [], "uptime": 99.5}}))
+        row_ = next(r for g in watched["parts"] if g["kind"] == "group" for r in g["rows"] if r.get("go") == "https://" + site)
+        self.assertIn(("Down", "bad"), row_["pills"])
+        self.assertEqual(row_["value"], "99.50 %")
+        self.assertEqual(watched["parts"][0]["tiles"][1]["value"], "1")
+        self.assertEqual(ui.services(dict(net, machines=[]))["parts"][0]["kind"], "status")
+
+    def test_backups_as_kiwi_server(self):
+        place = ui.backups(made_up_net())
+        groups = [p["title"] for p in place["parts"] if p["kind"] == "group"]
+        self.assertEqual(groups[0], "Network backup")
+        # every machine in one list with its ⓘ once (the UX review of 8 Dec 2026): Back up now beside it, Restore… under ⋮
+        self.assertEqual(groups, ["Network backup", "Machines"])
+        rows = next(p for p in place["parts"] if p.get("title") == "Machines")["rows"]
+        quince = next(r for r in rows if r["title"] == "quince")
+        self.assertEqual([b["label"] for b in quince["buttons"]], ["Back up now"])
+        self.assertEqual([e["label"] for e in quince["menu"]], ["Restore…"])
+        self.assertEqual(sum(1 for p in place["parts"] if p.get("info")), 2)
+        page = [r["title"] for r in ui.for_side(place["parts"], "page")[0]["rows"]]
+        self.assertEqual(page, ["Back up the network now", "Back up to a file", "Restore network"])
+
+    def test_recovery_as_kiwi_server(self):
+        place = ui.recovery(made_up_recovery(), now=121)
+        ready, cases = [p for p in place["parts"] if p["kind"] == "group"]
+        self.assertEqual(ready["title"], "Readiness")
+        self.assertTrue(ready["desc"].startswith("1 gap: each says what to do."))
+        self.assertIn("Last status check 2 min ago.", ready["desc"])
+        self.assertEqual([r["icon"][:2] for r in ready["rows"]], [["dialog-warning-symbolic", "warn"],
+                                                                  ["dialog-question-symbolic", "dim"], ["emblem-ok-symbolic", "ok"]])
+        self.assertEqual(ready["rows"][2]["sub"], "")            # (a ready check says no fix)
+        self.assertEqual([r["title"] for r in cases["rows"]], ["The network data is lost", "A machine is lost", "A controller was lost"])
+        inside = cases["rows"][1]["expand"]
+        self.assertEqual([(r["title"], r.get("property")) for r in inside[:2]], [("Automatic", True), ("Your steps", True)])
+        self.assertEqual([b["do"] for r in inside[2:] for b in r["buttons"]],
+                         ["rebuild:quince", "move-gone:quince", "run:unlock:quince", "snapshots:quince"])
+        # Restore network: a button in Kiwi Server; the page says where it is done
+        app = ui.for_side(place["parts"], "app")[1]["rows"][0]["expand"]
+        page = ui.for_side(place["parts"], "page")[1]["rows"][0]["expand"]
+        self.assertEqual([b["label"] for b in app[2]["buttons"]], ["Restore network…"])
+        self.assertFalse(page[2].get("buttons"))
+        self.assertIn("Kiwi Server", page[2]["sub"])
+        self.assertEqual(ui.recovery(None, "it broke")["parts"][0]["kind"], "status")
+
+    def test_nbde_as_kiwi_server(self):
+        place = ui.nbde(*made_up_nbde())
+        top, each = [p for p in place["parts"] if p["kind"] == "group"]
+        self.assertEqual(top["rows"][0]["title"], "After a power cut")
+        self.assertEqual(top["rows"][0]["icon"][1], "warn")          # quince waits after a power cut
+        rows = {r["title"]: r for r in each["rows"]}
+        self.assertEqual(rows["quince"]["switch"]["do"], "ring:on:quince-own")
+        self.assertEqual(rows["quince"]["icon"][2], "After a power cut it waits for you")
+        self.assertEqual([b["do"] for b in rows["quince"]["buttons"]], ["ring:window:quince-own"])
+        self.assertEqual(rows["papaya"]["switch"]["do"], "ring:off:papaya-own")
+        self.assertNotIn("buttons", rows["papaya"])                 # (its unlock window only while it is off)
+        self.assertIn("Tang server lychee-tang on lychee", [r["title"] for r in rows["papaya"]["expand"]])
+        self.assertNotIn("expand", rows["lime"])                    # not encrypted: nothing inside
+        self.assertEqual(ui.nbde([], None)["parts"][0]["kind"], "status")
+        rows, said = made_up_nbde()             # (a machine that waits now: Unlock disk beside it, as on its page)
+        waits = ui.nbde(rows, said, "", [rows[0]["name"]])["parts"][1]["rows"][0]
+        self.assertEqual([b["do"] for b in waits["buttons"]], ["run:unlock:%s" % rows[0]["name"]])
+
+    def test_devices_as_tables(self):
+        net = made_up_devices(made_up_net())
+        place = ui.devices(net)
+        tables = [p for p in place["parts"] if p["kind"] == "table"]
+        self.assertEqual([t["title"] for t in tables], ["On your VPN", "Desktops"])
+        devs, desks = tables
+        rows = {r["name"]: r for g in devs["groups"] for r in g["rows"]}
+        self.assertEqual(sorted(rows), ["annas-phone", "laptop", "tablet"])
+        self.assertEqual(rows["laptop"]["cells"]["traffic"]["text"], "Split tunnel")
+        self.assertEqual(rows["annas-phone"]["cells"]["group"]["text"], "family")
+        self.assertEqual([e["label"] for e in rows["laptop"]["menu"]], ["Show QR code", "Change to full tunnel…", "Remove…"])
+        self.assertEqual([c["label"] for c in devs["counts"]], ["3 devices", "2 family", "1 guests"])     # a count per group
+        self.assertIsNone(devs["filter"])                       # (three devices: no filter)
+        self.assertEqual([b["label"] for b in devs["buttons"]], ["Add smartphone or PC…"])
+        drows = {r["name"]: r for g in desks["groups"] for r in g["rows"]}
+        self.assertEqual(drows["annas-laptop"]["cells"]["state"]["text"], "Reporting")
+        self.assertEqual(drows["annas-laptop"]["cells"]["disk"]["text"], "encrypted, NBDE")
+        self.assertEqual(drows["pentest-stick"]["cells"]["box"]["text"], "annas-laptop")
+        self.assertEqual(drows["office-pc"]["sub"], "managed desktop")
+        self.assertNotIn("Update OS", [e["label"] for e in drows["office-pc"]["menu"]])     # (no agent: takes no orders)
+        self.assertEqual([b["label"] for b in desks["buttons"]], ["Add desktop…"])
+        # a filter: the devices of one group; none matches; the secret store closed
+        one = ui.devices(net, "group:guests")
+        self.assertEqual([r["name"] for t in one["parts"] if t["kind"] == "table" for g in t["groups"] for r in g["rows"]][:1], ["tablet"])
+        self.assertTrue(next(c for c in one["parts"][1]["counts"] if c["label"] == "1 guests")["on"])
+        self.assertEqual(ui.devices(net, "nothing-like-it")["parts"][1]["empty"], "No device matches.")
+        self.assertIn("secret store is closed", ui.devices(dict(net, locked=True))["parts"][1]["empty"])
+        # Connect this controller: Kiwi Server's; the page's messages: its own
+        self.assertIn("This controller", [p.get("title") for p in ui.for_side(place["parts"], "app")])
+        self.assertNotIn("This controller", [p.get("title") for p in ui.for_side(place["parts"], "page")])
+
+    def test_help_has_both_sides(self):
+        place = ui.help_place("2.999.0")
+        self.assertEqual([p["title"] for p in place["parts"]], ["Read", "How do I…", "Build tools", "Glossary", "About"])
+        self.assertTrue(all(r["go"].startswith("https://") for r in place["parts"][0]["rows"]))
+        page = ui.for_side(place["parts"], "page")
+        self.assertIn("…get in after a power cut?", [r["title"] for r in page[1]["rows"]])
+        self.assertNotIn("…get in after a power cut?", [r["title"] for r in ui.for_side(place["parts"], "app")[1]["rows"]])
+        self.assertEqual([r["title"] for r in page[4]["rows"]], ["Version"])
+        self.assertNotIn("unlock: {", str(place))           # (no configuration to type: the owner, 7 Dec 2026)
+
+    def test_audit_log_as_kiwi_server(self):
+        place = ui.audit_log(made_up_log())
+        self.assertEqual([(i["label"], i["on"]) for i in place["parts"][0]["items"]][:2], [("All", True), ("Changes", False)])
+        days = [p for p in place["parts"] if p["kind"] == "group" and p["title"]]
+        rows = [r for p in days for r in p["rows"]]
+        self.assertTrue(rows and rows[0]["title"].endswith("quince"))
+        self.assertEqual(rows[0]["go"], "/jobs/j1")
+        self.assertIn("bad", [k for _w, k in rows[0]["pills"]])
+        self.assertEqual(ui.audit_log([])["parts"][-2]["kind"], "status")
+        self.assertNotIn("Close the secret store now", str(ui.for_side(ui.audit_log([], host="quince")["parts"], "page")))
+
+    def test_module_sources_as_kiwi_server(self):
+        place = ui.module_sources(SOURCES, checked=True, said="Added community.\nThe machines that use its modules take it.")
+        said, sources, form_ = place["parts"][:3]
+        self.assertEqual(said["rows"][0]["title"], "Added community.")
+        rows = {r["title"]: r for r in sources["rows"]}
+        self.assertEqual(rows["community"]["pills"], [("v0.2.0 is out", "warn")])
+        self.assertEqual([(b["label"], b["style"]) for b in rows["community"]["buttons"]], [("Update to v0.2.0", "suggested")])
+        self.assertEqual([e["label"] for e in rows["community"]["menu"]], ["Repository", "Remove…"])
+        self.assertFalse(rows["mine"]["buttons"])               # (a folder: nothing to update from)
+        self.assertEqual([b["label"] for b in sources["buttons"]], ["Check for updates"])
+        self.assertEqual((form_["kind"], [f["name"] for f in form_["fields"]]), ("form", ["url", "name", "ref"]))
+        self.assertEqual(ui.module_sources([])["parts"][0]["rows"][0]["title"], "None yet: only the built-in modules.")
+        self.assertEqual(ui.module_sources(None, error="no")["parts"][-1]["kind"], "status")
+
+    def test_settings_as_kiwi_server(self):
+        """Kiwi Server's sections: the machine (Machine with its next install folded, Role right after it, LAN, …,
+        Advanced), then its apps (Add or remove…, a section per app it runs); one set here shows where it is set."""
+        pages = made_up_settings("quince")["parts"][0]
+        keys = [it.get("heading") or it["key"] for it in pages["items"] if not it.get("off")]
+        self.assertEqual(keys[:3], ["This machine", "base:Machine", "role"])
+        self.assertEqual(keys[keys.index("Its apps"):], ["Its apps", "parts", "mod:cloud", "mod:vault"])
+        self.assertIn("base:Advanced", keys)
+        self.assertTrue(next(it for it in pages["items"] if it.get("key") == "mod:games")["off"])     # (the page shows it when ticked)
+        machine = next(it for it in pages["items"] if it.get("key") == "base:Machine")["parts"][0]["rows"]
+        fold = next(r for r in machine if r.get("expand"))
+        self.assertEqual(fold["title"], "For its next install")
+        self.assertIn("target", [x["field"]["name"] for x in fold["expand"]])
+        cloud = next(it for it in pages["items"] if it.get("key") == "mod:cloud")
+        self.assertEqual([p.get("key") for p in cloud["parts"]], [None, "open:cloud"])          # its settings, then Exposure
+        more = next(r for r in cloud["parts"][0]["rows"] if r.get("expand"))
+        self.assertEqual((more["title"], more["expand"][0]["field"]["value"]), ("More", "nextcloud:30"))
+        # a choice on a machine starts with what every machine has (Kiwi Server's ComboRow)
+        dhcp = next(r for it in pages["items"] for p in it.get("parts") or [] for r in p.get("rows") or []
+                    if (r.get("field") or {}).get("name") == "network.dhcp")
+        self.assertEqual((dhcp["field"]["kind"], dhcp["field"]["value"], dhcp["field"]["options"][0]["label"]),
+                         ("choice", "no", "Every machine: on"))
+        self.assertEqual([(b["label"], b["style"]) for b in pages["buttons"]], [("Save", "suggested"), ("Save and apply", "")])
+        # only what it sets itself: the rest hidden, and the sections left empty
+        only = made_up_settings("quince", only=True)["parts"][0]
+        self.assertEqual([it.get("heading") or it["key"] for it in only["items"]],
+                         ["This machine", "base:Machine", "role", "base:LAN", "Its apps", "mod:cloud"])
+        # what was typed wrong: its section is the one shown
+        self.assertEqual(made_up_settings("quince", wrong={"network.dhcp": "yes or no"})["parts"][0]["at"], "base:LAN")
+        # for every machine: Notifications with its test and the status page; Documents for audits
+        every_ = made_up_settings(None, extras={"status": "/status"})["parts"][0]
+        notify = next(it for it in every_["items"] if it.get("key") == "base:Notifications")["parts"][0]["rows"]
+        self.assertEqual([r["go"] for r in notify if r.get("button_row")], ["tell-test", "/status"])
+        self.assertEqual(every_["items"][-1]["key"], "base:Documents")
+        self.assertIsNone(every_["only"])
+        self.assertEqual(ui.settings_saved("quince", "1", True)[0]["rows"][0]["buttons"][0]["do"], "apply:quince")
+        self.assertEqual(ui.settings_saved("quince", "", True), [])         # (Apply only when something waits)
+
+    def test_the_page_draws_settings_as_one_form(self):
+        class Ctx:
+            tok = "<!--tok-->"
+            open_details = False
+
+            @staticmethod
+            def act(do, label=""):
+                return {"post": "/hosts/quince/settings"} if do.startswith("settings-") else {"href": do} if do.startswith("/") \
+                    else {"post": "/run", "fields": {"action": do}}
+
+            @staticmethod
+            def slot(name, part):
+                return "<!--%s-->" % name
+        html = str(uihtml.draw(made_up_settings("quince")["parts"], Ctx()))
+        # (no form in the form: a button that posts elsewhere names its own form, after the settings' one)
+        self.assertEqual((html.count("<form") - html.count('<form id="xf'), html.count('class="adw-settings"')), (1, 1))
+        self.assertLess(html.index("</form>"), html.index('<form id="xf'))
+        self.assertLess(html.index('value="">Save</button>'), html.index('value="apply">Save and apply</button>'))  # Enter = Save
+        self.assertIn('name="f:network.dhcp"', html)
+        self.assertIn('<input type="hidden" name="shown:node.modules" value="1">', html)
+        self.assertIn('data-sec="mod:games" hidden', html)
+        everyone = str(uihtml.draw(made_up_settings(None, extras={"status": "/status"})["parts"], Ctx()))
+        self.assertIn('<button form="xf0" class="adw-row button-row">', everyone)            # the test message, posted by its own form
+        self.assertEqual(everyone.count("<form") - everyone.count('<form id="xf'), 1)
+
+    def test_the_page_sends_back_nothing_it_did_not_change(self):
+        """Every field of the page's Settings, sent back as drawn, is no change (form.changes): a switch that is off
+        because nothing sets it, a choice with nothing set and nothing built in, an app's hidden settings."""
+        import copy
+
+        class Ctx:
+            tok, open_details = "", False
+
+            @staticmethod
+            def act(do, label=""):
+                return {"post": "/s"} if do.startswith("settings-") else {"href": "/x"}
+
+            @staticmethod
+            def slot(name, part):
+                return ""
+        fleet = copy.deepcopy(FLEET)            # (a Tang server in the network, one bound here: the Clevis binding's switches)
+        fleet["hosts"]["lime"] = {"role": "node", "node": {"modules": ["tang"]}}
+        fleet["hosts"]["quince"]["unlock"] = {"rings": ["infra"]}
+        for host in (None, "quince"):
+            found = form.groups(SCHEMA, ["ucore", "debian"], copy.deepcopy(fleet), host)
+            page = str(uihtml.draw(ui.settings(found, host)["parts"], Ctx()))
+            sent = sent_by(page)
+            typed = {f["name"]: (sent.get("f:" + f["name"], []) if f["type"] == "modules" else
+                                 " ".join(sent.get("f:" + f["name"], [])) if "multi:" + f["name"] in sent else sent["f:" + f["name"]][-1])
+                     for g in found for f in g["fields"] if not f["secret"] and ("f:" + f["name"] in sent or "multi:" + f["name"] in sent
+                                                                                 or f["type"] == "modules")}
+            self.assertGreater(len(typed), 20)
+            self.assertEqual(form.changes(found, typed), ({}, {}), host)
+            self.assertIn('name="multi:unlock.rings"', page)          # (the network's Tang servers in sight, a switch each)
+        self.assertIn('name="f:unlock.rings" value="infra" checked', page)
+
+    def test_access_rules_as_kiwi_server(self):
+        """Access rules: each group with what it reaches now, opening (more than two) to a switch per machine and service;
+        the onion services; a new group; one form and one Save. Sent back as drawn, nothing changes (the same commands
+        as the control node's: access.change_argv), and the onion services stay as they are."""
+        from kiwiserver import access as accessmod
+        rules, hidden = made_up_access()
+        place = ui.access(rules, hidden, loose=["lone-phone"])
+        sheet = next(p for p in place["parts"] if p["kind"] == "sheet")
+        self.assertEqual([b["label"] for b in sheet["buttons"]], ["Save"])
+        groups = [p for p in sheet["parts"] if (p.get("key") or "").startswith("who:")]
+        self.assertEqual([g["title"] for g in groups], [w["name"] for w in rules["who"]])
+        self.assertTrue(all(g["fold"] for g in groups))         # (more than two: each stands as its name and what it reaches)
+        family = groups[0]
+        self.assertIn("Now: every app.", family["desc"])
+        machine = next(r for r in family["rows"] if r.get("expand"))
+        self.assertEqual(machine["expand"][0]["field"]["name"], "m.family.%s" % machine["title"])
+        self.assertEqual(machine["sub"], "its services, with Every app")
+        self.assertIn("Onion services", [p["title"] for p in sheet["parts"]])
+        self.assertEqual(sheet["parts"][-1]["title"], "New group")
+        self.assertEqual(place["parts"][-1]["text"], "Devices in no group reach everything on the VPN: lone-phone.")
+        page = str(uihtml.draw(place["parts"], SheetCtx()))
+        self.assertEqual(page.count('<form class="adw-sheet'), 1)
+        self.assertNotIn("<form", page.split('<form class="adw-sheet')[1].split("</form>")[0])      # (no form in the form)
+        sent = {k: v[-1] for k, v in sent_by(page.split('<form class="adw-sheet')[1]).items()}
+        self.assertEqual(sent.get("tor"), "1")
+        self.assertEqual(accessmod.change_argv(rules, ui.access_changes(rules, sent)), [])
+        wanted, anyway = ui.onion_wanted(rules["machines"], sent)
+        self.assertEqual({k: v for k, v in wanted.items() if v is not None}, {k: v["clients"] for k, v in hidden.items()})
+        self.assertEqual(anyway, set())
+        # one switch more: one command, as `kiwi-server access` takes it
+        sent["peers.guests"] = "yes"
+        self.assertEqual(accessmod.change_argv(rules, ui.access_changes(rules, sent)), [("guests", ["guests", "--add", "--peers", "yes"])])
+        self.assertEqual(accessmod.change_argv(rules, {}, "kids", "", "apps"), [("kids", ["kids", "--new", "apps", "--peers", "yes"])])
+        # not read: said, and no form
+        self.assertNotIn("sheet", [p["kind"] for p in ui.access(None, error="the store is closed")["parts"]])
+
+    def test_linked_networks_as_kiwi_server(self):
+        """Linked networks: how to link one, then each with its settings in one form; with none, a status page that says
+        what to do and its button (the UX review's finding 15)."""
+        partners = made_up_partners()
+        place = ui.linked_networks(partners, {"kiwi2": {"offered": False, "why": "its CA could sign any name", "mark": ""}})
+        sheet = next(p for p in place["parts"] if p["kind"] == "sheet")
+        kiwi2 = sheet["parts"][0]
+        self.assertEqual([r["title"] for r in kiwi2["rows"]], ["Shared here", "Allowed IPs", "Exit through kiwi2", "Only these VPN groups",
+                                                               "Allow as exit", "CA certificate"])
+        self.assertEqual(kiwi2["rows"][-1]["buttons"], [])        # not offered: said why, no button
+        page = str(uihtml.draw(place["parts"], SheetCtx()))
+        sent = {k: v[-1] for k, v in sent_by(page.split('<form class="adw-sheet')[1]).items()}
+        self.assertEqual(ui.federation_changes(partners, sent),
+                         {"kiwi2": {"share": partners["kiwi2"]["share"], "from": ["10.10.3.0/24"], "exit": ["family"], "internet": False}})
+        empty = ui.linked_networks({})
+        status = empty["parts"][0]
+        self.assertEqual((status["kind"], status["title"], status["buttons"][0]["label"]), ("status", "No linked networks", "Link a network…"))
+        self.assertNotIn("sheet", [p["kind"] for p in empty["parts"]])
+        self.assertIn('<textarea name="card"', str(uihtml.draw(empty["parts"], SheetCtx())))     # the page takes their link file pasted
+
+    def test_accounts_as_kiwi_server(self):
+        place = ui.accounts(made_up_accounts())
+        titles = [p.get("title") for p in place["parts"]]
+        self.assertEqual([t for t in titles if t], ["Sign-up requests", "Invite codes", "New invite code", "Accounts", "New account",
+                                                    "Erase someone deleted before", "Single sign-on", "XMPP sign-up requests",
+                                                    "XMPP invite codes", "New XMPP invite code"])
+        self.assertEqual([t["label"] for t in place["parts"][0]["tiles"]], ["Accounts", "Sign-up requests", "Invite codes"])
+        anna = next(r for p in place["parts"] if p.get("title") == "Accounts" for r in p["rows"] if r["title"] == "anna")
+        self.assertEqual([x["title"] for x in anna["expand"]], ["Admin", "Desktop login", "Game page"])
+        self.assertEqual(anna["expand"][0]["switch"]["do"], "account-group:admins:on:anna")
+        self.assertEqual([e["label"] for e in anna["menu"]], ["Erase everywhere…", "Delete…"])      # (destructive last)
+        none = ui.accounts({"available": False})["parts"][0]
+        self.assertEqual((none["kind"], none["buttons"][0]["do"]), ("status", "/machines"))
+        shown = ui.accounts(made_up_accounts(shown={"title": "An invite code", "value": "kiwi-1", "text": "Give it", "note": "Once"}))
+        self.assertEqual(shown["parts"][0]["where"], "page")
+
+    def test_a_machines_services_and_backups_tabs_as_kiwi_server(self):
+        """A machine's Services tab: its services to open, then its containers (⋮ Restart, Stop… or Start, Log); its
+        Backups tab: its backups, then Warm standby (Move…, Switch over); the page moves by its own form."""
+        net = made_up_net()
+        m = next(x for x in net["machines"] if x["facts"].get("services"))
+        services = ui.machine_place(made_up_tabs(net, m["name"]), m["name"], "services")["parts"]
+        titles = [p.get("title") for p in services if p["kind"] == "group"]
+        self.assertIn("Containers", titles)
+        box = next(p for p in services if p.get("title") == "Containers")
+        first = box["rows"][0]
+        if first.get("menu"):
+            self.assertEqual([e["label"] for e in first["menu"]][-1], "Log")
+            self.assertTrue(first["menu"][0]["do"].startswith("container:restart:"))
+        backups = ui.machine_place(made_up_tabs(net, m["name"]), m["name"], "backups")["parts"]
+        self.assertEqual(backups[0]["title"], "Backups")
+        if m["ok"]:
+            standby = next(p for p in backups if p.get("title") == "Warm standby")
+            self.assertEqual(standby["rows"][1]["buttons"][0]["do"], "switch:cloud:%s" % m["name"])
+            move = next(p for p in backups if p["kind"] == "form")
+            self.assertEqual((move["where"], move["do"]), ("page", "move-plan:%s" % m["name"]))
+        fresh = dict(m, new=True, sites={}, logins=[], facts={})
+        self.assertEqual(ui.machine_services(fresh, net)[-1]["title"], "No services to show")
+
+    def test_a_desktop_as_kiwi_server(self):
+        """A desktop's page from one definition (the page's /desktops/NAME and Kiwi Server's): its hero, its ⋮ with
+        Remove… last and apart, the tabs; Settings one form whose fields come back as only what changed."""
+        place = ui.desktop_place(made_up_desktop())
+        self.assertEqual(place["hero"]["pill"], ("Reporting", "ok"))
+        self.assertEqual([t["title"] for t in place["tabs"]], ["Overview", "Settings", "Jobs"])
+        self.assertEqual([e["label"] for e in ui.menu_lines(place["menu"]) if e], ["Enrolment code…", "Make install media…",
+                                                                                   "Install settings", "Remove…"])
+        self.assertIsNone(ui.menu_lines(place["menu"])[-2])                  # (a line before Remove…)
+        groups = [p.get("title") for p in ui.for_side(place["parts"], "app")]
+        self.assertEqual(groups, ["Actions", "Status"])
+        self.assertIn("LUKS password", [p.get("title") for p in ui.for_side(place["parts"], "page")])
+        acts = place["parts"][1]["rows"]
+        self.assertEqual([(r["title"], r.get("go")) for r in acts], [("Update OS", "desk-order:update:annas-laptop"),
+                                                                     ("Apply profile", "desk-order:profile:annas-laptop")])
+        never = ui.desktop_place(made_up_desktop("office-pc"))
+        self.assertTrue(all(r.get("off") for r in never["parts"][1]["rows"]))       # (no report: nothing to order yet)
+        sheet = ui.desktop_place(made_up_desktop(), "settings")["parts"][1]
+        self.assertEqual(sheet["kind"], "sheet")
+        self.assertEqual([g["title"] for g in sheet["parts"]], ["This desktop", "Kill switch", "Disk", "Installation"])
+        # the form sent back as the page draws it: nothing changed; then one switch and the disk
+        page = str(uihtml.draw([sheet], SheetCtx()))
+        typed = {k: v[0] for k, v in sent_by(page).items()}
+        v = made_up_desktop()
+        self.assertEqual(ui.desktop_changes(v["block"], v["install"], typed, v["rings"]), ({}, {}))
+        typed.update({"managed": "yes", "ring.lime-tang": "yes", "disk": "/dev/nvme0n1"})
+        self.assertEqual(ui.desktop_changes(v["block"], v["install"], typed, v["rings"]),
+                         ({"managed": True, "rings": ["lime-tang"]}, {"disk": "/dev/nvme0n1"}))
+        jobs = ui.desktop_place(made_up_desktop(), "history")["parts"][1]
+        self.assertEqual(jobs["rows"][0]["title"], "OS update")
+        self.assertEqual(ui.desktop_place(made_up_desktop(orders=None, why="no answer"), "history")["parts"][1]["kind"], "status")
+
+    def test_a_machines_banner_says_its_one_next_step(self):
+        """The UX review of 8 Dec 2026: an unreachable machine or one waiting for unlock says so on top, with the one
+        button that helps; Preview is not offered where it cannot work; each action once."""
+        net = made_up_net()
+        medlar = ui.machine_place(net, "medlar")
+        self.assertEqual(medlar["parts"][0]["kind"], "banner")
+        self.assertIn(medlar["parts"][0]["button"]["label"], ("Check now", "Wake"))
+        acts = next(p for p in medlar["parts"] if p.get("title") == "Actions")
+        self.assertTrue(next(r for r in acts["rows"] if r["title"] == "Preview").get("off"))
+        self.assertNotIn("Settings", [r["title"] for r in acts["rows"]])          # (its tab)
+        for r in acts["rows"]:
+            self.assertFalse([b for b in r.get("buttons") or [] if b["label"] == r["title"]], r["title"])
+        quince = ui.machine_place(dict(net, machines=[dict(m, locked=True) if m["name"] == "quince" else m
+                                                      for m in net["machines"]]), "quince")
+        self.assertEqual((quince["parts"][0]["kind"], quince["parts"][0]["button"]["do"]), ("banner", "run:unlock:quince"))
+
+    def test_reinstall_over_the_network(self):
+        """A machine's ⋮ has Reinstall over the network…: its question names the netboot node and has a Restart it now
+        switch and a red Reinstall; greyed with the reason when it cannot be; then one line on top while it waits
+        (until when, a quiet Cancel), when it fetched its installer, or when it did not happen (why, Reinstall…)."""
+        import html
+        import types
+        net = made_up_net()
+        for m in net["machines"]:
+            m["netboot"] = madeup.netboot(m["name"], now=1000)
+
+        def entry(name):
+            return next(e for e in ui.machine_place(net, name)["menu"] if e["do"] == "machine:netboot:%s" % name)
+        quince = entry("quince")
+        self.assertEqual(quince["label"], "Reinstall over the network…")
+        self.assertEqual(quince["ask"], ["Reinstall quince over the network?",
+                                         "Its disk is wiped at its next network boot, and papaya installs it again.",
+                                         "Reinstall", {"name": "restart", "label": "Restart it now"}])
+        self.assertIn("Reinstall", uihtml.DESTRUCTIVE)
+        kumquat = entry("kumquat")
+        self.assertEqual((kumquat.get("off"), kumquat["line"]),
+                         (True, "No machine at its site (friend) runs the netboot app: add netboot to a node there"))
+        self.assertNotIn("ask", kumquat)
+        self.assertIsNone(ui.netboot_banner(next(m for m in net["machines"] if m["name"] == "quince")))
+        lime = ui.machine_overview(next(m for m in net["machines"] if m["name"] == "lime"))
+        line = next(p for p in lime if p.get("key") == "netboot")
+        self.assertTrue(line["title"].startswith("Waits for its reinstall on papaya until "), line["title"])
+        self.assertEqual((line["button"]["label"], line["button"]["do"], line["button"]["style"]),
+                         ("Cancel", "netboot-cancel:lime", "flat"))
+        medlar = next(p for p in ui.machine_overview(next(m for m in net["machines"] if m["name"] == "medlar"))
+                      if p.get("key") == "netboot")
+        self.assertEqual(medlar["title"], "Not reinstalled: the control node restarted before papaya fetched its installer")
+        self.assertEqual(medlar["button"]["do"], "machine:netboot:medlar")
+        fetched = dict(next(m for m in net["machines"] if m["name"] == "lime"), netboot={"state": "fetched", "node": "papaya"})
+        self.assertEqual(ui.netboot_banner(fetched)["title"], "Reinstalls itself now: it fetched its installer from papaya")
+        busy = dict(fetched, netboot={"state": "waiting", "node": "papaya", "until": None, "job": "j1"})
+        self.assertEqual(ui.netboot_banner(busy)["title"], "Its reinstall on papaya is being prepared")
+        # the page draws the question with its switch, the greyed entry with its reason
+        ctx = types.SimpleNamespace(tok="", act=lambda do, label="": {"post": "/hosts/x/netboot"}, slots={}, open_details=False)
+        drawn = uihtml.menu([quince, kumquat], ctx, "More")
+        self.assertIn('"Reinstall", true, {"name": "restart", "label": "Restart it now"}', html.unescape(drawn))
+        self.assertIn('class="mi off"', drawn)
+        self.assertEqual(drawn.count("<form"), 1)
+
+    def test_hints_name_no_place_to_walk_to(self):
+        """A hint says what is wrong and why; what helps is its button (facts.ACTIONS `do`), not a quoted label or a
+        place to find (the UX review of 8 Dec 2026), and never a command."""
+        from kiwiserver import facts
+        for key, hint in facts.HINTS.items():
+            self.assertNotRegex(hint, r'"[A-Z][^"]*"|“', key)
+            self.assertNotIn("kiwi-server ", hint, key)
+            self.assertNotIn("journalctl", hint, key)
+        for key in ("backup-none", "backup-old", "service", "unhealthy", "restart-held", "backup-store-full"):
+            self.assertTrue(any(a.get("do") for a in facts.ACTIONS[key]), key)
+        rows = ui.problem_rows([("quince", {"level": "bad", "text": "nginx is not running (exited)", "key": "service", "target": "nginx",
+                                            "hint": facts.HINTS["service"], "actions": facts.actions("service")})], True)
+        self.assertEqual([b["do"] for b in rows[0]["buttons"]], ["container:restart:nginx:quince", "container:logs:nginx:quince"])
+        rep = made_up_recovery()
+        rep["checks"][0]["do"] = [{"label": "Back up now", "do": "backup-now"}]
+        gap = ui.recovery(rep)["parts"][0]["rows"][0]
+        self.assertEqual([b["do"] for b in gap["buttons"]], ["backup-now"])
+
+    def test_rotate_keys(self):
+        """Rotate keys: calm while nothing is under way (no "never rotated"), each step's question, and what waits."""
+        idle = ui.rotate_keys(made_up_net(side="app"), made_up_rotation())
+        groups = [p["title"] for p in idle["parts"] if p["kind"] == "group"]
+        self.assertEqual(groups, ["SSH keys", "Service secrets", "Tang keys", "CA certificate", "WireGuard keys of the masters"])
+        self.assertNotIn("ever rotated", json.dumps(idle))
+        rows = {r["title"]: r for p in idle["parts"] if p["kind"] == "group" for r in p["rows"]}
+        self.assertEqual(rows["SSH keys"]["sub"], "Last rotated 2026-11-20")
+        self.assertEqual([b["label"] for b in rows["CA certificate"]["buttons"]], ["Rotate…"])
+        self.assertEqual([e["do"] for e in rows["CA certificate"]["menu"]],
+                         ["rotate:ca:rsa4096", "rotate:ca:ecdsa-p384", "rotate:ca:ecdsa-p256", "rotate:ca:ed25519"])
+        self.assertEqual(rows["crumble"]["buttons"][0]["do"], "rotate:wireguard:crumble")
+        page = ui.rotate_keys(made_up_net(side="page"), made_up_rotation())
+        self.assertEqual((page["parts"][-1]["do"], page["parts"][-1]["where"]), ("page-password", "page"))   # (the page's own)
+        self.assertEqual(page["back"], {"to": "/controllers", "label": "Controllers"})
+        busy = ui.rotate_keys(made_up_net(side="page"), made_up_rotation(True))
+        rows = {r["title"]: r for p in busy["parts"] if p["kind"] == "group" for r in p["rows"]}
+        self.assertEqual(rows["SSH keys"]["sub"], "Under way: lime, quince still on the old ones")
+        self.assertEqual([e["do"] for e in rows["SSH keys"]["menu"]], ["rotate:ssh:skip:lime", "rotate:ssh:skip:quince"])
+        self.assertEqual(rows["lime-tang"]["menu"][0]["do"], "rotate:ring:lime-tang:skip:fig")
+        self.assertTrue(rows["Finish"]["off"])
+        self.assertIn("deb2 (accounts restarts", rows["Finish"]["sub"])
+        self.assertEqual(rows["kiwiCA.pem"]["where"], "page")
+        self.assertEqual(rows["crumble"]["sub"], "Switches by itself in its maintenance window, on 2026-12-13 03:30")
+        self.assertEqual(rows["sorbet"]["buttons"][0]["do"], "rotate:wireguard:sorbet:finish")
+        self.assertIn("annas-pixel", rows["Devices of crumble to update"]["sub"])
+        # each do as each side runs it
+        self.assertEqual(ui.rotate_job("ssh"), {"fields": {"action": "rotate"}, "argv": ["ssh"], "busy": "Rotating SSH keys…"})
+        self.assertEqual(ui.rotate_job("seed:skip:lime")["fields"], {"action": "rotate-seed", "host": "lime"})
+        self.assertEqual(ui.rotate_job("ring:lime-tang:skip:fig")["argv"], ["ring", "lime-tang", "--waive", "fig"])
+        self.assertEqual(ui.rotate_job("ca:ecdsa-p384")["argv"], ["ca", "--key-type", "ecdsa-p384"])
+        self.assertEqual(ui.rotate_job("ca:undo")["fields"], {"action": "rotate-ca", "at": "undo"})
+        self.assertEqual(ui.rotate_job("wireguard:crumble:back")["fields"],
+                         {"action": "rotate-wireguard", "module": "crumble", "at": "back"})
+        for bad in ("ca:md5", "wireguard:crumble:now", "ssh:skip", "nothing"):
+            self.assertIsNone(ui.rotate_job(bad), bad)
+        # Controllers: the row while a CA or a WireGuard key is under way, and nothing then
+        ctl = ui.controllers(made_up_net(side="app", rotation_under_way=["CA certificate"]))
+        going = next(p for p in ctl["parts"] if p.get("title") == "Rotate keys")["rows"][0]
+        self.assertEqual((going["sub"], going["go"]), ("CA certificate", "lost"))
+
+    def test_every_do_has_a_way_on_each_side_or_is_the_others(self):
+        """What a button, a row, a tile or a menu entry does is looked up by each side in its own table: a `do` neither
+        knows would be a dead button. Kiwi Server's table is in gui/kiwi-server-gui (ui_action), the page's in web.py
+        (page_act); what only one side does is said here."""
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
+            app = fh.read()
+        whole_app = app
+        app = app[app.index("    def ui_action(self"):app.index("    def ui_then(self")]
+        # (what an area gives ui_draw as its own: `local={"show": …}`)
+        app += "".join(m.group(0) for m in re.finditer(r'local=\{[^}]*\}', whole_app))
+        with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py")) as fh:
+            page = fh.read()
+        page = page[page.index("    def page_act(net"):page.index("    class PageCtx")]
+        app_only = {"protect", "connect", "folder", "control-setup", "sync", "diff", "store-dialog", "sshca-trust", "apply-at",
+                    "kept-on", "render-all", "build-all", "restore", "link-fleet"}
+        # (Settings' rows Kiwi Server's form draws with its own: the test message, Disks it has… beside Data disks)
+        app += '"tell-test": "disks":' if "def model_row(self, r)" in whole_app and "DisksDialog(self.win, self.scope" in whole_app else ""
+        seen = set()
+        for place, sides in places():
+            for do in dos(dict(place, parts=[dict(p, rows=[r for r in p.get("rows") or [] if r.get("where") in (None,) + sides])
+                                             for p in place["parts"] if p.get("where") in (None,) + sides])):
+                if do.startswith(("/", "https://")):
+                    continue
+                verb = do.split(":")[0]
+                seen.add(verb)
+                if "app" in sides:
+                    self.assertTrue(verb in ("run", "machine") or '"%s":' % verb in app, "Kiwi Server has no way for %r" % do)
+                if "page" in sides and verb not in app_only:
+                    self.assertTrue(verb in ("run", "machine") or '"%s"' % verb in page,
+                                    "the page has no way for %r" % do)
+        self.assertGreater(len(seen), 10)
+
+    def test_find_ranks_as_kiwi_server_did(self):
+        net = made_up_net()
+        index = ui.find_index(net, ui.settings_index(form.BASE_GROUPS, {}, net))
+        found = ui.find(index, "back")
+        self.assertEqual(found[0][:2], ("area", "Backups"))
+        self.assertEqual([f[1] for f in found[1:3]], ["Back up kumquat now", "Back up lime now"])
+        self.assertNotIn("sorbet-b", " ".join(f[1] for f in found))     # a standby master: its master's
+        self.assertEqual(ui.find(index, "   "), [])
+        self.assertFalse(any(f[0] == "setting" for f in ui.find(index, "hostname")))    # a machine's own: on its page
+        here = ui.find_index(net, ui.settings_index(form.BASE_GROUPS, {}, net, "quince"))
+        self.assertTrue(any(f[0] == "setting" for f in ui.find(here, "host")))
+
+    def test_the_main_menu_has_no_stray_lines(self):
+        for side in ("app", "page"):
+            menu = ui.main_menu(side)
+            self.assertIsNotNone(menu[0])
+            self.assertIsNotNone(menu[-1])
+            self.assertFalse(any(a is None and b is None for a, b in zip(menu, menu[1:])), side)
+        self.assertIn("Log out", [e[0] for e in ui.main_menu("page") if e])
+        self.assertNotIn("Log out", [e[0] for e in ui.main_menu("app") if e])
+
+    def test_the_page_draws_the_model_in_libadwaitas_classes(self):
+        class Ctx:
+            tok = ""
+            open_details = False
+
+            @staticmethod
+            def act(do, label=""):
+                return None if do in ("connect",) else {"href": "/x"} if do.startswith("/") else {"post": "/run", "fields": {"a": do}}
+
+            @staticmethod
+            def slot(name, part):
+                return "<!--%s-->" % name
+        html = str(uihtml.draw(ui.home(made_up_net())["parts"], Ctx()))
+        self.assertIn('class="adw-tiles"', html)
+        self.assertIn('<h2 class="heading">Problems</h2>', html)
+        self.assertNotIn("This controller is not on your VPN yet", html)        # Kiwi Server's own
+        self.assertIn("<!--notices-->", html)
+        self.assertEqual(html.count('class="adw-row'), len(re.findall(r'class="adw-row[ "]', html)))
+        # the page asks with its own alert dialog, as Kiwi Server (heading, body, the verb; red where it removes)
+        ctl = str(uihtml.draw(ui.controllers(made_up_net(side="page"))["parts"], Ctx()))
+        self.assertNotIn("confirm(", html + ctl)
+        self.assertIn('data-ask="[&quot;Remove office-laptop?&quot;, &quot;It can no longer open the secret store.&quot;, '
+                      '&quot;Remove&quot;, true]"', ctl)
+        self.assertIn('<dialog id="adw-alert"', uihtml.ALERT)
+        # libadwaita's button measures in the page's CSS: 34 px high, 5 px 10 px, 9 px corners, bold
+        self.assertIn("min-height:34px;padding:5px 10px;border:0;border-radius:9px", uihtml.CSS)
+
+    def test_the_page_at_a_phones_width(self):
+        """Under 760 px the page is Kiwi Server at its narrowest (the UX review's finding 14, 8 Dec 2026); what a phone
+        does with it is pictured and checked by tests/drills/phone-width-shots.sh."""
+        class Ctx:
+            tok = ""
+            open_details = False
+
+            @staticmethod
+            def act(do, label=""):
+                return {"post": "/settings"} if do.startswith("settings-") else {"href": do} if do.startswith("/") \
+                    else {"post": "/run", "fields": {"a": do}}
+
+            @staticmethod
+            def slot(name, part):
+                return ""
+        phone = uihtml.CSS.split("@media (max-width:760px){\n.adw-shell .top", 1)[1]
+        for rule in ("aside.adw-side{display:flex;position:fixed", "html.adw-sideopen .adw-scrim", "details.pm>.pop{position:fixed;left:0;right:0;bottom:0",
+                     "dialog.adw-alert{width:100%", ".adw-btn,.adw-shell input,.adw-shell select{min-height:44px}"):
+            self.assertIn(rule, phone)
+        # a table at a phone's width: the columns Kiwi Server leaves out at 760 px go, the others give way, ⋮ is 44 px
+        net = made_up_devices(made_up_net())
+        html = str(uihtml.draw(ui.devices(net)["parts"], Ctx()))
+        narrow = re.search(r"#tbl-devices \.adw-tr\{grid-template-columns:([^}]*)\}[^@]*\.c-group\{display:none\}\}$", html.split("<style>")[1].split("</style>")[0])
+        self.assertEqual(narrow.group(1), "minmax(120px,1fr) minmax(0,230px) minmax(0,150px) 44px")
+        # Machines: Update network… goes into the ⋮ beside it, as in Kiwi Server's narrow window
+        machines = str(uihtml.draw(ui.machines(made_up_net())["parts"], Ctx()))
+        self.assertIn('class="adw-btn adw-wide">Update network…', machines)
+        self.assertIn('<button class="mi adw-narrow" role="menuitem"><span><b>Update network…</b>', machines)
+        self.assertIn('<label class="c-tick"><input type="checkbox" name="host" value="quince"', machines)     # the row's height to tap
+        # Settings: the sections in lists under their headings, a section's page with its back button; a section asked
+        # for by its address (or an error) opens at once
+        sets = made_up_settings(None)
+        html = str(uihtml.draw(sets["parts"], Ctx()))
+        self.assertIn('<div class="adw-sgroup"><a href="?section=', html)
+        self.assertIn('data-sback title="Back to the sections"', html)
+        self.assertIn('<form class="adw-settings" ', html)
+        sets["parts"][-1]["at"] = "base:LAN"
+        self.assertIn('<form class="adw-settings adw-in" ', str(uihtml.draw(sets["parts"], Ctx())))
+
+
+class SharedPageTest(unittest.TestCase):
+    """The control page with KIWI_UI=shared: Home, Controllers and a machine from kiwiserver.ui, Find as JSON;
+    ?look=classic still the page's own."""
+
+    def test_the_page_draws_the_shared_places(self):
+        try:
+            import test_kiwiserver as t
+        except ImportError as e:
+            self.skipTest(str(e))
+        if not t._have_web():
+            self.skipTest("fastapi or uvicorn not installed")
+        if not (t.have("age") and t.have("age-keygen")):
+            self.skipTest("age not installed")
+        os.environ["KIWI_UI"] = "shared"
+        self.addCleanup(os.environ.pop, "KIWI_UI", None)
+        case = t.TestWeb("test_the_page_changes_its_password_and_replaces_the_keys")
+        case.setUp()
+        self.addCleanup(case.tearDown)
+        self.addCleanup(case.doCleanups)
+        case.ask("/login", {"password": case.PW})
+        status, body = case.ask("/")
+        self.assertEqual(status, 200)
+        self.assertIn('class="side adw-side"', body)            # Kiwi Server's sidebar: Find, the store at its foot
+        self.assertIn('placeholder="Find…  (Ctrl+K)"', body)
+        self.assertNotIn('href="/help"><svg', body.split('class="adw-nav"')[1].split("</nav>")[0])   # Help: in the menu
+        # at a phone's width the sidebar opens over the page from the header bar's first button and from More
+        self.assertIn('<div class="shell adw-shell">', body)
+        self.assertIn('class="ib adw-sidebtn" data-side aria-controls="adw-side"', body)
+        self.assertIn('class="adw-sidemore" data-side aria-controls="adw-side"', body)
+        self.assertIn('<div class="adw-scrim" data-side></div>', body)
+        # the made-up network's answers to `list` and `status`, as tests/drills/page-tour.py gives them
+        import json
+        import runpy
+        tour = runpy.run_path(os.path.join(ROOT, "tests", "drills", "page-tour.py"), run_name="page_tour")
+        listed, said = madeup.answers()
+        stand_in = os.path.join(case.tmp, "stand-in.py")
+        with open(stand_in, "w") as fh:
+            # (this checkout's kiwiserver for madeup.nbde, not one installed elsewhere)
+            fh.write("import sys\nsys.path.insert(0, %r)\n" % os.path.join(ROOT, "lib")
+                     + tour["STAND_IN"] % {"here": os.path.join(ROOT, "tests", "drills"), "bin": tour["BIN"],
+                                           "listed": json.dumps(listed), "status": json.dumps(said)})
+        case.c.kiwi = [sys.executable, stand_in]
+        case.c.refresh_status()
+        names = [h["name"] for h in (case.c.fleet_info() or {}).get("hosts") or []]
+        self.assertIn("quince", names)
+        for name in names:                  # each machine: Kiwi Server's header, its tabs
+            status, body = case.ask("/hosts/%s" % name)
+            self.assertEqual(status, 200, name)
+            self.assertIn('class="adw-hero"', body)
+            self.assertIn('class="adw-vs"', body)
+        import yaml as _yaml                # a desktop's page: Kiwi Server's (desktop_place), drawn, not shown as text
+        with open(case.f.path) as fh:
+            fleet = _yaml.safe_load(fh)
+        fleet["clients"] = {"anna-pc": {}}
+        with open(case.f.path, "w") as fh:
+            _yaml.safe_dump(fleet, fh)
+        for tab in ("overview", "settings", "history"):
+            status, body = case.ask("/desktops/anna-pc?tab=%s" % tab)
+            self.assertEqual(status, 200, tab)
+            self.assertIn('class="adw-hero"', body)
+            self.assertNotIn("&lt;div", body, tab)
+        self.assertIn('<form class="adw-sheet adw-col" method="post" action="/desktops/anna-pc/save"',
+                      case.ask("/desktops/anna-pc?tab=settings")[1])
+        status, body = case.ask("/hosts/quince?tab=history&show=failed")      # its Audit log tab: the Audit log's place
+        self.assertEqual(status, 200)
+        self.assertIn('href="/hosts/quince?tab=history&amp;show=all"', body)
+        status, body = case.ask("/machines")             # Kiwi Server's table: counts, filter, bar, a fold per site
+        self.assertEqual(status, 200)
+        for words in ('class="adw-counts"', 'id="mt"', 'class="boxed-list adw-table"', ">Update network…<", ">Add machine<",
+                      'name="host" value="quince"', '<span class="c-name">'):
+            self.assertIn(words, body)
+        self.assertIn('class="tbl mt"', case.ask("/machines?look=classic")[1])
+        status, body = case.ask("/services")             # Kiwi Server's groups by machine
+        self.assertEqual(status, 200)
+        self.assertIn('<h2 class="heading">papaya</h2>', body)
+        self.assertIn('data-go="https://cloud.papaya.example"', body)
+        status, body = case.ask("/backups")
+        self.assertEqual(status, 200)
+        self.assertIn('<h2 class="heading">Network backup</h2>', body)
+        self.assertIn('href="/backups/network.tar"', body)
+        status, body = case.ask("/controllers")
+        self.assertEqual(status, 200)
+        for title in ("Controllers", "Network data", "This controller", "SSH CA"):
+            self.assertIn('<h2 class="heading">%s</h2>' % title, body)
+        self.assertNotIn('<h2 class="heading">Rotate keys</h2>', body)     # (only while a rotation waits)
+        self.assertNotIn(">Sync now<", body)                    # Kiwi Server's own
+        self.assertIn('href="/controllers/lost"', body)         # a controller's ⋮, Lost or stolen…: Rotate keys as a page
+        self.assertIn("Add controller…</button>", body.split('<div class="boxed-list">')[0])     # in the heading
+        status, body = case.ask("/controllers/lost")            # Rotate keys, from kiwiserver.ui as Kiwi Server's dialog
+        self.assertEqual(status, 200)
+        for title in ("SSH keys", "Service secrets", "Control page password"):
+            self.assertIn('<h2 class="heading">%s</h2>' % title, body)
+        self.assertIn('name="action" value="rotate"', body)
+        self.assertIn('action="/controllers/password"', body)
+        self.assertNotIn("ever rotated", body)
+        self.assertIn("Rotate SSH keys", case.ask("/controllers/lost?look=classic")[1])
+        status, body = case.ask("/devices")              # Devices: Kiwi Server's groups as tables
+        self.assertEqual(status, 200)
+        self.assertIn('<section class="adw-group adw-grid" id="tbl-devices">', body)
+        self.assertIn('<section class="adw-group adw-grid" id="tbl-desktops">', body)
+        self.assertNotIn("Connect this controller", body)
+        self.assertIn("<h2>Devices on your VPN</h2>", case.ask("/devices?look=classic")[1])
+        status, body = case.ask("/help")                 # Help: Kiwi Server's documentation and the page's glossary
+        self.assertEqual(status, 200)
+        self.assertIn('<h2 class="heading">Glossary</h2>', body)
+        self.assertIn('data-go="https://github.com/derlocke-ng/kiwi-server/blob/main/docs/using.md"', body)
+        status, body = case.ask("/activity")             # the audit log: its filters, a group a day
+        self.assertEqual(status, 200)
+        self.assertIn('<nav class="adw-linked"><a class="adw-btn on" href="/activity?show=all"', body)
+        status, body = case.ask("/modules")              # Module sources: the list, the form to add one
+        self.assertEqual(status, 200)
+        self.assertIn('<form class="adw-form" method="post" action="/modules/add">', body)
+        self.assertIn('<input name="url" placeholder="https://…"', body)
+        status, body = case.ask("/unlock")               # NBDE: the power cut, each machine with its switch
+        self.assertEqual(status, 200)
+        self.assertIn('<h2 class="heading">Each machine</h2>', body)
+        self.assertIn('class="adw-switch on" role="switch"', body)
+        self.assertIn('name="action" value="ring-on"', body)
+        self.assertIn('<details class="adw-exp" id="machine-papaya">', body)
+        self.assertIn("Network-Bound Disk Encryption", case.ask("/unlock?look=classic")[1])
+        status, body = case.ask("/recovery")             # Recovery: readiness, then each scenario to open
+        self.assertEqual(status, 200)
+        self.assertIn('<h2 class="heading">Readiness</h2>', body)
+        self.assertIn('<details class="adw-exp" id="case-machine">', body)
+        status, body = case.ask("/settings")             # Settings: Kiwi Server's sections beside the one looked at, one form
+        self.assertEqual(status, 200)
+        self.assertIn('<form class="adw-settings" method="post" action="/settings"', body)
+        self.assertIn('data-sec="base:Notifications"', body)
+        self.assertIn('<form id="ksdocs" method="get" action="/settings/documents.zip">', body)
+        import yaml                         # (papaya in the fleet file too, as the made-up listing has it)
+        with open(case.f.path) as fh:
+            fleet = yaml.safe_load(fh)
+        fleet["hosts"]["papaya"] = {}
+        with open(case.f.path, "w") as fh:
+            yaml.safe_dump(fleet, fh)
+        status, body = case.ask("/hosts/papaya/settings?section=base:LAN")
+        self.assertEqual(status, 200)
+        self.assertIn('class="adw-vs"', body)
+        self.assertIn('<a href="/hosts/papaya/settings" class="on" aria-current="page">', body)
+        self.assertIn('<div class="adw-spage adw-col" id="s-base-LAN" data-sec="base:LAN">', body)       # (the one asked for)
+        csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+        from unittest import mock
+        saved = []                          # (the same handler as the page's own form: only what changed is written)
+        with mock.patch.object(case.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes)) or ["x"]):
+            code, where = case.ask("/hosts/papaya/settings", {"csrf": csrf, "then": "", "f:timezone": "Europe/Paris"})[:2]
+        self.assertEqual((code, where), (303, "/hosts/papaya/settings?saved=1"))
+        self.assertEqual(saved, [("papaya", {("timezone",): "Europe/Paris"})])
+        self.assertIn("Saved.", case.ask(where)[1])
+        self.assertIn('<div class="settings', case.ask("/hosts/papaya/settings?look=classic")[1] + '<div class="settings')
+        case.c.accounts = madeup.accounts                       # Accounts: the made-up sign-up (as page-tour.py)
+        case.c.has_jabber_join = lambda: True
+        status, body = case.ask("/accounts")
+        self.assertEqual(status, 200)
+        for words in ('<h2 class="heading">Sign-up requests</h2>', '<form class="adw-form" method="post" action="/accounts/invite">',
+                      '<details class="adw-exp" id="account-anna">', 'name="hint" value="4db9"'):
+            self.assertIn(words, body)
+        self.assertIn('<table class="tbl">', case.ask("/accounts?look=classic")[1])
+        status, body = case.ask("/access")               # Access rules: one form, its groups folded, one Save
+        self.assertEqual(status, 200)
+        self.assertEqual(body.count('<form class="adw-sheet adw-col" method="post" action="/access"'), 1)
+        self.assertIn('<details class="adw-group adw-gfold" id="who-family">', body)
+        self.assertIn('name="apps.family" value="yes" checked', body)
+        csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+        from unittest import mock
+        asked = []
+        with mock.patch.object(case.c, "save_access", lambda changes, **kw: asked.append((changes, kw)) or []):
+            code, where = case.ask("/access", {"csrf": csrf, "apps.family": "yes", "p.family": ""})[:2]
+        self.assertEqual((code, where), (303, "/access"))
+        self.assertEqual(asked[0][0]["family"]["reach"], ["apps"])
+        status, body = case.ask("/federation")           # Linked networks: none yet, and what to do
+        self.assertEqual(status, 200)
+        self.assertIn('<h2 class="title-1">No linked networks</h2>', body)
+        self.assertIn('<a class="adw-btn pill suggested" href="/federation#link">Link a network…</a>', body)
+        self.assertIn('<form class="adw-form" method="post" action="/federation/card">', body)
+        status, body = case.ask("/find?q=controllers")
+        self.assertEqual(status, 200)
+        self.assertIn('"href": "/controllers"'.replace(" ", ""), body.replace(" ", ""))
+        status, body = case.ask("/controllers?look=classic")
+        self.assertIn('<div class="gh" id="lost"><h2>Lost controller</h2>', body)
+
+
+if __name__ == "__main__":
+    unittest.main()

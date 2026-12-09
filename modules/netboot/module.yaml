@@ -1,0 +1,81 @@
+schema_version: "1.0"
+
+module:
+  name: netboot
+  title: Netboot (PXE)
+  version: 1.0.0
+  description: "Installs the machines of this LAN over the network (PXE): a machine marked for a reinstall gets its installer by its MAC address, the same one its install media carry. UEFI machines start through their operating system's signed loaders (Secure Boot on or off); a machine's own file goes over HTTPS only. Proxy DHCP: the router keeps handing out the addresses, and no other device on the LAN hears from it. Where Pi-hole is the LAN's DHCP server on this machine, Pi-hole answers instead."
+  category: system
+  node_types: [node]
+
+dependencies:
+  required: []
+  optional: []
+
+network:
+  needs_vpn_dnat: false
+  # proxy DHCP (67, and 4011 for the PXE boot server request), TFTP for iPXE and the signed loaders, HTTP for
+  # the installers' public files, HTTPS for each machine's own file
+  open_ports: ["67/udp", "69/udp", "4011/udp", "{{ http_port }}/tcp", "{{ https_port }}/tcp"]
+
+firewall:
+  scope: self
+  rules: []
+
+templates:
+  compose: docker-compose.yml.j2
+
+outputs:
+  tls_fullchain: { path: "{{ container_prefix }}-netboot/tls/fullchain.pem", mode: 0644 }
+  tls_privkey: { path: "{{ container_prefix }}-netboot/tls/privkey.pem", mode: 0600 }
+
+storage:
+  bind_mounts:
+    - { host: "${DOCKERDIR}/{{ container_prefix }}-netboot", type: dir, required: true }
+    # who waits, for Pi-hole when it is the LAN's DHCP server here (no secret: MAC addresses)
+    - { host: "${DOCKERDIR}/{{ container_prefix }}-netboot/dhcp", type: dir, required: true }
+
+validate:
+  # Pi-hole's DHCP on this machine (the dhcp-relay app carries the LAN's requests to it): Pi-hole answers the
+  # network boot, this app runs no DHCP of its own (port 67 is the relay's)
+  - when: "'dhcp-relay' in modules and not ('dns' in modules and (module_config.get('dns') or {}).get('dhcp_enabled'))"
+    error: "netboot and dhcp-relay both answer DHCP on port 67: turn on Pi-hole's DHCP server (dns.dhcp_enabled), whose answers then start the network boot"
+
+settings:
+  - key: interface
+    group: Advanced
+    help: "The LAN interface. Empty: the one with the default route."
+    default: ""
+  - key: http_port
+    type: int
+    group: Advanced
+    help: "The port the installers' public files are fetched from, on the LAN address only."
+    default: 8067
+  - key: https_port
+    type: int
+    group: Advanced
+    help: "The port each machine's own file is fetched from over HTTPS, on the LAN address only."
+    default: 8443
+  - key: address
+    group: Generated
+    help: "This machine's LAN address. Filled in by kiwi-server from network.address: the installers fetch from it, and its certificate names it."
+    default: ""
+  - key: noswap
+    type: bool
+    group: Generated
+    help: "Filled in by kiwi-server: the installers in RAM never go to a swap device (tmpfs noswap), where the machine's system takes it (kernel 6.4 and newer, podman)."
+    default: false
+  - key: tls_fullchain
+    group: Generated
+    type: file
+    label: TLS certificate chain (fullchain.pem)
+    help: "Filled in by kiwi-server: a certificate of the network's CA for this machine's LAN address. The installers check it before they fetch a machine's own file."
+  - key: tls_privkey
+    group: Generated
+    type: file
+    label: TLS private key (privkey.pem)
+    help: "The private key of that certificate. Filled in by kiwi-server."
+  - key: image
+    group: Advanced
+    help: "The container image this app runs, pinned by tag. The default is this repository's build (images/netboot)."
+    default: ghcr.io/derlocke-ng/netboot:1-kiwi1

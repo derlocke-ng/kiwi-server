@@ -1,0 +1,166 @@
+"""One "Add a phone or computer", the same on the control page, in the app and over the API (the
+owner, 8 Dec 2026: "just add what it is, smartphone or pc/laptop (managed/unmanaged)"). What it is
+comes first, then only what that kind needs:
+
+    phone     a smartphone. "May manage the network" ticked: one QR code for the Kiwi app (`phone_link`)
+              that puts the phone on the VPN and joins it as a controller (it may manage the network).
+              Not ticked: its VPN config as a QR code (Kiwi's VPN, or the WireGuard app).
+    desktop   a PC or laptop with the network's agent (Kiwi Agent): its join code, its install media.
+    managed   the same as a managed desktop: a company's computer, its people log in with the network's
+              accounts.
+    vpn       a PC or laptop with only its VPN config; it may manage the network too (an invite link
+              for Kiwi Server on it).
+
+The phone's one QR code works with one scan from anywhere: before the phone has the VPN, the control
+node is not reachable (it answers on the VPN, and at home on the LAN only). So the code carries a
+one-time VPN config besides the invite: the Kiwi app starts the VPN with it, joins over it, makes its
+own WireGuard key and its own place on the VPN (POST /api/devices with public_key), switches to it and
+takes the one-time place off (DELETE /api/devices/NAME-join). The control node takes that place off by
+itself as well: when the invite runs out unused, and an hour after the join (control.sweep_phone_codes).
+"""
+import base64
+import re
+import urllib.parse
+import zlib
+
+KINDS = (
+    ("phone", "Smartphone", "Its VPN; with the Kiwi app it may be a controller too. One QR code."),
+    ("pc", "PC or laptop", "A desktop with Kiwi Agent, a managed desktop, or only its VPN (a device)."),
+)
+
+PC_WAYS = (
+    ("desktop", "Desktop", "Kiwi Agent on it keeps its VPN, the network's CA, its disk and its OS updates. "
+                           "Its person is its admin."),
+    ("managed", "Managed desktop", "Kiwi Agent on it, and its people log in with the network's accounts and are no "
+                                   "admins on it."),
+    ("vpn", "Only its VPN", "Its WireGuard config and nothing else (a device): for the WireGuard app or NetworkManager."),
+)
+
+# what each step asks
+ASK = {"kind": "Kind", "way": "Management", "what": "Name and group"}
+
+GROUP = "Group"
+GROUP_INFO = ("The group decides what the device may reach on the network. Access rules changes what "
+              "each group may reach.")
+# a device that may manage the network is a controller (the owner, 8 Dec 2026: the project's word)
+MANAGE = "Controller"
+MANAGE_INFO_PHONE = ("May manage the network: the Kiwi app on it joins as controller, with machines, devices and "
+                     "settings on the phone. Only with a group that opens the admin services: the control page is one. "
+                     "On automatically for such a group.")
+MANAGE_INFO_PC = ("May manage the network: the Kiwi Server app on it joins as controller, with a controller invite "
+                  "shown next. Only with a group that opens the admin services: the control page is one.")
+TRAFFIC = "Traffic through the VPN"
+TRAFFIC_CHOICES = (("everything", "Full tunnel"), ("network", "Split tunnel"))
+TRAFFIC_INFO = ("Full tunnel: all its traffic, the Internet too, goes through the VPN and exits at a master. Split "
+                "tunnel: only the network's machines, services and names go through the VPN, and its own Internet "
+                "stays as it is: for a laptop at home that keeps its own Internet.")
+
+# what a person does with a QR code (the owner, 8 Dec 2026: Kiwi carries the phone's VPN; the WireGuard
+# app only for what has no Kiwi)
+KIWI_JOIN = "Open the Kiwi app on the phone: Join as controller, and scan this."
+KIWI_VPN = ("Open the Kiwi app on the phone: VPN on its start screen (or More → VPN), Scan a device's QR code, "
+            "and scan this.")
+WITHOUT_KIWI = ("A phone or PC without the Kiwi app (an iPhone, a laptop): the WireGuard app, +, Scan from QR code; "
+                "on a laptop, import the WireGuard config.")
+
+# Android's own VPN settings, in Android's words: Kiwi keeps its VPN on by itself (kiwi-app#58), so blocking is not
+# asked for; what it costs is said
+ANDROID_VPN = ("The Kiwi app keeps its VPN on automatically. Android's own Always-on VPN and Block connections without VPN are not "
+               "needed: with Block connections without VPN the phone has no network at all while the VPN is down.")
+
+# a phone's name is its name as a controller too: that name's rule
+PHONE_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,27}$")
+JOIN_SUFFIX = "-join"
+
+
+def bootstrap_name(name):
+    """The one-time place on the VPN of a phone that joins: NAME-join."""
+    return name + JOIN_SUFFIX
+
+
+def traffic_split(traffic):
+    """"network" -> only the network through the VPN (a split config); anything else: everything."""
+    return str(traffic or "").strip().lower() in ("network", "split", "split tunnel", "only the network")
+
+
+def traffic_default(kind):
+    """What goes through a new device's VPN unless it is chosen: a desktop (with the network's agent, managed or
+    not) only the network, as it always was; a phone and a computer with only its VPN everything."""
+    return "network" if kind in ("desktop", "managed") else "everything"
+
+
+def groups(rows, names, default=""):
+    """The groups a new device may go into, each with what it may reach in the Access rules page's words:
+    [{name, says, admin, default}]. `rows`: the "group" rows of `kiwi-server access --porcelain` (who);
+    `names`: the network's groups. A group the rows do not know keeps an empty `says` and `admin` None:
+    not known."""
+    from . import access
+    by = {r.get("name"): r for r in rows or [] if r.get("kind") == "group"}
+    out = []
+    for n in sorted(names or by):
+        r = by.get(n)
+        out.append({"name": n, "says": access.group_words(r) if r else "", "admin": bool(r.get("admin")) if r else None,
+                    "default": n == default})
+    return out
+
+
+def opens_admin(choices, group):
+    """Is Controller ticked by itself for `group`: does a device in it open the admin pages (the control page
+    among them)? Not known, or a network without groups: no."""
+    got = next((c for c in choices or [] if c["name"] == group), None)
+    return bool(got and got["admin"] is True)
+
+
+def manage_refused(choices, group):
+    """Why a device in `group` cannot be a controller, or "": over the VPN it reaches the control page only in
+    a group that opens the admin pages. Not known (the rules could not be read): refused. A network without groups:
+    a device in none reaches what the plain mesh reaches, the admin pages among them."""
+    got = next((c for c in choices or [] if c["name"] == group), None)
+    if not choices or (got is not None and got["admin"] is True):
+        return ""
+    if got is not None and got["admin"] is None:
+        return ("whether the group %s opens the admin services could not be read (Access rules): a controller needs a group "
+                "that does, so it is not made now" % group)
+    return ("the group %s does not open the admin services, and the control page is one: a controller could not reach it "
+            "over the VPN. Pick a group that opens them, or change %s under Access rules"
+            % (group or "(none)", group or "it"))
+
+
+def phone_link(url, code, name, group="", config=""):
+    """The one QR code of a phone that may manage the network: the invite (the control node's address and
+    its one-time code, after the # that a browser never sends), the name the phone joins as, the group its
+    own place on the VPN goes into, and, where the network has a VPN, the one-time VPN config that reaches the
+    control node before the phone has its own (zlib, then base64url without padding):
+
+        https://control.HOST/#join=CODE&as=NAME&group=GROUP&vpn=CONFIG
+    """
+    parts = ["join=" + code, "as=" + urllib.parse.quote(name, safe="")]
+    if group:
+        parts.append("group=" + urllib.parse.quote(group, safe=""))
+    if config:
+        parts.append("vpn=" + base64.urlsafe_b64encode(zlib.compress(config.encode(), 9)).decode().rstrip("="))
+    return "%s/#%s" % (url.rstrip("/"), "&".join(parts))
+
+
+def app_link(link):
+    """The phone's code as a link that opens the Kiwi app (it registers kiwi://): the same text with the scheme
+    kiwi:// in place of https://, so the app takes it straight into joining as a controller."""
+    rest = str(link).split("://", 1)
+    return "kiwi://" + rest[-1]
+
+
+def read_phone_link(link):
+    """{url, code, name, group, config} of a phone's QR code (`phone_link`); a plain invite link
+    (https://control.HOST/#join=CODE) gives its url and code and the rest empty. ValueError: neither."""
+    url, sep, frag = str(link or "").strip().partition("#")
+    if not sep or not url.startswith(("https://", "http://")):
+        raise ValueError("not a link of the control page")
+    got = dict(p.partition("=")[::2] for p in frag.split("&") if p)
+    if not got.get("join") or "." not in got["join"]:
+        raise ValueError("no invite in it")
+    config = ""
+    if got.get("vpn"):
+        raw = got["vpn"] + "=" * (-len(got["vpn"]) % 4)
+        config = zlib.decompress(base64.urlsafe_b64decode(raw)).decode()
+    return {"url": url.rstrip("/"), "code": got["join"], "name": urllib.parse.unquote(got.get("as", "")),
+            "group": urllib.parse.unquote(got.get("group", "")), "config": config}

@@ -24,15 +24,14 @@ import json
 import re
 import shlex
 
-from . import remote, util
+from . import remote, titles, util
 from .util import KiwiError
 
 NAME = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")                          # accounts.sh's rule for a name
 # a part on a machine, with what of it when a part has several rows: cloud@papaya, xmpp:jabber.papaya.home@papaya
 KEY = re.compile(r"^[a-z][a-z0-9-]{0,40}(:[a-z0-9][a-z0-9.-]{0,252})?@[a-z0-9][a-z0-9-]{0,62}$")
-LABELS = {"accounts": "Accounts", "signup": "Sign-up page", "cloud": "Nextcloud", "paperless": "Paperless",
-          "immich": "Immich", "git": "Forgejo", "xmpp": "Jabber", "xmpp-join": "Jabber's sign-up page",
-          "vault": "Vaultwarden"}
+# a part is named by its module's title (module.yaml, titles.py); these two are a part's sign-up pages
+PAGES = {"signup": "Sign-up page", "xmpp-join": "XMPP's sign-up page"}
 PARTS = ("cloud", "paperless", "immich", "git", "xmpp", "vault")       # the parts that keep a person's data
 OWN = ("xmpp", "xmpp-join")             # kept apart from the accounts: one not asked keeps no account back
 KEEP = {"daily": 7, "weekly": 4, "monthly": 6}                         # backup-server's defaults (backup.KEEP)
@@ -175,7 +174,7 @@ def find_script(part, m, name):
     if part == "accounts":
         return h + (
             'S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1)\n'
-            '[ -n "$S" ] || { echo "the accounts part is not set up here" >&2; exit 1; }\n'
+            '[ -n "$S" ] || { echo "the accounts app is not set up here" >&2; exit 1; }\n'
             'l=$(sh "$S" list) || exit 1\n'         # Kanidm down is no "no account"
             'printf "KIWI-LIST %s\\n" "$(printf "%s" "$l" | tr -d "\\n")"\necho KIWI-END\n')
     if part in SIGNUP_OF:
@@ -234,18 +233,23 @@ def find_script(part, m, name):
     raise KiwiError("%s is not asked" % part)
 
 
+def label(part):
+    """What a row of the list calls a part: "Files (Nextcloud)" for cloud."""
+    return PAGES.get(part) or titles.title(part)
+
+
 def read_answer(part, out, name, m):
     """The rows a part's answer to find_script makes: [{sub, label, found, what, ref, theirs, why,
     error, blocks}]; `sub` tells apart the rows of one part (a Jabber name), none: one row."""
     lines = out.splitlines()
     if "KIWI-DOWN" in lines:
-        raise KiwiError("%s does not run there" % LABELS[part])
+        raise KiwiError("%s does not run there" % label(part))
     if "KIWI-NONE" in lines:
         return []
     if part == "accounts":
         line = next((x[len("KIWI-LIST "):] for x in lines if x.startswith("KIWI-LIST ")), None)
         if line is None or "KIWI-END" not in lines:
-            raise KiwiError("the accounts did not answer")
+            raise KiwiError("the accounts app did not answer")
         try:
             people = json.loads(line or "[]")
         except ValueError:
@@ -254,12 +258,12 @@ def read_answer(part, out, name, m):
             # accounts.sh says [] when Kanidm's list fails too: a network that erases someone has people
             raise KiwiError("the accounts listed nobody, so whether the account is there is not known")
         has = any(name in (p.get("name") or []) for p in people if isinstance(p, dict))
-        return [{"found": has, "what": "their account, its groups and sign-in keys" if has else "",
+        return [{"found": has, "what": "their account, its account groups and login keys" if has else "",
                  "ref": {"account": has}, "theirs": True}]
     if part in SIGNUP_OF:
         n = sum(int(x.split()[1]) for x in lines if re.fullmatch(r"KIWI-SIGNUP \d+", x.strip()))
         what = ("their request for an account, with the words they gave" if part == "signup"
-                else "a request for a Jabber address, with the words given")
+                else "a request for an XMPP address, with the words given")
         return [{"found": n > 0, "what": what if n else "", "ref": {"signup": n}, "theirs": part == "signup"}]
     if part == "cloud":
         info = _payload(out)
@@ -313,17 +317,17 @@ def read_answer(part, out, name, m):
         return [got]
     if part == "xmpp":
         if "KIWI-END" not in lines:
-            raise KiwiError("Jabber did not answer")
+            raise KiwiError("XMPP did not answer")
         rows = []
         for x in lines:
             w = x.split()
             if x.startswith("KIWI-AT ") and len(w) == 3 and re.fullmatch(r"[a-z0-9-]+", w[1]) and re.fullmatch(r"[a-z0-9.-]+", w[2]):
                 # Jabber addresses are kept apart from the accounts: one of the same name may be someone else
-                rows.append({"sub": w[2], "label": "Jabber (%s)" % w[2], "found": True, "theirs": False,
+                rows.append({"sub": w[2], "label": "XMPP (%s)" % w[2], "found": True, "theirs": False,
                              "what": "the address %s@%s with its contacts and stored messages" % (name, w[2]),
                              "ref": {"container": w[1], "domain": w[2]}})
             elif x.startswith("KIWI-STOPPED ") and len(w) == 2 and re.fullmatch(r"[a-z0-9-]+", w[1]):
-                rows.append({"sub": w[1], "label": "Jabber (%s)" % w[1], "found": None,
+                rows.append({"sub": w[1], "label": "XMPP (%s)" % w[1], "found": None,
                              "error": "%s does not run" % w[1]})
         return rows or [{"found": False}]
     raise KiwiError("%s is not asked" % part)
@@ -368,7 +372,7 @@ def erase_script(part, m, name, ref):
     if part == "xmpp":
         c, vh = ref.get("container") or "", ref.get("domain") or ""
         if not (re.fullmatch(r"[a-z0-9-]+", c) and re.fullmatch(r"[a-z0-9.-]+", vh)):
-            raise KiwiError("not a Jabber address: %r" % ref)
+            raise KiwiError("not an XMPP address: %r" % ref)
         return h + ('$rt exec %s su ejabberd -s /bin/sh -c \'ejabberdctl unregister "$0" "$1"\' "$name" %s\n'
                     % (shlex.quote(c), shlex.quote(vh)))
     raise KiwiError("%s is not erased here" % part)
@@ -426,7 +430,7 @@ def split_answers(out):
 
 def _row(part, m, got):
     """A row of the list from what a part said: its key, and whether it is ticked by itself."""
-    row = {"part": part, "label": got.get("label") or LABELS[part], "machine": m["name"],
+    row = {"part": part, "label": got.get("label") or label(part), "machine": m["name"],
            "key": "%s%s@%s" % (part, ":" + got["sub"] if got.get("sub") else "", m["name"])}
     if got.get("error"):
         # not asked: the account waits for it, but for Jabber, whose addresses are its own anyway
@@ -462,7 +466,7 @@ def _ask(m, parts, name, run, reach, ssh):
     for part in parts:
         if part == "vault":
             # its users only its admin page lists (with its admin token): asked there, by a person
-            rows.append({"part": part, "label": LABELS[part], "machine": m["name"], "key": "vault@%s" % m["name"],
+            rows.append({"part": part, "label": label(part), "machine": m["name"], "key": "vault@%s" % m["name"],
                          "found": None, "what": "its admin page shows their user and deletes it", "tick": False, "why": "by hand"})
             continue
         try:
@@ -470,7 +474,7 @@ def _ask(m, parts, name, run, reach, ssh):
                 raise KiwiError(down)
             rc, out, err = answers.get(part) or (None, "", "")
             if rc != 0:
-                raise KiwiError(err or ("%s did not answer" % LABELS[part]))
+                raise KiwiError(err or ("%s did not answer" % label(part)))
             got = read_answer(part, out, name, m)
         except KiwiError as e:
             got = [{"error": str(e)}]
@@ -497,7 +501,7 @@ def backups(hosts, found_on):
         offsite = offsite or bool(cfg.get("offsite_url"))
     if not best[0]:
         return {"days": 0, "text": ""}
-    return {"days": best[0], "text": "up to %s%s" % (best[1], ", the copy at another place too" if offsite else "")}
+    return {"days": best[0], "text": "up to %s%s" % (best[1], ", the offsite copy too" if offsite else "")}
 
 
 def where(machines, accounts, name, run=None, reach=None, ssh=None):
@@ -533,7 +537,7 @@ def erase(machines, accounts, name, only=None, run=None, reach=None, ssh=None, s
     run, reach = run or remote.run, reach or remote.reach
     for k in only or ():
         if not KEY.match(k):
-            raise KiwiError("not a part on a machine: %r (like cloud@papaya)" % k)
+            raise KiwiError("not an app on a machine: %r (like cloud@papaya)" % k)
     found = where(machines, accounts, name, run=run, reach=reach, ssh=ssh)
     by_name = {m["name"]: m for m in machines}
     chosen = set(only) if only is not None else {r["key"] for r in found["parts"] if r.get("tick")}
@@ -574,18 +578,18 @@ def erase(machines, accounts, name, only=None, run=None, reach=None, ssh=None, s
     if account is None:
         pass                    # no accounts part asked: nothing to delete there
     elif not account.get("found"):
-        say("Accounts on %s: no account %s (deleted before)" % (account["machine"], name))
+        say("%s on %s: no account %s (deleted before)" % (label("accounts"), account["machine"], name))
     elif failed:
-        say("the account %s stays until every part is done: erase again once %s answer%s" % (
-            name, ", ".join(failed), "s" if len(failed) == 1 else ""))
+        say("the account %s stays until every app is done: erase again once %s %s reachable" % (
+            name, ", ".join(failed), "is" if len(failed) == 1 else "are"))
     else:
         try:
             run(reach(accounts["host"], ssh), erase_script("accounts", accounts, name, account["ref"]), timeout=300)
             done.append(account["key"])
-            say("Accounts on %s: erased (%s)" % (account["machine"], account["what"]))
+            say("%s on %s: erased (%s)" % (label("accounts"), account["machine"], account["what"]))
         except KiwiError as e:
             failed.append(account["key"])
-            say("Accounts on %s: not erased: %s" % (account["machine"], e))
+            say("%s on %s: not erased: %s" % (label("accounts"), account["machine"], e))
     if not done and not failed and not kept and not by_hand:
-        say("no part knows %s: nothing to erase" % name)
+        say("no app knows %s: nothing to erase" % name)
     return {"erase": name, "erased": done, "kept": kept, "failed": failed, "by_hand": by_hand}

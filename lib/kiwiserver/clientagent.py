@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 18
+VERSION = 20
 ORDERS = ("update", "profile")     # what a client's agent takes; nothing else, never a command
 
 FACTS = r'''
@@ -67,6 +67,21 @@ if [ -s /var/lib/kiwi-client/vpn-b.sum ] && [ "$(cat /var/lib/kiwi-client/vpn.mo
     r=$([ -n "$c" ] && ip -4 route show dev "$c" 2>/dev/null | awk '$1 ~ /\// && $1 != "0.0.0.0/0" {print $1; exit}')
     n=${r%%%%/*}; [ -n "$n" ] && echo "exit_via ${n%%.*}.$(( ${n##*.} + 1 ))"
 fi
+# what a rotation of the CA or a master's WireGuard key waits for (docs/design/rotate-ca-vpn.md): the CA it checks the
+# control node with (its certificates' SHA-256 fingerprints), the master keys its VPN connections name, and the new ones
+# its profile announced (agent 20). Public things only
+[ -s "$d/ca.pem" ] && echo "ca $(awk '/-----BEGIN CERTIFICATE-----/ {c = ""} {c = c $0 "\n"} /-----END CERTIFICATE-----/ {
+    cmd = "openssl x509 -noout -fingerprint -sha256"; printf "%%s", c | cmd; close(cmd) }' "$d/ca.pem" 2>/dev/null \
+    | sed 's/.*=//; s/://g' | tr 'A-F' 'a-f' | tr '\n' ' ')"
+c=$(cat /var/lib/kiwi-client/vpn.name 2>/dev/null); k=""
+if [ -n "$c" ] && command -v nmcli >/dev/null 2>&1; then
+    for n in "$c" "$c-b"; do
+        f=$(nmcli -t -f NAME,FILENAME connection show 2>/dev/null | awk -F: -v n="$n" '$1 == n {print $2; exit}')
+        [ -n "$f" ] && [ -f "$f" ] && k="$k $(sed -n 's/^\[wireguard-peer\.\([A-Za-z0-9+/=]*\)\]$/\1/p' "$f" | head -n 1)"
+    done
+fi
+echo "wg$k"
+echo "next$(awk '{printf " %%s", $4}' /var/lib/kiwi-client/vpn-next 2>/dev/null)"
 echo "agent %(version)s"
 '''
 
@@ -87,40 +102,40 @@ if [ "${1:-}" = bind ]; then
     # once, by the person at the computer: its disk bound to the network's rings (its profile's
     # policy), beside its passphrase, which keeps working. clevis asks for that passphrase.
     [ "$(id -u)" = 0 ] || { echo "as root: sudo $0 bind" >&2; exit 2; }
-    [ -s "$st/unlock.json" ] || { echo "this computer's profile has no disk policy: the network's settings give it one (unlock: rings: under its name in clients:); then wait a minute and run this again" >&2; exit 2; }
+    [ -s "$st/unlock.json" ] || { echo "this computer's profile has no Clevis policy: the network's settings give it one (unlock: rings: under its name in clients:); then wait a minute and run this again" >&2; exit 2; }
     dev=$(luks); [ -n "$dev" ] || { echo "no encrypted disk here: nothing to bind" >&2; exit 2; }
     if command -v rpm-ostree >/dev/null 2>&1 && command -v clevis >/dev/null 2>&1 \
         && { lsinitrd -m 2>/dev/null; lsinitrd -m "/usr/lib/modules/$(uname -r)/initramfs.img" 2>/dev/null; } | grep -qx clevis; then
         # an image with clevis in its boot system (phoenix-desktop): nothing to layer, no local boot system
-        echo "clevis is in the system image and its boot system already"
+        echo "clevis is in the OS image and its initramfs already"
         grep -qw rd.neednet=1 /proc/cmdline || { rpm-ostree kargs --append-if-missing=rd.neednet=1 --append-if-missing=ip=dhcp >/dev/null || exit 1
             echo "the network at boot counts from the next start"; }
     elif command -v rpm-ostree >/dev/null 2>&1; then
-        echo "clevis into the system image and its boot system, and the network at boot (rpm-ostree)"
+        echo "clevis into the OS image and its initramfs, and the network at boot (rpm-ostree)"
         rpm-ostree install -y --idempotent clevis clevis-luks clevis-dracut >/dev/null || exit 1
         rpm-ostree initramfs --enable --arg=-a --arg=clevis --arg=-a --arg=clevis-pin-tang --arg=-a --arg=clevis-pin-sss >/dev/null || exit 1
         rpm-ostree kargs --append-if-missing=rd.neednet=1 --append-if-missing=ip=dhcp >/dev/null || exit 1
-        command -v clevis >/dev/null 2>&1 || { echo "that counts from the next start: restart the computer, then run this again"; exit 0; }
+        command -v clevis >/dev/null 2>&1 || { echo "that counts from the next start: reboot the computer, then run this again"; exit 0; }
     elif command -v apt-get >/dev/null 2>&1; then
-        echo "clevis and its boot-system part, and the network at boot (apt, grub)"
+        echo "clevis and its initramfs part, and the network at boot (apt, grub)"
         DEBIAN_FRONTEND=noninteractive apt-get install -y -q clevis clevis-luks clevis-initramfs >/dev/null || exit 1
         # ip=::::::dhcp, not ip=dhcp: clevis-initramfs takes field 6 of ip= as the device to wait for
         mkdir -p /etc/default/grub.d && printf 'GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX ip=::::::dhcp"\n' > /etc/default/grub.d/kiwi-clevis.cfg
-        update-grub >/dev/null 2>&1 || echo "update-grub did not run: the boot system may find no network" >&2
+        update-grub >/dev/null 2>&1 || echo "update-grub did not run: the initramfs may find no network" >&2
     else
-        command -v clevis >/dev/null 2>&1 || { echo "no rpm-ostree, no apt-get here: install clevis with its boot-system part, then run this again" >&2; exit 2; }
+        command -v clevis >/dev/null 2>&1 || { echo "no rpm-ostree, no apt-get here: install clevis with its initramfs part, then run this again" >&2; exit 2; }
     fi
     before=$(slots "$dev")
     if [ "${2:-}" = --stdin ]; then      # the app: the passphrase on stdin, from its own field
         clevis luks bind -y -k - -d "$dev" sss "$(cat "$st/unlock.json")" || exit 1
     else
-        echo "the disk's passphrase now ($dev):"
+        echo "the disk's LUKS password now ($dev):"
         clevis luks bind -y -d "$dev" sss "$(cat "$st/unlock.json")" || exit 1
     fi
     slots "$dev" | comm -13 <(printf '%%s\n' "$before") - | head -n 1 > "$st/unlock.slot"
     sha256sum < "$st/unlock.json" | cut -d' ' -f1 > "$st/unlock.sum"
     command -v update-initramfs >/dev/null 2>&1 && update-initramfs -u -k all >/dev/null 2>&1
-    echo "bound: from the next start the disk opens by the network's rings, and still by its passphrase"
+    echo "bound: from the next start the disk unlocks by the network's Tang servers, and still by its LUKS password"
     exit 0
 fi
 if [ "${1:-}" = update ]; then          # the system's update now, as the order does (the app's button)
@@ -139,7 +154,7 @@ if [ "${1:-}" = leave ]; then
     [ "$(id -u)" = 0 ] || { echo "as root: sudo $0 leave" >&2; exit 2; }
     systemctl disable --now -q kiwi-client-agent.timer 2>/dev/null
     dev=$(luks); slot=$(cat "$st/unlock.slot" 2>/dev/null)
-    if [ -n "$slot" ] && [ -n "$dev" ]; then clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1 && echo "the disk no longer opens by the network's rings (its passphrase does, as before)"; fi
+    if [ -n "$slot" ] && [ -n "$dev" ]; then clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1 && echo "the disk no longer unlocks by the network's Tang servers (its LUKS password does, as before)"; fi
     con=$(cat "$st/vpn.name" 2>/dev/null)     # the one it made, not one of the same name made by hand
     if [ -n "$con" ] && [ -f "$st/vpn.sum" ] && nmcli connection delete "$con" >/dev/null 2>&1; then echo "its VPN connection $con is gone"; fi
     for f in /etc/pki/ca-trust/source/anchors/kiwi-*.pem /usr/local/share/ca-certificates/kiwi-*.crt; do
@@ -150,7 +165,7 @@ if [ "${1:-}" = leave ]; then
     rm -f /etc/default/grub.d/kiwi-clevis.cfg
     rm -rf "$d" "$st" /etc/systemd/system/kiwi-client-agent.service /etc/systemd/system/kiwi-client-agent.timer
     systemctl daemon-reload
-    echo "this computer has left the network; the network's own list loses it with kiwi-server client remove, or Remove on the page"
+    echo "this computer is unenrolled; the network's own list loses it with kiwi-server desktop remove, or Remove on the page"
     rm -f "$0"
     exit 0
 fi
@@ -163,7 +178,7 @@ unlocked() {    # POLICY or nothing: a disk a person bound (bind) kept bound to 
     dev=$(luks); slot=$(cat "$st/unlock.slot" 2>/dev/null)
     if [ -z "$cfg" ]; then
         if [ -n "$slot" ] && [ -n "$dev" ] && clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1; then
-            say "its disk no longer opens by the network's rings: the profile has none"
+            say "its disk no longer unlocks by the network's Tang servers: the profile has none"
         fi
         rm -f "$st/unlock.json" "$st/unlock.slot" "$st/unlock.sum"; return 0
     fi
@@ -172,19 +187,19 @@ unlocked() {    # POLICY or nothing: a disk a person bound (bind) kept bound to 
     [ -n "$dev" ] || return 0
     if [ -z "$slot" ]; then
         # (the network keeps its key: the agent binds it itself, disk_network; else its person does, once)
-        [ -f "$st/unlock.told" ] || [ -n "${NETKEY:-}" ] || { say "its disk waits to be bound to the network's rings: sudo kiwi-client-agent bind, once, at the computer (it asks for the disk's passphrase)"; : > "$st/unlock.told"; }
+        [ -f "$st/unlock.told" ] || [ -n "${NETKEY:-}" ] || { say "its disk waits for its Clevis binding to the network's Tang servers: sudo kiwi-client-agent bind, once, at the computer (it asks for the disk's LUKS password)"; : > "$st/unlock.told"; }
         return 0
     fi
     [ "$sum" = "$(cat "$st/unlock.sum" 2>/dev/null)" ] && return 0
     # the policy changed (another ring, a new key): bound anew from the binding it has, no passphrase;
     # its rings must answer now, else it is tried again with the next report
-    key=$(clevis luks pass -d "$dev" -s "$slot" 2>/dev/null) || { say "its disk's new policy waits: its rings do not answer now"; return 0; }
+    key=$(clevis luks pass -d "$dev" -s "$slot" 2>/dev/null) || { say "its disk's new Clevis policy waits: its Tang servers do not answer now"; return 0; }
     before=$(slots "$dev")
     if printf '%%s' "$key" | clevis luks bind -y -k - -d "$dev" sss "$cfg" >/dev/null 2>"$err"; then
         new=$(slots "$dev" | comm -13 <(printf '%%s\n' "$before") - | head -n 1)
         clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1
         echo "$new" > "$st/unlock.slot"; echo "$sum" > "$st/unlock.sum"
-        say "its disk opens by the network's rings as they are now (slot $new)"
+        say "its disk unlocks by the network's Tang servers as they are now (slot $new)"
     else
         say "its disk could not be bound anew: $(tr '\n' ' ' < "$err" | cut -c1-160)"
     fi
@@ -206,7 +221,7 @@ managed() {     # PROFILE: a managed computer: its people log in with the networ
             if loginctl list-sessions --no-legend 2>/dev/null | awk '{print $3}' | grep -qv '^gdm\|^$'; then
                 say "kanidm-unixd is layered: logins with the network's accounts from the next start"
             else
-                say "kanidm-unixd is layered: restarting now, nobody is logged in"; systemctl reboot
+                say "kanidm-unixd is layered: rebooting now, nobody is logged in"; systemctl reboot
             fi
             return 0
         elif command -v dnf >/dev/null 2>&1; then
@@ -370,6 +385,13 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
             printf '%%s\n' "$ca" > "$f" && chmod 0644 "$f" && $upd >/dev/null 2>&1 && say "the network's CA is trusted by the system now ($f)"
         fi
     fi
+    # the CA it checks the control node with: the profile's, which came over a connection that CA's predecessor
+    # checked (a rotated CA: both while the rotation is under way, then the new one; agent 19)
+    if [ -n "$ca" ] && [ "$(cat "$d/ca.pem" 2>/dev/null)" != "$ca" ]; then
+        printf '%%s\n' "$ca" > "$d/ca.pem.new" && mv -f "$d/ca.pem.new" "$d/ca.pem" && say "it checks the control node with the network's CA of now"
+    fi
+    # a master's new WireGuard key, announced: "a|b ADDRESS OLD NEW" a line (wg_next)
+    sed -n 's/^vpn_next //p' "$p" > "$st/vpn-next.new" && mv -f "$st/vpn-next.new" "$st/vpn-next"
     NETKEY=$(sed -n 's/^disk_password //p' "$p" | head -n 1 | cut -c1-1)
     unlocked "$(sed -n 's/^unlock //p' "$p" | base64 -d 2>/dev/null)"
     disk_network "$p"
@@ -570,6 +592,40 @@ exit_watch() {   # each master asked through its own connection; the Internet go
         exit_to a; say "its first master ($a) answers again: its Internet goes through it again"
     fi
 }
+wg_next() {     # a master's new WireGuard key, announced in the profile (docs/design/rotate-ca-vpn.md): while the master
+    # does not answer through its connection for 150 s, the connection takes the other of the two keys (in its own
+    # NetworkManager file, its other settings as they are) and comes up again: forward when the master switched, back
+    # when it went back. When it names another key than the one it last answered with (a new profile brought the new
+    # one), it only comes up again. The control node may be reachable only through that very connection
+    local letter addr old new con kf k to now since good
+    [ -s "$st/vpn-next" ] || { rm -f "$st"/wgn-*; return 0; }
+    command -v nmcli >/dev/null 2>&1 || return 0
+    while read -r letter addr old new; do
+        con=$(cat "$st/vpn.name" 2>/dev/null); [ -n "$con" ] || continue
+        case $letter in a) ;; b) con=$con-b ;; *) continue ;; esac
+        case $addr in ""|*[!0-9.]*) continue ;; esac
+        case "$old$new" in ""|*[!A-Za-z0-9+/=]*) continue ;; esac
+        kf=$(nmcli -t -f NAME,FILENAME connection show 2>/dev/null | awk -F: -v n="$con" '$1 == n {print $2; exit}')
+        [ -n "$kf" ] && [ -f "$kf" ] || continue
+        k=$(sed -n 's/^\[wireguard-peer\.\([A-Za-z0-9+/=]*\)\]$/\1/p' "$kf" | head -n 1)
+        [ "$k" = "$old" ] || [ "$k" = "$new" ] || continue
+        now=$(date +%%s)
+        if ping -c 2 -W 2 -I "$con" "$addr" >/dev/null 2>&1; then echo "$k" > "$st/wgn-good.$letter"; rm -f "$st/wgn-silent.$letter"; continue; fi
+        since=$(cat "$st/wgn-silent.$letter" 2>/dev/null)
+        case $since in ""|*[!0-9]*) echo "$now" > "$st/wgn-silent.$letter"; continue ;; esac
+        [ $((now - since)) -ge 150 ] || continue
+        echo "$now" > "$st/wgn-silent.$letter"                  # the next step only after another 150 s
+        good=$(cat "$st/wgn-good.$letter" 2>/dev/null)
+        if [ -n "$good" ] && [ "$good" != "$k" ]; then
+            say "its master at $addr has not answered for 150 s: its VPN connection $con comes up again with the WireGuard key its profile names"
+        else
+            to=$new; [ "$k" = "$new" ] && to=$old
+            sed -i "s|^\[wireguard-peer\.$k\]\$|[wireguard-peer.$to]|" "$kf" && nmcli connection reload >/dev/null 2>&1
+            say "its master at $addr has not answered for 150 s: its VPN connection $con takes the master's other WireGuard key now"
+        fi
+        nmcli connection up "$con" >/dev/null 2>&1 || say "its VPN connection $con did not come up now: NetworkManager tries again"
+    done < "$st/vpn-next"
+}
 master_of() {    # a connection's master: the first address of the range routed into it
     local r n
     r=$(ip -4 route show dev "$1" 2>/dev/null | awk '$1 ~ /\// && $1 != "0.0.0.0/0" {print $1; exit}')
@@ -583,6 +639,7 @@ ok=$(sed -n 's/^ok //p' /run/kiwi-client/status 2>/dev/null); [ "$out" = 200 ] &
 { echo "name $NAME"; echo "control $URL"; echo "asked $now"; echo "answer $out"; [ -n "$ok" ] && echo "ok $ok"
   grep -v '^kiwi-done ' "$body"; } > /run/kiwi-client/status.new 2>/dev/null && chmod 0644 /run/kiwi-client/status.new \
   && mv -f /run/kiwi-client/status.new /run/kiwi-client/status
+wg_next
 exit_watch
 if [ "$out" = 200 ]; then
     : > "$st/told"
@@ -657,9 +714,9 @@ def names(fleet):
     out = {}
     for n, block in raw.items():
         if not NAME.match(str(n)):
-            raise KiwiError("clients: %r is not a plain name (lowercase letters, digits and dashes)" % n)
+            raise KiwiError("clients: %r is not a plain name (lowercase letters, digits and hyphens)" % n)
         if str(n) in fleet.hosts:
-            raise KiwiError("clients: %s is a machine of the fleet already" % n)
+            raise KiwiError("clients: %s is a machine of the network already" % n)
         out[str(n)] = block if isinstance(block, dict) else {}
     return out
 
@@ -698,7 +755,7 @@ def check(key_text, name, when, sign, body, now=None):
 def install_script(fleet, name, url, ca):
     """The script that puts the agent on the computer, run there as root; the key goes on its stdin."""
     if not url:
-        raise KiwiError("the network has no control node: a client reports to one")
+        raise KiwiError("the network has no control node: a desktop reports to one")
     if not ca.strip():
         raise KiwiError("the network's CA is not there (secrets/ca/kiwiCA.pem): render or apply once first")
     facts = FACTS % {"version": VERSION}
@@ -709,7 +766,7 @@ def install_script(fleet, name, url, ca):
 
 def parse(text):
     """A report's facts: {box, os, os_id, kernel, uptime, hostname, vpn: [(link, address)], route,
-    crypt, clevis, updates, agent, exit, exit_via}."""
+    crypt, clevis, updates, agent, exit, exit_via, ca, wg, next}."""
     out = {"vpn": []}
     for line in (text or "").splitlines():
         k, _sp, v = line.partition(" ")
@@ -725,6 +782,8 @@ def parse(text):
             out[k] = v
         elif k == "exit_via" and re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}", v):     # and its address (agent 18)
             out[k] = v
+        elif k in ("ca", "wg", "next"):         # what a rotation waits for (agent 20): fingerprints, WireGuard keys
+            out[k] = v.split()[:20]
     return out
 
 
@@ -807,7 +866,7 @@ def managed_of(block, accounts_url):
     if str((block or {}).get("kind") or "personal") != "managed":
         return None
     if not accounts_url:
-        raise KiwiError("a managed computer needs the network's accounts (the accounts module) for its logins")
+        raise KiwiError("a managed desktop needs the network's accounts (the `accounts` app) for its logins")
 
     def groups(key, default):
         got = block.get(key) or [default]
@@ -890,7 +949,7 @@ def gateways_of(hosts, mac_of):
             moving.setdefault(vip, []).append((name, mac))
     for ip, held in sorted(moving.items()):
         who = " or ".join(sorted({n for n, _m in held}))
-        out.append({"name": who if len(who) <= 64 else "the moving address %s" % ip, "ip": ip,
+        out.append({"name": who if len(who) <= 64 else "the virtual IP %s" % ip, "ip": ip,
                     "macs": sorted({m for _n, m in held})})
     return out
 
@@ -909,7 +968,7 @@ def dconf_files(block):
         return None
     if not isinstance(settings, dict) or not isinstance(locks, list):
         raise KiwiError("desktop_settings is a mapping of dconf paths, desktop_locks a list of keys")
-    out = ["# kiwi-server: this managed computer's settings (its profile)"]
+    out = ["# kiwi-server: this managed desktop's settings (its profile)"]
     for path, keys in sorted(settings.items()):
         if not DCONF_PATH.match(str(path).strip("/")) or not isinstance(keys, dict):
             raise KiwiError("desktop_settings: %r is not a dconf path with its keys (org/gnome/desktop/screensaver)" % path)
@@ -997,6 +1056,18 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=()):
         conf_b = at(order[1])
         if os.path.isfile(conf_b):
             lines.append("vpn_b " + base64.b64encode(with_range(util.read_bytes(conf_b), fleet.mesh_of(order[1]))).decode())
+    # a master's new WireGuard key, announced (docs/design/rotate-ca-vpn.md): its connection (a: the first, b: the
+    # second) takes it by itself when that master stays silent
+    if os.path.isfile(first):
+        from . import rotate as rotatemod
+        try:
+            under = rotatemod.wireguard_under_way(fleet)
+        except (OSError, ValueError, AttributeError):
+            under = {}
+        for letter, m in zip("ab", list(order)[:2]):
+            e = under.get(m.name)
+            if e:
+                lines.append("vpn_next %s %s %s %s" % (letter, e["address"], e["old"], e["new"]))
     if os.path.isfile(first):   # its kill switch's policy (kiwi-killswitch): the modes, the network's gateways
         import json
         block = names(fleet).get(name) or {}
@@ -1026,7 +1097,7 @@ def join_script(fleet, name, url, ca):
     it goes through the pipe into `sudo sh` and lies on no disk."""
     secret = key(fleet, name)
     if not re.fullmatch(r"[A-Za-z0-9]+", secret):
-        raise KiwiError("the client's key is not of letters and digits")
+        raise KiwiError("the desktop's key is not of letters and digits")
     script = install_script(fleet, name, url, ca)
     return script.replace("key=$(cat)\n", "key='%s'\n" % secret, 1)
 
@@ -1101,23 +1172,23 @@ def unlock_tree(name, block, servers, facts):
 
     def pin(ring):
         if ring not in servers:
-            raise KiwiError("%s: no machine of this network serves the ring %s (the tang module's rings)" % (name, ring))
+            raise KiwiError("%s: no machine of this network runs the Tang server %s (the `tang` app's Tang servers)" % (name, ring))
         server, port = servers[ring]
         if isinstance(server, unlockmod.OperatorRing):
-            raise KiwiError("%s: a computer opens with the network's rings, not with the operator's" % name)
+            raise KiwiError("%s: a desktop unlocks with the network's Tang servers, not with the controller Tang server" % name)
         lan = unlockmod._lan(server)
         if via.get(ring):
             where = str(via[ring])
         elif lan and unlockmod._site(server) == str(u.get("site") or "home"):
             where = "http://%s:%d" % (lan.ip, port)
         else:
-            raise KiwiError("%s: the ring %s is on %s, which has no fixed address at home: unlock.via says where "
-                            "the computer finds it at boot" % (name, ring, server.name))
+            raise KiwiError("%s: the Tang server %s is on %s, which has no static IP address at home: unlock.via says where "
+                            "the desktop finds it at boot" % (name, ring, server.name))
         _thp, adv = facts(server, ring)
         return {"url": where, "adv": json.loads(adv)}
     t = int(u.get("threshold") or len(rings))
     if not 1 <= t <= len(rings):
-        raise KiwiError("%s: unlock.threshold is between 1 and %d, its rings" % (name, len(rings)))
+        raise KiwiError("%s: unlock.threshold is between 1 and %d, its Tang servers" % (name, len(rings)))
     base = {"t": t, "pins": {"tang": [pin(r) for r in rings]}}
     if u.get("switch"):
         return {"t": 2, "pins": {"sss": [base], "tang": [pin(str(u["switch"]))]}}

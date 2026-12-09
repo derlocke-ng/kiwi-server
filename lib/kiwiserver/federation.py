@@ -82,18 +82,18 @@ def partners(fleet_dir):
     except yaml.YAMLError as e:
         raise KiwiError("%s: not valid YAML: %s" % (p, e))
     if not isinstance(data, dict):
-        raise KiwiError("%s: a partner name per entry" % p)
+        raise KiwiError("%s: a linked network's name per entry" % p)
     out = {}
     for name, spec in data.items():
         if spec is not None and not isinstance(spec, dict):
-            raise KiwiError("%s: %s holds its settings on lines under it" % (p, name if isinstance(name, str) else "a partner"))
+            raise KiwiError("%s: %s holds its settings on lines under it" % (p, name if isinstance(name, str) else "a linked network"))
         spec = dict(spec or {})
         missing = [k for k in ("endpoint", "public_key", "mesh") if not spec.get(k)]
         if missing:
             raise KiwiError("%s: %s lacks %s" % (p, name, ", ".join(missing)))
         bad = field_problems(name, spec, card=False)
         if bad:         # what was taken before cards were looked at, or written by hand
-            raise KiwiError("%s: %s: %s" % (p, name if isinstance(name, str) and _NAME.fullmatch(name) else "a partner", "; ".join(bad)))
+            raise KiwiError("%s: %s: %s" % (p, name if isinstance(name, str) and _NAME.fullmatch(name) else "a linked network", "; ".join(bad)))
         spec["share"] = [str(x) for x in spec.get("share") or []]
         spec["groups"] = {str(k): str(v) for k, v in (spec.get("groups") or {}).items()}
         spec["from"] = [_source(p, name, spec, x) for x in spec.get("from") or []]
@@ -111,12 +111,12 @@ def partners(fleet_dir):
             spec[k] = bool(v)
         spec["seen_as"] = _seen_as(p, name, spec.get("seen_as"))
         if spec["exit"] and spec["internet"]:
-            raise KiwiError("%s: %s is both this network's way to the internet (exit) and let out through it (internet): "
+            raise KiwiError("%s: %s is both this network's exit to the internet (exit) and let out through it (internet): "
                             "two networks cannot leave through each other" % (p, name))
         out[str(name)] = {k: spec.get(k) for k in KEYS}
     exits = [n for n, x in out.items() if x["exit"]]
     if len(exits) > 1:
-        raise KiwiError("%s: only one partner can be this network's way to the internet (exit: true for %s)"
+        raise KiwiError("%s: only one linked network can be this network's exit to the internet (exit: true for %s)"
                         % (p, ", ".join(exits)))
     return out
 
@@ -176,13 +176,13 @@ def _source(p, name, spec, x):
         net = ipaddress.ip_network(x, strict=False)
     except ValueError:
         raise KiwiError("%s: %s: from: %s is neither an address nor a group of %s (its groups: %s; kiwi-server "
-                        "federate fills them in)" % (p, name, x, name, ", ".join(sorted(spec["groups"])) or "none known"))
+                        "link fills them in)" % (p, name, x, name, ", ".join(sorted(spec["groups"])) or "none known"))
     try:
         inside = net.subnet_of(ipaddress.ip_network(str(spec["mesh"]), strict=False))
     except (TypeError, ValueError):
         inside = False
     if not inside:
-        raise KiwiError("%s: %s: from: %s is not in its mesh %s: nothing else comes over the link"
+        raise KiwiError("%s: %s: from: %s is not in its VPN subnet %s: nothing else comes over the link"
                         % (p, name, x, spec["mesh"]))
     return str(net)
 
@@ -252,7 +252,7 @@ def field_problems(name, spec, card=True):
     # partner by this network's master, so a card may not name the Internet. (Its DNS and its groups
     # need not lie in its mesh: an older network's VPN server keeps 10.8 whatever its mesh says.)
     if not (private(spec.get("mesh"), True) if card else only(numbers, spec.get("mesh"))):
-        bad.append("mesh is its VPN's network, private and a /16 or smaller, like 10.37.0.0/16")
+        bad.append("mesh is its VPN subnet, private and a /16 or smaller, like 10.37.0.0/16")
     domain = spec.get("domain")
     if not unset(domain) and not (_HOST.fullmatch(domain if isinstance(domain, str) else "") if card else only(r"A-Za-z0-9._-", domain)):
         bad.append("domain is its name ending, like home or my.corp")
@@ -266,23 +266,38 @@ def field_problems(name, spec, card=True):
     if not unset(seen, {}) and (not isinstance(seen, dict)
                             or (not unset(seen.get("mesh")) and not only(numbers, seen["mesh"]))
                             or (not unset(seen.get("domain")) and not only(r"A-Za-z0-9._-", seen["domain"]))):
-        bad.append("seen_as is {mesh: a network, domain: a name ending}")
+        bad.append("seen_as is {mesh: a VPN subnet, domain: a name ending}")
     ca = spec.get("ca")
     if not unset(ca) and (not only(r"A-Za-z0-9+/=\n -", ca) or (card and not ca.startswith("-----BEGIN CERTIFICATE-----"))):
         bad.append("ca is not a certificate")
     return bad
 
 
+def same_network(entry, card):
+    """Is a linked network's entry here the network of this link file under another name (its folder renamed
+    since): the same VPN subnet, and its master's address or its link key?"""
+    return entry.get("mesh") == card.get("mesh") and (entry.get("endpoint") == card.get("endpoint")
+                                                       or entry.get("public_key") == card.get("public_key"))
+
+
+def linked_as(found, name, card):
+    """The name the network of a link file (`card`, read as it is) is a linked network under here (`found`:
+    partners()), or None: its own name, or the one it had."""
+    if name in found:
+        return name
+    return next((n for n, x in found.items() if same_network(x, card)), None)
+
+
 def read_card(path):
     try:
         data = yaml.safe_load(util.read_text(path)) or {}
     except (OSError, yaml.YAMLError) as e:
-        raise KiwiError("%s: not a network's card: %s" % (path, e))
+        raise KiwiError("%s: not a link file: %s" % (path, e))
     if not isinstance(data, dict) or data.get("federation") != 1 or not data.get("name"):
-        raise KiwiError("%s: not a network's card (kiwi-server federate FLEET --invite writes one)" % path)
+        raise KiwiError("%s: not a link file (kiwi-server link NETWORK --invite writes one)" % path)
     missing = [k for k in ("endpoint", "public_key", "mesh") if not data.get(k)]
     if missing:
-        raise KiwiError("%s: the card lacks %s" % (path, ", ".join(missing)))
+        raise KiwiError("%s: the link file lacks %s" % (path, ", ".join(missing)))
     bad = field_problems(data["name"], data)
     if bad:
         raise KiwiError("%s: not taken: %s" % (path, "; ".join(bad)))
@@ -301,7 +316,7 @@ def ca_offer(entry, own_domain, permitted):
     the partner's own domain or below it, and none is this network's domain, above or below it
     (a translated partner has this network's domain: its CA could sign this network's names)."""
     if not entry.get("ca"):
-        return False, "its card brought no CA: link it again (kiwi-server federate) to bring it"
+        return False, "its link file brought no CA: link it again (kiwi-server link) to bring it"
     if not permitted:
         return False, "its CA is not limited to its own names: it could sign any name"
     theirs = str(entry.get("domain") or "").strip(".").lower()
@@ -409,8 +424,8 @@ def inject(fleet_dir, data):
 
 
 
-HEAD = ("# federation.yaml — the partner networks and what each may reach here "
-        "(docs/design/federation.md).\n# kiwi-server federate writes the link; share and from are yours.\n")
+HEAD = ("# federation.yaml — the linked networks and what each may reach here "
+        "(docs/design/federation.md).\n# kiwi-server link writes the link; share and from are yours.\n")
 
 
 class _Dumper(yaml.SafeDumper):
@@ -426,7 +441,7 @@ def card_text(name, entry, requests=None):
     c = card(name, entry)
     if requests:
         c["requests"] = dict(sorted(requests.items()))
-    return ("# %s's card for a partner network (kiwi-server federate FLEET --accept THIS). Nothing secret.\n" % name
+    return ("# %s's link file for a linked network (kiwi-server link NETWORK --accept THIS). Nothing secret.\n" % name
             + yaml.dump(c, Dumper=_Dumper, sort_keys=False, default_flow_style=None, allow_unicode=True))
 
 
@@ -435,7 +450,7 @@ LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 
 def signed_text(by, them, certs):
     """What a network sends back to a partner whose machines' names it signed: {machine: fullchain}."""
-    return ("# %s's certificates for %s's machines, as %s calls them (kiwi-server federate FLEET --accept THIS). "
+    return ("# %s's certificates for %s's machines, as %s calls them (kiwi-server link NETWORK --accept THIS). "
             "Nothing secret.\n" % (by, them, by)
             + yaml.dump({"federation-signed": 1, "by": by, "for": them, "certs": dict(sorted(certs.items()))},
                         Dumper=_Dumper, sort_keys=False, default_flow_style=None, allow_unicode=True))
@@ -461,9 +476,9 @@ def write(fleet_dir, partner, entry):
             entry["ca"] = old["ca"]
     if not entry.get("seen_as"):            # only when its mesh or domain is this network's own
         entry.pop("seen_as", None)
-    for k in ("exit", "internet"):          # the owner's, like share and from
+    for k in ("exit", "internet"):          # the owner's, like share and from (exit: the groups that leave that way)
         if old.get(k):
-            entry[k] = True
+            entry[k] = old[k]
     data[partner] = entry
     util.write_text(p, dump(data), 0o644)
     return partner
@@ -474,7 +489,7 @@ def set_share(fleet_dir, partner, share):
     p = os.path.join(fleet_dir, FILE)
     data = (yaml.safe_load(util.read_text(p)) or {}) if os.path.isfile(p) else {}
     if partner not in data:
-        raise KiwiError("%s: no partner called %s" % (p, partner))
+        raise KiwiError("%s: no linked network called %s" % (p, partner))
     data[partner] = dict(data[partner] or {}, share=list(share))
     util.write_text(p, dump(data), 0o644)
 
@@ -485,7 +500,7 @@ def set_flag(fleet_dir, partner, key, on):
     p = os.path.join(fleet_dir, FILE)
     data = (yaml.safe_load(util.read_text(p)) or {}) if os.path.isfile(p) else {}
     if partner not in data:
-        raise KiwiError("%s: no partner called %s" % (p, partner))
+        raise KiwiError("%s: no linked network called %s" % (p, partner))
     if on:
         data[partner][key] = list(on) if isinstance(on, (list, tuple)) else True
     else:

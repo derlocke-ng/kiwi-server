@@ -222,7 +222,7 @@ def scaffold(folder, name="hello"):
     """A new module source to start from: the layout, the example module (renamed to `name`), the
     check that renders every module, and its CI. Never over something that is there."""
     if not NAME.match(name):
-        raise KiwiError("a module's name is lowercase letters, digits and dashes: %r" % name)
+        raise KiwiError("a module's name is lowercase letters, digits and hyphens: %r" % name)
     dest = os.path.abspath(os.path.expanduser(folder))
     if os.path.exists(dest) and os.listdir(dest):
         raise KiwiError("%s is not empty: a new module source goes into a new folder" % dest)

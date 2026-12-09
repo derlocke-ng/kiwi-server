@@ -2,9 +2,9 @@ schema_version: "1.0"
 
 module:
   name: xmpp
-  title: Jabber
+  title: XMPP (ejabberd)
   version: 2.0.2
-  description: "A Jabber (XMPP) server for your people: chats, group rooms, files, message history across devices. One service with up to three doors: the VPN (jabber.<hostname>), the Internet (a public name) and Tor (a hidden service). Or two separate ones, an internal and a public, that do not talk to each other. People make their own account in the app or on a page, after a captcha. It runs on a node or on the master; a node's public name comes in through the master"
+  description: "An XMPP (Jabber) server for your people: chats, group rooms, files, message history across devices. One service with up to three endpoints: the VPN (jabber.<hostname>), the Internet (a public domain) and Tor (an onion service). Or two separate servers, an internal and a public, that do not talk to each other. People make their own account in an XMPP app or on a page, after a CAPTCHA. It runs on a node or on the master; a node's public name comes in through the master"
   category: productivity
   node_types: [master, node]
 
@@ -92,25 +92,25 @@ storage:
     - { host: "${DOCKERDIR}/{{ container_prefix }}-xmpp/hosts", type: dir, required: true }
 
 urls:
-  - "Jabber: {{ admin_user }}@{{ main_host }} in any XMPP app (Conversations, Monal, Dino, Gajim); from the VPN the server is {{ internal_host }}{% if xmpp_domain and not separate %}, from the Internet {{ xmpp_domain }}{% endif %}; new accounts: https://{{ internal_host }}/join; its admin panel (from the VPN): https://{{ internal_host }}/admin"
-  - "{% if two %}Jabber, the public one: {{ admin_user }}@{{ xmpp_domain }}; new accounts: https://{{ xmpp_domain }}/join{% endif %}"
+  - "XMPP: {{ admin_user }}@{{ main_host }} in any XMPP app (Conversations, Monal, Dino, Gajim); from the VPN the server is {{ internal_host }}{% if xmpp_domain and not separate %}, from the Internet {{ xmpp_domain }}{% endif %}; new accounts: https://{{ internal_host }}/join; its admin page (from the VPN): https://{{ internal_host }}/admin"
+  - "{% if two %}XMPP, the public server: {{ admin_user }}@{{ xmpp_domain }}; new accounts: https://{{ xmpp_domain }}/join{% endif %}"
 
 logins:
-  - label: Jabber
+  - label: XMPP (ejabberd)
     site: jabber
     user: "{{ admin_user }}@{{ main_host }}"
     password: admin_password
-    note: "The admin's account, in a Jabber app or on the admin panel at /admin (from the VPN). Every start sets this password again. Other people make their own account on the page /join, in the ways switched on."
+    note: "The admin's account, in an XMPP app or on the admin page at /admin (from the VPN). Every start sets this password again. Other people make their own account on the page /join, in the ways switched on."
 
 # its page on the VPN (jabber.<hostname>); the Internet's door is its own public name
 pages:
-  jabber: {label: Jabber, about: "Chat with anyone on Jabber (XMPP)", public: xmpp_domain}
+  jabber: {label: XMPP, about: "Chat with anyone over XMPP (Jabber)", public: xmpp_domain}
 
 nginx:
   servers:
     # the page of the service on the VPN: new accounts (/register), files, chat for web apps
     - server_name: "{{ internal_host }}"
-      # usable as a hidden service: the page for new accounts and logins on 5222 were tried through Tor
+      # usable as an onion service: the page for new accounts and logins on 5222 were tried through Tor
       onion: true
       site: jabber
       # on a node its ports are at the machine's VPN address only: at home the name leads there too
@@ -137,7 +137,7 @@ nginx:
       comment: Jabber (new accounts, files, chat for web apps)
     # the same service under its public name
     - server_name: "{{ xmpp_domain }}"
-      # usable as a hidden service: the page for new accounts and logins on 5222 were tried through Tor
+      # usable as an onion service: the page for new accounts and logins on 5222 were tried through Tor
       onion: true
       site: xmpp
       mesh_only: "{{ 'yes' if node_type != 'master' else '' }}"
@@ -164,7 +164,7 @@ nginx:
       comment: Jabber under its public name
     # two instances: the public one has a container of its own
     - server_name: "{{ xmpp_domain }}"
-      # usable as a hidden service: the page for new accounts and logins on 5222 were tried through Tor
+      # usable as an onion service: the page for new accounts and logins on 5222 were tried through Tor
       onion: true
       site: xmpp
       mesh_only: "{{ 'yes' if node_type != 'master' else '' }}"
@@ -200,32 +200,32 @@ settings:
   - key: image
     group: Advanced
     label: Image
-    help: "ejabberd with what its captcha needs (ImageMagick, fonts), built by this project from ejabberd's own image."
+    help: "ejabberd with what its CAPTCHA needs (ImageMagick, fonts), built by this project from ejabberd's own image."
     default: ghcr.io/derlocke-ng/ejabberd:26.09-kiwi1
   - key: xmpp_hostname
-    label: Name on the VPN
+    label: Host name
     help: "Empty: jabber.<hostname>. What apps on the VPN connect to, and, without a public name, what comes after the @."
     default: ""
     pattern: '[a-z0-9.-]*'
   - key: xmpp_domain
-    label: Public name
-    help: "A name that points at the master in DNS, like chat.example.org (a plain record: no proxy in front, Jabber is not web traffic). It opens the service to the Internet: this name comes after the @, people log in from anywhere and write with people on other servers. Apps on the VPN can still use the name above as the server to connect to."
+    label: Public domain
+    help: "A name that points at the master in DNS, like chat.example.org (a plain record: no proxy in front, XMPP is not web traffic). It opens the service to the Internet: this name comes after the @, people log in from anywhere and write with people on other servers. Apps on the VPN can still use the name above as the server to connect to."
     default: ""
     pattern: '[a-z0-9.-]*'
   - key: invites
     type: bool
     label: Invite codes
-    help: "On the page https://<name>/join someone with an invite code makes their own address and password. The codes are made on the control page (Accounts, Jabber) or with kiwi-server accounts <fleet> --jabber invite."
+    help: "On the page https://<name>/join someone with an invite code makes their own address and password. The codes are made on the control page (Accounts, XMPP) or with kiwi-server accounts <network> --jabber invite."
     default: true
   - key: requests
     type: bool
-    label: Requests
+    label: Sign-up requests
     help: "On the same page people ask for an address with a few words; you accept or deny on the control page. Accepted: they get a password, shown once with their request code."
     default: true
   - key: terms
     type: text
-    label: The rules
-    help: "What the sign-up page says the rules are, a paragraph a line. Empty: no spam, no malware, no harassment, nothing against the law."
+    label: Terms
+    help: "The terms the sign-up page shows, a paragraph a line. Empty: no spam, no malware, no harassment, nothing against the law."
     default: ""
   - key: join_image
     group: Advanced
@@ -233,13 +233,13 @@ settings:
     default: ghcr.io/derlocke-ng/kiwi-server-control:2
   - key: separate
     type: bool
-    label: Two separate services
+    label: Two separate servers
     help: "With a public name: keep the service on the VPN as it is (accounts @jabber.<hostname>, nobody outside reaches it) and run a second one for the public name. Their accounts are apart, and the two do not exchange messages."
     default: false
   - key: registration
     type: bool
-    label: Open sign-up
-    help: "Anyone makes an account without a code: on the page https://<name>/join or in a Jabber app, each after a picture test; one new account per address in ten minutes. Off (the default): only with an invite code, an accepted request, or by the admin."
+    label: Registration
+    help: "Anyone makes an account without a code: on the page https://<name>/join or in an XMPP app, each after a CAPTCHA; one new account per address in ten minutes. Off (the default): only with an invite code, an accepted request, or by the admin."
     default: false
   - key: file_days
     type: int
@@ -248,7 +248,7 @@ settings:
     default: 30
   - key: room_creators
     type: enum
-    label: Who makes group rooms
+    label: Room creators
     help: "everyone: every account of this server; admins: the admins only."
     default: everyone
     options: [everyone, admins]
@@ -262,10 +262,11 @@ settings:
     help: "The first account, and the server's admin: <name>@<the server's name>."
     default: admin
   - key: admin_password
+    label: Admin password
     type: secret
     generate: true
     rotate: restart
-    help: "Empty: generated from the fleet's seed."
+    help: "Empty: generated from the network's seed."
   - key: upload_mb
     type: int
     label: Largest file (MB)
@@ -279,6 +280,6 @@ settings:
   - key: onion
     type: object
     advanced: true
-    label: Hidden-service addresses
-    help: "Filled in by kiwi-server when the onion module publishes this service (onion.services: jabber, or xmpp for the separate public one): site -> its .onion address. Apps then reach it at that address, and people without a way to check a certificate can have accounts @<address>.onion."
+    label: Onion addresses
+    help: "Filled in by kiwi-server when the onion app publishes this service (onion.services: jabber, or xmpp for the separate public one): service -> its .onion address. Apps then reach it at that address, and people without a way to check a certificate can have accounts @<address>.onion."
     default: {}

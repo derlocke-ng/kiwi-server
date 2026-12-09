@@ -80,7 +80,7 @@ settings:
       port: the server's first port on this machine, when the game's usual one is taken by another server; its other ports move with it.
       public: true opens the server to the Internet: players outside your VPN join at the master's address, which hands the game's ports on to this machine. Nothing is opened at home.
       name: what players see. password: to join, where the game has one. memory: for Minecraft, like 4G.
-      sleep: minutes without players after which the server stops, to free the machine's memory; the first player who tries to join wakes it, and joins a minute or two later (Minecraft: refresh the server list, then join). Not for a server's first start, while it downloads the game.
+      sleep: minutes without players after which the server stops (idle), to free the machine's memory; the first player who tries to join wakes it, and joins a minute or two later (Minecraft: refresh the server list, then join). Not for a server's first start, while it downloads the game.
       env: more settings of the image, as NAME: value. args: the server's command line, where the game takes one. image: another image than the catalog's.
       Example: survival: {game: minecraft, memory: 4G}
       A modded Minecraft: put the server pack's archive into <docker folder>/kn-games-files/<server>/modpacks and name it,
@@ -88,7 +88,7 @@ settings:
     default: {}
   - key: eula
     type: bool
-    label: Minecraft's licence accepted
+    label: Accept EULA
     help: "Minecraft servers start only when its end user licence is accepted: https://aka.ms/MinecraftEULA"
     default: false
   - key: catalog
@@ -96,11 +96,11 @@ settings:
     label: Catalog
     advanced: true
     help: |
-      The games this module knows, YAML: game -> {title, image, ports, data, files, env, command}. Add your own here.
+      The games this app knows, YAML: game -> {title, image, ports, data, files, env, command}. Add your own here.
       ports: the ports it listens on, like 25565/tcp; the first is the one players type. data: folders it keeps its worlds in (name -> path in the container), backed up with the server paused.
       files: folders for what it downloads (the game itself), not backed up. env: the image's settings; {name}, {password}, {memory} and {server} stand for the server's own. command: its command line.
       health: a command in the image that ends with 0 while the server takes players (Minecraft: mc-health); the status then names a server that runs and does not.
-      Run on a machine of the fleet and played: minecraft, zandronum. Started from this catalog and listening (kiwi-server's tests/drills/game-images.py, 16 Nov 2026): all the others. The Steam games download the game at their first start (gigabytes); a failed download ends the container and it starts again by itself.
+      Run on a machine of the network and played: minecraft, zandronum. Started from this catalog and listening (kiwi-server's tests/drills/game-images.py, 16 Nov 2026): all the others. The Steam games download the game at their first start (gigabytes); a failed download ends the container and it starts again by itself.
     default:
       minecraft:
         title: Minecraft (Java)

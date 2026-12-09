@@ -33,28 +33,29 @@ def facts(load, cpus, mem, disks, running, backup=None, up=400000):
 MACHINES = [
     ("sorbet", "master", ["vpn-client", "vpn-server", "dns", "reverse-proxy", "backup"], ["wg", "pihole"], "ok", [],
      facts(0.21, 2, (4, 1.3), [("/var", 60, 14)], 9, 7 * 3600)),
-    ("papaya", "node", ["vpn-client", "reverse-proxy", "cloud", "vault", "immich", "paperless", "gateway", "backup", "backup-server", "control", "accounts"],
+    ("papaya", "node", ["vpn-client", "reverse-proxy", "cloud", "vault", "immich", "paperless", "gateway", "backup", "backup-server", "control", "accounts", "netboot"],
      ["cloud", "vault", "photos", "paperless", "control", "id"], "ok", [], facts(0.9, 4, (16, 9.2), [("/var", 230, 61), ("/var/mnt/data", 1800, 1210)], 21, 5 * 3600)),
     ("lychee", "node", ["vpn-client", "reverse-proxy", "portainer", "backup-server", "tang", "backup"], ["portainer"], "ok", [],
      facts(0.1, 2, (4, 1.1), [("/var", 480, 395)], 6, 6 * 3600)),
     ("quince", "node", ["vpn-client", "reverse-proxy", "vault", "gateway", "backup"], ["vault"], "warn",
      [{"level": "warn", "text": "Its last backup is 3 days old.", "key": "backup-old",
-       "hint": "Backups: Save now at this machine, and look whether the backup machine answers.",
+       "hint": "Backups: Back up now at this machine, and check whether its backup server answers.",
        "actions": [{"label": "Backups", "page": "/backups", "app": "backups"}]}], facts(0.4, 2, (4, 3.5), [("/var", 60, 51)], 5, 3 * 86400 + 4000)),
     ("medlar", "node", ["vpn-client", "reverse-proxy", "git", "onion", "tang"], ["git"], "down",
-     [{"level": "bad", "text": "It does not answer.", "key": "unreachable",       # (with its button, as the real look says it)
+     [{"level": "bad", "text": "Unreachable.", "key": "unreachable",       # (with its button, as the real look says it)
        "actions": [{"label": "Recovery", "page": "/recovery", "app": "recovery"}]}], {}),
     ("kumquat", "node", ["vpn-client", "reverse-proxy", "backup"], [], "ok", [],
      facts(0.2, 2, (2, 0.9), [("/var", 40, 12)], 3, 4 * 3600)),
     ("lime", "node", ["vpn-client", "dns", "reverse-proxy", "gateway", "tang", "backup"], ["pihole"], "warn",
      [{"level": "warn", "text": "the disk is not encrypted: whoever takes it can read everything on it", "key": "disk-plain",
-       "hint": "Install it again with encryption when it suits you, or leave this warning out in its settings."}],
+       "hint": "Rebuild it with encryption when it suits you, or mute this warning in its settings."}],
      facts(0.05, 4, (2, 0.7), [("/var", 29, 9)], 5, 8 * 3600)),
     # off on purpose (on_demand): `status` says asleep, with no problem. The app had no word for
     # that state and its look at every machine stopped on it (1 Dec 2026)
     ("guava", "node", ["vpn-client", "reverse-proxy", "ai"], ["ai"], "asleep", [], {}),
 ]
 ASLEEP = "off: it runs only when someone starts it (on_demand; Wake starts it)"       # as cli.py's status says it
+UPDATES = {"enabled": True, "days": ["Sun"], "time": "03:30", "length_minutes": 90}  # each one's update window, as listed
 
 
 # a company's size (docs/design/ui.md): KIWI_PREVIEW_MANY=1 adds 72 machines at five sites
@@ -127,6 +128,37 @@ def devices():
     return out
 
 
+def phone_code(name, group=""):
+    """What `kiwi-server control add FLEET phone NAME --manage --porcelain` would say: the phone's one QR code
+    (addone.phone_link) with a made-up invite and a one-time VPN config whose keys are words."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
+    from kiwiserver import addone, qr
+    config = ("[Interface]\nPrivateKey = made-up\nAddress = 10.9.2.9/32\nDNS = 10.9.0.1\n\n[Peer]\nPublicKey = made-up\n"
+              "AllowedIPs = 10.9.0.0/16\nEndpoint = sorbet.example:51820\n")
+    code = "madeupinvitecode0000.1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"           # its CA's mark: 32 hex digits
+    link = addone.phone_link("https://control.papaya.example", code, name, group, config)
+    return {"kind": "phone", "name": name, "link": link, "qr": qr.svg(link), "until": time.time() + 900, "vpn": True}
+
+
+def invite():
+    """What `kiwi-server control invite FLEET --porcelain` would say: a made-up invite link and its picture."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
+    from kiwiserver import qr
+    link = "https://control.papaya.example/#join=madeupinvitecode0001.1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"
+    return {"link": link, "qr": qr.svg(link)}
+
+
+CONTROLLERS = ("desktop", "office-laptop", "bens-pixel", "control", "recovery")      # the store's names (control controllers)
+CONTROLLER_KINDS = {"desktop": "computer", "office-laptop": "computer", "bens-pixel": "phone"}
+
+
+def open_invites():
+    """The controller invites out on the made-up control node (control invites --porcelain; the page's invites_out)."""
+    now = time.time()
+    return [{"id": "a1b2c3d4e5f6", "for": "annas-pixel", "by": "admin", "made": now - 120, "expires": now + 780, "phone": True},
+            {"id": "0f9e8d7c6b5a", "for": "work-laptop", "by": "admin", "made": now - 300, "expires": now + 600, "phone": False}]
+
+
 def page_clients(machine):
     """Three people's computers and what their agents said: a desktop on its own box, a pentest
     system on MACHINE's hardware, a laptop that is away. ({name: block}, {name: report}, MACHINE's box)."""
@@ -139,6 +171,36 @@ def page_clients(machine):
         "laptop": "box 1a2b3c4d5e6f7a8b\nos Debian GNU/Linux 13 (trixie)\nhostname laptop\ncrypt 1\nclevis 1\nupdates 0\nagent 1\n",
     }
     return {n: ({"kind": "managed"} if n == "laptop" else {}) for n in said}, said, box
+
+
+def nbde():
+    """The NBDE page's rows, as `kiwi-server unlock --porcelain` gives them: which Tang servers unlock which
+    machine's disk (made up: three Tang servers on nodes, a RAM master, a node without encryption)."""
+    from kiwiserver import unlock
+    tang = lambda ring, server, path="the LAN": {"ring": ring, "server": server, "path": path}   # noqa: E731
+    rows = [
+        dict(name="sorbet", way="in RAM", rings=[], needs=[], power_cut=""),
+        dict(name="papaya", way="by itself", rings=[tang("lychee-tang", "lychee"), tang("lime-tang", "lime")], threshold=1,
+             needs=[], power_cut="opens", switch="papaya-own", switch_on=True, switch_server="lychee", window=5),
+        dict(name="lychee", way="by itself", rings=[tang("lime-tang", "lime"), tang("medlar-tang", "medlar")], threshold=2,
+             needs=[], power_cut="opens"),
+        dict(name="quince", way="by itself", rings=[tang("lychee-tang", "lychee", "the VPN")], threshold=1, needs=["lychee"],
+             power_cut="waits", switch="quince-own", switch_on=False, switch_server="lime", window=10),
+        dict(name="lime", way="not encrypted", rings=[], needs=[], power_cut=""),
+    ]
+    for r in rows:
+        r.setdefault("auto", True)
+        r["line"] = unlock.line(r)
+        r["attention"] = r["power_cut"] == "waits" and r.get("auto", True) and bool(r["rings"])
+    return rows
+
+
+def nbde_settings():
+    """quince's and papaya's NBDE settings, as nbde() shows them: for pictures of Settings, NBDE (page and
+    Kiwi Server: tests/drills/settings-section-files.py, settings-section-app-shots.py)."""
+    return {"quince": {"rings": ["lychee-tang"], "switch": "quince-own", "window": 10,
+                       "via": {"lychee-tang": "http://10.9.0.4:7501"}, "ssh": True},
+            "papaya": {"rings": ["lychee-tang", "lime-tang"], "switch": "papaya-own", "control": ["lime-tang"], "leash": 15}}
 
 
 def move_plan(part, src, dst):
@@ -166,8 +228,9 @@ def answers():
     for name, role, modules, sites, state, problems, f in MACHINES:
         hosts.append({"name": name, "hostname": name + ".example", "role": role, "modules": modules, "phase": "applied",
                       "sites": ["%s.%s.example" % (s, name) for s in sites],
-                      "site_labels": {"%s.%s.example" % (s, name): LABELS.get(s, s.capitalize()) for s in sites}, "vpn_ip": "10.9.0.%d" % (len(hosts) + 1),
-                      "next": "", "errors": [], "target": "ucore", "provider": "", "address": "192.168.1.%d" % (30 + len(hosts)), "logins": []})
+                      "site_labels": {"%s.%s.example" % (s, name): label(s) for s in sites}, "vpn_ip": "10.9.0.%d" % (len(hosts) + 1),
+                      "next": "", "errors": [], "target": "ucore", "provider": "", "address": "192.168.1.%d" % (30 + len(hosts)), "logins": [],
+                      "updates": dict(UPDATES)})
         if f:           # what a machine that answers always says, from its parts
             f = dict(f, encryption="bound", tunnel={"container": "kn-vpn-client", "running": True, "mtu": 1376, "forward": True},
                      services=[{"name": "kn-" + m, "state": "active", "running": True, "status": "Up 4 days", "image": "",
@@ -186,6 +249,13 @@ def answers():
                                         "health": "", "stack": True},
                                        {"name": "kn-game-doom", "state": "inactive", "running": False, "asleep": True, "status": "", "image": "",
                                         "health": "", "stack": True}]
+    # kumquat's fwupd offers a firmware update (firmware.py): Install firmware updates on its page and in the app
+    for w in said:
+        if w["host"] == "kumquat":
+            w["facts"] = dict(w["facts"], fwupd=True, firmware_restart="window", firmware=[
+                {"id": "a45df35ac0e948ee180fe216a5f703f32dda163f", "plugin": "uefi_capsule", "restart": True,
+                 "name": "System Firmware", "version": "0.1.2", "to": "0.1.4"}])
+            w["notes"] = w["notes"] + ["fwupd offers 1 firmware update: System Firmware from 0.1.2 to 0.1.4"]
     # kumquat stands at a friend's (another site); sorbet has a standby; a second network is linked
     for h in hosts:
         h["site"] = "friend" if h["name"] == "kumquat" else "home"
@@ -194,7 +264,8 @@ def answers():
     master = next(w for w in said if w["host"] == "sorbet")
     master["facts"] = dict(master["facts"], opened={"kiwi2": ["git.damson", "cloud.damson", "crumble:22"]},
                            partner_masters={"kiwi2": "crumble.internal"})
-    linked = [{"name": "kiwi2", "mesh": "10.10.0.0/16", "exit": False, "internet": False, "shared": 2, "reach": ["cloud.papaya", "git.medlar"]}]
+    linked = [{"name": "kiwi2", "mesh": "10.10.0.0/16", "domain": "internal", "exit": False, "internet": False, "shared": 2,
+               "reach": ["cloud.papaya", "git.medlar"]}]
     sources = [{"name": "kiwi-modules-personal", "url": "https://github.com/someone/kiwi-modules-personal",
                 "commit": "d8464b8b8ffbe0ba9848fe1e2009c0e6f252204f", "tag": "v0.1.0", "modules": ["smartfritz"]}]
     if os.environ.get("KIWI_PREVIEW_MANY"):
@@ -209,7 +280,7 @@ def answers():
                 h["places"] = [{"master": "sorbet", "address": h["vpn_ip"]}, {"master": name, "address": in_second(h["vpn_ip"])}]
         hosts.insert(1, dict(sorbet, name=name, hostname=name + ".example", vpn_ip=addr, address="192.168.1.71", wg_host=name + ".example",
                              sites=["%s.%s.example" % (s, name) for s in ("wg", "pihole")],
-                             site_labels={"%s.%s.example" % (s, name): LABELS.get(s, s) for s in ("wg", "pihole")}))
+                             site_labels={"%s.%s.example" % (s, name): label(s) for s in ("wg", "pihole")}))
         said.insert(1, dict(next(w for w in said if w["host"] == "sorbet"), host=name, target="core@%s.example" % name))
         masters.append({"name": name, "mesh": mesh, "address": addr, "wg_host": name + ".example"})
         if TWO == "failover":           # the first master does not answer: gelato carries the network
@@ -218,13 +289,24 @@ def answers():
                          facts={})
     return ({"domain": "example", "mesh": "10.9.0.0/24", "master_ip": "10.9.0.1", "groups": dict(GROUPS), "exits": {}, "default_group": "family",
              "hosts": hosts, "module_sources": sources,
+             # a newer kiwi-server release has steps for these two, and nothing else changed (the overview's quiet line)
+             "changed": [], "newer_release": ["kumquat", "lime"],
              "linked": linked, "masters": masters},
             {"hosts": said})
 
 
-LABELS = {"ai": "Local AI", "id": "Accounts", "wg": "VPN devices (wg-easy)", "pihole": "Ad blocker (Pi-hole)", "portainer": "Containers (Portainer)",
-          "git": "Git (Forgejo)", "control": "This page", "cloud": "Files (Nextcloud)", "vault": "Passwords (Vaultwarden)", "photos": "Photos", "paperless": "Documents (Paperless)",
-          "git": "Git (Forgejo)"}
+_SITES = []
+
+
+def label(site):
+    """What the page and Kiwi Server call a site: as kiwi-server names it (health.py, from the module's
+    title in module.yaml), with this checkout's modules."""
+    if not _SITES:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
+        from kiwiserver import health, modules as modmod
+        _SITES.append(health.sites_of(modmod.discover(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "modules"))))
+    first = site.split(".", 1)[0]
+    return (_SITES[0].get(first) or {}).get("label") or first.capitalize()
 
 
 def health(now):
@@ -237,7 +319,7 @@ def health(now):
         for site in h["sites"]:
             first = site.split(".", 1)[0]
             ok = h["name"] not in down and site != "paperless.papaya.example"
-            rows.append({"site": site, "label": LABELS.get(first, first.capitalize()), "host": h["name"], "ok": ok,
+            rows.append({"site": site, "label": label(site), "host": h["name"], "ok": ok,
                          "public": first in ("cloud", "id"),
                          "admin": first in ("control", "portainer", "pihole", "wg"), "since": now - (2400 if not ok else 400000)})
     # 90 days of looks, every ten minutes: most days fine, a few with a gap, one long outage
@@ -344,6 +426,13 @@ def clients():
         {"name": "office-pc", "state": "never", "facts": {}, "kind": "managed"}]}
 
 
+def partners():
+    """federation.yaml of the made-up network: kiwi2 linked, reaching papaya's files, its family's devices leaving through
+    it (as Linked networks shows a linked network on both sides)."""
+    return {"kiwi2": {"share": ["cloud.papaya"], "mesh": "10.10.0.0/16", "domain": "internal", "endpoint": "203.0.113.7:51821",
+                      "from": ["10.10.3.0/24"], "exit": ["family"]}}
+
+
 def access(listed):
     """What `kiwi-server access FLEET --porcelain` would say: three groups of the VPN with the made-up
     devices in them, and the linked network. The rows are made by the real access.view() from
@@ -393,14 +482,91 @@ def accounts(*argv, user="admin"):
     return {"state": "done"}
 
 
+# Rotate keys (Control.rotation, `rotate NETWORK --porcelain`): nothing under way, or a bit of everything: lime and quince
+# still on the old SSH keys, fig on lime-tang's old keys, a CA rotation waiting for deb2's held restart, crumble's new
+# WireGuard key announced (it switches in its maintenance window), sorbet's switched
+def rotation(busy=False):
+    if not busy:
+        return {"pending": [], "last": "2026-11-20T10:00:00", "seed_pending": [], "seed_last": None,
+                "rings": [{"name": "lime-tang", "pending": [], "under_way": False, "last": None}],
+                "ca": {"under_way": False, "begun": None, "kind": "rsa4096", "last": None},
+                "wireguard": [{"name": "papaya", "begun": None, "switched": None, "last": None, "devices": []}]}
+    return {"pending": ["lime", "quince"], "last": None, "seed_pending": [], "seed_last": None,
+            "rings": [{"name": "lime-tang", "pending": ["fig"], "under_way": True, "last": None}],
+            "ca": {"under_way": True, "begun": "2026-12-09T03:39:00", "kind": "ecdsa-p384", "last": None,
+                   "waits": [{"name": "quince", "why": "accounts restarts in its maintenance window, Sunday from 03:30"}]},
+            "wireguard": [{"name": "papaya", "begun": "2026-12-09T02:39:00", "switched": None, "last": None,
+                           "switches_words": "2026-12-13 03:30", "window": True, "devices": ["annas-pixel"]}]}
+
+
+ROTATION_UNDER_WAY = ["CA certificate", "WireGuard key of papaya"]
+
+
+# Reinstall over the network (GET /api/machines/NAME/netboot, `netboot NETWORK NAME --porcelain`): papaya runs the
+# netboot app at home; lime waits for its reinstall there, medlar's was lost, kumquat (at a friend's) has no netboot node
+def netboot(name, now=None):
+    now = now or time.time()
+    mac = "52:54:00:%s" % ":".join(("%06x" % (sum(map(ord, name)) * 2654435 % 0xffffff))[i:i + 2] for i in (0, 2, 4))
+    row = {"state": "none", "until": None, "node": "papaya", "mac": mac, "why": None, "at": None, "job": None,
+           "can": True, "cant_why": None}
+    if name == "lime":
+        row.update(state="held", until=int(now) + 5 * 3600 + 1200, at=int(now) - 600)
+    elif name == "medlar":
+        row.update(state="failed", at=int(now) - 3000, why="the control node restarted before papaya fetched its installer")
+    elif name == "kumquat":
+        row.update(node=None, mac=None, can=False,
+                   cant_why="kumquat: no machine at its site (friend) runs the netboot app: add netboot to a node there")
+    elif name in ("papaya", "sorbet", "guava"):
+        reason = {"papaya": "papaya runs this control node: reinstalling it would wipe the network data it keeps while the "
+                            "job runs on it",
+                  "sorbet": "sorbet: no machine at its site (hoster) runs the netboot app: add netboot to a node there",
+                  "guava": "guava: its MAC address is not known: set it in its settings (network.mac, aa:bb:cc:dd:ee:ff), "
+                           "or apply it once: an apply learns it"}[name]
+        row.update(node=None if name != "guava" else "papaya", mac=None, can=False, cant_why=reason)
+    return row
+
+
 if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py list|status|secrets|onion ...
     what = sys.argv[1] if len(sys.argv) > 1 else ""
     listed, status = answers()
     if what == "onion" and "--show" in sys.argv:        # a person's key, made up: what Tor Browser asks for
         print("MADEUPKEYFORPREVIEWONLY" + "A" * 29)
         sys.exit(0)
+    if what == "unlock" and "--porcelain" in sys.argv:    # NBDE: which Tang servers unlock which machine's disk
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
+        from kiwiserver import unlock as _unlock
+        rows = nbde()
+        print(json.dumps({"machines": rows, "summary": list(_unlock.summary(rows))}))
+        sys.exit(0)
+    if what == "unlock":                # Unlock disk: nothing real is asked
+        print("error: the made-up network: nothing is unlocked", file=sys.stderr)
+        sys.exit(1)
     if what == "history":
         print(json.dumps(history(sys.argv[3] if len(sys.argv) > 3 else "papaya")))
+        sys.exit(0)
+    if what == "control" and sys.argv[2:3] == ["add"]:     # control add FLEET phone NAME --manage [--group G] --porcelain
+        rest = [x for x in sys.argv[4:] if not x.startswith("--")]
+        group = sys.argv[sys.argv.index("--group") + 1] if "--group" in sys.argv else ""
+        print(json.dumps(phone_code(rest[1] if len(rest) > 1 else "phone", group)))
+        sys.exit(0)
+    if what == "control" and sys.argv[2:3] == ["invites"]:     # control invites FLEET [--withdraw ID] --porcelain
+        out = open_invites()
+        if "--withdraw" in sys.argv:
+            out = [i for i in out if i["id"] != sys.argv[sys.argv.index("--withdraw") + 1]]
+        print(json.dumps({"invites": out}))
+        sys.exit(0)
+    if what == "control" and sys.argv[2:3] == ["controllers"]:     # control controllers FLEET [--remove NAME] --porcelain
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
+        from kiwiserver.areas import NOT_REMOVED, controller_words
+        kinds = CONTROLLER_KINDS
+        names = list(CONTROLLERS)
+        if "--remove" in sys.argv:
+            names.remove(sys.argv[sys.argv.index("--remove") + 1])
+        print(json.dumps({"controllers": [{"name": n, "words": controller_words(n, kinds.get(n)), "kind": kinds.get(n, ""), "me": n == "desktop",
+                                           "removable": n not in NOT_REMOVED and n != "desktop"} for n in names]}))
+        sys.exit(0)
+    if what == "control" and sys.argv[2:3] == ["invite"]:  # control invite FLEET --porcelain
+        print(json.dumps(invite()))
         sys.exit(0)
     if what == "control" and "activity" in sys.argv:
         print(json.dumps(activity()))
@@ -409,6 +575,9 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         for ago, w, state, said in ((26, "update", "ok", "started"), (3, "profile", "ok", "")):
             print("%s  %-9s %-8s %-7s %-14s %s" % (time.strftime("%d %b %H:%M", time.localtime(now - ago * 3600)), sys.argv[-1],
                                                    state, w, "-", said))
+        sys.exit(0)
+    if what == "netboot" and "--porcelain" in sys.argv:     # netboot FLEET NAME --porcelain: its reinstall, made up
+        print(json.dumps(netboot([x for x in sys.argv[2:] if not x.startswith("--")][1])))
         sys.exit(0)
     if what == "accounts":              # accounts FLEET list|requests|invites|… : the made-up sign-up below
         print(json.dumps(accounts(*sys.argv[3:])))

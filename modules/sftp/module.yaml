@@ -4,7 +4,7 @@ module:
   name: sftp
   title: File transfer (SFTP)
   version: 1.0.0
-  description: "An SFTP server on its own port for fetching downloads from the LAN or the mesh"
+  description: "An SFTP server on its own port for fetching downloads from the LAN or the VPN"
   category: storage
   node_types: [node]
 
@@ -44,30 +44,33 @@ logins:
 
 backup:
   # only a folder of its own: without sftp_dir it serves the downloads, where the machine has the
-  # download station, and <stack directory>/sftp, its own, where it has not
+  # download station, and <Compose project directory>/sftp, its own, where it has not
   paths: ["{{ sftp_dir or ('' if module_config.get('downloader', {}).get('download_dir') else '${DOCKERDIR}/sftp') }}"]
 
 settings:
   - key: sftp_user
-    help: "The login name; the shared directory is Downloads in its home."
+    label: User name
+    help: "The login name; the data directory is Downloads in its home."
     default: user
   - key: sftp_password
+    label: Password
     type: secret
     generate: true
     rotate: restart
-    help: "Empty: generated from the fleet's seed."
+    help: "Empty: generated from the network's seed."
   - key: sftp_uid
     group: Advanced
     type: int
-    help: Must own the shared directory (the downloader's puid when sharing its downloads).
+    help: Must own the data directory (the downloader's puid when sharing its downloads).
     default: 1000
   - key: sftp_port
+    label: SFTP port
     type: int
-    help: "The host port SFTP answers on, e.g. sftp -P 2224 user@<hostname>. Not 22, which the host's own ssh uses."
+    help: "The machine's port SFTP answers on, e.g. sftp -P 2224 user@<hostname>. Not 22, which the machine's own SSH server uses."
     default: 2224
   - key: sftp_dir
-    label: Shared directory
-    help: "Empty: the download station's directory, or <stack directory>/sftp."
+    label: Data directory
+    help: "Empty: the download client's data directory, or <Compose project directory>/sftp."
     default: ""
   - key: image
     group: Advanced

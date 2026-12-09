@@ -230,16 +230,16 @@ def secret_summary(here, there):
             return "not there"
         text = data.decode(errors="replace")
         return "%d bytes, %d line%s" % (len(data), len(text.splitlines()), "" if len(text.splitlines()) == 1 else "s")
-    lines = ["  the other copy: %s" % size(there), "  this computer:  %s" % size(here)]
+    lines = ["  the other side:  %s" % size(there), "  this controller: %s" % size(here)]
     a, b = (_names(there) if there is not None else {}), (_names(here) if here is not None else {})
     if a is None or b is None:
         lines.append("  Its content is secret as a whole: only that the two differ can be said.")
         return lines
     for name in sorted(set(a) | set(b)):
         if name not in a:
-            lines.append("+ %s (only on this computer)" % name)
+            lines.append("+ %s (only on this controller)" % name)
         elif name not in b:
-            lines.append("- %s (only in the other copy)" % name)
+            lines.append("- %s (only on the other side)" % name)
         elif a[name] != b[name]:
             lines.append("@ %s has another value on each side" % name)
     if len(lines) == 2:
@@ -275,12 +275,12 @@ def differences(base, here, there):
         if path in ("fleet.yaml", "federation.yaml"):
             old = [masked(x) for x in (t or b"").decode(errors="replace").splitlines()]
             new = [masked(x) for x in (h or b"").decode(errors="replace").splitlines()]
-            row["lines"] = list(difflib.unified_diff(old, new, "the other copy", "this computer", n=2, lineterm=""))[2:]
+            row["lines"] = list(difflib.unified_diff(old, new, "the other side", "this controller", n=2, lineterm=""))[2:]
         elif path in LISTS:             # host keys are public: which hosts each side has more
             old = set((t or b"").decode(errors="replace").splitlines())
             new = set((h or b"").decode(errors="replace").splitlines())
-            row["lines"] = (["- %s (only in the other copy)" % " ".join(x.split()[:2]) for x in sorted(old - new)] +
-                            ["+ %s (only on this computer)" % " ".join(x.split()[:2]) for x in sorted(new - old)])
+            row["lines"] = (["- %s (only on the other side)" % " ".join(x.split()[:2]) for x in sorted(old - new)] +
+                            ["+ %s (only on this controller)" % " ".join(x.split()[:2]) for x in sorted(new - old)])
         elif path in OPEN:
             row["lines"] = open_summary(h, t)
         else:
@@ -316,10 +316,10 @@ def open_summary(here, there):
         if tv == hv:
             continue
         wt, wh = _when(tv), _when(hv)
-        newer = "" if wt is None or wh is None else (" (newer: this computer)" if wh > wt else " (newer: the other copy)" if wt > wh else "")
+        newer = "" if wt is None or wh is None else (" (newer: this controller)" if wh > wt else " (newer: the other side)" if wt > wh else "")
         lines.append("@ %s%s" % (k, newer))
-        lines.append("    this computer:  %s" % said(hv))
-        lines.append("    the other copy: %s" % said(tv))
+        lines.append("    this controller: %s" % said(hv))
+        lines.append("    the other side:  %s" % said(tv))
     return lines or ["  The same entries: the files differ only in their order or spacing."]
 
 
@@ -349,7 +349,7 @@ def local_tree(fleet_dir, fleet_name, plain, identity=None):
         if identity and os.path.isfile(store):
             out.update(store_tree(util.read_bytes(store), identity))
             return out
-        raise util.NamedError("store-locked", "the secret store is locked: kiwi-server secrets unlock first")
+        raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first")
     for rel, data in read_tree(secrets).items():
         out["secrets/" + rel] = data
     return out
@@ -368,7 +368,7 @@ def put_tree(fleet_dir, fleet_name, plain, tree, st=None):
     want = {p[len("secrets/"):]: d for p, d in tree.items() if p.startswith("secrets/")}
     if not os.path.isdir(secrets):
         if st is None or not st.exists():
-            raise util.NamedError("store-locked", "the secret store is locked: kiwi-server secrets unlock first")
+            raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first")
         util.write_bytes(st.file, storemod.encrypt_bytes(st.recipients, _pack(want)), 0o600)
         return
     for rel in read_tree(secrets):

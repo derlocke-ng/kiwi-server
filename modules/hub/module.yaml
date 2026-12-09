@@ -2,7 +2,7 @@ schema_version: "1.0"
 
 module:
   name: hub
-  title: Hub page
+  title: Hub (kiwi-framework)
   version: 1.2.2
   description: "A hub built on kiwi-framework (Armory, or your fork) as a container behind the reverse proxy at hub.<hostname>: its relays, policy and public area set here, so a private hub inside the VPN, a semi-public one with a public chat, or a public one come from the same image"
   category: productivity
@@ -54,7 +54,7 @@ nginx:
     name: kiwihub
     server: "{{ container_prefix }}-hub:80"
   server_name: "{{ hub_host }}"
-  # usable as a hidden service: its page and its files were tried through Tor
+  # usable as an onion service: its page and its files were tried through Tor
   onion: true
   proxy_pass: "http://kiwihub"
   websocket: false
@@ -69,43 +69,43 @@ nginx:
 
 settings:
   - key: hub_domain
-    label: Name
-    help: "The name the hub is served under, https://<name>. Empty: hub.<hostname>, a mesh name. A public hub is a public name here, the host's 443 reachable from the internet, and a certificate for the name under reverse-proxy."
+    label: Host name
+    help: "The name the hub is served under, https://<name>. Empty: hub.<hostname>, a name on the VPN. A public hub is a public name here, the machine's 443 reachable from the internet, and a certificate for the name under reverse-proxy."
     default: ""
     pattern: '[a-z0-9.-]*'
   - key: relays
     type: list
     label: The hub's own relays
-    help: "wss:// URLs. Empty: this host's nostr-relay module (wss://relay.<hostname>). A private hub names relays inside the VPN here; a public hub names public ones."
+    help: "wss:// URLs. Empty: this machine's nostr-relay app (wss://relay.<hostname>). A private hub names relays inside the VPN here; a public hub names public ones."
     default: []
   - key: caldav
     label: Nextcloud for the calendar
-    help: "The Nextcloud the hub's calendar app reaches through the hub, e.g. https://cloud.<node hostname> (the cloud module's address). Only devices on the mesh can use it, on a public hub too. Empty: the calendar asks for a server."
+    help: "The Nextcloud the hub's calendar app reaches through the hub, e.g. https://cloud.<node hostname> (the cloud app's address). Only devices on the VPN can use it, on a public hub too. Empty: the calendar asks for a server."
     default: ""
     pattern: '(https?://[A-Za-z0-9.-]+(:[0-9]+)?)?'
   - key: ice
     type: list
     label: Servers for calls (STUN, TURN)
-    help: "stun:, turn: or turns: addresses for the chat's calls, e.g. turn:turn.example.org:3478. Empty: a turn module on this host, else the master's (kiwi-server names it to a hub on a node), else the public STUN servers the distribution names (calls between two strict networks then often fail)."
+    help: "stun:, turn: or turns: addresses for the chat's calls, e.g. turn:turn.example.org:3478. Empty: a turn app on this machine, else the master's (kiwi-server names it to a hub on a node), else the public STUN servers the distribution names (calls between two strict networks then often fail)."
     default: []
     pattern: '(stun|turns?):[A-Za-z0-9.:\[\]-]+(\?transport=(udp|tcp))?'
   - key: ice_username
-    label: TURN login name
+    label: TURN user name
     help: "For a TURN server named under ice. The hub's pages carry it: a login for that server alone."
     default: ""
   - key: ice_credential
     type: secret
-    label: TURN login password
+    label: TURN password
     help: "For a TURN server named under ice. The hub's pages carry it too."
     default: ""
   - key: relays_locked
     type: bool
-    label: Relays are fixed
+    label: Locked relays
     help: "On: a person cannot replace the hub's relays in the settings (a private hub). Off: they may use their own."
     default: true
   - key: require_hub
     type: bool
-    label: Wait for the hub's relays
+    label: Require the hub's relays
     help: "On: the hub's pages wait while none of its relays is reachable, with a note to connect to the network (a private hub inside the VPN). Off for a public hub."
     default: true
   - key: public_relays
@@ -120,8 +120,8 @@ settings:
     default: []
   - key: account_mounts
     type: list
-    label: Mounts that ask for an account
-    help: "The mounts (by id, e.g. tradingpost) for people with an account on this hub: a username and password for their key, not a key alone. Anyone else is told why and sent to sign in or register, then back. No age or identity is asked. Empty: the distribution's own choice."
+    label: Account mounts
+    help: "The mounts (by id, e.g. tradingpost) for people with an account on this hub: a username and password for their key, not a key alone. Anyone else is told why and sent to log in or register, then back. No age or identity is asked. Empty: the distribution's own choice."
     default: []
   - key: require_account
     type: bool
@@ -138,7 +138,7 @@ settings:
   - key: user_mounts
     type: bool
     group: Advanced
-    label: People may follow other spaces
+    label: User mounts
     help: "On: a person may follow a space the hub does not ship. Off: only the hub's own spaces."
     default: false
   - key: image

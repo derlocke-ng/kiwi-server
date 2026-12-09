@@ -175,7 +175,7 @@ class TestNames(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(err.names, ())
         self.assertNotIn("kiwi-error:", err)
-        self.assertTrue(err.startswith("error: the clients report to the control node: join it first"), err)
+        self.assertTrue(err.startswith("error: the desktops report to the control node: join it as a controller first"), err)
         rc2, out2, err2 = self.run_cli("client", "list", self.path)
         self.assertEqual((rc2, out2, str(err2)), (rc, out, str(err)))     # the same, once the name line is taken out
         self.assertEqual(err2.names, ("not-joined",))
@@ -318,6 +318,17 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(controlsync.Api, "_connection", lambda self: conn):
             self.assertEqual(self.raised(api.call, "GET", "/api/v1/x"), "control-node-silent")
 
+    def test_move_not_known(self):
+        """A move to combined keys asked of the control node, and the node does not say how it ended."""
+        util.write_text(os.path.join(self.tmp, controlsync.REMOTE), '{"url": "https://control.kiwi", "name": "desk", '
+                        '"store": "0123456789abcdef"}', 0o600)
+        util.write_text(os.path.join(self.tmp, controlsync.MOVE_PENDING), '{"id": "%s", "key": "age1pq1x"}' % ("ab" * 16), 0o600)
+
+        def silent(self, method, path, body=None, timeout=None):
+            raise util.NamedError("control-node-silent", "the control node does not answer")
+        with mock.patch.object(controlsync.Api, "call", silent):
+            self.assertEqual(self.raised(controlsync.settle_move, self.tmp, "fleet.yaml", key="k", wait=0), "move-not-known")
+
     def test_host_key_changed(self):
         r = types.SimpleNamespace(returncode=255, stderr=b"@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\n")
         self.assertEqual(self.raised(remote._fail, "core@192.168.1.5", r), "host-key-changed")
@@ -396,10 +407,27 @@ class TestNames(unittest.TestCase):
         node = types.SimpleNamespace(locked=lambda: False, devices=lambda: ["annas-phone"])
         self.assertEqual(self.raised(controlmod.Control.add_device, node, "annas-phone"), "device-exists")
 
+    def test_computer_exists(self):
+        node = types.SimpleNamespace(locked=lambda: False, devices=lambda: [], controllers=lambda: [("annas-phone", "age1x")])
+        self.assertEqual(self.raised(controlmod.Control.phone_code, node, "https://control.papaya.home", "annas-phone"),
+                         "computer-exists")
+
     def test_no_such_device(self):
         node = types.SimpleNamespace(locked=lambda: False, devices=lambda: [])
         self.assertEqual(self.raised(controlmod.Control.set_device_split, node, "annas-phone", True), "no-such-device")
         self.assertEqual(self.raised(controlmod.Control.remove_device, node, "annas-phone"), "no-such-device")
+
+    def test_cannot_netboot(self):
+        """A reinstall over the network asked for while it cannot be (GET's cant_why), or while one is being made."""
+        node = types.SimpleNamespace(netboot_state=lambda name: {"can": False, "cant_why": "no netboot node"}, jobs=lambda n: [])
+        self.assertEqual(self.raised(controlmod.Control.netboot_request, node, "fig", "phone"), "cannot-netboot")
+        busy = {"action": "netboot", "hosts": ["fig"], "state": "running", "id": "j1"}
+        node = types.SimpleNamespace(netboot_state=lambda name: {"can": True, "cant_why": None}, jobs=lambda n: [busy])
+        self.assertEqual(self.raised(controlmod.Control.netboot_request, node, "fig", "phone"), "cannot-netboot")
+
+    def test_nothing_waits(self):
+        node = types.SimpleNamespace(netboot_state=lambda name: {"state": "none"})
+        self.assertEqual(self.raised(controlmod.Control.netboot_cancel, node, "fig", "phone"), "nothing-waits")
 
     # ---- notes: an outcome the app acts on ----------------------------------------------------
 
@@ -422,7 +450,7 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(cli, "main", lambda argv: 1):            # the master does not take it off
             rc, out, err = self.run_cli("client", "remove", self.path, "desk", main=real)
         self.assertEqual((rc, err.names), (0, ("vpn-place-kept",)), out + err)
-        self.assertIn("desk's place on the VPN is still there", err)
+        self.assertIn("desk is still on the VPN", err)
 
     def test_kept_in_store(self):
         with open(self.path, "a") as f:

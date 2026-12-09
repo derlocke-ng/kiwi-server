@@ -21,6 +21,27 @@ elif [ -n "$src" ] && [ -b "$src" ]; then echo "kiwi-disk none"
 else echo "kiwi-disk unknown"; fi
 '''
 
+# Shell that sets $kiwi_disk to what holds /var/lib (the place at rest: the role's files, the stack's, the apps'
+# data): ram (a live system), none, or the LUKS device under it (itself, or under LVM or RAID); and $kiwi_swap to
+# ok (no swap, zram, swap on dm-crypt, a swap file on an encrypted file system) or "plain WHERE": memory can land
+# on a disk in the clear there. The machine's facts (the report) and the netboot node's check (netboot.py) read
+# the same. POSIX sh.
+HOLDS = r'''kiwi_src=$(findmnt -n -o SOURCE --target /var/lib 2>/dev/null | sed 's/\[.*//')
+if grep -q 'coreos.liveiso=' /proc/cmdline 2>/dev/null || [ "$(findmnt -n -o FSTYPE / 2>/dev/null)" = tmpfs ]; then kiwi_disk=ram
+else
+    kiwi_disk=$([ -n "$kiwi_src" ] && lsblk -n -s -p -r -o NAME,TYPE "$kiwi_src" 2>/dev/null | awk 'f { print $1; exit } $2 == "crypt" { f = 1 }')
+    [ -n "$kiwi_disk" ] || kiwi_disk=none
+fi
+kiwi_swap=ok
+if [ -r /proc/swaps ]; then
+    while read -r kiwi_sw kiwi_st _kiwi_rest; do
+        case $kiwi_sw in Filename|/dev/zram*) continue ;; esac
+        if [ "$kiwi_st" = file ]; then kiwi_sd=$(findmnt -n -o SOURCE --target "$kiwi_sw" 2>/dev/null | sed 's/\[.*//'); else kiwi_sd=$kiwi_sw; fi
+        if [ -z "$kiwi_sd" ] || ! lsblk -n -s -o TYPE "$kiwi_sd" 2>/dev/null | grep -qx crypt; then kiwi_swap="plain $kiwi_sw"; break; fi
+    done < /proc/swaps
+fi
+'''
+
 
 def written(host):
     """True when the network writes this machine with an encrypted system disk."""
@@ -45,7 +66,7 @@ def carries_secrets(host):
 
 
 def accepted(host):
-    """A person accepted this machine's disk as it is (its settings, Warnings left out)."""
+    """A person accepted this machine's disk as it is (its settings, Muted warnings)."""
     return ACCEPT in (host.cfg.get("quiet") or [])
 
 
@@ -73,7 +94,7 @@ def refusal(host, state=""):
     if not plain or accepted(host) or not carries_secrets(host):
         return None
     return ("%s: its disk is not encrypted, so no secret goes to it: whoever takes the disk could read them. "
-            "Install it again with an encrypted disk, or accept it as it is: in its settings, leave out the warning "
+            "Install it again with an encrypted disk, or accept it as it is: in its settings, mute the warning "
             "\"The disk is not encrypted\" (quiet: [%s])" % (host.name, ACCEPT))
 
 

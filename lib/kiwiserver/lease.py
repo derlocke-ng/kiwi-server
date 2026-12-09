@@ -488,7 +488,7 @@ def after_apply(fleet, host, tgt, roles, render, switch_on, runner=None):
             os.makedirs(os.path.dirname(hostkey_path(fleet, host.name)), mode=0o700, exist_ok=True)
             util.write_text(hostkey_path(fleet, host.name), said[-1] + "\n", 0o644)
         if p["waits"]:
-            util.warn("%s: it votes once %s %s been applied (their host keys are not on record yet)"
+            util.warn("%s: it votes once %s %s been applied (their SSH host keys are not on record yet)"
                       % (host.name, ", ".join(p["waits"]), "has" if len(p["waits"]) == 1 else "have"))
         if p["parts"]:
             util.say("%s: %s run%s by a permission from %s" % (host.name, ", ".join(sorted(p["parts"])),

@@ -289,12 +289,13 @@ def live_butane(host):
                              "systemd": {"units": [{"name": "kiwi-live-disks.service", "enabled": True, "contents": unit}]}})
 
 
-def coreos_iso(tc, host, ign_path, out_iso, cache_dir):
+def customize_args(host, ign_path, poweroff=True):
+    """The options of `coreos-installer iso customize` and `pxe customize` that make a machine's own
+    installer: its disk, its Ignition, the guard and the mark, its console, the live system's login.
+    The same for install media and netboot (netboot.py): (options, this installer's id, the live
+    system's Butane file)."""
     disk = host.cfg.get("disk")
-    if not disk:
-        raise KiwiError("%s: disk: is required to build an unattended ISO" % host.name)
-    base = fcos_base_iso(tc, host.cfg["coreos"]["stream"], cache_dir)
-    argv = ["coreos-installer", "iso", "customize", "--dest-ignition", ign_path]
+    argv = ["--dest-ignition", ign_path]
     mid = media_id()
     pre_text = guard_script(host, mid)          # first of all: this media installed the machine already?
     if getattr(host, "unlock_standin", False):
@@ -313,7 +314,7 @@ def coreos_iso(tc, host, ign_path, out_iso, cache_dir):
         argv += ["--dest-karg-append", str(k)]
     post = os.path.join(util.parent(ign_path), host.name + ".post-install.sh")
     post_text = mark_script(host, mid)
-    if (host.cfg.get("install") or {}).get("on_done", "poweroff") == "poweroff":
+    if poweroff:
         # the live system would reboot into the installed disk — with the stick
         # or the provider's ISO still first in the boot order, that boots the
         # media again (the guard then stops it). Skip the reboot and power off
@@ -322,12 +323,20 @@ def coreos_iso(tc, host, ign_path, out_iso, cache_dir):
         argv += ["--live-karg-append", "coreos.inst.skip_reboot"]
     util.write_text(post, post_text, mode=0o700)
     argv += ["--post-install", post]
-    from .targets import coreos as coreos_t
     live_bu = os.path.join(util.parent(ign_path), host.name + ".live.bu")
-    live_ign = os.path.join(util.parent(ign_path), host.name + ".live.ign")
     util.write_text(live_bu, live_butane(host), mode=0o600)
+    return argv, mid, live_bu
+
+
+def coreos_iso(tc, host, ign_path, out_iso, cache_dir):
+    if not host.cfg.get("disk"):
+        raise KiwiError("%s: disk: is required to build its install media" % host.name)
+    base = fcos_base_iso(tc, host.cfg["coreos"]["stream"], cache_dir)
+    opts, mid, live_bu = customize_args(host, ign_path, (host.cfg.get("install") or {}).get("on_done", "poweroff") == "poweroff")
+    from .targets import coreos as coreos_t
+    live_ign = os.path.join(util.parent(ign_path), host.name + ".live.ign")
     coreos_t.to_ignition(tc, live_bu, live_ign)
-    argv += ["--live-ignition", live_ign]
+    argv = ["coreos-installer", "iso", "customize"] + opts + ["--live-ignition", live_ign]
     argv += ["-f", "-o", out_iso, base]
     if os.path.exists(out_iso):
         os.unlink(out_iso)   # coreos-installer will not replace an existing output file, -f or not
@@ -442,7 +451,7 @@ def update_md5sums(text, changed):
 
 def debian_iso(tc, host, preseed_path, files_dir, out_iso, base_iso, workdir):
     if not host.cfg.get("disk"):
-        raise KiwiError("%s: disk: is required to build an unattended ISO" % host.name)
+        raise KiwiError("%s: disk: is required to build its install media" % host.name)
     if os.path.isdir(workdir):
         shutil.rmtree(workdir)
     os.makedirs(workdir, mode=0o700)

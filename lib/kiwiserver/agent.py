@@ -75,7 +75,7 @@ class Agent:
             return {"rc": 0, "out": "", "err": ""}
         argv = [str(a) for a in request.get("argv") or []]
         if not reads(argv):
-            return {"rc": 2, "out": "", "err": "the agent answers only commands that read"}
+            return {"rc": 2, "out": "", "err": "the helper answers only commands that read"}
         key = tuple(argv)
         stamp = _stamp(argv) if argv[0] == "list" else None
         if stamp and key in self.cache and self.cache[key][0] == stamp:

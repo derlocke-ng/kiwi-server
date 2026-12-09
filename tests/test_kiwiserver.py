@@ -16722,7 +16722,11 @@ class TestWeb(WebBase):
         labels = {x["label"]: x for x in reg["services"]}
         self.assertEqual(labels["Files (Nextcloud)"]["url"], "https://cloud.papaya.home/")
         self.assertEqual(labels["Files (Nextcloud)"]["android"], "com.nextcloud.client")
-        self.assertIn("ca_mark", reg)
+        self.assertEqual(reg["ca_mark"], "")                                      # no CA yet: no mark
+        pem = "-----BEGIN CERTIFICATE-----\nthe network's\n-----END CERTIFICATE-----\n"
+        with mock.patch.object(self.c, "ca_pem", lambda: pem):                  # as an invite ends with: 32 digits
+            self.assertEqual(json.loads(self.ask("/api/registry")[1])["ca_mark"], hashlib.sha256(pem.encode()).hexdigest()[:32])
+            self.assertIn("<code>%s</code>" % hashlib.sha256(pem.encode()).hexdigest()[:32], self.ask("/status")[1])
         self.assertFalse(labels["Files (Nextcloud)"]["ok"])
         self.assertNotIn("Control page", labels)                                  # no admin page
         self.assertTrue(reg["ca"].endswith("/api/ca"))
@@ -16939,7 +16943,8 @@ class TestWeb(WebBase):
         self.assertEqual(self.ask("/controllers/invite", {})[0], 303)             # no token: no invite
         code, body = self.ask("/controllers/invite", {"csrf": tok})
         self.assertEqual(code, 200)
-        link = re.search(r'<pre id="inv">(http://127\.0\.0\.1:\d+/#join=[a-z0-9]+\.[0-9a-f]{8})</pre>', body).group(1)
+        link = re.search(r'<pre id="inv">(http://127\.0\.0\.1:\d+/#join=[a-z0-9]+\.[0-9a-f]{32})</pre>', body).group(1)
+        self.assertTrue(link.endswith("." + hashlib.sha256(self.c.ca_pem().encode()).hexdigest()[:32]))   # the CA, by 128 bits
         self.assertIn('<div class="qr"><svg', body)                               # the link as a QR code too
         key = store.keygen(self.c.store.pq())[1]                                  # of the store's kind
         self.assertEqual(self.c.join(controlsync.parse_invite(link)[1], "laptop", key, "10.9.3.2", "kiwi-server"), "laptop")
@@ -17429,6 +17434,7 @@ if args[0] == "enroll":
         self.assertEqual(app, "kiwi://" + link.split("://", 1)[1])     # the QR's text, the scheme kiwi://
         got = addone.read_phone_link(link)
         self.assertEqual((got["name"], got["group"]), ("annas-pixel", "admins"))
+        self.assertEqual(got["code"].rsplit(".", 1)[1], hashlib.sha256(self.c.ca_pem().encode()).hexdigest()[:32])  # the CA's
         self.assertIn("PrivateKey = sEcReT", got["config"])
         self.assertIn("--group kiwi-join --split --ends %d" % (1000 + 900 + 3600 + 300), got["config"])
         self.assertLessEqual(len(link.encode()), 858)
@@ -18209,9 +18215,15 @@ class TestControllers(StoreBase):
         link = self.n.new_invite(self.url)
         url, code = controlsync.parse_invite(link)
         self.assertEqual(url, self.url)
-        rc, out = self.laptop_does("join", self.url + "/#join=aaaaaaaaaaaaaaaaaaaa.00000000")
+        ca = self.n.ca_pem()
+        self.assertEqual(code.rsplit(".", 1)[1], hashlib.sha256(ca.encode()).hexdigest()[:32])    # the CA by 128 bits
+        rc, out = self.laptop_does("join", self.url + "/#join=aaaaaaaaaaaaaaaaaaaa." + "0" * 32)
         self.assertNotEqual(rc, 0)
         self.assertIn("not the one this controller invite is from", out)     # another fleet's invite: nothing sent
+        # an invite of an older kiwi-server names the CA by 8 digits, which a forged one can match: refused, even here
+        rc, out = self.laptop_does("join", self.url + "/#join=aaaaaaaaaaaaaaaaaaaa." + hashlib.sha256(ca.encode()).hexdigest()[:8])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("this controller invite is from an older kiwi-server and is not safe to use: make a new one", out)
         rc, out = self.laptop_does("join", "--name", "desktop", stdin=link + "\n")       # the link on stdin
         self.assertEqual(rc, 0, out)
         self.assertIn("joined as controller desktop-2", out)                                         # the name was taken

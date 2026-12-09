@@ -450,11 +450,25 @@ def parse_invite(link):
     return url.rstrip("/"), frag.strip()
 
 
+def invite_mark(code):
+    """The mark of the network's CA that a controller invite's code ends with (util.ca_mark), in lower case. A
+    mark of fewer than 32 hex digits is refused: an older kiwi-server's invite ends with 8, and a CA that
+    matches 8 digits is made in minutes by whoever answers in the control node's place."""
+    mark = code.rsplit(".", 1)[-1].strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{1,64}", mark):
+        raise KiwiError("that is not a controller invite (the control page makes one: Controllers, Add controller)")
+    if len(mark) < util.CA_MARK_DIGITS:
+        raise KiwiError("this controller invite is from an older kiwi-server and is not safe to use: make a new one on the "
+                        "control page (Controllers, Add controller) once the control node is up to date. Nothing was sent")
+    return mark
+
+
 def join(fleet_dir, link, name, address=None, key_file=None):
     """This computer joins the fleet an invite is from, and fetches it. Makes its key (keyring,
-    or key_file), learns the fleet's CA and checks it against the invite before sending
-    anything, sends the public key. Returns the name it got."""
+    or key_file), learns the fleet's CA and checks it against all of the invite's mark (invite_mark)
+    before sending anything, sends the public key. Returns the name it got."""
     url, code = parse_invite(link)
+    mark = invite_mark(code)
     address = address or os.environ.get("KIWI_CONTROL_ADDRESS") or None     # where its name does not resolve
     if os.path.exists(os.path.join(fleet_dir, "secrets.age")) or remote_of(fleet_dir):
         raise KiwiError("%s holds a network already: join into an empty folder" % fleet_dir)
@@ -462,7 +476,7 @@ def join(fleet_dir, link, name, address=None, key_file=None):
     status, out = first.call("GET", "/api/ca")
     if status != 200 or not out.get("ca") or not out.get("store"):
         raise KiwiError("%s is not a control node, or has no CA to show yet" % url)
-    if hashlib.sha256(out["ca"].encode()).hexdigest()[:8] != code.rsplit(".", 1)[1]:
+    if not hashlib.sha256(out["ca"].encode()).hexdigest().startswith(mark):
         raise KiwiError("the network at %s is not the one this controller invite is from: nothing was sent" % url)
     if key_file and os.path.isfile(key_file):
         raise KiwiError("%s exists: a controller key file is written once" % key_file)

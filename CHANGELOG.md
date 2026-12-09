@@ -30,6 +30,20 @@
 - **A new certificate is served at once, nginx reloads** (kiwi-stack 0.9.51): the reverse proxy's certificates and
   keys are written in place and nginx reloads, without a restart and without waiting for the maintenance window.
 
+## 2.339.1 — invites bind the network's CA by 128 bits; no stale restarts after an apply
+
+- **Controller invites bind the network's CA by 128 bits** (security fix): an invite ended with 8 hex digits of
+  the SHA-256 of the network's CA (32 bits). Whoever answers in the control node's place on the Wi-Fi where a
+  controller joins (its router, its DNS) could make a CA that matches them in minutes on a GPU, and so take the
+  invite's code and join the network as a controller with it. An invite now ends with 32 hex digits, and Join as
+  controller compares all of them. **An invite made before this update (8 digits) is refused** with "from an
+  older kiwi-server": invites that are out when the control node is updated cannot be used, make new ones. The
+  fingerprint the status page, `ca_mark` in `/api/registry` and Linked networks show is 32 digits as well. A
+  desktop's join code and link (Kiwi Agent) proved the CA in full already. Kiwi (Android) takes 32-digit invites
+  as it is; it needs its own update to refuse 8-digit ones, and to read the longer `ca_mark` (a Kiwi from before
+  compares 8 digits of its own with it and calls the network not trusted). `docs/design/phone-vpn.md` names a
+  limit of Auto-connect: a hostile router that relays port 443 to a reachable endpoint of the network passes the
+  site check.
 - **No held restarts after an apply**: a machine's page named restarts "in its maintenance window" from its report
   of before an apply, which had restarted them (the lab, 9 Dec 2026: ctl after it applied itself, a part it no
   longer had among them). A report older than the machine's last apply says nothing of held restarts any more, and

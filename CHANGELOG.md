@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Moving an app to or from the control node's own machine works** (found by the new lab drill, 9 Dec 2026): the
+  control node put its own machine last in every job, so a move off it went the other way round; and a move onto it
+  restored the data before that machine had finished applying itself. Both fixed.
+- **A machine that backs up to a server that does not list it gets its password there**: since 23 Nov such a server
+  named it but had no password hash for it, so every backup was refused (401).
+- **An apply on the control node uses the SSH host certificate the machine's pieces carry**: the two no longer swap
+  certificates at every apply.
+- `tests/drills/move-lab.sh`: an app with data moves through the control node and back in the engine's lab
+  (walks `move.py`, `form.py NAME+=VALUE` for a list, the new look's forms).
+
 - **Recovery has "A machine was stolen"** (recovery audit, 9 Dec 2026): what protects it by itself, and the steps:
   automated unlocking off, its Tang servers' keys rotated, SSH keys and service secrets rotated (what it held while it
   ran counts as known), a new machine under its name. "A controller was lost" now says that the backups' passwords and

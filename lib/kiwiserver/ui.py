@@ -769,8 +769,9 @@ def backup_rows(m):
                                                   "pruned." % name, "Back up without restoring"])]))
     if store:
         repos = store.get("repos") or []
-        rows.append(row("Repository", "%s free on %s · %d machine%s" % (size_kib(store.get("free_kib") or 0), store.get("mount", ""),
-                                                                      len(repos), "" if len(repos) == 1 else "s"),
+        rows.append(row("Repository", "%s free on %s · %s" % (size_kib(store.get("free_kib") or 0), store.get("mount", ""), ", ".join(
+                            "%s (%s snapshots)" % (r["client"], r["snapshots"]) if r.get("client") and r.get("snapshots") is not None
+                            else str(r.get("client") or "?") for r in repos) or "no machine yet"), lines=0,
                         buttons=[button("Prune now", "prune:%s" % name, "", [
                             "Remove the old snapshots on %s?" % name, "It keeps what its retention policy says.", "Prune"])]))
     return rows
@@ -883,6 +884,7 @@ def machine_backups(m, net):
                                      {"name": "to", "label": "Target machine", "kind": "choice", "options": [(x, x) for x in targets]},
                                      {"name": "gone", "label": "%s is lost" % name, "kind": "check",
                                       "hint": "the app comes from its newest snapshot; what came after it is lost"}]})
+    parts.append({"kind": "note", "text": "Every machine's backups and the network backup:", "links": [("Backups", "/backups")]})
     return parts
 
 
@@ -1640,6 +1642,7 @@ def accounts(v, now=None):
         {"value": str(len(live)), "label": "Invite codes", "level": "", "go": ""}]})
     site = v.get("id_host") or ""
     parts.append(group("Sign-up requests", _requests(waiting, False, now),
+                       buttons=[button("Sign-up page", "https://%s/join" % site, "flat")] if site else [],
                        desc="People sign up at %s/join, with an invite code or by asking." % site if site else "",
                        info="Accepted: the account is made, and the person sets their password with the reset link they see when "
                             "they come back with their request code. No email.", link="docs/roles.md#accounts"))

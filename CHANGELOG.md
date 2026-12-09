@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Save & apply applies a machine that keeps itself current when the change is one only an apply carries out**:
+  its Tang servers (`unlock`), a warm standby (`keep_ready`), the runbook, the SSH port, a Tang server's settings.
+  Before, such a machine only fetched its pieces, which do not carry those steps yet: a Tang server changed on the
+  page was never bound, and the machine would wait for its LUKS password once the old one went (recovery audit,
+  9 Dec 2026). Other changes still reach these machines through their pieces.
 - **A control node restored from a network backup waits before the machines follow** (recovery audit, 9 Dec
   2026): a network backup can be older than what the machines run, and the machines followed it at once, so an
   app moved since started again on its old machine, on the data left there. Now nothing reaches the machines (no

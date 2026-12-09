@@ -5186,6 +5186,9 @@ def make_app(control: Control):
             place = dict(place, title=host, sub=m["sub"], back=m["back"])
         return page("ui.html", request, "/machines" if host else "/settings", adw=True, place=place, body=body, said="")
 
+    # settings whose effect only an apply carries out (cli.cmd_apply's steps after the role script), not the pieces
+    APPLY_ONLY = (("unlock",), ("keep_ready",), ("admin", "ssh_port"), ("runbook",), ("tang",))
+
     def settings_change(host, groups, typed, secrets, u, apply=False):
         """Values against the form's fields (form.changes): only what changed is written; with `apply`,
         this machine (or, for the defaults, every one) and every machine the change reaches are applied
@@ -5207,8 +5210,12 @@ def make_app(control: Control):
             info = control.fleet_info(fresh=True) or {}
             names = [h["name"] for h in info.get("hosts") or [] if h.get("phase") == "applied"]
             todo = ([host] if host else names) + [n for n in info.get("changed") or [] if n != host]
-            # they fetch what changed by themselves, their whole role: no apply for them
-            follow = {n for n, e in control.engine().items() if e.get("whole")}
+            # they fetch what changed by themselves, their whole role: no apply for them. Unless the change is one
+            # only an apply carries out (APPLY_ONLY: the Clevis binding to its Tang servers, a warm standby's
+            # link, the runbook, the SSH port): until those come with the pieces (docs/design/engine.md, "The steps
+            # that needed SSH"), a Tang server changed on the page would never be bound (recovery audit, 9 Dec 2026)
+            only = [".".join(p) for p in changes if any(tuple(p[:len(k)]) == k for k in APPLY_ONLY)]
+            follow = set() if only else {n for n, e in control.engine().items() if e.get("whole")}
             todo = [n for n in dict.fromkeys(todo) if n in names and n not in follow]
             if todo:
                 try:

@@ -232,6 +232,7 @@ not tried on a phone yet); kiwi-app is another repository and was not read for t
 | Rekey to hybrid: what it would do (who joins again, why not), then the rekey with the phone's new key | `GET /api/store` with `can`, `why`, `join_again` (unreleased); `POST /api/store/move`, `GET /api/store/move/{id}` (2.338.0) | coming |
 | A machine's History and the Audit log, with their filters | `GET /api/machines/{name}/history?show=`, `GET /api/timeline?show=` (unreleased); `/api/activity` stays | for the app |
 | Controllers: the control page's password, the SSH CA (create, sign an SSH key), Close the secret store now | `POST /api/control/password`, `GET`/`POST /api/sshca`, `POST /api/sshca/sign`, `POST /api/store/lock` (unreleased) | for the app |
+| Reinstall over the network: whether it can be (and why not), where it is at (waiting, held by the netboot node, fetched, failed), start it (with a restart, how many hours) and cancel it | `GET`, `POST`, `DELETE /api/machines/{name}/netboot`; `netboot` in `/api/machines` (unreleased) | for the app |
 | The VPN as a Quick Settings tile; a WireGuard config, a controller invite or a link file shared into Kiwi from another app | Android only | coming |
 | Documents for audits | page and desktop app | not in the app |
 | Game servers | the play page is for the people who play; for an admin, a game server's container is a `service` job | nothing left |

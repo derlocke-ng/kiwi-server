@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Reinstall over the network from Kiwi and the page** (the API; the button follows): `GET
+  /api/machines/{name}/netboot` says where a machine's reinstall is at (none, waiting, held, fetched, failed, with
+  the reason) and whether one can be asked for, with `kiwi-server netboot`'s reason when not; `POST` starts it
+  (`restart`, `hours`), `DELETE` cancels it, each a netboot job in the audit log under the controller. `/api/machines`
+  carries `netboot` while one is under way. The CLI and the API check the same (`netboot.check`); a machine that
+  runs the netboot app itself is refused with that reason, and `--cancel` no longer needs the netboot app to still
+  run where it was asked. A machine's History names these jobs ("Started a reinstall over the network",
+  "Cancelled a reinstall over the network").
+
 - **A desktop's page and a machine's Audit log tab on the model** too: `ui.desktop_place` (its hero, ⋮ with Remove…
   last, Overview with Update OS and Apply profile, Settings as one form read back by `ui.desktop_changes` on both sides,
   Jobs from `kiwi-server control orders --porcelain`); a machine's Audit log tab on the page is the Audit log's place.

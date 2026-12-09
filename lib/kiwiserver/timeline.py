@@ -26,7 +26,8 @@ VERBS = {"status": "Checked", "plan": "Previewed", "apply": "Applied", "check": 
          "mtu": "Measured the MTU", "rotate-ring": "Rotated the Tang keys of a Tang server",
          "window": "Opened an unlock window:", "ring-off": "Turned automated unlocking off:",
          "ring-on": "Turned automated unlocking on:", "ring-window": "Opened an unlock window:",
-         "erase": "Erased a person everywhere"}
+         "erase": "Erased a person everywhere", "netboot": "Started a reinstall over the network",
+         "netboot-cancel": "Cancelled a reinstall over the network"}
 # while it runs or waits (the control page's words since 2.200)
 DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "check": "Checking the names",
         "backup": "Backing up the network", "watch": "Checking for rebooted masters", "save": "Backing up",
@@ -40,11 +41,13 @@ DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "ch
         "move": "Moving an app between", "move-gone": "Moving an app from its newest backup, between", "switch": "Switching over to its warm standby, from",
         "start-new": "Backing up without restoring:", "prune": "Removing old snapshots on",
         "doctor": "Checking the tools of this machine", "service": "Restarting, stopping or starting a container on",
-        "erase": "Erasing a person everywhere"}
+        "erase": "Erasing a person everywhere", "netboot": "Preparing a reinstall over the network of",
+        "netboot-cancel": "Cancelling a reinstall over the network of"}
 KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "change", "move-gone": "change", "switch": "change", "remove": "change",
            "adopt": "change", "rotate": "change", "rotate-seed": "change", "rotate-ring": "change", "update": "update",
            "backup": "backup", "save": "backup", "prune": "backup", "start-new": "backup", "reboot": "start", "wake": "start",
-           "poweroff": "start", "unlock": "start", "erase": "change", "firmware": "update", "firmware-now": "update"}
+           "poweroff": "start", "unlock": "start", "erase": "change", "firmware": "update", "firmware-now": "update",
+           "netboot": "change", "netboot-cancel": "change"}
 FILTERS = (("all", "All"), ("changes", "Changes"), ("backups", "Backups"), ("problems", "Problems"))
 SAME = 900          # seconds: the control node's record and the machine's own of one thing
 
@@ -90,6 +93,8 @@ def _own(e):
 def _logged(e):
     """A line of the control node's log: who did what there."""
     a = e.get("what") or ""
+    if a == "netboot" and e.get("netboot") == "cancel":
+        a = "netboot-cancel"
     who = e.get("user") or ""
     if e.get("address"):
         who = "%s (%s)" % (who, e["address"]) if who else e["address"]
@@ -105,6 +110,8 @@ def _logged(e):
 
 def _job(j):
     a = j.get("action") or ""
+    if a == "netboot" and j.get("module") == "cancel":
+        a = "netboot-cancel"
     when = j.get("started") or j.get("id") or ""
     doing = (j.get("state") or "") in ("running", "waiting")
     return {"time": when, "ts": _ts(when), "what": (DOING if doing else VERBS).get(a, a), "who": j.get("user") or "",

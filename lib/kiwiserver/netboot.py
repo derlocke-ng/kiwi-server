@@ -45,6 +45,7 @@ TOOL = "python3 /usr/local/bin/netboot.py"
 MAC = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 HOURS = 24          # how long a machine waits for its reinstall at most; then its secrets go from the netboot node
 HTTPS_PORT = 8443   # the netboot app's https_port, by default
+KINDS = ("coreos", "ucore", "debian")      # what it installs
 
 
 def hours_of(hours):
@@ -90,8 +91,8 @@ def mac_of(fleet, host, given=None):
     seen = learned.get(host.name) or {}
     mac = norm_mac(given or host.cfg["network"].get("mac") or seen.get("mac"))
     if not MAC.match(mac):
-        raise KiwiError("%s: its MAC address is not known: give network.mac (aa:bb:cc:dd:ee:ff) or --mac; an apply also "
-                        "learns it" % host.name)
+        raise KiwiError("%s: its MAC address is not known: set it in its settings (network.mac, aa:bb:cc:dd:ee:ff), or "
+                        "apply it once: an apply learns it" % host.name)
     for other in sorted(fleet.hosts):
         if other == host.name:
             continue
@@ -197,18 +198,43 @@ def errors(host):
 
 def nodes(fleet, host, modules_of, via=None):
     """The machines that serve netboot for it: --via, else those of its site with the netboot app."""
+    site = str(host.cfg["network"].get("site") or "home")
+    itself = ("%s runs the netboot app itself: a machine cannot install itself. Add netboot to another node at its site (%s)"
+              % (host.name, site))
     if via:
         if via not in fleet.hosts:
             raise KiwiError("no machine called %s" % via)
+        if via == host.name:
+            raise KiwiError(itself)
         if "netboot" not in modules_of(fleet.hosts[via]):
             raise KiwiError("%s does not run the netboot app" % via)
         return [fleet.hosts[via]]
-    site = str(host.cfg["network"].get("site") or "home")
     out = [h for h in fleet.hosts.values() if h.name != host.name and not h.standby_of
            and str(h.cfg["network"].get("site") or "home") == site and "netboot" in modules_of(h)]
+    if not out and "netboot" in modules_of(host):
+        raise KiwiError(itself)
     if not out:
         raise KiwiError("%s: no machine at its site (%s) runs the netboot app: add netboot to a node there" % (host.name, site))
     return out
+
+
+def check(fleet, host, modules_of, mac=None, via=None, said=None):
+    """(its netboot node, its MAC) when `host` can be reinstalled over the network as things are; else KiwiError
+    with the reason. The checks `kiwi-server netboot` makes before it makes the installer, and the control node's
+    `can` (GET /api/machines/NAME/netboot). `said(node)`: (what the node says of its disk, of its swap) for
+    holder_refusal; None: not asked (a dry run, --out)."""
+    if host.target not in KINDS:
+        raise KiwiError("%s: netboot installs CoreOS, uCore and Debian machines; %s is not one" % (host.name, host.target))
+    mac = mac_of(fleet, host, mac)
+    node = nodes(fleet, host, modules_of, via)[0]
+    if not host.cfg.get("disk"):
+        raise KiwiError("%s: disk: is required (auto, or the disk its installer wipes)" % host.name)
+    if said is not None:
+        why = holder_refusal(node, *said(node))
+        if why:
+            raise KiwiError(why)
+    https_of(node)          # the installers fetch its own file from the node's static LAN address
+    return node, mac
 
 
 def shared(url):
@@ -711,6 +737,78 @@ def fetch(queue, book, node, mac, clock=time.time):
     except OSError:
         return None
     return data if hashlib.sha256(data).hexdigest() == rec.get("sha") else None
+
+
+# ---- what a machine's reinstall is at, for the control page and Kiwi (GET /api/machines/NAME/netboot) --------
+FETCHED_SHOWN = 3600                # seconds a machine is said to have fetched its installer (it installs itself)
+JOB_FAILED_SHOWN = HOURS * 3600     # seconds a job that could not make its installer is said
+
+
+def said_entry(what, rec, node, clock=time.time):
+    """The control node's last word of a machine's reinstall (held, fetched, gone, failed, expired, lost), as
+    `states` reads it. No secret: its MAC, its netboot node, times, the reason."""
+    node = node or rec.get("via") or ""
+    why = {"gone": "%s no longer holds its installer: its netboot app restarted, or its time ran out" % (node or "its netboot node"),
+           "lost": "the control node restarted before %s fetched its installer" % (node or "its netboot node"),
+           "failed": "%s could not take its installer: %s" % (node or "its netboot node", rec.get("why") or rec.get("failed") or "?"),
+           }.get(what, "")
+    return {"what": what, "t": round(clock(), 3), "node": node, "mac": rec.get("mac") or "",
+            "expires": int(float(rec.get("expires") or 0)), "why": why[:300]}
+
+
+def job_what(j):
+    """reinstall or cancel: what a netboot job was asked (its `module`)."""
+    return "cancel" if j.get("module") == "cancel" else "reinstall"
+
+
+def states(recs, said, jobs, clock=time.time, job_said=None):
+    """{machine: {state, until, node, mac, why, at, job}} of the machines whose reinstall over the network is under
+    way or ended a short while ago; a machine not in it: none.
+      waiting  its installer is being made (`job`), or it waits on the control node for its netboot node
+      held     its netboot node holds it: the machine installs itself at its next network boot
+      fetched  it fetched its installer and installs itself (for FETCHED_SHOWN)
+      failed   it waits for no reinstall any more (`why`): its netboot node could not take the installer or no
+               longer holds it, or a restart of the control node lost it (until the time it would have waited);
+               or the job that makes it failed (for JOB_FAILED_SHOWN; `job_said(id)`: its log's last line)
+    `recs`: booked(), `said`: {machine: said_entry}, `jobs`: the control node's newest jobs, newest first. `until`
+    (how long it waits) and `at` (since when): seconds since 1970. `job`: a netboot job for it that waits or runs, or
+    the one that failed."""
+    now = clock()
+    out = {}
+    names = {r.get("name") for r in recs.values()} | set(said)
+    names |= {j["hosts"][0] for j in jobs if j.get("action") == "netboot" and len(j.get("hosts") or []) == 1}
+    for name in sorted(n for n in names if n):
+        mine = [j for j in jobs if j.get("action") == "netboot" and j.get("hosts") == [name]]
+        busy = next((j for j in mine if j.get("state") in ("waiting", "running")), None)
+        rec = max((r for r in recs.values() if r.get("name") == name), key=lambda r: float(r.get("queued") or 0), default=None)
+        row = {"state": "none", "until": None, "node": None, "mac": None, "why": None, "at": None, "job": None}
+        if rec is not None:
+            row.update(state="failed" if rec.get("failed") else "held" if rec.get("held") else "waiting",
+                       until=int(float(rec.get("expires") or 0)) or None, node=rec.get("via") or None,
+                       mac=rec.get("mac") or None, why=rec.get("failed") or None,
+                       at=int(float(rec.get("queued") or rec.get("made") or 0)) or None)
+        else:
+            # what came last: the control node's word of it, or a job that ended (a cancel: nothing to say)
+            last = said.get(name)
+            ended = next((j for j in mine if j.get("state") in ("ok", "failed")), None)
+            if ended is not None and (last is None or float(ended.get("ended") or 0) >= float(last.get("t") or 0)):
+                if (ended.get("state") == "failed" and job_what(ended) == "reinstall"
+                        and now - float(ended.get("ended") or 0) < JOB_FAILED_SHOWN):
+                    row.update(state="failed", job=ended.get("id"), at=int(float(ended.get("ended") or 0)) or None,
+                               why=(job_said(ended.get("id")) if job_said else "") or "its installer could not be made")
+            elif last is not None:
+                base = {"node": last.get("node") or None, "mac": last.get("mac") or None, "at": int(last.get("t") or 0) or None}
+                if last.get("what") == "fetched" and now - float(last.get("t") or 0) < FETCHED_SHOWN:
+                    row.update(state="fetched", **base)
+                elif last.get("what") in ("gone", "lost") and now < float(last.get("expires") or 0):
+                    row.update(state="failed", why=last.get("why") or None, **base)
+        if busy is not None:
+            row["job"] = busy.get("id")
+            if job_what(busy) == "reinstall":       # a new request: its installer is being made
+                row.update(state="waiting", why=None, until=None, at=None)
+        if row["state"] != "none" or row["job"]:
+            out[name] = row
+    return out
 
 
 # ---- a running UEFI machine starts from the network once (BootNext); its disk stays first -------------

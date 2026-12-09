@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Swap in the clear is a warning**: a machine whose disk is encrypted but whose swap is not (a swap partition or
+  file outside LUKS) says so: "it swaps to a disk in the clear (WHERE): what is in its memory can land there", with
+  what helps (swap on the encrypted disk, zram, or no swap). It can be muted (`quiet: [swap-plain]`). A machine whose
+  disk is not encrypted says only that.
+
 - **A master's WireGuard key switch waits for Kiwi phones too**: the control node notes each device whose config Kiwi
   fetches (`GET /api/devices/NAME`) and the new keys `vpn_next` told it. The switch in the maintenance window waits
   for every such phone with a tunnel to the master until it has the new key (one not seen for 30 days no longer

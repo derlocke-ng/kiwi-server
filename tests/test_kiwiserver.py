@@ -13272,6 +13272,12 @@ peers=4 3
         self.assertIn("a data disk is not encrypted: whoever takes it can read everything on it", [p["text"] for p in problems])
         self.assertEqual([p["key"] for p in problems], ["data-disk-plain"])
         self.assertNotIn("plain_data_disks", self.assessed("luks=1\nplaindata=0")[0])
+        f, (state, problems, _n) = self.assessed("luks=1\nswap=plain /dev/sda3")    # its swap beside it is not
+        self.assertEqual([(p["key"], p["text"]) for p in problems],
+                         [("swap-plain", "it swaps to a disk in the clear (/dev/sda3): what is in its memory can land there")])
+        self.assertEqual(self.assessed("luks=1\nswap=ok")[1][1], [])
+        self.assertEqual([p["key"] for p in self.assessed("luks=none\nswap=plain /dev/sda3")[1][1]], ["disk-plain"])  # (said once)
+        self.assertEqual(facts.assess(self.assessed("luks=1\nswap=plain /swapfile")[0], quiet=["swap-plain"])[1], [])
         f, (state, problems, notes) = self.assessed("luks=ram")          # a RAM master: no disk to encrypt
         self.assertEqual((f["encryption"], problems), ("ram", []))
         self.assertIn("in RAM only: nothing stays on a disk", notes)

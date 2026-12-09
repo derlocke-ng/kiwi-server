@@ -33,7 +33,7 @@ BASE_GROUPS = [
                   "machine has and adds one. It is mounted before the services start and never erased"),
         dict(path=("quiet",), type="list", label="Muted warnings", scope="host", default=[],
              help="Warnings this machine does not show, by their key: disk-plain (its disk is not encrypted), "
-                  "data-disk-plain, clock, memory, failed-units, unhealthy, not-applied. They stay as notes. "
+                  "data-disk-plain, swap-plain, clock, memory, failed-units, unhealthy, not-applied. They stay as notes. "
                   "A warning's own button does the same: Mute"),
         dict(path=("install", "on_done"), type="enum", label="When the install is done", options=["poweroff", "reboot"],
              default="poweroff",

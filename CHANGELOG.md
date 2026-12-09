@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A CoreOS machine bound to a Tang server after its install opens by itself at boot** (found by the lab's power
+  cut, 9 Dec 2026): the network in its initramfs came only with an install that had the binding, so it waited for its
+  LUKS password at every boot. Binding it now adds the same kargs (`rd.neednet=1`, its fixed address), written at
+  once (`ostree admin finalize-staged`): staged, a power cut threw them away.
+- `tests/drills/power-cut-lab.sh`: every lab VM off at once and on again; every machine's parts must come back.
+
 - **The control node's own machine gets the steps after the role too** (found by the new standby drill, 9 Dec 2026):
   its apply hands the role to a detached unit and returned before them, so a warm standby on it was never linked
   (and its runbook, openers and agent were not updated by an apply). They run before that now, the same steps every

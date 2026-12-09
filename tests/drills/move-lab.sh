@@ -26,7 +26,7 @@ if [ -z "${KEEP_IMAGE:-}" ]; then        # the control node on this checkout
     on ctl 'sudo systemctl restart kn-control; sleep 20; systemctl is-active kn-control' | tail -1
     lab login 2>&1 | tail -1
 fi
-if ! python3 -c "import sys,yaml; h=yaml.safe_load(open('$F'))['hosts']['$to']['node']; sys.exit(0 if 'backup' in h.get('modules',[]) else 1)"; then
+if [ "$(on "$to" "systemctl is-enabled kn-backup.timer 2>/dev/null" | tail -1)" != enabled ]; then
     say "$to gets the backup app (to core1), on its settings page"
     lab walk "$top/tests/drills/walks/form.py" "/hosts/$to/settings" "f:node.modules+=backup" \
         "f:node.backup.servers=https://backup.core1.lab" 2>&1 | tail -3

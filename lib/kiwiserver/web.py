@@ -5845,7 +5845,18 @@ def make_app(control: Control):
                         for h in info.get("hosts") or []]
         if "module_sources" in out:
             out["module_sources"] = [{k: v for k, v in x.items() if k != "path"} for x in out["module_sources"] or []]
+        # a network restored from a network backup that has not reached the machines yet: {at}, as Home's banner says
+        out["restored"] = control.restored()
         return out
+
+    @app.post("/api/restored/publish")
+    @app.post("/api/v1/restored/publish")
+    def api_restored_publish(request: Request):
+        """The restored network reaches the machines (Home's banner's Publish): {published}, false when nothing waited."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return {"published": control.publish_restored(who)}
 
     def step_json(m, busy=None):
         """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro

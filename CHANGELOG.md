@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The control node's own machine gets the steps after the role too** (found by the new standby drill, 9 Dec 2026):
+  its apply hands the role to a detached unit and returned before them, so a warm standby on it was never linked
+  (and its runbook, openers and agent were not updated by an apply). They run before that now, the same steps every
+  machine gets (`follow_ups`).
+- `tests/drills/standby-lab.sh`: a warm standby in the engine's lab: the replica follows a marker, Switch over and back
+  (walks `keep-ready.py`, `switch.py`). Passed 10/10.
 - **Moving an app to or from the control node's own machine works** (found by the new lab drill, 9 Dec 2026): the
   control node put its own machine last in every job, so a move off it went the other way round; and a move onto it
   restored the data before that machine had finished applying itself. Both fixed.

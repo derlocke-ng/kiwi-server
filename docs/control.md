@@ -368,7 +368,14 @@ node is gone: **Restore network…**, above the questions. It asks for five thin
 | Setup code | from `podman logs kn-control`, as for a new network |
 | A new password, twice | 12 characters at least |
 
-The page then opens on Home, logged in, with the machines of the network.
+The page then opens on Home, logged in, with the machines of the network. Nothing of the
+restored network reaches the machines yet: they keep running what they run. A network backup can
+be older than they are, and an app moved since would start again on its old machine, on the data
+left there. Home says so in a banner; once you have checked what changed since that network
+backup, **Publish the restored network** lets the machines follow it, as after any change.
+
+The control node makes a network backup by itself once a day (to `backup.hosts`, or to every
+machine that is set up), beside the one each Apply makes and **Back up the network now**.
 
 A login ends 30 minutes after you last did something on the page (its own
 refreshes do not count), and 12 hours after you logged in whatever you do: a

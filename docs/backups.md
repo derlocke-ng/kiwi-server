@@ -262,8 +262,19 @@ kiwi-server backups ~/kiwi/fleet.yaml lychee --from-offsite             # every 
 kiwi-server backups ~/kiwi/fleet.yaml lychee --from-offsite lime.home   # only lime's
 ```
 
-A repository the backup server has already is left as it is. Then each
+A repository the backup server has already is left as it is. Each one comes
+back into a hidden folder and takes its name only when it is whole. Then each
 machine restores from the backup server as before.
+
+The offsite copy never loses a repository by itself. While it holds one the
+backup server has not (a server installed anew, its repositories not back
+yet), the nightly copy adds what is new and deletes nothing there, and its log
+names them. A repository on the server that is another one than the copy's of
+that name (a machine installed anew that began an empty one) is left out both
+ways: the copy keeps its history, and `backup-offsite.sh restore NAME DIR`
+fetches it. One removed on purpose: `kiwi/backup-offsite.sh forget NAME`.
+Bring a lost site back in this order: the network, the backup server and its
+repositories, then the other machines.
 
 ## Restoring
 

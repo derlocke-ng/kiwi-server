@@ -313,7 +313,7 @@ unlock its disk. kiwi-server does not suggest it; the Tang port forward is the w
 A device such as a phone or a laptop is on a different Internet connection every day:
 mobile data, a hotel, another VPN around it. Many of those carry smaller packets than a
 home line, and a packet that is too big vanishes without a word: pages open, uploads and
-photo syncs hang. So the config `kiwi-server enroll` (and *Add a phone or computer* on the
+photo syncs hang. So the config `kiwi-server enroll` (and *Add smartphone or PC* on the
 control page) makes for a device says `MTU = 1280`, which fits everywhere. A machine of the
 network keeps the master's `wg_mtu`: its path is fixed and measured.
 

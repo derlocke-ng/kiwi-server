@@ -541,7 +541,7 @@ and updates it when you ask. A desktop is the installed system, not the hardware
 booted in two PCs is one desktop on two PCs. The [design](design/clients.md) says what comes
 next.
 
-**Add one on the control page or in Kiwi Server:** *Add a phone or computer*, *PC or laptop*,
+**Add one on the control page or in Kiwi Server:** *Add smartphone or PC*, *PC or laptop*,
 *Desktop* (or *Managed desktop*). Give it a name, and leave *On the VPN* ticked for a desktop that
 goes out of the house. A pentest system belongs in a VPN group of its own, which reaches the
 Internet and nothing at home. The control page shows its enrolment code, like

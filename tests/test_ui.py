@@ -860,6 +860,9 @@ class SharedPageTest(unittest.TestCase):
             self.assertEqual(status, 200, name)
             self.assertIn('class="adw-hero"', body)
             self.assertIn('class="adw-vs"', body)
+        status, body = case.ask("/hosts/quince?tab=history&show=failed")      # its Audit log tab: the Audit log's place
+        self.assertEqual(status, 200)
+        self.assertIn('href="/hosts/quince?tab=history&amp;show=all"', body)
         status, body = case.ask("/machines")             # Kiwi Server's table: counts, filter, bar, a fold per site
         self.assertEqual(status, 200)
         for words in ('class="adw-counts"', 'id="mt"', 'class="boxed-list adw-table"', ">Update network…<", ">Add machine<",

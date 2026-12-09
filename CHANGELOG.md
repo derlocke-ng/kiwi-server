@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **A desktop's page and a machine's Audit log tab on the model** too: `ui.desktop_place` (its hero, ⋮ with Remove…
+  last, Overview with Update OS and Apply profile, Settings as one form read back by `ui.desktop_changes` on both sides,
+  Jobs from `kiwi-server control orders --porcelain`); a machine's Audit log tab on the page is the Audit log's place.
+- **The UX review's findings, once in the model for both**: a problem's and a readiness gap's buttons do what helps
+  (`facts.ACTIONS` and recovery's `do`: Back up now, Restart, Log, Prune now…, Apply, Check now, Unlock disk, the right
+  settings section) instead of naming a place; problem rows with bordered buttons apart from the chevron, *Unreachable*
+  said once, the VPN question only in Kiwi Server; *Add smartphone or PC…* everywhere, *Add desktop…* and Add machine's
+  Desktop the same flow at its desktop step; Add machine's primary button in its header bar and Enter in a dialog's
+  entry rows presses its primary button; a machine's banner with its one next step (Unlock disk, Wake, Check now),
+  each action once, Preview off with its reason while it does not answer; NBDE offers Unlock disk beside a machine that
+  waits; a back button on Kiwi Server's sub-pages; Backups as one list with one ⓘ; a phone's last step ends with Done
+  and Add another; Remove… last in every ⋮, after a line; Machines' bar at the foot when something is ticked; empty
+  states that say what to do; Find's kinds *action* and *app*, the desktop states Reporting · Away · Not enrolled;
+  long explanations behind the ⓘ.
+- **Kiwi Server's settings look as the page's** (the owner, 9 Dec 2026): a small info mark instead of the "?", no pencil
+  beside a value (it is typed in place), *set here* where a machine sets a value itself, and a Clevis binding's Tang
+  servers as switches in sight on both sides.
+
 - **One definition of a place, drawn by Kiwi Server and by the control page** (the owner, 8 Dec 2026: "it still
   differs a lot", then "like i prefer the gtk gui"). `lib/kiwiserver/ui.py` says a place once: its groups, rows,
   buttons, tiles, tables and header, in Kiwi Server's words and order, with Find (Ctrl+K), the main menu and the

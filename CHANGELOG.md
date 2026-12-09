@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A master's WireGuard key switch waits for Kiwi phones too**: the control node notes each device whose config Kiwi
+  fetches (`GET /api/devices/NAME`) and the new keys `vpn_next` told it. The switch in the maintenance window waits
+  for every such phone with a tunnel to the master until it has the new key (one not seen for 30 days no longer
+  counts); a phone told the new key is no longer listed as a device to update. *Switch now* waits for nobody.
+
 - **Reinstall over the network… in a machine's ⋮** (Kiwi Server and the control page, from `ui.py`): a question that
   names the netboot node, with a *Restart it now* switch and a red *Reinstall*; greyed with the reason when it cannot
   be. Then one line on top of the machine while it waits ("Waits for its reinstall on papaya until 14:20", a quiet

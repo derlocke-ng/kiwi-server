@@ -170,6 +170,20 @@ owner reaches no endpoint of the network, and anyone reaches a master's public n
 **Possible fix (not built):** the control node tells the phone over the VPN which site it is at,
 and Kiwi turns the VPN off only on that word, not on a certificate seen on the Wi-Fi.
 
+## A master's new WireGuard key
+
+While a master's WireGuard key is being rotated ([rotate-ca-vpn.md](rotate-ca-vpn.md)),
+`GET /api/devices/NAME` carries `vpn_next`: the master's VPN address with its old and new public key.
+Kiwi keeps it with the config and takes the other key when that master stays silent through the
+tunnel, as the agents do (kiwi-app #100). The control node notes each device whose config Kiwi
+fetches, and the keys it was told. The switch in the maintenance window waits for every such phone
+with a tunnel to the master until it was told the new key. A phone Kiwi has not fetched from for 30
+days no longer counts. A phone told the new key is not listed as a device to update.
+
+**Limit:** Kiwi learns the new key only while it is open and logged in. *Switch now* waits for
+nobody. A phone that was not opened before then loses that master's tunnel until Kiwi fetches its
+config again: on the LAN, or with the VPN off when it is a full tunnel through that master.
+
 ## Open
 
 - Between a public key given and wg-easy's next start, a change on wg-easy's own admin page writes

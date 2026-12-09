@@ -6398,6 +6398,10 @@ def make_app(control: Control):
         got = control.device_info(name.strip().lower())
         if got is None:
             return JSONResponse({"error": "there is no device called %s" % name}, status_code=404)
+        try:                            # (Kiwi carries this device: a master's switch waits until it was told the new key)
+            control.note_phone(got["name"], got.get("vpn_next"))
+        except OSError:
+            pass
         return JSONResponse(got, headers={"Cache-Control": "no-store"})
 
     @app.put("/api/devices/{name}")

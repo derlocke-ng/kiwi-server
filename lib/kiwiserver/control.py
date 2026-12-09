@@ -1225,12 +1225,15 @@ class Control:
         # the masters whose VPN server the network data keeps (secrets/wg-easy/MASTER.json): the ones it can rotate
         wg_dir = os.path.join(self.fleet_dir, "secrets", "wg-easy")
         masters = []
+        phones = self.kiwi_phones() if any((state.get("wireguard") or {}).values()) else {}
         for f in sorted(os.listdir(wg_dir)) if os.path.isdir(wg_dir) else []:
             if f.endswith(".json") and not f.startswith("."):
                 m = f[:-len(".json")]
                 e = (state.get("wireguard") or {}).get(m) or {}
+                # (a Kiwi phone told the new key follows by itself: not a device to update)
                 masters.append(dict({"name": m, "begun": e.get("begun"), "switched": e.get("switched"), "last": last.get("wireguard:" + m),
-                                     "devices": self._plain_devices(e.get("new") if e.get("switched") else e.get("old"), data)},
+                                     "devices": [d for d in self._plain_devices(e.get("new") if e.get("switched") else e.get("old"), data)
+                                                 if not e.get("new") or e["new"] not in phones.get(d, [])]},
                                     **((steps.get("wireguard") or {}).get(m) or {})))
         return {"pending": waits("ssh"), "last": last.get("ssh"), "seed_pending": waits("seed"), "seed_last": last.get("seed"),
                 "rings": rings, "ca": ca, "wireguard": masters}
@@ -1326,6 +1329,7 @@ class Control:
             row = {"window": pieces.window_words(window), "switches": None, "finishes": None, "switch_waits": [], "waits": []}
             if not e.get("switched"):
                 sw = rotatemod.wireguard_waits(fleet, master, machines, desktops, step="switch")
+                sw += self.phone_waits(e.get("old"), e.get("new"))      # (Kiwi phones follow once told: kiwi-app #100)
                 row["switch_waits"] = [{"name": n, "why": w} for n, w in sw]
                 if e.get("switch") == "window" and not sw:
                     row["switches"] = now if window == "-" else pieces.window_next(window, now, h.cfg.get("timezone") or "UTC")
@@ -4655,6 +4659,44 @@ class Control:
         allowed = re.search(r"^\s*AllowedIPs\s*=\s*(.*)$", config, re.M)
         return {"name": name, "config": config, "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1),
                 "sum": hashlib.sha256(config.encode()).hexdigest()[:16], "vpn_next": self.device_vpn_next(config)}
+
+    PHONES = "kiwi-phones.json"     # the devices Kiwi carries: when each last fetched its config, the new keys it was told
+    PHONE_DAYS = 30                 # a phone not seen for longer no longer holds a switch back (Kiwi gone from it)
+
+    def note_phone(self, name, vpn_next):
+        """A device fetched its config through the API (only Kiwi does): when, and the new WireGuard keys of the masters
+        it has been told (vpn_next). Names and public keys only."""
+        path = os.path.join(self.dir, self.PHONES)
+        try:
+            got = json.loads(util.read_text(path))
+        except (OSError, ValueError):
+            got = {}
+        e = got.get(name) if isinstance(got.get(name), dict) else {}
+        told = [k for k in e.get("told") or [] if isinstance(k, str)]
+        told += [x["new"] for x in vpn_next or [] if x.get("new") and x["new"] not in told]
+        got[name] = {"seen": self.clock(), "told": told[-8:]}
+        util.write_text(path, json.dumps(got) + "\n", 0o600)
+
+    def kiwi_phones(self, now=None):
+        """{name: [the new keys it was told]}: the devices Kiwi carries, seen within PHONE_DAYS and still on the VPN."""
+        try:
+            got = json.loads(util.read_text(os.path.join(self.dir, self.PHONES)))
+        except (OSError, ValueError):
+            return {}
+        now = self.clock() if now is None else now
+        known = set(self.devices())
+        return {n: list(e.get("told") or []) for n, e in got.items() if isinstance(e, dict) and n in known
+                and now - (e.get("seen") or 0) < self.PHONE_DAYS * 86400}
+
+    def phone_waits(self, old, new, phones=None):
+        """[(name, why)]: the Kiwi phones with a tunnel to the master whose key goes from `old` to `new` that have not
+        been told the new one: a switch now would cut them off (docs/design/phone-vpn.md)."""
+        out = []
+        for n, told in sorted((self.kiwi_phones() if phones is None else phones).items()):
+            keys = set(re.findall(r"(?m)^\s*PublicKey\s*=\s*(\S+)\s*$", self.device_config(n) or ""))
+            if (old in keys or new in keys) and new not in told:
+                out.append((n, "Kiwi on it has not fetched the new WireGuard key yet: it does when Kiwi is opened"))
+        return out
 
     def device_vpn_next(self, config):
         """[{address, old, new}]: a master whose WireGuard key is being rotated (docs/design/rotate-ca-vpn.md) and

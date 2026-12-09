@@ -79,8 +79,10 @@ looks after takes it by itself:
    store. Every machine's pieces (`kiwi/wireguard-next`) and every desktop's profile (`vpn_next`)
    name the master's VPN address, the old public key and the new one. Nothing changes yet.
 2. **Switch,** in the master's maintenance window, once every machine and desktop with a tunnel
-   to it has the announcement (at once when the master has no window); *Switch now* does it at
-   once. The master's VPN server (wg-easy) takes the new key and starts again. Its standby
+   to it has the announcement, and every phone Kiwi carries with a tunnel to it has fetched it
+   (`vpn_next` in `GET /api/devices/NAME`; a phone Kiwi has not fetched its config from for 30
+   days no longer counts); at once when the master has no window. *Switch now* does it at once
+   and waits for nobody. The master's VPN server (wg-easy) takes the new key and starts again. Its standby
    masters take the same key. The network data's copy of the master's VPN server and every
    WireGuard config the network keeps name the new key. The machines' tunnels to it are gone
    until they follow (step 3): about 3 to 4 minutes, which is why it waits for the window.

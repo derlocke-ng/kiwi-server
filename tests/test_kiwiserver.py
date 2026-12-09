@@ -5269,6 +5269,24 @@ class TestSetup(Base):
         self.assertEqual(image(True, "mango"), ["kiwi-server-control:2"])     # its own update: the newest of the major tag
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
+    def test_a_move_on_a_copy_with_a_control_node_is_done_there(self):
+        """Recovery audit (9 Dec 2026), G4: a move or a switchover started on a controller whose network has a control
+        node goes there as a job (the node keeps what it changes; machines that keep themselves current follow its
+        copy). On the control node itself, or without one: here. Kiwi Server's move-gone goes there too."""
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}, "b": {}}})
+        sent = []
+        with mock.patch.object(controlsync, "run_api", lambda d, n, action, hosts, key, **kw: sent.append((action, hosts, kw.get("module"))) or True):
+            self.assertFalse(cli.forward_to_control(f, "move", ["a", "b"], "paste"))           # no control node: here
+            write(os.path.join(os.path.dirname(f.path), "control", "remote"), json.dumps({"url": "https://control.x"}))
+            self.assertTrue(cli.forward_to_control(f, "move-gone", ["a", "b"], "paste"))
+            self.assertEqual(sent, [("move-gone", ["a", "b"], "paste")])
+            with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "ctl"}):                    # the control node itself
+                self.assertFalse(cli.forward_to_control(f, "move", ["a", "b"], "paste"))
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
+            app = fh.read()
+        self.assertIn('"move-gone", args[3], args[4], "--part", args[2]]', app)
+        self.assertIn("reported to the control node %d minutes ago: it is not gone", util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "cli.py")))
+
     def test_a_part_moves_to_another_machine_with_its_secrets_and_its_name(self):
         """partmove: the plan, what stops it, the fleet file after it, the secrets pinned to the new
         machine, and the old machine's way into its backups for the one restore."""

@@ -4382,6 +4382,75 @@ def cmd_apply(args):
             if args.no_run:
                 util.say("%s: in place at /var/lib/kiwi-server/role.sh — run it with: sudo bash /var/lib/kiwi-server/role.sh --force" % h.name)
                 return
+            def follow_ups(tgt):
+                """What an apply does after the role script, over SSH, that the pieces do not carry yet (a backup
+                server's WireGuard copy, Wake-on-LAN, a Tang server's stopped rings, the openers, the agent, the runbook, a
+                warm standby's link, permissions). The control node's own machine runs it before it applies itself
+                detached (the lab, 9 Dec 2026: a warm standby on it was never linked, the steps came after a return)."""
+                if backupmod.carries_wireguard(h):
+                    backupmod.keep_wireguard(h, tgt)
+                    one_time_places(fleet, h, tgt)
+                wakemod.after_apply(h, tgt)     # its card's MAC for `wake`, and Wake-on-LAN on or off (network.wol)
+                if "tang" in (h.modules or []):
+                    from . import rings as ringsmod
+                    ringsmod.after_apply(h, tgt)    # its stopped rings stay stopped (tang.stopped, switched rings)
+                try:                            # its History: who applied what (kiwi-server history)
+                    remote.run(tgt, "logger -t kiwi-role %s" % shlex.quote("applied: kiwi-server %s, from %s" % (
+                        VERSION, os.environ.get("KIWI_ACTOR") or socket.gethostname())))
+                except KiwiError:
+                    pass
+                asleepmod.after_apply(h, tgt)   # asleep by day, awake for the night's backups (asleep), or always awake
+                if servers and unlock.wanted(h):
+                    from . import opener as openermod
+                    openermod.after_apply(h, tgt, servers)      # opens the way for a machine away from home (openers)
+                agentmod.after_apply(fleet, h, tgt, ms)     # reports to the control node every minute (the agent)
+                # what it does itself, as the admins wrote it (runbook.py); the fleet remembers who has lines
+                from . import runbook as runbookmod
+                had_book = h.name in (fleet_state(fleet).get("runbook_hosts") or [])
+                booked = runbookmod.after_apply(fleet, h, tgt, r.script, had_book)
+                if booked is not None and bool(booked) != had_book:
+                    def book_note(state, name=h.name, on=bool(booked)):
+                        hosts = set(state.get("runbook_hosts") or [])
+                        (hosts.add if on else hosts.discard)(name)
+                        state["runbook_hosts"] = sorted(hosts)
+                    with book:
+                        change_state(fleet, book_note)
+                # a standby for a part: this machine gives or fetches its data. Also when it no longer does:
+                # a fetcher left behind would fetch the old machine's stale copy over a part that now runs
+                # here (found by the standby drill, 20 Nov 2026). The fleet remembers who has a link.
+                had = h.name in (fleet_state(fleet).get("standby_links") or [])
+                if had or any(h.name in (a, m) for a, _p, m in partstandby.links(fleet)):
+                    partstandby.after_apply(fleet, h, tgt, roles, ms, r.script)
+                    has = any(h.name in (a, m) for a, _p, m in partstandby.links(fleet))
+                    if has != had:
+                        def link(state, has=has, name=h.name):
+                            names = set(state.get("standby_links") or [])
+                            (names.add if has else names.discard)(name)
+                            state["standby_links"] = sorted(names)
+                        with book:
+                            change_state(fleet, link)
+                # permissions (lease.py): this machine holds them for its parts with a standby, or gives them
+                # as a standby or a witness. Also when it no longer does: the fleet remembers who has them.
+                from . import lease as leasemod
+                had_lease = h.name in (fleet_state(fleet).get("lease_hosts") or [])
+                if had_lease or any(h.name in (m, s, w) for (m, _p), (s, w) in leasemod.links(fleet, roles).items()):
+                    held = leasemod.after_apply(fleet, h, tgt, roles, r.script, False)
+                    if held is not None:
+                        def lease_note(state, name=h.name, held=held):
+                            involved = any(name in (m, s, w) for (m, _p), (s, w) in leasemod.links(fleet, roles).items())
+                            hosts = set(state.get("lease_hosts") or [])
+                            (hosts.add if involved else hosts.discard)(name)
+                            state["lease_hosts"] = sorted(hosts)
+                            leases = state.setdefault("leases", {})
+                            if held:
+                                leases[name] = held
+                            else:
+                                leases.pop(name, None)
+                        with book:
+                            change_state(fleet, lease_note)
+                if h.target == "coreos-ram":    # RAM forgets: the fleet keeps what the next boot needs
+                    ram_t.keep(h, tgt)
+                    ram_t.kept_now(fleet, h.name)
             if os.environ.get("KIWI_CONTROL_HOST") == h.name:
                 # its disk first (over SSH, nothing restarts): the starter's TPM gives way to the rings or the console key
                 if unlock.wanted(h):
@@ -4397,6 +4466,7 @@ def cmd_apply(args):
                             unlock.drop_standin(h, tgt)
                 elif h.target in ("coreos", "ucore"):
                     unlock.drop_standin(h, tgt)
+                follow_ups(tgt)     # before it applies itself: this process may not outlive that
                 save_store(args)    # the disk's key sealed now: the role below restarts this container
                 # the control node applies itself: the role may restart the container this runs in,
                 # so it runs as a unit of its own on the machine and outlives the connection
@@ -4466,70 +4536,7 @@ def cmd_apply(args):
             if not unlock.wanted(h) and (h.target in ("debian", "coreos", "ucore")
                                          or (h.target == "armbian" and h.cfg["armbian"].get("encrypt"))):
                 unlock.unbind_rings(h, tgt)     # rings taken out of the fleet: their bindings go too
-            if backupmod.carries_wireguard(h):
-                backupmod.keep_wireguard(h, tgt)
-                one_time_places(fleet, h, tgt)
-            wakemod.after_apply(h, tgt)     # its card's MAC for `wake`, and Wake-on-LAN on or off (network.wol)
-            if "tang" in (h.modules or []):
-                from . import rings as ringsmod
-                ringsmod.after_apply(h, tgt)    # its stopped rings stay stopped (tang.stopped, switched rings)
-            try:                            # its History: who applied what (kiwi-server history)
-                remote.run(tgt, "logger -t kiwi-role %s" % shlex.quote("applied: kiwi-server %s, from %s" % (
-                    VERSION, os.environ.get("KIWI_ACTOR") or socket.gethostname())))
-            except KiwiError:
-                pass
-            asleepmod.after_apply(h, tgt)   # asleep by day, awake for the night's backups (asleep), or always awake
-            if servers and unlock.wanted(h):
-                from . import opener as openermod
-                openermod.after_apply(h, tgt, servers)      # opens the way for a machine away from home (openers)
-            agentmod.after_apply(fleet, h, tgt, ms)     # reports to the control node every minute (the agent)
-            # what it does itself, as the admins wrote it (runbook.py); the fleet remembers who has lines
-            from . import runbook as runbookmod
-            had_book = h.name in (fleet_state(fleet).get("runbook_hosts") or [])
-            booked = runbookmod.after_apply(fleet, h, tgt, r.script, had_book)
-            if booked is not None and bool(booked) != had_book:
-                def book_note(state, name=h.name, on=bool(booked)):
-                    hosts = set(state.get("runbook_hosts") or [])
-                    (hosts.add if on else hosts.discard)(name)
-                    state["runbook_hosts"] = sorted(hosts)
-                with book:
-                    change_state(fleet, book_note)
-            # a standby for a part: this machine gives or fetches its data. Also when it no longer does:
-            # a fetcher left behind would fetch the old machine's stale copy over a part that now runs
-            # here (found by the standby drill, 20 Nov 2026). The fleet remembers who has a link.
-            had = h.name in (fleet_state(fleet).get("standby_links") or [])
-            if had or any(h.name in (a, m) for a, _p, m in partstandby.links(fleet)):
-                partstandby.after_apply(fleet, h, tgt, roles, ms, r.script)
-                has = any(h.name in (a, m) for a, _p, m in partstandby.links(fleet))
-                if has != had:
-                    def link(state, has=has, name=h.name):
-                        names = set(state.get("standby_links") or [])
-                        (names.add if has else names.discard)(name)
-                        state["standby_links"] = sorted(names)
-                    with book:
-                        change_state(fleet, link)
-            # permissions (lease.py): this machine holds them for its parts with a standby, or gives them
-            # as a standby or a witness. Also when it no longer does: the fleet remembers who has them.
-            from . import lease as leasemod
-            had_lease = h.name in (fleet_state(fleet).get("lease_hosts") or [])
-            if had_lease or any(h.name in (m, s, w) for (m, _p), (s, w) in leasemod.links(fleet, roles).items()):
-                held = leasemod.after_apply(fleet, h, tgt, roles, r.script, False)
-                if held is not None:
-                    def lease_note(state, name=h.name, held=held):
-                        involved = any(name in (m, s, w) for (m, _p), (s, w) in leasemod.links(fleet, roles).items())
-                        hosts = set(state.get("lease_hosts") or [])
-                        (hosts.add if involved else hosts.discard)(name)
-                        state["lease_hosts"] = sorted(hosts)
-                        leases = state.setdefault("leases", {})
-                        if held:
-                            leases[name] = held
-                        else:
-                            leases.pop(name, None)
-                    with book:
-                        change_state(fleet, lease_note)
-            if h.target == "coreos-ram":    # RAM forgets: the fleet keeps what the next boot needs
-                ram_t.keep(h, tgt)
-                ram_t.kept_now(fleet, h.name)
+            follow_ups(tgt)
             tgt = sshport.ensure(h, tgt)     # admin.ssh_port: moved without locking anyone out
             with book:
                 sca = sshca.exists(fleet)

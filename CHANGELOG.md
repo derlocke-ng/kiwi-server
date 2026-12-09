@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The control node's own machine gets the steps after the role too** (found by the new standby drill, 9 Dec 2026):
+  its apply hands the role to a detached unit and returned before them, so a warm standby on it was never linked
+  (and its runbook, openers and agent were not updated by an apply). They run before that now, the same steps every
+  machine gets (`follow_ups`).
+- `tests/drills/standby-lab.sh`: a warm standby in the engine's lab: the replica follows a marker, Switch over and back
+  (walks `keep-ready.py`, `switch.py`). Passed 10/10.
+
 - **An apply over SSH and the machine agent never apply at the same time** (recovery audit, 9 Dec 2026): both take
   one lock on the machine (`/run/kiwi-apply.lock`). An apply waits up to 15 minutes for what the agent applies; the
   agent leaves its pieces and the held restarts for the next minute while an apply runs, and keeps reporting.

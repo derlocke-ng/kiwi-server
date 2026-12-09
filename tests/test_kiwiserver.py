@@ -1531,6 +1531,19 @@ class TestAdopt(Base):
         self.assertEqual((rc, out), (0, "kiwi-self-apply: running"))
         self.assertNotIn("systemd-run", did)
 
+    def test_the_control_nodes_own_machine_gets_the_steps_after_the_role_too(self):
+        """The lab (9 Dec 2026): a warm standby on the control node's own machine was never linked: its apply hands the
+        role to a detached unit and returned before the steps that follow the role (standby, runbook, openers, the
+        agent...). They run before that now, from the same place as every other machine's (cli.follow_ups)."""
+        src = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "cli.py"))
+        own = src[src.index('if os.environ.get("KIWI_CONTROL_HOST") == h.name:\n                # its disk first'):]
+        self.assertLess(own.index("follow_ups(tgt)"), own.index("remote.run(tgt, self_apply(update))"))
+        steps = src[src.index("            def follow_ups(tgt):"):src.index('if os.environ.get("KIWI_CONTROL_HOST") == h.name:\n                # its disk first')]
+        for step in ("partstandby.after_apply", "runbookmod.after_apply", "openermod.after_apply", "agentmod.after_apply",
+                     "leasemod.after_apply", "backupmod.keep_wireguard"):
+            self.assertIn(step, steps)
+        self.assertEqual(src.count("partstandby.after_apply(fleet, h, tgt, roles, ms, r.script)"), 1)   # (said once)
+
     def test_the_self_apply_ends_with_a_report(self):
         """The control node's machine applied itself, and its page showed the report from before, restarts that
         no longer waited among it (9 Dec 2026, the lab). At its end, however the role ended, its agent reports at

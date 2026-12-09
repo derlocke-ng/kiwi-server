@@ -495,7 +495,10 @@ before the next try is looked at; it voids nobody's invite.
    link copied a moment ago is filled in already.
 
 That is all: the new controller makes its own controller key (in its keyring), checks that
-the controller invite is from this network, fetches the network data and opens it. Without
+the controller invite is from this network, fetches the network data and opens it. The check:
+the invite ends with the first 32 hex digits of the SHA-256 of the network's CA certificate,
+and the CA the control node shows must match all of them. An invite made by an older
+kiwi-server ends with 8 and is refused: make a new one. Without
 Kiwi Server: `kiwi-server control join ~/kiwi/fleet.yaml <link>`.
 
 A controller at home that is not on the VPN stays in sync too: when the control
@@ -605,7 +608,7 @@ gives, without a login, what the status page shows, as data for a program to rea
 | `games` | each game server with `name`, `title`, `address`, `state` |
 | `linked` | each linked network and what it shares with this one: `network` (its name here), `domain`, `services` with the fields above (`ok` and `uptime` are `null` where this network does not check them), and `ca`: its CA's certificate when your devices may import it (it signs only its own names), else `null`. Empty without linked networks and with `?machine=` |
 | `join`, `play`, `status` | the sign-up page, the game page, the status page |
-| `ca`, `ca_mark` | the network's CA (`/api/ca`), from which the `.home` names' certificates come, and its short fingerprint: the first eight hex digits of its SHA-256, as a controller invite ends with; the status page shows it too |
+| `ca`, `ca_mark` | the network's CA (`/api/ca`), from which the `.home` names' certificates come, and its fingerprint: the first 32 hex digits of its SHA-256, as a controller invite ends with (8 from an older control node); the status page shows it too |
 | `machine` | with `?machine=NAME`: that machine and whether it is reachable |
 
 Every machine with a reverse proxy leads there from `https://<its name>/.well-known/kiwi`

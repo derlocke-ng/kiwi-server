@@ -2431,9 +2431,12 @@ def shared_with_us(linked, hosts, state, now, cas=None):
 
 
 def ca_mark(pem):
-    """The CA's mark: the first eight hex digits of its certificate's SHA-256, as an invite link ends
-    with. A person compares it with what an app shows before trusting that app's network."""
-    return hashlib.sha256(pem.encode()).hexdigest()[:8] if pem else ""
+    """The CA's mark: the first 32 hex digits of its certificate's SHA-256, as a controller invite ends with
+    (util.ca_mark). A person compares it with what an app shows before trusting that app's network.
+    In the registry (`ca_mark`) it is only a check that the network still names the CA a phone took: the
+    registry comes over a connection checked against that CA already. So a reader may take the 8 digits an
+    older control node gives there; a controller invite's mark may never be that short (controlsync.join)."""
+    return util.ca_mark(pem)
 
 
 def tiles(machines):

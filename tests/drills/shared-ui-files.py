@@ -24,6 +24,8 @@ PLACES = (("home", "/"), ("controllers", "/controllers"), ("machine", "/hosts/qu
           ("audit-log", "/activity"), ("sources", "/modules"), ("settings", "/settings"), ("machine-settings", "/hosts/quince/settings"),
           ("accounts", "/accounts"), ("access", "/access"), ("federation", "/federation"),
           ("machine-services", "/hosts/quince?tab=services"), ("machine-backups", "/hosts/quince?tab=backups"))
+if os.environ.get("KIWI_SHOTS_PLACES"):        # (NAME=ADDRESS|…: only these, settings-look-shots.sh)
+    PLACES = tuple(tuple(x.split("=", 1)) for x in os.environ["KIWI_SHOTS_PLACES"].split("|") if "=" in x)
 tour["main"].__globals__["PAGES"] = PLACES
 # the made-up control node's controllers and open invites, the same as Kiwi Server's stand-in answers (madeup.py)
 madeup = sys.modules["madeup"]

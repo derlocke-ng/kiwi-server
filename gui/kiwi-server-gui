@@ -66,6 +66,12 @@ CSS = b"""
 .ks-dot.asleep { background: none; box-shadow: inset 0 0 0 2px alpha(currentColor, .35); }
 .ks-pill.new { background: alpha(@accent_bg_color, .24); color: @accent_color; }
 .ks-help { min-width: 22px; min-height: 22px; padding: 0; }
+/* the page's (i) (the owner, 9 Dec 2026: "question mark sucks in the gtk gui, maybe use a smaller one or the info icon"):
+   one small info icon, dim until the pointer is on it */
+.ks-help > button, button.ks-help { opacity: .55; -gtk-icon-size: 14px; }
+.ks-help:hover > button, .ks-help > button:checked, button.ks-help:hover { opacity: 1; }
+/* a setting's value shows and is typed in place, as on the page: no pencil beside it (AdwEntryRow's edit icon) */
+row.entry > box.header > .editable-area > .edit-icon { -gtk-icon-size: 0; min-width: 0; min-height: 0; padding: 0; margin: 0; opacity: 0; }
 .ks-tile { padding: 12px 16px; }
 button.ks-tile-button { padding: 0; font-weight: inherit; }
 button.ks-side-count { padding: 1px 4px; min-height: 0; font-weight: inherit; }
@@ -592,6 +598,8 @@ class Form:
         t = field["type"]
         if field["path"][-2:] == ("vpn-server", "groups"):
             row = self.groups_row(field)
+        elif tuple(field["path"]) in (("unlock", "rings"), ("unlock", "control")):
+            row = self.rings_row(field)
         elif t in ("text", "lines", "map", "object"):
             row = self.text_row(field)
         elif t == "bool":
@@ -604,6 +612,11 @@ class Form:
             look = Gtk.Button(label="Disks it has…", valign=Gtk.Align.CENTER, css_classes=["flat"])
             look.connect("clicked", lambda _b, f=field: DisksDialog(self.win, self.scope, lambda line: self.add_line(f, line)).present(self.win))
             row.add_suffix(look)
+        if self.scope not in (None, "defaults") and field.get("type") != "secret" and self.current(field) is not None:
+            # (this machine sets it itself: the page's tag, so one sees what differs from every machine)
+            tag = pill("set here", "dim")
+            tag.set_valign(Gtk.Align.CENTER)
+            row.add_suffix(tag)
         if field.get("help"):
             btn = help_button(field["help"], DOCS + field.get("doc", "docs/fleet.md"))
             if isinstance(row, Adw.ExpanderRow):
@@ -689,6 +702,35 @@ class Form:
         module's own default: infra)."""
         return machtable.ring_holders(self.doc.data)
 
+    def rings_row(self, field):
+        """The network's Tang servers to bind to, each a switch in sight (the owner, 9 Dec 2026: "same for the item to
+        select lists, the webui looks cleaner since we see what changes"): a row that stands open, what it says now
+        under its title; as the control page draws the same field (kiwiserver.ui.setting, kind multi)."""
+        cur = self.current(field)
+        inh = self.inherited(field)
+        inh = [str(x) for x in inh] if isinstance(inh, list) else str(inh or "").split()
+        names = [str(x) for x in (cur if isinstance(cur, list) else str(cur or "").split())] if cur is not None else []
+        rings = self.known_rings()
+        exp = Adw.ExpanderRow(title=field["label"], expanded=True)
+        exp.set_subtitle(" ".join(names) if cur is not None else
+                         ("every machine: %s" % " ".join(inh)) if inh and self.scope != "defaults" else
+                         " ".join(names) or "none")
+        switches = {}
+
+        def turned(*_a):
+            on = [r for r, sw in switches.items() if sw.get_active()]
+            self.write(field, on if on or cur is not None else None)
+            exp.set_subtitle(" ".join(on) or ("every machine: %s" % " ".join(inh) if inh and self.scope != "defaults" else "none"))
+        for ring in list(rings) + [n for n in names if n not in rings]:
+            sw = Adw.SwitchRow(title=ring, subtitle="on %s" % rings[ring] if ring in rings else "no machine runs it", active=ring in names,
+                               use_markup=False)
+            sw.connect("notify::active", turned)
+            switches[ring] = sw
+            exp.add_row(sw)
+        if not switches:
+            exp.add_row(Adw.ActionRow(title="No machine runs a Tang server yet (the tang app)", use_markup=False))
+        return exp
+
     def ring_picker(self, row):
         """A menu of the network's rings at a rings field: ticking one writes its name into the field."""
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=6, margin_bottom=6,
@@ -741,8 +783,7 @@ class Form:
                                 tooltip_text="Take it out of the secret store: the next apply gives the machine a generated one")
             forget.connect("clicked", lambda *_: self.forget_kept(field))
             row.add_suffix(forget)
-        if tuple(field.get("path") or ()) in (("unlock", "rings"), ("unlock", "control")):
-            row.add_suffix(self.ring_picker(row))       # the network's rings to tick, not names to know by heart
+
         if field["type"] == "file":
             btn = Gtk.Button(icon_name="document-open-symbolic", valign=Gtk.Align.CENTER,
                              tooltip_text="Choose a file")
@@ -4713,14 +4754,11 @@ DOCS = "https://github.com/derlocke-ng/kiwi-server/blob/main/"
 
 
 def help_button(text, link=None, info=False):
-    """A "?" beside a field or term: what it means, the documentation one click away. With
-    `info`, an (i) instead: the whole of a text too long for where it stands."""
-    if info:
-        b = Gtk.MenuButton(icon_name="help-about-symbolic", valign=Gtk.Align.CENTER, tooltip_text="More",
-                           css_classes=["flat", "circular", "ks-help"])
-    else:   # a plain "?", as in the other kiwi apps: Adwaita's question icon is a diamond that reads as a warning
-        b = Gtk.MenuButton(child=Gtk.Label(label="?", css_classes=["heading"]), valign=Gtk.Align.CENTER,
-                           tooltip_text="What is this?", css_classes=["flat", "circular", "ks-help"])
+    """An ⓘ beside a field or term: what it means, the documentation one click away; small and dim until the pointer
+    is on it, as the control page's (the owner, 9 Dec 2026: "question mark sucks in the gtk gui, … use the info icon").
+    `info`: its text can be selected (the whole of a text too long for where it stands)."""
+    b = Gtk.MenuButton(icon_name="help-about-symbolic", valign=Gtk.Align.CENTER, tooltip_text="More" if info else "What is this?",
+                       css_classes=["flat", "circular", "ks-help"])
     b.update_property([Gtk.AccessibleProperty.LABEL], ["More about this"])
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=10, margin_bottom=10,
                   margin_start=12, margin_end=12)

@@ -2232,11 +2232,16 @@ def setting(f, host=None, typed=None, wrong=None):
         kind = "choice"
         value = typed.get(f["name"], ("yes" if f["value"] else "no") if t == "bool" and f["value"] is not None
                           else "" if f["value"] is None and here else str(f["value"] if f["value"] is not None else f.get("inherited") or ""))
+    elif f.get("picks") is not None:                           # (the network's Tang servers: a switch each, in sight)
+        kind, value = "multi", str(typed.get(f["name"], formmod.to_text(t, f["value"]))).split()
     elif t in ("text", "lines", "map", "object"):
         kind, value = "text", typed.get(f["name"], formmod.to_text(t, f["value"]))
     else:
         kind, value = "entry", typed.get(f["name"], formmod.to_text(t, f["value"]))
     options = [{"value": o["value"], "label": o["label"]} for o in f.get("options") or []]
+    if kind == "multi":                 # (one it names that no machine runs stays, so nothing is dropped unseen)
+        options = [{"value": o["value"], "label": o["label"], "sub": "on %s" % o["on"]} for o in f["picks"]] + [
+            {"value": v, "label": v, "sub": "no machine runs it"} for v in value if v not in [o["value"] for o in f["picks"]]]
     if t == "bool" and kind == "choice":
         options = [{"value": "yes", "label": "On"}, {"value": "no", "label": "Off"}]
     if kind == "choice" and not here and value == "":     # (nothing set and nothing built in: sent back as it is)
@@ -2247,7 +2252,7 @@ def setting(f, host=None, typed=None, wrong=None):
     hint = ""
     if f.get("secret"):
         hint = "set; empty keeps it" if f.get("set") else "set for every machine; empty keeps it" if f.get("inherited_set") else ""
-    elif kind in ("entry", "text") and here and inh:
+    elif kind in ("entry", "text", "multi") and here and inh:
         hint = "every machine: %s" % inh.replace("\n", " · ")
     elif kind in ("entry", "text") and f.get("placeholder"):
         hint = "e.g. %s" % f["placeholder"]

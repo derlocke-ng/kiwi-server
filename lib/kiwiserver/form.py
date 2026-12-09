@@ -585,6 +585,12 @@ def groups(schema, targets, data, host=None):
     role = roles.get(doc.value(host, ("role",), "bare"))
     if role:
         out[1:1] = _role_groups(doc, host, role, mods)          # right after Machine, as in the app
+    from . import machtable
+    rings = machtable.ring_holders(doc.data if isinstance(doc.data, dict) else {})
+    for g in out:
+        for f in g["fields"]:       # the network's Tang servers, each to switch on in sight (a Clevis binding)
+            if tuple(f["path"]) in (("unlock", "rings"), ("unlock", "control")):
+                f["picks"] = [{"value": r, "label": r, "on": m} for r, m in rings.items()]
     for g in out:
         for f in g["fields"]:       # what is set stays in the list: a form sent back untouched must not drop it
             if f["type"] == "enum" and f["value"] is not None and str(f["value"]) not in [o["value"] for o in f["options"]]:

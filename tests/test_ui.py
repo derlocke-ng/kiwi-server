@@ -554,13 +554,21 @@ class PlacesTest(unittest.TestCase):
             @staticmethod
             def slot(name, part):
                 return ""
+        fleet = copy.deepcopy(FLEET)            # (a Tang server in the network, one bound here: the Clevis binding's switches)
+        fleet["hosts"]["lime"] = {"role": "node", "node": {"modules": ["tang"]}}
+        fleet["hosts"]["quince"]["unlock"] = {"rings": ["infra"]}
         for host in (None, "quince"):
-            found = form.groups(SCHEMA, ["ucore", "debian"], copy.deepcopy(FLEET), host)
-            sent = sent_by(str(uihtml.draw(ui.settings(found, host)["parts"], Ctx())))
-            typed = {f["name"]: (sent.get("f:" + f["name"], []) if f["type"] == "modules" else sent["f:" + f["name"]][-1])
-                     for g in found for f in g["fields"] if not f["secret"] and ("f:" + f["name"] in sent or f["type"] == "modules")}
+            found = form.groups(SCHEMA, ["ucore", "debian"], copy.deepcopy(fleet), host)
+            page = str(uihtml.draw(ui.settings(found, host)["parts"], Ctx()))
+            sent = sent_by(page)
+            typed = {f["name"]: (sent.get("f:" + f["name"], []) if f["type"] == "modules" else
+                                 " ".join(sent.get("f:" + f["name"], [])) if "multi:" + f["name"] in sent else sent["f:" + f["name"]][-1])
+                     for g in found for f in g["fields"] if not f["secret"] and ("f:" + f["name"] in sent or "multi:" + f["name"] in sent
+                                                                                 or f["type"] == "modules")}
             self.assertGreater(len(typed), 20)
             self.assertEqual(form.changes(found, typed), ({}, {}), host)
+            self.assertIn('name="multi:unlock.rings"', page)          # (the network's Tang servers in sight, a switch each)
+        self.assertIn('name="f:unlock.rings" value="infra" checked', page)
 
     def test_access_rules_as_kiwi_server(self):
         """Access rules: each group with what it reaches now, opening (more than two) to a switch per machine and service;

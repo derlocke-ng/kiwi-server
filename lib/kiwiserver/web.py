@@ -5067,6 +5067,8 @@ def make_app(control: Control):
                         secrets[name] = str(sent.get("f:" + name))
                 elif sent.get("reset:" + name) and f["set"]:     # back to what every machine has
                     typed[name] = ""
+                elif sent.get("multi:" + name):                  # (a switch each: the ones on, by name)
+                    typed[name] = " ".join(str(x) for x in sent.getlist("f:" + name))
                 elif "f:" + name in sent:
                     typed[name] = str(sent.get("f:" + name)).replace("\r\n", "\n")
         done = settings_change(host, groups, typed, secrets, u, apply=str(sent.get("then") or "") == "apply")

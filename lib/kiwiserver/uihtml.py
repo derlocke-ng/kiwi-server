@@ -490,6 +490,17 @@ def setting(r, ctx):
         return ('<label class="adw-row adw-set"%s><span class="adw-rt"><span class="title">%s</span>%s</span><span class="adw-rs">%s'
                 '%s<input class="adw-sw" type="checkbox" role="switch" name="%s" value="yes"%s></span></label>' % (
                     mark, esc(r["title"]), error, tail, off, esc(name), " checked" if f["value"] else ""))
+    if f["kind"] == "multi":            # (a switch each, in sight, the row open: Kiwi Server's AdwExpanderRow of switches)
+        said = " ".join(f["value"]) or f["hint"] or "none"
+        inner = "".join('<label class="adw-row adw-set"><span class="adw-rt"><span class="title">%s</span>%s</span><span class="adw-rs">'
+                        '<input class="adw-sw" type="checkbox" role="switch" name="%s" value="%s"%s></span></label>' % (
+                            esc(o["label"]), ('<span class="subtitle">%s</span>' % esc(o["sub"])) if o.get("sub") else "", esc(name),
+                            esc(o["value"]), " checked" if o["value"] in f["value"] else "") for o in f["options"])
+        return ('<details class="adw-exp adw-set"%s open><summary><div class="adw-row activatable"><span class="adw-rt"><span class="title">%s</span>'
+                '<span class="subtitle">%s</span>%s</span><span class="adw-rs">%s%s</span></div></summary><div class="adw-exp-in">'
+                '<input type="hidden" name="multi:%s" value="1">%s</div></details>' % (
+                    mark, esc(r["title"]), esc(said), error, tail, theme_icon("pan-end-symbolic", "ico sym adw-exparrow"),
+                    esc(f["name"]), inner or '<div class="adw-row"><span class="adw-rt dim">No machine runs a Tang server yet (the tang app)</span></div>'))
     if f["kind"] == "choice":
         opts = "".join('<option value="%s"%s>%s</option>' % (esc(o["value"]), " selected" if str(o["value"]) == str(f["value"]) else "",
                                                             esc(o["label"])) for o in f["options"])

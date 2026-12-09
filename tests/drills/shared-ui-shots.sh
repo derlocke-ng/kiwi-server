@@ -34,7 +34,7 @@ fi
 for tag in page page-classic; do
     ui=shared; [ "$tag" = page-classic ] && ui=
     podman run --rm --network none -v "$root":/src:ro,z -v "$work/html":/out:z -w /src --entrypoint python3 \
-        -e PYTHONPATH=/src/lib -e KIWI_UI=$ui ghcr.io/derlocke-ng/kiwi-server-control:2 tests/drills/shared-ui-files.py /out "$tag" >"$work/$tag.log" 2>&1 \
+        -e PYTHONPATH=/src/lib -e KIWI_UI=$ui -e KIWI_SHOTS_ROTATION_WAITS="${KIWI_SHOTS_ROTATION_WAITS:-}" ghcr.io/derlocke-ng/kiwi-server-control:2 tests/drills/shared-ui-files.py /out "$tag" >"$work/$tag.log" 2>&1 \
         || { tail -n 20 "$work/$tag.log" >&2; exit 1; }
 done
 # the menus open, Find with its answer, as a click would leave them

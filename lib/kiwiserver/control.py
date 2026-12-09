@@ -1452,8 +1452,8 @@ class Control:
             if name in self.controller_kinds():
                 self.note_kind(name)
         self._tokens = {t: v for t, v in self._tokens.items() if v[0] != name}
-        self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Controllers: "
-                         "Lost controller…)" % name)
+        self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Recovery: "
+                         "A controller was lost or stolen)" % name)
 
     def challenge(self, name):
         """A token only that controller can read: encrypted to its key. None when there is no

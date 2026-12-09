@@ -54,6 +54,9 @@ controlmod.Control.phone_code = lambda self, base_url, name, group, user="admin"
     "name": name, "link": "%s/join#K7QX2-M0PD9-RTA4H-PCW3N-B5E8G" % (base_url or "https://control.papaya.example"),
     "until": int(__import__("time").time()) + 900, "vpn": True}
 controlmod.Control.partner_cas = lambda self: {}
+if os.environ.get("KIWI_SHOTS_ROTATION_WAITS"):     # (NAME,NAME: a rotation of the SSH keys that still waits for them)
+    _waits = os.environ["KIWI_SHOTS_ROTATION_WAITS"].split(",")
+    controlmod.Control.rotation = lambda self: {"pending": _waits, "last": None, "seed_pending": [], "seed_last": None, "rings": []}
 raw = os.path.join(out, "raw-" + tag)
 tour["main"].__globals__["sys"].argv = [sys.argv[0], raw]
 tour["main"]()

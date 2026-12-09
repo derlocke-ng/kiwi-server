@@ -40,6 +40,9 @@ def script(win):
     yield from shot("01-home", win)
     print("shared-ui-app: hosts after Home", win.doc.hosts(), flush=True)
     whole("01-home", win.pages.get_visible_child())
+    if os.environ.get("KIWI_SHOTS_ROTATION_WAITS"):     # (NAME,NAME: a rotation of the SSH keys that still waits for them)
+        waits = os.environ["KIWI_SHOTS_ROTATION_WAITS"].split(",")
+        win.rotation_pending = lambda: {"ssh": waits, "seed": [], "ring": []}
     win.select_scope(":controllers")
     yield from settled(1500)
     win.render_area("controllers")          # (its list and SSH CA came after the first drawing)

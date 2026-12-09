@@ -1727,7 +1727,7 @@ class UnlockDialog(Area):
         self.page.add(g)
         note = Adw.PreferencesGroup(description="Automated unlocking off does not protect a machine that is off or stolen (a Tang server "
                                                 "answers anyone who reaches it): rotating its Tang servers' keys does "
-                                                "(Controllers, Lost controller, Rotate Tang keys).")
+                                                "(Recovery, A controller was lost or stolen).")
         self.page.add(note)
         self.stack.set_visible_child_name("list")
         return False
@@ -7503,7 +7503,7 @@ class Window(Adw.ApplicationWindow):
         if not self.doc.path:
             return
         control = self.control_host()
-        dlg = Adw.AlertDialog(heading="Lost controller")
+        dlg = Adw.AlertDialog(heading="Rotate keys")
         body = ("A lost controller knows the network's keys. Rotate them, one after the other.\n\n"
                 "SSH keys: every machine gets a new SSH key, and the old one stops working when the last "
                 "machine has changed. Nothing reboots.\n\n"
@@ -10063,7 +10063,7 @@ class Window(Adw.ApplicationWindow):
             except (ValueError, KeyError, TypeError):
                 self._controllers = None
             self.toast("%s is removed: it gets nothing new. If it was lost or stolen, it still knows the secrets it saw: "
-                       "Lost controller, Rotate its keys" % name)
+                       "Recovery, A controller was lost or stolen" % name)
             self.sync(False)                # the secret store changed there
             if self.area_of(self.current_scope) == "controllers":
                 self.render_area("controllers")
@@ -10241,7 +10241,8 @@ class Window(Adw.ApplicationWindow):
                 "machines": ms, "info": self.fleet_info or {}, "store": store, "locked": self.locked(), "checked": self.checked,
                 "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
                 "silent": self.silent if self.doc.path else [], "device_count": self.device_count(),
-                "controllers": ctl, "sshca": ca, "titles": self.part_titles()}
+                "controllers": ctl, "sshca": ca, "titles": self.part_titles(),
+                "rotation_waits": sorted({n for v in self.rotation_pending().values() for n in v}) if self.doc.path else []}
 
     def device_count(self):
         """How many devices are on the VPN (their WireGuard configs here); None where it cannot be told."""

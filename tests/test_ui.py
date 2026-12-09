@@ -300,7 +300,8 @@ class PlacesTest(unittest.TestCase):
         self.assertNotIn("notices", app)
         # Controllers: the same groups in the same order on both sides (the owner, 8 Dec 2026), as he approved them
         # (PR 576): Add controller… in the heading, the controller keys a row of the list, descriptions behind the ⓘ
-        groups = ["Controllers", "Controller invites", "Network data", "This controller", "Lost controller", "SSH CA"]
+        # (a lost controller is rare: its steps behind a controller's ⋮, a group of their own only while a rotation waits)
+        groups = ["Controllers", "Controller invites", "Network data", "This controller", "SSH CA"]
         for side in ("app", "page"):
             ctl = ui.controllers(made_up_net(side=side, invites=madeup.open_invites()))
             drawn = [p for p in ui.for_side(ctl["parts"], side) if p["kind"] == "group"]
@@ -312,6 +313,14 @@ class PlacesTest(unittest.TestCase):
             self.assertEqual(first[-1]["title"], "Controller keys")
             self.assertEqual([e["label"] for r in drawn[1]["rows"] for e in r["menu"]], ["Revoke…", "Revoke…"])
         self.assertNotIn("Controller invites", [p.get("title") for p in ui.controllers(made_up_net(side="app"))["parts"]])
+        laptop = next(r for r in ui.controllers(made_up_net(side="app"))["parts"][0]["rows"] if r["title"] == "office-laptop")
+        self.assertEqual([e and e["label"] for e in ui.menu_lines(laptop["menu"])], ["Lost or stolen…", None, "Remove…"])
+        for side in ("app", "page"):
+            ctl = ui.controllers(made_up_net(side=side, rotation_waits=["lime", "quince"]))
+            titles = [p["title"] for p in ui.for_side(ctl["parts"], side) if p["kind"] == "group"]
+            self.assertEqual(titles[titles.index("This controller") + 1], "Rotate keys", side)
+            waits = next(p for p in ctl["parts"] if p.get("title") == "Rotate keys")["rows"][0]
+            self.assertEqual((waits["sub"], waits["go"]), ("lime, quince still on the old keys", "lost"))
 
     def test_a_machines_overview_in_kiwi_servers_order(self):
         place = ui.machine_place(made_up_net(), "quince")
@@ -936,10 +945,11 @@ class SharedPageTest(unittest.TestCase):
         self.assertIn('href="/backups/network.tar"', body)
         status, body = case.ask("/controllers")
         self.assertEqual(status, 200)
-        for title in ("Controllers", "Network data", "This controller", "Lost controller", "SSH CA"):
+        for title in ("Controllers", "Network data", "This controller", "SSH CA"):
             self.assertIn('<h2 class="heading">%s</h2>' % title, body)
+        self.assertNotIn('<h2 class="heading">Rotate keys</h2>', body)     # (only while a rotation waits)
         self.assertNotIn(">Sync now<", body)                    # Kiwi Server's own
-        self.assertIn('href="/controllers/lost"', body)         # Rotate its keys: Lost controller as a page
+        self.assertIn('href="/controllers/lost"', body)         # a controller's ⋮, Lost or stolen…: Rotate keys as a page
         self.assertIn("Add controller…</button>", body.split('<div class="boxed-list">')[0])     # in the heading
         status, body = case.ask("/controllers/lost")
         self.assertEqual(status, 200)

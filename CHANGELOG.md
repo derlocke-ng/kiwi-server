@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Save & apply applies a machine that keeps itself current when the change is one only an apply carries out**:
+  its Tang servers (`unlock`), a warm standby (`keep_ready`), the runbook, the SSH port, a Tang server's settings.
+  Before, such a machine only fetched its pieces, which do not carry those steps yet: a Tang server changed on the
+  page was never bound, and the machine would wait for its LUKS password once the old one went (recovery audit,
+  9 Dec 2026). Other changes still reach these machines through their pieces.
+
 - **A new backup client works at once**: kiwi-modules 0.161.0, backup-server 1.1.0. The server's list of clients lies in
   a folder of its own that the server mounts, and is read again when it changes (within 30 seconds), so a machine
   that starts backing up to a server is let in without the server restarting, which the engine held for the

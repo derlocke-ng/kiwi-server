@@ -127,19 +127,22 @@ before the test.
 - Not tried: a standby master, a RAM master, a master on Fedora CoreOS, the
   live network.
 
-## Open questions for the owner
+## Decided (9 December 2026)
 
-1. When should 15 become the default for new networks, and when should the existing
-   masters move?
-2. IPv6 for devices on the VPN: wg-easy 15 can give each device an IPv6 address.
-   It stays off unless you want it.
-3. The admin page's user name is `admin`. Is that right, or should it be a setting?
-4. wg-easy 15 brings features of its own: two-factor login, OAuth sign-in, its own
-   per-device firewall, one-time download links, Prometheus metrics. Today they stay
-   as wg-easy ships them, off, and the groups keep doing the firewall. Should any be
-   switched on or hidden?
-5. Its "one-time link" (a config to download once) is not our one-time VPN key. Two
-   things with one name: should the docs and pages avoid the term?
-6. AmneziaWG is next: the image carries `amneziawg-go` and the AmneziaWG tools, and
-   `EXPERIMENTAL_AWG=true` switches it on. Devices then need an AmneziaWG app. One
-   setting per network, as planned?
+The owner left these to the maintainers ("only ask me when really necessary"); decided along his
+standing rules: options are never forced, one word per thing, one place says who may reach what.
+
+1. **Default:** 7 stays the default until the known gaps above are closed and 15 has passed the lab
+   on a standby master, a RAM master and a Fedora CoreOS master. Then new networks get 15. A
+   running master moves only when its setting is changed (the live move above); nothing moves by
+   itself. Once 15 is the default, Settings says beside a master on 7 that 7 gets no more updates.
+2. **IPv6 for devices:** off, as now; a setting when someone asks for it.
+3. **The admin user name** stays `admin`, as with wg-easy 7: no new setting.
+4. **wg-easy's own features** stay as wg-easy ships them: two-factor login, OAuth sign-in, its
+   per-device firewall, one-time download links and Prometheus metrics are not switched on.
+   Access rules stay the one place that says who may reach what; the docs say so. Two-factor
+   login on the admin user stops `enroll` (above): the docs say that too.
+5. **Words:** our pages and docs do not call wg-easy's download link a "one-time link"; ours is
+   the *one-time VPN key*. Where wg-easy's comes up, it is "wg-easy's download link".
+6. **AmneziaWG:** one setting per network, off by default, as planned; devices then need an
+   AmneziaWG app, and the setting says so.

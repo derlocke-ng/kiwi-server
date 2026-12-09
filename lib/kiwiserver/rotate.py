@@ -453,13 +453,16 @@ def ca_state(fleet, state=None):
             "last": (state.get("last") or {}).get("ca"), "partners": _partners(fleet)}
 
 
-def ca(fleet, key_type=None, finish=False, undo=False, why="", say=util.say):
+def ca(fleet, key_type=None, finish=False, undo=False, why="", say=util.say, waits=()):
     """The network's CA rotated: begun (a new CA beside the old one, every machine's certificate issued
     again by it), finished (the old one goes), or undone (the old one signs again). What a machine,
-    desktop or controller trusts follows with its next pieces, profile or sync."""
+    desktop or controller trusts follows with its next pieces, profile or sync. `waits`: who does not trust
+    the new CA yet (ca_waits): a finish is refused while there is one."""
     tls = fleet.defaults.get("tls") or {}
     d = ca_dir(fleet)
     state = load(fleet)
+    if finish and waits and certs.under_way(d):
+        raise KiwiError("not finished: it waits for %s. Finishing now would cut them off" % waits_words(waits))
     if undo:
         labels = certs.undo_rotation(d)
         state["ca"] = None
@@ -594,12 +597,15 @@ def _master_put(h, tgt, private, public, runner):
 
 
 def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False, cancel=False, why="",
-              say=util.say, runner=subprocess.run):
+              say=util.say, runner=subprocess.run, waits=(), window=""):
     """A master's WireGuard key rotated in three steps: begun (the new key made and announced: every machine's
     pieces and every desktop's profile name it beside the old one), switch (the master's VPN server and its
     standby masters take it; every config the network keeps names it; machines and desktops whose tunnel to it
     stays silent take it themselves), finish (the announcement goes). `back`: after the switch, the old key on the
-    master again; `cancel`: before it, the new key forgotten. Returns the devices that need a new WireGuard config."""
+    master again; `cancel`: before it, the new key forgotten. Returns the devices that need a new WireGuard config.
+    Announced, the control node switches it in the master's maintenance window (`window`, as a person reads it)
+    once every machine and desktop with a tunnel to it has the new key; the switch is at once with `switch`.
+    `waits`: who a finish waits for (wireguard_waits): refused while there is one."""
     import json
     from . import wgeasy
     h = fleet.hosts.get(master)
@@ -640,6 +646,7 @@ def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False,
                 say("%s (its standby master) still has the new WireGuard key: %s" % (x.name, e))
         names = _rekey_configs(fleet, entry["new"], entry["old"])
         entry["switched"] = None
+        entry["switch"] = "hand"        # (the control node does not switch again by itself: a person went back)
         _save(fleet, state)
         say("%s has its old WireGuard key again; %d configs name it again. Machines and desktops that took the new one "
             "go back by themselves the same way" % (master, len(names)))
@@ -647,6 +654,8 @@ def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False,
     if finish:
         if not entry or not entry.get("switched"):
             raise KiwiError("%s has not taken its new WireGuard key yet: switch first (--switch)" % master)
+        if waits:
+            raise KiwiError("not finished: it waits for %s. Finishing now would cut them off" % waits_words(waits))
         rot[master] = None
         state.setdefault("last", {})["wireguard:" + master] = stamp()
         _save(fleet, state)
@@ -686,9 +695,13 @@ def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False,
         return devices
     if entry:
         say("the new WireGuard key of %s is announced since %s%s" % (
-            master, entry["begun"][:16], "; switched %s: finish it (--finish) when every machine and desktop answers through it"
-            % entry["switched"][:16] if entry.get("switched") else ": switch (--switch) once every machine and desktop has "
-            "its pieces and profile of now"))
+            master, entry["begun"][:16], "; switched %s: the control node finishes it by itself a day after every machine "
+            "and desktop answers through it (--finish: now)" % entry["switched"][:16] if entry.get("switched") else
+            ": %s (--switch: now)" % (
+                "the control node switches it in its maintenance window (%s) once every machine and desktop has it" % window
+                if window and entry.get("switch") == "window" else
+                "the control node switches it once every machine and desktop has it" if entry.get("switch") == "window" else
+                "it switches when a person says so")))
         return plain_devices(fleet, entry["new"] if entry.get("switched") else entry["old"])
     copy = _wg_copy(fleet, master)
     if not os.path.isfile(copy):
@@ -701,14 +714,199 @@ def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False,
     private = new_private_key()
     util.write_text(_wg_key(fleet, master, "next"), private + "\n", 0o600)
     rot[master] = {"address": address, "old": old, "new": wgeasy.public_key(private), "begun": stamp(), "switched": None,
-                   "why": why}
+                   "why": why, "switch": "window"}
     _save(fleet, state)
     devices = plain_devices(fleet, old)
     say("%s has a new WireGuard key, announced to every machine (with its next pieces) and desktop (with its next profile); "
-        "nothing changes yet. Switch (--switch) when they all have it" % master)
+        "nothing changes yet. The control node switches it %s once they all have it; --switch does it now" % (
+            master, "in its maintenance window (%s)" % window if window else "(it has no maintenance window)"))
     if devices:
         say("after the switch, devices with a plain WireGuard app need their new WireGuard config: %s" % ", ".join(devices))
     return devices
+
+
+# ---- who a rotation waits for (docs/design/rotate-ca-vpn.md, "Finish") ---------------------------
+# Finishing cuts off whatever has not got the new CA or the master's new WireGuard key: an agent that checks the
+# control node with the old CA alone, a tunnel that names the old key while the announcement leaves the pieces. So a
+# finish is refused while one of them is behind, and the control node finishes by itself once nothing has been
+# behind for FINISH_AFTER. The agents say what they have in their reports (machineagent.SCRIPT, clientagent.FACTS).
+SAYS = 3                # the machine agent that says which CA it trusts and which WireGuard keys its tunnels name
+DESK_SAYS = 20          # the same on a desktop (Kiwi Agent's agent)
+FINISH_AFTER = 24 * 3600    # seconds after which the control node finishes a rotation that waits for nobody
+
+
+def pem_prints(text):
+    """The SHA-256 fingerprints (hex, lower case) of the certificates in PEM text, as `openssl x509 -fingerprint
+    -sha256` gives them without the colons."""
+    import base64
+    import hashlib
+    out = []
+    for c in certs.certificates(text):
+        body = "".join(line.strip() for line in c.splitlines() if line.strip() and not line.startswith("-----"))
+        try:
+            out.append(hashlib.sha256(base64.b64decode(body)).hexdigest())
+        except ValueError:
+            continue
+    return out
+
+
+def new_ca_print(fleet):
+    """The fingerprint of the CA that signs now (the new one while a rotation is under way), or None."""
+    pem = os.path.join(ca_dir(fleet), "kiwiCA.pem")
+    try:
+        got = pem_prints(certs.first_cert(util.read_text(pem)))
+    except (OSError, KiwiError):
+        return None
+    return got[0] if got else None
+
+
+def told(text):
+    """What a machine's report says for a rotation: {agent, ca: [fingerprints] or None, wg: [keys its tunnels name] or
+    None, next: [new keys announced to it] or None, server: its VPN server's key or None}. None: not said."""
+    out = {"agent": 0, "ca": None, "wg": None, "next": None, "server": None}
+    for line in str(text or "").splitlines():
+        parts = line.split()
+        if len(parts) < 2 or parts[0] != "kiwi-engine":
+            continue
+        if parts[1] == "agent" and len(parts) > 2 and parts[2].isdigit():
+            out["agent"] = int(parts[2])
+        elif parts[1] in ("ca", "wg", "next"):
+            out[parts[1]] = parts[2:22]
+        elif parts[1] == "server":
+            out["server"] = parts[2] if len(parts) > 2 else ""
+    return out
+
+
+def desk_told(text):
+    """The same for a desktop's report (clientagent.FACTS: agent, ca, wg, next)."""
+    out = {"agent": 0, "ca": None, "wg": None, "next": None, "server": None}
+    for line in str(text or "").splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        if parts[0] == "agent" and len(parts) > 1 and parts[1].isdigit():
+            out["agent"] = int(parts[1])
+        elif parts[0] in ("ca", "wg", "next"):
+            out[parts[0]] = parts[1:21]
+    return out
+
+
+def agent_reports(fleet, reports_dir, seen=()):
+    """({machine: its last report or None}, {desktop: its last report or None}): those whose agents must have what a
+    rotation brings. A machine that was applied once, or that reported; a desktop that reported (now, or once:
+    `seen`, the names the control node keeps on its disk; the reports themselves are in its memory)."""
+    from . import clientagent, fleetstate
+
+    def read(path):
+        try:
+            return util.read_text(path)
+        except OSError:
+            return None
+    try:
+        applied = fleetstate.read(os.path.dirname(os.path.abspath(fleet.path))).get("applied") or {}
+    except (OSError, ValueError, AttributeError):
+        applied = {}
+    machines = {}
+    for n in sorted(fleet.hosts):
+        text = read(os.path.join(reports_dir, n + ".txt")) if reports_dir else None
+        if text is not None or (isinstance(applied, dict) and n in applied) or n in seen:
+            machines[n] = text
+    desktops = {}
+    try:
+        names = sorted(clientagent.names(fleet))
+    except KiwiError:
+        names = []
+    for n in names:
+        text = read(clientagent.report_path(reports_dir, n)) if reports_dir else None
+        if text is not None or n in seen:
+            desktops[n] = text
+    return machines, desktops
+
+
+def _agent_why(t, desktop):
+    """Why an agent cannot say yet, or ''."""
+    if desktop:
+        return "" if t["agent"] >= DESK_SAYS else "its Kiwi Agent does not say yet what it has: it updates itself with its next profile"
+    if t["agent"] < 2:
+        return "its machine agent is older than agent 2 and cannot take its pieces: apply it once"
+    if t["agent"] < SAYS:
+        return "its machine agent does not say yet what it has: it gets a newer one with its next pieces"
+    return ""
+
+
+def ca_waits(fleet, machines, desktops, skip=()):
+    """[(name, why)]: the machines and desktops that do not trust the new CA yet. Empty when no rotation is under way."""
+    if not certs.under_way(ca_dir(fleet)):
+        return []
+    new = new_ca_print(fleet)
+    out = []
+    for kind, got in (("machine", machines), ("desktop", desktops)):
+        for n in sorted(got):
+            if n in skip:
+                continue
+            text = got[n]
+            if text is None:
+                out.append((n, "has not reported to the control node since it started"))
+                continue
+            t = desk_told(text) if kind == "desktop" else told(text)
+            why = _agent_why(t, kind == "desktop")
+            if why:
+                out.append((n, why))
+            elif new not in (t["ca"] or []):
+                out.append((n, "does not trust the new CA yet"))
+    return out
+
+
+def wireguard_waits(fleet, master, machines, desktops, skip=(), step="finish"):
+    """[(name, why)]: who the rotation of the master's WireGuard key waits for. step "switch": the machines and
+    desktops with a tunnel to it that have not got the announcement (the new key). step "finish": the master and its
+    standby masters that do not answer with the new key, and the machines and desktops whose tunnels still name the
+    old one. Empty when the master's key is not being rotated."""
+    e = wireguard_under_way(fleet).get(master)
+    if not e:
+        return []
+    old, new = e["old"], e["new"]
+    out = []
+    if step == "finish":
+        for n in [master] + sorted(x.name for x in fleet.hosts.values() if getattr(x, "standby_of", None) == master):
+            if n in skip:
+                continue
+            text = machines.get(n)
+            t = told(text) if text is not None else None
+            what = "the master" if n == master else "its standby master"
+            if t is None:
+                out.append((n, "%s has not reported to the control node since it started" % what))
+            elif _agent_why(t, False):
+                out.append((n, _agent_why(t, False)))
+            elif t["server"] != new:
+                out.append((n, "its VPN server does not answer with the new WireGuard key yet" if n == master else
+                            "its VPN server (standby master of %s) does not answer with the new WireGuard key yet" % master))
+    for kind, got in (("machine", machines), ("desktop", desktops)):
+        for n in sorted(got):
+            if n in skip or n == master or (kind == "machine" and getattr(fleet.hosts.get(n), "standby_of", None) == master):
+                continue
+            text = got[n]
+            if text is None:
+                out.append((n, "has not reported to the control node since it started"))
+                continue
+            t = desk_told(text) if kind == "desktop" else told(text)
+            why = _agent_why(t, kind == "desktop")
+            if why:
+                out.append((n, why))
+                continue
+            keys = t["wg"] or []
+            if old not in keys and new not in keys:
+                continue                # no tunnel to this master
+            if step == "switch" and new not in (t["next"] or []) and new not in keys:
+                out.append((n, "has not got the new WireGuard key of %s yet" % master))
+            elif step == "finish" and old in keys:
+                out.append((n, "its tunnel to %s still names the old WireGuard key" % master))
+    return out
+
+
+def waits_words(waits):
+    """"ctl (why), desk1 (why)": who a step waits for, in a line."""
+    return ", ".join("%s (%s)" % (n, why) for n, why in waits)
 
 
 def plan(fleet, control_ways=(), ms=None):

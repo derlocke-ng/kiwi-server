@@ -282,6 +282,11 @@ def _policy_shape(policy):
     return policy
 
 
+def _hours(seconds):
+    """"24 hours", "2 minutes": a span as a person reads it."""
+    return "%d hours" % (seconds // 3600) if seconds >= 7200 else "%d minutes" % max(1, seconds // 60)
+
+
 class Control:
     def __init__(self, fleet_path, kiwi_cmd=None, status_minutes=10, watch_seconds=60, clock=time.time, run_dir=None):
         self.fleet_path = os.path.abspath(fleet_path)
@@ -1210,9 +1215,13 @@ class Control:
         # the CA and the masters' WireGuard keys (docs/design/rotate-ca-vpn.md)
         ca_dir = os.path.join(self.fleet_dir, "secrets", "ca")
         ca = None                       # (a network without a CA yet: nothing to rotate)
+        # (and who each step waits for, and when the control node takes it by itself: rotation_steps)
+        steps = self.rotation_steps(state) if (os.path.isfile(os.path.join(ca_dir, "kiwiCA.cross.pem"))
+                                               or any((state.get("wireguard") or {}).values())) else {}
         if os.path.isfile(os.path.join(ca_dir, "kiwiCA.pem")):
             ca = {"under_way": os.path.isfile(os.path.join(ca_dir, "kiwiCA.cross.pem")), "begun": (state.get("ca") or {}).get("begun"),
                   "kind": (state.get("ca") or {}).get("kind"), "last": last.get("ca")}
+            ca.update((steps.get("ca") or {}) if ca["under_way"] else {})
         # the masters whose VPN server the network data keeps (secrets/wg-easy/MASTER.json): the ones it can rotate
         wg_dir = os.path.join(self.fleet_dir, "secrets", "wg-easy")
         masters = []
@@ -1220,10 +1229,167 @@ class Control:
             if f.endswith(".json") and not f.startswith("."):
                 m = f[:-len(".json")]
                 e = (state.get("wireguard") or {}).get(m) or {}
-                masters.append({"name": m, "begun": e.get("begun"), "switched": e.get("switched"), "last": last.get("wireguard:" + m),
-                                "devices": self._plain_devices(e.get("new") if e.get("switched") else e.get("old"), data)})
+                masters.append(dict({"name": m, "begun": e.get("begun"), "switched": e.get("switched"), "last": last.get("wireguard:" + m),
+                                     "devices": self._plain_devices(e.get("new") if e.get("switched") else e.get("old"), data)},
+                                    **((steps.get("wireguard") or {}).get(m) or {})))
         return {"pending": waits("ssh"), "last": last.get("ssh"), "seed_pending": waits("seed"), "seed_last": last.get("seed"),
                 "rings": rings, "ca": ca, "wireguard": masters}
+
+    # ---- who a rotation of the CA or a master's WireGuard key waits for, and its steps the control node takes by
+    # itself (docs/design/rotate-ca-vpn.md): a master's new key switched in its maintenance window once every machine
+    # and desktop with a tunnel to it has it; a rotation finished a day after nothing waits for it any more
+    @property
+    def finish_after(self):
+        """Seconds after which a rotation that waits for nobody is finished: a day (KIWI_ROTATE_FINISH_AFTER: a test's)."""
+        from . import rotate as rotatemod
+        try:
+            return max(0, int(os.environ.get("KIWI_ROTATE_FINISH_AFTER") or rotatemod.FINISH_AFTER))
+        except ValueError:
+            return rotatemod.FINISH_AFTER
+
+    def _seen_path(self):
+        return os.path.join(self.dir, "agents-seen.json")
+
+    def agents_seen(self):
+        """The machines and desktops whose agents have reported here once (names only, on the disk: the reports
+        themselves are in memory, and one that is off when this node starts again is still waited for)."""
+        try:
+            got = json.loads(util.read_text(self._seen_path()))
+        except (OSError, ValueError):
+            return []
+        return [str(n) for n in got] if isinstance(got, list) else []
+
+    def _note_seen(self, names):
+        had = self.agents_seen()
+        new = sorted(set(had) | set(names))
+        if new != sorted(had):
+            util.write_text(self._seen_path(), json.dumps(new) + "\n", 0o600)
+
+    def _rotation_memory(self):
+        """{"ca": {begun, ready, tried}, "wireguard:M": {switched, ready, tried}}: since when a rotation waits for
+        nobody, and when the control node last started a step of it (on the disk, no secret)."""
+        try:
+            got = json.loads(util.read_text(os.path.join(self.dir, "rotation-steps.json")))
+        except (OSError, ValueError):
+            return {}
+        return got if isinstance(got, dict) else {}
+
+    def rotation_steps(self, state=None, now=None, note=False):
+        """{"ca": {waits, finishes}, "wireguard": {master: {switch_waits, waits, window, switches, finishes}}}:
+        who a step waits for ([{name, why}]) and when the control node takes it by itself (finishes, switches: a
+        time; window: the master's maintenance window as a person reads it). `note`: the times are kept (the loop)."""
+        from . import config, pieces, rotate as rotatemod
+        if self.locked():
+            return {}
+        now = self.clock() if now is None else now
+        if state is None:
+            try:
+                state = json.loads(util.read_text(os.path.join(self.fleet_dir, "secrets", "rotation.json")))
+            except (OSError, ValueError):
+                state = {}
+        try:
+            fleet = config.Fleet.load(self.fleet_path)
+        except (KiwiError, OSError, ValueError):
+            return {}
+        machines, desktops = rotatemod.agent_reports(fleet, self.reports_dir, self.agents_seen())
+        if note:
+            self._note_seen([n for n, t in list(machines.items()) + list(desktops.items()) if t is not None])
+        mem, out = self._rotation_memory(), {}
+
+        def when(t):                    # as the page says it: in the network's time zone
+            if t is None:
+                return ""
+            try:
+                import datetime
+                from zoneinfo import ZoneInfo
+                return datetime.datetime.fromtimestamp(t, ZoneInfo(str(fleet.defaults.get("timezone") or "UTC"))).strftime("%Y-%m-%d %H:%M")
+            except Exception:           # noqa: BLE001 -- a zone the system does not know: its own time
+                return time.strftime("%Y-%m-%d %H:%M", time.localtime(t))
+
+        def ready(key, mark, waits):
+            m = mem.get(key) if isinstance(mem.get(key), dict) and mem[key].get("mark") == mark else {"mark": mark}
+            m["ready"] = None if waits else (m.get("ready") or now)
+            mem[key] = m
+            return m["ready"] + self.finish_after if m["ready"] else None
+        if rotatemod.certs.under_way(rotatemod.ca_dir(fleet)):
+            waits = rotatemod.ca_waits(fleet, machines, desktops)
+            out["ca"] = {"waits": [{"name": n, "why": w} for n, w in waits],
+                         "finishes": ready("ca", (state.get("ca") or {}).get("begun") or "?", waits)}
+            out["ca"]["finishes_words"] = when(out["ca"]["finishes"])
+        out["wireguard"] = {}
+        for master, e in sorted((state.get("wireguard") or {}).items()):
+            if not e or master not in fleet.hosts:
+                continue
+            h = fleet.hosts[master]
+            window = pieces.window_of(h.updates())
+            row = {"window": pieces.window_words(window), "switches": None, "finishes": None, "switch_waits": [], "waits": []}
+            if not e.get("switched"):
+                sw = rotatemod.wireguard_waits(fleet, master, machines, desktops, step="switch")
+                row["switch_waits"] = [{"name": n, "why": w} for n, w in sw]
+                if e.get("switch") == "window" and not sw:
+                    row["switches"] = now if window == "-" else pieces.window_next(window, now, h.cfg.get("timezone") or "UTC")
+            else:
+                fw = rotatemod.wireguard_waits(fleet, master, machines, desktops, step="finish")
+                row["waits"] = [{"name": n, "why": w} for n, w in fw]
+                row["finishes"] = ready("wireguard:" + master, e["switched"], fw)
+            row["switches_words"], row["finishes_words"] = when(row["switches"]), when(row["finishes"])
+            out["wireguard"][master] = row
+        for key in [k for k in mem if k != "ca" and k[len("wireguard:"):] not in out["wireguard"]] + (
+                ["ca"] if "ca" not in out and "ca" in mem else []):
+            del mem[key]                # a rotation that ended: its times go
+        if note:
+            util.write_text(os.path.join(self.dir, "rotation-steps.json"), json.dumps(mem) + "\n", 0o600)
+        return out
+
+    def rotation_tick(self, now=None):
+        """The steps of a rotation the control node takes by itself (rotation_steps), as jobs of the user "control": a
+        master's new WireGuard key switched in its maintenance window, a rotation finished when its time came. Each at
+        most every half hour (a step that failed is tried again). Returns the jobs started."""
+        if self.locked():
+            return []
+        try:
+            state = json.loads(util.read_text(os.path.join(self.fleet_dir, "secrets", "rotation.json")))
+        except (OSError, ValueError):
+            state = {}
+        ca_on = os.path.isfile(os.path.join(self.fleet_dir, "secrets", "ca", "kiwiCA.cross.pem"))
+        if not ca_on and not any((state.get("wireguard") or {}).values()):
+            if os.path.isfile(os.path.join(self.dir, "rotation-steps.json")):
+                os.remove(os.path.join(self.dir, "rotation-steps.json"))
+            return []
+        now = self.clock() if now is None else now
+        steps = self.rotation_steps(state, now, note=True)
+        mem, started = self._rotation_memory(), []
+
+        def due(key):
+            m = mem.setdefault(key, {})
+            if now - (m.get("tried") or 0) < 1800:
+                return False
+            m["tried"] = now
+            return True
+        ca = steps.get("ca") or {}
+        if ca.get("finishes") and now >= ca["finishes"] and due("ca"):
+            self.audit("control", "the rotation of the CA finishes by itself: every machine and desktop has trusted the new CA "
+                                  "for %s" % _hours(self.finish_after))
+            started.append(self.start("rotate-ca", [], user="control", at="finish",
+                                      why="finished by the control node: every machine and desktop had the new CA for %s"
+                                      % _hours(self.finish_after)))
+        for master, row in sorted((steps.get("wireguard") or {}).items()):
+            key = "wireguard:" + master
+            if row.get("switches") is not None and now >= row["switches"] and due(key):
+                self.audit("control", "%s switches to its new WireGuard key by itself%s: every machine and desktop with a "
+                                      "tunnel to it has the key" % (master, " in its maintenance window (%s)" % row["window"]
+                                                                    if row.get("window") else ""))
+                started.append(self.start("rotate-wireguard", [], user="control", at="switch", module=master,
+                                          why="switched by the control node%s" % (" in its maintenance window" if row.get("window") else "")))
+            elif row.get("finishes") and now >= row["finishes"] and due(key):
+                self.audit("control", "the rotation of %s's WireGuard key finishes by itself: every machine and desktop has "
+                                      "answered through the new key for %s" % (master, _hours(self.finish_after)))
+                started.append(self.start("rotate-wireguard", [], user="control", at="finish", module=master,
+                                          why="finished by the control node: every machine and desktop had answered through "
+                                              "the new key for %s" % _hours(self.finish_after)))
+        if started:
+            util.write_text(os.path.join(self.dir, "rotation-steps.json"), json.dumps(mem) + "\n", 0o600)
+        return started
 
     def _plain_devices(self, key, data):
         """The devices whose WireGuard config names this master's key and that no agent looks after (no desktop):
@@ -1660,7 +1826,7 @@ class Control:
         return out[::-1]
 
     # ---- jobs -----------------------------------------------------------------------
-    def argv(self, action, hosts=(), at="", module="", only=False):
+    def argv(self, action, hosts=(), at="", module="", only=False, why=""):
         if action not in ACTIONS:
             raise KiwiError("unknown action %r" % action)
         if action == "update":              # every machine, one after the other: the maintenance button
@@ -1725,15 +1891,25 @@ class Control:
             for h in hosts:
                 argv += ["--waive", h]
             return argv
+        # (`why`: a step the control node takes by itself; it tells the network's notification channels)
+        auto = ["--why", why, "--tell"] if why else []
         if action == "rotate-ca":           # at: "" (begin), finish, undo; module: the new CA's kind of key, at the begin
             if at not in ("", "finish", "undo") or (module and module not in ("rsa4096", "ecdsa-p384", "ecdsa-p256", "ed25519")):
                 raise KiwiError("begin, finish or undo, and which kind of key?")
+            if at == "finish":              # refused while a machine or desktop does not trust the new CA yet: it would be cut off
+                waits = (self.rotation_steps().get("ca") or {}).get("waits")
+                if waits:
+                    raise KiwiError("Finish waits for %s" % ", ".join("%s (%s)" % (w["name"], w["why"]) for w in waits))
             return list(self.kiwi) + ["rotate", self.fleet_path, "ca"] + (["--" + at] if at else []) + (
-                ["--key-type", module] if module and not at else [])
+                ["--key-type", module] if module and not at else []) + auto
         if action == "rotate-wireguard":    # module: the master; at: "" (announce), switch, finish, back, cancel
             if not MODULE.match(module or "") or at not in ("", "switch", "finish", "back", "cancel"):
                 raise KiwiError("which master, and which step?")
-            return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module] + (["--" + at] if at else [])
+            if at == "finish":              # refused while a machine, desktop or standby master is on the old key
+                waits = ((self.rotation_steps().get("wireguard") or {}).get(module) or {}).get("waits")
+                if waits:
+                    raise KiwiError("Finish waits for %s" % ", ".join("%s (%s)" % (w["name"], w["why"]) for w in waits))
+            return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module] + (["--" + at] if at else []) + auto
         if action in ("rotate", "rotate-seed"):
             argv = list(self.kiwi) + ["rotate", self.fleet_path, "ssh" if action == "rotate" else "seed"]
             for h in hosts:                 # left out: gone for good, or about to be installed anew
@@ -1868,9 +2044,10 @@ class Control:
             argv.append("--once")
         return argv
 
-    def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None):
+    def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None, why=""):
         """A job in a thread; its id. The jobs wait for each other. `secret`: given to the command on
-        its stdin and kept nowhere (a machine's login password for adopt)."""
+        its stdin and kept nowhere (a machine's login password for adopt). `why`: a step of a rotation
+        the control node takes by itself (rotation_tick)."""
         # a copy pushed over SSH a moment ago is the one this job works with, not the one still open
         # here (lab, 8 Dec 2026: an apply right after a push rendered the machine without its new part)
         self.reload_if_pushed(wait=False)
@@ -1881,7 +2058,7 @@ class Control:
                 raise KiwiError("not a machine's name: %r" % h)
         me = os.environ.get("KIWI_CONTROL_HOST")    # this node last: its own apply may restart this page
         hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
-        argv = self.argv(action, hosts, at.strip(), module.strip(), only)
+        argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why)
         if action == "update" and not hosts:    # every machine: each one's History says so, and how it went for it
             hosts = argv[argv.index("--update") + 1:]
         jid = time.strftime("%Y%m%d-%H%M%S-") + pysecrets.token_hex(3)
@@ -2584,7 +2761,9 @@ class Control:
         return os.path.join(self.fleet_dir, "output")
 
     def _env(self):
-        env = dict(os.environ, PYTHONUNBUFFERED="1", KIWI_MEDIA_DIR=self.media_dir())
+        env = dict(os.environ, PYTHONUNBUFFERED="1", KIWI_MEDIA_DIR=self.media_dir(),
+                   # the agents' reports and the names that reported once: who a rotation's finish waits for
+                   KIWI_AGENT_REPORTS=self.reports_dir, KIWI_AGENTS_SEEN=self._seen_path())
         env.pop(util.NAMES_ASKED, None)     # its jobs' output is read as it was said (a command asks for names itself)
         return env
 
@@ -4807,6 +4986,10 @@ class Control:
                     continue
                 self.reload_if_pushed()
                 self.sweep_soon()               # a phone's one-time place on the VPN, when its time is up: beside this
+                try:                            # a rotation's steps the control node takes by itself (rotate-ca-vpn.md)
+                    self.rotation_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the rotations under way: %s" % e)
                 if now - last_status < self.status_minutes * 60 and self.went_silent():
                     # a machine's agent stopped reporting: the look, and what the fleet allows done
                     # about a machine that is gone, come now and not at the next ten minutes (the

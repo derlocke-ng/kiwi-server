@@ -377,6 +377,16 @@ class TestRotationRowsOnThePage(WebBase):
         self.assertIn('kiwiCA.pem</a>', body)
         self.assertIn("Switch now", body)
         self.assertIn("After the switch, these need their new WireGuard config", body)
+        self.assertIn("Finishes by itself on ", body)                   # nothing waits: a day from now
+        self.assertIn(">Finish now</button>", body)
+        # a machine applied once and silent since: Finish waits for it, and says why
+        write(os.path.join(d, ".kiwi-state.json"), json.dumps({"applied": {"a": 1}}))
+        body = self.ask("/controllers")[1]
+        self.assertIn("Finish waits for: <strong>a</strong> (has not reported to the control node since it started)", body)
+        self.assertIn('<button class="primary" disabled', body)
+        with self.assertRaisesRegex(KiwiError, r"Finish waits for a \(has not reported"):
+            self.c.argv("rotate-ca", [], "finish", "")
+        os.remove(os.path.join(d, ".kiwi-state.json"))
         self.assertEqual(self.c.argv("rotate-ca", [], "finish", ""), list(self.c.kiwi) + ["rotate", self.c.fleet_path, "ca", "--finish"])
         self.assertEqual(self.c.argv("rotate-ca", [], "", "ecdsa-p384"),
                          list(self.c.kiwi) + ["rotate", self.c.fleet_path, "ca", "--key-type", "ecdsa-p384"])
@@ -386,6 +396,371 @@ class TestRotationRowsOnThePage(WebBase):
             self.c.argv("rotate-wireguard", [], "rm -rf", "gate")
         with self.assertRaisesRegex(KiwiError, "which kind of key"):
             self.c.argv("rotate-ca", [], "", "dsa")
+
+
+def _pem(t, name):
+    """A small CA certificate of its own (a stand-in for a CA in an agent's copy)."""
+    key, pem = os.path.join(t, name + ".key"), os.path.join(t, name + ".pem")
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", key,
+                    "-out", pem, "-subj", "/CN=" + name, "-days", "2"], capture_output=True, check=True)
+    return util.read_text(pem)
+
+
+@unittest.skipUnless(shutil.which("openssl"), "needs openssl")
+class TestAgentsSayWhatTheyHave(unittest.TestCase):
+    """What a rotation waits for, in the agents' reports: the CA each checks the control node with, the master keys its
+    tunnels name, the new ones announced to it, and a master's own VPN server key. Run for real with stand-ins."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.old, self.new, self.server = "O" * 43 + "=", "N" * 42 + "/=", "S" * 43 + "="
+        self.both = _pem(self.t, "new") + _pem(self.t, "old")
+
+    def test_the_machine_agent_says_its_ca_keys_and_its_vpn_servers_key(self):
+        self.assertIn('echo "kiwi-engine agent 3"', machineagent.SCRIPT)
+        stack, eng, d = (os.path.join(self.t, n) for n in ("stack", "eng", "agent"))
+        write(os.path.join(d, "ca.pem"), self.both)
+        write(os.path.join(eng, "current"), "p s\n")
+        write(os.path.join(eng, "p-s", "kiwi", "wireguard-next"), "10.9.0.1 %s %s\n" % (self.old, self.new))
+        write(os.path.join(stack, "kiwi", "mesh", "a.conf"), "[Interface]\nPrivateKey = k\n[Peer]\nPublicKey = %s\n" % self.old)
+        write(os.path.join(stack, "kn-vpn-client", "wg0.conf"), "[Peer]\nPublicKey = %s\n" % self.new)
+        write(os.path.join(stack, "km-vpn-server", "wg0.json"), json.dumps(
+            {"server": {"privateKey": "secret", "publicKey": self.server}, "clients": {"x": {"publicKey": self.old}}}, indent=2))
+        env = os.path.join(self.t, "stack.env")
+        write(env, 'STACK_DIR=%s\nSTACK_PREFIX=km\nSTACK_VPN_CONTAINER=kn-vpn-client\n' % stack)
+        funcs = _functions(machineagent.SCRIPT, ["ca_prints", "rot_says"]).replace("/etc/kiwi-server/stack.env", env)
+        r = subprocess.run(["bash", "-c", "d=%s; eng=%s\n%s\nrot_says\n" % (d, eng, funcs)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        told = rotate.told("kiwi-engine agent 3\n" + r.stdout)
+        self.assertEqual(told["ca"], rotate.pem_prints(self.both))
+        self.assertEqual(len(told["ca"]), 2)
+        self.assertEqual(told["wg"], [self.old, self.new])
+        self.assertEqual(told["next"], [self.new])
+        self.assertEqual(told["server"], self.server)
+        self.assertNotIn("secret", r.stdout)                            # public things only
+        self.assertEqual(told["agent"], 3)
+
+    def test_the_desktop_agent_says_its_ca_and_the_keys_of_its_connections(self):
+        self.assertEqual(clientagent.VERSION, rotate.DESK_SAYS)
+        st, d = os.path.join(self.t, "st"), os.path.join(self.t, "agent")
+        write(os.path.join(d, "ca.pem"), self.both)
+        kf = os.path.join(self.t, "kiwi-home.nmconnection")
+        write(kf, "[connection]\nid=kiwi-home\n\n[wireguard-peer.%s]\nendpoint=192.0.2.1:51820\n" % self.old)
+        write(os.path.join(st, "vpn.name"), "kiwi-home\n")
+        write(os.path.join(st, "vpn-next"), "a 10.9.0.1 %s %s\n" % (self.old, self.new))
+        write(os.path.join(self.t, "bin", "nmcli"), '#!/bin/sh\necho "kiwi-home:%s"\necho "kiwi-home-b:/nowhere"\n' % kf)
+        os.chmod(os.path.join(self.t, "bin", "nmcli"), 0o755)
+        facts = clientagent.FACTS % {"version": clientagent.VERSION}
+        part = facts[facts.index("# what a rotation"):].replace("/var/lib/kiwi-client", st)
+        r = subprocess.run(["bash", "-c", "d=%s\n%s" % (d, part)], capture_output=True, text=True,
+                           env=dict(os.environ, PATH=os.path.join(self.t, "bin") + ":" + os.environ["PATH"]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        said = clientagent.parse(r.stdout)
+        self.assertEqual(said["ca"], rotate.pem_prints(self.both))
+        self.assertEqual((said["wg"], said["next"], said["agent"]), ([self.old], [self.new], str(clientagent.VERSION)))
+        t = rotate.desk_told(r.stdout)
+        self.assertEqual((t["agent"], t["wg"], t["next"]), (clientagent.VERSION, [self.old], [self.new]))
+
+
+class _Rotations(Base):
+    """A network with a master (gate) and its standby master (gateb), machines that were applied (one of them without a
+    report since), one never applied, a desktop that reported once and one never enrolled; a CA rotation under way."""
+
+    def setUp(self):
+        super().setUp()
+        from kiwiserver import wgeasy
+        self.old_private = rotate.new_private_key()
+        self.old = wgeasy.public_key(self.old_private)
+        hosts = {"gate": {"role": "master", "target": "debian", "master": self.master(),
+                          "standby": {"gateb": {"network": {"address": "203.0.113.9/24"}}}},
+                 "ctl": {"role": "bare"}, "deb2": {"role": "bare"}, "off": {"role": "bare"}, "fresh": {"role": "bare"}}
+        self.f = self.fleet({"defaults": self.base_defaults(master={"mesh_subnet": "10.9.0.0/16"}), "hosts": hosts,
+                             "clients": {"desk1": {}, "never": {}}})
+        rolesmod = __import__("kiwiserver.roles", fromlist=["x"])
+        for h in self.f.hosts.values():
+            rolesmod.resolve_settings(self.roles[h.role], h, self.ms)
+        write(self.f.resolve_path("secrets/wg-easy/gate.json"), json.dumps(
+            {"server": {"privateKey": self.old_private, "publicKey": self.old, "address": "10.9.0.1"}, "clients": {}}))
+        # applied once: "off" has no report (the control node started since); "fresh" was never applied nor reported
+        write(os.path.join(self.tmp, ".kiwi-state.json"), json.dumps({"applied": {n: 1 for n in ("gate", "gateb", "ctl", "deb2", "off")}}))
+        self.reports = os.path.join(self.tmp, "reports")
+        with mock.patch.object(util, "say", lambda *a, **k: None):
+            certs.ensure_ca(rotate.ca_dir(self.f))
+            certs.ensure_host_cert(rotate.ca_dir(self.f), "deb2.kiwi")
+            self.old_ca = rotate.new_ca_print(self.f)
+            rotate.ca(self.f, say=lambda *a: None)
+        self.new_ca = rotate.new_ca_print(self.f)
+
+    def report(self, name, *lines, desktop=False):
+        write(os.path.join(self.reports, "clients" if desktop else "", name + ".txt"), "\n".join(lines) + "\n")
+
+    def ca_line(self, *prints, desktop=False):
+        return ("ca " if desktop else "kiwi-engine ca ") + " ".join(prints)
+
+    def waits(self, kind="ca", step="finish", skip=()):
+        m, d = rotate.agent_reports(self.f, self.reports, seen=["desk1"])
+        return (dict(rotate.ca_waits(self.f, m, d, skip)) if kind == "ca" else
+                dict(rotate.wireguard_waits(self.f, "gate", m, d, skip, step=step)))
+
+@unittest.skipUnless(shutil.which("openssl"), "needs openssl")
+class TestWhoARotationWaitsFor(_Rotations):
+    """Finish is refused while a machine or desktop is behind (an agent before agent 2, one that has not reported the
+    new CA or key, a standby master not switched), and the message names them."""
+
+    def test_finishing_the_ca_waits_for_every_agent_and_names_them(self):
+        self.assertNotEqual(self.old_ca, self.new_ca)
+        self.report("ctl", "kiwi-engine agent 1")
+        self.report("deb2", "kiwi-engine agent 3", self.ca_line(self.old_ca))
+        self.report("gate", "kiwi-engine agent 2", "kiwi-engine runs a b")
+        self.report("gateb", "kiwi-engine agent 3", self.ca_line(self.new_ca, self.old_ca))
+        self.report("desk1", "agent 19", desktop=True)
+        w = self.waits()
+        self.assertEqual(set(w), {"ctl", "deb2", "gate", "off", "desk1"})      # not "fresh", not "never", not gateb
+        self.assertIn("older than agent 2", w["ctl"])
+        self.assertIn("does not trust the new CA yet", w["deb2"])
+        self.assertIn("does not say yet", w["gate"])
+        self.assertIn("has not reported", w["off"])
+        self.assertIn("Kiwi Agent does not say yet", w["desk1"])
+        m, d = rotate.agent_reports(self.f, self.reports, seen=["desk1"])
+        with self.assertRaisesRegex(KiwiError, r"not finished: it waits for ctl \(its machine agent is older than agent 2"):
+            rotate.ca(self.f, finish=True, waits=rotate.ca_waits(self.f, m, d))
+        self.assertTrue(certs.under_way(rotate.ca_dir(self.f)))       # nothing changed
+        for n in ("ctl", "deb2", "gate"):
+            self.report(n, "kiwi-engine agent 3", self.ca_line(self.new_ca, self.old_ca))
+        self.report("desk1", "agent 20", self.ca_line(self.new_ca, self.old_ca, desktop=True), desktop=True)
+        self.assertEqual(self.waits(), {"off": "has not reported to the control node since it started"})
+        self.assertEqual(self.waits(skip=("off",)), {})
+        # the command, as the control node runs it: the reports where its environment says
+        rc = self.cli("rotate", self.f.path, "ca", "--finish")
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(certs.under_way(rotate.ca_dir(self.f)))
+        self.assertEqual(self.cli("rotate", self.f.path, "ca", "--finish", "--skip", "off"), 0)
+        self.assertFalse(certs.under_way(rotate.ca_dir(self.f)))
+        self.assertEqual(self.waits(), {})                              # no rotation: nothing waits
+
+    def test_after_going_back_the_control_node_does_not_switch_again_by_itself(self):
+        from kiwiserver import remote
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+
+        def fake_run(tgt, script, data=None, runner=None, **kw):
+            return (json.dumps({"server": {"privateKey": self.old_private, "publicKey": self.old}, "clients": {}}).encode()
+                    if script.startswith("cat ") and data is None else b"given restored\n")
+        with mock.patch.object(remote, "run", fake_run):
+            rotate.wireguard(self.f, "gate", reach=lambda h: "root@x", switch=True, say=lambda *a: None)
+            rotate.wireguard(self.f, "gate", reach=lambda h: "root@x", back=True, say=lambda *a: None)
+        self.assertEqual(rotate.wireguard_under_way(self.f)["gate"]["switch"], "hand")
+
+    def cli(self, *argv):
+        from kiwiserver import cli
+        with mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": self.reports, "KIWI_AGENTS_SEEN": os.path.join(self.tmp, "none"),
+                                          "KIWI_CONTROL_HOST": "ctl"}), \
+                mock.patch.object(util, "say", lambda *a, **k: None):
+            try:
+                return cli.main(list(argv)) or 0
+            except (SystemExit, KiwiError) as e:
+                return getattr(e, "code", 1) or 1
+
+    def test_the_switch_waits_for_the_announcement_and_finishing_for_the_new_key(self):
+        from kiwiserver import remote
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        e = rotate.wireguard_under_way(self.f)["gate"]
+        self.assertEqual(e["switch"], "window")                         # the control node switches it in the window
+        new = e["new"]
+        for n in ("gate", "gateb", "ctl"):
+            self.report(n, "kiwi-engine agent 3", "kiwi-engine wg", "kiwi-engine next", "kiwi-engine server " + self.old)
+        self.report("deb2", "kiwi-engine agent 3", "kiwi-engine wg " + self.old, "kiwi-engine next")
+        self.report("off", "kiwi-engine agent 3", "kiwi-engine wg Z", "kiwi-engine next")       # no tunnel to gate
+        self.report("desk1", "agent 20", "wg " + self.old, "next " + new, desktop=True)
+        self.assertEqual(self.waits("wg", "switch"), {"deb2": "has not got the new WireGuard key of gate yet"})
+        self.report("deb2", "kiwi-engine agent 3", "kiwi-engine wg " + self.old, "kiwi-engine next " + new)
+        self.assertEqual(self.waits("wg", "switch"), {})
+        on_master = {"server": {"privateKey": self.old_private, "publicKey": self.old}, "clients": {}}
+
+        def fake_run(tgt, script, data=None, runner=None, **kw):
+            if data:
+                on_master.update(json.loads(data))
+            return json.dumps(on_master).encode() if script.startswith("cat ") and data is None else b"given restored\n"
+        with mock.patch.object(remote, "run", fake_run):
+            rotate.wireguard(self.f, "gate", reach=lambda h: "root@x", switch=True, say=lambda *a: None)
+        w = self.waits("wg")
+        self.assertIn("does not answer with the new WireGuard key yet", w["gate"])
+        self.assertIn("standby master of gate", w["gateb"])
+        self.assertEqual(w["deb2"], "its tunnel to gate still names the old WireGuard key")
+        self.assertEqual(w["desk1"], "its tunnel to gate still names the old WireGuard key")
+        self.assertNotIn("off", w)
+        with self.assertRaisesRegex(KiwiError, "not finished: it waits for gate"):
+            rotate.wireguard(self.f, "gate", finish=True, waits=list(w.items()))
+        for n in ("gate", "gateb"):
+            self.report(n, "kiwi-engine agent 3", "kiwi-engine wg", "kiwi-engine server " + new)
+        self.report("deb2", "kiwi-engine agent 3", "kiwi-engine wg " + new, "kiwi-engine next " + new)
+        self.report("desk1", "agent 20", "wg " + new, "next " + new, desktop=True)
+        self.assertEqual(self.waits("wg"), {})
+        self.assertEqual(self.cli("rotate", self.f.path, "wireguard", "gate", "--finish"), 0)
+        self.assertEqual(rotate.wireguard_under_way(self.f), {})
+
+
+
+class TestMaintenanceWindows(unittest.TestCase):
+    def test_open_and_next_in_the_machines_time_zone(self):
+        from kiwiserver import pieces
+        import datetime
+        sunday = datetime.datetime(2026, 12, 13, 3, 40, tzinfo=datetime.timezone.utc).timestamp()
+        self.assertTrue(pieces.window_open("Sun@03:30+90", sunday))
+        self.assertFalse(pieces.window_open("Sat@03:30+90", sunday))
+        self.assertEqual(pieces.window_next("Sat@03:30+90", sunday),
+                         datetime.datetime(2026, 12, 19, 3, 30, tzinfo=datetime.timezone.utc).timestamp())
+        self.assertEqual(pieces.window_next("Sun@03:30+90", sunday), sunday)          # open: now
+        self.assertTrue(pieces.window_open("Sun@03:30+90", sunday, "Europe/Vienna"))  # 04:40 there
+        self.assertFalse(pieces.window_open("Sun@04:50+60", sunday, "Europe/Vienna"))
+        self.assertIsNone(pieces.window_next("-", sunday))
+
+
+@unittest.skipUnless(shutil.which("openssl"), "needs openssl")
+class TestTheControlNodeTakesTheSteps(_Rotations):
+    """The control node finishes a rotation a day after nothing waits for it (audit line, notification), switches a
+    master's new key in its maintenance window once everything has it, and refuses a finish that would cut one off."""
+
+    def setUp(self):
+        super().setUp()
+        from kiwiserver import control as controlmod
+        self.controlmod = controlmod
+        for p in (mock.patch.object(controlmod.Control, "locked", lambda c: False),):
+            p.start()
+            self.addCleanup(p.stop)
+        self.now = 1_800_000_000.0
+        self.c = controlmod.Control(self.f.path, kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, "ram"), clock=lambda: self.now)
+        self.reports = self.c.reports_dir
+        self.started = []
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(controlmod.Control, "start", lambda c, action, hosts=(), **kw: (
+            self.started.append((action, kw.get("at"), kw.get("module", ""), kw.get("user"), kw.get("why"))) or "job")).start()
+
+    def all_have_the_new_ca(self):
+        for n in ("ctl", "deb2", "gate", "gateb", "off"):
+            self.report(n, "kiwi-engine agent 3", self.ca_line(self.new_ca, self.old_ca))
+        self.report("desk1", "agent 20", self.ca_line(self.new_ca, desktop=True), desktop=True)
+
+    def test_a_ca_rotation_finishes_by_itself_a_day_after_nothing_waits(self):
+        self.report("ctl", "kiwi-engine agent 1")
+        self.assertEqual(self.c.rotation_tick(), [])
+        self.assertIn("ctl", [w["name"] for w in self.c.rotation()["ca"]["waits"]])
+        with self.assertRaisesRegex(KiwiError, r"Finish waits for .*ctl \(its machine agent is older than agent 2"):
+            self.c.argv("rotate-ca", [], "finish", "")
+        self.all_have_the_new_ca()
+        self.assertEqual(self.c.rotation_tick(), [])                    # nothing waits since now
+        self.assertIn("desk1", self.c.agents_seen())                   # once reported: still waited for after a restart
+        ca = self.c.rotation()["ca"]
+        self.assertEqual((ca["waits"], ca["finishes"]), ([], self.now + 24 * 3600))
+        self.assertTrue(ca["finishes_words"])
+        self.now += 23 * 3600
+        self.assertEqual(self.c.rotation_tick(), [])
+        self.now += 3600
+        self.assertEqual(self.c.rotation_tick(), ["job"])
+        self.assertEqual(self.started[-1][:4], ("rotate-ca", "finish", "", "control"))
+        self.assertIn("every machine and desktop had the new CA for 24 hours", self.started[-1][4])
+        self.assertIn("the rotation of the CA finishes by itself", util.read_text(os.path.join(self.c.dir, "audit.jsonl")))
+        self.assertEqual(self.c.rotation_tick(), [])                    # not again within half an hour
+        argv = self.c.argv("rotate-ca", [], "finish", "", why="by itself")
+        self.assertEqual(argv[-5:], ["ca", "--finish", "--why", "by itself", "--tell"])
+
+    def test_someone_falling_behind_starts_the_day_again_and_a_test_shortens_it(self):
+        self.all_have_the_new_ca()
+        self.c.rotation_tick()
+        self.now += 20 * 3600
+        self.report("deb2", "kiwi-engine agent 3", self.ca_line(self.old_ca))
+        self.c.rotation_tick()
+        self.all_have_the_new_ca()
+        self.c.rotation_tick()
+        self.assertEqual(self.c.rotation()["ca"]["finishes"], self.now + 24 * 3600)
+        with mock.patch.dict(os.environ, {"KIWI_ROTATE_FINISH_AFTER": "120"}):
+            self.now += 120
+            self.assertEqual(self.c.rotation_tick(), ["job"])
+            self.assertIn("for 2 minutes", self.started[-1][4])
+
+    def test_a_masters_new_key_switches_in_its_window_and_finishes_by_itself(self):
+        import datetime
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        new = rotate.wireguard_under_way(self.f)["gate"]["new"]
+        for n in ("gate", "gateb", "ctl", "off"):
+            self.report(n, "kiwi-engine agent 3", self.ca_line(self.new_ca), "kiwi-engine wg", "kiwi-engine server " + self.old)
+        self.report("deb2", "kiwi-engine agent 3", "kiwi-engine wg " + self.old, "kiwi-engine next " + new)
+        self.report("desk1", "agent 20", "wg " + self.old, "next " + new, desktop=True)
+        # the master's window, as the fleet sets it (updates: days, time): Sunday 03:30 for 90 minutes in Europe/Berlin
+        u = self.f.hosts["gate"].updates()
+        window = __import__("kiwiserver.pieces", fromlist=["x"]).window_of(u)
+        self.assertNotEqual(window, "-")
+        nxt = __import__("kiwiserver.pieces", fromlist=["x"]).window_next(window, self.now, "Europe/Berlin")
+        row = next(m for m in self.c.rotation()["wireguard"] if m["name"] == "gate")
+        self.assertEqual(row["switches"], nxt)
+        self.assertEqual(row["switch_waits"], [])
+        if nxt > self.now:
+            self.assertEqual(self.c.rotation_tick(), [])               # not before its window
+        self.now = nxt + 60
+        self.assertEqual(self.c.rotation_tick(), ["job"])
+        self.assertEqual(self.started[-1][:4], ("rotate-wireguard", "switch", "gate", "control"))
+        self.assertIn("maintenance window", self.started[-1][4])
+        # a machine without the announcement holds the switch back
+        self.report("deb2", "kiwi-engine agent 3", "kiwi-engine wg " + self.old, "kiwi-engine next")
+        self.now += 3600
+        self.assertEqual(self.c.rotation_tick(), [])
+        row = next(m for m in self.c.rotation()["wireguard"] if m["name"] == "gate")
+        self.assertEqual([w["name"] for w in row["switch_waits"]], ["deb2"])
+        self.assertIsNone(row["switches"])
+        # switched (as the job would): finished by itself a day after every agent answers through the new key
+        st = rotate.load(self.f)
+        st["wireguard"]["gate"]["switched"] = "2026-12-13T03:31:00"
+        rotate._save(self.f, st)
+        for n in ("gate", "gateb"):
+            self.report(n, "kiwi-engine agent 3", "kiwi-engine wg", "kiwi-engine server " + new)
+        self.report("deb2", "kiwi-engine agent 3", "kiwi-engine wg " + new, "kiwi-engine next " + new)
+        self.report("desk1", "agent 20", "wg " + new, desktop=True)
+        with self.assertRaisesRegex(KiwiError, "Finish waits for"):
+            self.report("desk1", "agent 20", "wg " + self.old, desktop=True)
+            self.c.argv("rotate-wireguard", [], "finish", "gate")
+        self.report("desk1", "agent 20", "wg " + new, desktop=True)
+        self.c.rotation_tick()
+        self.now += 24 * 3600
+        self.assertEqual(self.c.rotation_tick(), ["job"])
+        self.assertEqual(self.started[-1][:4], ("rotate-wireguard", "finish", "gate", "control"))
+
+    def test_without_a_window_the_switch_comes_once_everything_has_the_key(self):
+        y = yaml_load(self.f.path)
+        y["hosts"]["gate"]["updates"] = {"enabled": False}
+        write(self.f.path, __import__("yaml").safe_dump(y))
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        new = rotate.wireguard_under_way(self.f)["gate"]["new"]
+        for n in ("gate", "gateb", "ctl", "off"):
+            self.report(n, "kiwi-engine agent 3", "kiwi-engine wg", "kiwi-engine server " + self.old)
+        self.report("deb2", "kiwi-engine agent 3", "kiwi-engine wg " + self.old, "kiwi-engine next")
+        self.assertEqual(self.c.rotation_tick(), [])                    # deb2 has not got it yet
+        self.report("deb2", "kiwi-engine agent 3", "kiwi-engine wg " + self.old, "kiwi-engine next " + new)
+        self.assertEqual(self.c.rotation_tick(), ["job"])
+        self.assertNotIn("maintenance window", self.started[-1][4])
+
+
+def yaml_load(path):
+    import yaml
+    with open(path) as fh:
+        return yaml.safe_load(fh)
+
+
+@unittest.skipUnless(shutil.which("openssl"), "needs openssl")
+class TestTheControlNodeTells(Base):
+    def test_a_step_it_took_by_itself_goes_to_the_notification_channels(self):
+        from kiwiserver import cli, notify
+        f = self.fleet({"defaults": dict(self.base_defaults(), notify={"ntfy": {"url": "https://ntfy.example.org/kiwi"}}), "hosts": {"papaya": {"role": "bare"}}})
+        with mock.patch.object(util, "say", lambda *a, **k: None):
+            certs.ensure_ca(rotate.ca_dir(f))
+            rotate.ca(f, say=lambda *a: None)
+        sent = []
+        with mock.patch.object(notify, "send", lambda cfg, title, text, level, network: sent.append((title, text, level)) or []), \
+                mock.patch.object(util, "say", lambda *a, **k: None):
+            cli.main(["rotate", f.path, "ca", "--finish", "--why", "finished by the control node", "--tell"])
+        self.assertFalse(certs.under_way(rotate.ca_dir(f)))
+        self.assertEqual(sent[0][0], "Kiwi kiwi: the rotation of the CA is finished")
+        self.assertIn("finished by the control node", sent[0][1])
+        self.assertEqual(sent[0][2], "info")
 
 
 class TestControllersFollowTheCa(unittest.TestCase):

@@ -6655,6 +6655,45 @@ def share(fleet_path, action):
     return True
 
 
+def _rotation_waits(args, fleet, what, master=None):
+    """[(name, why)]: who finishing a rotation of the CA (what "ca") or of a master's WireGuard key waits for, as the
+    control node knows it from its agents' reports: on the control node itself (KIWI_AGENT_REPORTS), or asked over
+    its API. Without a control node there are no agents, and nobody to wait for. `--skip` leaves machines out."""
+    from . import controlsync, rotate
+    skip = set(args.waive or [])
+    reports = os.environ.get("KIWI_AGENT_REPORTS")
+    fleet_dir = os.path.dirname(os.path.abspath(args.fleet))
+    if reports is not None:
+        try:
+            seen = json.loads(util.read_text(os.environ.get("KIWI_AGENTS_SEEN") or ""))
+        except (OSError, ValueError):
+            seen = []
+        machines, desktops = rotate.agent_reports(fleet, reports, seen if isinstance(seen, list) else [])
+        got = (rotate.ca_waits(fleet, machines, desktops) if what == "ca" else
+               rotate.wireguard_waits(fleet, master, machines, desktops, step="finish"))
+    elif controlsync.remote_of(fleet_dir):
+        rot = controlsync.rotation_api(fleet_dir)
+        row = (rot.get("ca") or {}) if what == "ca" else next(
+            (m for m in rot.get("wireguard") or [] if m.get("name") == master), {})
+        got = [(str(w.get("name")), str(w.get("why"))) for w in row.get("waits") or []]
+    elif agentmod.control_host(fleet) is not None:
+        raise KiwiError("only the control node knows what its machines and desktops have: finish it on its control page")
+    else:
+        return []
+    return [(n, why) for n, why in got if n not in skip]
+
+
+def _rotation_tell(fleet, title, text):
+    """A step the control node took by itself, told on the network's notification channels (notify:)."""
+    from . import notify
+    network = str(fleet.defaults.get("domain") or "")
+    if not notify.channels(notify_config(fleet)):
+        util.note("nowhere to send notifications (notify: in the settings for every machine): only the audit log says it")
+        return
+    for name, ok, why in notify.send(notify_config(fleet), "Kiwi %s: %s" % (network, title), text.strip(" ."), "info", network):
+        (util.say if ok else util.warn)("%s: %s" % (name, "told" if ok else "not told: " + why))
+
+
 def cmd_rotate(args):
     """What a computer that managed this network could read, made new. Without an action: the
     list. `ssh`: a new admin key and SSH CA on every machine; the old ones work until the last
@@ -6713,7 +6752,11 @@ def cmd_rotate(args):
     if args.action == "ca":         # docs/design/rotate-ca-vpn.md: a new CA beside the old one, or the end of it
         if sum(bool(x) for x in (args.finish, args.undo)) > 1:
             raise KiwiError("--finish or --undo, not both")
-        rotate.ca(fleet, key_type=args.key_type, finish=args.finish, undo=args.undo, why=args.why or "")
+        waits = _rotation_waits(args, fleet, "ca") if args.finish else []
+        rotate.ca(fleet, key_type=args.key_type, finish=args.finish, undo=args.undo, why=args.why or "", waits=waits)
+        if args.finish and args.tell:
+            _rotation_tell(fleet, "the rotation of the CA is finished", (args.why or "") + ". From now on only the new CA "
+                           "is trusted; a phone or computer where kiwiCA.pem was imported by hand needs the new one.")
         if share(args.fleet, "push"):
             util.say("the other controllers and the control node have the result: the machines follow with their next pieces")
         return
@@ -6727,8 +6770,17 @@ def cmd_rotate(args):
             raise KiwiError("one of --switch, --finish, --back, --cancel")
         if args.switch or args.back:
             remote.configure(fleet.resolve_path("secrets/known_hosts"), fleet_identities(fleet))
-        rotate.wireguard(fleet, args.hosts[0], switch=args.switch, finish=args.finish, back=args.back, cancel=args.cancel,
-                         why=args.why or "")
+        waits = _rotation_waits(args, fleet, "wireguard", args.hosts[0]) if args.finish else []
+        master = fleet.hosts.get(args.hosts[0])
+        window = piecesmod.window_words(piecesmod.window_of(master.updates())) if master is not None else ""
+        devices = rotate.wireguard(fleet, args.hosts[0], switch=args.switch, finish=args.finish, back=args.back,
+                                   cancel=args.cancel, why=args.why or "", waits=waits, window=window)
+        if args.tell and (args.switch or args.finish):
+            _rotation_tell(fleet, "%s %s" % (args.hosts[0], "has its new WireGuard key" if args.switch else
+                                             "finished the rotation of its WireGuard key"),
+                           (args.why or "") + (". Machines and desktops follow by themselves within a few minutes" +
+                                               ("; these devices need their new WireGuard config: %s" % ", ".join(devices)
+                                                if devices else "") + "." if args.switch else "."))
         if share(args.fleet, "push"):
             util.say("the other controllers and the control node have the result: the machines and desktops follow with "
                      "their next pieces and profile")
@@ -9206,6 +9258,8 @@ def build_parser():
     s.add_argument("--switch", action="store_true", help="wireguard: the master takes its new WireGuard key now")
     s.add_argument("--back", action="store_true", help="wireguard: after the switch, the old WireGuard key on the master again")
     s.add_argument("--cancel", action="store_true", help="wireguard: before the switch, the new WireGuard key forgotten")
+    s.add_argument("--tell", action="store_true", help="ca, wireguard: say the step on the network's notification channels "
+                   "(the control node's own steps)")
     s = sub("link", cmd_federate, aliases=["federate"]); s.add_argument("fleet", metavar="network")
     s.add_argument("other", nargs="?", help="the linked network's fleet file")
     s.add_argument("--invite", metavar="FILE", help="write this network's link file for a linked network run by someone else")

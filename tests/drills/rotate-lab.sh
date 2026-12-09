@@ -16,6 +16,13 @@
 #   rotate-lab.sh page                the control page's Lost controller rows (from inside kn-control, logged in)
 #   rotate-lab.sh now NAME...         the control page's *Now* for each machine (what waits for its maintenance window
 #                                     restarts now: a new certificate's nginx), as a person presses it
+#   rotate-lab.sh reports             what each agent last told the control node for a rotation (agent, CA fingerprints,
+#                                     WireGuard keys, announced keys, its VPN server's key), from inside kn-control
+#   rotate-lab.sh pids                each machine's nginx: its main process (a reload keeps it, a restart does not), when
+#                                     it started, and what waits for the maintenance window
+#   rotate-lab.sh job ACTION [AT] [MODULE]  a step as the control page's button starts it (POST /run; "-": none): what the page
+#                                     says (a refusal, or the task), then the task's end and its last lines
+#   rotate-lab.sh steps               the control node's rotation_steps: who each step waits for, when it comes by itself
 #   rotate-lab.sh push                the lab copy to the control node over SSH (control push --by-ssh --force)
 #   rotate-lab.sh rot ARGS...         kiwi-server rotate on the lab copy, its sync with the control node left out (the
 #                                     lab's control node API is not reachable from here: `push` does it)
@@ -150,6 +157,68 @@ for name in sys.argv[1:]:
 PY
     $LAB on "$CTL" 'cat > /tmp/rot-now.py && sudo podman cp /tmp/rot-now.py kn-control:/tmp/rot-now.py; rm -f /tmp/rot-now.py' < "$L/rot/now.py"
     printf '%s\n' "${LAB_CONTROL_PASSWORD:-kiwilab-control1}" | $LAB on "$CTL" "sudo podman exec -i kn-control python3 /tmp/rot-now.py $*" ;;
+reports)
+    $LAB on "$CTL" 'sudo podman exec kn-control sh -c '"'"'r=$(ls -d /run/kiwi/kiwi-control-*/reports /dev/shm/kiwi-control-*/reports 2>/dev/null | head -n 1); \
+        for f in "$r"/*.txt "$r"/clients/*.txt; do [ -f "$f" ] || continue; n=$(basename "$f" .txt); \
+            printf "%-7s %s\n" "$n" "$(grep -E "^(kiwi-engine )?(agent|ca|wg|next|server)( |$)" "$f" | sed "s/^kiwi-engine //" \
+                | awk "{l=\$1; for (i = 2; i <= NF; i++) l = l \" \" substr(\$i, 1, 8); printf \"%s; \", l}")"; done'"'" ;;
+pids)
+    for a in $ALL 10.79.0.22 10.79.0.23; do
+        printf '%-16s ' "$a"
+        $LAB on "$a" 'c=$(sudo podman ps --format "{{.Names}}" | grep -m1 -- -nginx); printf "%s pid %s since %s; held: %s\n" "$c" \
+            "$(sudo podman inspect -f "{{.State.Pid}}" "$c")" "$(sudo podman inspect -f "{{.State.StartedAt}}" "$c" | cut -c12-19)" \
+            "$(sudo cat /etc/kiwi-server/restart-pending 2>/dev/null | tr "\n" " ")"'
+    done ;;
+job)
+    shift
+    cat > "$L/rot/job.py" <<'PY'
+import re, sys, time, json, urllib.request, urllib.parse, urllib.error, html
+pw = sys.stdin.readline().rstrip("\n")
+action, at, module = [("" if a == "-" else a) for a in (sys.argv[1:] + ["", ""])[:3]]     # "-": none
+B = "http://127.0.0.1:8740"
+class Stay(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **kw): return None
+op = urllib.request.build_opener(Stay)
+def ask(path, form=None, cookie=""):
+    req = urllib.request.Request(B + path, data=urllib.parse.urlencode(form).encode() if form is not None else None,
+                                 headers={"Origin": "null", "Cookie": cookie})
+    try:
+        r = op.open(req, timeout=120); return r.status, r.headers, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers, e.read()
+st, h, _ = ask("/login", {"password": pw})
+cookie = (h.get("set-cookie") or "").split(";")[0]
+csrf = re.search(rb'name="csrf" value="([^"]+)"', ask("/controllers", cookie=cookie)[2]).group(1).decode()
+st, h, body = ask("/run", {"csrf": csrf, "action": action, "at": at, "module": module}, cookie)
+where = h.get("location") or ""
+m = re.search(r"/jobs/([0-9a-f-]+)", where)
+if not m:
+    text = re.sub(r"<[^>]+>", " ", body.decode(errors="replace"))
+    said = [l.strip() for l in html.unescape(text).splitlines() if "waits for" in l or "rror" in l or "refus" in l]
+    print("the page answered %s: %s" % (st, " | ".join(said[:3]) or text.strip()[:300]))
+    sys.exit(1)
+jid = m.group(1)
+print("task", jid, flush=True)
+for _ in range(240):
+    st, h, body = ask("/api/jobs/%s/log?offset=0" % jid, cookie=cookie)
+    try:
+        j = json.loads(body)
+    except ValueError:
+        j = {}
+    if j.get("state") in ("ok", "failed"):
+        print("task %s: %s" % (jid, j["state"]))
+        print("\n".join(j.get("text", "").splitlines()[-8:]))
+        break
+    time.sleep(5)
+PY
+    $LAB on "$CTL" 'cat > /tmp/rot-job.py && sudo podman cp /tmp/rot-job.py kn-control:/tmp/rot-job.py; rm -f /tmp/rot-job.py' < "$L/rot/job.py"
+    printf '%s\n' "${LAB_CONTROL_PASSWORD:-kiwilab-control1}" | $LAB on "$CTL" "sudo podman exec -i kn-control python3 /tmp/rot-job.py $*" ;;
+steps)
+    $LAB on "$CTL" 'sudo podman exec kn-control python3 -c "
+import json, os, glob
+from kiwiserver import control
+c = control.Control(\"/fleet/fleet.yaml\", run_dir=glob.glob(\"/run/kiwi/kiwi-control-*\")[0])
+print(json.dumps(c.rotation_steps(), indent=1))"' ;;
 push)
     $LAB kiwi control push "$L/fleet.yaml" --by-ssh --force --identity "$L/recovery.key" ;;
 rot)

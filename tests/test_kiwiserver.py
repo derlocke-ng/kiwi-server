@@ -16983,7 +16983,7 @@ class TestWeb(WebBase):
                 status, got = ask("GET", "/api/controllers", "tok")
             self.assertEqual(status, 200)
             self.assertNotIn("age1", json.dumps(got))                                     # names, no keys
-            self.assertEqual(got["rotation"], rot)                                        # the page's `rot`: under way, fig waits
+            self.assertEqual(got["rotation"], dict(rot, ca=None, wireguard=[]))           # the page's `rot`: under way, fig waits
             rows = {r["name"]: r for r in got["controllers"]}
             self.assertEqual((rows["phone"]["me"], rows["phone"]["removable"]), (True, False))
             self.assertEqual((rows["laptop"]["me"], rows["laptop"]["removable"]), (False, True))
@@ -21523,7 +21523,8 @@ class TestFirstRunPage(StoreBase):
         # its first pieces: the whole role, and the agent put in place with its key
         self.assertEqual(whole(), [os.path.join(eng, "%s-%s.new" % (first["plain"], first["secret"]))])
         self.assertEqual(util.read_text(os.path.join(m, "agent-key")), key)
-        self.assertEqual(reported()["agent"], pieces.WHOLE_AGENT)
+        self.assertEqual(reported()["agent"], 3)       # (2: the whole role; 3: what a rotation waits for, rotate-ca-vpn.md)
+        self.assertGreaterEqual(reported()["agent"], pieces.WHOLE_AGENT)
         # and the network remembers what it has: an apply of that role script would have given it the same
         from kiwiserver import fleetstate
         noted = fleetstate.read(self.c.fleet_dir)

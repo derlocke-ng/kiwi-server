@@ -24,20 +24,22 @@ keeps both for a while (an overlap):
    only the old CA follows the cross certificate to it; a client that trusts the new CA stops at
    the new one. Checked with curl, Python and Node (OpenSSL 4.0) on 9 December 2026.
 3. **Everything learns both CAs** with what it fetches anyway (table below).
-4. **Finish.** A person finishes the rotation once everything has the new CA: the old CA is no
-   longer trusted, and the chains end with the new CA. A device that still has only the old CA
-   certificate fails from then on, and needs the new one.
+4. **Finish.** The control node finishes the rotation a day after every machine and desktop
+   trusts the new CA; *Finish now* does it at once. The old CA is no longer trusted, and the
+   chains end with the new CA. A device that still has only the old CA certificate fails from
+   then on, and needs the new one. Finishing is refused while a machine or desktop is behind
+   (see [Who a finish waits for](#who-a-finish-waits-for)).
 
 **The way back:** while the rotation is under way, *Undo* makes the old CA sign again and be
 the only one trusted. Every machine's certificate is issued again by it, with the same key.
 Nothing had stopped trusting the old CA, so nothing breaks. After *Finish*, the way back is
 another rotation.
 
-A machine takes its new certificate with its next pieces, but kiwi-stack restarts nginx for it,
-and a restart that is the effect of a change elsewhere waits for the machine's maintenance window
-([engine.md](engine.md)). Until then nginx shows the old certificate, which every client still
-trusts. *Now* on a machine's page restarts it at once. *Finish* only after every machine has
-restarted (the control page names what waits on each machine).
+A machine takes its new certificate with its next pieces, and nginx serves it at once: kiwi-stack
+(0.9.51) writes the proxy's certificate files in place and nginx reloads, without a restart and
+without waiting for the maintenance window. Another container that mounts the proxy's certificate
+(Kanidm serves its sign-in with it) reads it at its start, so it restarts as before, in the
+window; the cross certificate covers it until then.
 
 | Who | Gets both CAs with | Known gap |
 |---|---|---|
@@ -75,20 +77,54 @@ looks after takes it by itself:
 1. **Announce.** A new key pair for the master is made on the controller and kept in the secret
    store. Every machine's pieces (`kiwi/wireguard-next`) and every desktop's profile (`vpn_next`)
    name the master's VPN address, the old public key and the new one. Nothing changes yet.
-2. **Switch,** once the control page shows that every machine and desktop has its pieces and
-   profile of now. The master's VPN server (wg-easy) takes the new key and starts again; its
-   tunnels stop for a few seconds. Its standby masters take the same key. The network data's
-   copy of the master's VPN server and every WireGuard config the network keeps name the new key.
+2. **Switch,** in the master's maintenance window, once every machine and desktop with a tunnel
+   to it has the announcement (at once when the master has no window); *Switch now* does it at
+   once. The master's VPN server (wg-easy) takes the new key and starts again. Its standby
+   masters take the same key. The network data's copy of the master's VPN server and every
+   WireGuard config the network keeps name the new key. The machines' tunnels to it are gone
+   until they follow (step 3): about 3 to 4 minutes, which is why it waits for the window.
 3. **Follow.** A machine or desktop whose tunnel to that master stays silent for 150 seconds takes
    the other of the two keys and starts the tunnel again (the machine agent; on a desktop the
    agent that Kiwi Agent installed). One that reaches the control node gets new pieces or a new
    profile with the new key anyway. A device with only a WireGuard app needs its new WireGuard
    config: its QR code on Devices. The control page lists those devices before the switch.
-4. **Finish.** The announcement leaves the pieces and profiles.
+4. **Finish,** a day after every machine and desktop answers through the new key, and the master
+   and its standby masters with it (*Finish now*: at once). The announcement leaves the pieces
+   and profiles. Refused while one of them is behind.
 
 **The way back:** before the switch, *Cancel* forgets the new key. After it, *Back to the old
 key* puts the old key on the master again, and the machines and desktops that took the new one
-go back the same way: silent for 150 seconds, the other key.
+go back the same way: silent for 150 seconds, the other key. The control node does not switch
+again by itself after that: *Switch now* does.
+
+## Who a finish waits for
+
+Finishing cuts off whatever has not got the new CA or key: an agent that checks the control node
+with the old CA alone, a tunnel that names the old key when the announcement leaves the pieces.
+So a finish is refused, on the page, through the API and on the command line, while one of these
+is behind, and the message names each with why:
+
+- a machine whose machine agent is older than agent 2 (it cannot take its pieces);
+- a machine or desktop that has not reported the new CA (the CA) or whose tunnel to the master
+  still names the old key (a WireGuard key), or whose agent does not say yet (machine agent 3,
+  Kiwi Agent's agent 20 say it);
+- a machine that was applied, or a desktop that reported once, and has not reported since the
+  control node started;
+- the master or one of its standby masters whose VPN server does not answer with the new key.
+
+The agents say it in their reports: the SHA-256 fingerprints of the CA certificates they check the
+control node with, the master keys their tunnels name, the new keys announced to them, and on a
+master its VPN server's key. Nothing secret. `kiwi-server rotate … --finish --skip NAME` leaves a
+machine out (one that is gone for good).
+
+Once nothing waits, the control node finishes by itself a day later, with an audit line and a
+notification; the row says when. Someone falling behind in between starts the day again.
+
+| Step | By itself | At once |
+|---|---|---|
+| CA: finish | a day after every machine and desktop trusts the new CA | *Finish now* (refused while one is behind) |
+| WireGuard: switch | in the master's maintenance window, once every machine and desktop with a tunnel to it has the new key | *Switch now* |
+| WireGuard: finish | a day after every machine, desktop and standby master answers with the new key | *Finish now* (refused while one is behind) |
 
 - **Two masters:** each master's key is rotated by itself. A machine or desktop with a tunnel to
   each keeps the other master while one of them switches.
@@ -114,13 +150,8 @@ The command line: `kiwi-server rotate NETWORK ca [--key-type KIND] [--finish | -
 
 ## Open
 
-- The control node does not yet finish by itself when every machine and desktop has the new CA
-  or answers through the new key: a person presses *Finish*. Nor does *Finish* refuse while a
-  machine still holds its nginx restart, or runs a machine agent from before agent 2, which never
-  updates itself through its pieces (the lab's `ctl` did; one apply fixed it). Such an agent
-  would be cut off by *Finish*.
-- A certificate that changes restarts nginx (kiwi-stack), and the restart waits for the
-  maintenance window. [engine.md](engine.md) says a certificate applies at once.
+- Apps that read the CA once at their start (Vault, Paperless, Immich, the backup client) take
+  the new one at their next restart, which may come after the finish. Finish does not wait for it.
 - Kiwi Server (the desktop app) has no rows for these yet; the control page has.
 - The Kiwi app and linked networks, as in the table above.
 
@@ -141,3 +172,22 @@ On 9 December 2026, on the made-up network of `tests/drills/engine-lab.sh` (mast
   (NetworkManager) took the new key themselves; their tunnels to `gate` answered again after
   202 to 212 seconds. *Back to the old key* brought them back the same way (240 seconds), a second
   switch forward again (227 seconds). Devices with only a WireGuard app: not tried with a device.
+
+The same day, later, with the steps the control node takes by itself (kiwi-stack 0.9.51, machine
+agent 3, Kiwi Agent's agent 20; `tests/drills/rotate-lab.sh reports|pids|job|steps`):
+
+- **The CA**, from ECDSA P-384 back to RSA-4096, begun on the control page. Within two minutes every
+  machine and `desk1` reported the new CA, and every machine served its certificate from the new
+  CA without *Now*: nginx reloaded (its main process the same on all six machines before and after,
+  nothing of it held). `deb2`'s Kanidm, which mounts the proxy's certificate, waited for the
+  window, as before.
+- **Finish refused**: `ctl`'s agent made to report agent 1; the row said "Finish waits for: ctl
+  (its machine agent is older than agent 2 …)" beside a Finish now that cannot be pressed, and the
+  page's step was refused with the same words.
+- **Finished by itself**: with the day shortened to 10 minutes (`KIWI_ROTATE_FINISH_AFTER`, a
+  test's setting), the control node finished 10 minutes after nothing waited (audit lines from
+  the user `control`); every machine and `desk1` followed within a minute; only the new CA
+  verified, nginx again reloaded, not restarted. The lab has no notification channel: the
+  notification is tried in the tests only.
+- The WireGuard switch in the maintenance window and its finish by itself: tried in the tests,
+  not in the lab (its window is on Sunday).

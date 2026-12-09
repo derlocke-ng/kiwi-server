@@ -18,6 +18,17 @@
     command and the control page name them.
   - The control page, Controllers, Lost controller: rows for the CA certificate and the masters' WireGuard keys.
     Not in Kiwi Server yet.
+  - **Finish waits for everyone.** Finishing is refused while a machine or desktop is behind: a machine agent older
+    than agent 2, one that has not reported the new CA or the new key, a standby master not switched; the message
+    and the row name them. The agents say what they have in their reports (machine agent 3, Kiwi Agent's agent 20:
+    the CA's fingerprints, the master keys their tunnels name, a master's own VPN server key). Once nothing waits,
+    the control node finishes by itself after a day (an audit line and a notification); the row says when, beside
+    **Finish now**. `--skip MACHINE` leaves one out on the command line.
+  - **The switch comes in the master's maintenance window**: the control node switches once every machine and
+    desktop with a tunnel to the master has the new key (at once when the master has no window). **Switch now**
+    stays. After **Back to the old key** it does not switch again by itself.
+- **A new certificate is served at once, nginx reloads** (kiwi-stack 0.9.51): the reverse proxy's certificates and
+  keys are written in place and nginx reloads, without a restart and without waiting for the maintenance window.
 
 - **No held restarts after an apply**: a machine's page named restarts "in its maintenance window" from its report
   of before an apply, which had restarted them (the lab, 9 Dec 2026: ctl after it applied itself, a part it no

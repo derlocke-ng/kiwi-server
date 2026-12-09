@@ -639,16 +639,23 @@ last, or under way and which machines wait); a click opens it, and a step under 
    one opens nothing any more.
 
 4. **The CA certificate** (to try out). A new CA beside the old one: every
-   machine gets a certificate from it, and the machines, desktops and
+   machine gets a certificate from it at once, and the machines, desktops and
    controllers trust both with their next update. A device that has only the old
-   CA certificate still reaches every machine meanwhile. **Finish** once
-   everything has the new one; **Undo** goes back to the old one. The kind of key
-   is yours to choose; browsers take RSA and ECDSA, not Ed25519.
+   CA certificate still reaches every machine meanwhile. The control node
+   finishes a day after every machine and desktop trusts the new CA (the row
+   says when; **Finish now** does it at once). Until then the row names who it
+   waits for, and finishing is refused: it would cut them off. **Undo** goes
+   back to the old one. The kind of key is yours to choose; browsers take RSA
+   and ECDSA, not Ed25519.
 5. **The WireGuard keys of the masters** (to try out). Per master: **Announce
-   new key** (every machine and desktop learns it, nothing changes), **Switch
-   now** (the master's VPN server starts again with it; machines and desktops
-   follow by themselves within a few minutes), **Finish**. Devices with only a
-   WireGuard app need their new WireGuard config; the page names them.
+   new key** (every machine and desktop learns it, nothing changes). The
+   control node switches in the master's maintenance window once every machine
+   and desktop with a tunnel to it has the key: its VPN server starts again
+   with it, and machines and desktops follow by themselves within a few minutes
+   (their tunnel to it is gone for about 3 to 4 minutes). **Switch now** does it
+   at once. It finishes a day after they all answer through the new key, as the
+   CA does. Devices with only a WireGuard app need their new WireGuard config;
+   the page names them.
 
 ```bash
 kiwi-server rotate ~/kiwi/fleet.yaml          # what can be replaced, and when it last was
@@ -657,7 +664,7 @@ kiwi-server rotate ~/kiwi/fleet.yaml seed     # a new seed, every machine applie
 kiwi-server rotate ~/kiwi/fleet.yaml ca --key-type ecdsa-p384   # a new CA beside the old one
 kiwi-server rotate ~/kiwi/fleet.yaml ca --finish                # only the new one from now on
 kiwi-server rotate ~/kiwi/fleet.yaml wireguard sorbet           # announce sorbet's new WireGuard key
-kiwi-server rotate ~/kiwi/fleet.yaml wireguard sorbet --switch  # sorbet takes it; then --finish
+kiwi-server rotate ~/kiwi/fleet.yaml wireguard sorbet --switch  # sorbet takes it now, not in its window
 ```
 
 How the CA and the WireGuard keys are rotated: [design/rotate-ca-vpn.md](design/rotate-ca-vpn.md).

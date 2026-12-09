@@ -1589,14 +1589,16 @@ onsubmit="return confirm('Skip {{ n }}? It unlocks with the old Tang keys until 
 {% set n0 = 3 if rot.rings else 2 %}
 {% if rot.ca %}<details class="lf"{% if rot.ca.under_way %} open{% endif %}><summary class="li"><span><b>{{ n0 + 1 }}. CA certificate</b><small>{% if rot.ca.under_way %}Under way since {{ (rot.ca.begun or "")[:10] }}: the old and the new CA are trusted
 {%- elif rot.ca.last %}Last rotated {{ rot.ca.last[:10] }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
-<p class="muted small">A new CA beside the old one. Every machine gets a certificate from the new CA; machines, desktops and
+<p class="muted small">A new CA beside the old one. Every machine gets a certificate from the new CA at once; machines, desktops and
 controllers trust both with their next update, and a device that has only the old CA certificate still reaches every machine.
-Each machine shows its new certificate after its maintenance window, or at once with Now on its page.
-Finish once everything has the new one: from then on only the new CA is trusted.</p>
-{% if rot.ca.under_way %}<p class="muted small">Before you finish: phones and computers where the CA certificate was imported by hand,
+A day after every machine and desktop trusts the new CA, the control node finishes: from then on only the new CA is trusted.</p>
+{% if rot.ca.under_way %}<p class="muted small">Before it finishes: phones and computers where the CA certificate was imported by hand,
 and linked networks, need the new one: <a href="/api/client/ca" download="kiwiCA.pem">kiwiCA.pem</a> (both CA certificates).</p>
-<form class="inline" method="post" action="/run" onsubmit="return confirm('Finish? From now on only the new CA is trusted; a device with only the old CA certificate no longer reaches the machines.')">{{ tok }}
-<input type="hidden" name="action" value="rotate-ca"><input type="hidden" name="at" value="finish"><button class="primary">Finish</button></form>
+{% if rot.ca.waits %}<p class="small">Finish waits for: {% for w in rot.ca.waits %}<strong>{{ w.name }}</strong> ({{ w.why }}){{ ", " if not loop.last }}{% endfor %}.</p>
+<button class="primary" disabled title="Finish waits until every machine and desktop trusts the new CA">Finish now</button>
+{% else %}<p class="small">Finishes by itself on {{ rot.ca.finishes_words }}.</p>
+<form class="inline" method="post" action="/run" onsubmit="return confirm('Finish now? From now on only the new CA is trusted; a device with only the old CA certificate no longer reaches the machines.')">{{ tok }}
+<input type="hidden" name="action" value="rotate-ca"><input type="hidden" name="at" value="finish"><button class="primary">Finish now</button></form>{% endif %}
 <form class="inline" method="post" action="/run" onsubmit="return confirm('Undo? The old CA signs again, and the new one is no longer trusted.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-ca"><input type="hidden" name="at" value="undo"><button>Undo</button></form>
 {% else %}<form method="post" action="/run" onsubmit="return confirm('Rotate the CA? Every machine gets a certificate from a new CA; the old one stays trusted until you finish.')">{{ tok }}
@@ -1607,17 +1609,22 @@ and linked networks, need the new one: <a href="/api/client/ca" download="kiwiCA
 <button class="primary">Rotate CA</button></form>{% endif %}</div></details>{% endif %}
 {% if rot.wireguard %}<details class="lf"{% if rot.wireguard|selectattr("begun")|list %} open{% endif %}><summary class="li"><span><b>{{ n0 + 2 }}. WireGuard keys of the masters</b><small>{{ rot.wireguard|map(attribute="name")|join(", ") }}</small></span><span class="go">›</span></summary><div class="lb">
 <p class="muted small">Three steps per master. Announce: every machine and desktop learns its new WireGuard key; nothing changes yet.
-Switch: the master's VPN server takes it and starts again (its tunnels stop for a few seconds); machines and desktops follow by
-themselves within a few minutes. Finish: the announcement goes.</p>
+Switch, in the master's maintenance window once they all have it: its VPN server takes the new key and starts again; machines and
+desktops follow by themselves within a few minutes. Finish, a day after they all answer through the new key: the announcement goes.</p>
 {% for w in rot.wireguard %}<div style="margin:6px 0"><strong>{{ w.name }}</strong> <span class="muted small">·
 {% if w.switched %}switched {{ w.switched[:16]|replace("T", " ") }}{% elif w.begun %}announced {{ w.begun[:16]|replace("T", " ") }}, not switched{% elif w.last %}last rotated {{ w.last[:10] }}{% else %}never rotated{% endif %}</span>
-{% if not w.begun %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Announce a new WireGuard key for {{ w.name }}? Nothing changes until you switch.')">{{ tok }}
+{% if not w.begun %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Announce a new WireGuard key for {{ w.name }}? Nothing changes until it switches.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><button class="small">Announce new key</button></form>
-{% elif not w.switched %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Switch {{ w.name }} to its new WireGuard key now? Its VPN server starts again; {{ (w.devices|join(', ') ~ ' need their new WireGuard config') if w.devices else 'every machine and desktop follows by itself' }}.')">{{ tok }}
-<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="switch"><button class="small primary">Switch now</button></form>
+{% elif not w.switched %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Switch {{ w.name }} to its new WireGuard key now? Its VPN server starts again, and machines lose their tunnel to it for a few minutes; {{ (w.devices|join(', ') ~ ' need their new WireGuard config') if w.devices else 'every machine and desktop follows by itself' }}.')">{{ tok }}
+<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="switch"><button class="small">Switch now</button></form>
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="cancel"><button class="small">Cancel</button></form>
-{% else %}<form class="inline" method="post" action="/run">{{ tok }}
-<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="finish"><button class="small primary">Finish</button></form>
+{% if w.switch_waits %}<p class="small" style="margin:4px 0 0">The switch waits for: {% for x in w.switch_waits %}<strong>{{ x.name }}</strong> ({{ x.why }}){{ ", " if not loop.last }}{% endfor %}.</p>
+{% elif w.switches_words %}<p class="small" style="margin:4px 0 0">Switches by itself {{ "in its maintenance window, " if w.window }}on {{ w.switches_words }}.</p>{% endif %}
+{% else %}{% if w.waits %}<p class="small" style="margin:4px 0 0">Finish waits for: {% for x in w.waits %}<strong>{{ x.name }}</strong> ({{ x.why }}){{ ", " if not loop.last }}{% endfor %}.</p>
+<button class="small primary" disabled title="Finish waits until every machine and desktop answers through the new key">Finish now</button>
+{% else %}{% if w.finishes_words %}<p class="small" style="margin:4px 0 0">Finishes by itself on {{ w.finishes_words }}.</p>{% endif %}
+<form class="inline" method="post" action="/run">{{ tok }}
+<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="finish"><button class="small primary">Finish now</button></form>{% endif %}
 <form class="inline" method="post" action="/run" onsubmit="return confirm('Put the old WireGuard key on {{ w.name }} again? Its VPN server starts again; machines and desktops go back by themselves.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="back"><button class="small">Back to the old key</button></form>{% endif %}
 {% if w.devices and w.begun %}<p class="muted small" style="margin:4px 0 0">{{ "Need" if w.switched else "After the switch, these need" }} their new WireGuard config (Devices, its QR code):
@@ -5923,7 +5930,10 @@ def make_app(control: Control):
                              "seed_pending": list(rot.get("seed_pending") or []), "seed_last": rot.get("seed_last"),
                              "rings": [{"name": r.get("name"), "pending": list(r.get("pending") or []),
                                         "under_way": bool(r.get("under_way")), "last": r.get("last")}
-                                       for r in rot.get("rings") or []]}}
+                                       for r in rot.get("rings") or []],
+                             # the CA and the masters' WireGuard keys (rotate-ca-vpn.md): steps, who they wait for, when
+                             # the control node takes them by itself (names and times, no key)
+                             "ca": rot.get("ca"), "wireguard": list(rot.get("wireguard") or [])}}
 
     @app.delete("/api/controllers/{name}")
     def api_controller_remove(request: Request, name: str):

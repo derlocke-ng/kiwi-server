@@ -414,6 +414,19 @@ def controllers_api(fleet_dir, remove=None, key=None):
     return out.get("controllers") or []
 
 
+def rotation_api(fleet_dir, key=None):
+    """The control node's rotations as its page shows them (GET /api/controllers, `rotation`): {ca: {waits, finishes,
+    ...}, wireguard: [{name, waits, switch_waits, ...}]}, names and dates only."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("GET", "/api/controllers")
+    if status != 200 or not isinstance(out, dict):
+        raise KiwiError("the control node did not say who the rotation waits for (%s)" % _said(status, out))
+    rot = out.get("rotation") or {}
+    if "ca" not in rot and "wireguard" not in rot:
+        raise KiwiError("the control node is older than this kiwi-server: finish it on its control page, or bring it up to date")
+    return rot
+
+
 def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=None):
     """Add a phone or computer through the control node (POST /api/add, addone.py): what the page's flow
     makes, for the desktop app. A phone that may manage the network gets its one QR code there: the

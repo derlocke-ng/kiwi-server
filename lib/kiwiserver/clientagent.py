@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 19
+VERSION = 20
 ORDERS = ("update", "profile")     # what a client's agent takes; nothing else, never a command
 
 FACTS = r'''
@@ -67,6 +67,21 @@ if [ -s /var/lib/kiwi-client/vpn-b.sum ] && [ "$(cat /var/lib/kiwi-client/vpn.mo
     r=$([ -n "$c" ] && ip -4 route show dev "$c" 2>/dev/null | awk '$1 ~ /\// && $1 != "0.0.0.0/0" {print $1; exit}')
     n=${r%%%%/*}; [ -n "$n" ] && echo "exit_via ${n%%.*}.$(( ${n##*.} + 1 ))"
 fi
+# what a rotation of the CA or a master's WireGuard key waits for (docs/design/rotate-ca-vpn.md): the CA it checks the
+# control node with (its certificates' SHA-256 fingerprints), the master keys its VPN connections name, and the new ones
+# its profile announced (agent 20). Public things only
+[ -s "$d/ca.pem" ] && echo "ca $(awk '/-----BEGIN CERTIFICATE-----/ {c = ""} {c = c $0 "\n"} /-----END CERTIFICATE-----/ {
+    cmd = "openssl x509 -noout -fingerprint -sha256"; printf "%%s", c | cmd; close(cmd) }' "$d/ca.pem" 2>/dev/null \
+    | sed 's/.*=//; s/://g' | tr 'A-F' 'a-f' | tr '\n' ' ')"
+c=$(cat /var/lib/kiwi-client/vpn.name 2>/dev/null); k=""
+if [ -n "$c" ] && command -v nmcli >/dev/null 2>&1; then
+    for n in "$c" "$c-b"; do
+        f=$(nmcli -t -f NAME,FILENAME connection show 2>/dev/null | awk -F: -v n="$n" '$1 == n {print $2; exit}')
+        [ -n "$f" ] && [ -f "$f" ] && k="$k $(sed -n 's/^\[wireguard-peer\.\([A-Za-z0-9+/=]*\)\]$/\1/p' "$f" | head -n 1)"
+    done
+fi
+echo "wg$k"
+echo "next$(awk '{printf " %%s", $4}' /var/lib/kiwi-client/vpn-next 2>/dev/null)"
 echo "agent %(version)s"
 '''
 
@@ -751,7 +766,7 @@ def install_script(fleet, name, url, ca):
 
 def parse(text):
     """A report's facts: {box, os, os_id, kernel, uptime, hostname, vpn: [(link, address)], route,
-    crypt, clevis, updates, agent, exit, exit_via}."""
+    crypt, clevis, updates, agent, exit, exit_via, ca, wg, next}."""
     out = {"vpn": []}
     for line in (text or "").splitlines():
         k, _sp, v = line.partition(" ")
@@ -767,6 +782,8 @@ def parse(text):
             out[k] = v
         elif k == "exit_via" and re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}", v):     # and its address (agent 18)
             out[k] = v
+        elif k in ("ca", "wg", "next"):         # what a rotation waits for (agent 20): fingerprints, WireGuard keys
+            out[k] = v.split()[:20]
     return out
 
 

@@ -113,7 +113,7 @@ whole() {       # DIR PREV: does DIR bring another role than the folder PREV tha
     return 0
 }
 apply_lock() {  # an apply over SSH runs (cli.run_role takes this lock too): what the agent applies waits a minute
-    exec 7>/run/kiwi-apply.lock && flock -n 7
+    exec 7>"${KIWI_AGENT_RUN:-/run}/kiwi-apply.lock" && flock -n 7
 }
 run_pieces() {  # DIR PREV HOLD: the whole role when the machine's own part is another, else its stack alone
     if whole "$1" "$2"; then

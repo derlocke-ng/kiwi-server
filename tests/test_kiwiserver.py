@@ -5674,6 +5674,57 @@ class TestSshCa(Base):
         self.assertEqual(known.count("@cert-authority "), 1)
         self.assertIn("*.%s" % fleet.defaults["domain"], known)
 
+    def test_the_host_certificate_travels_in_a_machines_pieces(self):
+        """docs/design/engine.md, "The steps that needed SSH": the report says the host key (facts' sshhostkey), the
+        control node signs it into the pieces (kept, so the pieces stay the same bytes), the agent puts it into sshd."""
+        fleet = self.gate()
+        h = fleet.hosts["gate"]
+        key = os.path.join(self.tmp, "host")
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+        hostkey = " ".join(util.read_text(key + ".pub").split()[:2])
+        reports = os.path.join(self.tmp, "reports")
+        write(os.path.join(reports, "gate.txt"), "now=1\nsshhostkey=%s\nos=Debian\n" % hostkey)
+        self.assertEqual(sshca.reported_key(util.read_text(os.path.join(reports, "gate.txt"))), hostkey)
+        self.assertEqual(sshca.reported_key("sshhostkey=ssh-rsa AAAA\n"), "")           # (only the Ed25519 key)
+        out = os.path.join(self.tmp, "pieces")
+        os.makedirs(out)
+        with mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": reports}):
+            self.assertEqual(cli.host_cert_files(fleet, h, out), {})                    # no SSH CA yet: nothing
+            sshca.init(fleet)
+            files = cli.host_cert_files(fleet, h, out)
+            self.assertEqual(sorted(files), [sshca.PIECE_CERT, sshca.PIECE_USER_CA])
+            self.assertEqual(cli.host_cert_files(fleet, h, out), files)                 # the same bytes again
+        write(key + "-cert.pub", files[sshca.PIECE_CERT][0].decode())
+        shown = subprocess.run(["ssh-keygen", "-L", "-f", key + "-cert.pub"], capture_output=True, text=True).stdout
+        self.assertIn("host certificate", shown)
+        self.assertEqual(sshca.cert_key(os.path.join(out, "ssh-certs.json"), "gate"), hostkey)
+        # near its end, or for another key (installed anew): signed anew
+        cache = os.path.join(out, "ssh-certs.json")
+        late = time.time() + (sshca.HOST_DAYS - sshca.RENEW_DAYS + 1) * 86400
+        self.assertNotEqual(sshca.host_cert(fleet, h, hostkey, cache, now=late), files[sshca.PIECE_CERT][0].decode())
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key + "2"], check=True)
+        other = " ".join(util.read_text(key + "2.pub").split()[:2])
+        sshca.host_cert(fleet, h, other, cache)
+        self.assertEqual(sshca.cert_key(cache, "gate"), other)
+        # a report with a key the kept certificate is not for makes the pieces again, once per key
+        import types
+        made = []
+        c = types.SimpleNamespace(pieces_dir=out, fleet_path=fleet.path, _host_keys_asked={}, _pieces_stamp="x",
+                                  publish=lambda: made.append(1))
+        seen = lambda key: controlmod.Control._host_key_seen(c, "gate", ("now=2\nsshhostkey=%s\n" % key).encode())  # noqa: E731
+        seen(other)
+        self.assertEqual(made, [])                          # (its certificate is for this key)
+        seen(hostkey)
+        self.assertEqual((made, c._pieces_stamp), ([1], None))
+        seen(hostkey)
+        self.assertEqual(made, [1])                         # (asked once for it)
+        # the agent takes it from the folder it runs into sshd, checked against its own key and by sshd -t
+        from kiwiserver import machineagent
+        self.assertIn("ssh_cert() {", machineagent.SCRIPT)
+        self.assertIn("(ssh_cert) || true", machineagent.SCRIPT)
+        self.assertIn('Public key: ED25519-CERT $k', machineagent.SCRIPT)
+        self.assertIn("sshhostkey", __import__("kiwiserver.facts", fromlist=["x"]).PROBE)
+
     def test_a_key_is_let_in_for_a_while(self):
         fleet = self.gate()
         sshca.init(fleet)

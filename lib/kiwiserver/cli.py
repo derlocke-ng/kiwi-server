@@ -983,9 +983,10 @@ class Renderer:
         self.reads[host.name] = seen
         return out
 
-    def pieces(self, host):
+    def pieces(self, host, extra=None):
         """The two pieces a machine fetches itself (pieces.py): the folder of its stack, split by what is
-        secret. None for a machine without a stack."""
+        secret. None for a machine without a stack. `extra`: more files for its folder ({path: (bytes, mode)}),
+        what its agent takes from there (its SSH host certificate)."""
         from . import machineagent
         seen = set()
         with reachmod.reading(host.name, seen):
@@ -1011,6 +1012,7 @@ class Renderer:
         announced = rotatemod.next_lines(self.fleet)
         if announced:
             whole[rotatemod.NEXT_FILE] = (announced.encode(), 0o644)
+        whole.update(extra or {})
         made = piecesmod.make(host, role, b, VERSION, self.ms, whole)
         made["parts"] = dict(b.service_modules)     # container -> the part it is of: what the page names
         made["print"], made["system"], made["data"] = _fingerprint(full), _system_print(full), _data_note(full)
@@ -2677,6 +2679,23 @@ def run_role(flags=""):
             % flags)
 
 
+def host_cert_files(fleet, h, out):
+    """Its SSH host certificate and the network's user CA, for a machine's pieces (docs/design/engine.md, "The steps
+    that needed SSH"): signed for the host key its last report said (KIWI_AGENT_REPORTS, the control node's), kept in
+    `out` so that the pieces stay the same. {} without an SSH CA or without a report that says one."""
+    reports = os.environ.get("KIWI_AGENT_REPORTS") or ""
+    if not reports or not sshca.exists(fleet):
+        return {}
+    try:
+        key = sshca.reported_key(util.read_text(os.path.join(reports, h.name + ".txt")))
+    except OSError:
+        return {}
+    if not key:
+        return {}
+    cert = sshca.host_cert(fleet, h, key, os.path.join(out, "ssh-certs.json"))
+    return {sshca.PIECE_CERT: (cert.encode(), 0o644), sshca.PIECE_USER_CA: ((sshca.public(fleet) + "\n").encode(), 0o644)}
+
+
 def cmd_pieces(args):
     """What each machine should run, written as the two pieces it fetches itself (pieces.py), where the
     control node serves them from. One line per machine: its name and the two checksums."""
@@ -2692,7 +2711,7 @@ def cmd_pieces(args):
                 continue
             if errs:
                 raise KiwiError("; ".join(errs[:3]))
-            made = r.pieces(h)
+            made = r.pieces(h, extra=host_cert_files(fleet, h, args.out))
             if made is None:        # a bare machine: nothing to fetch
                 continue
             own = hashlib.sha256(json.dumps(h.overrides, sort_keys=True, default=str).encode()).hexdigest()

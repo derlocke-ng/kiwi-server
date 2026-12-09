@@ -124,6 +124,30 @@ run_pieces() {  # DIR PREV HOLD: the whole role when the machine's own part is a
         KS_HOLD_RESTARTS=$3 "$stack" apply "$1"
     fi
 }
+ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), and the network's user CA, into sshd
+    local d c u k
+    [ -s "$eng/current" ] || return 0
+    d="$eng/$(tr ' ' '-' < "$eng/current")/kiwi/ssh"; c="$d/host-cert.pub"; u="$d/user-ca.pub"
+    [ -s "$c" ] && [ -s "$u" ] && [ -r /etc/ssh/ssh_host_ed25519_key.pub ] || return 0
+    cmp -s "$c" /etc/ssh/ssh_host_ed25519_key-cert.pub && cmp -s "$u" /etc/ssh/kiwi-user-ca.pub \
+        && [ -f /etc/ssh/sshd_config.d/40-kiwi-ca.conf ] && return 0
+    # only a certificate for this machine's own key (one made for its key before it was installed anew waits)
+    k=$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null | cut -d' ' -f2)
+    [ -n "$k" ] && ssh-keygen -Lf "$c" 2>/dev/null | grep -q "Public key: ED25519-CERT $k\$" || return 0
+    mkdir -p /etc/ssh/sshd_config.d
+    install -m 0644 "$c" /etc/ssh/ssh_host_ed25519_key-cert.pub.new && install -m 0644 "$u" /etc/ssh/kiwi-user-ca.pub.new || return 0
+    printf 'HostCertificate /etc/ssh/ssh_host_ed25519_key-cert.pub\nTrustedUserCAKeys /etc/ssh/kiwi-user-ca.pub\n' \
+        > /etc/ssh/sshd_config.d/40-kiwi-ca.conf.new
+    mv -f /etc/ssh/ssh_host_ed25519_key-cert.pub.new /etc/ssh/ssh_host_ed25519_key-cert.pub
+    mv -f /etc/ssh/kiwi-user-ca.pub.new /etc/ssh/kiwi-user-ca.pub
+    mv -f /etc/ssh/sshd_config.d/40-kiwi-ca.conf.new /etc/ssh/sshd_config.d/40-kiwi-ca.conf
+    if ! sshd -t 2>/dev/null; then
+        rm -f /etc/ssh/sshd_config.d/40-kiwi-ca.conf
+        logger -t kiwi-agent "sshd refused its SSH host certificate's settings: left out"; return 0
+    fi
+    systemctl reload sshd 2>/dev/null || systemctl reload ssh 2>/dev/null
+    logger -t kiwi-agent "its SSH host certificate from the control node is in sshd"
+}
 engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW WINDOW SIGNATURE"
     local kind plain secret at how window sign want now tries new rc prev x applied=0 hold=0
     while read -r kind plain secret at how window sign; do
@@ -408,6 +432,7 @@ if [ "$out" = 200 ]; then
     engine_ran=""
     engine "$resp"      # (a machine from its install media has no kiwi-stack yet: its first pieces bring the role)
     netboot "$resp"     # a netboot node: the installers that wait for its LAN's machines
+    (ssh_cert) || true  # its SSH host certificate, as its pieces bring it
     # what was held restarts in this machine's update window
     if [ -x "$stack" ] && [ -s "$pending" ] && in_window "$(cat "$eng/window" 2>/dev/null)"; then
         logger -t kiwi-agent "the update window: what was held restarts ($(tr '\n' ' ' < "$pending"))"

@@ -5,9 +5,11 @@ addresses without trusting the first key it shows; and they accept user certific
 signed by it, so a key can be let in for a while without touching every machine's
 authorized_keys. admin.ssh_keys keep working beside it.
 """
+import json
 import os
 import subprocess
 import tempfile
+import time
 
 from . import remote, util
 from .util import KiwiError
@@ -18,6 +20,11 @@ USER_DAYS = 30
 USER_CA = "/etc/ssh/kiwi-user-ca.pub"
 HOST_CERT = "/etc/ssh/ssh_host_ed25519_key-cert.pub"
 DROP_IN = "/etc/ssh/sshd_config.d/40-kiwi-ca.conf"
+DROP_IN_TEXT = "HostCertificate %s\nTrustedUserCAKeys %s\n" % (HOST_CERT, USER_CA)
+RENEW_DAYS = 60             # a certificate in a machine's pieces is signed anew this long before it ends
+# in a machine's pieces (the folder its agent runs): the agent puts them into sshd (machineagent.SCRIPT, ssh_cert)
+PIECE_CERT = "kiwi/ssh/host-cert.pub"
+PIECE_USER_CA = "kiwi/ssh/user-ca.pub"
 
 
 def path(fleet):
@@ -100,11 +107,52 @@ def trust(fleet, known_hosts):
     return True
 
 
+def reported_key(text):
+    """The SSH host key a machine's report says (facts' sshhostkey), "TYPE BASE64", or ""."""
+    for line in (text.decode(errors="replace") if isinstance(text, bytes) else str(text or "")).splitlines():
+        if line.startswith("sshhostkey="):
+            bits = line[len("sshhostkey="):].split()
+            if len(bits) >= 2 and bits[0] == "ssh-ed25519":
+                return "%s %s" % (bits[0], bits[1])
+    return ""
+
+
+def host_cert(fleet, h, hostkey, cache, now=None):
+    """The host certificate for a machine's reported SSH host key, for its pieces: the one signed before (kept in
+    `cache`, a JSON file beside the pieces) as long as the key, the names it is for and the CA are the same and it
+    has more than RENEW_DAYS left; else a new one. The same bytes each time, so the pieces stay the same."""
+    now = time.time() if now is None else now
+    principals = [h.name] + _addresses(h)
+    ca = public(fleet)
+    try:
+        kept = json.loads(util.read_text(cache))
+    except (OSError, ValueError):
+        kept = {}
+    e = kept.get(h.name) if isinstance(kept.get(h.name), dict) else {}
+    if e.get("key") == hostkey and e.get("principals") == principals and e.get("ca") == ca and e.get("cert") \
+            and (e.get("until") or 0) - now > RENEW_DAYS * 86400:
+        return e["cert"]
+    cert = sign(fleet, hostkey, "%s host" % h.hostname, principals, HOST_DAYS, host=True)
+    kept[h.name] = {"key": hostkey, "principals": principals, "ca": ca, "cert": cert, "until": int(now + HOST_DAYS * 86400)}
+    util.write_text(cache, json.dumps(kept, indent=1) + "\n", 0o600)
+    return cert
+
+
+def cert_key(cache, name):
+    """The host key the kept certificate of a machine is for ("" without one): a report with another one has the
+    control node make its pieces again."""
+    try:
+        e = json.loads(util.read_text(cache)).get(name) or {}
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return e.get("key") or "" if isinstance(e, dict) else ""
+
+
 def install(fleet, h, tgt):
     """A host certificate for the machine and its sshd trusting the fleet's user certificates."""
     hostkey = remote.run(tgt, "cat /etc/ssh/ssh_host_ed25519_key.pub").decode().strip()
     cert = sign(fleet, hostkey, "%s host" % h.hostname, [h.name] + _addresses(h), HOST_DAYS, host=True)
-    conf = "HostCertificate %s\nTrustedUserCAKeys %s\n" % (HOST_CERT, USER_CA)
+    conf = DROP_IN_TEXT
     script = (
         "set -e\n"
         "umask 022\n"

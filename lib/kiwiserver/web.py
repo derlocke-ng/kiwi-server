@@ -6848,7 +6848,8 @@ def make_app(control: Control):
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=404)
 
-    JOB_FIELDS = ("id", "action", "hosts", "user", "state", "started", "ended", "rc")
+    # (module: what a job is about where the action needs it, e.g. a netboot's "cancel" or reinstall; null otherwise)
+    JOB_FIELDS = ("id", "action", "hosts", "user", "state", "started", "ended", "rc", "module")
 
     @app.get("/api/jobs")
     def api_jobs(request: Request):
@@ -6885,8 +6886,7 @@ def make_app(control: Control):
         Activity…): the newest tasks and the log of who did what. Names and times; no output, no secret."""
         if not bearer(request):
             return JSONResponse({"error": "who?"}, status_code=401)
-        keep = ("id", "action", "hosts", "user", "state", "started", "ended", "rc")
-        return {"jobs": [{k: j.get(k) for k in keep} for j in control.jobs(15)], "entries": control.audit_tail(40)}
+        return {"jobs": [{k: j.get(k) for k in JOB_FIELDS} for j in control.jobs(15)], "entries": control.audit_tail(40)}
 
     EVENT_QUIET = 20            # seconds: a comment then, so that no proxy closes a quiet stream
 

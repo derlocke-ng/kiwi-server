@@ -53,7 +53,7 @@ _kiwi_server() {
             if [[ -z $fleet ]]; then
                 mapfile -t COMPREPLY < <(compgen -f -X '!*.y*ml' -- "$cur")
             elif [[ $prev == "$fleet" ]]; then
-                mapfile -t COMPREPLY < <(compgen -W "ssh seed ring" -- "$cur")
+                mapfile -t COMPREPLY < <(compgen -W "ssh seed ring ca wireguard" -- "$cur")
             elif [[ $prev == ring ]]; then
                 mapfile -t COMPREPLY < <(compgen -W "all" -- "$cur")
             fi ;;

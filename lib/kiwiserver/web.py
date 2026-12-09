@@ -1586,7 +1586,43 @@ Nothing restarts.</p>
 onsubmit="return confirm('Skip {{ n }}? It unlocks with the old Tang keys until they go, then only with its LUKS password.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-ring"><input type="hidden" name="module" value="{{ r.name }}"><input type="hidden" name="host" value="{{ n }}">
 <button class="small">Skip {{ n }}</button></form>{% endfor %}</div>{% endfor %}</div></details>{% endif %}
-<details class="lf"><summary class="li"><span><b>{{ 4 if rot.rings else 3 }}. Control page password</b><small>The password of this page</small></span><span class="go">›</span></summary><div class="lb">
+{% set n0 = 3 if rot.rings else 2 %}
+{% if rot.ca %}<details class="lf"{% if rot.ca.under_way %} open{% endif %}><summary class="li"><span><b>{{ n0 + 1 }}. CA certificate</b><small>{% if rot.ca.under_way %}Under way since {{ (rot.ca.begun or "")[:10] }}: the old and the new CA are trusted
+{%- elif rot.ca.last %}Last rotated {{ rot.ca.last[:10] }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
+<p class="muted small">A new CA beside the old one. Every machine gets a certificate from the new CA; machines, desktops and
+controllers trust both with their next update, and a device that has only the old CA certificate still reaches every machine.
+Each machine shows its new certificate after its maintenance window, or at once with Now on its page.
+Finish once everything has the new one: from then on only the new CA is trusted.</p>
+{% if rot.ca.under_way %}<p class="muted small">Before you finish: phones and computers where the CA certificate was imported by hand,
+and linked networks, need the new one: <a href="/api/client/ca" download="kiwiCA.pem">kiwiCA.pem</a> (both CA certificates).</p>
+<form class="inline" method="post" action="/run" onsubmit="return confirm('Finish? From now on only the new CA is trusted; a device with only the old CA certificate no longer reaches the machines.')">{{ tok }}
+<input type="hidden" name="action" value="rotate-ca"><input type="hidden" name="at" value="finish"><button class="primary">Finish</button></form>
+<form class="inline" method="post" action="/run" onsubmit="return confirm('Undo? The old CA signs again, and the new one is no longer trusted.')">{{ tok }}
+<input type="hidden" name="action" value="rotate-ca"><input type="hidden" name="at" value="undo"><button>Undo</button></form>
+{% else %}<form method="post" action="/run" onsubmit="return confirm('Rotate the CA? Every machine gets a certificate from a new CA; the old one stays trusted until you finish.')">{{ tok }}
+<input type="hidden" name="action" value="rotate-ca">
+<label class="small">Kind of key {{ info("The new CA's key. Browsers and Android take RSA and ECDSA; Ed25519 only curl and the network's own tools, no browser.") }}
+<select name="module"><option value="">As the network's settings say (RSA-4096 unless set)</option><option value="rsa4096">RSA-4096</option>
+<option value="ecdsa-p384">ECDSA P-384</option><option value="ecdsa-p256">ECDSA P-256</option><option value="ed25519">Ed25519 (no browser)</option></select></label>
+<button class="primary">Rotate CA</button></form>{% endif %}</div></details>{% endif %}
+{% if rot.wireguard %}<details class="lf"{% if rot.wireguard|selectattr("begun")|list %} open{% endif %}><summary class="li"><span><b>{{ n0 + 2 }}. WireGuard keys of the masters</b><small>{{ rot.wireguard|map(attribute="name")|join(", ") }}</small></span><span class="go">›</span></summary><div class="lb">
+<p class="muted small">Three steps per master. Announce: every machine and desktop learns its new WireGuard key; nothing changes yet.
+Switch: the master's VPN server takes it and starts again (its tunnels stop for a few seconds); machines and desktops follow by
+themselves within a few minutes. Finish: the announcement goes.</p>
+{% for w in rot.wireguard %}<div style="margin:6px 0"><strong>{{ w.name }}</strong> <span class="muted small">·
+{% if w.switched %}switched {{ w.switched[:16]|replace("T", " ") }}{% elif w.begun %}announced {{ w.begun[:16]|replace("T", " ") }}, not switched{% elif w.last %}last rotated {{ w.last[:10] }}{% else %}never rotated{% endif %}</span>
+{% if not w.begun %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Announce a new WireGuard key for {{ w.name }}? Nothing changes until you switch.')">{{ tok }}
+<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><button class="small">Announce new key</button></form>
+{% elif not w.switched %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Switch {{ w.name }} to its new WireGuard key now? Its VPN server starts again; {{ (w.devices|join(', ') ~ ' need their new WireGuard config') if w.devices else 'every machine and desktop follows by itself' }}.')">{{ tok }}
+<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="switch"><button class="small primary">Switch now</button></form>
+<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="cancel"><button class="small">Cancel</button></form>
+{% else %}<form class="inline" method="post" action="/run">{{ tok }}
+<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="finish"><button class="small primary">Finish</button></form>
+<form class="inline" method="post" action="/run" onsubmit="return confirm('Put the old WireGuard key on {{ w.name }} again? Its VPN server starts again; machines and desktops go back by themselves.')">{{ tok }}
+<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="back"><button class="small">Back to the old key</button></form>{% endif %}
+{% if w.devices and w.begun %}<p class="muted small" style="margin:4px 0 0">{{ "Need" if w.switched else "After the switch, these need" }} their new WireGuard config (Devices, its QR code):
+{{ w.devices|join(", ") }}. A device with only a WireGuard app does not follow by itself.</p>{% endif %}</div>{% endfor %}</div></details>{% endif %}
+<details class="lf"><summary class="li"><span><b>{{ n0 + (1 if rot.ca else 0) + (1 if rot.wireguard else 0) + 1 }}. Control page password</b><small>The password of this page</small></span><span class="go">›</span></summary><div class="lb">
 <form method="post" action="/controllers/password">{{ tok }}
 <input type="password" name="old" placeholder="Current password" autocomplete="current-password" required>
 <input type="password" name="new" placeholder="New password (12 characters or more)" autocomplete="new-password" minlength="12" required>
@@ -4961,8 +4997,10 @@ def make_app(control: Control):
             return JSONResponse({"error": "unknown action"}, status_code=400)
         try:
             jid = control.start(action, [host] if host else [], user=u,
-                                at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "apply") else "",
-                                module=module if action in ("restore", "service", "rotate-ring", "switch", "ring-on", "ring-off", "ring-window") else "",
+                                at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "apply", "rotate-ca",
+                                                    "rotate-wireguard") else "",
+                                module=module if action in ("restore", "service", "rotate-ring", "rotate-ca", "rotate-wireguard", "switch",
+                                                            "ring-on", "ring-off", "ring-window") else "",
                                 only=bool(only) and action == "setup")
         except KiwiError as e:
             if action == "backup":              # said where the button is
@@ -5045,7 +5083,7 @@ def make_app(control: Control):
         if j["action"] in ("rotate", "rotate-seed", "rotate-ring"):      # a machine that is off is no failure: it waits
             say["failed"] = ("Not every machine could be changed. The ones that wait are listed under Controllers, Lost controller; "
                              "the lines below say why.")
-        back = ("/" if j["action"] == "remove" else "/backups" if j["action"] in ("save", "backup", "restore", "start-new", "prune") else "/controllers" if j["action"] in ("rotate", "rotate-seed", "rotate-ring")
+        back = ("/" if j["action"] == "remove" else "/backups" if j["action"] in ("save", "backup", "restore", "start-new", "prune") else "/controllers" if j["action"] in ("rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard")
                 else "/help" if j["action"] == "doctor"
                 else "/accounts" if j["action"] == "erase"
                 else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
@@ -5080,8 +5118,10 @@ def make_app(control: Control):
                     raise KiwiError("which desktop?")
                 return {"job": await run_in_threadpool(control.desk_media, hosts[0], who)}
             jid = control.start(action, hosts, user=who,
-                                at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "adopt", "netboot") else "",
-                                module=module if action in ("restore", "service", "rotate-ring", "move", "move-gone", "switch", "ring-on", "ring-off", "ring-window", "netboot") else "",
+                                at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "adopt", "netboot",
+                                                    "rotate-ca", "rotate-wireguard") else "",
+                                module=module if action in ("restore", "service", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone",
+                                                            "switch", "ring-on", "ring-off", "ring-window", "netboot") else "",
                                 only=bool(body.get("only")) and action == "setup")      # {"only": true}: set up, never install
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)

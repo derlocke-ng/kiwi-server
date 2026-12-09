@@ -638,16 +638,33 @@ last, or under way and which machines wait); a click opens it, and a step under 
 3. **The page's password.** Give the current password and a new one. The old
    one opens nothing any more.
 
+4. **The CA certificate** (to try out). A new CA beside the old one: every
+   machine gets a certificate from it, and the machines, desktops and
+   controllers trust both with their next update. A device that has only the old
+   CA certificate still reaches every machine meanwhile. **Finish** once
+   everything has the new one; **Undo** goes back to the old one. The kind of key
+   is yours to choose; browsers take RSA and ECDSA, not Ed25519.
+5. **The WireGuard keys of the masters** (to try out). Per master: **Announce
+   new key** (every machine and desktop learns it, nothing changes), **Switch
+   now** (the master's VPN server starts again with it; machines and desktops
+   follow by themselves within a few minutes), **Finish**. Devices with only a
+   WireGuard app need their new WireGuard config; the page names them.
+
 ```bash
 kiwi-server rotate ~/kiwi/fleet.yaml          # what can be replaced, and when it last was
 kiwi-server rotate ~/kiwi/fleet.yaml ssh      # new SSH keys on every machine
 kiwi-server rotate ~/kiwi/fleet.yaml seed     # a new seed, every machine applied
+kiwi-server rotate ~/kiwi/fleet.yaml ca --key-type ecdsa-p384   # a new CA beside the old one
+kiwi-server rotate ~/kiwi/fleet.yaml ca --finish                # only the new one from now on
+kiwi-server rotate ~/kiwi/fleet.yaml wireguard sorbet           # announce sorbet's new WireGuard key
+kiwi-server rotate ~/kiwi/fleet.yaml wireguard sorbet --switch  # sorbet takes it; then --finish
 ```
 
+How the CA and the WireGuard keys are rotated: [design/rotate-ca-vpn.md](design/rotate-ca-vpn.md).
 Not built yet: new database and admin passwords for the apps, new WireGuard
-keys for the machines, the LUKS passwords of the disks, a new
-certificate authority. An SSH key of your own in `admin.ssh_keys` is yours to
-rotate ([design/controllers.md](design/controllers.md)).
+keys for the machines themselves, the LUKS passwords of the disks. An SSH key
+of your own in `admin.ssh_keys` is yours to rotate
+([design/controllers.md](design/controllers.md)).
 
 ## Without a control node: a synced folder
 

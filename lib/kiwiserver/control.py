@@ -47,6 +47,8 @@ ACTIONS = {
     "save": ("backups", True), "update": ("apply", False), "rotate": ("rotate", False),
     "rotate-seed": ("rotate", False), "setup": ("next", True), "build": ("build", True),
     "rotate-ring": ("rotate", False),   # new keys for an unlock ring (module: its name), every disk bound again
+    "rotate-ca": ("rotate", False),     # the network's CA (docs/design/rotate-ca-vpn.md); at: "" begin, finish, undo
+    "rotate-wireguard": ("rotate", False),  # a master's WireGuard key (module: the master); at: "" announce, switch, finish, back, cancel
     "restore": ("backups", True), "unlock": ("unlock", True), "remove": ("remove", True),
     "window": ("unlock", True),         # auto-unlock off: it opens by itself for its unlock.window minutes
     "ring-off": ("unlock", False),      # a switched ring (module: its name) stopped: its machines wait at boot
@@ -72,7 +74,7 @@ ACTIONS = {
     "erase": ("accounts", False),       # a person in every part that knows them (erase.py): at: the account's name, module: the parts chosen
     "netboot": ("netboot", True),       # a machine reinstalls itself over the network: hosts [it]; at: hours; module: restart|cancel|""
 }
-CHANGES = {"apply", "backup", "update", "save", "rotate", "rotate-seed", "rotate-ring", "setup", "build", "desk-build", "restore", "unlock", "window",
+CHANGES = {"apply", "backup", "update", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "restore", "unlock", "window",
            "ring-off", "ring-on", "ring-window", "remove",
            "start-new", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
            "netboot"}
@@ -171,7 +173,7 @@ def _first_ca(fleet_dir, data):
         return
     try:
         certs.ensure_ca(os.path.join(fleet_dir, str(tls.get("ca_dir") or "secrets/ca")), int(tls.get("days") or certs.DAYS),
-                        tls.get("name_constraints") or [])
+                        tls.get("name_constraints") or [], tls.get("ca_key"))
     except (KiwiError, OSError) as e:
         util.note("no CA yet (%s): the first apply makes it" % e)
 
@@ -1195,6 +1197,7 @@ class Control:
             return [] if done is None else [n for n in names if n not in done]
         last = state.get("last") or {}
         # the unlock rings: those the machines name, with what waits and when they were last replaced
+        data = {}
         try:
             import yaml
             data = yaml.safe_load(util.read_text(os.path.realpath(self.fleet_path))) or {}
@@ -1204,8 +1207,43 @@ class Control:
             named = []
         rings = [{"name": r, "pending": list(((state.get("rings") or {}).get(r) or {}).get("pending") or []),
                   "under_way": bool((state.get("rings") or {}).get(r)), "last": last.get("ring:" + r)} for r in named]
+        # the CA and the masters' WireGuard keys (docs/design/rotate-ca-vpn.md)
+        ca_dir = os.path.join(self.fleet_dir, "secrets", "ca")
+        ca = None                       # (a network without a CA yet: nothing to rotate)
+        if os.path.isfile(os.path.join(ca_dir, "kiwiCA.pem")):
+            ca = {"under_way": os.path.isfile(os.path.join(ca_dir, "kiwiCA.cross.pem")), "begun": (state.get("ca") or {}).get("begun"),
+                  "kind": (state.get("ca") or {}).get("kind"), "last": last.get("ca")}
+        # the masters whose VPN server the network data keeps (secrets/wg-easy/MASTER.json): the ones it can rotate
+        wg_dir = os.path.join(self.fleet_dir, "secrets", "wg-easy")
+        masters = []
+        for f in sorted(os.listdir(wg_dir)) if os.path.isdir(wg_dir) else []:
+            if f.endswith(".json") and not f.startswith("."):
+                m = f[:-len(".json")]
+                e = (state.get("wireguard") or {}).get(m) or {}
+                masters.append({"name": m, "begun": e.get("begun"), "switched": e.get("switched"), "last": last.get("wireguard:" + m),
+                                "devices": self._plain_devices(e.get("new") if e.get("switched") else e.get("old"), data)})
         return {"pending": waits("ssh"), "last": last.get("ssh"), "seed_pending": waits("seed"), "seed_last": last.get("seed"),
-                "rings": rings}
+                "rings": rings, "ca": ca, "wireguard": masters}
+
+    def _plain_devices(self, key, data):
+        """The devices whose WireGuard config names this master's key and that no agent looks after (no desktop):
+        each needs its new WireGuard config after a switch (docs/design/rotate-ca-vpn.md)."""
+        if not key:
+            return []
+        desktops = set(((data or {}).get("clients") or {}) if isinstance((data or {}).get("clients"), dict) else ())
+        d = os.path.join(self.fleet_dir, "secrets", "devices")
+        out = []
+        for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            name = f[:-len(".conf")].split("@")[0] if f.endswith(".conf") else ""
+            if not name or name in desktops or name in out:
+                continue
+            try:
+                text = util.read_text(os.path.join(d, f))
+            except OSError:
+                continue
+            if re.search(r"(?m)^[ \t]*PublicKey[ \t]*=[ \t]*%s[ \t]*$" % re.escape(key), text):
+                out.append(name)
+        return out
 
     def _control_key(self):
         return next((key for name, key in self.store.ways() if name == "control"), None)
@@ -1687,6 +1725,15 @@ class Control:
             for h in hosts:
                 argv += ["--waive", h]
             return argv
+        if action == "rotate-ca":           # at: "" (begin), finish, undo; module: the new CA's kind of key, at the begin
+            if at not in ("", "finish", "undo") or (module and module not in ("rsa4096", "ecdsa-p384", "ecdsa-p256", "ed25519")):
+                raise KiwiError("begin, finish or undo, and which kind of key?")
+            return list(self.kiwi) + ["rotate", self.fleet_path, "ca"] + (["--" + at] if at else []) + (
+                ["--key-type", module] if module and not at else [])
+        if action == "rotate-wireguard":    # module: the master; at: "" (announce), switch, finish, back, cancel
+            if not MODULE.match(module or "") or at not in ("", "switch", "finish", "back", "cancel"):
+                raise KiwiError("which master, and which step?")
+            return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module] + (["--" + at] if at else [])
         if action in ("rotate", "rotate-seed"):
             argv = list(self.kiwi) + ["rotate", self.fleet_path, "ssh" if action == "rotate" else "seed"]
             for h in hosts:                 # left out: gone for good, or about to be installed anew

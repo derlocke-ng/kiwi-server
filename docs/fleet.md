@@ -20,6 +20,8 @@ defaults:                          # every host, unless it says otherwise
   network: { dhcp: true }          # or dhcp: false + address/gateway/dns, or an iprange
   updates: { days: [Sun], time: "03:30", length_minutes: 90 }
   tls: { auto: true, ca_dir: secrets/ca }   # the fleet CA; import kiwiCA.pem on your devices
+                                   # ca_key: rsa4096 (default), ecdsa-p384, ecdsa-p256 or ed25519 (no browser
+                                   # takes it): the kind of key a new CA gets (design/rotate-ca-vpn.md)
   privacy: { logs_days: 7, dns_days: 7, audit_days: 365 }   # how long logs that name people are kept (security.md)
   ucore: { image: ghcr.io/ublue-os/ucore:stable }
   debian: { release: trixie, partitioning: lvm }

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Rotating the CA and a master's WireGuard key** (docs/design/rotate-ca-vpn.md; a first version, tried in the lab):
+  - `kiwi-server rotate NETWORK ca [--key-type KIND]`: a new CA beside the old one, which signs a cross certificate
+    for it; every machine's certificate is issued again by the new CA with the same key. Both CAs are trusted
+    (`kiwiCA.pem` holds the new one, then the old one) until `--finish`; `--undo` makes the old one sign again.
+    Machines take both with their pieces, desktops with their profile (agent 19 also checks the control node with
+    the profile's CA), controllers with every pull (`control/ca.pem`).
+  - `tls.ca_key`: the kind of key a new CA gets (`rsa4096`, the default; `ecdsa-p384`, `ecdsa-p256`; `ed25519`,
+    which no browser takes). The machines' own certificate keys stay RSA-4096.
+  - `kiwi-server rotate NETWORK wireguard MASTER [--switch | --finish | --back | --cancel]` (`vpn-key` is the same):
+    the master's new WireGuard key is announced to every machine (`kiwi/wireguard-next` in its pieces) and desktop
+    (`vpn_next` in its profile), then the master's VPN server and its standby masters take it and every WireGuard
+    config the network keeps names it. A machine agent or desktop agent whose tunnel to that master stays silent for
+    150 s takes the other key itself. Devices with only a WireGuard app need their new WireGuard config; the
+    command and the control page name them.
+  - The control page, Controllers, Lost controller: rows for the CA certificate and the masters' WireGuard keys.
+    Not in Kiwi Server yet.
+
 - **No held restarts after an apply**: a machine's page named restarts "in its maintenance window" from its report
   of before an apply, which had restarted them (the lab, 9 Dec 2026: ctl after it applied itself, a part it no
   longer had among them). A report older than the machine's last apply says nothing of held restarts any more, and

@@ -1135,12 +1135,31 @@ def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None)
     return len(blobs), api
 
 
+def follow_ca(fleet_dir):
+    """The CA this controller checks the control node with (control/ca.pem), as the network data has it now:
+    after a rotation of the CA, both while it is under way, then the new one (docs/design/rotate-ca-vpn.md).
+    Only from an open store: what it decrypted is the network's own."""
+    mine = os.path.join(fleet_dir, CA)
+    data = os.path.join(os.path.realpath(os.path.join(fleet_dir, "secrets")), "ca", "kiwiCA.pem")
+    if not (os.path.isfile(mine) and os.path.isfile(data)):
+        return False
+    now = util.read_text(data)
+    if "-----BEGIN CERTIFICATE-----" not in now or util.read_text(mine) == now:
+        return False
+    util.write_text(mine, now, 0o644)
+    return True
+
+
 def pull_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
     if settle_pending(fleet_dir, fleet_name):
         return 0                    # the node moved the keys: this copy is its copy now
     with one_sync(fleet_dir):
         n, api = _pull_api(fleet_dir, fleet_name, force, key, keep)
         trade_state(fleet_dir, api)
+        try:
+            follow_ca(fleet_dir)
+        except OSError:
+            pass
         return n
 
 

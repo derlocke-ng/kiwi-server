@@ -7771,7 +7771,7 @@ class TestCompletion(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")                                   # not the whole help
 
     def test_rotate_offers_its_kinds(self):
-        self.assertEqual(self.complete("kiwi-server", "rotate", "fleet.yaml", ""), ["ssh", "seed", "ring"])
+        self.assertEqual(self.complete("kiwi-server", "rotate", "fleet.yaml", ""), ["ssh", "seed", "ring", "ca", "wireguard"])
 
 
 class TestMovePlan(Base):
@@ -14850,7 +14850,8 @@ class TestControl(StoreBase):
         self.assertIsNone(c.login(self.PW, "1.1.1.1"))           # the old one opens nothing
         self.assertTrue(c.login("another long password", "1.1.1.2"))
         self.assertFalse(c.locked())
-        self.assertEqual(c.rotation(), {"pending": [], "last": None, "seed_pending": [], "seed_last": None, "rings": []})
+        self.assertEqual(c.rotation(), {"pending": [], "last": None, "seed_pending": [], "seed_last": None, "rings": [],
+                                        "ca": None, "wireguard": []})
         write(os.path.join(self.tmp, "secrets", "rotation.json"),
               json.dumps({"ssh": {"done": ["a"]}, "seed": {"done": []}, "last": {"seed": "2026-11-13T10:00:00"}}))
         with mock.patch.object(c, "fleet_info", lambda **_k: {"hosts": [{"name": "a"}, {"name": "b"}]}):
@@ -18616,7 +18617,8 @@ class TestRingRotationPage(WebBase):
         self.assertIn('<input type="hidden" name="action" value="rotate-ring"><input type="hidden" name="module" value="house">', body)
         self.assertIn("under way: a still on the old Tang keys", body)
         self.assertIn("Skip a", body)
-        self.assertIn("4. Control page password", body)
+        n = 4 + (1 if rot["ca"] else 0) + (1 if rot["wireguard"] else 0)
+        self.assertIn("%d. Control page password" % n, body)
 
 
 class TestRotate(Base):

@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 18
+VERSION = 19
 ORDERS = ("update", "profile")     # what a client's agent takes; nothing else, never a command
 
 FACTS = r'''
@@ -370,6 +370,13 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
             printf '%%s\n' "$ca" > "$f" && chmod 0644 "$f" && $upd >/dev/null 2>&1 && say "the network's CA is trusted by the system now ($f)"
         fi
     fi
+    # the CA it checks the control node with: the profile's, which came over a connection that CA's predecessor
+    # checked (a rotated CA: both while the rotation is under way, then the new one; agent 19)
+    if [ -n "$ca" ] && [ "$(cat "$d/ca.pem" 2>/dev/null)" != "$ca" ]; then
+        printf '%%s\n' "$ca" > "$d/ca.pem.new" && mv -f "$d/ca.pem.new" "$d/ca.pem" && say "it checks the control node with the network's CA of now"
+    fi
+    # a master's new WireGuard key, announced: "a|b ADDRESS OLD NEW" a line (wg_next)
+    sed -n 's/^vpn_next //p' "$p" > "$st/vpn-next.new" && mv -f "$st/vpn-next.new" "$st/vpn-next"
     NETKEY=$(sed -n 's/^disk_password //p' "$p" | head -n 1 | cut -c1-1)
     unlocked "$(sed -n 's/^unlock //p' "$p" | base64 -d 2>/dev/null)"
     disk_network "$p"
@@ -570,6 +577,40 @@ exit_watch() {   # each master asked through its own connection; the Internet go
         exit_to a; say "its first master ($a) answers again: its Internet goes through it again"
     fi
 }
+wg_next() {     # a master's new WireGuard key, announced in the profile (docs/design/rotate-ca-vpn.md): while the master
+    # does not answer through its connection for 150 s, the connection takes the other of the two keys (in its own
+    # NetworkManager file, its other settings as they are) and comes up again: forward when the master switched, back
+    # when it went back. When it names another key than the one it last answered with (a new profile brought the new
+    # one), it only comes up again. The control node may be reachable only through that very connection
+    local letter addr old new con kf k to now since good
+    [ -s "$st/vpn-next" ] || { rm -f "$st"/wgn-*; return 0; }
+    command -v nmcli >/dev/null 2>&1 || return 0
+    while read -r letter addr old new; do
+        con=$(cat "$st/vpn.name" 2>/dev/null); [ -n "$con" ] || continue
+        case $letter in a) ;; b) con=$con-b ;; *) continue ;; esac
+        case $addr in ""|*[!0-9.]*) continue ;; esac
+        case "$old$new" in ""|*[!A-Za-z0-9+/=]*) continue ;; esac
+        kf=$(nmcli -t -f NAME,FILENAME connection show 2>/dev/null | awk -F: -v n="$con" '$1 == n {print $2; exit}')
+        [ -n "$kf" ] && [ -f "$kf" ] || continue
+        k=$(sed -n 's/^\[wireguard-peer\.\([A-Za-z0-9+/=]*\)\]$/\1/p' "$kf" | head -n 1)
+        [ "$k" = "$old" ] || [ "$k" = "$new" ] || continue
+        now=$(date +%%s)
+        if ping -c 2 -W 2 -I "$con" "$addr" >/dev/null 2>&1; then echo "$k" > "$st/wgn-good.$letter"; rm -f "$st/wgn-silent.$letter"; continue; fi
+        since=$(cat "$st/wgn-silent.$letter" 2>/dev/null)
+        case $since in ""|*[!0-9]*) echo "$now" > "$st/wgn-silent.$letter"; continue ;; esac
+        [ $((now - since)) -ge 150 ] || continue
+        echo "$now" > "$st/wgn-silent.$letter"                  # the next step only after another 150 s
+        good=$(cat "$st/wgn-good.$letter" 2>/dev/null)
+        if [ -n "$good" ] && [ "$good" != "$k" ]; then
+            say "its master at $addr has not answered for 150 s: its VPN connection $con comes up again with the WireGuard key its profile names"
+        else
+            to=$new; [ "$k" = "$new" ] && to=$old
+            sed -i "s|^\[wireguard-peer\.$k\]\$|[wireguard-peer.$to]|" "$kf" && nmcli connection reload >/dev/null 2>&1
+            say "its master at $addr has not answered for 150 s: its VPN connection $con takes the master's other WireGuard key now"
+        fi
+        nmcli connection up "$con" >/dev/null 2>&1 || say "its VPN connection $con did not come up now: NetworkManager tries again"
+    done < "$st/vpn-next"
+}
 master_of() {    # a connection's master: the first address of the range routed into it
     local r n
     r=$(ip -4 route show dev "$1" 2>/dev/null | awk '$1 ~ /\// && $1 != "0.0.0.0/0" {print $1; exit}')
@@ -583,6 +624,7 @@ ok=$(sed -n 's/^ok //p' /run/kiwi-client/status 2>/dev/null); [ "$out" = 200 ] &
 { echo "name $NAME"; echo "control $URL"; echo "asked $now"; echo "answer $out"; [ -n "$ok" ] && echo "ok $ok"
   grep -v '^kiwi-done ' "$body"; } > /run/kiwi-client/status.new 2>/dev/null && chmod 0644 /run/kiwi-client/status.new \
   && mv -f /run/kiwi-client/status.new /run/kiwi-client/status
+wg_next
 exit_watch
 if [ "$out" = 200 ]; then
     : > "$st/told"
@@ -997,6 +1039,18 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=()):
         conf_b = at(order[1])
         if os.path.isfile(conf_b):
             lines.append("vpn_b " + base64.b64encode(with_range(util.read_bytes(conf_b), fleet.mesh_of(order[1]))).decode())
+    # a master's new WireGuard key, announced (docs/design/rotate-ca-vpn.md): its connection (a: the first, b: the
+    # second) takes it by itself when that master stays silent
+    if os.path.isfile(first):
+        from . import rotate as rotatemod
+        try:
+            under = rotatemod.wireguard_under_way(fleet)
+        except (OSError, ValueError, AttributeError):
+            under = {}
+        for letter, m in zip("ab", list(order)[:2]):
+            e = under.get(m.name)
+            if e:
+                lines.append("vpn_next %s %s %s %s" % (letter, e["address"], e["old"], e["new"]))
     if os.path.isfile(first):   # its kill switch's policy (kiwi-killswitch): the modes, the network's gateways
         import json
         block = names(fleet).get(name) or {}

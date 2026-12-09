@@ -25,7 +25,8 @@ keeps both for a while (an overlap):
    the new one. Checked with curl, Python and Node (OpenSSL 4.0) on 9 December 2026.
 3. **Everything learns both CAs** with what it fetches anyway (table below).
 4. **Finish.** The control node finishes the rotation a day after every machine and desktop
-   trusts the new CA; *Finish now* does it at once. The old CA is no longer trusted, and the
+   trusts the new CA and the apps that read it at their start have restarted; *Finish now* does
+   it at once. The old CA is no longer trusted, and the
    chains end with the new CA. A device that still has only the old CA certificate fails from
    then on, and needs the new one. Finishing is refused while a machine or desktop is behind
    (see [Who a finish waits for](#who-a-finish-waits-for)).
@@ -39,7 +40,7 @@ A machine takes its new certificate with its next pieces, and nginx serves it at
 (0.9.51) writes the proxy's certificate files in place and nginx reloads, without a restart and
 without waiting for the maintenance window. Another container that mounts the proxy's certificate
 (Kanidm serves its sign-in with it) reads it at its start, so it restarts as before, in the
-window; the cross certificate covers it until then.
+window; the cross certificate covers it until then, and the finish waits for it.
 
 | Who | Gets both CAs with | Known gap |
 |---|---|---|
@@ -110,7 +111,13 @@ is behind, and the message names each with why:
   Kiwi Agent's agent 20 say it);
 - a machine that was applied, or a desktop that reported once, and has not reported since the
   control node started;
-- the master or one of its standby masters whose VPN server does not answer with the new key.
+- the master or one of its standby masters whose VPN server does not answer with the new key;
+- the CA: a machine whose apps wait to restart in its maintenance window. An app that reads the
+  CA or the proxy's certificate only when it starts (Vault, Paperless, Immich, the backup
+  client, Kanidm) has the old one until then; the row names them ("deb2: accounts restarts in its
+  maintenance window, Sunday from 03:30"). So the finish by itself comes after that window;
+  *Now* on the machine's page restarts them at once. A restart held for another reason waits too:
+  it lands in the same window.
 
 The agents say it in their reports: the SHA-256 fingerprints of the CA certificates they check the
 control node with, the master keys their tunnels name, the new keys announced to them, and on a
@@ -122,7 +129,7 @@ notification; the row says when. Someone falling behind in between starts the da
 
 | Step | By itself | At once |
 |---|---|---|
-| CA: finish | a day after every machine and desktop trusts the new CA | *Finish now* (refused while one is behind) |
+| CA: finish | a day after every machine and desktop trusts the new CA and their apps restarted (in the maintenance window) | *Finish now* (refused while one is behind) |
 | WireGuard: switch | in the master's maintenance window, once every machine and desktop with a tunnel to it has the new key | *Switch now* |
 | WireGuard: finish | a day after every machine, desktop and standby master answers with the new key | *Finish now* (refused while one is behind) |
 
@@ -150,8 +157,6 @@ The command line: `kiwi-server rotate NETWORK ca [--key-type KIND] [--finish | -
 
 ## Open
 
-- Apps that read the CA once at their start (Vault, Paperless, Immich, the backup client) take
-  the new one at their next restart, which may come after the finish. Finish does not wait for it.
 - Kiwi Server (the desktop app) has no rows for these yet; the control page has.
 - The Kiwi app and linked networks, as in the table above.
 
@@ -189,5 +194,9 @@ agent 3, Kiwi Agent's agent 20; `tests/drills/rotate-lab.sh reports|pids|job|ste
   the user `control`); every machine and `desk1` followed within a minute; only the new CA
   verified, nginx again reloaded, not restarted. The lab has no notification channel: the
   notification is tried in the tests only.
+- **Held restarts**: in a third rotation (RSA-4096 to a new RSA-4096), `deb2`'s Kanidm waited for
+  its window; the row said "Finish waits for: deb2 (accounts restarts in its maintenance window,
+  Sunday from 03:30)" and the page's step was refused. *Now* on deb2's page restarted it; within a
+  minute nothing waited, and Finish now went through.
 - The WireGuard switch in the maintenance window and its finish by itself: tried in the tests,
   not in the lab (its window is on Sunday).

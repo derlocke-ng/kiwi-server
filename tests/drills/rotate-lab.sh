@@ -160,7 +160,7 @@ PY
 reports)
     $LAB on "$CTL" 'sudo podman exec kn-control sh -c '"'"'r=$(ls -d /run/kiwi/kiwi-control-*/reports /dev/shm/kiwi-control-*/reports 2>/dev/null | head -n 1); \
         for f in "$r"/*.txt "$r"/clients/*.txt; do [ -f "$f" ] || continue; n=$(basename "$f" .txt); \
-            printf "%-7s %s\n" "$n" "$(grep -E "^(kiwi-engine )?(agent|ca|wg|next|server)( |$)" "$f" | sed "s/^kiwi-engine //" \
+            printf "%-7s %s\n" "$n" "$(grep -E "^(kiwi-engine )?(agent|ca|wg|next|server|held)( |$)" "$f" | sed "s/^kiwi-engine //" \
                 | awk "{l=\$1; for (i = 2; i <= NF; i++) l = l \" \" substr(\$i, 1, 8); printf \"%s; \", l}")"; done'"'" ;;
 pids)
     for a in $ALL 10.79.0.22 10.79.0.23; do

@@ -16,6 +16,7 @@ the machines follow by themselves even when the control node is reachable only t
 """
 import json
 import os
+import re
 import shlex
 import subprocess
 import time
@@ -763,11 +764,13 @@ def new_ca_print(fleet):
 def told(text):
     """What a machine's report says for a rotation: {agent, ca: [fingerprints] or None, wg: [keys its tunnels name] or
     None, next: [new keys announced to it] or None, server: its VPN server's key or None}. None: not said."""
-    out = {"agent": 0, "ca": None, "wg": None, "next": None, "server": None}
+    out = {"agent": 0, "ca": None, "wg": None, "next": None, "server": None, "held": []}
     for line in str(text or "").splitlines():
         parts = line.split()
         if len(parts) < 2 or parts[0] != "kiwi-engine":
             continue
+        if parts[1] == "held":          # what waits to restart in its maintenance window
+            out["held"] = parts[2:22]
         if parts[1] == "agent" and len(parts) > 2 and parts[2].isdigit():
             out["agent"] = int(parts[2])
         elif parts[1] in ("ca", "wg", "next"):
@@ -779,7 +782,7 @@ def told(text):
 
 def desk_told(text):
     """The same for a desktop's report (clientagent.FACTS: agent, ca, wg, next)."""
-    out = {"agent": 0, "ca": None, "wg": None, "next": None, "server": None}
+    out = {"agent": 0, "ca": None, "wg": None, "next": None, "server": None, "held": []}
     for line in str(text or "").splitlines():
         parts = line.split()
         if not parts:
@@ -834,8 +837,11 @@ def _agent_why(t, desktop):
     return ""
 
 
-def ca_waits(fleet, machines, desktops, skip=()):
-    """[(name, why)]: the machines and desktops that do not trust the new CA yet. Empty when no rotation is under way."""
+def ca_waits(fleet, machines, desktops, skip=(), parts=None):
+    """[(name, why)]: the machines and desktops that do not trust the new CA yet, and the machines whose apps still
+    wait to restart (held for the maintenance window): an app that reads the CA or the proxy's certificate only when it
+    starts (Vault, Paperless, Immich, the backup client, Kanidm) has the old one until then. `parts`: {machine:
+    {container: its app}} (the pieces' sums), to name them as every list does. Empty when no rotation is under way."""
     if not certs.under_way(ca_dir(fleet)):
         return []
     new = new_ca_print(fleet)
@@ -854,7 +860,19 @@ def ca_waits(fleet, machines, desktops, skip=()):
                 out.append((n, why))
             elif new not in (t["ca"] or []):
                 out.append((n, "does not trust the new CA yet"))
+            elif kind == "machine" and t["held"]:
+                out.append((n, _held_why(fleet, n, t["held"], (parts or {}).get(n) or {})))
     return out
+
+
+def _held_why(fleet, name, held, parts):
+    """"accounts restarts in its maintenance window, Sunday from 03:30": what still waits on a machine."""
+    from . import pieces
+    names = list(dict.fromkeys(str(parts.get(c) or re.sub(r"^k[mn]-", "", c)) for c in held))
+    h = fleet.hosts.get(name)
+    when = pieces.window_words(pieces.window_of(h.updates())) if h is not None else ""
+    return "%s restart%s in its maintenance window%s" % (", ".join(names), "s" if len(names) == 1 else "",
+                                                         ", " + when if when else "")
 
 
 def wireguard_waits(fleet, master, machines, desktops, skip=(), step="finish"):

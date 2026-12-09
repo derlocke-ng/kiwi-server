@@ -645,8 +645,9 @@ last, or under way and which machines wait); a click opens it, and a step under 
    machine gets a certificate from it at once, and the machines, desktops and
    controllers trust both with their next update. A device that has only the old
    CA certificate still reaches every machine meanwhile. The control node
-   finishes a day after every machine and desktop trusts the new CA (the row
-   says when; **Finish now** does it at once). Until then the row names who it
+   finishes a day after every machine and desktop trusts the new CA and the
+   apps that read it at their start have restarted, in their machine's
+   maintenance window (the row says when; **Finish now** does it at once). Until then the row names who it
    waits for, and finishing is refused: it would cut them off. **Undo** goes
    back to the old one. The kind of key is yours to choose; browsers take RSA
    and ECDSA, not Ed25519.

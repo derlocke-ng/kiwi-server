@@ -531,6 +531,15 @@ class TestWhoARotationWaitsFor(_Rotations):
         self.report("desk1", "agent 20", self.ca_line(self.new_ca, self.old_ca, desktop=True), desktop=True)
         self.assertEqual(self.waits(), {"off": "has not reported to the control node since it started"})
         self.assertEqual(self.waits(skip=("off",)), {})
+        # an app that reads the CA or the proxy's certificate only at its start, its restart held for the window: it
+        # still has the old one, so Finish waits for the window (or Now on its page)
+        self.report("deb2", "kiwi-engine agent 3", self.ca_line(self.new_ca, self.old_ca), "kiwi-engine held kn-accounts kn-signup")
+        self.assertEqual(self.waits(skip=("off",)), {"deb2": "accounts, signup restart in its maintenance window, Sunday from 03:30"})
+        m, d = rotate.agent_reports(self.f, self.reports, seen=["desk1"])
+        self.assertEqual(rotate.ca_waits(self.f, m, d, ("off",), parts={"deb2": {"kn-accounts": "accounts", "kn-signup": "accounts"}}),
+                         [("deb2", "accounts restarts in its maintenance window, Sunday from 03:30")])
+        self.assertNotEqual(self.cli("rotate", self.f.path, "ca", "--finish", "--skip", "off"), 0)
+        self.report("deb2", "kiwi-engine agent 3", self.ca_line(self.new_ca, self.old_ca))        # restarted (its window, or Now)
         # the command, as the control node runs it: the reports where its environment says
         rc = self.cli("rotate", self.f.path, "ca", "--finish")
         self.assertNotEqual(rc, 0)
@@ -663,6 +672,24 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         self.assertEqual(self.c.rotation_tick(), [])                    # not again within half an hour
         argv = self.c.argv("rotate-ca", [], "finish", "", why="by itself")
         self.assertEqual(argv[-5:], ["ca", "--finish", "--why", "by itself", "--tell"])
+
+    def test_held_restarts_hold_the_finish_back_until_they_ran(self):
+        from kiwiserver import pieces
+        self.all_have_the_new_ca()
+        self.report("deb2", "kiwi-engine agent 3", self.ca_line(self.new_ca), "kiwi-engine held kn-accounts kn-signup")
+        made = {"plain": b"p", "secret": b"s", "parts": {"kn-accounts": "accounts", "kn-signup": "accounts"}}
+        pieces.keep(self.c.pieces_dir, "deb2", made, "k" * 32, "x", self.now)
+        self.c.rotation_tick()
+        ca = self.c.rotation()["ca"]
+        self.assertEqual(ca["waits"], [{"name": "deb2", "why": "accounts restarts in its maintenance window, Sunday from 03:30"}])
+        self.assertIsNone(ca["finishes"])
+        with self.assertRaisesRegex(KiwiError, r"Finish waits for deb2 \(accounts restarts in its maintenance window"):
+            self.c.argv("rotate-ca", [], "finish", "")
+        self.now += 48 * 3600
+        self.assertEqual(self.c.rotation_tick(), [])                    # never while it waits
+        self.report("deb2", "kiwi-engine agent 3", self.ca_line(self.new_ca))        # restarted in its window
+        self.c.rotation_tick()
+        self.assertEqual(self.c.rotation()["ca"]["finishes"], self.now + 24 * 3600)
 
     def test_someone_falling_behind_starts_the_day_again_and_a_test_shortens_it(self):
         self.all_have_the_new_ca()

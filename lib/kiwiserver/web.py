@@ -184,6 +184,7 @@ a{color:var(--accent)}.muted{color:var(--muted);font-size:.92rem}.small{font-siz
 button,.btn{font:inherit;font-size:.92rem;padding:8px 14px;border-radius:6px;border:1px solid var(--line);background:var(--card);
 color:var(--fg);cursor:pointer;text-decoration:none;display:inline-block}button:hover,.btn:hover{border-color:var(--line2)}
 button.primary,.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--onaccent);font-weight:600}
+button:disabled{opacity:.45;cursor:not-allowed}
 form.inline{display:inline}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
 .tile{display:block;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;text-decoration:none;color:var(--fg)}
@@ -1591,11 +1592,12 @@ onsubmit="return confirm('Skip {{ n }}? It unlocks with the old Tang keys until 
 {%- elif rot.ca.last %}Last rotated {{ rot.ca.last[:10] }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
 <p class="muted small">A new CA beside the old one. Every machine gets a certificate from the new CA at once; machines, desktops and
 controllers trust both with their next update, and a device that has only the old CA certificate still reaches every machine.
-A day after every machine and desktop trusts the new CA, the control node finishes: from then on only the new CA is trusted.</p>
+A day after every machine and desktop trusts the new CA, and the apps that read it at their start have restarted in their
+maintenance window, the control node finishes: from then on only the new CA is trusted.</p>
 {% if rot.ca.under_way %}<p class="muted small">Before it finishes: phones and computers where the CA certificate was imported by hand,
 and linked networks, need the new one: <a href="/api/client/ca" download="kiwiCA.pem">kiwiCA.pem</a> (both CA certificates).</p>
 {% if rot.ca.waits %}<p class="small">Finish waits for: {% for w in rot.ca.waits %}<strong>{{ w.name }}</strong> ({{ w.why }}){{ ", " if not loop.last }}{% endfor %}.</p>
-<button class="primary" disabled title="Finish waits until every machine and desktop trusts the new CA">Finish now</button>
+<button class="primary" disabled title="Finish waits until every machine and desktop trusts the new CA and their apps have restarted">Finish now</button>
 {% else %}<p class="small">Finishes by itself on {{ rot.ca.finishes_words }}.</p>
 <form class="inline" method="post" action="/run" onsubmit="return confirm('Finish now? From now on only the new CA is trusted; a device with only the old CA certificate no longer reaches the machines.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-ca"><input type="hidden" name="at" value="finish"><button class="primary">Finish now</button></form>{% endif %}

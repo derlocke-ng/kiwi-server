@@ -21,7 +21,9 @@
   - **Finish waits for everyone.** Finishing is refused while a machine or desktop is behind: a machine agent older
     than agent 2, one that has not reported the new CA or the new key, a standby master not switched; the message
     and the row name them. The agents say what they have in their reports (machine agent 3, Kiwi Agent's agent 20:
-    the CA's fingerprints, the master keys their tunnels name, a master's own VPN server key). Once nothing waits,
+    the CA's fingerprints, the master keys their tunnels name, a master's own VPN server key). For the CA it also waits
+    for the restarts held for a machine's maintenance window: an app that reads the CA or the proxy's certificate only
+    at its start (Vault, Paperless, Immich, the backup client, Kanidm) has the old one until then. Once nothing waits,
     the control node finishes by itself after a day (an audit line and a notification); the row says when, beside
     **Finish now**. `--skip MACHINE` leaves one out on the command line.
   - **The switch comes in the master's maintenance window**: the control node switches once every machine and

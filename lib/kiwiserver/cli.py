@@ -6669,7 +6669,10 @@ def _rotation_waits(args, fleet, what, master=None):
         except (OSError, ValueError):
             seen = []
         machines, desktops = rotate.agent_reports(fleet, reports, seen if isinstance(seen, list) else [])
-        got = (rotate.ca_waits(fleet, machines, desktops) if what == "ca" else
+        # (the apps each machine's containers are of: the pieces' sums beside the reports, in the control node's memory)
+        parts = {n: (piecesmod.read_sums(os.path.join(os.path.dirname(reports), "pieces"), n) or {}).get("parts") or {}
+                 for n in machines}
+        got = (rotate.ca_waits(fleet, machines, desktops, parts=parts) if what == "ca" else
                rotate.wireguard_waits(fleet, master, machines, desktops, step="finish"))
     elif controlsync.remote_of(fleet_dir):
         rot = controlsync.rotation_api(fleet_dir)

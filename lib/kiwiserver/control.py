@@ -1312,7 +1312,8 @@ class Control:
             mem[key] = m
             return m["ready"] + self.finish_after if m["ready"] else None
         if rotatemod.certs.under_way(rotatemod.ca_dir(fleet)):
-            waits = rotatemod.ca_waits(fleet, machines, desktops)
+            parts = {n: (pieces.read_sums(self.pieces_dir, n) or {}).get("parts") or {} for n in machines}
+            waits = rotatemod.ca_waits(fleet, machines, desktops, parts=parts)
             out["ca"] = {"waits": [{"name": n, "why": w} for n, w in waits],
                          "finishes": ready("ca", (state.get("ca") or {}).get("begun") or "?", waits)}
             out["ca"]["finishes_words"] = when(out["ca"]["finishes"])

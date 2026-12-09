@@ -74,6 +74,9 @@ ACTIONS = {
     "erase": ("accounts", False),       # a person in every part that knows them (erase.py): at: the account's name, module: the parts chosen
     "netboot": ("netboot", True),       # a machine reinstalls itself over the network: hosts [it]; at: hours; module: restart|cancel|""
 }
+# actions whose machines are in an order that means something (from, to): never rearranged (the lab, 9 Dec 2026: a
+# move off the control node's own machine went the other way round)
+ORDERED = {"move", "move-gone", "switch", "keep-ready"}
 CHANGES = {"apply", "backup", "update", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "restore", "unlock", "window",
            "ring-off", "ring-on", "ring-window", "remove",
            "start-new", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
@@ -2091,7 +2094,8 @@ class Control:
             if not HOST.match(h):
                 raise KiwiError("not a machine's name: %r" % h)
         me = os.environ.get("KIWI_CONTROL_HOST")    # this node last: its own apply may restart this page
-        hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
+        if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
+            hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
         argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why)
         if action == "update" and not hosts:    # every machine: each one's History says so, and how it went for it
             hosts = argv[argv.index("--update") + 1:]

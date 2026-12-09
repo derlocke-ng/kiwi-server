@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Recovery has "A machine was stolen"** (recovery audit, 9 Dec 2026): what protects it by itself, and the steps:
+  automated unlocking off, its Tang servers' keys rotated, SSH keys and service secrets rotated (what it held while it
+  ran counts as known), a new machine under its name. "A controller was lost" now says that the backups' passwords and
+  the offsite key are not rotated yet.
+
 - **The offsite copy never loses a repository by itself** (kiwi-modules 0.162.0, backup-server 1.2.0; recovery
   audit, 9 Dec 2026): a backup server installed anew erased its offsite copy at 05:30 while `bring-back` brought it
   home. Now nothing is deleted at the other place while it holds a repository the store has not; a repository here

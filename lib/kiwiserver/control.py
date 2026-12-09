@@ -672,7 +672,8 @@ class Control:
                     raise util.NamedError("copy-key-wrong", "that recovery key does not open this network backup")
                 raise
             names = {fleet_name: "fleet.yaml", "federation.yaml": "federation.yaml"}     # what a node keeps
-            left = sorted(n for n in plain if n not in names)
+            state_name = os.path.join(os.path.dirname(fleet_name), ".kiwi-state.json").lstrip("/")
+            left = sorted(n for n in plain if n not in names and n != state_name)
             tmp = os.path.join(self.run, "restore-run")     # in RAM
             shutil.rmtree(tmp, ignore_errors=True)
             os.makedirs(tmp, mode=0o700)
@@ -696,6 +697,9 @@ class Control:
                     util.write_bytes(self._fleet_file(name[:-4]) + ".age", blob, 0o600)
                 shutil.copyfile(made.salt_file, self.salt_file)
                 os.chmod(self.salt_file, 0o600)
+                if state_name in plain:         # what was set up and applied (names and times): moves and Rebuild need it
+                    util.write_bytes(os.path.join(self.fleet_dir, ".kiwi-state.json"), plain[state_name], 0o600)
+                util.write_text(os.path.join(self.dir, self.RESTORED), json.dumps({"at": int(self.clock())}) + "\n", 0o600)
             finally:
                 if opened:                      # whatever went wrong: nothing of it stays open in RAM
                     shutil.rmtree(st.runtime(), ignore_errors=True)
@@ -1347,11 +1351,35 @@ class Control:
             util.write_text(os.path.join(self.dir, "rotation-steps.json"), json.dumps(mem) + "\n", 0o600)
         return out
 
+    COPY_EVERY = 86400              # a network backup at least this often, made by the control node itself
+    COPY_RETRY = 6 * 3600           # one that could not be made is tried again after this long
+
+    def copy_tick(self, now=None):
+        """A network backup once a day, to where the network keeps them (the "backup" job, as the page's button): a
+        Save that reaches the machines through their pieces makes none, and the newest copy is what a lost control
+        node comes back from (recovery audit, 9 Dec 2026). None when one is not due; else the job."""
+        from . import fleetstate
+        if self.locked() or os.environ.get("KIWI_NO_DAILY_COPY"):
+            return None
+        now = self.clock() if now is None else now
+        made = ((fleetstate.read(self.fleet_dir) or {}).get("copy") or {}).get("hosts") or {}
+        newest = max([int(t) for t in made.values() if isinstance(t, (int, float))] or [0])
+        if now - newest < self.COPY_EVERY or now - getattr(self, "_copy_tried", -1e12) < self.COPY_RETRY:
+            return None
+        self._copy_tried = now
+        try:
+            jid = self.start("backup", [], user="control")
+        except KiwiError as e:          # nowhere to keep it yet, or a job runs: said, tried again later
+            util.warn("control: the daily network backup: %s" % e)
+            return None
+        self.audit("control", "the daily network backup")
+        return jid
+
     def rotation_tick(self, now=None):
         """The steps of a rotation the control node takes by itself (rotation_steps), as jobs of the user "control": a
         master's new WireGuard key switched in its maintenance window, a rotation finished when its time came. Each at
         most every half hour (a step that failed is tried again). Returns the jobs started."""
-        if self.locked():
+        if self.locked() or self.restored() is not None:       # (a restored network: not before it is published)
             return []
         try:
             state = json.loads(util.read_text(os.path.join(self.fleet_dir, "secrets", "rotation.json")))
@@ -3422,10 +3450,34 @@ class Control:
     def pieces_dir(self):
         return os.path.join(self.run, "pieces")
 
+    RESTORED = "restored.json"      # a network restored from a network backup: nothing reaches the machines until published
+
+    def restored(self):
+        """{at}: the network was restored here from a network backup, and nothing of it has reached the machines yet
+        (their pieces are not made, the control node takes no rotation step), or None. A network backup can be older
+        than what the machines run: an app moved since would start again on its old machine, on the data left there
+        (recovery audit, 9 Dec 2026). A person looks, then publishes."""
+        try:
+            got = json.loads(util.read_text(os.path.join(self.dir, self.RESTORED)))
+        except (OSError, ValueError):
+            return None
+        return got if isinstance(got, dict) else {}
+
+    def publish_restored(self, user="admin"):
+        """The restored network reaches the machines: their pieces are made from it, as after any change."""
+        if self.restored() is None:
+            return False
+        os.remove(os.path.join(self.dir, self.RESTORED))
+        self.audit(user, "the restored network reaches the machines now (published)")
+        self._pieces_stamp = None
+        self.publish()
+        return True
+
     def publish(self, wait=False):
         """The pieces of every machine, made anew when the network changed since they were made: in the
-        background, one run at a time (`kiwi-server pieces`). `wait`: until they are made (tests)."""
-        if self.locked():
+        background, one run at a time (`kiwi-server pieces`). `wait`: until they are made (tests). Not while
+        a restored network waits to be published (restored)."""
+        if self.locked() or self.restored() is not None:
             return
 
         def run(block):
@@ -5098,6 +5150,10 @@ class Control:
                     self.rotation_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the rotations under way: %s" % e)
+                try:                            # the network backup it makes itself, once a day
+                    self.copy_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the daily network backup: %s" % e)
                 if now - last_status < self.status_minutes * 60 and self.went_silent():
                     # a machine's agent stopped reporting: the look, and what the fleet allows done
                     # about a machine that is gone, come now and not at the next ten minutes (the

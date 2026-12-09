@@ -13,6 +13,15 @@
   Before, such a machine only fetched its pieces, which do not carry those steps yet: a Tang server changed on the
   page was never bound, and the machine would wait for its LUKS password once the old one went (recovery audit,
   9 Dec 2026). Other changes still reach these machines through their pieces.
+- **A control node restored from a network backup waits before the machines follow** (recovery audit, 9 Dec
+  2026): a network backup can be older than what the machines run, and the machines followed it at once, so an
+  app moved since started again on its old machine, on the data left there. Now nothing reaches the machines (no
+  pieces, no rotation step) until **Publish the restored network** on Home's banner.
+- **Network backups carry the network's state** (what was set up and applied, names and times): after a restore,
+  a move and *This machine is lost* work again (before, every machine counted as "not set up yet" and `move --gone`
+  was impossible).
+- **The control node makes a network backup by itself once a day**: a change that reaches the machines through
+  their pieces made none, and the newest network backup is what a lost control node comes back from.
 - **Moves and switchovers go through the control node** (recovery audit, 9 Dec 2026): `move`, `move --gone` and
   `switchover` started on a controller whose network has a control node run there as a job, and Kiwi Server sends
   a move from a lost machine there too (it ran its own before). Done on a controller, the machines that keep

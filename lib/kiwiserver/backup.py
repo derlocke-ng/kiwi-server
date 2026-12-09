@@ -189,7 +189,10 @@ def copy_files(fleet):
     inside = os.path.realpath(st.link) + os.sep
     cfg = fleet.defaults.get("backup") or {}
     tls = fleet.defaults.get("tls") or {}
-    roots = [fleet.path, os.path.join(fleet.dir, federation.FILE), fleet.resolve_path(tls.get("ca_dir") or "secrets/ca")]
+    # (and the fleet's state: what was set up and applied, names and times; a control node restored from the copy
+    # needs it for moves and Rebuild, recovery audit, 9 Dec 2026)
+    roots = [fleet.path, os.path.join(fleet.dir, federation.FILE), fleet.resolve_path(tls.get("ca_dir") or "secrets/ca"),
+             os.path.join(fleet.dir, ".kiwi-state.json")]
     roots += [fleet.resolve_path(str(x)) for x in (cfg.get("extra") or [])]
     out, seen = [], {os.path.realpath(st.file), os.path.realpath(st.recipients)}
     for root in roots:

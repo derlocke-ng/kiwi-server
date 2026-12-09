@@ -117,7 +117,10 @@ def dot(state, big=False):
 
 def menu(entries, ctx, title):
     items = []
-    for e in entries:
+    for e in ui.menu_lines(entries):         # (a line between sections; Remove… last, apart: GNOME HIG)
+        if e is None:
+            items.append("<hr>")
+            continue
         a = ctx.act(e["do"], e["label"])
         if a is None:
             continue
@@ -128,6 +131,7 @@ def menu(entries, ctx, title):
         else:                           # (inside a form of setting rows its form goes after that one: posted())
             items.append(posted(a, asks(None if a.get("confirm") else e.get("ask"), a.get("confirm") or "", e["label"]),
                                 '<button class="mi" role="menuitem">%s</button>' % inner, ctx, "mf"))
+    items = ui.no_stray_lines(items, "<hr>")
     if not items:
         return ""
     return ('<details class="pm adw-menu" data-menu="row"><summary class="adw-btn flat circular" title="%s" aria-label="%s">%s</summary>'
@@ -164,8 +168,15 @@ def row(r, ctx):
         head = row(dict(r, expand=None, go=None, arrow=True), ctx)
         return '<details class="adw-exp"%s><summary>%s</summary><div class="adw-exp-in">%s</div></details>' % (
             (' id="%s"' % esc("-".join(r["mark"]))) if r.get("mark") else "", head, inside)
-    buttons = [control(b, ctx) for b in r.get("buttons") or []]
+    if r.get("off"):                        # an action that cannot work now: dimmed, its reason as its subtitle
+        return ('<div class="adw-row off" aria-disabled="true"><span class="adw-rt"><span class="title">%s</span>%s</span></div>' % (
+            esc(r["title"]), ('<span class="subtitle">%s</span>' % esc(r["sub"])) if r.get("sub") else ""))
     go = ctx.act(r["go"], r["title"]) if r.get("go") else None
+    if r.get("act") and go is not None and "post" in go:     # the row is the action's button (no button beside it)
+        return posted(go, asks(r.get("ask"), go.get("confirm") or "", r["title"]),
+                      '<button class="adw-row activatable adw-act"><span class="adw-rt"><span class="title">%s</span>%s</span></button>' % (
+                          esc(r["title"]), ('<span class="subtitle">%s</span>' % esc(r["sub"])) if r.get("sub") else ""), ctx, "adw-rowform")
+    buttons = [control(b, ctx) for b in r.get("buttons") or []]
     chevron = go is not None and r["go"].startswith("/") and not any(b["do"] == r["go"] for b in r.get("buttons") or [])
     tail = spark(r["spark"]) if r.get("spark") else ""
     tail += "".join(pill(t, k) for t, k in r.get("pills") or []) + (pill(r["tag"], "acc") if r.get("tag") else "")
@@ -174,6 +185,8 @@ def row(r, ctx):
     tail += "".join(buttons)
     if r.get("switch"):
         tail += switch(r["switch"], ctx, r["title"])
+    if r.get("info"):
+        tail += help_mark(r["info"])
     more = menu(r["menu"], ctx, "More for %s" % r["title"]) if r.get("menu") else ""
     tail += more or ('<span class="adw-gap"></span>' if r.get("gap") else "")
     if chevron:
@@ -276,7 +289,8 @@ def table(p, ctx):
             'name="q" value="%s" placeholder="%s" aria-label="Filter the machines"%s></form>%s%s</div>' % (
                 theme_icon("system-search-symbolic"), esc(f["q"]), esc(f["placeholder"]), " autofocus" if f["q"] else "", buttons, more))
     bar = p["bar"]
-    bar_html = ('<div class="adw-mbar"><span id="mn" class="dim" data-hint="%s">%s</span><span id="mbm">%s</span><span id="mbd" hidden>%s</span></div>' % (
+    # (GNOME HIG's selection mode, the UX review of 8 Dec 2026: the bar comes up at the foot when something is ticked)
+    bar_html = ('<div class="adw-mbar" hidden><span id="mn" class="dim" data-hint="%s">%s</span><span id="mbm">%s</span><span id="mbd" hidden>%s</span></div>' % (
         esc(bar["hint"]), esc(bar["hint"]),
         "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s" disabled%s>%s</button>' % (
             esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""),
@@ -328,9 +342,9 @@ def table(p, ctx):
                      '<div class="boxed-list adw-table">%s%s</div></details>' % (theme_icon("pan-end-symbolic", "ico sym arrow"), esc(g["title"]), g["n"],
                                                                                  state, head, "".join(rows)))
     empty = ('<p class="caption dim adw-empty">%s</p>' % esc(p["empty"])) if p["empty"] else ""
-    return ('<div class="adw-mtop"><div class="adw-counts">%s</div>%s%s</div>'
-            '<form id="mt" class="adw-col adw-mt %s" method="post" action="/run-many">%s%s</form>%s%s' % (
-                counts, line, bar_html, hide, ctx.tok, "".join(sites), empty, TABLE_JS))
+    return ('<div class="adw-mtop"><div class="adw-counts">%s</div>%s</div>'
+            '<form id="mt" class="adw-col adw-mt %s" method="post" action="/run-many">%s%s%s</form>%s%s' % (
+                counts, line, hide, ctx.tok, "".join(sites), bar_html, empty, TABLE_JS))
 
 
 def grid(p, ctx):
@@ -592,7 +606,8 @@ def sheet(p, ctx):
 TABLE_JS = """<script>function mtn(){var t=document.getElementById('mt');if(!t)return;var m=t.querySelectorAll('input[name=host]:checked').length,
 d=t.querySelectorAll('input[name=desk]:checked').length,n=document.getElementById('mn'),said=[m?m+(m==1?' machine':' machines'):'',d?d+(d==1?' desktop':' desktops'):''].filter(Boolean);
 n.textContent=said.length?said.join(' and ')+' ticked:':n.dataset.hint;n.className=said.length?'heading':'dim';
-document.querySelectorAll('#mbm button').forEach(function(b){b.disabled=!m});document.getElementById('mbd').hidden=!d}
+document.querySelectorAll('#mbm button').forEach(function(b){b.disabled=!m});document.getElementById('mbd').hidden=!d;
+var bar=document.querySelector('.adw-mbar');if(bar)bar.hidden=!(m||d)}
 function mtall(b){b.closest('.adw-table').querySelectorAll('input[name=host]:not([disabled]),input[name=desk]').forEach(function(x){x.checked=b.checked});mtn()}
 mtn()</script>"""
 
@@ -614,6 +629,9 @@ def draw(parts, ctx):
                 theme_icon(p["icon"], "ico sym big"), esc(p["title"]), esc(p["desc"]), ('<div>%s</div>' % buttons) if buttons else ""))
         elif p["kind"] == "sheet":
             out.append(sheet(p, ctx))
+        elif p["kind"] == "banner":          # AdwBanner: a machine's one state on top, with its one next step
+            out.append('<div class="adw-banner %s" role="status"><span>%s</span>%s</div>' % (
+                esc(p.get("level") or ""), esc(p["title"]), control(p["button"], ctx, "adw-btn") if p.get("button") else ""))
         elif p["kind"] == "group":
             out.append(group(p, ctx))
         elif p["kind"] == "form":
@@ -699,7 +717,16 @@ textarea{padding:6px 9px}
 .adw-value{text-align:right;max-width:60ch}.adw-value.sel{user-select:text}
 .adw-row>.ks-dot{margin:0 6px 0 4px}.adw-gap{display:inline-block;width:34px;flex:none}.adw-row.even{min-height:58px}
 .adw-hs{display:flex;align-items:center;gap:4px}.adw-hbtn .ico{width:16px;height:16px}.adw-hs form{display:inline-flex;margin:0}
-.adw-rowform{margin:0}.boxed-list>.adw-rowform+.adw-row,.boxed-list>.adw-row+.adw-rowform,.boxed-list>.adw-rowform+.adw-rowform{border-top:1px solid var(--adw-shade)}
+.adw-rowform{margin:0}
+button.adw-row.adw-act{width:100%;box-sizing:border-box;border:0;background:none;color:inherit;font:inherit;text-align:start;border-radius:0}
+.boxed-list>.adw-rowform:first-child button.adw-row{border-radius:12px 12px 0 0}.boxed-list>.adw-rowform:last-child button.adw-row{border-radius:0 0 12px 12px}
+.boxed-list>.adw-rowform:only-child button.adw-row{border-radius:12px}
+.adw-row.off{opacity:.55}
+.adw-banner{display:flex;align-items:center;gap:12px;padding:8px 12px 8px 18px;border-radius:12px;font-weight:700;
+background:color-mix(in srgb,var(--adw-accent-bg) 18%,transparent)}
+.adw-banner>span{flex:1;min-width:0}
+.adw-banner.bad{background:color-mix(in srgb,var(--adw-error-bg) 16%,transparent)}
+.adw-banner.warn{background:color-mix(in srgb,var(--adw-warning-bg) 20%,transparent)}.boxed-list>.adw-rowform+.adw-row,.boxed-list>.adw-row+.adw-rowform,.boxed-list>.adw-rowform+.adw-rowform{border-top:1px solid var(--adw-shade)}
 .adw-row.button-row{width:100%;box-sizing:border-box;min-height:54px;justify-content:center;font-weight:700;background:none;border-radius:12px;color:inherit;text-decoration:none}
 .adw-pwd{flex-wrap:wrap;padding-top:8px;padding-bottom:8px}.adw-pwd .rt{flex:1 1 100%}.adw-pwd .full{flex:1 1 100%;display:grid;gap:6px}
 .adw-pwd .ra{margin-left:auto}.adw-row.button-row:hover{background-color:color-mix(in srgb,currentColor 3%,transparent)}
@@ -744,7 +771,9 @@ a.adw-tile:hover{background-image:linear-gradient(color-mix(in srgb,currentColor
 .ks-count.on{background:color-mix(in srgb,currentColor 25%,transparent)}
 .adw-mline{display:flex;align-items:center;gap:8px}.adw-filter{flex:1;position:relative;margin:0}
 .adw-filter input{width:100%;box-sizing:border-box;padding-left:32px}.adw-filter .ico{position:absolute;left:9px;top:9px;opacity:.8}
-.adw-mbar{display:flex;align-items:center;gap:8px;min-height:34px}.adw-mbar #mn{flex:1}.adw-mbar>span{display:inline-flex;gap:8px}.adw-mbar>span[hidden]{display:none}
+.adw-mbar{display:flex;align-items:center;gap:8px;min-height:34px;position:sticky;bottom:0;z-index:3;padding:8px 12px;margin:0 -12px;
+background:var(--adw-bg);border-top:1px solid var(--adw-shade)}
+.adw-mbar[hidden]{display:none}.adw-mbar #mn{flex:1}.adw-mbar>span{display:inline-flex;gap:8px}.adw-mbar>span[hidden]{display:none}
 .adw-mbar button:disabled{opacity:.5;cursor:default}
 .adw-mt{gap:24px;margin:-14px 0 0}.adw-site>summary{gap:8px}.adw-site>.boxed-list{margin-top:8px}
 .adw-tr{display:grid;grid-template-columns:28px minmax(0,1fr) 112px 274px 96px 72px 72px;column-gap:14px;align-items:center;padding:7px 12px;min-height:41px}

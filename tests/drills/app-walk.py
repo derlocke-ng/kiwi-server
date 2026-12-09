@@ -418,7 +418,7 @@ def script(win):
             # in sight: Check now, Preview, Settings (and Apply when it waits); the rarer ones under ⋮, in the page's order
             if [r for r in rows if r not in ("Apply", "Install firmware updates")] != ["Check now", "Preview", "Settings"]:
                 raise RuntimeError("a machine's Actions are %s" % rows)
-            rarer = [n for k, n, _l in gui.areasmod.MACHINE_MENU if k != "mtu" or win.value_of(node, "role", "") == "node"]
+            rarer = [n for k, n, _l, _s in gui.areasmod.MACHINE_MENU if k != "mtu" or win.value_of(node, "role", "") == "node"]
             if menu[:len(rarer)] != rarer:
                 raise RuntimeError("a machine's ⋮ offers %s" % menu)
         win.fleet_info["changed"] = []

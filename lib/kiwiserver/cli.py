@@ -4936,6 +4936,9 @@ def cmd_control(args):
         sys.exit(1)                     # the stream ended: whoever reads it opens it again
     if args.action in ("order", "orders"):     # an order for a machine's agent (machineagent.py), through the control node
         if args.action == "orders":
+            if args.porcelain:          # (Kiwi Server's desktop page: its Jobs, as the control page reads them)
+                print(json.dumps(list(controlsync.orders_api(fleet_dir, args.link, key))))
+                return
             for o in controlsync.orders_api(fleet_dir, args.link, key):
                 print("%s  %-9s %-8s %-7s %-14s %s" % (time.strftime("%d %b %H:%M", time.localtime(o.get("at") or 0)), o.get("host"),
                                                        o.get("state"), o.get("what"), o.get("target"), o.get("said") or ""))

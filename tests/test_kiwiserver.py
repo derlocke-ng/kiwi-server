@@ -13178,7 +13178,7 @@ peers=4 3
         state, problems, _ = assessed(15 * 1048576)          # 23 days
         self.assertEqual(state, "warn")
         self.assertIn("fill /mnt/backups in about 23 days", problems[0]["text"])
-        self.assertIn("kiwi-server prune", problems[0]["text"])
+        self.assertIn("prune:{host}", [a.get("do") for a in problems[0]["actions"]])     # (Prune now… as its button)
         self.assertEqual(assessed(60 * 1048576)[0], "bad")   # 5 days
         _, _, notes = facts.assess(facts.parse(base + store))
         self.assertIn("backups here: none yet; 50 GB free", notes)
@@ -21789,7 +21789,7 @@ class TestFirstRunPage(StoreBase):
         there = self.ask("/machines", cookie=cookie)[1]                      # and under the machines, as a desktop
         # (its report names no router: it is at no site any machine stands at)
         self.assertRegex(there, r'<b>elsewhere</b> <span class="muted">\(1\)</span>')
-        self.assertRegex(there, r'<b>pentest-1</b></a></td>\s*<td><span class="badge[^"]*">(reporting|away)</span></td><td class="w2">Desktop</td>')
+        self.assertRegex(there, r'<b>pentest-1</b></a></td>\s*<td><span class="badge[^"]*">(Reporting|Away)</span></td><td class="w2">Desktop</td>')
         self.assertIn("Kali GNU/Linux Rolling", there)
         self.assertNotIn("<b>pentest-1</b>", self.ask("/machines?q=state:down", cookie=cookie)[1])     # a filter by state is about the machines
         # its own page, as a machine has one: Overview, Settings, History, and what is done with it
@@ -23280,7 +23280,7 @@ class TestRecovery(Base):
         oks = [c["ok"] for c in rep["checks"]]
         self.assertEqual(oks, sorted(oks, key=lambda o: {False: 0, None: 1, True: 2}[o]))      # gaps first
         self.assertIs(checks["copy"]["ok"], False)                  # never made
-        self.assertIn('"Download network backup" on the Backups page or in Kiwi Server', checks["copy"]["fix"])     # buttons, no command
+        self.assertEqual([d["do"] for d in checks["copy"]["do"]], ["backup-now", "backup-file"])     # buttons, no command
         self.assertIs(checks["data:quince"]["ok"], False)           # data, no backup
         self.assertIn("vault", checks["data:quince"]["text"])
         self.assertIs(checks["data:lychee"]["ok"], False)           # the ring keys are data too
@@ -23288,7 +23288,7 @@ class TestRecovery(Base):
         self.assertNotIn("data:sorbet", checks)                     # tor's state is made anew; the VPN state the fleet keeps
         self.assertIs(checks["keys"]["ok"], False)                  # no store, no recovery key
         self.assertIsNone(checks["recovery-key"]["ok"])
-        self.assertTrue(all(set(c) == {"id", "ok", "text", "fix"} for c in rep["checks"]))
+        self.assertTrue(all(set(c) == {"id", "ok", "text", "fix", "do"} for c in rep["checks"]))
 
     def test_the_copy_is_noted_where_and_when_backup_stored_it(self):
         f = self.network()
@@ -23347,7 +23347,7 @@ class TestRecovery(Base):
         _r, checks = self.report(f, looked(last=1, age=40 * 3600, held="", copies=[]), now=now)
         self.assertIs(checks["data:papaya"]["ok"], False)
         self.assertIn("40 hours old", checks["data:papaya"]["text"])
-        self.assertIn('"Back up now" on the Backups page', checks["data:papaya"]["fix"])
+        self.assertEqual(checks["data:papaya"]["do"], [{"label": "Back up now", "do": "backup-now:papaya"}])
         _r, checks = self.report(f, looked(last=0, age=None, held="", copies=[]), now=now)
         self.assertIs(checks["data:papaya"]["ok"], False)
         _r, checks = self.report(f, {"hosts": [{"host": "papaya", "ok": False, "facts": {}}]}, now=now)
@@ -23401,7 +23401,7 @@ class TestRecovery(Base):
             cli.change_state(f, lambda st: st["applied"].update(papaya=int(now - 20 * 86400)))
             _r, checks = self.report(f, looked(), now=now)
             self.assertIs(checks["restore:papaya"]["ok"], False)                 # applied 20 days ago, never tested: a gap
-            self.assertIn("Apply papaya", checks["restore:papaya"]["fix"])
+            self.assertEqual(checks["restore:papaya"]["do"], [{"label": "Apply", "do": "apply:papaya"}])
             _r, checks = self.report(f, looked(test("vault", True, 3 * 86400)), now=now)
             c = checks["restore:papaya"]
             self.assertIs(c["ok"], True, c["text"])
@@ -23424,7 +23424,7 @@ class TestRecovery(Base):
             self.assertIs(c["ok"], False)
             self.assertEqual(c["text"], "papaya: restore of cloud last tested 2 days ago, failed: its database dump is not whole. "
                                         "The last test of paste failed too.")
-            self.assertIn("Back up now", c["fix"])
+            self.assertIn("backup-now:papaya", [d["do"] for d in c["do"]])
             self.assertNotIn("kiwi-server", c["fix"] + c["text"])               # buttons, never a command
             _r, checks = self.report(f, looked(test("vault", True, 86400, read=True, dump=False)), now=now)
             self.assertIn("read without writing them", checks["restore:papaya"]["text"])
@@ -23434,7 +23434,7 @@ class TestRecovery(Base):
             # set, and the machine not applied since: its timer is not there yet
             _r, checks = self.report(f, looked(on=False), now=now)
             self.assertIsNone(checks["restore:papaya"]["ok"])
-            self.assertIn("Apply papaya", checks["restore:papaya"]["fix"])
+            self.assertEqual(checks["restore:papaya"]["do"], [{"label": "Apply", "do": "apply:papaya"}])
             # a part it could not test (no room for its database part): a question mark, not a gap
             _r, checks = self.report(f, looked(test("vault", True, 86400),
                                                test("vault", False, 3600, "no room in /var/tmp to restore its database part",
@@ -23458,7 +23458,7 @@ class TestRecovery(Base):
         _r, checks = self.report(f)
         self.assertIs(checks["unlock:papaya"]["ok"], False)
         self.assertIn("If lychee is lost, papaya waits for unlock", checks["unlock:papaya"]["text"])
-        self.assertIn("Until then: Unlock disk on its page", checks["unlock:papaya"]["fix"])
+        self.assertIn("run:unlock:papaya", [d["do"] for d in checks["unlock:papaya"]["do"]])
         node = {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
         f = self.network(quince={"network": {"address": "192.168.2.31/24"}, "role": "node",
                                  "node": dict(node, modules=["vpn-client", "reverse-proxy", "tang"], tang={"rings": {"attic": 7501}})},

@@ -8528,7 +8528,9 @@ class Window(Adw.ApplicationWindow):
         self.m_menus = (every, small)
         line.append(self.m_every)
         top.append(line)
-        self.m_bar = Gtk.Box(spacing=8)          # (always there: when it came and went, the rows jumped under the pointer)
+        # (GNOME HIG's selection mode, the UX review of 8 Dec 2026: the bar for the ticked ones comes up at the foot when
+        # something is ticked; at the foot, the rows do not jump under the pointer as they did when it came and went on top)
+        self.m_bar = Gtk.Box(spacing=8, hexpand=True)
         self.m_bar_label = Gtk.Label(xalign=0, wrap=True, hexpand=True)     # (wraps: its one line was the widest thing of the window)
         self.m_bar.append(self.m_bar_label)
         self.m_bar_buttons = []
@@ -8547,11 +8549,13 @@ class Window(Adw.ApplicationWindow):
             b.connect("clicked", lambda _b, w=what: self.desk_order(sorted(self.ticked_desks), w))
             self.m_bar.append(b)
             self.m_desk_buttons.append(b)
-        top.append(self.m_bar)
+        self.m_actionbar = Gtk.ActionBar(revealed=False)
+        self.m_actionbar.set_center_widget(Adw.Clamp(child=self.m_bar, maximum_size=1040, tightening_threshold=760, hexpand=True))
         self.m_body = Column()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         box.append(Adw.Clamp(child=top, maximum_size=1040, tightening_threshold=760))
         box.append(self.m_body.widget)
+        box.append(self.m_actionbar)
         return box
 
     def part_titles(self):
@@ -8804,6 +8808,8 @@ class Window(Adw.ApplicationWindow):
     def render_desktop(self, name):
         """A person's computer, as a machine is shown: who it is and how it is on top, then Overview,
         Settings and History, and its menu (Install media, Join code, Remove)."""
+        if not CLASSIC_UI:
+            return self.render_desktop_shared(name)
         block = self.clients_of().get(name)
         if block is None:                   # removed meanwhile
             return GLib.idle_add(lambda: (self.select_scope(":machines"), False)[1])
@@ -9032,6 +9038,111 @@ class Window(Adw.ApplicationWindow):
         self.desk_stack = stack             # (its ⋮'s Install settings opens Settings)
         stack.connect("notify::visible-child-name", lambda st, _p: setattr(self, "desk_tab", st.get_visible_child_name()))
         self.desk_bin.set_child(Gtk.ScrolledWindow(child=Adw.Clamp(child=page, maximum_size=900), hscrollbar_policy=Gtk.PolicyType.NEVER))
+
+    def render_desktop_shared(self, name):
+        """A desktop's page from kiwiserver.ui (desktop_place), as the control page draws it: who it is and its ⋮ on top,
+        then Overview, Settings (one form; Save writes the network's file) and Jobs (asked of the control node)."""
+        block = self.clients_of().get(name)
+        if block is None:                   # removed meanwhile
+            return GLib.idle_add(lambda: (self.select_scope(":machines"), False)[1])
+        report = (self.computer_reports or {}).get(name) if not self.locked() else None
+        f = (report or {}).get("facts") or {}
+        row = next(iter(machtable.desktops({name: block}, {name: report} if report else None,
+                                           "" if self.locked() else self.computer_why)), {})
+        machtable.where(self.table_machines(), [row])
+        conf = os.path.join(self.doc.dir, "secrets", "devices", name + ".conf")
+        v = {"name": name, "row": row, "report": report, "block": block, "rings": machtable.rings_of(self.doc.data),
+             "on_vpn": os.path.isfile(conf), "links": ", ".join(x.get("link") or "" for x in f.get("vpn") or [] if x.get("link")),
+             "added": machtable.added_mode(conf), "exit": machtable.desk_exit(f, machtable.masters_in_use(self.fleet_info)),
+             "install": machtable.install_of(block, str((self.doc.data.get("defaults") or {}).get("timezone") or "")),
+             "locked": self.locked(), "orders": None, "why": "Asking the control node…" if not self.locked() and self.doc.path
+             else "The secret store is closed: open it to ask the control node."}
+        place = uimod.desktop_place(v)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_bottom=18, margin_start=4, margin_end=4)
+        top = Gtk.Box(spacing=8)
+        hero = self.ui_hero(place["hero"])
+        hero.set_hexpand(True)
+        top.append(hero)
+        more = menu_button(lambda: self.ui_menu(place["menu"]), "More for %s" % name, css_classes=["flat"])
+        more.set_valign(Gtk.Align.START)
+        more.set_margin_top(18)
+        more.ks_for = "desktop-page"
+        top.append(more)
+        page.append(top)
+        stack = Adw.ViewStack(vexpand=True)
+        page.append(Adw.ViewSwitcher(stack=stack, policy=Adw.ViewSwitcherPolicy.WIDE, halign=Gtk.Align.CENTER))
+        page.append(stack)
+
+        def column(parts, fields=None):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, margin_top=12, margin_start=10, margin_end=10)
+            for w in self.ui_draw(parts, fields=fields):
+                box.append(w)
+            return box
+        stack.add_titled_with_icon(column(place["parts"]), "overview", "Overview", "computer-symbolic")
+        sheet = uimod.desktop_place(v, "settings")["parts"][0]
+        self.desk_fields = {}
+        sbox = column(sheet["parts"], self.desk_fields)
+        foot = Gtk.Box(spacing=12)
+        for b in sheet["buttons"]:
+            w = self.ui_button(b)
+            if w is not None:
+                w.add_css_class("pill")
+                foot.append(w)
+        foot.append(caption(sheet.get("note") or ""))
+        sbox.append(foot)
+        stack.add_titled_with_icon(sbox, "settings", "Settings", "emblem-system-symbolic")
+        jobs = Adw.Bin()
+        jobs.set_child(column(uimod.desktop_jobs(v)))
+        stack.add_titled_with_icon(jobs, "history", "Jobs", "document-open-recent-symbolic")
+        if not self.locked() and self.doc.path:
+            path, cli = self.doc.path, self.cli
+
+            def work():
+                rc, out, err = run_cli(cli, ["control", "orders", path, name, "--porcelain"], timeout=60)
+                try:
+                    orders = list(reversed(json.loads(out)))[:40] if rc == 0 else None
+                except ValueError:
+                    orders = None
+                why = (err.strip().replace("error: ", "").splitlines() or ["The control node did not answer."])[-1] if orders is None else ""
+
+                def show():
+                    if jobs.get_root() is not None:
+                        jobs.set_child(column(uimod.desktop_jobs(dict(v, orders=orders, why=why))))
+                    return False
+                GLib.idle_add(show)
+            threading.Thread(target=work, daemon=True).start()
+        stack.set_visible_child_name(self.desk_tab if self.desk_tab in ("overview", "settings", "history") else "overview")
+        self.desk_stack = stack             # (its ⋮'s Install settings opens Settings)
+        stack.connect("notify::visible-child-name", lambda st, _p: setattr(self, "desk_tab", st.get_visible_child_name()))
+        self.desk_bin.set_child(Gtk.ScrolledWindow(child=Adw.Clamp(child=page, maximum_size=1040, tightening_threshold=760),
+                                                   hscrollbar_policy=Gtk.PolicyType.NEVER))
+
+    def desk_save(self, name):
+        """A desktop's Settings as one form (kiwiserver.ui.desktop_changes, as the control page reads its form): what
+        changed into the network's file, checked; then the file is saved."""
+        typed = {k: get() for k, get in (getattr(self, "desk_fields", None) or {}).items()}
+        typed = {k: x for k, x in typed.items() if x is not None}
+        have = dict(self.clients_of())
+        block = have.get(name) or {}
+        inst = machtable.install_of(block, str((self.doc.data.get("defaults") or {}).get("timezone") or ""))
+        rings = machtable.rings_of(self.doc.data)
+        settings, install = uimod.desktop_changes(block, inst, typed, rings)
+        if not settings and not install:
+            return self.toast("Nothing changed")
+        try:
+            if settings:
+                block = machtable.desk_settings(block, network_rings=rings, **settings)
+            if install:
+                block = machtable.desk_install(block, **install)
+        except KiwiError as e:
+            return self.toast(str(e))
+        have[name] = block
+        self.doc.data["clients"] = have
+        self.doc.dirty = True
+        self.mark_dirty()
+        if self.save():
+            self.toast("Saved. Apply profile brings it to %s." % name)
+        GLib.idle_add(lambda: (self.render_desktop(name), False)[1])
 
     def desk_order(self, names, what):
         """An update or its profile for these desktops, through the control node, one after the other."""
@@ -9264,6 +9375,8 @@ class Window(Adw.ApplicationWindow):
         (self.m_bar_buttons[-1].add_css_class if pending else self.m_bar_buttons[-1].remove_css_class)("suggested-action")
         for b in getattr(self, "m_desk_buttons", []):
             b.set_visible(bool(d))
+        if getattr(self, "m_actionbar", None) is not None:
+            self.m_actionbar.set_revealed(bool(n or d))
 
     def preview_ticked(self):
         names = sorted(self.ticked)
@@ -10045,7 +10158,7 @@ class Window(Adw.ApplicationWindow):
                 return lambda: self.select_scope(FLEET)
             if bits[0] == "hosts" and len(bits) == 2:
                 if q.get("section"):
-                    return lambda: self.open_settings(bits[1], q["section"])
+                    return lambda: self.open_settings(bits[1], urllib.parse.unquote_plus(q["section"]))
                 return (lambda: self.open_tab(bits[1], q["tab"])) if q.get("tab") else (lambda: self.select_scope(bits[1]))
             if bits[0] == "machines" and len(bits) == 1:
                 def machines():
@@ -10055,9 +10168,12 @@ class Window(Adw.ApplicationWindow):
             if entry is not None and bits == ["devices"]:       # (a count of the table: its filter)
                 return lambda: entry.set_text(urllib.parse.unquote_plus(q.get("q", "")))
             if bits[0] == "desktops" and len(bits) == 2:
+                if q.get("tab"):
+                    return lambda: (self.show_computer(bits[1]), self.open_desk_tab(q["tab"]))
                 return lambda: self.show_computer(bits[1])
             if bits[0] == "settings" and len(bits) == 1:
-                return (lambda: self.open_settings("defaults", q["section"])) if q.get("section") else (lambda: self.select_scope("defaults"))
+                return ((lambda: self.open_settings("defaults", urllib.parse.unquote_plus(q["section"]))) if q.get("section")
+                        else (lambda: self.select_scope("defaults")))
             if len(bits) == 1 and any(k == bits[0] for k, _t, _p, _g in areasmod.keys()):
                 return lambda: self.select_scope(":" + bits[0])
             return None                     # a place only the control page has
@@ -10077,7 +10193,7 @@ class Window(Adw.ApplicationWindow):
         if verb == "machine":
             key = rest.split(":")[0]
             return dict((e[1], e[3]) for e in self.machine_menu() if e).get(
-                next((lb for k, lb, _l in areasmod.MACHINE_MENU if k == key), ""))
+                next((lb for k, lb, _l, _s in areasmod.MACHINE_MENU if k == key), ""))
         table = {
             "check": self.refresh, "preview": lambda: (self.select_scope(host), self.preview_host()),
             "apply": lambda: self.confirm_apply(host), "apply-at": lambda: self.apply_at_dialog(host),
@@ -10111,9 +10227,12 @@ class Window(Adw.ApplicationWindow):
             "device-tunnel": lambda: self.area_do("devices", lambda a: a.ask_change(host, a.everything(
                 os.path.join(self.doc.dir, "secrets", "devices", host + ".conf")))),
             "device-remove": lambda: self.area_do("devices", lambda a: a.ask_remove(host)),
-            "desk-order": lambda: self.area_do("devices", lambda a: a.order(host, rest.split(":")[0])),
-            "desk-code": lambda: self.area_do("devices", lambda a: a.join_command(host)),
-            "desk-remove": lambda: self.area_do("devices", lambda a: a.ask_remove_computer(host)),
+            "desk-order": lambda: self.desk_order([host], rest.split(":")[0]),
+            "desk-code": (lambda: self.desk_join()) if self.desk_now() == host else
+            (lambda: self.area_do("devices", lambda a: a.join_command(host))),
+            "desk-remove": (lambda: self.desk_remove()) if self.desk_now() == host else
+            (lambda: self.area_do("devices", lambda a: a.ask_remove_computer(host))),
+            "desk-media": lambda: self.desk_now() == host and self.desk_media(), "desk-save": lambda: self.desk_save(host),
             "lock": lambda: not self.locked() and self.toggle_store(),
             "doctor": lambda: self.get_application().activate_action("doctor", None),
             "about": lambda: self.get_application().activate_action("about", None),
@@ -10221,6 +10340,9 @@ class Window(Adw.ApplicationWindow):
             values = [str(o["value"]) for o in opts]
             w.set_selected(values.index(str(f["value"])) if str(f["value"]) in values else 0)
             fields[name] = lambda w=w, values=values: values[w.get_selected()] if values else ""
+        elif kind == "password":
+            w = Adw.PasswordEntryRow(use_markup=False, title="%s (%s)" % (r["title"], f["hint"]) if f.get("hint") else r["title"])
+            fields[name] = lambda w=w: w.get_text()
         else:
             w = Adw.EntryRow(use_markup=False, title="%s (%s)" % (r["title"], f["hint"]) if f.get("hint") else r["title"],
                              text=str(f["value"] or ""))
@@ -10238,9 +10360,29 @@ class Window(Adw.ApplicationWindow):
             setattr(w, "ks_" + mark[0], mark[1])
         return w
 
+    def ui_menu(self, menu):
+        """A ⋮'s entries for PopMenu: those this window has a way for, a line between sections (uimod.menu_lines)."""
+        out = [None if e is None else (None, e["label"], e.get("line") or "", self.ui_then(e["do"], e["label"], e.get("ask")))
+               for e in uimod.menu_lines(menu)]
+        return uimod.no_stray_lines([e for e in out if e is None or e[3] is not None])
+
     def ui_row(self, r):
         if r.get("field"):                  # a setting of a sheet
             return self.ui_field(r)
+        if r.get("off"):                    # an action that cannot work now: insensitive, its reason as its subtitle
+            row = Adw.ActionRow(use_markup=False, title=r["title"], subtitle=r.get("sub") or "", subtitle_lines=0, sensitive=False)
+            return row
+        if r.get("act"):                    # the row is the action's button (activatable, nothing beside it)
+            then = self.ui_then(r.get("go"), r["title"], r.get("ask"))
+            if then is None:
+                return None
+            row = Adw.ActionRow(use_markup=False, title=r["title"], subtitle=r.get("sub") or "", subtitle_lines=0, activatable=True)
+            row.connect("activated", lambda *_: then())
+            mark = r.get("mark") or (None, None)
+            if mark[0]:
+                setattr(row, "ks_" + mark[0], mark[1])
+            row.ks_act = r.get("go")
+            return row
         if r.get("button_row"):             # the whole row one button (AdwButtonRow)
             row = Adw.ButtonRow(title=r["title"])
             then = self.ui_action(r.get("go"), r["title"])
@@ -10296,9 +10438,9 @@ class Window(Adw.ApplicationWindow):
             setattr(row, "ks_" + mark[0], mark[1])
         if r.get("tag"):                    # ("this controller": a small tag, not words in the line)
             row.add_suffix(pill(r["tag"], "acc"))
-        entries = [(None, e["label"], e.get("line") or "", self.ui_then(e["do"], e["label"], e.get("ask")))
-                   for e in r.get("menu") or []]
-        entries = [e for e in entries if e[3] is not None]
+        if r.get("info"):
+            row.add_suffix(info_button(r["info"]))
+        entries = self.ui_menu(r.get("menu"))
         if entries:
             more = menu_button(lambda entries=entries: entries, "More for %s" % r["title"], css_classes=["flat"])
             more.ks_for = mark[1] if mark[0] == "for" else mark[0]
@@ -10375,6 +10517,18 @@ class Window(Adw.ApplicationWindow):
                 out.append(g)
             elif p["kind"] == "sheet":          # (its Save: the area's, in the window's bar for changes)
                 out += self.ui_draw(p["parts"], slots, entry, local)
+            elif p["kind"] == "banner":         # a machine's one state on top, with its one next step (AdwBanner)
+                b = p.get("button") or {}
+                then = self.ui_then(b.get("do"), b.get("label") or "", b.get("ask")) if b else None
+                banner = Adw.Banner(title=p["title"], revealed=True, use_markup=False,
+                                    button_label=b.get("label") if then is not None else None)
+                if then is not None:
+                    banner.connect("button-clicked", lambda *_a, t=then: t())
+                    if b.get("style") == "suggested":
+                        banner.set_button_style(Adw.BannerButtonStyle.SUGGESTED) if hasattr(Adw, "BannerButtonStyle") else None
+                banner.add_css_class({"bad": "error", "warn": "warning"}.get(p.get("level") or "", "accent"))
+                banner.ks_banner = p["title"]
+                out.append(banner)
             elif p["kind"] == "fold":
                 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, margin_top=14)
                 for w in self.ui_draw(p["parts"], slots, entry, local):
@@ -10528,9 +10682,7 @@ class Window(Adw.ApplicationWindow):
                             who.append(caption(r["sub"]))
                         cells.append((k, who))
                     elif k == "menu":
-                        entries = [(None, e["label"], e.get("line") or "", self.ui_then(e["do"], e["label"], e.get("ask")))
-                                   for e in r.get("menu") or []]
-                        entries = [e for e in entries if e[3] is not None]
+                        entries = self.ui_menu(r.get("menu"))
                         if entries:
                             more = menu_button(lambda entries=entries: entries, "More for %s" % r["name"], css_classes=["flat"])
                             more.ks_for = (r.get("mark") or ("", ""))[0]
@@ -11677,15 +11829,21 @@ class Window(Adw.ApplicationWindow):
                 "apply": lambda: self.confirm_apply(name),
                 "rebuild": lambda: RebuildDialog(self, name).present(self),
                 "remove": self.remove_host_dialog}
-        out = [(None, label, line if then[key] is not None else "It does not answer now", then[key])
-               for key, label, line in areasmod.MACHINE_MENU if then[key] is not False]
         act = lambda action: (lambda: self.activate_action(action, None))    # noqa: E731
-        out.append(None)
-        out.append((None, "Install media", "", ["Install media", (None, "Make its install media…", "", act("win.build-host")),
-                                                 (None, "Open the output folder", "", act("win.folder-host"))]))
-        out.append((None, "Inspect", "What kiwi-server makes of its settings",
-                    ["Inspect", (None, "Role script", "", act("win.script-host")), (None, "Compose file", "", act("win.stack-host")),
-                     (None, "Full status", "", act("win.status-host")), (None, "Render", "", act("win.render-host"))]))
+        # (sections with a line between, the last one Rebuild… and Remove…; Install media and Inspect before it)
+        made = [(3, (None, "Install media", "", ["Install media", (None, "Make its install media…", "", act("win.build-host")),
+                                                  (None, "Open the output folder", "", act("win.folder-host"))])),
+                (3, (None, "Inspect", "What kiwi-server makes of its settings",
+                     ["Inspect", (None, "Role script", "", act("win.script-host")), (None, "Compose file", "", act("win.stack-host")),
+                      (None, "Full status", "", act("win.status-host")), (None, "Render", "", act("win.render-host"))]))]
+        made += [(sec, (None, label, line if then[key] is not None else "It does not answer now", then[key]))
+                 for key, label, line, sec in areasmod.MACHINE_MENU if then[key] is not False]
+        out, last = [], None
+        for sec, entry in sorted(made, key=lambda x: x[0]):
+            if last is not None and sec != last:
+                out.append(None)
+            out.append(entry)
+            last = sec
         return out
 
     def add_machine_flow(self, *_a):

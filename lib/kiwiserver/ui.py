@@ -92,6 +92,31 @@ def go_row(title, sub, label, do, style=""):
     return row(title, sub, buttons=[button(label, do, style)], go=do)
 
 
+def menu_lines(entries):
+    """A menu's entries in their sections, None between two (each side draws a line): `section` (a number), and what
+    `apart` says (Remove…, Delete…) last, in a section of its own (GNOME HIG; the UX review of 8 Dec 2026)."""
+    keyed = [((e.get("section") or 0) if not e.get("apart") else 99, i, e) for i, e in enumerate(entries or [])]
+    out, last = [], None
+    for sec, _i, e in sorted(keyed, key=lambda x: (x[0], x[1])):
+        if last is not None and sec != last:
+            out.append(None)
+        out.append(e)
+        last = sec
+    return out
+
+
+def no_stray_lines(items, line=None):
+    """Lines between entries only: never at the top, at the end or two in a row (what a side leaves out may leave them)."""
+    out = []
+    for x in items:
+        if x == line and (not out or out[-1] == line):
+            continue
+        out.append(x)
+    while out and out[-1] == line:
+        out.pop()
+    return out
+
+
 def for_side(parts, side):
     """The parts and rows one side draws: without what is the other's (`where`), and without a group left empty."""
     out = []
@@ -154,17 +179,28 @@ def tags(modules, facts=None):
     return out
 
 
-def in_plain_words(text):
-    """What a problem line means and what to do, before the technical words."""
+def capital(text):
+    text = str(text or "")
+    return text[:1].upper() + text[1:]
+
+
+PLAIN = (("unreachable", "Unreachable. Is it powered on and online?"),
+         ("waiting for unlock", "Its disk is encrypted and waits to be unlocked after a reboot."),
+         ("waiting for a reboot", "It installed OS updates and reboots by itself in its maintenance window. Nothing to do."),
+         ("not running", "A container on it stopped. Apply usually brings it back."))
+ON_VPN = " Is this controller on your VPN?"         # (Kiwi Server's question only: the control page is on it)
+
+
+def in_plain_words(text, side=None):
+    """What a problem line means and what to do, before the technical words; the technical words only where they say
+    more than the key ("Unreachable." is not said twice). `side` "app": a controller asks whether it is on the VPN."""
     low = text.lower()
-    for key, plain in (
-            ("unreachable", "Unreachable. Is it powered on and online, and is this controller on your VPN?"),
-            ("waiting for unlock", "Its disk is encrypted and waits to be unlocked after a reboot."),
-            ("waiting for a reboot", "It installed OS updates and reboots by itself in its maintenance window. Nothing to do."),
-            ("not running", "A container on it stopped. Apply usually brings it back.")):
+    for key, plain in PLAIN:
         if key in low:
-            return "%s  (%s)" % (plain, text)
-    return text
+            plain += ON_VPN if key == "unreachable" and side == "app" else ""
+            rest = low.strip(" .()")
+            return plain if rest == key or rest == key.split(" ")[0] else "%s  (%s)" % (plain, text)
+    return capital(text)
 
 
 def chips(m, now=None):
@@ -188,27 +224,42 @@ def chips(m, now=None):
     return out
 
 
+ASKS = {"prune": ("Remove the old snapshots on {host}?", "It keeps what its retention policy says.", "Prune")}
+
+
+def problem_actions(host, p):
+    """A problem's buttons (facts.ACTIONS, one table for every side): what helps, done from the problem itself; bordered
+    buttons, apart from the chevron that opens the machine (the UX review of 8 Dec 2026: "Backups ›" read as one control)."""
+    buttons = []
+    for a in p.get("actions") or []:
+        if a.get("do"):
+            do = a["do"].format(host=host, target=p.get("target") or "")
+            ask = ASKS.get(do.split(":")[0])
+            buttons.append(button(a["label"], do, "", [x.format(host=host) for x in ask] if ask else None))
+        elif a.get("run") == "firmware":
+            buttons.append(button(a["label"] + "…", "firmware:%s" % host))
+        elif a.get("run"):
+            ask = ("Apply to %s now?" % host, "Apps that changed restart for a moment.", "Apply") if a["run"] == "apply" else None
+            buttons.append(button(a["label"], "run:%s:%s" % (a["run"], host), "", ask))
+        elif a.get("page") or a.get("app"):
+            buttons.append(button(a["label"], a.get("page") or "/" + a["app"]))
+    if p.get("level") == "warn" and p.get("key") in QUIETABLE:
+        buttons.append(button("Mute", "mute:%s:%s" % (host, p["key"]), "flat"))
+    return buttons
+
+
 def problem_rows(items, with_host):
-    """The problems as rows: a dot, what is wrong in plain words, what to do on a line of its own, its buttons."""
+    """The problems as rows: a dot, what is wrong in plain words, what to do on a line of its own, its buttons. An
+    unreachable machine's line asks on a controller whether it is on the VPN (Kiwi Server's alone: the control page is)."""
     rows = []
     for host, p in items:
-        text = in_plain_words(p.get("text") or "")
-        hint = p.get("hint") or ""
-        buttons = []
-        for a in p.get("actions") or []:            # facts.ACTIONS: one table with the page
-            if a.get("run") == "firmware":
-                buttons.append(button(a["label"] + "…", "firmware:%s" % host, "flat"))
-            elif a.get("run"):
-                ask = ("Apply to %s now?" % host, "Apps that changed restart for a moment.", "Apply") if a["run"] == "apply" else None
-                buttons.append(button(a["label"], "run:%s:%s" % (a["run"], host), "flat", ask))
-            elif a.get("page") or a.get("app"):
-                buttons.append(button(a["label"], a.get("page") or "/" + a["app"], "flat"))
-        if p.get("level") == "warn" and p.get("key") in QUIETABLE:
-            buttons.append(button("Mute", "mute:%s:%s" % (host, p["key"]), "flat"))
-        rows.append(row(host if with_host else text,
-                        "\n".join(x for x in ((text if with_host else ""), ("→ " + hint) if hint else "") if x),
-                        dot=p.get("level") or "warn", buttons=buttons, go="/hosts/%s" % host if with_host else None,
-                        lines=3))
+        raw, hint = p.get("text") or "", p.get("hint") or ""
+        for side in (("app", "page") if in_plain_words(raw, "app") != in_plain_words(raw, "page") else (None,)):
+            text = in_plain_words(raw, side)
+            rows.append(row(host if with_host else text,
+                            "\n".join(x for x in ((text if with_host else ""), ("→ " + hint) if hint else "") if x),
+                            dot=p.get("level") or "warn", buttons=problem_actions(host, p),
+                            go="/hosts/%s" % host if with_host else None, lines=3, where=side))
     return rows
 
 
@@ -409,7 +460,8 @@ def machine_place(net, name, tab="overview"):
             "story": "" if locked else story(m), "pending": "" if locked else m["pending"],
             "chips": [] if locked else chips(m)}
     place = {"key": "machine", "title": name, "sub": m["hostname"], "back": {"to": "/machines", "label": "Machines"},
-             "menu": [{"label": label, "line": line, "do": "machine:%s:%s" % (key, name)} for key, label, line in areas.MACHINE_MENU],
+             "menu": [{"label": label, "line": line, "do": "machine:%s:%s" % (key, name), "section": sec}
+                      for key, label, line, sec in areas.MACHINE_MENU],
              "hero": hero, "tab": tab,
              "tabs": [{"key": k, "title": t, "icon": i, "to": "/hosts/%s?tab=%s" % (name, k)} for k, t, i in TABS],
              "parts": machine_overview(m) if tab == "overview" else machine_services(m, net) if tab == "services" else
@@ -417,8 +469,29 @@ def machine_place(net, name, tab="overview"):
     return place
 
 
+def machine_banner(m, now=None):
+    """A machine's one state that wants something, on top of it with its one next step (the UX review of 8 Dec 2026:
+    "why is it red" ended in text): waiting for unlock (Unlock disk), unreachable (Wake where its LAN can wake it, else
+    Check now), with its last report."""
+    now, name = now or time.time(), m["name"]
+    if m["locked"]:
+        return {"kind": "banner", "title": "Waiting for unlock: its disk waits at boot for its LUKS password or its Tang servers",
+                "level": "warn", "button": button("Unlock disk", "run:unlock:%s" % name, "suggested")}
+    if m["answered"] and not m["ok"] and m["state"] not in ("asleep", "new"):
+        seen = " · last report %s ago" % short(now - m["last_seen"]) if m["last_seen"] else ""
+        if m["wol"]:
+            return {"kind": "banner", "title": "Unreachable%s. Powered off? Another machine of its LAN can wake it." % seen,
+                    "level": "bad", "button": button("Wake", "run:wake:%s" % name, "suggested")}
+        return {"kind": "banner", "title": "Unreachable%s. Is it powered on and online?" % seen, "level": "bad",
+                "button": button("Check now", "check:%s" % name, "suggested")}
+    return None
+
+
 def machine_overview(m):
     name, f, parts = m["name"], m["facts"], []
+    banner = machine_banner(m)
+    if banner:
+        parts.append(banner)
     if m["state"] == "new":
         parts.append({"kind": "slot", "name": "next-step", "title": "Next step"})
     if m["problems"]:
@@ -431,13 +504,7 @@ def machine_overview(m):
                                            buttons=[button("Apply over IP address…", "apply-at:%s" % name)])]))
     notes = [t for t in m["notes"] if not t.startswith(("backups here", "last backup"))]
     if notes:
-        parts.append(group("Details", [row(t) for t in notes]))
-    if m["locked"]:
-        parts.append(group("Disk", [row("Waiting for unlock", "Waiting at boot for its LUKS password or its Tang servers",
-                                        buttons=[button("Unlock disk", "run:unlock:%s" % name, "flat")])]))
-    elif m["answered"] and not m["ok"] and m["wol"]:
-        parts.append(group("Powered off?", [row("Wake it", "Another machine of its LAN sends it the wake-up signal (Wake-on-LAN)",
-                                                buttons=[button("Wake", "run:wake:%s" % name, "flat")])]))
+        parts.append(group("Details", [row(capital(t)) for t in notes]))
     if f:
         tiles = [{"value": short(f["uptime"]), "label": "uptime"}] if f.get("uptime") else []
         if f.get("load") and f.get("cpus"):
@@ -453,20 +520,22 @@ def machine_overview(m):
                           "level": "bad" if used > .95 else "warn" if used > .85 else None})
         if tiles:
             parts.append({"kind": "tiles", "tiles": tiles, "most": 4})
-    rows = [go_row("Check now", "A status check of the machine. Changes nothing.", "Check", "check:%s" % name),
-            go_row("Preview", "Shows what Apply would change. Changes nothing.", "Preview", "preview:%s" % name)]
+    # (each action once: the row is its button, the UX review of 8 Dec 2026; its Settings are its tab; Preview only where
+    # it can work)
+    rows = []
     if m["pending"]:
-        rows.append(dict(go_row("Apply", "%s; apps that changed restart for a moment." % m["pending"], "Apply", "apply:%s" % name,
-                                "suggested")))
-    rows.append(go_row("Settings", "What this machine does and how: its apps, its IP address, its OS updates.", "Settings",
-                       "/hosts/%s?tab=settings" % name))
+        rows.append(row(m["pending"], "Apply sets it up the way its settings say; apps that changed restart for a moment.",
+                        buttons=[button("Apply", "apply:%s" % name, "suggested")], lines=0))
+    rows.append(row("Check now", "A status check of the machine. Changes nothing.", go="check:%s" % name, act=True))
+    rows.append(row("Preview", "Shows what Apply would change. Changes nothing.", go="preview:%s" % name, act=True)
+                if m["ok"] or m["new"] else row("Preview", "It does not answer now: Preview asks the machine.", off=True))
     fw = m.get("firmware")
     if m["ok"] and fw:
-        rows.append(go_row("Install firmware updates", "fwupd, the firmware updater, offers %s. %s" % (fw["list"], fw["restart"]),
-                           "Install…", "firmware:%s" % name))
+        rows.append(row("Install firmware updates…", "fwupd, the firmware updater, offers %s. %s" % (fw["list"], fw["restart"]),
+                        go="firmware:%s" % name, act=True))
     parts.append(group("Actions", rows))
-    parts.append({"kind": "note", "text": "%s and %s: under ⋮ at the top." % (
-        ", ".join(label.rstrip("…") for _k, label, _l in areas.MACHINE_MENU[:-1]), areas.MACHINE_MENU[-1][1].rstrip("…"))})
+    menu = [label.rstrip("…") for _k, label, _l, _s in areas.MACHINE_MENU]
+    parts.append({"kind": "note", "text": "%s and %s: under ⋮ at the top." % (", ".join(menu[:-1]), menu[-1])})
     parts.append({"kind": "fold", "title": "Details: operating system, addresses, what is installed, runbook",
                   "parts": [{"kind": "slot", "name": "details"}]})
     return parts
@@ -723,7 +792,10 @@ def backups(net):
     parts = [group("Network backup", rows, info="The network's own settings and keys. A network backup and your recovery "
                                                 "key are the whole network: keep one somewhere else than on this machine. "
                                                 "Only the recovery key opens a network backup.")]
-    plain, waiting = [], net.get("locked")
+    # every machine in one list, its ⓘ once (the UX review of 8 Dec 2026: a group, an ⓘ and two buttons per machine):
+    # its last backup with Back up now beside it and Restore… under its ⋮ (the row opens it too); a rebuilt machine that
+    # waits and a backup server's repository below it; a machine nothing is backed up on opens its apps
+    rows, plain, waiting = [], [], net.get("locked")
     for m in net["machines"]:
         if m["standby_of"] or m["phase"] in machtable.FRESH:
             continue
@@ -733,13 +805,17 @@ def backups(net):
             if m["answered"] and "backup" not in m["modules"]:
                 plain.append(name)
             continue
-        parts.append(group(name, backup_rows(m), info=BACKUP_INFO, link="modules/backup/module.yaml"))
-    if plain:
-        parts.append(group("Not backed up", [row(n, "nothing on it is backed up", go="/hosts/%s?tab=settings" % n) for n in plain],
-                           info="Machines with your data should have the app backup, and another machine the app backup-server."))
-    if len(parts) == 1 and net["machines"] and not waiting:
-        parts.append({"kind": "note", "text": "No machine is backed up yet: a machine backs up when it has the app backup and another "
-                                              "one has the app backup-server."})
+        rows += backup_rows(m, listed=True)
+    rows += [row(n, "Not backed up: give it the app backup", dot="warn", go="/hosts/%s?tab=settings&section=parts" % n, gap=True)
+             for n in plain]
+    if rows:
+        parts.append(group("Machines", rows, info=BACKUP_INFO + " A machine with your data should have the app backup, and "
+                                                                "another machine the app backup-server.",
+                           link="modules/backup/module.yaml"))
+    elif net["machines"] and not waiting:
+        parts.append({"kind": "status", "icon": "drive-harddisk-symbolic", "title": "No machine is backed up yet",
+                      "desc": "A machine backs up when it has the app backup and another one has the app backup-server: "
+                              "switch them on in the machines' settings.", "buttons": [button("Machines", "/machines", "suggested")]})
     parts.append({"kind": "note", "text": "Restoring a file: open the service (Nextcloud, Immich…) and use its own trash or "
                                           "versions first. A lost machine: rebuild it; it fetches its data by itself."})
     return {"key": "backups", "title": "Backups", "sub": "", "parts": parts}
@@ -748,9 +824,9 @@ def backups(net):
 BACKUP_INFO = "Every night each app is backed up to the backup servers. Restore… lists the snapshots and brings an app back as it was then."
 
 
-def backup_rows(m):
+def backup_rows(m, listed=False):
     """A machine's backups: its last one and where its copies are, a rebuilt machine that waits, a backup server's
-    repository (Backups, and the machine's Backups tab)."""
+    repository (the machine's Backups tab; `listed`: a row of Backups' one list, the machine's name first)."""
     f, name = m["facts"], m["name"]
     b, store = f.get("backup"), f.get("backup_store")
     rows = []
@@ -758,10 +834,16 @@ def backup_rows(m):
         last = "%s ago" % duration(b["age"]) if b.get("last") and b.get("age") is not None else "never"
         copies = ", ".join("%s %s ago" % (c["server"].split(".")[1] if c["server"].startswith("backup.") else c["server"],
                                           duration(c["age"])) for c in b.get("copies") or [] if c.get("age") is not None)
-        rows.append(row("Last backup: %s" % last, copies, dot="bad" if last == "never" or (b.get("age") or 0) > 129600 else None,
-                        buttons=[button("Back up now", "backup-now:%s" % name), button("Restore…", "snapshots:%s" % name, "flat")]))
+        level = "bad" if last == "never" or (b.get("age") or 0) > 129600 else None
+        if listed:
+            rows.append(row(name, "Last backup: %s%s" % (last, " · " + copies if copies else ""), dot=level or "ok",
+                            buttons=[button("Back up now", "backup-now:%s" % name)], go="snapshots:%s" % name, mark=("backup", name),
+                            menu=[{"label": "Restore…", "line": "Its snapshots: an app back as it was then", "do": "snapshots:%s" % name}]))
+        else:
+            rows.append(row("Last backup: %s" % last, copies, dot=level,
+                            buttons=[button("Back up now", "backup-now:%s" % name), button("Restore…", "snapshots:%s" % name, "flat")]))
         if b.get("held"):
-            rows.append(row("Rebuilt: waiting", b["held"], lines=3, buttons=[
+            rows.append(row("%s: rebuilt, waiting" % name if listed else "Rebuilt: waiting", b["held"], lines=3, buttons=[
                 button("Restore all", "restore-all:%s" % name, "", ["Restore everything?", "Every app of %s comes back from "
                                                                                           "its newest snapshot." % name, "Restore"]),
                 button("Back up without restoring", "start-new:%s" % name, "", [
@@ -769,7 +851,7 @@ def backup_rows(m):
                                                   "pruned." % name, "Back up without restoring"])]))
     if store:
         repos = store.get("repos") or []
-        rows.append(row("Repository", "%s free on %s · %s" % (size_kib(store.get("free_kib") or 0), store.get("mount", ""), ", ".join(
+        rows.append(row("%s: repository" % name if listed else "Repository", "%s free on %s · %s" % (size_kib(store.get("free_kib") or 0), store.get("mount", ""), ", ".join(
                             "%s (%s snapshots)" % (r["client"], r["snapshots"]) if r.get("client") and r.get("snapshots") is not None
                             else str(r.get("client") or "?") for r in repos) or "no machine yet"), lines=0,
                         buttons=[button("Prune now", "prune:%s" % name, "", [
@@ -913,7 +995,9 @@ def recovery(rep, error="", now=None):
     rows = []
     for c in rep["checks"]:
         name, level = CHECK_ICONS.get(c["ok"], CHECK_ICONS[None])
-        rows.append(row(c["text"], c["fix"] if c["ok"] is not True and c.get("fix") else "", icon=[name, level, ""], lines=0))
+        # (what helps as its buttons, recovery's `do`: the UX review of 8 Dec 2026, a gap names no place to walk to)
+        rows.append(row(c["text"], c["fix"] if c["ok"] is not True and c.get("fix") else "", icon=[name, level, ""], lines=0,
+                        buttons=[button(d["label"], d["do"]) for d in c.get("do") or []] if c["ok"] is not True else []))
     desc = (("%d gap%s: each says what to do. " % (gaps, "" if gaps == 1 else "s")) if gaps else "No gaps found. ") \
         + "A question mark: it cannot be told from here." \
         + (" Last status check %s ago." % short(now - rep["looked"]) if rep.get("looked") else "")
@@ -1033,7 +1117,7 @@ def device_row(d):
                       "ask": ["Traffic through the VPN of %s: %s tunnel?" % (d["name"], change.capitalize()),
                               ("Everything, the Internet too, goes through the VPN." if change == "full"
                                else "Only the network goes through the VPN; its own Internet stays as it is.") + again, "Change"]},
-                     {"label": "Remove…", "line": "Off the VPN: its connection stops at once", "do": "device-remove:%s" % d["name"],
+                     {"label": "Remove…", "line": "Off the VPN: its connection stops at once", "do": "device-remove:%s" % d["name"], "apart": True,
                       "ask": ["Take %s off the VPN?" % d["name"], "Its connection stops working at once.", "Remove"]}]}
 
 
@@ -1068,7 +1152,7 @@ def desktop_row(d, masters=(), now=None):
              {"label": "Apply profile", "line": "The network's CA and its VPN connection, set up again",
               "do": "desk-order:profile:%s" % d["name"]}] if agent.isdigit() and int(agent) >= 2 else [])     # (an older agent takes no orders)
     menu += [{"label": "Enrolment code…", "line": "A new one-time code for Kiwi Agent on it", "do": "desk-code:%s" % d["name"]},
-             {"label": "Remove…", "line": "Its reports are refused, and it goes off the VPN", "do": "desk-remove:%s" % d["name"],
+             {"label": "Remove…", "line": "Its reports are refused, and it goes off the VPN", "do": "desk-remove:%s" % d["name"], "apart": True,
               "ask": ["Remove %s?" % d["name"], "The network refuses its reports from now on, and it is taken off the VPN.", "Remove"]}]
     return {"name": d["name"], "sub": " · ".join(x for x in ("managed desktop" if kind == "managed" else "", host) if x), "tags": [],
             "go": "/desktops/%s" % d["name"], "mark": ("desktop", d["name"]), "cells": cells, "menu": menu}
@@ -1130,6 +1214,201 @@ def devices(net, q="", now=None):
                                                   "services open from here. Split tunnel: only your network goes through it.",
                                                   "Connect…", "connect")], where="app"))
     return {"key": "devices", "title": "Devices", "sub": "", "parts": parts}
+
+
+# ---- a desktop ----
+DESK_TABS = (("overview", "Overview", "computer-symbolic"), ("settings", "Settings", "emblem-system-symbolic"),
+             ("history", "Jobs", "document-open-recent-symbolic"))
+KILLSWITCH_WORDS = {"full": "Full tunnel", "network": "Split tunnel", "off": "Off"}
+ORDER_WORDS = {"update": "OS update", "profile": "Apply profile"}
+ORDER_STATES = {"ok": "done", "failed": "failed", "gone": "not taken", "waiting": "waiting", "sent": "sent, not answered yet"}
+DESK_EXIT_INFO = ("Full tunnel: everything of it goes through the VPN, through the master its group uses as exit (the first "
+                  "master, unless the group names another), and through the other while that one is unreachable. Its "
+                  "machine agent moves it.")
+DESK_LUKS_INFO = "NBDE: its Tang servers unlock the disk at every boot by themselves. Where none answers, the disk asks for this password."
+
+
+def desk_line(f, report):
+    """A desktop's last report, as words: its disk, its OS updates, its machine agent."""
+    agent = str(f.get("agent") or "0")
+    takes = agent.isdigit() and int(agent) >= 2
+    u = f.get("updates")
+    return {"disk": ("encrypted" + (", bound to the network's Tang servers" if f.get("clevis") else ", LUKS password only"))
+            if f.get("crypt") else "not encrypted" if f.get("crypt") == 0 else "",
+            "updates": "one staged, applied at the next reboot" if u == "staged" else "none waiting" if u in ("none-staged", "0")
+            else "%s waiting" % u if u else "",
+            "agent": ("version %s" % agent + ("" if takes else " (takes no jobs: a new enrolment code renews it)")) if report else "",
+            "takes": takes}
+
+
+def desktop_place(v, tab="overview", now=None):
+    """A desktop as both sides show it (the page's /desktops/NAME, Kiwi Server's desktop page): who it is and how it is on
+    top, its ⋮ (Enrolment code…, Make install media…, Install settings; Remove… last), and its tabs: Overview (its last
+    report; Update OS and Apply profile), Settings (one form: managed, its kill switch, its Tang servers, how it is
+    installed; desktop_changes() reads it back for both sides) and Jobs (its orders of the last hours).
+    `v`: {name, row (machtable.desktops' row, its site worked out), report, block (the fleet file's), rings (the
+    network's Tang servers), on_vpn, links (the tunnels its report shows), added (its kill switch as it was added),
+    install (machtable.install_of), exit (the master it exits through now), locked, orders ([{what, at, state, said}] or
+    None: not asked), why (why not), luks (its LUKS password, where the network keeps it: the page's), media (its install
+    media, made on the control node: bytes; the page's)}."""
+    now = now or time.time()
+    name, row_, rep, block = v["name"], v.get("row") or {}, v.get("report"), v.get("block") or {}
+    f = (rep or {}).get("facts") or {}
+    locked = v.get("locked")
+    said = desk_line(f, rep)
+    managed = block.get("kind") == "managed"
+    level = row_.get("level") or "dim"
+    hero = {"dot": {"ok": "ok", "warn": "warn", "bad": "bad"}.get(level, "unknown"), "title": name,
+            "pill": ("secret store closed", "dim") if locked else (machtable.DESKTOP_WORDS.get(row_.get("state"), row_.get("state") or "–"), level),
+            "line": " · ".join(x for x in (row_.get("kind"), f.get("os"), "at " + str(row_.get("site") or machtable.ELSEWHERE),
+                                           row_.get("line")) if x),
+            "story": "", "pending": "", "chips": []}
+    place = {"key": "desktop", "title": name, "sub": (row_.get("kind") or "desktop").lower(), "back": {"to": "/machines", "label": "Machines"},
+             "hero": hero, "tab": tab,
+             "menu": [{"label": "Enrolment code…", "line": "A new one-time code for Kiwi Agent on it", "do": "desk-code:" + name},
+                      {"label": "Make install media…", "line": "An encrypted install that enrols it, about 1.3 GB", "do": "desk-media:" + name},
+                      {"label": "Install settings", "line": "What its install media install", "do": "/desktops/%s?tab=settings#install" % name},
+                      {"label": "Remove…", "line": "Its reports are refused, and it goes off the VPN", "do": "desk-remove:" + name, "apart": True,
+                       "ask": ["Remove %s?" % name, "The network refuses its reports from now on, and it is taken off the VPN.", "Remove"]}],
+             "tabs": [{"key": k, "title": t, "icon": i, "to": "/desktops/%s?tab=%s" % (name, k)} for k, t, i in DESK_TABS]}
+    # (the page's own line on top of each tab: what was just done, an enrolment code made)
+    place["parts"] = [{"kind": "slot", "name": "said", "where": "page"}] + (
+        desktop_settings(v) if tab == "settings" else desktop_jobs(v) if tab == "history" else desktop_overview(v, said, now))
+    return place
+
+
+def desktop_overview(v, said, now):
+    name, rep, row_ = v["name"], v.get("report"), v.get("row") or {}
+    f = (rep or {}).get("facts") or {}
+    parts = []
+    if v.get("media"):
+        parts.append(group("Install media", [
+            row("Its install media, %d MB" % round(v["media"] / 1048576), "Write them to a USB stick and start %s from it: it installs "
+                "its OS on an encrypted disk and is enrolled at its first start, within 14 days." % name, lines=0,
+                buttons=[button("Download", "/desktops/%s/media" % name, "suggested"),
+                         button("Delete", "desk-media-drop:" + name, ask=["Delete its install media here?", "Make install media… makes "
+                                                                                "them again.", "Delete"])])], where="page"))
+    if said["takes"]:
+        acts = [row("Update OS", "Its OS update, now: rpm-ostree or apt", go="desk-order:update:" + name, act=True),
+                row("Apply profile", "The network's CA and its VPN connection, set up again", go="desk-order:profile:" + name, act=True)]
+    else:
+        why = "Its machine agent is too old for this: a new enrolment code renews it" if rep else "When it reports to the control node"
+        acts = [row("Update OS", why, off=True), row("Apply profile", why, off=True)]
+    parts.append(group("Actions", acts))
+    rows = [row("State", (machtable.DESKTOP_WORDS.get(row_.get("state"), row_.get("state") or "–")) + (
+                " · last report %s ago" % short(now - rep["seen"]) if rep and rep.get("seen") else ""), property=True, lines=0),
+            row("Site", row_.get("site") or "–", property=True, lines=0),
+            row("Operating system", f.get("os") or "–", property=True, lines=0),
+            row("VM host", (rep or {}).get("box_of") or ("bare metal" if f.get("box") else "–"), property=True, lines=0),
+            row("VPN", ", ".join("%s %s" % (x.get("link"), x.get("address") or "") for x in f.get("vpn") or []).strip()
+                or ("none" if rep else "–"), property=True, lines=0)]
+    if v.get("exit"):
+        rows.append(row("Exit", "through %s" % v["exit"], property=True, lines=0, info=DESK_EXIT_INFO))
+    rows += [row("Disk", said["disk"] or "–", property=True, lines=0), row("OS updates", said["updates"] or "–", property=True, lines=0),
+             row("Machine agent", said["agent"] or "–", property=True, lines=0), row("Profile", f.get("profile") or "–", property=True, lines=0)]
+    parts.append(group("Status", rows, desc="From its last report to the control node" if rep else (row_.get("line") or "No report of it yet")))
+    if v.get("luks"):
+        parts.append(group("LUKS password", [row("Show", expand=[row(v["luks"], copy=True, lines=0)], mark=("luks", name))],
+                           info=DESK_LUKS_INFO, where="page"))
+    return parts
+
+
+def desktop_settings(v):
+    """A desktop's Settings, one form: This desktop (managed, its VPN), Kill switch, Disk (its Tang servers), Installation."""
+    name, block, inst = v["name"], v.get("block") or {}, v.get("install") or {}
+    managed = block.get("kind") == "managed"
+    rows = [field("Managed desktop", "managed", "switch", managed,
+                  sub="Its people log in with the network's accounts and are no admins on it"),
+            row("On the VPN", ("yes, as %s" % name) if v.get("on_vpn") else ("its report shows the tunnel %s" % v["links"])
+                if v.get("links") else "none", property=True, lines=0)]
+    inner = [group("This desktop", rows, desc="Save, then Apply profile brings it to the desktop.")]
+    if managed:
+        mode = block.get("killswitch_mode") or "full"
+        inner.append(group("Kill switch", [field("Mode", "mode", "choice", mode, options=[(k, KILLSWITCH_WORDS[k]) for k in ("full", "network", "off")])],
+                           desc="The network sets it; its people cannot change it"))
+    else:
+        added = KILLSWITCH_WORDS.get(v.get("added") or "network", v.get("added") or "").lower()
+        inner.append(group("Kill switch", [row("Its person picks it", "On the desktop: full tunnel, split tunnel or off. It started "
+                                                                     "with %s, as it was added." % added, lines=0)]))
+    un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
+    bound = [str(r) for r in un.get("rings") or []]
+    rings = list(v.get("rings") or [])
+    disk = [field("Tang server %s" % r, "ring." + r, "switch", r in bound) for r in rings] + ([field("", "rings_shown", "hidden", "1")] if rings else [])
+    inner.append(group("Disk", disk or [row("LUKS password only", "This network runs no Tang server", lines=0)],
+                       desc="Its Clevis binding (NBDE): bound to these Tang servers of the network; its LUKS password opens it at its "
+                            "console too" if rings else ""))
+    from . import clientiso
+    net = inst.get("network") if isinstance(inst.get("network"), dict) else {}
+    wifi = inst.get("wifi") or {}
+    inner.append(group("Installation", [
+        field("Operating system", "system", "choice", inst.get("system") or "", options=list(clientiso.LABELS)),
+        field("Keyboard layout", "keymap", "entry", inst.get("keymap") or "", hint="us, de, fr…",
+              info="At the install and at the LUKS password prompt."),
+        field("Time zone", "timezone", "entry", inst.get("timezone") or ""),
+        field("Language", "lang", "entry", inst.get("lang") or ""),
+        field("Install disk", "disk", "entry", inst.get("disk") or "all", hint="all: every disk is wiped; or one, like /dev/nvme0n1"),
+        field("Network-managed LUKS password", "disk_key", "switch", inst.get("disk_key") == "network",
+              sub="The Tang servers unlock the disk. Off: user-set, its person sets the LUKS password at the install"),
+        field("Static IP address", "address", "entry", net.get("address", ""), hint="empty: from DHCP"),
+        field("Default gateway", "gateway", "entry", net.get("gateway", "")),
+        field("DNS servers", "dns", "entry", ", ".join(net.get("dns") or []), hint="empty: from DHCP"),
+        field("Wi-Fi SSID", "ssid", "entry", wifi.get("ssid", ""), hint="empty: a cable"),
+        field("Wi-Fi password", "wifi_pw", "password", "", hint="kept: type to change it" if wifi.get("password") else ""),
+        field("Admin SSH key", "admin_key", "entry", inst.get("admin_key") or "", hint="logs in as kiwi",
+              info="An SSH public key that may log in as the local admin user kiwi. Empty: none.")],
+        desc="Its next install media are made with these.", key="install"))
+    return [sheet(inner, "desk-save:" + name, note="Only what you change is saved. Apply profile brings it to the desktop.")]
+
+
+def desktop_changes(block, inst, typed, network_rings=()):
+    """A desktop's Settings as sent (`typed`: {name: value}, a switch there only when on), back into what changed:
+    ({managed, mode, rings} for machtable.desk_settings, {…} for machtable.desk_install); what did not change is not in them."""
+    block, inst = block or {}, inst or {}
+    managed = "managed" in typed
+    settings = {}
+    if managed != (block.get("kind") == "managed"):
+        settings["managed"] = managed
+    if managed and "mode" in typed and str(typed["mode"]) != (block.get("killswitch_mode") or "full"):
+        settings["mode"] = str(typed["mode"])
+    if "rings_shown" in typed:
+        un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
+        rings = [r for r in network_rings if "ring." + r in typed]
+        if sorted(rings) != sorted(str(r) for r in un.get("rings") or []):
+            settings["rings"] = rings
+    install = {}
+    for key in ("system", "keymap", "timezone", "lang", "disk", "admin_key"):
+        if key in typed and str(typed[key]).strip() != str(inst.get(key) or ("all" if key == "disk" else "")):
+            install[key] = str(typed[key]).strip()
+    if "system" in typed:               # (the form was sent whole: a switch off is not in it)
+        key = "network" if "disk_key" in typed else "own"
+        if key != inst.get("disk_key"):
+            install["disk_key"] = key
+        net = inst.get("network") if isinstance(inst.get("network"), dict) else {}
+        address, gateway, dns = (str(typed.get(k) or "").strip() for k in ("address", "gateway", "dns"))
+        if (address, gateway, dns) != (net.get("address", ""), net.get("gateway", ""), ", ".join(net.get("dns") or [])):
+            install["network"] = {"address": address, "gateway": gateway, "dns": dns} if address else "dhcp"
+        wifi = inst.get("wifi") or {}
+        ssid, pw = str(typed.get("ssid") or "").strip(), str(typed.get("wifi_pw") or "")
+        if ssid != wifi.get("ssid", "") or pw:
+            install["wifi"] = {"ssid": ssid, "password": pw or (wifi.get("password", "") if ssid == wifi.get("ssid") else "")} if ssid else {}
+    return settings, install
+
+
+def desktop_jobs(v):
+    """A desktop's orders of the last hours, newest first: what, when, what came of it."""
+    orders = v.get("orders")
+    if orders is None:
+        return [{"kind": "status", "icon": "document-open-recent-symbolic", "title": "Not known",
+                 "desc": v.get("why") or "The control node did not answer."}]
+    rows = [row(ORDER_WORDS.get(o.get("what"), o.get("what") or "?"),
+                " · ".join(x for x in (time.strftime("%d %b %H:%M", time.localtime(int(o.get("at") or 0))),
+                                       ORDER_STATES.get(o.get("state"), o.get("state") or ""), o.get("said") or "") if x),
+                lines=0, pills=[("failed", "bad")] if o.get("state") == "failed" else [])
+            for o in orders]
+    if not rows:
+        return [{"kind": "status", "icon": "document-open-recent-symbolic", "title": "No jobs yet",
+                 "desc": "Update OS and Apply profile, on its Overview, send it one. What came of each shows here."}]
+    return [group("Jobs", rows, desc="Its OS updates and profiles of the last hours, newest first")]
 
 
 # ---- Help ----
@@ -1271,7 +1550,7 @@ def module_sources(sources, checked=False, said="", bad=False, error=""):
         pills = ([("could not ask", "dim")] if new.get("error") else [("%s is out" % new["tag"], "warn")] if newer
                  else [("the newest", "dim")] if checked and x.get("url") else [])
         menu = ([{"label": "Repository", "line": x["url"].split("//", 1)[-1], "do": x["url"]}] if x.get("url") else [])
-        menu.append({"label": "Remove…", "line": "Its modules can then no longer be used", "do": "source-remove:%s" % x["name"],
+        menu.append({"label": "Remove…", "line": "Its modules can then no longer be used", "do": "source-remove:%s" % x["name"], "apart": True,
                      "ask": ["Remove %s?" % x["name"], "Its modules can then no longer be used. A machine that uses them needs "
                                                       "them taken off first.", "Remove"]})
         rows.append(row(x["name"], "%s · %s" % (version, ("its modules: " + ", ".join(x["modules"])) if x.get("modules")
@@ -1662,8 +1941,8 @@ def accounts(v, now=None):
                         pills=[(x, "dim") for x in rights], expand=inside, mark=("account", p["name"]),
                         buttons=[button("Reset link", "account-link:" + p["name"])],
                         menu=[{"label": "Erase everywhere…", "line": "Their data in every app that knows them, then the account",
-                               "do": "account-erase:" + p["name"]},
-                              {"label": "Delete…", "line": "The account only: their files stay in the apps", "do": "account-delete:" + p["name"],
+                               "do": "account-erase:" + p["name"], "apart": True},
+                              {"label": "Delete…", "line": "The account only: their files stay in the apps", "do": "account-delete:" + p["name"], "apart": True,
                                "ask": ["Delete the account %s?" % p["name"], "Its person can no longer log in anywhere. Their files in "
                                        "Nextcloud or Forgejo stay.", "Delete"]}]))
     parts.append(group("Accounts", rows or [row("No accounts yet")]))

@@ -80,7 +80,7 @@ def product_name(name, title=""):
 # machines: what they are, whether they are on, their system. What is done with one is under Devices.
 DESKTOP_STATE = {"on": ("on", "ok"), "away": ("away", "dim"), "never": ("not joined", "dim")}     # API values: the Kiwi app reads them
 # what the page and the Kiwi Server app show for them (the word list of 8 Dec 2026)
-DESKTOP_WORDS = {"on": "reporting", "away": "away", "not joined": "not enrolled"}
+DESKTOP_WORDS = {"on": "Reporting", "away": "Away", "not joined": "Not enrolled"}
 ELSEWHERE = "elsewhere"     # a place no machine of the network stands at (a laptop on the road)
 
 

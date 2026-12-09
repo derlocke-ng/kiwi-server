@@ -28,13 +28,14 @@ ADD = (("device", "Smartphone or PC", "Its VPN, a desktop, or a controller", "ph
        ("controller", "Controller", "A computer or phone that manages this network", "screen"))
 ADD_APP = "To which machine?"           # the App entry's own list: the machines, each to its apps in its Settings
 # a machine's rarer actions, under its ⋮; in sight stay Check now, Preview, Settings, and Apply when something waits:
-# (key, name, one line)
-MACHINE_MENU = (("reboot", "Reboot…", "Gone for a few minutes, then back by itself"),
-                ("poweroff", "Power off…", "It stays off until someone powers it on"),
-                ("mtu", "Measure the MTU", "How big a packet gets through its tunnel. Changes nothing"),
-                ("apply", "Apply again…", "Sets it up again the way the settings say"),
-                ("rebuild", "Rebuild…", "For a machine that is lost or was replaced"),
-                ("remove", "Remove…", "It leaves the network for good"))
+# (key, name, one line, section). A line between sections (GNOME HIG: what destroys stands last, in a section of its
+# own; the UX review of 8 Dec 2026); Kiwi Server's Install media and Inspect come before the last one.
+MACHINE_MENU = (("reboot", "Reboot…", "Gone for a few minutes, then back by itself", 1),
+                ("poweroff", "Power off…", "It stays off until someone powers it on", 1),
+                ("apply", "Apply again…", "Sets it up again the way the settings say", 2),
+                ("mtu", "Measure the MTU", "How big a packet gets through its VPN tunnel. Changes nothing", 2),
+                ("rebuild", "Rebuild…", "For a machine that is lost or was replaced", 4),
+                ("remove", "Remove…", "It leaves the network for good", 4))
 # what the list of controllers (Controllers, on the page and in Kiwi Server) says each one is: the keys that are not a
 # controller of their own, the first controller, and the others by what they joined as
 CONTROLLER_WORDS = {"control": "the control node: your password", "recovery": "your recovery key, on paper",

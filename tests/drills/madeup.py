@@ -135,7 +135,8 @@ def phone_code(name, group=""):
     from kiwiserver import addone, qr
     config = ("[Interface]\nPrivateKey = made-up\nAddress = 10.9.2.9/32\nDNS = 10.9.0.1\n\n[Peer]\nPublicKey = made-up\n"
               "AllowedIPs = 10.9.0.0/16\nEndpoint = sorbet.example:51820\n")
-    link = addone.phone_link("https://control.papaya.example", "madeupinvitecode0000.1a2b3c4d", name, group, config)
+    code = "madeupinvitecode0000.1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"           # its CA's mark: 32 hex digits
+    link = addone.phone_link("https://control.papaya.example", code, name, group, config)
     return {"kind": "phone", "name": name, "link": link, "qr": qr.svg(link), "until": time.time() + 900, "vpn": True}
 
 
@@ -143,7 +144,7 @@ def invite():
     """What `kiwi-server control invite FLEET --porcelain` would say: a made-up invite link and its picture."""
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
     from kiwiserver import qr
-    link = "https://control.papaya.example/#join=madeupinvitecode0001.1a2b3c4d"
+    link = "https://control.papaya.example/#join=madeupinvitecode0001.1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"
     return {"link": link, "qr": qr.svg(link)}
 
 

@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- **Reinstall over the network from Kiwi and the page** (the API; the button follows): `GET
+  /api/machines/{name}/netboot` says where a machine's reinstall is at (none, waiting, held, fetched, failed, with
+  the reason) and whether one can be asked for, with `kiwi-server netboot`'s reason when not; `POST` starts it
+  (`restart`, `hours`), `DELETE` cancels it, each a netboot job in the audit log under the controller. `/api/machines`
+  carries `netboot` while one is under way. The CLI and the API check the same (`netboot.check`); a machine that
+  runs the netboot app itself is refused with that reason, and `--cancel` no longer needs the netboot app to still
+  run where it was asked. A machine's History names these jobs ("Started a reinstall over the network",
+  "Cancelled a reinstall over the network").
+- **Jobs carry `module`** in `GET /api/jobs`, `GET /api/jobs/{job}` and `/api/activity`: what the job is about where
+  its action needs one (a reinstall over the network: `cancel` when it cancels one), so Kiwi tells the two apart.
+
+## 2.339.1 — invites bind the network's CA by 128 bits; no stale restarts after an apply
+
+- **Controller invites bind the network's CA by 128 bits** (security fix): an invite ended with 8 hex digits of
+  the SHA-256 of the network's CA (32 bits). Whoever answers in the control node's place on the Wi-Fi where a
+  controller joins (its router, its DNS) could make a CA that matches them in minutes on a GPU, and so take the
+  invite's code and join the network as a controller with it. An invite now ends with 32 hex digits, and Join as
+  controller compares all of them. **An invite made before this update (8 digits) is refused** with "from an
+  older kiwi-server": invites that are out when the control node is updated cannot be used, make new ones. The
+  fingerprint the status page, `ca_mark` in `/api/registry` and Linked networks show is 32 digits as well. A
+  desktop's join code and link (Kiwi Agent) proved the CA in full already. Kiwi (Android) takes 32-digit invites
+  as it is; it needs its own update to refuse 8-digit ones, and to read the longer `ca_mark` (a Kiwi from before
+  compares 8 digits of its own with it and calls the network not trusted). `docs/design/phone-vpn.md` names a
+  limit of Auto-connect: a hostile router that relays port 443 to a reachable endpoint of the network passes the
+  site check.
 - **A desktop's page and a machine's Audit log tab on the model** too: `ui.desktop_place` (its hero, ⋮ with Remove…
   last, Overview with Update OS and Apply profile, Settings as one form read back by `ui.desktop_changes` on both sides,
   Jobs from `kiwi-server control orders --porcelain`); a machine's Audit log tab on the page is the Audit log's place.

@@ -1333,12 +1333,12 @@ class Control:
     def new_invite(self, base_url, user="admin", meta=None):
         """A link for one computer, good for fifteen minutes: the control node's address and a
         code after the #, which a browser never sends anywhere. The code's last part names the
-        CA, so the computer knows it talks to this fleet before it sends anything. Several can be
-        out at once (a phone's and a laptop's); `meta`: what the invite was made for (a phone's
-        name, its group, its one-time place on the VPN: phone_code)."""
+        CA (32 hex digits, util.CA_MARK_DIGITS), so the computer knows it talks to this fleet before it
+        sends anything. Several can be out at once (a phone's and a laptop's); `meta`: what the invite
+        was made for (a phone's name, its group, its one-time place on the VPN: phone_code)."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        fp = hashlib.sha256(self.ca_pem().encode()).hexdigest()[:8]
+        fp = hashlib.sha256(self.ca_pem().encode()).hexdigest()[:util.CA_MARK_DIGITS]
         raw = "".join(pysecrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(20))
         code = "%s.%s" % (raw, fp)
         now = self.clock()
@@ -1840,9 +1840,13 @@ class Control:
         jid = time.strftime("%Y%m%d-%H%M%S-") + pysecrets.token_hex(3)
         meta = {"id": jid, "action": action, "hosts": list(hosts), "user": user,
                 "state": "waiting", "started": None, "ended": None, "rc": None}
+        if action == "netboot":         # reinstall (restart: now) or cancel: what its state and History say
+            meta["module"] = module.strip()
         self._write(meta)
         if action in CHANGES:
             more = {k: v for k, v in (("part", module.strip()), ("from", at.strip())) if v and action == "restore"}
+            if action == "netboot" and module.strip():
+                more = {"netboot": module.strip()}
             if action == "service":
                 more = {"part": "%s: %s" % (module.strip(), at.strip())}
             if action in ("move", "move-gone", "switch"):
@@ -1944,7 +1948,8 @@ class Control:
                         self.audit(meta["user"], meta["action"], hosts=names, job=meta["id"], result=res)
             else:
                 self.audit(meta["user"], meta["action"], hosts=meta["hosts"], job=meta["id"], result=meta["state"],
-                           **(self._erase_said(meta) if meta["action"] == "erase" else {}))
+                           **(self._erase_said(meta) if meta["action"] == "erase" else {}),
+                           **({"netboot": meta["module"]} if meta["action"] == "netboot" and meta.get("module") else {}))
         try:
             self.fleet_info(fresh=True)         # an apply changes what the next step is
         except (OSError, ValueError):
@@ -2016,8 +2021,10 @@ class Control:
             except KiwiError as e:
                 ok, why = False, "its CA could not be read: %s" % e
             pem = str(p.get("ca") or "") if ok else ""
-            out[name] = {"offered": ok, "why": why, "pem": pem,
-                         "mark": hashlib.sha256(pem.encode()).hexdigest()[:8] if pem else ""}
+            # its fingerprint as an invite of that network ends with (32 hex digits, 8 from older releases): for people
+            # to compare. Not what the CA is trusted by (it came over the link itself), so a reader that compares it
+            # may take an older node's 8; only an invite's mark must be long (util.CA_MARK_DIGITS)
+            out[name] = {"offered": ok, "why": why, "pem": pem, "mark": util.ca_mark(pem)}
         return out
 
     def federation_card(self):
@@ -3667,6 +3674,109 @@ class Control:
         self.audit("control", text, host=host, hosts=sorted({h for h in (rec.get("name"), node) if h and h != "?"}))
         if what in ("lost", "gone", "failed"):
             util.warn("control: " + text)
+        if host != "?":
+            self._netboot_note(host, what, rec, node)
+
+    @property
+    def _netboot_said_path(self):
+        """On disk: the control node's last word of each machine's reinstall (netboot.said_entry), no secret."""
+        return os.path.join(self.dir, "netboot-said.json")
+
+    def _netboot_said_now(self):
+        try:
+            data = json.loads(util.read_text(self._netboot_said_path))
+        except (OSError, ValueError):
+            return {}
+        return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+
+    def _netboot_note(self, host, what, rec, node):
+        from . import netboot as netbootmod
+        with self._netboot_lock:
+            said = self._netboot_said_now()
+            said[host] = netbootmod.said_entry(what, rec, node, self.clock)
+            old = self.clock() - 2 * netbootmod.HOURS * 3600
+            said = {k: v for k, v in said.items() if float(v.get("t") or 0) >= old}     # a day after its time: gone
+            util.write_text(self._netboot_said_path, json.dumps(said, sort_keys=True) + "\n", 0o600)
+
+    def netboot_states(self, jobs=None):
+        """{machine: {state, until, node, mac, why, at, job}}: the machines whose reinstall over the network is under
+        way or just ended (netboot.states); the others: none. Cheap: no fleet file is read, nothing asked."""
+        from . import netboot as netbootmod
+
+        def job_said(jid):          # the job's reason: its log's last line (the CLI's error)
+            lines = [x.strip() for x in self.log(jid)[0].splitlines() if x.strip()]
+            return lines[-1].replace("error: ", "", 1)[:300] if lines else ""
+        try:
+            jobs = self.jobs(40) if jobs is None else jobs
+        except (OSError, ValueError):
+            jobs = []
+        return netbootmod.states(netbootmod.booked(self.netboot_book, self.clock), self._netboot_said_now(), jobs,
+                                 self.clock, job_said)
+
+    def netboot_state(self, name):
+        """A machine's reinstall over the network, for its page and Kiwi (GET /api/machines/NAME/netboot): what
+        netboot_states says (state none when nothing) and whether a reinstall can be asked for as things are: `can`,
+        `cant_why` (the CLI's reason: no netboot node at its site, a netboot node whose disk is not encrypted and bound
+        to Tang servers, no MAC address known, the machine is the netboot node itself ...). `node` and `mac`: the
+        ones a reinstall would use, while nothing is under way. NamedError no-such-machine; KiwiError: the store is
+        closed."""
+        from . import config, facts, netboot as netbootmod
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        if not HOST.match(name or ""):
+            raise util.NamedError("no-such-machine", "not a machine's name: %r" % name)
+        info = self.fleet_info() or {}
+        mods = {h.get("name"): list(h.get("modules") or []) for h in info.get("hosts") or []}
+        try:
+            fleet = config.Fleet.load(self.fleet_path)
+        except (KiwiError, OSError, ValueError) as e:
+            raise KiwiError("the fleet file could not be read: %s" % e)
+        host = fleet.hosts.get(name)
+        if host is None or name not in mods:
+            raise util.NamedError("no-such-machine", "there is no machine called %s" % name)
+        row = dict(self.netboot_states().get(name) or {"state": "none", "until": None, "node": None, "mac": None,
+                                                         "why": None, "at": None, "job": None})
+
+        def said(node):             # what the netboot node said of its disk and swap in its last report
+            try:
+                seen = facts.parse(util.read_text(os.path.join(self.reports_dir, node.name + ".txt")))
+            except (OSError, ValueError):
+                seen = {}
+            return seen.get("encryption") or "", seen.get("swap") or ""
+        cant = None
+        if name == os.environ.get("KIWI_CONTROL_HOST"):
+            cant = ("%s runs this control node: reinstalling it would wipe the network data it keeps while the job runs "
+                    "on it" % name)
+        else:
+            try:
+                node, mac = netbootmod.check(fleet, host, lambda h: mods.get(h.name) or [], said=said)
+                row.update(node=row["node"] or node.name, mac=row["mac"] or mac)
+            except KiwiError as e:
+                cant = str(e)
+        return dict(row, can=cant is None, cant_why=cant)
+
+    def netboot_request(self, name, user, restart=False, hours=None):
+        """Reinstall it over the network, as the CLI does with a control node: a netboot job (its installer made here,
+        fetched by its netboot node). The job's id. KiwiError with the reason it cannot (NamedError
+        cannot-netboot: as things are)."""
+        from . import netboot as netbootmod
+        hours = netbootmod.hours_of(netbootmod.HOURS if hours is None else hours)
+        st = self.netboot_state(name)
+        if not st["can"]:
+            raise util.NamedError("cannot-netboot", st["cant_why"])
+        busy = next((j for j in self.jobs(40) if j.get("action") == "netboot" and j.get("hosts") == [name]
+                     and j.get("state") in ("waiting", "running") and netbootmod.job_what(j) == "reinstall"), None)
+        if busy:
+            raise util.NamedError("cannot-netboot", "%s: its installer is being made already (job %s)" % (name, busy["id"]))
+        return self.start("netboot", [name], user=user, at="%g" % hours, module="restart" if restart else "")
+
+    def netboot_cancel(self, name, user):
+        """It waits for no reinstall: a netboot job with cancel (the netboot node drops its installer with its next
+        report, a BootNext is taken back). The job's id; NamedError nothing-waits when nothing waits."""
+        st = self.netboot_state(name)
+        if st["state"] not in ("waiting", "held", "failed"):
+            raise util.NamedError("nothing-waits", "%s waits for no reinstall" % name)
+        return self.start("netboot", [name], user=user, module="cancel")
 
     def netboot_sweep(self):
         """Past their time, or lost by a restart of this control node: said in the audit log, gone from here."""

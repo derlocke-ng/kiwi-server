@@ -471,7 +471,9 @@ kiwi-server netboot fleet.yaml papaya --yes --restart
   boot from the network (BootNext), so its disk stays first in its boot order; `--restart` restarts it at once.
   Afterwards it starts from its disk, and the first apply brings its role, as after install media.
 - `kiwi-server netboot fleet.yaml` lists what waits on each netboot node and what happened lately;
-  `--cancel` takes a machine off again. The control node's audit log says when the netboot node holds an
+  `--cancel` takes a machine off again. With a control node, Kiwi and the control page ask the same of it through
+  `/api/machines/NAME/netboot` ([control.md](control.md)): whether a reinstall can be asked for and why not,
+  where it is at, and the job that starts or cancels it. The control node's audit log says when the netboot node holds an
   installer, when the machine fetched it, and when one was lost (a restart of the control node before the netboot
   node fetched it): then start it again.
 

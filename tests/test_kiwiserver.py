@@ -5269,6 +5269,28 @@ class TestSetup(Base):
         self.assertEqual(image(True, "mango"), ["kiwi-server-control:2"])     # its own update: the newest of the major tag
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
+    def test_a_move_to_the_control_nodes_machine_waits_for_its_own_apply(self):
+        """The lab (9 Dec 2026): moving an app to the control node's own machine restored its data before that machine
+        had finished applying itself (detached), found no app there and put everything back. The move waits for it."""
+        said = iter(["active", "active", "inactive"])
+        with mock.patch.object(remote, "run", lambda tgt, script, **kw: next(said).encode()):
+            self.assertTrue(cli.wait_self_apply("core@ctl", limit=60, step=1, sleep=lambda s: None))
+        with mock.patch.object(remote, "run", lambda tgt, script, **kw: b"active"):
+            self.assertFalse(cli.wait_self_apply("core@ctl", limit=3, step=1, sleep=lambda s: None))
+        self.assertIn('dst_name == os.environ.get("KIWI_CONTROL_HOST") and not wait_self_apply(d_tgt)',
+                      util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "cli.py")))
+        # and off it: a move's machines stay in their order (from, to); an apply's put the control node's last
+        c = controlmod.Control(os.path.join(self.tmp, "fleet.yaml"), kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, "ram"))
+        seen = []
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "ctl"}), mock.patch.object(controlmod.Control, "locked", lambda c: False), \
+                mock.patch.object(c, "argv", lambda action, hosts, *a, **kw: seen.append((action, list(hosts))) or ["true"]):
+            for action, hosts in (("move", ["ctl", "deb2"]), ("apply", ["ctl", "deb2"])):
+                try:
+                    c.start(action, hosts, module="paste")
+                except Exception:       # noqa: BLE001 -- only the order it asked for is looked at
+                    pass
+        self.assertEqual(seen[:2], [("move", ["ctl", "deb2"]), ("apply", ["deb2", "ctl"])])
+
     def test_a_move_on_a_copy_with_a_control_node_is_done_there(self):
         """Recovery audit (9 Dec 2026), G4: a move or a switchover started on a controller whose network has a control
         node goes there as a job (the node keeps what it changes; machines that keep themselves current follow its
@@ -23122,6 +23144,15 @@ class TestRecovery(Base):
         got = cli.backup_clients_of(f.hosts[server])
         self.assertIn(f.hosts[other].hostname, got)
         self.assertEqual(cli._backup_clients(f.hosts[server]), got)       # the bookkeeping sees it too
+        # and it has its password there, the one its backup app uses (the lab, 9 Dec 2026: named, no password, 401)
+        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+        b = r.script(f.hosts[server])[1]
+        lines = dict(line.split(":", 1) for line in b.files["kn-backup-server/users/htpasswd"][0].splitlines())
+        self.assertEqual(sorted(lines), got)
+        client = r.script(f.hosts[other])[1]
+        env = dict(x.split("=", 1) for x in client.files["kiwi/backup/restic.env"][0].splitlines() if "=" in x)
+        from kiwimodules.resolver import _htpasswd_sha
+        self.assertEqual(lines[f.hosts[other].hostname], _htpasswd_sha(env["RESTIC_REST_PASSWORD"]))
 
     def test_the_local_ai_is_reached_from_the_lan_and_the_vpn_only(self):
         """ai.listen (docs/design/ai.md): kiwi-server fills in the machine's home network and the mesh."""

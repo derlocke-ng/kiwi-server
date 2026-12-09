@@ -151,7 +151,11 @@ def cert_key(cache, name):
 def install(fleet, h, tgt):
     """A host certificate for the machine and its sshd trusting the fleet's user certificates."""
     hostkey = remote.run(tgt, "cat /etc/ssh/ssh_host_ed25519_key.pub").decode().strip()
-    cert = sign(fleet, hostkey, "%s host" % h.hostname, [h.name] + _addresses(h), HOST_DAYS, host=True)
+    reports = os.environ.get("KIWI_AGENT_REPORTS") or ""
+    if reports:     # on the control node: the one its pieces carry (else each apply and the pieces swapped two certificates)
+        cert = host_cert(fleet, h, " ".join(hostkey.split()[:2]), os.path.join(os.path.dirname(reports), "pieces", "ssh-certs.json"))
+    else:
+        cert = sign(fleet, hostkey, "%s host" % h.hostname, [h.name] + _addresses(h), HOST_DAYS, host=True)
     conf = DROP_IN_TEXT
     script = (
         "set -e\n"

@@ -31,8 +31,12 @@
     config the network keeps names it. A machine agent or desktop agent whose tunnel to that master stays silent for
     150 s takes the other key itself. Devices with only a WireGuard app need their new WireGuard config; the
     command and the control page name them.
-  - The control page, Controllers, Lost controller: rows for the CA certificate and the masters' WireGuard keys.
-    Not in Kiwi Server yet.
+  - **Rotate keys** in Kiwi Server and on the control page, from one definition (`ui.rotate_keys`): SSH keys,
+    service secrets, Tang keys, the CA certificate (*Rotate…* keeps its kind of key, ⋮ for the others; *Finish now*,
+    ⋮ *Undo…*) and the masters' WireGuard keys (*Announce new key…*, *Switch now…*, *Finish now…*, ⋮ *Cancel…* and
+    *Back to the old key…*), each with who it waits for. Kiwi Server's is a dialog (`rotate NETWORK --porcelain`:
+    the control node's word, else the network's folder); Controllers' *Rotate keys* row also shows a CA or WireGuard
+    rotation under way.
   - **Finish waits for everyone.** Finishing is refused while a machine or desktop is behind: a machine agent older
     than agent 2, one that has not reported the new CA or the new key, a standby master not switched; the message
     and the row name them. The agents say what they have in their reports (machine agent 3, Kiwi Agent's agent 20:

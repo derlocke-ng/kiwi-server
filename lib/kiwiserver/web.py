@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from . import addflow, addone
 from . import areas as areasmod
 from .areas import ICONS, NAV
-from . import ui as uimod, uihtml
+from . import rotate as rotatemod, ui as uimod, uihtml
 from . import VERSION, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
 from . import store as storemod, titles as titlesmod
 from .control import ACTIONS, HOST, MODULE, Control
@@ -6955,6 +6955,7 @@ def make_app(control: Control):
             rot = control.rotation()        # (the machines a rotation still waits for: Controllers shows it only then)
             net["rotation_waits"] = sorted(set(rot["pending"]) | set(rot["seed_pending"])
                                            | {n for r in rot["rings"] for n in r["pending"]})
+            net["rotation_under_way"] = rotatemod.under_way_words(control.fleet_dir)
         return net, ms, st, info
 
     def page_act(net, here="/"):
@@ -6986,6 +6987,9 @@ def make_app(control: Control):
             run = lambda action, h=host, **more: {"post": "/run", "fields": dict({"action": action, "host": h}, **more)}  # noqa: E731
             if verb == "run":
                 return run(rest.split(":")[0])
+            if verb == "rotate":            # Rotate keys' steps (kiwiserver.ui.rotate_job): /run as the page's buttons
+                j = uimod.rotate_job(rest)
+                return {"post": "/run", "fields": j["fields"]} if j else None
             if verb == "machine":
                 key = rest.split(":")[0]
                 if key in ("rebuild", "remove"):
@@ -7023,7 +7027,7 @@ def make_app(control: Control):
                 "backup-file": {"href": "/backups/network.tar"}, "restore-all": {"href": "/backups/%s" % host},
                 "start-new": run("start-new"), "prune": run("prune"),
                 "revoke-invite": {"post": "/controllers/withdraw", "fields": {"name": rest}}, "rekey": {"href": "/controllers/move"},
-                "delete-old-store": {"post": "/controllers/delete-old"}, "lost": {"href": "/controllers/lost"},
+                "delete-old-store": {"post": "/controllers/delete-old"}, "lost": {"href": "/controllers/lost"}, "page-password": {"post": "/controllers/password"},
                 "rebuild": {"href": "/hosts/%s#rebuild" % host},
                 "device-qr": {"post": "/devices/show", "fields": {"name": host}},
                 "source-add": {"post": "/modules/add"}, "sources-check": {"href": "/modules?check=1"},
@@ -7323,7 +7327,12 @@ def make_app(control: Control):
         as a page."""
         if not user(request):
             return login_page()
-        return page("ctl-lost.html", request, "/controllers", rot=control.rotation())
+        if classic(request):
+            return page("ctl-lost.html", request, "/controllers", rot=control.rotation())
+        net, _ms, _st, _info = page_net()
+        place = uimod.rotate_keys(net, control.rotation())
+        body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/controllers/lost"))
+        return page("ui.html", request, "/controllers", adw=True, place=place, body=body)
 
     @app.get("/find")
     def find(request: Request, q: str = "", at: str = ""):

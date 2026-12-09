@@ -6715,6 +6715,12 @@ def cmd_rotate(args):
             rolesmod.resolve_settings(roles[h.role], h, ms)
         except (KiwiError, KeyError):
             pass
+    if not args.action and getattr(args, "porcelain", False):
+        # Rotate keys as JSON (Kiwi Server's dialog, kiwiserver.ui.rotate_keys): the control node's word with who each
+        # step waits for, else what this network's folder says
+        fleet_dir = os.path.dirname(os.path.abspath(args.fleet))
+        print(json.dumps(controlsync.rotation_api(fleet_dir) if controlsync.remote_of(fleet_dir) else rotate.overview(fleet)))
+        return
     if not args.action:
         ways = [n for n, _k in store.Store.for_fleet(args.fleet).ways()] if store.Store.for_fleet(args.fleet).exists() else []
         for what, state, how in rotate.plan(fleet, ways, ms):

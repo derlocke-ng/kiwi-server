@@ -1,6 +1,7 @@
 """One definition of a place (lib/kiwiserver/ui.py), drawn by Kiwi Server and by the control page (uihtml.py): the
 places from the made-up network say what Kiwi Server says, every `do` has a way on each side or is the other side's,
 and the page draws them (KIWI_UI=shared) with the same groups, rows and buttons."""
+import json
 import os
 import re
 import sys
@@ -216,6 +217,23 @@ def made_up_desktop(name="annas-laptop", **more):
                  "orders": [{"what": "update", "at": 1, "state": "ok", "said": ""}], "luks": "abcd", "media": 0}, **more)
 
 
+def made_up_rotation(under_way=False):
+    """Rotate keys' state as the control node says it (Control.rotation): nothing under way, or a bit of everything."""
+    if not under_way:
+        return {"pending": [], "last": "2026-11-20T10:00:00", "seed_pending": [], "seed_last": None,
+                "rings": [{"name": "lime-tang", "pending": [], "under_way": False, "last": None}],
+                "ca": {"under_way": False, "begun": None, "kind": "rsa4096", "last": None},
+                "wireguard": [{"name": "crumble", "begun": None, "switched": None, "last": None, "devices": []}]}
+    return {"pending": ["lime", "quince"], "last": None, "seed_pending": [], "seed_last": None,
+            "rings": [{"name": "lime-tang", "pending": ["fig"], "under_way": True, "last": None}],
+            "ca": {"under_way": True, "begun": "2026-12-09T03:39:00", "kind": "ecdsa-p384", "last": None,
+                   "waits": [{"name": "deb2", "why": "accounts restarts in its maintenance window, Sunday from 03:30"}]},
+            "wireguard": [{"name": "crumble", "begun": "2026-12-09T02:39:00", "switched": None, "last": None,
+                           "switches_words": "2026-12-13 03:30", "window": True, "devices": ["annas-pixel"]},
+                          {"name": "sorbet", "begun": "2026-12-08T02:39:00", "switched": "2026-12-09T03:30:00", "last": None,
+                           "finishes_words": "2026-12-10 03:30", "devices": []}]}
+
+
 def places():
     yield ui.help_place("2.999.0", {"ring": "lime-tang", "server": "lime"}), ("app", "page")
     for tab in ("overview", "settings", "history"):
@@ -238,6 +256,9 @@ def places():
         yield ui.controllers(dict(net, side=side)), (side,)
         yield ui.controllers(made_up_net(sshca={"made": True, "fingerprint": "SHA256:x"}, side=side)), (side,)
         yield ui.controllers(made_up_net(locked=True, side=side)), (side,)
+    for side in ("app", "page"):
+        for busy in (False, True):
+            yield ui.rotate_keys(dict(net, side=side), made_up_rotation(busy)), (side,)
     for m in net["machines"]:
         yield ui.machine_place(net, m["name"]), ("app", "page")
         for tab in ("services", "backups"):
@@ -786,6 +807,47 @@ class PlacesTest(unittest.TestCase):
         gap = ui.recovery(rep)["parts"][0]["rows"][0]
         self.assertEqual([b["do"] for b in gap["buttons"]], ["backup-now"])
 
+    def test_rotate_keys(self):
+        """Rotate keys: calm while nothing is under way (no "never rotated"), each step's question, and what waits."""
+        idle = ui.rotate_keys(made_up_net(side="app"), made_up_rotation())
+        groups = [p["title"] for p in idle["parts"] if p["kind"] == "group"]
+        self.assertEqual(groups, ["SSH keys", "Service secrets", "Tang keys", "CA certificate", "WireGuard keys of the masters"])
+        self.assertNotIn("ever rotated", json.dumps(idle))
+        rows = {r["title"]: r for p in idle["parts"] if p["kind"] == "group" for r in p["rows"]}
+        self.assertEqual(rows["SSH keys"]["sub"], "Last rotated 2026-11-20")
+        self.assertEqual([b["label"] for b in rows["CA certificate"]["buttons"]], ["Rotate…"])
+        self.assertEqual([e["do"] for e in rows["CA certificate"]["menu"]],
+                         ["rotate:ca:rsa4096", "rotate:ca:ecdsa-p384", "rotate:ca:ecdsa-p256", "rotate:ca:ed25519"])
+        self.assertEqual(rows["crumble"]["buttons"][0]["do"], "rotate:wireguard:crumble")
+        page = ui.rotate_keys(made_up_net(side="page"), made_up_rotation())
+        self.assertEqual((page["parts"][-1]["do"], page["parts"][-1]["where"]), ("page-password", "page"))   # (the page's own)
+        self.assertEqual(page["back"], {"to": "/controllers", "label": "Controllers"})
+        busy = ui.rotate_keys(made_up_net(side="page"), made_up_rotation(True))
+        rows = {r["title"]: r for p in busy["parts"] if p["kind"] == "group" for r in p["rows"]}
+        self.assertEqual(rows["SSH keys"]["sub"], "Under way: lime, quince still on the old ones")
+        self.assertEqual([e["do"] for e in rows["SSH keys"]["menu"]], ["rotate:ssh:skip:lime", "rotate:ssh:skip:quince"])
+        self.assertEqual(rows["lime-tang"]["menu"][0]["do"], "rotate:ring:lime-tang:skip:fig")
+        self.assertTrue(rows["Finish"]["off"])
+        self.assertIn("deb2 (accounts restarts", rows["Finish"]["sub"])
+        self.assertEqual(rows["kiwiCA.pem"]["where"], "page")
+        self.assertEqual(rows["crumble"]["sub"], "Switches by itself in its maintenance window, on 2026-12-13 03:30")
+        self.assertEqual(rows["sorbet"]["buttons"][0]["do"], "rotate:wireguard:sorbet:finish")
+        self.assertIn("annas-pixel", rows["Devices of crumble to update"]["sub"])
+        # each do as each side runs it
+        self.assertEqual(ui.rotate_job("ssh"), {"fields": {"action": "rotate"}, "argv": ["ssh"], "busy": "Rotating SSH keys…"})
+        self.assertEqual(ui.rotate_job("seed:skip:lime")["fields"], {"action": "rotate-seed", "host": "lime"})
+        self.assertEqual(ui.rotate_job("ring:lime-tang:skip:fig")["argv"], ["ring", "lime-tang", "--waive", "fig"])
+        self.assertEqual(ui.rotate_job("ca:ecdsa-p384")["argv"], ["ca", "--key-type", "ecdsa-p384"])
+        self.assertEqual(ui.rotate_job("ca:undo")["fields"], {"action": "rotate-ca", "at": "undo"})
+        self.assertEqual(ui.rotate_job("wireguard:crumble:back")["fields"],
+                         {"action": "rotate-wireguard", "module": "crumble", "at": "back"})
+        for bad in ("ca:md5", "wireguard:crumble:now", "ssh:skip", "nothing"):
+            self.assertIsNone(ui.rotate_job(bad), bad)
+        # Controllers: the row while a CA or a WireGuard key is under way, and nothing then
+        ctl = ui.controllers(made_up_net(side="app", rotation_under_way=["CA certificate"]))
+        going = next(p for p in ctl["parts"] if p.get("title") == "Rotate keys")["rows"][0]
+        self.assertEqual((going["sub"], going["go"]), ("CA certificate", "lost"))
+
     def test_every_do_has_a_way_on_each_side_or_is_the_others(self):
         """What a button, a row, a tile or a menu entry does is looked up by each side in its own table: a `do` neither
         knows would be a dead button. Kiwi Server's table is in gui/kiwi-server-gui (ui_action), the page's in web.py
@@ -994,9 +1056,14 @@ class SharedPageTest(unittest.TestCase):
         self.assertNotIn(">Sync now<", body)                    # Kiwi Server's own
         self.assertIn('href="/controllers/lost"', body)         # a controller's ⋮, Lost or stolen…: Rotate keys as a page
         self.assertIn("Add controller…</button>", body.split('<div class="boxed-list">')[0])     # in the heading
-        status, body = case.ask("/controllers/lost")
+        status, body = case.ask("/controllers/lost")            # Rotate keys, from kiwiserver.ui as Kiwi Server's dialog
         self.assertEqual(status, 200)
-        self.assertIn("Rotate SSH keys", body)
+        for title in ("SSH keys", "Service secrets", "Control page password"):
+            self.assertIn('<h2 class="heading">%s</h2>' % title, body)
+        self.assertIn('name="action" value="rotate"', body)
+        self.assertIn('action="/controllers/password"', body)
+        self.assertNotIn("ever rotated", body)
+        self.assertIn("Rotate SSH keys", case.ask("/controllers/lost?look=classic")[1])
         status, body = case.ask("/devices")              # Devices: Kiwi Server's groups as tables
         self.assertEqual(status, 200)
         self.assertIn('<section class="adw-group adw-grid" id="tbl-devices">', body)

@@ -635,11 +635,13 @@ the network from a name typed in, or by asking the addresses of the LAN. Under t
 public name (`public_status_hostname`) the service directory holds only what is open to the
 Internet. Kiwi's user side reads it.
 
-## Lost controller
+## Rotate keys
 
-Remove it (above), then rotate what it knew: on the page and in Kiwi Server,
-**Controllers**, **Lost controller**. On the page each step is a line with its state (never rotated, when
-last, or under way and which machines wait); a click opens it, and a step under way is open.
+Remove a lost or stolen controller (above), then rotate what it knew: on the page and in Kiwi Server,
+**Controllers**, its ⋮, **Lost or stolen…** opens *Rotate keys* (also under Recovery and in Find). Each step
+is a row: what it does, when it was last done, or, while it is under way, which machines still wait (each
+can be skipped in its ⋮) with **Continue…**. Controllers itself shows a *Rotate keys* row only while a
+rotation is under way.
 
 1. **SSH keys.** Every machine gets a new admin SSH key and a new SSH CA. The old
    SSH key keeps working until the last machine has changed, so a machine that is
@@ -667,8 +669,8 @@ last, or under way and which machines wait); a click opens it, and a step under 
    apps that read it at their start have restarted, in their machine's
    maintenance window (the row says when; **Finish now** does it at once). Until then the row names who it
    waits for, and finishing is refused: it would cut them off. **Undo** goes
-   back to the old one. The kind of key is yours to choose; browsers take RSA
-   and ECDSA, not Ed25519.
+   back to the old one. **Rotate…** keeps the kind of key; the row's ⋮ offers the
+   others (browsers take RSA and ECDSA, not Ed25519).
 5. **The WireGuard keys of the masters** (to try out). Per master: **Announce
    new key** (every machine and desktop learns it, nothing changes). The
    control node switches in the master's maintenance window once every machine

@@ -523,6 +523,43 @@ def wireguard_under_way(fleet, state=None):
     return {m: e for m, e in (state.get("wireguard") or {}).items() if e}
 
 
+def overview(fleet):
+    """What Rotate keys shows without a control node, from the network's folder (the control node's own, with who each
+    step waits for: Control.rotation): the machines still on old keys, when each was last done, the CA and the masters
+    whose VPN server the network keeps (secrets/wg-easy/MASTER.json)."""
+    state = load(fleet)
+    last = state.get("last") or {}
+    named = sorted({str(r) for h in fleet.hosts.values() for r in (h.cfg.get("unlock") or {}).get("rings") or []} - {"operator"})
+    d = ca_dir(fleet)
+    ca = None
+    if os.path.isfile(os.path.join(d, "kiwiCA.pem")):
+        ca = {"under_way": certs.under_way(d), "begun": (state.get("ca") or {}).get("begun"),
+              "kind": (state.get("ca") or {}).get("kind"), "last": last.get("ca")}
+    wg_dir = fleet.resolve_path("secrets/wg-easy")
+    masters = []
+    for f in sorted(os.listdir(wg_dir)) if os.path.isdir(wg_dir) else []:
+        if f.endswith(".json") and not f.startswith("."):
+            m = f[:-len(".json")]
+            e = (state.get("wireguard") or {}).get(m) or {}
+            masters.append({"name": m, "begun": e.get("begun"), "switched": e.get("switched"), "last": last.get("wireguard:" + m)})
+    return {"pending": pending(fleet, state), "last": last.get("ssh"), "seed_pending": seed_pending(fleet, state),
+            "seed_last": last.get("seed"),
+            "rings": [{"name": r, "pending": ring_pending(fleet, r, state), "under_way": bool((state.get("rings") or {}).get(r)),
+                       "last": last.get("ring:" + r)} for r in named],
+            "ca": ca, "wireguard": masters}
+
+
+def under_way_words(fleet_dir):
+    """What a rotation of the CA or of a master's WireGuard key has under way, in words, from the network's folder
+    (Controllers' Rotate keys row, both sides: shown only then)."""
+    try:
+        state = json.loads(util.read_text(os.path.join(fleet_dir, STATE)))
+    except (OSError, ValueError):
+        state = {}
+    out = ["CA certificate"] if certs.under_way(os.path.join(fleet_dir, "secrets", "ca")) else []
+    return out + ["WireGuard key of %s" % m for m, e in sorted((state.get("wireguard") or {}).items()) if e]
+
+
 def next_lines(fleet, state=None):
     """The lines of kiwi/wireguard-next (ADDRESS OLD NEW), or '' when no master's key is being rotated."""
     rows = sorted(wireguard_under_way(fleet, state).values(), key=lambda e: e["address"])

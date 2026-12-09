@@ -119,9 +119,14 @@ class TestCaRotationCommand(Base):
         said.clear()
         rotate.ca(f, say=said.append)                            # again: it says what is under way, changes nothing
         self.assertIn("under way since", said[0])
+        # Kiwi Server's Rotate keys without a control node: what the network's folder says (rotate --porcelain)
+        seen = rotate.overview(f)
+        self.assertEqual((seen["ca"]["under_way"], seen["pending"], seen["wireguard"]), (True, [], []))
+        self.assertEqual(rotate.under_way_words(os.path.dirname(f.path)), ["CA certificate"])
         rotate.ca(f, finish=True, say=said.append)
         self.assertFalse(rotate.ca_state(f)["under_way"])
         self.assertIn("rotated 20", str(rotate.plan(f)))
+        self.assertEqual((rotate.overview(f)["ca"]["under_way"], rotate.under_way_words(os.path.dirname(f.path))), (False, []))
 
     def test_a_kind_of_key_that_does_not_exist_is_refused_in_the_settings(self):
         f = self.fleet({"defaults": dict(self.base_defaults(), tls={"ca_key": "dsa1024"}), "hosts": {"papaya": {"role": "bare"}}})

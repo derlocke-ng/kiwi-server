@@ -143,21 +143,22 @@ notification; the row says when. Someone falling behind in between starts the da
 
 ## What a person sees
 
-The control page, Controllers, Lost controller: two rows beside SSH keys, service secrets and
-Tang keys.
+*Rotate keys* (Kiwi Server's dialog, the control page's /controllers/lost; a controller's ⋮ *Lost or
+stolen…*, Recovery and Find lead there), two groups beside SSH keys, service secrets and Tang keys. Controllers
+shows a *Rotate keys* row only while something is under way (the owner, 9 December 2026: nothing of it standing
+on Controllers).
 
-- **CA certificate:** never rotated, last rotated, or under way. *Rotate CA* (with the kind of
-  key), then *Finish* or *Undo*.
-- **WireGuard keys of the masters:** one line per master: never rotated, announced, switched.
-  *Announce new key*, then *Switch now* or *Cancel*, then *Finish* or *Back to the old key*. The
-  devices that need their new WireGuard config are named.
+- **CA certificate:** its kind of key and when it was last rotated, or under way. *Rotate…* (the same kind; the
+  row's ⋮ for the others), then *Finish now…* (greyed with who it waits for) or ⋮ *Undo…*.
+- **WireGuard keys of the masters:** one row per master: *Announce new key…*, then *Switch now…* (⋮ *Cancel…*),
+  then *Finish now…* (⋮ *Back to the old key…*). The devices that need their new WireGuard config are a row of
+  their own.
 
 The command line: `kiwi-server rotate NETWORK ca [--key-type KIND] [--finish | --undo]` and
 `kiwi-server rotate NETWORK wireguard MASTER [--switch | --finish | --back | --cancel]`.
 
 ## Open
 
-- Kiwi Server (the desktop app) has no rows for these yet; the control page has.
 - The Kiwi app and linked networks, as in the table above.
 
 ## Tried

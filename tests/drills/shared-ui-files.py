@@ -61,6 +61,11 @@ controlmod.Control.netboot_states = lambda self, jobs=None: {
 if os.environ.get("KIWI_SHOTS_ROTATION_WAITS"):     # (NAME,NAME: a rotation of the SSH keys that still waits for them)
     _waits = os.environ["KIWI_SHOTS_ROTATION_WAITS"].split(",")
     controlmod.Control.rotation = lambda self: {"pending": _waits, "last": None, "seed_pending": [], "seed_last": None, "rings": []}
+if os.environ.get("KIWI_SHOTS_ROTATION") in ("idle", "busy"):     # (Rotate keys as madeup.rotation says it)
+    _busy = os.environ["KIWI_SHOTS_ROTATION"] == "busy"
+    controlmod.Control.rotation = lambda self: madeup.rotation(_busy)
+    from kiwiserver import rotate as rotatemod  # noqa: E402
+    rotatemod.under_way_words = lambda fleet_dir: list(madeup.ROTATION_UNDER_WAY) if _busy else []
 raw = os.path.join(out, "raw-" + tag)
 tour["main"].__globals__["sys"].argv = [sys.argv[0], raw]
 tour["main"]()

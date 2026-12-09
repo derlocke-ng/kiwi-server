@@ -11207,8 +11207,10 @@ class StoreBase(Base):
                     '  store) cat > "$FAKE_KEYRING/item" ;;\n'
                     '  lookup) [ -f "$FAKE_KEYRING/item" ] && cat "$FAKE_KEYRING/item" ;;\nesac\n')
         os.chmod(tool, 0o755)
-        env = mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.run_dir, "FAKE_KEYRING": self.keyring,
-                                           "PATH": fakebin + os.pathsep + os.environ.get("PATH", "")})
+        # (the page's tests read its former templates, KIWI_UI=classic; the shared look's: tests/test_ui.py)
+        env = mock.patch.dict(os.environ, dict({"XDG_RUNTIME_DIR": self.run_dir, "FAKE_KEYRING": self.keyring,
+                                                "PATH": fakebin + os.pathsep + os.environ.get("PATH", "")},
+                                               **({} if os.environ.get("KIWI_UI") else {"KIWI_UI": "classic"})))
         env.start()
         self.addCleanup(env.stop)
         timer = mock.patch.object(store, "schedule_lock", lambda *_a: False)

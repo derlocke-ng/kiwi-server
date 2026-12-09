@@ -125,11 +125,9 @@ def menu(entries, ctx, title):
         if "href" in a:
             items.append('<a class="mi" role="menuitem" href="%s"%s>%s</a>' % (
                 esc(a["href"]), ' target="_blank" rel="noopener"' if a["href"].startswith("http") else "", inner))
-        else:
-            items.append('<form method="post" action="%s"%s>%s%s<button class="mi" role="menuitem">%s</button></form>' % (
-                esc(a["post"]), asks(None if a.get("confirm") else e.get("ask"), a.get("confirm") or "", e["label"]), ctx.tok,
-                "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in a.get("fields", {}).items()),
-                inner))
+        else:                           # (inside a form of setting rows its form goes after that one: posted())
+            items.append(posted(a, asks(None if a.get("confirm") else e.get("ask"), a.get("confirm") or "", e["label"]),
+                                '<button class="mi" role="menuitem">%s</button>' % inner, ctx, "mf"))
     if not items:
         return ""
     return ('<details class="pm adw-menu" data-menu="row"><summary class="adw-btn flat circular" title="%s" aria-label="%s">%s</summary>'
@@ -239,7 +237,11 @@ def group(p, ctx):
             ('<p class="adw-desc dim">%s</p>' % esc(p["desc"])) if p.get("desc") else "",
             ('<div class="adw-hs">%s</div>' % suffix) if suffix else "")
     rows = "".join(row(r, ctx) for r in p["rows"])
-    return '<section class="adw-group">%s%s</section>' % (head, ('<div class="boxed-list">%s</div>' % rows) if rows else "")
+    anchor = (' id="%s"' % esc(p["key"].replace(":", "-"))) if p.get("key") else ""      # (an address leads to it: /access#tor)
+    if p.get("fold"):                   # (Kiwi Server: a toggle in the heading hides the list; the heading stays)
+        return ('<details class="adw-group adw-gfold"%s><summary>%s%s</summary>%s</details>' % (
+            anchor, head, theme_icon("pan-end-symbolic", "ico sym adw-exparrow"), ('<div class="boxed-list">%s</div>' % rows) if rows else ""))
+    return '<section class="adw-group"%s>%s%s</section>' % (anchor, head, ('<div class="boxed-list">%s</div>' % rows) if rows else "")
 
 
 def tiles(p, ctx):
@@ -403,33 +405,60 @@ def grid(p, ctx):
 
 def form(p, ctx):
     """A form of kiwiserver.ui: its heading as a group's, its fields as AdwEntryRows (the label small above what is
-    typed), its button under them."""
+    typed), a choice as a combo row, a tick as a switch row; its button under them."""
     a = ctx.act(p["do"], p.get("title") or "")
-    if a is None or "post" not in a:
+    if a is None or not ("post" in a or "get" in a):
         return ""
     suffix = help_mark(p["info"], p.get("link") or "") if p.get("info") else ""
     head = '<div class="adw-gh"><div class="adw-gl"><h2 class="heading">%s</h2></div>%s</div>' % (
         esc(p.get("title") or ""), ('<div class="adw-hs">%s</div>' % suffix) if suffix else "") if p.get("title") or suffix else ""
-    rows = "".join('<label class="adw-row adw-entry"><span class="adw-elabel">%s</span><input name="%s" placeholder="%s"%s%s></label>' % (
-        esc(f["label"]), esc(f["name"]), esc(f.get("hint") or ""), (' pattern="%s"' % esc(f["pattern"])) if f.get("pattern") else "",
-        " required" if f.get("required") else "") for f in p["fields"])
+    rows = []
+    for f in p["fields"]:
+        kind = f.get("kind")
+        if kind == "text":
+            rows.append('<label class="adw-row adw-entry adw-text"><span class="adw-elabel">%s</span><textarea name="%s" rows="6" '
+                        'spellcheck="false" placeholder="%s"%s>%s</textarea></label>' % (
+                            esc(f["label"]), esc(f["name"]), esc(f.get("hint") or ""), " required" if f.get("required") else "",
+                            esc(f.get("value") or "")))
+        elif kind == "choice":
+            rows.append('<label class="adw-row adw-set"><span class="adw-rt"><span class="title">%s</span></span><span class="adw-rs">'
+                        '<select class="adw-combo" name="%s">%s</select></span></label>' % (esc(f["label"]), esc(f["name"]), "".join(
+                            '<option value="%s"%s>%s</option>' % (esc(v), " selected" if str(v) == str(f.get("value") or "") else "", esc(lb))
+                            for v, lb in f.get("options") or [])))
+        elif kind == "check":
+            rows.append('<label class="adw-row adw-set"><span class="adw-rt"><span class="title">%s</span>%s</span><span class="adw-rs">'
+                        '<input class="adw-sw" type="checkbox" role="switch" name="%s" value="1"%s></span></label>' % (
+                            esc(f["label"]), ('<span class="subtitle">%s</span>' % esc(f["hint"])) if f.get("hint") else "", esc(f["name"]),
+                            " checked" if f.get("value") else ""))
+        else:
+            rows.append('<label class="adw-row adw-entry"><span class="adw-elabel">%s</span><input name="%s" placeholder="%s" value="%s"%s%s%s></label>' % (
+                esc(f["label"]), esc(f["name"]), esc(f.get("hint") or ""), esc(f.get("value") or ""),
+                (' pattern="%s"' % esc(f["pattern"])) if f.get("pattern") else "", ' inputmode="numeric"' if f.get("number") else "",
+                " required" if f.get("required") else ""))
     b = p.get("submit") or {"label": "Save", "style": "suggested"}
-    return ('<section class="adw-group"><form class="adw-form" method="post" action="%s">%s%s%s<div class="boxed-list">%s</div>'
+    method, action = ("get", a["get"]) if "get" in a else ("post", a["post"])
+    return ('<section class="adw-group"%s><form class="adw-form" method="%s" action="%s">%s%s%s<div class="boxed-list">%s</div>'
             '<div><button class="adw-btn pill%s">%s</button></div></form></section>' % (
-                esc(a["post"]), ctx.tok, "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in a.get("fields", {}).items()),
-                head, rows, " suggested" if b.get("style") == "suggested" else "", esc(b["label"])))
+                (' id="%s"' % esc(p["key"])) if p.get("key") else "", method, esc(action), ctx.tok if method == "post" else "",
+                "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in a.get("fields", {}).items()),
+                head, "".join(rows), " suggested" if b.get("style") == "suggested" else "", esc(b["label"])))
 
 
 # ---- Settings (ui.settings): Kiwi Server's list of sections beside the section one looks at, in one form ----
 def setting(r, ctx):
     """A setting as Kiwi Server draws it: an entry row (the label small above what is typed, the inherited value as the
     hint), a switch row, a combo row, a row that opens to a text box; its ⓘ, and what is wrong with it under it."""
-    f, name = r["field"], "f:" + r["field"]["name"]
+    f = r["field"]
+    name = f.get("post") or "f:" + f["name"]        # (Settings' fields are sent as f:NAME; a sheet's by their own names)
+    if f["kind"] == "hidden":
+        return '<input type="hidden" name="%s" value="%s">' % (esc(name), esc(f["value"]))
     tail = help_mark(f["help"], f.get("doc") or "") if f.get("help") else ""
-    tail += "".join(control(b, ctx, "adw-btn flat") for b in r.get("buttons") or [])
+    tail += "".join(control(b, ctx, "adw-btn" if b.get("style") else "adw-btn flat") for b in r.get("buttons") or [])
     if f.get("set") and not f.get("secret") and getattr(ctx, "here", None):
         tail = pill("set here", "dim") + tail
     error = ('<span class="subtitle error">%s</span>' % esc(f["error"])) if f.get("error") else ""
+    if r.get("sub") and f["kind"] in ("switch", "choice"):        # (AdwSwitchRow's and AdwComboRow's subtitle)
+        error = '<span class="subtitle">%s</span>' % esc(r["sub"]) + error
     mark = ' id="f-%s"' % esc(f["name"])
     if f["kind"] in ("entry", "password"):
         extra = ' type="password" autocomplete="new-password"' if f["kind"] == "password" else (
@@ -442,11 +471,11 @@ def setting(r, ctx):
         return ('<div class="adw-row adw-entry adw-set"%s><label class="adw-rt"><span class="adw-elabel">%s</span>'
                 '<input name="%s" value="%s" placeholder="%s"%s>%s</label><span class="adw-rs">%s%s%s</span></div>' % (
                     mark, esc(r["title"]), esc(name), esc(f["value"]), esc(f["hint"]) or " ", extra, error, hint, clear, tail))
-    if f["kind"] == "switch":
+    if f["kind"] == "switch":           # (Settings sends a switch turned off as "no"; a sheet's is not sent when off)
+        off = "" if f.get("post") else '<input type="hidden" name="%s" value="%s">' % (esc(name), esc(f.get("off", "no")))
         return ('<label class="adw-row adw-set"%s><span class="adw-rt"><span class="title">%s</span>%s</span><span class="adw-rs">%s'
-                '<input type="hidden" name="%s" value="%s"><input class="adw-sw" type="checkbox" role="switch" name="%s" '
-                'value="yes"%s></span></label>' % (mark, esc(r["title"]), error, tail, esc(name), esc(f.get("off", "no")), esc(name),
-                                                   " checked" if f["value"] else ""))
+                '%s<input class="adw-sw" type="checkbox" role="switch" name="%s" value="yes"%s></span></label>' % (
+                    mark, esc(r["title"]), error, tail, off, esc(name), " checked" if f["value"] else ""))
     if f["kind"] == "choice":
         opts = "".join('<option value="%s"%s>%s</option>' % (esc(o["value"]), " selected" if str(o["value"]) == str(f["value"]) else "",
                                                             esc(o["label"])) for o in f["options"])
@@ -505,12 +534,9 @@ def pages(p, ctx):
     first = p.get("at") or next((it["key"] for it in p["items"] if it.get("key") and not it.get("off")), "")
     if not any(it.get("key") == first and not it.get("off") for it in p["items"]):
         first = next((it["key"] for it in p["items"] if it.get("key") and not it.get("off")), "")
-    save = ctx.act(p["buttons"][0]["do"], p["buttons"][0]["label"])
-    if save is None or "post" not in save:
-        return ""
     nav, body = [], []
-    ctx.outside, ctx.here = [], bool(p.get("only"))
-    try:
+
+    def inside():
         for it in p["items"]:
             if it.get("heading"):
                 nav.append('<h3 class="adw-shead caption-heading dim">%s</h3>' % esc(it["heading"]))
@@ -524,22 +550,43 @@ def pages(p, ctx):
                 inner.append(apps(part, ctx) if part["kind"] == "apps" else str(draw([part], ctx)))
             body.append('<div class="adw-spage adw-col" id="s-%s" data-sec="%s"%s>%s</div>' % (
                 esc(k.replace(":", "-")), esc(k), "" if k == first else " hidden", "".join(inner)))
-        outside = "".join(ctx.outside)
-    finally:
-        ctx.outside, ctx.here = None, None
+        return '<nav class="adw-snav">%s%s</nav><div class="adw-spages">%s</div>' % ("".join(nav), only, "".join(body))
     only = ""
     if p.get("only"):
         a = ctx.act(p["only"]["do"], p["only"]["label"])
         if a and "href" in a:
             only = '<a class="adw-only%s" href="%s">%s<span>%s</span></a>' % (
                 " on" if p["only"]["on"] else "", esc(a["href"]), '<span class="adw-tick"></span>', esc(p["only"]["label"]))
+    said = ('<p class="adw-said dim">%s</p>' % esc(p["said"])) if p.get("said") else ""
+    made = form_of(p, ctx, inside, "adw-settings", bool(p.get("only")))
+    return (said + made + SETTINGS_JS) if made else ""
+
+
+def form_of(p, ctx, inside, cls, here=False):
+    """A form of setting rows (Settings, a sheet): `inside()` draws them; a button among them that posts somewhere else
+    posts by a form after this one (posted(): HTML has no form in a form), so Enter in a field is the first button of
+    the bar at the foot, Save; the bar's buttons say which they are by then= (Save and apply: "apply")."""
+    save = ctx.act(p["buttons"][0]["do"], p["buttons"][0]["label"])
+    if save is None or "post" not in save:
+        return ""
+    ctx.outside, ctx.here = [], here
+    try:
+        body = inside()
+        outside = "".join(ctx.outside)
+    finally:
+        ctx.outside, ctx.here = None, None
+    hidden = "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in save.get("fields", {}).items())
     bar = "".join('<button class="adw-btn pill%s" name="then" value="%s">%s</button>' % (
         " suggested" if b.get("style") == "suggested" else "", "apply" if b["do"].startswith("settings-apply") else "", esc(b["label"]))
         for b in p["buttons"])
-    said = ('<p class="adw-said dim">%s</p>' % esc(p["said"])) if p.get("said") else ""
-    return ('%s<form class="adw-settings" method="post" action="%s" autocomplete="off">%s<nav class="adw-snav">%s%s</nav>'
-            '<div class="adw-spages">%s</div><div class="adw-sbar"><span class="dim caption">Only what you change is saved.</span>%s</div></form>%s%s' % (
-                said, esc(save["post"]), ctx.tok, "".join(nav), only, "".join(body), bar, outside, SETTINGS_JS))
+    return ('<form class="%s" method="post" action="%s" autocomplete="off">%s%s%s<div class="adw-sbar"><span class="dim caption">%s</span>'
+            '%s</div></form>%s' % (cls, esc(save["post"]), ctx.tok, hidden, body, esc(p.get("note", "Only what you change is saved.")),
+                                   bar, outside))
+
+
+def sheet(p, ctx):
+    """Groups of setting rows saved together (Access rules, Linked networks): one form, Save at its foot."""
+    return form_of(p, ctx, lambda: str(draw(p["parts"], ctx)), "adw-sheet adw-col")
 
 
 TABLE_JS = """<script>function mtn(){var t=document.getElementById('mt');if(!t)return;var m=t.querySelectorAll('input[name=host]:checked').length,
@@ -562,8 +609,11 @@ def draw(parts, ctx):
             out.append('<p class="caption adw-note"><span class="dim">%s</span>%s</p>' % (esc(p["text"]), "".join(
                 ' <a href="%s">%s</a>' % (esc(a["href"]), esc(label)) for label, a in links if a and "href" in a)))
         elif p["kind"] == "status":
-            out.append('<div class="adw-status">%s<h2 class="title-1">%s</h2><p class="dim">%s</p></div>' % (
-                theme_icon(p["icon"], "ico sym big"), esc(p["title"]), esc(p["desc"])))
+            buttons = "".join(control(b, ctx, "adw-btn pill") for b in p.get("buttons") or [])
+            out.append('<div class="adw-status">%s<h2 class="title-1">%s</h2><p class="dim">%s</p>%s</div>' % (
+                theme_icon(p["icon"], "ico sym big"), esc(p["title"]), esc(p["desc"]), ('<div>%s</div>' % buttons) if buttons else ""))
+        elif p["kind"] == "sheet":
+            out.append(sheet(p, ctx))
         elif p["kind"] == "group":
             out.append(group(p, ctx))
         elif p["kind"] == "form":
@@ -807,6 +857,12 @@ label.adw-set,label.adw-set .title,.adw-set summary .title{font-weight:400}.adw-
 .adw-entry.adw-set:not(:focus-within):has(input:placeholder-shown) input{position:absolute;opacity:0;height:1px;min-height:0;margin:0}
 .adw-entry.adw-set:focus-within .adw-ehint,.adw-entry.adw-set:has(input:not(:placeholder-shown)) .adw-ehint{display:none}
 .adw-entry.adw-set input{width:100%;border:0;color:inherit;font:inherit;font-weight:400}.adw-entry.adw-set .adw-elabel{font-weight:400}.adw-set .subtitle.error{color:var(--adw-error)}
+.adw-sheet{margin:0}.adw-sheet .boxed-list>*+*{border-top:1px solid var(--adw-shade)}.adw-sheet>.adw-sbar{margin-top:0}
+details.adw-gfold>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:6px;color:inherit}
+details.adw-gfold>summary::-webkit-details-marker{display:none}details.adw-gfold>summary>.adw-gh{flex:1}
+details.adw-gfold[open]>summary>.adw-exparrow{transform:rotate(-90deg)}details.adw-gfold>.boxed-list{margin-top:12px}
+.adw-status>div{display:flex;gap:12px;justify-content:center;margin-top:12px}
+label.adw-entry.adw-text textarea{width:100%;box-sizing:border-box;font-family:monospace;margin:2px 0 8px;background:none;padding:0}
 input.adw-sw{appearance:none;-webkit-appearance:none;width:48px;min-width:48px;height:26px;margin:0;border-radius:14px;position:relative;cursor:pointer;
 background:color-mix(in srgb,currentColor 15%,transparent);transition:background .2s}
 input.adw-sw::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 2px 4px rgb(0 0 6/20%);transition:left .2s}

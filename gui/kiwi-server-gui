@@ -1958,6 +1958,39 @@ class FederationDialog(Area):
                 self.data = yaml.safe_load(fh) or {}
         except OSError:
             self.data = {}
+        if not CLASSIC_UI:
+            self.build()
+            return
+        self.build_classic()
+
+    def build(self):
+        """Linked networks from kiwiserver.ui, as the control page draws it: how to link one, then each linked network's
+        settings; Save (the window's bar for changes) writes them, read by the same names as the page's form."""
+        self.fields = {}
+        place = uimod.linked_networks(self.data)
+        col = Column()
+        col.show(self.win.ui_draw(place["parts"], fields=self.fields, local={
+            "link": lambda _r: self.link_ways(), "link-card": lambda _r: self.write_card(), "link-take": lambda _r: self.take_card(),
+            "link-fleet": lambda _r: self.link(), "partner-ca": lambda name: self.save_ca(name)}))
+        save = Gtk.Button(label="Save", css_classes=["suggested-action"], sensitive=bool(self.data))
+        save.connect("clicked", lambda *_: self.save())
+        head = Adw.HeaderBar()
+        head.pack_end(save)
+        tb = Adw.ToolbarView(content=col.widget)
+        tb.add_top_bar(head)
+        self.set_child(tb)
+
+    def link_ways(self):
+        """Link a network…: the two link files, as the page says it."""
+        dlg = Adw.AlertDialog(heading="Link a network", body=uimod.LINK_DESC)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("ours", "Save this network's…")
+        dlg.add_response("theirs", "Open theirs…")
+        dlg.set_response_appearance("theirs", Adw.ResponseAppearance.SUGGESTED)
+        dlg.connect("response", lambda _d, r: self.write_card() if r == "ours" else self.take_card() if r == "theirs" else None)
+        dlg.present(self)
+
+    def build_classic(self):
         page = Adw.PreferencesPage()
         intro = Adw.PreferencesGroup(description="Networks linked to this one. Each sees only what is shared here.")
         intro.set_header_suffix(help_button("A linked network reaches the names listed under Shared here (a node, node:port "
@@ -2018,17 +2051,24 @@ class FederationDialog(Area):
         self.set_child(tb)
 
     def save(self):
-        leaving = [n for n, r in self.rows.items() if r[2].get_active()]
-        both = [n for n, r in self.rows.items() if r[2].get_active() and r[3].get_active()]
+        if not CLASSIC_UI:              # the fields by the page's names, read the same way (ui.federation_changes)
+            typed = {n: v for n, v in ((n, g()) for n, g in self.fields.items()) if v is not None}
+            changes = uimod.federation_changes(self.data, typed)
+        else:
+            changes = {name: {"share": share.get_text().split(), "from": frm.get_text().split(),
+                              "exit": (only.get_text().split() or True) if out.get_active() else False, "internet": let.get_active()}
+                       for name, (share, frm, out, let, only) in self.rows.items()}
+        leaving = [n for n, c in changes.items() if c["exit"]]
+        both = [n for n, c in changes.items() if c["exit"] and c["internet"]]
         if len(leaving) > 1 or both:
             self.win.toast("Two networks cannot be each other's exit" if both else
                            "Only one linked network can be the exit")
             return
-        for name, (share, frm, out, let, only) in self.rows.items():
-            entry = dict(self.data.get(name) or {}, share=share.get_text().split(), **{"from": frm.get_text().split()})
-            for key, row in (("exit", out), ("internet", let)):
-                if row.get_active():        # exit: the groups that leave that way, or every device
-                    entry[key] = (only.get_text().split() or True) if key == "exit" else True
+        for name, c in changes.items():
+            entry = dict(self.data.get(name) or {}, share=c["share"], **{"from": c["from"]})
+            for key in ("exit", "internet"):
+                if c[key]:                  # exit: the groups that leave that way, or every device
+                    entry[key] = c[key]
                 else:
                     entry.pop(key, None)
             self.data[name] = entry
@@ -2129,6 +2169,55 @@ class AccessDialog(Area):
         threading.Thread(target=work, daemon=True).start()
 
     def build(self, rc, out, err, onion):
+        if CLASSIC_UI:
+            return self.build_classic(rc, out, err, onion)
+        try:
+            data = json.loads(out) if rc == 0 else {}
+        except ValueError:
+            data = {}
+        orc, oout = onion
+        try:                                # (not read: not shown, and not touched by Save)
+            self.hidden = {"%s.%s" % (x["service"], x["host"]): x for x in json.loads(oout)["services"]} if orc == 0 else None
+        except (ValueError, KeyError, TypeError):
+            self.hidden = None
+        self.rules = data or None
+        grouped = {d for w in data.get("who") or [] for d in w.get("devices") or []}
+        loose = sorted(d for d in machtable.device_names(os.path.join(self.win.doc.dir, "secrets", "devices")) if d not in grouped) \
+            if data and not self.win.locked() else []
+        place = uimod.access(self.rules, self.hidden, loose, "" if data else "The rules could not be read: %s" % (
+            (err.strip().splitlines() or ["no answer"])[-1]))
+        self.fields = {}
+        col = Column()
+        col.show(self.win.ui_draw(place["parts"], fields=self.fields, local={
+            "onion-key": lambda rest: self.show_key(*rest.rsplit(":", 1)), "onion-new": lambda what: self.new_address(what, None)}))
+        # each machine's row says what the group reaches of it as the switches stand (with Every app on, a row said
+        # "nothing" for a machine whose every service the group opens)
+        rows = {getattr(w, "ks_machine"): w for w in below(col.widget) if getattr(w, "ks_machine", None)}
+        switches = [w for w in below(col.widget) if isinstance(w, Adw.SwitchRow) and getattr(w, "ks_field", "")[:2] in ("al", "ap", "m.", "s.")]
+
+        def says(*_a):
+            on = {n for n, g in self.fields.items() if g() == "yes"}
+            for w in self.rules["who"] if self.rules else []:
+                n = w["name"]
+                for m in [x for x in self.rules["machines"] if not x["master"]]:
+                    r = rows.get("%s.%s" % (n, m["name"]))
+                    if r is None:
+                        continue
+                    o = w["open"]["machines"].get(m["name"]) or {"ports": []}
+                    now = {"whole": "m.%s.%s" % (n, m["name"]) in on, "ports": o.get("ports") or [],
+                           "services": [x for x in m["services"] if "s.%s.%s.%s" % (n, m["name"], x) in on]}
+                    r.set_subtitle(uimod.reaches(dict(w, open=dict(w["open"], all="all." + n in on, apps="apps." + n in on)), m, now))
+        for w in switches:
+            w.connect("notify::active", says)
+        save = Gtk.Button(label="Save", css_classes=["suggested-action"], sensitive=bool(data))
+        save.connect("clicked", lambda *_: self.save())
+        head = Adw.HeaderBar()
+        head.pack_end(save)
+        tb = Adw.ToolbarView(content=col.widget)
+        tb.add_top_bar(head)
+        self.set_child(tb)
+
+    def build_classic(self, rc, out, err, onion):
         try:
             data = json.loads(out) if rc == 0 else {}
         except ValueError:
@@ -2348,7 +2437,10 @@ class AccessDialog(Area):
                     if rc != 0 or not found:
                         self.win.alert("No new address", ((err or out).strip().replace("error: ", "").splitlines() or ["?"])[-1])
                     else:
-                        row.set_subtitle(found.group(1))
+                        service, _d, machine = what.partition(".")
+                        at = row or next((w for w in below(self) if getattr(w, "ks_field", "") == "on.%s.%s" % (machine, service)), None)
+                        if at is not None:
+                            at.set_subtitle(found.group(1))
                         self.win.toast("%s: new address, not applied yet on %s" % (what, what.partition(".")[2]))
                     return False
                 GLib.idle_add(done)
@@ -2357,6 +2449,8 @@ class AccessDialog(Area):
         dlg.present(self)
 
     def save(self):
+        if not CLASSIC_UI:
+            return self.save_shared()
         calls = []
         new = self.new.get_text().strip().lower()
         lan = self.new_lan.get_text().strip()
@@ -2386,10 +2480,40 @@ class AccessDialog(Area):
                 tor.append([what])
             tor += [[what, "--client", n] for n in names if not has or n not in has["clients"]]
             tor += [[what, "--remove", "--client", n] for n in (has["clients"] if has else []) if n not in names]
-        if not calls and not tor:
+        self.run_steps([("access", a) for a in calls] + [("onion", a) for a in tor])
+
+    def save_shared(self):
+        """The fields by the page's names, read back the same way (ui.access_changes, access.change_argv: the control
+        node runs the same commands), then the onion services."""
+        if not self.rules:
+            return
+        typed = {n: v for n, v in ((n, g()) for n, g in self.fields.items()) if v is not None}
+        try:
+            todo = accessmod.change_argv(self.rules, uimod.access_changes(self.rules, typed), typed.get("new", "").strip().lower(),
+                                         typed.get("new_lan", "").strip(), typed.get("new_as") or "nothing")
+        except KiwiError as e:
+            self.win.toast(str(e))
+            return
+        tor = []
+        if typed.get("tor") and self.hidden is not None:
+            wanted, anyway = uimod.onion_wanted(self.rules["machines"], typed)
+            for what, names in sorted(wanted.items()):
+                has = self.hidden.get(what)
+                if names is None:
+                    if has:
+                        tor.append([what, "--remove"])
+                    continue
+                if not has:
+                    tor.append([what] + (["--anyway"] if what in anyway else []))
+                tor += [[what, "--client", n] for n in names if not has or n not in has["clients"]]
+                tor += [[what, "--remove", "--client", n] for n in (has["clients"] if has else []) if n not in names]
+        self.run_steps([("access", argv) for _n, argv in todo] + [("onion", a) for a in tor])
+
+    def run_steps(self, steps):
+        if not steps:
             self.close()
             return
-        path, cli, steps = self.win.doc.path, self.win.cli, [("access", a) for a in calls] + [("onion", a) for a in tor]
+        path, cli = self.win.doc.path, self.win.cli
         self.win.toast("Saving…")
         mine = self.win.write_begins("saving the access rules")     # (no save of the app's older copy over the file meanwhile)
 
@@ -3003,6 +3127,89 @@ class AccountsDialog(Area):
         self.load()
 
     def build(self, got):
+        if CLASSIC_UI:
+            return self.build_classic(got)
+        people, perr = got["people"]
+        play = got.get("play") or {}
+        self.play_group = play.get("group") or ""
+        hosts = got.get("hosts") or []
+        has = any("accounts" in (h.get("modules") or []) for h in hosts)
+        jr, ji = got["jrequests"][0], got["jinvites"][0]
+        titles, secrets_dir = self.win.part_titles(), os.path.join(self.win.doc.dir, "secrets", "accounts")
+        view = {"available": people is not None or has, "people": uimod.account_people(people or [], self.play_group),
+                "invites": got["invites"][0] or [], "waiting": [r for r in got["requests"][0] or [] if r.get("state") == "waiting"],
+                "jabber": None if jr is None and ji is None else {"waiting": [r for r in jr or [] if r.get("state") == "waiting"],
+                                                                 "invites": ji or []},
+                "error": "The accounts could not be asked: %s" % (perr or "no answer") if people is None and has else "",
+                "id_host": uimod.accounts_host(hosts), "play": bool(self.play_group),
+                "connectable": [{"host": h["name"], "module": m, "label": label if m == "control" else titles.get(m) or label,
+                                 "connected": os.path.isfile(os.path.join(secrets_dir, "%s-%s.json" % (h["name"], m)))}
+                                for h in hosts for m, label in self.CONNECTABLE if m in (h.get("modules") or [])]}
+        place = uimod.accounts(view)
+        col = Column()
+        col.show(self.win.ui_draw(place["parts"], local={
+            "signup-accept": lambda rest: self.answer("accept", rest), "signup-deny": lambda rest: self.answer("deny", rest),
+            "invite-revoke": lambda rest: self.answer("revoke", rest), "invite-make": self.make_invite,
+            "account-new": lambda _r, typed: self.create(typed.get("name", "")), "account-link": self.reset_link,
+            "account-delete": lambda name: self.act(["delete", name], "%s deleted" % name),
+            "account-erase": lambda name, typed=None: self.erase(name or (typed or dict()).get("name", "")),
+            "account-group": self.right, "sso": self.single_sign_on}))
+        head = Adw.HeaderBar()
+        again = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh")
+        again.connect("clicked", lambda *_: self.load())
+        head.pack_end(again)
+        tb = Adw.ToolbarView(content=col.widget)
+        tb.add_top_bar(head)
+        self.set_child(tb)
+
+    # the ways of Accounts' buttons (kiwiserver.ui.accounts), as `kiwi-server accounts` takes them
+    def answer(self, op, rest):
+        xmpp, _c, hint = rest.rpartition(":")
+        self.act([op, hint] + (["--jabber"] if xmpp else []), {"accept": "Accepted", "deny": "Denied", "revoke": "Code revoked"}[op])
+
+    def make_invite(self, rest, typed):
+        def number(text, most, usual):
+            try:
+                return max(1, min(most, int(str(text).strip())))
+            except ValueError:
+                return usual
+        extra = ["--jabber"] if rest == "xmpp" else []
+        uses, days = number(typed.get("uses", ""), 50, 1), number(typed.get("days", ""), 90, 14)
+        self.act(["invite"] + extra + ["--uses", str(uses), "--days", str(days), "--note", typed.get("note", "").strip()[:80]],
+                 "Invite code made", ("The invite code", "code", "Shown this once. It makes %d %s, for %d days." % (
+                     uses, "XMPP addresses" if extra else "accounts", days)))
+
+    def create(self, name):
+        name = name.strip().lower()
+        if name:
+            self.act(["create", name], "Account made", ("The account is made", "link", "Hand this reset link to its person: it sets "
+                                                        "the password or a passkey. It works for a day, once."))
+
+    def reset_link(self, name):
+        self.act(["link", name], "A reset link for %s" % name,
+                 ("Reset link for %s" % name, "link", "Hand it to its person. It works for a day, once."))
+
+    def erase(self, name):
+        if name.strip():
+            EraseDialog(self, name.strip().lower()).present(self)
+
+    def right(self, rest):
+        """Admin, Desktop login, the game page: on or off for one account."""
+        what, state, name = rest.split(":", 2)
+        on = state == "on"
+        if what == "computers":
+            self.act(["desktop", name, state], "%s %s" % (name, "logs in to the managed desktops" if on else "no longer logs in to the managed desktops"))
+        elif what == "games":
+            self.act(["member", self.play_group, name, state], "%s %s the game page" % (name, "may use" if on else "no longer uses"))
+        else:
+            self.act(["member", "admins", name, state], "%s %s" % (name, "is an admin from the next login" if on else
+                                                                   "is no admin from the next login (Immich keeps it: revoke it there)"))
+
+    def single_sign_on(self, rest):
+        module, _c, host = rest.partition(":")
+        self.act(["connect", host, module], "Single sign-on on %s, not applied yet on %s" % (host, host))
+
+    def build_classic(self, got):
         page = Adw.PreferencesPage()
         people, perr = got["people"]
         intro = Adw.PreferencesGroup(description=(
@@ -9827,7 +10034,7 @@ class Window(Adw.ApplicationWindow):
         verb, _c, rest = do.partition(":")
         own = (getattr(self, "ui_local", None) or {}).get(verb)
         if own:                             # (the area being drawn has its own way: taken now, it is gone after the drawing)
-            return lambda: own(rest)
+            return lambda *typed: own(rest, *typed)
         if do.startswith("https://"):
             return lambda: Gtk.UriLauncher.new(do).launch(self, None, None)
         if do.startswith("/"):
@@ -9915,6 +10122,16 @@ class Window(Adw.ApplicationWindow):
             "source-remove": lambda: self.area_do("modules", lambda a: a.run(["remove", host], "Removing %s…" % host)),
             "sources-check": lambda: self.area_do("modules", lambda a: a.load(check=True)),
             "move-gone": lambda: host in self.doc.hosts() and MoveDialog(self, host, gone=True).present(self),
+            "switch": lambda: self.spawn(["switch", path, rest.split(":")[0], host, "--yes"],
+                                         "Switching %s over…" % rest.split(":")[0]),
+            "container": lambda: (ServiceLogDialog(self, host, rest.split(":")[1]).present(self) if rest.startswith("logs:") else
+                                  self.spawn(["service", path, host, rest.split(":")[1], rest.split(":")[0]],
+                                             "%s %s on %s…" % ({"restart": "Restarting", "stop": "Stopping", "start": "Starting"}.get(
+                                                 rest.split(":")[0], "Asking"), rest.split(":")[1], host))),
+            "move-plan": lambda: host in self.doc.hosts() and MoveDialog(self, host).present(self),
+            # (a sheet's Save: the area's, as the window's bar for changes does it)
+            "access-save": lambda: self.area_do("access", lambda a: a.save()),
+            "federation-save": lambda: self.area_do("federation", lambda a: a.save()),
             "ring": lambda: self.ring(rest.split(":")[0], host),
             "restore-all": lambda: self.spawn(["backups", path, host, "--restore"], "Restoring %s…" % host),
             "start-new": lambda: self.spawn(["backups", path, host, "--new"], "Backing up %s…" % host),
@@ -9984,7 +10201,46 @@ class Window(Adw.ApplicationWindow):
         w.connect("clicked", lambda *_: then())
         return w
 
+    def ui_field(self, r):
+        """A setting of a sheet (ui.field): an AdwSwitchRow, AdwEntryRow (its hint in the title), AdwComboRow; what it holds
+        is read by name when the sheet is saved (self.ui_fields: {name: getter}), as the page's form sends it."""
+        f, fields = r["field"], getattr(self, "ui_fields", None)
+        if fields is None:
+            fields = {}
+        kind, name = f["kind"], f["name"]
+        if kind == "hidden":
+            fields[name] = lambda v=f["value"]: v
+            return None
+        if kind == "switch":
+            w = Adw.SwitchRow(use_markup=False, title=r["title"], subtitle=r.get("sub") or "", active=bool(f["value"]))
+            fields[name] = lambda w=w: "yes" if w.get_active() else None
+        elif kind == "choice":
+            opts = f.get("options") or []
+            w = Adw.ComboRow(use_markup=False, title=r["title"], subtitle=r.get("sub") or "",
+                             model=Gtk.StringList.new([o["label"] for o in opts]))
+            values = [str(o["value"]) for o in opts]
+            w.set_selected(values.index(str(f["value"])) if str(f["value"]) in values else 0)
+            fields[name] = lambda w=w, values=values: values[w.get_selected()] if values else ""
+        else:
+            w = Adw.EntryRow(use_markup=False, title="%s (%s)" % (r["title"], f["hint"]) if f.get("hint") else r["title"],
+                             text=str(f["value"] or ""))
+            if r.get("sub"):
+                w.set_tooltip_text(r["sub"])
+            fields[name] = lambda w=w: w.get_text()
+        if f.get("help"):
+            w.add_suffix(info_button(f["help"], DOCS + f["doc"] if f.get("doc") else None))
+        for b in r.get("buttons") or []:
+            x = self.ui_button(b)
+            if x is not None:
+                w.add_suffix(x)
+        mark = r.get("mark") or (None, None)
+        if mark[0]:
+            setattr(w, "ks_" + mark[0], mark[1])
+        return w
+
     def ui_row(self, r):
+        if r.get("field"):                  # a setting of a sheet
+            return self.ui_field(r)
         if r.get("button_row"):             # the whole row one button (AdwButtonRow)
             row = Adw.ButtonRow(title=r["title"])
             then = self.ui_action(r.get("go"), r["title"])
@@ -9996,7 +10252,9 @@ class Window(Adw.ApplicationWindow):
             row = Adw.ExpanderRow(use_markup=False, title=r["title"], subtitle=r.get("sub") or "", title_lines=lines or 0,
                                   subtitle_lines=0)
             for x in r["expand"]:
-                row.add_row(self.ui_row(x))
+                w = self.ui_row(x)
+                if w is not None:
+                    row.add_row(w)
         elif lines is not None:
             row = Adw.ActionRow(use_markup=False, title=r["title"], subtitle=r.get("sub") or "", title_lines=lines, subtitle_lines=0)
         else:
@@ -10060,16 +10318,18 @@ class Window(Adw.ApplicationWindow):
                 row.add_suffix(Gtk.Image(icon_name="adw-external-link-symbolic"))
         return row
 
-    def ui_draw(self, parts, slots=None, entry=None, local=None):
+    def ui_draw(self, parts, slots=None, entry=None, local=None, fields=None):
         """The widgets of a place's parts: tiles, groups of rows, a fold, a table; a slot is drawn by `slots[name]()`.
         `entry`: the search entry a table's filter is typed into (its owner keeps it, and draws again when it changes).
-        `local`: {verb: then(rest)}, what a `do` means in the area being drawn (the audit log's filters)."""
-        before = getattr(self, "ui_local", None)
+        `local`: {verb: then(rest)}, what a `do` means in the area being drawn (the audit log's filters).
+        `fields`: {}, filled with {name: getter} of a sheet's settings (the area reads them when it saves)."""
+        before, had = getattr(self, "ui_local", None), getattr(self, "ui_fields", None)
         self.ui_local = local if local is not None else before
+        self.ui_fields = fields if fields is not None else had
         try:
             return self.ui_parts(parts, slots, entry, local)
         finally:
-            self.ui_local = before
+            self.ui_local, self.ui_fields = before, had
 
     def ui_parts(self, parts, slots, entry, local):
         out = []
@@ -10104,11 +10364,17 @@ class Window(Adw.ApplicationWindow):
                 heads = [(b, self.ui_then(b["do"], b["label"], b.get("ask"))) for b in p.get("buttons") or []]
                 if heads:
                     self.header(g, p.get("info") or "", *[(b.get("icon") or None, b["label"], then) for b, then in heads if then])
-                elif p.get("info"):
+                elif p.get("info") and not p.get("fold"):
                     g.set_header_suffix(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
                 for r in p["rows"]:
-                    g.add(self.ui_row(r))
+                    w = self.ui_row(r)
+                    if w is not None:
+                        g.add(w)
+                if p.get("fold"):
+                    self.ui_fold(g, p)
                 out.append(g)
+            elif p["kind"] == "sheet":          # (its Save: the area's, in the window's bar for changes)
+                out += self.ui_draw(p["parts"], slots, entry, local)
             elif p["kind"] == "fold":
                 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, margin_top=14)
                 for w in self.ui_draw(p["parts"], slots, entry, local):
@@ -10133,11 +10399,46 @@ class Window(Adw.ApplicationWindow):
                         box.append(b)
                 out.append(box)
             elif p["kind"] == "status":
-                out.append(Adw.StatusPage(icon_name=p["icon"], title=p["title"], description=p["desc"]))
+                page = Adw.StatusPage(icon_name=p["icon"], title=p["title"], description=p["desc"])
+                box = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
+                for b in p.get("buttons") or []:
+                    w = self.ui_button(b)
+                    if w is not None:
+                        w.add_css_class("pill")
+                        box.append(w)
+                if box.get_first_child() is not None:
+                    page.set_child(box)
+                out.append(page)
             elif p["kind"] == "slot":
                 made = (slots or {}).get(p["name"], lambda _p: None)(p)
                 out += [w for w in (made if isinstance(made, list) else [made]) if w is not None]
         return out
+
+    def ui_fold(self, g, p):
+        """A group that folds (Access rules with more than two groups): its name and what it reaches now stand; a toggle
+        in its heading opens it to its rows. What was open stays open (self.ui_open, by the group's key)."""
+        body = next((x for x in below(g) if isinstance(x, Gtk.ListBox)), None)
+        if body is None:
+            return
+        opened = getattr(self, "ui_open", None)
+        if opened is None:
+            opened = self.ui_open = set()
+        key = p.get("key") or p.get("title") or ""
+        box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        if p.get("info"):
+            box.append(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
+        fold = Gtk.ToggleButton(icon_name="pan-down-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
+                                active=key in opened, tooltip_text="Open %s" % (p.get("title") or ""))
+
+        def turned(b, body=body):
+            body.set_visible(b.get_active())
+            b.set_icon_name("pan-up-symbolic" if b.get_active() else "pan-down-symbolic")
+            (opened.add if b.get_active() else opened.discard)(key)
+        fold.connect("toggled", turned)
+        turned(fold)
+        box.append(fold)
+        g.set_header_suffix(box)
+        g.ks_fold = fold
 
     def ui_form(self, p):
         """A form of kiwiserver.ui: a group of entry rows and its button, which hands what was typed to its `do`."""
@@ -10146,7 +10447,9 @@ class Window(Adw.ApplicationWindow):
             g.set_header_suffix(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
         typed = {}
         for f in p["fields"]:
-            r = Adw.EntryRow(title="%s (%s)" % (f["label"], f["hint"]) if f.get("hint") else f["label"])
+            r = Adw.EntryRow(title="%s (%s)" % (f["label"], f["hint"]) if f.get("hint") else f["label"], text=f.get("value") or "")
+            if f.get("number"):
+                r.set_input_purpose(Gtk.InputPurpose.DIGITS)
             typed[f["name"]] = r
             g.add(r)
         then = self.ui_action(p["do"], p.get("title") or "")
@@ -10540,6 +10843,14 @@ class Window(Adw.ApplicationWindow):
         f = (live or {}).get("facts") or {}
         state = self.state_of(name)
         tab = self.host_stack.get_visible_child_name()
+        if tab in ("services", "backups") and not CLASSIC_UI:      # from kiwiserver.ui, as the control page draws them
+            net = self.ui_net()
+            m = next((x for x in net["machines"] if x["name"] == name), None) or self.ui_machine(name)
+            if tab == "services":
+                net["onion"] = self.hidden_services() or {}
+                return self.host_columns["services"].show(self.ui_draw(uimod.machine_services(m, net)))
+            net["standby"] = {name: [{"part": part, "ready_on": on} for part, on in sorted((st.get("keep_ready") or {}).items())]}
+            return self.host_columns["backups"].show(self.ui_draw(uimod.machine_backups(m, net)))
         if tab == "services":
             parts = [g for g in (self.web_group(name, st, f), self.services_group(f, name) if f else None) if g is not None]
             if not parts:

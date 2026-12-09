@@ -5,6 +5,20 @@ run included. Compared command by command and setting by setting, first on 14 No
 at kiwi-server 2.80.2. The first section is the state today; the sections after it are the
 review as it grew.
 
+## One definition (9 December 2026, branch shared-ui)
+
+Every place is said once in `lib/kiwiserver/ui.py` and drawn by both: Kiwi Server (`ui_draw`) and the page
+(`uihtml.draw`); `tests/test_ui.py` checks that every button of a place has a way on each side. The page's
+default is the shared look (`?look=classic` / `KIWI_UI=classic`: its former templates). Gaps closed on the way:
+Kiwi Server gained the page's Desktop login and expired invite codes in Accounts, Initial access for a new group
+and the devices in no group in Access rules; the page gained Kiwi Server's Shared here (editable) in Linked
+networks and one Save for the access rules and the onion services together.
+
+| Who lacks it | What | Where it is |
+|---|---|---|
+| The page | Linking a network from its fleet file on this computer | Kiwi Server (the page takes a pasted link file) |
+| The page | A desktop's page from the model | still the page's own template (`/desktops/NAME`) |
+
 ## Header bar (8 December 2026, branch app-bar)
 
 The page has the app's content header bar: back (the app's `go-previous`, to Machines from a machine or a desktop)

@@ -35,6 +35,8 @@ def every(parts):
             yield from every(p["parts"])
         if p["kind"] == "pages":            # (Settings: each section's parts)
             yield from every([x for it in p["items"] for x in it.get("parts") or []])
+        if p["kind"] == "sheet":            # (Access rules, Linked networks: one form of groups)
+            yield from every(p["parts"])
 
 
 # a role and two modules as `roles --porcelain` says them, for Settings
@@ -76,7 +78,7 @@ def dos(place):
         out += [go for _label, go in p.get("links") or []]
     out += [e["do"] for e in place.get("menu") or []]
     out += [p["do"] for p in every(place["parts"]) if p["kind"] == "form"]
-    out += [b["do"] for p in every(place["parts"]) if p["kind"] == "pages" for b in p["buttons"]]
+    out += [b["do"] for p in every(place["parts"]) if p["kind"] in ("pages", "sheet") for b in p["buttons"]]
     out += [i["do"] for p in every(place["parts"]) if p["kind"] == "filters" for i in p["items"]]
     return [d for d in out if d]
 
@@ -136,8 +138,72 @@ def made_up_log():
                           log=[{"time": now - 3600, "user": "admin", "action": "saved", "hosts": ["papaya"], "detail": "the time zone"}])
 
 
+def made_up_tabs(net, name):
+    """What a machine's Services and Backups tabs read besides the machine: an app another machine keeps ready, where its
+    apps could move."""
+    return dict(net, standby={name: [{"part": "cloud", "ready_on": "lime", "age": 30}]}, move_to={name: ["lime"]}, onion={})
+
+
+def made_up_access():
+    """Access rules of the made-up network (`access --porcelain`, `onion --porcelain`), as both sides read them."""
+    listed, _status = madeup.answers()
+    return madeup.access(listed), {"%s.%s" % (x["service"], x["host"]): x for x in madeup.hidden()["services"]}
+
+
+def made_up_partners():
+    listed, _status = madeup.answers()
+    return {x["name"]: {"share": list(x["reach"]), "mesh": x["mesh"], "domain": x["domain"], "endpoint": "203.0.113.7:51821",
+                        "exit": ["family"], "internet": False, "from": ["10.10.3.0/24"]} for x in listed["linked"]}
+
+
+def made_up_accounts(**more):
+    return dict({"available": True, "people": ui.account_people(madeup.accounts("list"), "players"), "invites": madeup.accounts("invites"),
+                 "waiting": madeup.accounts("requests"), "jabber": {"waiting": madeup.accounts("requests", "--jabber"),
+                                                                    "invites": madeup.accounts("invites", "--jabber")},
+                 "id_host": "id.papaya.example", "play": True,
+                 "connectable": [{"host": "papaya", "module": "cloud", "label": "Nextcloud", "connected": True},
+                                 {"host": "medlar", "module": "git", "label": "Forgejo", "connected": False}]}, **more)
+
+
+def sent_by(page):
+    """What a browser sends of the first form in `page`: {name: [values]} (a switch only when on)."""
+    import html as htmlmod
+    page = page.split("</form>")[0]
+    sent = {}
+    for m in re.finditer(r'<input([^>]*)>|<select[^>]*name="([^"]+)"[^>]*>(.*?)</select>|<textarea[^>]*name="([^"]+)"[^>]*>(.*?)'
+                         r'</textarea>', page, re.S):
+        if m.group(1) is not None:
+            a = dict(re.findall(r'(\w[\w-]*)="([^"]*)"', m.group(1)))
+            if "name" in a and a.get("type") != "search" and (a.get("type") != "checkbox" or " checked" in m.group(1)):
+                sent.setdefault(htmlmod.unescape(a["name"]), []).append(htmlmod.unescape(a.get("value", "")))
+        elif m.group(2):
+            opts = re.findall(r'<option value="([^"]*)"( selected)?', m.group(3))
+            sent.setdefault(htmlmod.unescape(m.group(2)), []).append(next((o for o, sel in opts if sel), opts[0][0]))
+        else:
+            sent.setdefault(htmlmod.unescape(m.group(4)), []).append(htmlmod.unescape(m.group(5)))
+    return sent
+
+
+class SheetCtx:
+    """The page's ways, as far as a drawing needs them: a sheet's Save posts, a place is a link."""
+    tok, open_details = "", False
+
+    @staticmethod
+    def act(do, label=""):
+        return {"href": do} if do.startswith(("/", "https://")) else {"post": "/" + do.split(":")[0]}
+
+    @staticmethod
+    def slot(name, part):
+        return ""
+
+
 def places():
     yield ui.help_place("2.999.0", {"ring": "lime-tang", "server": "lime"}), ("app", "page")
+    yield ui.access(*made_up_access(), loose=["lone-phone"]), ("app", "page")
+    yield ui.linked_networks(made_up_partners()), ("app", "page")
+    yield ui.linked_networks({}), ("app", "page")
+    yield ui.accounts(made_up_accounts()), ("app", "page")
+    yield ui.accounts({"available": False}), ("app", "page")
     yield ui.audit_log(made_up_log()), ("app", "page")
     yield ui.module_sources(SOURCES, checked=True), ("app", "page")
     yield ui.devices(made_up_devices(made_up_net())), ("app", "page")
@@ -151,6 +217,8 @@ def places():
         yield ui.controllers(made_up_net(locked=True, side=side)), (side,)
     for m in net["machines"]:
         yield ui.machine_place(net, m["name"]), ("app", "page")
+        for tab in ("services", "backups"):
+            yield ui.machine_place(made_up_tabs(net, m["name"]), m["name"], tab), ("app", "page")
     yield ui.backups(net), ("app", "page")
     yield ui.services(dict(net, onion={"cloud.papaya": {"address": "abc.onion", "clients": []}})), ("app", "page")
     yield made_up_settings(None, extras={"status": "/status", "games": "https://games.example/play/"}), ("app", "page")
@@ -440,7 +508,6 @@ class PlacesTest(unittest.TestCase):
         """Every field of the page's Settings, sent back as drawn, is no change (form.changes): a switch that is off
         because nothing sets it, a choice with nothing set and nothing built in, an app's hidden settings."""
         import copy
-        import html as htmlmod
 
         class Ctx:
             tok, open_details = "", False
@@ -454,23 +521,106 @@ class PlacesTest(unittest.TestCase):
                 return ""
         for host in (None, "quince"):
             found = form.groups(SCHEMA, ["ucore", "debian"], copy.deepcopy(FLEET), host)
-            page = str(uihtml.draw(ui.settings(found, host)["parts"], Ctx())).split("</form>")[0]
-            sent = {}
-            for m in re.finditer(r'<input([^>]*)>|<select[^>]*name="([^"]+)"[^>]*>(.*?)</select>|<textarea[^>]*name="([^"]+)"[^>]*>(.*?)'
-                                 r'</textarea>', page, re.S):
-                if m.group(1) is not None:
-                    a = dict(re.findall(r'(\w[\w-]*)="([^"]*)"', m.group(1)))
-                    if "name" in a and a.get("type") != "search" and (a.get("type") != "checkbox" or " checked" in m.group(1)):
-                        sent.setdefault(htmlmod.unescape(a["name"]), []).append(htmlmod.unescape(a.get("value", "")))
-                elif m.group(2):
-                    opts = re.findall(r'<option value="([^"]*)"( selected)?', m.group(3))
-                    sent.setdefault(m.group(2), []).append(next((o for o, sel in opts if sel), opts[0][0]))
-                else:
-                    sent.setdefault(m.group(4), []).append(htmlmod.unescape(m.group(5)))
+            sent = sent_by(str(uihtml.draw(ui.settings(found, host)["parts"], Ctx())))
             typed = {f["name"]: (sent.get("f:" + f["name"], []) if f["type"] == "modules" else sent["f:" + f["name"]][-1])
                      for g in found for f in g["fields"] if not f["secret"] and ("f:" + f["name"] in sent or f["type"] == "modules")}
             self.assertGreater(len(typed), 20)
             self.assertEqual(form.changes(found, typed), ({}, {}), host)
+
+    def test_access_rules_as_kiwi_server(self):
+        """Access rules: each group with what it reaches now, opening (more than two) to a switch per machine and service;
+        the onion services; a new group; one form and one Save. Sent back as drawn, nothing changes (the same commands
+        as the control node's: access.change_argv), and the onion services stay as they are."""
+        from kiwiserver import access as accessmod
+        rules, hidden = made_up_access()
+        place = ui.access(rules, hidden, loose=["lone-phone"])
+        sheet = next(p for p in place["parts"] if p["kind"] == "sheet")
+        self.assertEqual([b["label"] for b in sheet["buttons"]], ["Save"])
+        groups = [p for p in sheet["parts"] if (p.get("key") or "").startswith("who:")]
+        self.assertEqual([g["title"] for g in groups], [w["name"] for w in rules["who"]])
+        self.assertTrue(all(g["fold"] for g in groups))         # (more than two: each stands as its name and what it reaches)
+        family = groups[0]
+        self.assertIn("Now: every app.", family["desc"])
+        machine = next(r for r in family["rows"] if r.get("expand"))
+        self.assertEqual(machine["expand"][0]["field"]["name"], "m.family.%s" % machine["title"])
+        self.assertEqual(machine["sub"], "its services, with Every app")
+        self.assertIn("Onion services", [p["title"] for p in sheet["parts"]])
+        self.assertEqual(sheet["parts"][-1]["title"], "New group")
+        self.assertEqual(place["parts"][-1]["text"], "Devices in no group reach everything on the VPN: lone-phone.")
+        page = str(uihtml.draw(place["parts"], SheetCtx()))
+        self.assertEqual(page.count('<form class="adw-sheet'), 1)
+        self.assertNotIn("<form", page.split('<form class="adw-sheet')[1].split("</form>")[0])      # (no form in the form)
+        sent = {k: v[-1] for k, v in sent_by(page.split('<form class="adw-sheet')[1]).items()}
+        self.assertEqual(sent.get("tor"), "1")
+        self.assertEqual(accessmod.change_argv(rules, ui.access_changes(rules, sent)), [])
+        wanted, anyway = ui.onion_wanted(rules["machines"], sent)
+        self.assertEqual({k: v for k, v in wanted.items() if v is not None}, {k: v["clients"] for k, v in hidden.items()})
+        self.assertEqual(anyway, set())
+        # one switch more: one command, as `kiwi-server access` takes it
+        sent["peers.guests"] = "yes"
+        self.assertEqual(accessmod.change_argv(rules, ui.access_changes(rules, sent)), [("guests", ["guests", "--add", "--peers", "yes"])])
+        self.assertEqual(accessmod.change_argv(rules, {}, "kids", "", "apps"), [("kids", ["kids", "--new", "apps", "--peers", "yes"])])
+        # not read: said, and no form
+        self.assertNotIn("sheet", [p["kind"] for p in ui.access(None, error="the store is closed")["parts"]])
+
+    def test_linked_networks_as_kiwi_server(self):
+        """Linked networks: how to link one, then each with its settings in one form; with none, a status page that says
+        what to do and its button (the UX review's finding 15)."""
+        partners = made_up_partners()
+        place = ui.linked_networks(partners, {"kiwi2": {"offered": False, "why": "its CA could sign any name", "mark": ""}})
+        sheet = next(p for p in place["parts"] if p["kind"] == "sheet")
+        kiwi2 = sheet["parts"][0]
+        self.assertEqual([r["title"] for r in kiwi2["rows"]], ["Shared here", "Allowed IPs", "Exit through kiwi2", "Only these VPN groups",
+                                                               "Allow as exit", "CA certificate"])
+        self.assertEqual(kiwi2["rows"][-1]["buttons"], [])        # not offered: said why, no button
+        page = str(uihtml.draw(place["parts"], SheetCtx()))
+        sent = {k: v[-1] for k, v in sent_by(page.split('<form class="adw-sheet')[1]).items()}
+        self.assertEqual(ui.federation_changes(partners, sent),
+                         {"kiwi2": {"share": partners["kiwi2"]["share"], "from": ["10.10.3.0/24"], "exit": ["family"], "internet": False}})
+        empty = ui.linked_networks({})
+        status = empty["parts"][0]
+        self.assertEqual((status["kind"], status["title"], status["buttons"][0]["label"]), ("status", "No linked networks", "Link a network…"))
+        self.assertNotIn("sheet", [p["kind"] for p in empty["parts"]])
+        self.assertIn('<textarea name="card"', str(uihtml.draw(empty["parts"], SheetCtx())))     # the page takes their link file pasted
+
+    def test_accounts_as_kiwi_server(self):
+        place = ui.accounts(made_up_accounts())
+        titles = [p.get("title") for p in place["parts"]]
+        self.assertEqual([t for t in titles if t], ["Sign-up requests", "Invite codes", "New invite code", "Accounts", "New account",
+                                                    "Erase someone deleted before", "Single sign-on", "XMPP sign-up requests",
+                                                    "XMPP invite codes", "New XMPP invite code"])
+        self.assertEqual([t["label"] for t in place["parts"][0]["tiles"]], ["Accounts", "Sign-up requests", "Invite codes"])
+        anna = next(r for p in place["parts"] if p.get("title") == "Accounts" for r in p["rows"] if r["title"] == "anna")
+        self.assertEqual([x["title"] for x in anna["expand"]], ["Admin", "Desktop login", "Game page"])
+        self.assertEqual(anna["expand"][0]["switch"]["do"], "account-group:admins:on:anna")
+        self.assertEqual([e["label"] for e in anna["menu"]], ["Erase everywhere…", "Delete…"])      # (destructive last)
+        none = ui.accounts({"available": False})["parts"][0]
+        self.assertEqual((none["kind"], none["buttons"][0]["do"]), ("status", "/machines"))
+        shown = ui.accounts(made_up_accounts(shown={"title": "An invite code", "value": "kiwi-1", "text": "Give it", "note": "Once"}))
+        self.assertEqual(shown["parts"][0]["where"], "page")
+
+    def test_a_machines_services_and_backups_tabs_as_kiwi_server(self):
+        """A machine's Services tab: its services to open, then its containers (⋮ Restart, Stop… or Start, Log); its
+        Backups tab: its backups, then Warm standby (Move…, Switch over); the page moves by its own form."""
+        net = made_up_net()
+        m = next(x for x in net["machines"] if x["facts"].get("services"))
+        services = ui.machine_place(made_up_tabs(net, m["name"]), m["name"], "services")["parts"]
+        titles = [p.get("title") for p in services if p["kind"] == "group"]
+        self.assertIn("Containers", titles)
+        box = next(p for p in services if p.get("title") == "Containers")
+        first = box["rows"][0]
+        if first.get("menu"):
+            self.assertEqual([e["label"] for e in first["menu"]][-1], "Log")
+            self.assertTrue(first["menu"][0]["do"].startswith("container:restart:"))
+        backups = ui.machine_place(made_up_tabs(net, m["name"]), m["name"], "backups")["parts"]
+        self.assertEqual(backups[0]["title"], "Backups")
+        if m["ok"]:
+            standby = next(p for p in backups if p.get("title") == "Warm standby")
+            self.assertEqual(standby["rows"][1]["buttons"][0]["do"], "switch:cloud:%s" % m["name"])
+            move = next(p for p in backups if p["kind"] == "form")
+            self.assertEqual((move["where"], move["do"]), ("page", "move-plan:%s" % m["name"]))
+        fresh = dict(m, new=True, sites={}, logins=[], facts={})
+        self.assertEqual(ui.machine_services(fresh, net)[-1]["title"], "No services to show")
 
     def test_every_do_has_a_way_on_each_side_or_is_the_others(self):
         """What a button, a row, a tile or a menu entry does is looked up by each side in its own table: a `do` neither
@@ -486,7 +636,7 @@ class PlacesTest(unittest.TestCase):
             page = fh.read()
         page = page[page.index("    def page_act(net"):page.index("    class PageCtx")]
         app_only = {"protect", "connect", "folder", "control-setup", "sync", "diff", "store-dialog", "sshca-trust", "apply-at",
-                    "kept-on", "render-all", "build-all", "restore"}
+                    "kept-on", "render-all", "build-all", "restore", "link-fleet"}
         # (Settings' rows Kiwi Server's form draws with its own: the test message, Disks it has… beside Data disks)
         app += '"tell-test": "disks":' if "def model_row(self, r)" in whole_app and "DisksDialog(self.win, self.scope" in whole_app else ""
         seen = set()
@@ -675,6 +825,31 @@ class SharedPageTest(unittest.TestCase):
         self.assertEqual(saved, [("papaya", {("timezone",): "Europe/Paris"})])
         self.assertIn("Saved.", case.ask(where)[1])
         self.assertIn('<div class="settings', case.ask("/hosts/papaya/settings?look=classic")[1] + '<div class="settings')
+        case.c.accounts = madeup.accounts                       # Accounts: the made-up sign-up (as page-tour.py)
+        case.c.has_jabber_join = lambda: True
+        status, body = case.ask("/accounts")
+        self.assertEqual(status, 200)
+        for words in ('<h2 class="heading">Sign-up requests</h2>', '<form class="adw-form" method="post" action="/accounts/invite">',
+                      '<details class="adw-exp" id="account-anna">', 'name="hint" value="4db9"'):
+            self.assertIn(words, body)
+        self.assertIn('<table class="tbl">', case.ask("/accounts?look=classic")[1])
+        status, body = case.ask("/access")               # Access rules: one form, its groups folded, one Save
+        self.assertEqual(status, 200)
+        self.assertEqual(body.count('<form class="adw-sheet adw-col" method="post" action="/access"'), 1)
+        self.assertIn('<details class="adw-group adw-gfold" id="who-family">', body)
+        self.assertIn('name="apps.family" value="yes" checked', body)
+        csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+        from unittest import mock
+        asked = []
+        with mock.patch.object(case.c, "save_access", lambda changes, **kw: asked.append((changes, kw)) or []):
+            code, where = case.ask("/access", {"csrf": csrf, "apps.family": "yes", "p.family": ""})[:2]
+        self.assertEqual((code, where), (303, "/access"))
+        self.assertEqual(asked[0][0]["family"]["reach"], ["apps"])
+        status, body = case.ask("/federation")           # Linked networks: none yet, and what to do
+        self.assertEqual(status, 200)
+        self.assertIn('<h2 class="title-1">No linked networks</h2>', body)
+        self.assertIn('<a class="adw-btn pill suggested" href="/federation#link">Link a network…</a>', body)
+        self.assertIn('<form class="adw-form" method="post" action="/federation/card">', body)
         status, body = case.ask("/find?q=controllers")
         self.assertEqual(status, 200)
         self.assertIn('"href": "/controllers"'.replace(" ", ""), body.replace(" ", ""))

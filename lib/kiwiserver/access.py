@@ -200,6 +200,49 @@ def view(groups, partners, found, domain, device_addresses=None):
     return rows
 
 
+def change_argv(rules, changes, new="", new_lan="", new_as="nothing"):
+    """What `kiwi-server access` is told for changes of the Access rules ({who: {reach, peers, internet, admin, exit}},
+    kiwiserver.ui.access_changes) against the rules as they are (`access --porcelain`), and a new group (its name, a
+    subnet for a LAN group, its initial access: nothing, apps, all): [(name, argv)], only what differs. KiwiError for
+    a name that is none. The control node and Kiwi Server run the same commands."""
+    now = {x["name"]: x for x in rules["who"]}
+    in_use = list(rules.get("masters") or [rules.get("master")])
+    todo = []
+    if new:
+        if not NAME.match(new) or new in now:
+            raise KiwiError("a new group needs a name of its own: lowercase letters, digits and hyphens")
+        # what a new group starts with: nothing, every app, or everything with the admin pages
+        if new_lan:             # a group of the home network: a subnet at home (docs/design/lans.md)
+            todo.append((new, [new, "--new", "--lan", new_lan] + {"apps": ["apps"], "all": ["all", "--admin", "yes"]}.get(new_as, [])))
+        else:
+            todo.append((new, [new, "--new"] + {"apps": ["apps", "--peers", "yes"],
+                                                 "all": ["all", "--peers", "yes", "--admin", "yes"]}.get(new_as, [])))
+    for name, c in changes.items():
+        x = now.get(name)
+        if x is None:
+            raise KiwiError("no group or linked network called %s" % name)
+        reach = [str(e) for e in c.get("reach") or []]
+        for e in reach:
+            if not (WORD.match(e) or _address(e)) or e.startswith("-"):
+                raise KiwiError("%r is not a machine, a service like cloud.papaya or a port like papaya:22" % e)
+        argv = []
+        if sorted(reach) != sorted(x["reach"]):
+            argv = [name] + (reach or ["nothing"])
+        if x["kind"] in ("group", "lan"):
+            keys = FLAGS if x["kind"] == "group" else ("admin",)       # the home's router decides the rest
+            flags = [("--%s" % k, "yes" if c.get(k) else "no") for k in keys if bool(c.get(k)) != bool(x[k])]
+            if flags:
+                argv = (argv or [name, "--add"]) + [w for f in flags for w in f]
+        way = str(c.get("exit") or "")
+        if x["kind"] == "group" and way and len(in_use) > 1 and way != (x.get("exit") or in_use[0]):
+            if way not in in_use:
+                raise KiwiError("%s: %s is not a master in use (there is: %s)" % (name, way, ", ".join(in_use)))
+            argv = (argv or [name, "--add"]) + ["--exit", way]
+        if argv:
+            todo.append((name, argv))
+    return todo
+
+
 def lan_view(lan, found, domain):
     """The groups of the home network as rows like the VPN's groups (kind lan)."""
     rows = []

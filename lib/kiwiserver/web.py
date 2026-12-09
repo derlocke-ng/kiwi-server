@@ -26,7 +26,7 @@ from . import addflow, addone
 from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import ui as uimod, uihtml
-from . import VERSION, access as accessmod, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
+from . import VERSION, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
 from . import store as storemod, titles as titlesmod
 from .control import ACTIONS, HOST, MODULE, Control
 
@@ -1114,6 +1114,7 @@ control node remembers that address.</span></p>
 {% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}</p>{% endif %}
 {% if ui_tabs %}{{ ui_tabs }}{% else %}{% from "tabs.html" import machine_tabs %}{{ machine_tabs(m.name, tab) }}{% endif %}
 {% if tab == "overview" and ui_body %}<div class="adw-col adw-ov">{{ ui_body|replace("<!--kiwi:details-->", overview_details())|replace("<!--kiwi:extras-->", overview_extras())|replace("<!--kiwi:next-step-->", overview_step()) }}</div>
+{% elif tab in ("services", "backups") and ui_body %}<div class="adw-col adw-ov">{{ ui_body }}</div>
 {% elif tab == "overview" %}
 {% if m.bars %}<div class="stats">{% if m.facts.uptime is number and m.facts.uptime %}<div class="stat"><span class="lbl">Uptime</span>
 <b>{{ age(m.facts.uptime) }}</b><span class="cap">since its last boot</span></div>{% endif %}
@@ -1161,7 +1162,7 @@ control node remembers that address.</span></p>
 <span class="ra">{{ tok }}<input type="hidden" name="action" value="firmware-now"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="at" value="{{ m.firmware.only }}"><button>Install and reboot now</button></span></form>{% endif %}{% endif %}</div>
 <p class="muted small" style="margin:-8px 0 18px">Reboot, Power off, Apply again, Rebuild and Remove: under ⋮ at the top.</p>
 
-{% endif %}{% if tab == "services" %}
+{% endif %}{% if tab == "services" and not ui_body %}
 {% if tiles %}<h2>Services</h2><div class="tiles">{% for t in tiles %}<a class="tile" href="https://{{ t.site }}" target="_blank" rel="noopener">
 <b>{{ t.label }}</b><span>{{ t.site }}</span></a>{% endfor %}</div>{% else %}<p class="muted">No services of its own: its apps are {{ (m.modules|parts) or "none" }}.</p>{% endif %}
 
@@ -1223,7 +1224,7 @@ and what {{ m.name }} itself remembers of the last 30 days.</p>
 {% if i.detail %}<small>{{ i.detail }}</small>{% endif %}</span>
 <span class="ra muted small">{{ clock(i) }}{% if i.who %} · {{ i.who }}{% endif %}</span></div>{% endfor %}</div>
 {% else %}<p class="muted">Nothing of this kind in the last 30 days.</p>{% endfor %}
-{% endif %}{% if tab == "backups" %}{% set b = m.facts.backup %}
+{% endif %}{% if tab == "backups" and not ui_body %}{% set b = m.facts.backup %}
 {% if "backup" in m.modules or m.facts.backup_store %}<div class="list">{% if "backup" in m.modules %}<div class="row"><span class="rt">Backup
 <small>{% if b and b.last %}<span class="state {{ 'ok' if b.age < 129600 else 'bad' }}">last backup {{ age(b.age) }} ago</span>{% else %}<span class="state warn">no backup seen yet</span>{% endif %}</small>
 {% if b and b.copies %}<small>Repositories: {% for c in b.copies %}{{ c.server }}{{ ", " if not loop.last }}{% endfor %}</small>{% endif %}</span>
@@ -2701,7 +2702,7 @@ def make_app(control: Control):
     env.globals.update(info=info)
     # the + in the corner: what to add, and where each entry leads (the flow that was there already)
     env.globals.update(controller_words=areasmod.controller_words)
-    env.globals.update(main_menu=uimod.main_menu("page"), adw_look=lambda: os.environ.get("KIWI_UI") == "shared")
+    env.globals.update(main_menu=uimod.main_menu("page"), adw_look=lambda: os.environ.get("KIWI_UI") != "classic")
     env.globals.update(add_menu=areasmod.ADD, add_app=areasmod.ADD_APP, machine_menu={k: (n, ln) for k, n, ln in areasmod.MACHINE_MENU},
                        add_links={"device": "/add", "machine": "/machines/add", "account": "/accounts#acc-name",
                                   "link": "/federation#link", "controller": "/controllers#add"})
@@ -2800,9 +2801,9 @@ def make_app(control: Control):
 
     def shell_state():
         """What every page's frame shows: how the machines are, and how many there are; Kiwi Server's sidebar
-        (kiwiserver.ui.sidebar) with KIWI_UI=shared."""
+        (kiwiserver.ui.sidebar), but with KIWI_UI=classic."""
         info = control.fleet_info() or {}
-        side = uimod.sidebar(page_net()[0]) if os.environ.get("KIWI_UI") == "shared" else None
+        side = uimod.sidebar(page_net()[0]) if os.environ.get("KIWI_UI") != "classic" else None
         states = [h.get("state") or "unknown" for h in (control.status() or {}).get("hosts") or []]
         n = {k: states.count(k) for k in ("ok", "warn", "bad", "down")}
         wrong = n["bad"] + n["down"]
@@ -4695,9 +4696,15 @@ def make_app(control: Control):
                 to = {"overview": "/hosts/%s" % name, "settings": "/hosts/%s/settings" % name}
                 marks = {k: lambda _p, k=k: markupsafe.Markup("<!--kiwi:%s-->" % k) for k in ("details", "extras")}
                 marks["next-step"] = lambda p: slot_group(p, "<!--kiwi:next-step-->")
+                marks["logins"] = lambda _p: markupsafe.Markup(env.get_template("logins.html").render(logins=logins_of(_info, name), m=m))
+                if tab in ("services", "backups"):      # (what the tabs read besides the machine: Kiwi Server's the same)
+                    net = dict(net, health=services_known(net), onion=onion_or_none() or {},
+                               standby={name: standby_on(m)}, move_to={name: same_kind(m, ms)}, titles=module_titles())
+                    place = uimod.machine_place(net, name, tab)
                 shared = dict(adw=True, ui_hero=uihtml.hero(place["hero"]),
                               ui_tabs=uihtml.view_switcher(place["tabs"], tab, lambda t: to.get(t["key"]) or "/hosts/%s?tab=%s" % (name, t["key"])),
-                              ui_body=uihtml.draw(place["parts"], PageCtx(request, net, marks, "/hosts/" + name)) if tab == "overview" else "")
+                              ui_body=uihtml.draw(place["parts"], PageCtx(request, net, marks, "/hosts/" + name))
+                              if tab in ("overview", "services", "backups") else "")
         return page("host.html", request, "/machines", live=True, m=m, **shared, tiles=tiles([m]), logins=logins_of(_info, name), tab=tab,
                     chips=machine_chips(m, mine), history=mine[:60], jobs=jobs, standby=standby, own=own,
                     days=days, show=show, show_filters=timeline.FILTERS, badge=timeline.badge, clock=timeline.clock,
@@ -5754,13 +5761,7 @@ def make_app(control: Control):
         available, people, invites, requests, error = control.has_accounts(), [], [], [], None
         if available:
             try:
-                for p in control.accounts_read("list") or []:
-                    name = (p.get("name") or [""])[0]
-                    people.append({"name": name, "display": (p.get("displayname") or [name])[0],
-                                   "jabber": any(g.startswith("jabber@") for g in p.get("memberof") or []),
-                                   "games": bool(PLAY_HOST) and any(g.startswith(PLAY_GROUP + "@") for g in p.get("memberof") or []),
-                                   "admin": any(g.startswith("admins@") for g in p.get("memberof") or []),
-                                   "computers": any(g.startswith("computers@") for g in p.get("memberof") or [])})
+                people = uimod.account_people(control.accounts_read("list") or [], PLAY_GROUP if PLAY_HOST else "")
                 invites = control.accounts_read("invites") or []
                 requests = control.accounts_read("requests") or []
             except KiwiError as e:
@@ -5779,15 +5780,20 @@ def make_app(control: Control):
         v = accounts_view()
         error = kw.pop("error", None) or v["error"]
         info = control.fleet_info() or {}
-        holder = next((h for h in info.get("hosts") or [] if "accounts" in (h.get("modules") or [])), None) or {}
-        id_host = next((s for s in (holder.get("site_labels") or {}) if healthmod.module_of(s) == "accounts"),
-                       "id.%s" % holder.get("hostname", ""))
+        id_host = uimod.accounts_host(info.get("hosts"))
         now = time.time()
         # each named by its module's title, as Kiwi Server names them; the control node's is its game page
         connectable = [{"host": h["name"], "module": m, "label": "Game page (play)" if m == "control" else titlesmod.title(m),
                         "connected": os.path.isfile(os.path.join(control.fleet_dir, "secrets", "accounts", "%s-%s.json" % (h["name"], m)))}
-                       for h in info.get("hosts") or [] for m in ("git", "cloud", "paperless", "vault", "immich", "control")
-                       if m in (h.get("modules") or [])]
+                       for h in info.get("hosts") or [] for m in uimod.SSO_MODULES if m in (h.get("modules") or [])]
+        if not classic(request):        # Accounts from kiwiserver.ui, as Kiwi Server draws it
+            place = uimod.accounts(dict(v, id_host=id_host, play=bool(PLAY_HOST), connectable=connectable, error=error,
+                                        shown=kw.get("shown")), now)
+            body = uihtml.draw(place["parts"], PageCtx(request, page_net()[0], {}, "/accounts"))
+            resp = page("ui.html", request, "/accounts", adw=True, place=place, body=body, said="")
+            if kw.get("shown"):
+                resp.headers["Cache-Control"] = "no-store"
+            return resp
         return page("accounts.html", request, "/accounts", available=v["available"], connectable=connectable, jabber=v["jabber"],
                     people=v["people"], play_group=PLAY_GROUP if PLAY_HOST else "",
                     invites=v["invites"], live=[i for i in v["invites"] if i.get("live")], waiting=v["waiting"],
@@ -6248,13 +6254,49 @@ def make_app(control: Control):
             partners, cas = control.federation(), control.partner_cas()
         except KiwiError as e:
             partners, cas, kw = {}, {}, dict(kw, error=kw.get("error") or str(e))
+        if not classic(request):        # Linked networks from kiwiserver.ui: one form, its empty state says what to do
+            place = uimod.linked_networks(partners, cas, kw.get("card_error") or kw.get("error") or "", bool(kw.get("saved")),
+                                          kw.get("said") or ())
+            body = uihtml.draw(place["parts"], PageCtx(request, page_net()[0], {}, "/federation"))
+            return page("ui.html", request, "/federation", adw=True, place=place, body=body, said="")
         return page("federation.html", request, "/federation", partners=partners, cas=cas, **kw)
+
+    def shared_access(request, a, error="", **kw):
+        """Access rules from kiwiserver.ui: one form for the groups, the onion services and a new group, one Save."""
+        hidden = None
+        if a:
+            try:
+                hidden = control.onion()
+            except KiwiError:           # not shown, and so not touched by a save
+                hidden = None
+        grouped = {d for w in (a or {}).get("who") or [] for d in w["devices"]}
+        loose = sorted(d for d in control.devices() if d not in grouped) if a else []
+        place = uimod.access(a, hidden, loose, kw.get("error") or error, kw.get("saved") or "")
+        ok = ["emblem-ok-symbolic", "ok", ""]
+        said = []
+        if kw.get("key"):               # a client authorization key, shown this once
+            k = kw["key"]
+            said.append(uimod.group("", [uimod.row("%s opens http://%s in Tor Browser and types this client authorization key when it "
+                                                   "asks:" % (k["client"], k["address"]), icon=ok, lines=0),
+                                         uimod.row(k["line"], copy=True, lines=0, buttons=[uimod.button("Copy", "copy:" + k["line"])])]))
+        if kw.get("tor_saved"):
+            said.append(uimod.group("", [uimod.row("Saved: %s. The machine gets it with the next Apply." % kw["tor_saved"], icon=ok, lines=0,
+                                                   buttons=[uimod.button("Update network", "update-all", "suggested")])]))
+        body = uihtml.draw(said + place["parts"], PageCtx(request, page_net()[0], {}, "/access"))
+        resp = page("ui.html", request, "/access", adw=True, place=place, body=body, said="")
+        if kw.get("key"):
+            resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     def access_page(request, **kw):
         try:
             a = control.access()
         except KiwiError as e:
+            if not classic(request):
+                return shared_access(request, None, str(e), **kw)
             return page("access.html", request, "/access", who=[], machines=[], loose=[], masters=[], error=str(e))
+        if not classic(request):
+            return shared_access(request, a, **kw)
         for w in a["who"]:          # what the ticks do not show: single ports, addresses, names of no machine
             w["extra"] = ["%s:%s" % (n, p) for n, o in w["open"]["machines"].items() for p in o["ports"]] + w["open"]["other"]
         grouped = {d for w in a["who"] for d in w["devices"]}
@@ -6285,14 +6327,7 @@ def make_app(control: Control):
                     raise KiwiError("%s is no hidden service" % what)
                 return access_page(request, key={"client": client, "address": found["address"],
                                                  "line": control.onion_key(what, client, user=u)})
-            wanted, anyway = {}, set()
-            for m in control.access()["machines"]:
-                for s in m["services"]:
-                    what = "%s.%s" % (s, m["name"])
-                    if "anyway.%s.%s" % (m["name"], s) in form:     # not seen to work through Tor: all the same
-                        anyway.add(what)
-                    wanted[what] = str(form.get("who.%s.%s" % (m["name"], s), "")).lower().split() \
-                        if "on.%s.%s" % (m["name"], s) in form else [] if what in anyway else None
+            wanted, anyway = uimod.onion_wanted(control.access()["machines"], form)   # (anyway: not seen to work through Tor)
             done = control.save_onion(wanted, user=u, anyway=anyway)
         except KiwiError as e:
             return access_page(request, error=str(e))
@@ -6313,31 +6348,19 @@ def make_app(control: Control):
             return login_page()
         try:
             a = control.access()
-            changes = {}
-            for w in a["who"]:
-                n = w["name"]
-                if "all." + n in form and w["kind"] in ("group", "lan"):
-                    reach = ["all"]
-                else:
-                    reach = ["apps"] if "apps." + n in form and w["kind"] in ("group", "lan") else []
-                    for m in a["machines"]:
-                        if m["master"]:
-                            continue
-                        if "m.%s.%s" % (n, m["name"]) in form:
-                            reach.append(m["name"])
-                        else:
-                            reach += ["%s.%s" % (s, m["name"]) for s in m["services"] if "s.%s.%s.%s" % (n, m["name"], s) in form]
-                    reach += [e for e in str(form.get("p." + n, "")).split() if e not in reach]
-                    reach = accessmod.from_ticks(reach, [m["name"] for m in a["machines"] if not m["master"]])
-                changes[n] = dict({"reach": reach}, **{k: "%s.%s" % (k, n) in form for k in ("peers", "internet", "admin")})
-                if form.get("exit." + n):           # two masters in use: the one its Internet goes through
-                    changes[n]["exit"] = str(form["exit." + n])
+            changes = uimod.access_changes(a, form)     # (the same names on the page's both looks and in Kiwi Server)
             done = control.save_access(changes, new=str(form.get("new", "")).strip().lower(),
                                        new_lan=str(form.get("new_lan", "")).strip(),
                                        new_as=str(form.get("new_as", "nothing")), user=u)
+            tor = []
+            if form.get("tor"):         # the shared look's one form: its onion services too (shown only when read)
+                wanted, anyway = uimod.onion_wanted(a["machines"], form)
+                tor = control.save_onion(wanted, user=u, anyway=anyway)
         except KiwiError as e:
             return access_page(request, error=str(e))
-        return RedirectResponse("/access?saved=" + urllib.parse.quote(", ".join(done)) if done else "/access", status_code=303)
+        where = "&".join(x for x in ("saved=" + urllib.parse.quote(", ".join(done)) if done else "",
+                                     "tor=" + urllib.parse.quote(", ".join(tor)) if tor else "") if x)
+        return RedirectResponse("/access" + ("?" + where if where else ""), status_code=303)
 
     async def api_body(request):
         try:
@@ -6568,12 +6591,7 @@ def make_app(control: Control):
         if not u:
             return login_page()
         try:
-            names = list(control.federation())
-            had = control.federation()
-            changes = {n: {"share": str(form["share." + n]).split() if "share." + n in form else had[n]["share"],
-                           "from": str(form.get("from." + n, "")).split(),
-                           "exit": (str(form.get("exit_groups." + n, "")).split() or True) if "exit." + n in form else False,
-                           "internet": "internet." + n in form} for n in names}
+            changes = uimod.federation_changes(control.federation(), form)    # (the same names in Kiwi Server)
             await run_in_threadpool(control.save_federation, changes, u)
         except KiwiError as e:
             return federation_page(request, error=str(e))
@@ -6673,13 +6691,13 @@ def make_app(control: Control):
                     old_store=bool(control.store.old_files()), invites=control.invites_out(),
                     hhmm=lambda t: time.strftime("%H:%M", time.localtime(int(t or 0))), **kw)
 
-    # ---- the places said once in kiwiserver.ui (Kiwi Server is the reference): Home, Controllers, a machine's
-    # Overview, and Kiwi Server's frame around every page. A prototype until the owner's word (8 Dec 2026): the page
-    # draws them with KIWI_UI=shared (or ?look=shared for one page); without it the page is as it was.
+    # ---- the places said once in kiwiserver.ui (Kiwi Server is the reference, the owner, 8 Dec 2026): every place and
+    # Kiwi Server's frame around every page, drawn from the same definition as Kiwi Server's. The page's own templates
+    # stay for now: KIWI_UI=classic (or ?look=classic for one page) draws them.
     def classic(request):
         if request is not None and request.query_params.get("look") in ("shared", "classic"):
             return request.query_params.get("look") == "classic"
-        return os.environ.get("KIWI_UI") != "shared"
+        return os.environ.get("KIWI_UI") == "classic"
 
     def page_net(full=False):
         """What the shared places read, from the control node's state: the same fields as Kiwi Server's."""
@@ -6738,6 +6756,7 @@ def make_app(control: Control):
             if verb in ("settings-save", "settings-apply"):     # (one form, its two buttons: then= says which)
                 return {"post": "/hosts/%s/settings" % rest if rest else "/settings"}
             host = rest.split(":")[-1] if rest else ""
+            xmpp = "jabber-" if rest.startswith("xmpp:") else ""       # (an XMPP sign-up's, on Accounts)
             run = lambda action, h=host, **more: {"post": "/run", "fields": dict({"action": action, "host": h}, **more)}  # noqa: E731
             if verb == "run":
                 return run(rest.split(":")[0])
@@ -6768,7 +6787,7 @@ def make_app(control: Control):
                                                                                    "confirm": "Update every machine now?"},
                 "add": {"href": "/machines/add" if rest == "machine" else "/add"}, "adopt": {"href": "/machines/add"},
                 "backup-now": run("save") if host else {"post": "/run", "fields": {"action": "backup"}},
-                "logins": {"href": "/hosts/%s?tab=services#logins" % host}, "move": {"href": "/hosts/%s?tab=services#move" % host},
+                "logins": {"href": "/hosts/%s?tab=services#logins" % host}, "move": {"href": "/hosts/%s?tab=backups#move" % host},
                 "snapshots": {"href": "/backups/%s" % host}, "logout": {"post": "/logout"},
                 "backup-file": {"href": "/backups/network.tar"}, "restore-all": {"href": "/backups/%s" % host},
                 "start-new": run("start-new"), "prune": run("prune"),
@@ -6786,10 +6805,30 @@ def make_app(control: Control):
                 "device-remove": {"post": "/devices/remove", "fields": {"name": host}},
                 "desk-order": {"post": "/devices/computer-" + rest.split(":")[0], "fields": {"name": host}},
                 "desk-code": {"post": "/devices/computer-join", "fields": {"name": host}},
-                "desk-remove": {"post": "/desktops/%s/remove" % host}, "move-gone": {"href": "/hosts/%s?tab=services#move" % host},
+                "desk-remove": {"post": "/desktops/%s/remove" % host}, "move-gone": {"href": "/hosts/%s?tab=backups#move" % host},
+                "move-plan": {"get": "/hosts/%s/move" % host},
+                "switch": {"post": "/hosts/%s/switch" % host, "fields": {"part": rest.split(":")[0]}},
+                "container": {"post": "/run", "fields": {"action": "service", "host": host, "module": rest.split(":")[1] if ":" in rest else "",
+                                                         "at": rest.split(":")[0]}},
                 "ring": {"post": "/run", "fields": {"action": "ring-" + rest.split(":")[0], "module": host}},
                 "ticked": {"post": "/run-many", "fields": {"action": rest}},
-                "tell-test": {"post": "/run", "fields": {"action": "tell-test"}}, "disks": {"href": "/hosts/%s/disks" % host}}
+                "tell-test": {"post": "/run", "fields": {"action": "tell-test"}}, "disks": {"href": "/hosts/%s/disks" % host},
+                # Access rules, Linked networks: one form each; Accounts' buttons (accounts_do)
+                "access-save": {"post": "/access"}, "federation-save": {"post": "/federation"},
+                "onion-new": {"post": "/onion", "fields": {"new": rest}}, "onion-key": {"post": "/onion", "fields": {"show": rest}},
+                "link": {"href": "/federation#link"}, "link-card": {"href": "/federation/card.yaml"}, "link-take": {"post": "/federation/card"},
+                "partner-ca": {"href": "/federation/%s/ca.pem" % host},
+                "signup-accept": {"post": "/accounts/%saccept" % xmpp, "fields": {"hint": host}},
+                "signup-deny": {"post": "/accounts/%sdeny" % xmpp, "fields": {"hint": host}},
+                "invite-revoke": {"post": "/accounts/%srevoke" % xmpp, "fields": {"hint": host}},
+                "invite-make": {"post": "/accounts/%sinvite" % ("jabber-" if rest == "xmpp" else "")},
+                "account-new": {"post": "/accounts/create"}, "account-link": {"post": "/accounts/link", "fields": {"name": host}},
+                "account-delete": {"post": "/accounts/delete", "fields": {"name": host}},
+                "account-erase": {"post": "/accounts/erase/list", "fields": {"name": host} if host else {}},
+                "account-group": dict({"post": "/accounts/" + rest.split(":")[0], "fields": {"name": host, "note": rest.split(":")[1] if ":" in rest else ""}},
+                                      **({"confirm": "Make %s an admin? An admin of Forgejo, Nextcloud and Immich from the next login there." % host}
+                                         if rest.startswith("admins:on:") else {})),
+                "sso": {"post": "/accounts/connect", "fields": {"name": host, "note": rest.split(":")[0]}}}
             return table.get(verb)
         return act
 
@@ -6855,6 +6894,13 @@ def make_app(control: Control):
         """Services from kiwiserver.ui: Kiwi Server's groups by machine, with what the control node knows of each service
         (up or down, its 90 days, its availability and response time)."""
         net, _ms, _st, _info = page_net()
+        net["health"], net["onion"] = services_known(net), onion_or_none() or {}
+        place = uimod.services(net, time.time())
+        body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/services"))
+        return page("ui.html", request, "/services", live=True, adw=True, place=place, body=body, said="")
+
+    def services_known(net):
+        """What the control node knows of each service (up or down, its 90 days, its availability and response time)."""
         state, now = control.health(), time.time()
         rows = {x["site"]: x for x in state.get("services") or []}
         known = {}
@@ -6864,14 +6910,19 @@ def make_app(control: Control):
                 known[site] = {"asked": site in rows, "down": (rows.get(site) or {}).get("ok") is False, "bars": bars, "uptime": uptime,
                                "ms": next((b["ms"] for b in reversed(bars) if b["ms"] is not None), None),
                                "since": (rows.get(site) or {}).get("since")}
-        net["health"] = known
+        return known
+
+    def onion_or_none():
         try:
-            net["onion"] = control.onion()
+            return control.onion()
         except KiwiError:               # the services are listed all the same
-            net["onion"] = {}
-        place = uimod.services(net, now)
-        body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/services"))
-        return page("ui.html", request, "/services", live=True, adw=True, place=place, body=body, said="")
+            return None
+
+    def module_titles():
+        try:
+            return {m["name"]: m.get("title") or m["name"] for m in (control.schema() or {}).get("modules") or []}
+        except (KiwiError, OSError, ValueError, KeyError):
+            return {}
 
     def shared_backups(request, **kw):
         """Backups from kiwiserver.ui: the network backup, then each machine's, as Kiwi Server has them."""

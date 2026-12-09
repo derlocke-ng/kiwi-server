@@ -23,6 +23,10 @@ MACHINE = os.environ.get("KIWI_SHOTS_MACHINE", "quince")
 
 def script(win):
     yield 1200
+    import madeup                   # (a linked network beside the fleet file, as the page's pictures have it)
+    import yaml
+    with open(os.path.join(os.path.dirname(shots["FLEET"]), "federation.yaml"), "w") as fh:
+        yaml.safe_dump(madeup.partners(), fh)
     win.open_path(shots["FLEET"], sync=False)
     waited = 0
     while (win.polling or not win.live) and waited < 60000:
@@ -101,6 +105,17 @@ def script(win):
     for name, scope in (("17-settings", "defaults"), ("18-machine-settings", "quince")):     # Settings: its sections, Machine
         win.open_settings(scope, "base:Machine")
         yield from settled(1500)
+        yield from shot(name, win)
+    for n, key in (("19", "accounts"), ("20", "access"), ("21", "federation")):     # (they ask kiwi-server beside the window)
+        win.select_scope(":" + key)
+        yield from settled(3000)
+        name = "%s-%s" % (n, key)
+        yield from shot(name, win)
+        whole(name, win.pages.get_visible_child())
+    for name, tab in (("22-machine-services", "services"), ("23-machine-backups", "backups")):
+        win.select_scope(MACHINE)
+        win.host_stack.set_visible_child_name(tab)
+        yield from settled(1200)
         yield from shot(name, win)
 
 

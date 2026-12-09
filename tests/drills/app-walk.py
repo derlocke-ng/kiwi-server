@@ -237,7 +237,7 @@ def script(win):
                         yield 150
                         said += [x.get_label() or "" for x in walk(m.get_popover()) if isinstance(x, Gtk.Label)]
                         m.popdown()
-                for word in {"accounts": ("The accounts", "anna", "Sign-up requests", "emil"),
+                for word in {"accounts": ("The accounts" if gui.CLASSIC_UI else "Accounts", "anna", "Sign-up requests", "emil"),
                              "access": ("family", "guests", "kiwi2", "annas-phone"),
                              "devices": ("Desktops", "annas-laptop", "reporting · Bluefin 43 · VPN kiwi-home · encrypted, bound to Tang servers",
                                          "VM host annas-laptop", "managed desktop · not enrolled",
@@ -480,6 +480,10 @@ def script(win):
         win.select_scope(":access")
         yield from settled(900)
         area = win.area_bins["access"].get_child()
+        if not gui.CLASSIC_UI:          # (from kiwiserver.ui: the switches by the names the page's form sends)
+            by = {x.ks_field: x for x in walk(area) if isinstance(getattr(x, "ks_field", None), str)}
+            folds = {x.get_title(): x.ks_fold for x in walk(area) if isinstance(x, Adw.PreferencesGroup) and getattr(x, "ks_fold", None)}
+            area.rows = {n: {"apps": by["apps." + n], "all": by["all." + n], "fold": folds.get(n)} for n in ("family", "guests")}
         r = area.rows["family"]                 # Every app is on there (madeup.py), and family is the first group
         if r["apps"].get_mapped() or not area.rows["guests"].get("fold"):   # five to choose from: each folded to its line
             raise RuntimeError("Access rules with five groups and networks: a group's switches stand open")
@@ -488,7 +492,8 @@ def script(win):
         if not r["apps"].get_mapped() or area.rows["guests"]["apps"].get_mapped():
             raise RuntimeError("Access rules: opening family shows its switches %s, guests' %s"
                                % (r["apps"].get_mapped(), area.rows["guests"]["apps"].get_mapped()))
-        row = next(x for x in walk(area) if isinstance(x, Adw.ExpanderRow) and x.get_title() == node)
+        row = next(x for x in walk(area) if isinstance(x, Adw.ExpanderRow) and x.get_title() == node
+                   and getattr(x, "ks_machine", "family.").startswith("family."))
         said = [row.get_subtitle()]
         r["apps"].set_active(False)
         said.append(row.get_subtitle())
@@ -638,7 +643,8 @@ def script(win):
         win.select_scope(":access")
         yield from settled(900)
         area = win.area_bins["access"].get_child()
-        area.rows["family"]["apps"].set_active(False)
+        (area.rows["family"]["apps"] if gui.CLASSIC_UI else      # (from kiwiserver.ui: the switch by the name the page sends)
+         next(x for x in walk(area) if getattr(x, "ks_field", None) == "apps.family")).set_active(False)
         saved, real_save, real_area = [], win.save, area.save
         win.save, area.save = (lambda: saved.append("settings") or True), (lambda: saved.append("access"))
         win.busy = True

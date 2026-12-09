@@ -49,6 +49,14 @@ to open, a setting (it leads to the section that holds it), or something to do
 ("update network", "reboot papaya", "back up lime", "add device"). Enter
 takes the first; a click any of them.
 
+## One definition of each place
+
+Kiwi Server is the reference: the control page draws each place from the same definition
+(`kiwiserver.ui`), with the same groups, rows, buttons, words and icons (Papirus). What is
+added to a place appears in both. Settings, Access rules and Linked networks are forms
+saved with one *Save*. `KIWI_UI=classic` draws the places with Kiwi Server's former code
+for a while, to compare.
+
 ## A new network
 
 **Start a new network…**, on the welcome page and in the menu, runs the

@@ -18,8 +18,9 @@ Tang server …); a service is one web address of an app. The control page has t
 | **A machine** | what it is, how busy and how full it is, what runs on it; Check now, Preview, Apply, each with what it does |
 | **Devices** | the devices on the VPN (phones, tablets, laptops and routers with a WireGuard config only), with *Change* (*Traffic through the VPN*: *Full tunnel*, or *Split tunnel* for only the network, see [Joining the VPN](network.md#joining-the-vpn)) and *Remove*; the desktops that report; *Add a phone or computer* ([below](#add-a-phone-or-computer)). A phone with Kiwi gets its VPN through Kiwi: Kiwi makes the phone's WireGuard key and fetches its config from the control node. A device without Kiwi gets a QR code for the WireGuard app and the config to download |
 | **Accounts** | with the accounts app: sign-up requests to accept or deny, invite codes, the accounts and their reset links, which services use them for single sign-on; XMPP's sign-up page too; [erase a person everywhere](#erase-a-person-everywhere) |
-| **Linked networks** | from Home: what linked networks (other Kiwi networks linked to this one) may reach here, and whether this network uses one of them as its exit to the Internet |
-| **Backups** | when each machine was last backed up and to which repository; *Restore* an app of a machine from a snapshot; *Download network backup*, or *Back up the network now* to the machines |
+| **Access rules** | each VPN group, LAN group and linked network with what it reaches now, opening to a switch per machine and service; the onion services; a new group; one *Save* for all of it |
+| **Linked networks** | how to link one (this network's link file, theirs pasted), then each linked network (another Kiwi network linked to this one): what it may reach here, its Allowed IPs, exit both ways and its CA certificate; one *Save* |
+| **Backups** | when each machine was last backed up and to which repository; *Restore* an app of a machine from a snapshot; *Download network backup*, or *Back up the network now* to the machines. A machine's *Backups* tab has its own, and *Warm standby*: move an app, switch over |
 | **Controllers** | the controllers; *Add controller* makes a controller invite, a link for a new one |
 | **Audit log**, **Help** | the record of what was done by whom; how do I…, and the glossary |
 | **The status page** | for everyone on the network, without a login, at `https://status.<host>`: every service with what it is for and its state, the game servers, how to get an account |
@@ -34,6 +35,10 @@ it is a bar at the bottom, with the rest under "More". The page follows the brow
 light or dark setting, and the moon button switches it (kept in a cookie of that
 browser). Styles, drawings and the network map come from the node itself: nothing is
 fetched from anywhere else, so the page works when the Internet is down.
+
+Each place is drawn from the same definition as Kiwi Server's (see [Kiwi Server](gui.md#one-definition-of-each-place)):
+the same groups, rows, buttons and words. The page's former look stays for a while: `?look=classic` on an
+address shows that page in it.
 
 Every page has a bar at the top, the same as Kiwi Server's header bar. On its left is the
 back button, which leads to the place above: from a machine to Machines, from a machine's

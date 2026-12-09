@@ -24,8 +24,16 @@
   them in one form whose Save and Save and apply stay at the foot, Enter is Save, and Apply is offered after a save
   that changed something; *Only what it sets itself* on both; a setting sent back unchanged changes nothing). Home keeps the page's first
   line (how the network is), its Devices tile and its Shortcuts on both sides, and Kiwi Server now lists the services
-  that do not answer (Services down; `/api/status` carries them as `silent`). Without `KIWI_UI=shared` the page is
-  as it was. The page draws Kiwi Server's icons by the names Kiwi Server asks its icon theme for, from Papirus (bundled in
+  that do not answer (Services down; `/api/status` carries them as `silent`). **Accounts** (the numbers, sign-up
+  requests with Accept and Deny…, invite codes with a form to make one, each account opening to Admin, Desktop login
+  and the game page, Reset link, Erase everywhere… and Delete… under ⋮; single sign-on; XMPP's sign-up), **Access
+  rules** (each group with what it reaches now, opening to a switch per machine and service; the onion services; a
+  new group with its initial access; one form and one Save on both, read back the same way: `ui.access_changes`,
+  `access.change_argv`) and **Linked networks** (how to link one, then each linked network's settings in one form;
+  with none, a page that says so and offers *Link a network…*) are on the model, and a machine's **Services** tab
+  (its services, then its containers with ⋮ Restart, Stop…, Start, Log, and the kiwi-server units) and **Backups**
+  tab (its backups, then Warm standby: Move…, Switch over). The page's former look stays for a while: `?look=classic`
+  for one page, `KIWI_UI=classic` for all of it; the shared look is the page's default now. The page draws Kiwi Server's icons by the names Kiwi Server asks its icon theme for, from Papirus (bundled in
   lib/kiwiserver/icons, GPL-3.0, its notice there).
 
 - **The inside of the control page looks like Kiwi Server's** (the owner, 8 Dec 2026: the page as an app, not a

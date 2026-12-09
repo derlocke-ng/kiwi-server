@@ -21,7 +21,9 @@ tour = runpy.run_path(os.path.join(HERE, "page-tour.py"), run_name="page_tour")
 PLACES = (("home", "/"), ("controllers", "/controllers"), ("machine", "/hosts/quince"), ("find", "/find?q=back"),
           ("lost", "/controllers/lost"), ("help", "/help"), ("machines", "/machines"),
           ("services", "/services"), ("backups", "/backups"), ("recovery", "/recovery"), ("nbde", "/unlock"), ("devices", "/devices"),
-          ("audit-log", "/activity"), ("sources", "/modules"), ("settings", "/settings"), ("machine-settings", "/hosts/quince/settings"))
+          ("audit-log", "/activity"), ("sources", "/modules"), ("settings", "/settings"), ("machine-settings", "/hosts/quince/settings"),
+          ("accounts", "/accounts"), ("access", "/access"), ("federation", "/federation"),
+          ("machine-services", "/hosts/quince?tab=services"), ("machine-backups", "/hosts/quince?tab=backups"))
 tour["main"].__globals__["PAGES"] = PLACES
 # the made-up control node's controllers and open invites, the same as Kiwi Server's stand-in answers (madeup.py)
 madeup = sys.modules["madeup"]
@@ -41,6 +43,8 @@ def made_up_settings(self, host=None):
 
 
 controlmod.Control.settings = made_up_settings
+controlmod.Control.federation = lambda self: madeup.partners()      # (Kiwi Server's pictures have the same beside the fleet file)
+controlmod.Control.partner_cas = lambda self: {}
 raw = os.path.join(out, "raw-" + tag)
 tour["main"].__globals__["sys"].argv = [sys.argv[0], raw]
 tour["main"]()

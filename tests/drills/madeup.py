@@ -425,6 +425,13 @@ def clients():
         {"name": "office-pc", "state": "never", "facts": {}, "kind": "managed"}]}
 
 
+def partners():
+    """federation.yaml of the made-up network: kiwi2 linked, reaching papaya's files, its family's devices leaving through
+    it (as Linked networks shows a linked network on both sides)."""
+    return {"kiwi2": {"share": ["cloud.papaya"], "mesh": "10.10.0.0/16", "domain": "internal", "endpoint": "203.0.113.7:51821",
+                      "from": ["10.10.3.0/24"], "exit": ["family"]}}
+
+
 def access(listed):
     """What `kiwi-server access FLEET --porcelain` would say: three groups of the VPN with the made-up
     devices in them, and the linked network. The rows are made by the real access.view() from

@@ -199,7 +199,33 @@ works, even with its WireGuard config still in Kiwi or the WireGuard app on it.
 kiwi-server enroll ~/kiwi/fleet.yaml annas-phone --remove
 ```
 
-If the laptop or phone was also a controller, do what the next case says too.
+If the laptop or phone was also a controller, do what the case after the next
+says too.
+
+## A machine was stolen
+
+**By itself.** Its disk stays closed. It opens only with its Tang servers, which
+answer at home and, through the master, only the address the machine last
+connected from. Away from your network it waits for its LUKS password.
+
+**What you do.**
+
+1. Switch off automated unlocking for it at once: **NBDE**, its switch.
+2. Rotate its Tang servers' keys (**Rotate keys**, *Tang keys*).
+3. Count what it held while it ran as known: the passwords of its apps, a warm
+   standby's way to another machine's data, and on a backup server the key of the
+   copy at another place. Rotate the SSH keys and the service secrets.
+4. Install a new machine under its name: it brings its data back from its
+   backups.
+
+```bash
+kiwi-server rotate ~/kiwi/fleet.yaml ring all
+kiwi-server rotate ~/kiwi/fleet.yaml ssh
+kiwi-server rotate ~/kiwi/fleet.yaml seed
+```
+
+The passwords of the machines' backups and the key of the copy at another place
+are not rotated yet (see below).
 
 ## A controller was lost or stolen
 

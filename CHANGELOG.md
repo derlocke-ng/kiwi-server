@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Recovery has "A machine was stolen"** (recovery audit, 9 Dec 2026): what protects it by itself, and the steps:
+  automated unlocking off, its Tang servers' keys rotated, SSH keys and service secrets rotated (what it held while it
+  ran counts as known), a new machine under its name. "A controller was lost" now says that the backups' passwords and
+  the offsite key are not rotated yet.
 - **Kiwi sees a restored network that waits**: `GET /api/machines` carries `restored` (`{at}`) while a restored
   network waits to be published, and `POST /api/restored/publish` publishes it, as Home's banner does.
 

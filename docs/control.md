@@ -702,7 +702,9 @@ kiwi-server rotate ~/kiwi/fleet.yaml wireguard sorbet --switch  # sorbet takes i
 
 How the CA and the WireGuard keys are rotated: [design/rotate-ca-vpn.md](design/rotate-ca-vpn.md).
 Not built yet: new database and admin passwords for the apps, new WireGuard
-keys for the machines themselves, the LUKS passwords of the disks. An SSH key
+keys for the machines themselves, the LUKS passwords of the disks, the passwords
+of the machines' backups and the key of the copy at another place (a lost
+controller or a stolen backup server can still read those backups). An SSH key
 of your own in `admin.ssh_keys` is yours to rotate
 ([design/controllers.md](design/controllers.md)).
 

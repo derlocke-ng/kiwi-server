@@ -23728,7 +23728,7 @@ class TestRecovery(Base):
     def test_the_cases_are_filled_with_the_networks_names(self):
         f = self.network()
         rep, _c = self.report(f)
-        self.assertEqual([k["id"] for k in rep["cases"]], ["data", "machine", "master", "device", "computer", "network", "home"])
+        self.assertEqual([k["id"] for k in rep["cases"]], ["data", "machine", "master", "device", "stolen", "computer", "network", "home"])
         for k in rep["cases"]:
             self.assertEqual(set(k), {"id", "title", "by_itself", "you", "how"})
             self.assertTrue(k["title"] and k["by_itself"] and k["you"])

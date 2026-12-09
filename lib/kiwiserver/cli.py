@@ -2675,8 +2675,13 @@ def run_role(flags=""):
     what it came to, and the last command says the same. The script holds the machine's secrets. A run
     that failed used to leave it there for the next boot's try; an apply does not need that, the next one
     sends it anew (the gates, 7 December 2026). Install media keep theirs: it is their only copy."""
-    return ("bash /var/lib/kiwi-server/role.sh --force%s; rc=$?; rm -f /var/lib/kiwi-server/role.sh; [ \"$rc\" = 0 ]"
-            % flags)
+    # one at a time with the machine agent's own runs (APPLY_LOCK; recovery audit, 9 Dec 2026: an apply over SSH and
+    # the agent's first pieces both applied a rebuilt machine, and a restart of one cut off the other's restore)
+    lock = agentmod.APPLY_LOCK
+    return ("if command -v flock >/dev/null 2>&1; then flock -w 900 -E 75 %s bash /var/lib/kiwi-server/role.sh --force%s; "
+            "else bash /var/lib/kiwi-server/role.sh --force%s; fi; rc=$?; "
+            "[ \"$rc\" = 75 ] && echo 'kiwi-server: the machine agent applied something for 15 minutes: try again' >&2; "
+            "rm -f /var/lib/kiwi-server/role.sh; [ \"$rc\" = 0 ]" % (lock, flags, flags))
 
 
 def host_cert_files(fleet, h, out):

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **An apply over SSH and the machine agent never apply at the same time** (recovery audit, 9 Dec 2026): both take
+  one lock on the machine (`/run/kiwi-apply.lock`). An apply waits up to 15 minutes for what the agent applies; the
+  agent leaves its pieces and the held restarts for the next minute while an apply runs, and keeps reporting.
+
 - **The offsite copy never loses a repository by itself** (kiwi-modules 0.162.0, backup-server 1.2.0; recovery
   audit, 9 Dec 2026): a backup server installed anew erased its offsite copy at 05:30 while `bring-back` brought it
   home. Now nothing is deleted at the other place while it holds a repository the store has not; a repository here

@@ -22,6 +22,7 @@ FRESH = 150         # seconds a report counts as how the machine is now (it come
 SKEW = 300          # seconds a report's own time may be off the control node's
 LIMIT = 512 * 1024  # bytes of a report
 
+APPLY_LOCK = "/run/kiwi-apply.lock"     # held by whatever applies on the machine: an apply over SSH, the agent's pieces
 ORDERS = ("restart", "start", "stop", "update", "held", "again")   # what the agent takes; nothing else, never a command
 ORDER_AGE = 900     # seconds an order counts; older ones are answered "too old" and not run
 
@@ -111,6 +112,9 @@ whole() {       # DIR PREV: does DIR bring another role than the folder PREV tha
     [ -n "$2" ] && [ -s "$eng/$2/role.sum" ] && [ "$(cat "$1/role.sum" 2>/dev/null)" = "$(cat "$eng/$2/role.sum")" ] && return 1
     return 0
 }
+apply_lock() {  # an apply over SSH runs (cli.run_role takes this lock too): what the agent applies waits a minute
+    exec 7>/run/kiwi-apply.lock && flock -n 7
+}
 run_pieces() {  # DIR PREV HOLD: the whole role when the machine's own part is another, else its stack alone
     if whole "$1" "$2"; then
         echo "kiwi-agent: the whole role (the machine's own part is another than before, or this is its first)"
@@ -168,6 +172,7 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
         [ "$(cut -d' ' -f1,2 "$eng/failed" 2>/dev/null)" = "$plain $secret" ] && tries=$(cut -d' ' -f3 "$eng/failed")
         case $tries in ""|*[!0-9]*) tries=0 ;; esac
         [ "$tries" -ge 3 ] && return 0          # these failed three times: it waits for other ones
+        apply_lock || { logger -t kiwi-agent "an apply over SSH runs: its pieces wait for the next report"; return 0; }
         new="$eng/$plain-$secret"
         rm -rf "$new.new"; mkdir -m 0700 "$new.new" || return 0
         prev=""; [ -s "$eng/current" ] && prev=$(tr ' ' '-' < "$eng/current")
@@ -436,7 +441,9 @@ if [ "$out" = 200 ]; then
     # what was held restarts in this machine's update window
     if [ -x "$stack" ] && [ -s "$pending" ] && in_window "$(cat "$eng/window" 2>/dev/null)"; then
         logger -t kiwi-agent "the update window: what was held restarts ($(tr '\n' ' ' < "$pending"))"
-        "$stack" held >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "not all of what was held restarted: kiwi-stack status"
+        if apply_lock; then
+            "$stack" held >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "not all of what was held restarted: kiwi-stack status"
+        fi
         engine_ran=1
     fi
     # an order ran, or other pieces were tried: what came of it goes at once, not with the next minute's report (once)

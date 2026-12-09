@@ -30,9 +30,9 @@ class TestRunbook(unittest.TestCase):
         self.assertEqual((sorbet["part-down"]["after"] if "after" in sorbet["part-down"] else None, sorbet["machine-gone"]["do"]),
                          (None, "restart"))
         self.assertEqual(runbook.sentence("part-down", medlar["part-down"]),
-                         "When a part is down: restarted after 2 minutes, at most 3 times, then you are told.")
-        self.assertEqual(runbook.sentence("disk-full", medlar["disk-full"]), "When its disk fills up: images no container uses are removed at 90 %.")
-        self.assertEqual(runbook.sentence("machine-gone", None), "When it does not answer: you are told; nothing is done.")
+                         "When an app is down: restarted after 2 minutes, at most 3 times, then you are told.")
+        self.assertEqual(runbook.sentence("disk-full", medlar["disk-full"]), "When its disk fills up: container images no container uses are removed at 90 %.")
+        self.assertEqual(runbook.sentence("machine-gone", None), "When it is unreachable: you are told; nothing is done.")
         self.assertEqual(runbook.errors(f), [])
 
     def test_what_a_line_may_say(self):
@@ -267,9 +267,9 @@ class TestMovingAddress(unittest.TestCase):
         f = facts.parse("now=1\nvip=192.168.2.70 holds\n", local_now=1)
         self.assertEqual(f["vip"], {"address": "192.168.2.70", "holds": True})
         flat = " ".join(str(x) for x in facts.assess(f, now=1))
-        self.assertIn("holds the moving address 192.168.2.70", flat)
+        self.assertIn("holds the virtual IP 192.168.2.70", flat)
         f = facts.parse("now=1\nvip=192.168.2.70 waits\n", local_now=1)
-        self.assertIn("waits for the moving address", " ".join(str(x) for x in facts.assess(f, now=1)))
+        self.assertIn("waits for the virtual IP", " ".join(str(x) for x in facts.assess(f, now=1)))
         self.assertNotIn("vip", facts.parse("now=1\nvip=x maybe\n", local_now=1))
 
     def test_the_machines_table_names_the_holder(self):
@@ -278,7 +278,7 @@ class TestMovingAddress(unittest.TestCase):
         except ImportError:
             self.skipTest("the page's libraries are not here")
         self.assertEqual(web.tags(["gateway", "vip"], {"vip": {"address": "192.168.2.70", "holds": True}}),
-                         ["gateway", "holds 192.168.2.70"])
+                         ["gateway", "virtual IP 192.168.2.70"])
         self.assertEqual(web.tags(["gateway", "vip"], {"vip": {"address": "192.168.2.70", "holds": False}}), ["gateway"])
 
 

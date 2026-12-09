@@ -4,7 +4,7 @@ module:
   name: accounts
   title: Accounts (Kanidm)
   version: 1.3.0
-  description: "One account for the network's services: Kanidm keeps the people, their passwords and passkeys, and lets Forgejo, Nextcloud and the others sign them in (OpenID Connect); Jabber can check its passwords too (LDAP). People get an account with an invite code or by asking, as the network's sign-up page says, and set their password with a link: no email. At id.<hostname>"
+  description: "One account for the network's services: Kanidm keeps the people, their passwords and passkeys, and lets Forgejo, Nextcloud and the others log them in (single sign-on, OpenID Connect); XMPP can check its passwords too (LDAP). People get an account with an invite code or by signing up, as the network's sign-up page says, and set their password with a reset link: no email. At id.<hostname>"
   category: security
   node_types: [master, node]
 
@@ -54,7 +54,7 @@ urls:
 
 logins:
   - label: Accounts (Kanidm)
-    note: "Everyone signs in here with their own account. Kanidm's own admin keeps no password: kiwi-server takes it over for each change and forgets it. Make accounts, and admins of Forgejo, Nextcloud and Immich, under Accounts on the control page or in the app."
+    note: "Everyone logs in here with their own account. Kanidm's own admin keeps no password: kiwi-server takes it over for each change and forgets it. Make accounts, and admins of Forgejo, Nextcloud and Immich, under Accounts on the control page or in Kiwi Server."
 
 nginx:
   server_name: "{{ id_host }}"
@@ -86,49 +86,49 @@ backup:
 
 settings:
   - key: accounts_hostname
-    label: Name
-    help: "Empty: id.<hostname>. A name outside the fleet's domain opens it to the Internet (a public proxy), so that strangers can sign up and sign in. Do not change it once people have passkeys: they belong to the name."
+    label: Host name
+    help: "Empty: id.<hostname>. A name outside the network's domain opens it to the Internet through the reverse proxy, so that strangers can sign up and log in. Do not change it once people have passkeys: they belong to the name."
     default: ""
     pattern: '[a-z0-9.-]*'
   - key: ldap
     type: bool
-    label: LDAP for other services
-    help: "Kanidm answers LDAP on the stack network. Nothing uses it yet: Jabber keeps its own accounts (its sign-up page, invite codes and requests). Off by default."
+    label: LDAP for other apps
+    help: "Kanidm answers LDAP on the machine's container network. Nothing uses it yet: XMPP keeps its own accounts (its sign-up page, invite codes and sign-up requests). Off by default."
     default: false
   - key: signup
     type: bool
     label: Sign-up page
-    help: "At https://<name>/join: people get an account with an invite code, or ask for one and wait until it is accepted on the control page. Off: only the people who run the network make accounts (kiwi-server accounts)."
+    help: "At https://<name>/join: people get an account with an invite code, or ask for one and wait until it is accepted on the control page. Off: only the admins make accounts (kiwi-server accounts)."
     default: true
   - key: brand
     label: The network's name
-    help: "On the sign-up page and Kanidm's own pages (signing in, setting a password), with the kiwi as their logo. Empty: Kiwi."
+    help: "On the sign-up page and Kanidm's own pages (logging in, setting a password), with the kiwi as their logo. Empty: Kiwi."
     default: ""
     pattern: '[^"`$\\]*'
   - key: terms
     type: text
-    label: The rules
-    help: "What the sign-up page says the rules are, a paragraph a line. Empty: no spam, no malware, no harassment, nothing against the law; accounts that break them may be closed; no password reset by email."
+    label: Terms
+    help: "The terms the sign-up page shows, a paragraph a line. Empty: no spam, no malware, no harassment, nothing against the law; accounts that break them may be closed; no password reset by email."
     default: ""
   - key: second_factor
     type: bool
-    label: A second factor for everyone
+    label: Require 2FA
     help: "On: every account needs a passkey, or a password and a code from an authenticator app. Off: a password alone will do, and people may add a passkey or a code themselves."
     default: false
   - key: password_min_length
     type: int
-    label: Shortest password
+    label: Minimum password length
     help: "How many characters a password has at least. A passkey needs none."
     default: 12
   - key: image
     group: Advanced
-    help: "The container image this module runs, pinned by tag. Change it to try another version or to pin a newer one."
+    help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one."
     default: docker.io/kanidm/server:1.12.1
   - key: onion
     type: object
     group: Generated
-    label: Hidden-service addresses
-    help: "Filled in by kiwi-server when the onion module publishes the accounts: site -> its .onion address. Someone who comes over Tor then gets links that stay on Tor."
+    label: Onion addresses
+    help: "Filled in by kiwi-server when the onion app publishes the accounts: service -> its .onion address. Someone who comes over Tor then gets links that stay on Tor."
     default: {}
   - key: signup_image
     group: Advanced

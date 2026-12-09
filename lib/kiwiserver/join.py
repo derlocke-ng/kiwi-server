@@ -83,9 +83,9 @@ def make(fleet, master, wg_password, mesh, host, ssh=None, api=None):
             raw = create(url)
     text = tunnel_config(raw, mesh)
     if not address(text):
-        raise KiwiError("%s: the join peer's config has no address" % host.name)
+        raise KiwiError("%s: its one-time WireGuard config has no address" % host.name)
     util.write_text(dest, text, 0o600)
-    util.say("%s: a one-time way onto the VPN for its first apply (%s at %s); its install media carry its key "
+    util.say("%s: a one-time VPN key for its first apply (%s at %s); its install media carry it "
              "until then" % (host.name, peer_name(host), address(text)))
     return text
 
@@ -104,7 +104,7 @@ def drop(fleet, master, wg_password, host, ssh=None, api=None):
             delete(url)
     if os.path.isfile(path(fleet, host)):
         os.remove(path(fleet, host))
-    util.say("%s: its one-time way onto the VPN is gone; it is on the mesh with its own address" % host.name)
+    util.say("%s: its one-time VPN key is off the VPN; it is on the VPN with its own VPN address" % host.name)
 
 
 def joined_at(fleet, host):

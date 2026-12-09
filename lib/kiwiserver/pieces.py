@@ -61,11 +61,11 @@ def folder(host, role, bundle, version, whole=None):
     out["stack.sh"] = (rolesmod.stack_manifest(host, role, version, bundle).encode(), 0o644)
     for rel, got in (whole or {}).items():
         if rel in out and out[rel][0] != got[0]:
-            raise KiwiError("%s: its stack has a file %r, which is the role's place in its pieces" % (host.name, rel))
+            raise KiwiError("%s: its Compose project has a file %r, which is the role's place in its bundle" % (host.name, rel))
         out[rel] = got
     for rel in out:
         if rel.startswith("/") or ".." in rel.split("/"):
-            raise KiwiError("%s: %r is not a path inside its stack's folder" % (host.name, rel))
+            raise KiwiError("%s: %r is not a path inside its Compose project's folder" % (host.name, rel))
     return out
 
 
@@ -196,6 +196,42 @@ def window_of(updates):
     return "%s@%s+%d" % (",".join(days), at, length)
 
 
+def _window_starts(window, now, tz):
+    """[(start, end)] in seconds of the window's openings from the day before `now` on, for eight days; [] without one."""
+    import datetime
+    m = re.fullmatch(r"([A-Za-z,]+)@(\d\d):(\d\d)\+(\d+)", str(window or ""))
+    if not m:
+        return []
+    try:
+        from zoneinfo import ZoneInfo
+        zone = ZoneInfo(str(tz or "UTC"))
+    except Exception:           # noqa: BLE001 -- a name the system does not know: UTC
+        zone = datetime.timezone.utc
+    days = set(m.group(1).split(","))
+    today = datetime.datetime.fromtimestamp(now, zone).date()
+    out = []
+    for d in range(-1, 8):
+        day = today + datetime.timedelta(days=d)
+        if DAYS[day.weekday()] not in days:
+            continue
+        start = datetime.datetime(day.year, day.month, day.day, int(m.group(2)), int(m.group(3)), tzinfo=zone).timestamp()
+        out.append((start, start + 60 * int(m.group(4))))
+    return out
+
+
+def window_open(window, now, tz="UTC"):
+    """Is a machine's update window ("Sun,Sat@03:30+90", window_of) open at `now`, in its time zone?"""
+    return any(a <= now < b for a, b in _window_starts(window, now, tz))
+
+
+def window_next(window, now, tz="UTC"):
+    """When the window opens next (seconds; `now` while it is open), or None without one."""
+    for a, b in _window_starts(window, now, tz):
+        if b > now:
+            return max(a, now)
+    return None
+
+
 def request_signature(key_text, name, when, kind):
     """What a machine signs to fetch a piece."""
     text = "pieces\n%s\n%s\n%s" % (name, when, kind)
@@ -293,7 +329,7 @@ def keep(folder_path, name, made, key_text, version, at, own="", window="-", rec
     # (and the fingerprints of the role script these pieces are: a machine that runs them has what an apply
     # of that script would have given it, and the control node notes so: cli.note_runs)
     new = dict(sums, version=version, own=own, how=how, window=window, parts=dict(made.get("parts") or {}),
-               print=str(made.get("print") or ""), system=str(made.get("system") or ""))
+               print=str(made.get("print") or ""), system=str(made.get("system") or ""), data=str(made.get("data") or ""))
     if {k: (read_sums(folder_path, name) or {}).get(k) for k in new} != new:
         util.write_text(os.path.join(d, "sums"), json.dumps(dict(new, at=int(at))) + "\n", 0o600)
     if record and {k: (read_sums(record, name) or {}).get(k) for k in new} != new:

@@ -9,11 +9,11 @@ These files describe the network with the domain `{{ f.domain }}` as kiwi-server
 | File | What it is | Who checks it |
 |---|---|---|
 | {{ files.tom }} | The technical and organisational measures (GDPR Art. 32) | Data protection officer, security officer |
-| {{ files.processing }} | The record of processing activities (GDPR Art. 30): one activity per part with personal data | Data protection officer |
+| {{ files.processing }} | The record of processing activities (GDPR Art. 30): one activity per app with personal data | Data protection officer |
 | {{ files.crypto }} | The crypto concept: the algorithms in use, with notes on BSI TR-02102 | Security officer |
 | {{ files.backup }} | The backup concept: what is saved, when, where, for how long, and how it comes back | Security officer |
-| {{ files.procedure }} | An outline of a Verfahrensdokumentation (GoBD Rz. 151 ff.) for the parts with tax-relevant documents | Tax advisor |
-| {{ files.lists }} | The machines and their parts | Everyone |
+| {{ files.procedure }} | An outline of a Verfahrensdokumentation (GoBD Rz. 151 ff.) for the apps with tax-relevant documents | Tax advisor |
+| {{ files.lists }} | The machines and their apps | Everyone |
 
 ## What these documents are
 
@@ -32,9 +32,9 @@ A few words of the network, used in every file:
 
 - **Master:** the only machine reachable from the Internet. It runs the VPN server.
 - **Node:** a machine at home or in an office that runs services.
-- **Part:** one service on a machine, such as `cloud` (Nextcloud) or `paperless`.
-- **Site:** where machines stand: a home, an office, a hoster.
-- **Ring:** a small server (Tang) on another machine that opens a machine's encrypted disk when
-  it starts.
+- **App:** what runs on a machine, such as `cloud` (Nextcloud) or `paperless`.
+- **Site:** where machines stand: a home, an office, a hosting provider.
+- **Tang server:** a small server on another machine that unlocks a machine's encrypted disk when
+  it starts (NBDE).
 
 What kiwi-server does not do yet is said where it matters, marked **Gap** or under *Known gaps*.

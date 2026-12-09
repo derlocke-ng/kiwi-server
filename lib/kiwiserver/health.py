@@ -18,41 +18,82 @@ import ssl
 import time
 import urllib.error
 import urllib.request
-from . import util
+from . import titles, util
 
-# a service by the first part of its name, in the words the pages use
-SERVICES = {"cloud": "Files (Nextcloud)", "vault": "Passwords (Vaultwarden)", "pihole": "Ad blocker (Pi-hole)",
-            "portainer": "Containers (Portainer)", "immich": "Photos (Immich)", "paperless": "Documents (Paperless)",
-            "opencloud": "Files (OpenCloud)", "dl": "Downloads (Transmission)", "jd": "Downloads (JDownloader)",
-            "wg": "VPN devices (wg-easy)", "control": "This page", "backup": "Backup store", "cache": "Local cache",
-            "hub": "Hub page", "relay": "Relay", "office": "Office (Collabora)", "git": "Git (Forgejo)", "jabber": "Jabber", "auth": "Authenticator (2FAuth)", "paste": "Pastebin", "ffsync": "Firefox Sync", "xmpp": "Jabber (public)", "pay": "Payments (BTCPay Server)",
-            "status": "Status page", "id": "Accounts"}
-# what each service is for, in a few words (the start pages)
+# What a service is called and what it is for. The first part of its name (cloud for
+# cloud.papaya.home) belongs to the module that serves it, and the service is called by that
+# module's title (module.yaml), or by what the module's own `pages:` call it: never by a copy kept
+# here, which drifts (8 Dec 2026: "Ad blocker (Pi-hole)" long after the module was the DNS server).
+# Only what module.yaml does not say stays here: the sites of a module that serves more than one,
+# by the first part of their name (kiwi-modules can name them in `pages:` and these go) …
+NAMED = {"control": "Control page", "dl": "Downloads (Transmission)", "jd": "Downloads (JDownloader)"}
+# … first parts the modules' web servers do not show as <word>.<hostname>: an older name, a public one …
+ALSO = {"photos": "immich", "xmpp": "xmpp", "cache": "cache", "ai": "ai"}
+# … and what each module's service is for, in a few words for people (the start and status pages)
 ABOUT = {"cloud": "Your files, calendars and contacts, on every device", "vault": "Passwords, kept and shared safely",
-         "immich": "Photos and videos from your phones", "photos": "Photos and videos from your phones",
-         "paperless": "Letters and documents, scanned and searchable", "opencloud": "Your files, on every device",
-         "git": "Code and its history (Forgejo)", "jabber": "Chat with anyone on Jabber (XMPP)",
-         "xmpp": "Chat with anyone on Jabber (XMPP)", "paste": "Share a text for a while, encrypted in your browser",
-         "id": "Your account for the services here", "pay": "Payments in Bitcoin", "ffsync": "Your Firefox bookmarks and tabs, synced",
-         "auth": "The codes of your two-factor logins", "hub": "The hub: apps and spaces", "relay": "A Nostr relay",
-         "dl": "Downloads", "jd": "Downloads", "status": "Whether everything works"}
+         "immich": "Photos and videos from your phones", "paperless": "Letters and documents, scanned and searchable",
+         "opencloud": "Your files, on every device", "git": "Code and its history", "xmpp": "Chat with anyone over XMPP",
+         "paste": "Share a text for a while, encrypted in your browser", "accounts": "Your account for the services here",
+         "btcpay": "Payments in Bitcoin", "firefox-sync": "Your Firefox bookmarks and tabs, synced",
+         "authenticator": "The codes of your two-factor logins", "hub": "The hub: apps and spaces",
+         "nostr-relay": "A Nostr relay", "downloader": "Downloads"}
 
 
-# what the modules say of their own pages (module.yaml `pages:`): a module from a source is named like
-# a built-in one. Filled from the fleet's modules (register), asked first.
+def sites_of(ms):
+    """{first part of a site's name: {module, label, about, public}} of a set of modules (kiwimodules'
+    ModuleSet): every site a module's web server has, named as above. A site of a module with more
+    than one, which neither its `pages:` nor NAMED name, has no label: it is called by its own word."""
+    out = {}
+    for m in ms.modules.values():
+        keys = [s["key"] for s in m.sites()]
+        for key in keys + [k for k in m.pages if k not in keys]:
+            page = m.pages.get(key) or {}
+            out[key] = {"module": m.name, "about": page.get("about") or ABOUT.get(m.name, ""),
+                        "label": page.get("label") or NAMED.get(key) or (m.title if keys == [key] else ""),
+                        "public": page.get("public") or ""}
+    for key, name in ALSO.items():          # named as the module's own site is
+        if key not in out and name in ms.modules:
+            own = next((v for v in out.values() if v["module"] == name and v["label"]), None)
+            out[key] = dict(own or {"module": name, "label": ms.modules[name].title, "about": ABOUT.get(name, "")}, public="")
+    return out
+
+
+_BUILT_IN = []
+
+
+def built_in():
+    """sites_of the built-in modules, worked out once."""
+    if not _BUILT_IN:
+        ms = titles.built_in()
+        _BUILT_IN.append(sites_of(ms) if ms is not None else {})
+    return _BUILT_IN[0]
+
+
+# what the fleet's modules say of their sites (sites_of, from `list --porcelain`'s `pages`): a module
+# from a module source is named like a built-in one. Asked first.
 PAGES = {}
 
 
 def register(pages):
-    """{first part of a site's name: {label, about}} of the fleet's modules."""
+    """{first part of a site's name: {label, about, module}} of the fleet's modules."""
     for key, page in (pages or {}).items():
         if isinstance(page, dict):
-            PAGES[str(key)] = {"label": str(page.get("label") or ""), "about": str(page.get("about") or "")}
+            PAGES[str(key)] = {"label": str(page.get("label") or ""), "about": str(page.get("about") or ""),
+                               "module": str(page.get("module") or "")}
+
+
+def _said(site, what):
+    first = site.split(".", 1)[0]
+    return (PAGES.get(first) or {}).get(what) or (built_in().get(first) or {}).get(what) or ""
 
 
 def about(site):
-    first = site.split(".", 1)[0]
-    return (PAGES.get(first) or {}).get("about") or ABOUT.get(first, "")
+    return _said(site, "about")
+
+
+def module_of(site):
+    """The module that serves a site, by the first part of its name; "" when none is known."""
+    return _said(site, "module")
 
 
 KEEP_DAYS = 30
@@ -61,8 +102,7 @@ KEEP_INCIDENTS = 200
 
 
 def label(site):
-    first = site.split(".", 1)[0]
-    return (PAGES.get(first) or {}).get("label") or SERVICES.get(first, first.capitalize())
+    return _said(site, "label") or site.split(".", 1)[0].capitalize()
 
 
 def probe_one(site, timeout=6, at=None):
@@ -161,8 +201,8 @@ def update(state, machines, services, happened, now, after=600, acks=None):
         if not m["ok"] and (m["name"] in planned or m.get("need") == "wait"):
             continue                    # went down as it said, or all it runs can wait: not told
         if not m["ok"]:
-            seen["machine:" + m["name"]] = ("machine", "bad", story.get(m["name"]) or "%s does not answer" % m["name"],
-                                            "%s answers again" % m["name"])
+            seen["machine:" + m["name"]] = ("machine", "bad", story.get(m["name"]) or "%s is unreachable" % m["name"],
+                                            "%s is reachable again" % m["name"])
             if m.get("need") == "must":
                 soon["machine:" + m["name"]] = min(after, NEEDED_AFTER)
                 urgent.add("machine:" + m["name"])
@@ -175,8 +215,8 @@ def update(state, machines, services, happened, now, after=600, acks=None):
     down = {m["name"] for m in machines if not m["ok"]}
     for s in services or []:
         if not s["ok"] and s["host"] not in down:        # a machine that is gone takes its services with it: said once
-            seen["service:" + s["site"]] = ("service", "bad", "%s does not answer (%s)" % (label(s["site"]), s["site"]),
-                                            "%s answers again (%s)" % (label(s["site"]), s["site"]))
+            seen["service:" + s["site"]] = ("service", "bad", "%s is unreachable (%s)" % (label(s["site"]), s["site"]),
+                                            "%s is reachable again (%s)" % (label(s["site"]), s["site"]))
     for key, said in seen.items():
         kind, level, text, fine = said[:4]
         first = silent_since.get(key.split(":", 1)[1]) if kind == "machine" else None
@@ -196,7 +236,7 @@ def update(state, machines, services, happened, now, after=600, acks=None):
         elif item.get("emergency") and item["told"] and not item.get("acked") and now - (item.get("last") or item["since"]) >= EMERGENCY_AGAIN:
             item["last"] = now
             events.append({"kind": "wrong", "level": "emergency", "key": key,
-                           "text": "Still, for %s, and nobody said they have it: %s" % (duration(now - item["since"]), text)})
+                           "text": "Still, for %s, and nobody acknowledged it: %s" % (duration(now - item["since"]), text)})
     for key in [k for k in items if k not in seen]:
         if services is None and key.startswith("service:"):
             continue                    # not asked this time: nothing is known about it
@@ -289,20 +329,20 @@ def message(events, network="", ack_url=""):
     name = "Kiwi %s" % network if network else "Kiwi"
     urgent = [e for e in events if e.get("level") == "emergency"]
     if urgent:
-        name += ", emergency"
+        name += ", incident"
     wrong = [e for e in events if e["kind"] != "fine"]
     if len(events) == 1:
         title = "%s: %s" % (name, events[0]["text"])
     elif wrong:
-        title = "%s: %d things need a look" % (name, len(wrong)) if len(wrong) > 1 else "%s: %s" % (name, wrong[0]["text"])
+        title = "%s: %d problems" % (name, len(wrong)) if len(wrong) > 1 else "%s: %s" % (name, wrong[0]["text"])
     else:
-        title = "%s: fine again" % name
-    lines = ["%s %s%s" % ("Fine again:" if e["kind"] == "fine" else "Done by itself:" if e["kind"] == "did" and e["level"] == "warn"
+        title = "%s: OK again" % name
+    lines = ["%s %s%s" % ("OK again:" if e["kind"] == "fine" else "Done automatically:" if e["kind"] == "did" and e["level"] == "warn"
                            else "Wrong:", e["text"], "\n  What to do: " + e["hint"] if e.get("hint") else "") for e in events]
     level = "emergency" if urgent else "bad" if any(e["level"] == "bad" for e in events) else "warn" if wrong else "info"
     if urgent and ack_url:
         lines.append("")
-        lines += ["I have it (%s): %s/ack?key=%s" % (e["key"].split(":", 1)[-1], ack_url.rstrip("/"), e["key"]) for e in urgent if e.get("key")]
+        lines += ["Acknowledge (%s): %s/ack?key=%s" % (e["key"].split(":", 1)[-1], ack_url.rstrip("/"), e["key"]) for e in urgent if e.get("key")]
     return title[:200], "\n".join(lines), level
 
 

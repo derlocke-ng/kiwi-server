@@ -35,7 +35,7 @@ Zeile gegen den für Sie geltenden Stand der TR-02102: {{ w.BLANK }}
 | Festplatten | {{ encrypted|names("und") }} | LUKS2, wie cryptsetup es von sich aus anlegt: AES-256 im XTS-Modus (aes-xts-plain64, 512-Bit-Schlüssel); Schlüssel aus Passwörtern mit Argon2id. Die Werte, die jede Maschine wirklich hat: {{ w.BLANK }} | XTS-AES ist für Festplattenverschlüsselung aufgeführt. |
 {% endif %}
 {% if f.ring_machines %}
-| Festplatten beim Start öffnen (Ringe) | Tang auf {{ f.ring_machines|names("und") }}; Clevis auf den Maschinen, die er öffnet | Die Schlüssel von Tang: ECMR-Austausch und ES512-Signaturen auf P-521 | P-521 ist aufgeführt. |
+| NBDE: Festplatten beim Start entsperren | Tang-Server auf {{ f.ring_machines|names("und") }}; Clevis auf den Maschinen, die sie entsperren | Die Schlüssel von Tang: ECMR-Austausch und ES512-Signaturen auf P-521 | P-521 ist aufgeführt. |
 {% endif %}
 {% if f.netcopy.store %}
 | Der Geheimnisspeicher des Netzwerks und seine Kopien | die Computer, die das Netzwerk verwalten{{ ", der Control-Node" if f.control }} | age: X25519, HKDF-SHA-256, ChaCha20-Poly1305, HMAC-SHA-256{{ ". Der Schlüssel des Control-Nodes entsteht aus seinem Passwort mit scrypt (N = 2^16, r = 8, p = 1)" if f.control }} | X25519 und ChaCha20-Poly1305 sind nicht aufgeführt; scrypt auch nicht (Argon2id schon). |
@@ -58,7 +58,7 @@ Zeile gegen den für Sie geltenden Stand der TR-02102: {{ w.BLANK }}
 | Die Berichte der Maschinen | jede Maschine mit Agent | signiert mit HMAC-SHA-256, über HTTPS geschickt | Aufgeführt. |
 | SSH | jede Maschine | kiwi-server erzeugt Ed25519-Schlüssel; Admin-Schlüssel wie angegeben ({% for k, n in f.ssh.kinds|dictsort %}{{ n }} × {{ k }}{{ ", " if not loop.last }}{% else %}keine{% endfor %}); für die Verbindung die Vorgaben von OpenSSH | Gegen TR-02102-4 prüfen: {{ w.BLANK }} |
 {% if f.onion %}
-| Hidden Services (Tor) | {{ f.onion|names("und") }} | Onion-Dienste v3 von Tor: Ed25519, X25519, AES-128 im CTR-Modus | X25519 ist nicht aufgeführt. |
+| Onion-Dienste (Tor) | {{ f.onion|names("und") }} | Onion-Dienste v3 von Tor: Ed25519, X25519, AES-128 im CTR-Modus | X25519 ist nicht aufgeführt. |
 {% endif %}
 
 ## Schlüssel und wer sie hält
@@ -73,16 +73,16 @@ Zeile gegen den für Sie geltenden Stand der TR-02102: {{ w.BLANK }}
 | Der Seed (32 Zufallsbytes) | {{ "im Geheimnisspeicher" if f.netcopy.store else "im Ordner des Netzwerks, unverschlüsselt" }} | die Computer, die das Netzwerk verwalten; jedes erzeugte Passwort stammt aus ihm |
 | Der Schlüssel der Zertifizierungsstelle | {{ "im Geheimnisspeicher" if f.netcopy.store else "im Ordner des Netzwerks, unverschlüsselt" }} | dieselben |
 {% if encrypted %}
-| Der Festplattenschlüssel jeder Maschine | {{ "im Geheimnisspeicher" if f.netcopy.store else "im Ordner des Netzwerks, unverschlüsselt," }} und im LUKS-Header der Maschine | dieselben; die Ringe öffnen eine Festplatte ohne ihn |
+| Der Festplattenschlüssel jeder Maschine | {{ "im Geheimnisspeicher" if f.netcopy.store else "im Ordner des Netzwerks, unverschlüsselt," }} und im LUKS-Header der Maschine | dieselben; ihre Tang-Server entsperren eine Festplatte ohne ihn |
 {% endif %}
 {% if f.ring_machines %}
-| Die Schlüssel der Ringe | auf {{ f.ring_machines|names("und") }} und in deren Sicherungen{{ ". Die Festplatte von " ~ f.ring_plain|names("und") ~ " ist nicht verschlüsselt" if f.ring_plain }} | die Maschine des Rings |
+| Die Tang-Schlüssel | auf {{ f.ring_machines|names("und") }} und in deren Sicherungen{{ ". Die Festplatte von " ~ f.ring_plain|names("und") ~ " ist nicht verschlüsselt" if f.ring_plain }} | die Maschine des Tang-Servers |
 {% endif %}
 | Die eigenen Schlüssel einer Maschine (SSH-Host-Schlüssel, WireGuard-Schlüssel, ihr Berichtsschlüssel) | auf der Festplatte dieser Maschine | diese Maschine |
 
-Schlüssel werden auf Wunsch ersetzt, auf der Kontrollseite unter *Controllers* und in der App:
+Schlüssel werden auf Wunsch ersetzt, auf der Kontrollseite unter *Controllers* und in Kiwi Server:
 die Schlüssel, die die Maschinen öffnen, die erzeugten Geheimnisse in den Diensten und die
-Schlüssel der Ringe. Wie oft sie ersetzt werden: {{ w.OPEN }}
+Schlüssel der Tang-Server. Wie oft sie ersetzt werden: {{ w.OPEN }}
 
 ## Post-Quanten-Kryptografie
 

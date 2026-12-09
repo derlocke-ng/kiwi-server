@@ -112,6 +112,13 @@ _ENV = None
 _COMPILED, _EXPRESSIONS = {}, {}
 
 
+def _holding(net, address):
+    try:
+        return ipaddress.ip_address(str(address)) in ipaddress.ip_network(str(net).strip(), strict=False)
+    except ValueError:
+        return False
+
+
 def _jinja():
     """The one environment every render uses: its settings never change, so its compiled
     templates can be kept (_COMPILED)."""
@@ -128,6 +135,8 @@ def _jinja():
     env.tests["match"] = lambda value, pattern: re.match(pattern, str(value)) is not None
     # the whole value and nothing behind it (`match` with a pattern ending in $ lets a line break at the end through)
     env.tests["whole"] = lambda value, pattern: isinstance(value, str) and re.fullmatch(pattern, value) is not None
+    # `net is holding(address)`: an address or a range (10.8.0.0/16) that holds this address; anything else is not
+    env.tests["holding"] = _holding
     _ENV = env
     return env
 
@@ -160,9 +169,9 @@ def wg_key(secret):
 
 # the generic setting of a module that publishes ports (Module.settings adds it)
 LISTEN_SETTING = {
-    "key": "listen", "group": "Advanced", "label": "Only at this address",
+    "key": "listen", "group": "Advanced", "label": "Listen address",
     "help": "One address of this machine its ports answer at, and no other: a VLAN's (network.vlans), the LAN's, "
-            "or 127.0.0.1. Empty: every address, as usual. Not for a module on the host's own network.",
+            "or 127.0.0.1. Empty: every address, as usual. Not for an app on the machine's own network.",
     "default": "", "pattern": r"([0-9]{1,3}\.){3}[0-9]{1,3}",
 }
 
@@ -1164,7 +1173,8 @@ class Renderer:
             secrets = self.secret_values(spec, ordered)
             bundle.quadlets, envs = quadlet.from_compose_with_env(
                 bundle.compose, "Kiwi Server stack on %s (%s)" % (spec.hostname, ", ".join(ordered)),
-                secrets, spec.docker_dir + "/kiwi/env", auto_update=(spec.auto_update == "registry"))
+                secrets, spec.docker_dir + "/kiwi/env", auto_update=(spec.auto_update == "registry"),
+                mesh_via=base["mesh_via"] if spec.mesh_subnet else "")
             for rel, text in envs.items():
                 bundle.add_file(rel, text, 0o600)
 

@@ -16,33 +16,38 @@ from datetime import datetime, timedelta
 
 # what the control node's actions are called, as the page and the app say them (done, not doing)
 VERBS = {"status": "Checked", "plan": "Previewed", "apply": "Applied", "check": "Checked the names",
-         "backup": "Saved the network", "watch": "Looked for restarted masters", "save": "Saved the data",
-         "update": "Updated", "rotate": "Replaced the SSH keys", "setup": "Set up", "build": "Made the install media", "desk-build": "Made the install media",
-         "restore": "Brought back data", "unlock": "Unlocked", "remove": "Removed", "rotate-seed": "Replaced the secrets inside the services",
-         "tell-test": "Sent a test message", "start-new": "Started a new backup history", "prune": "Removed old snapshots",
-         "doctor": "Checked the tools of the control node", "adopt": "Took in", "service": "Looked after a container",
-         "reboot": "Restarted", "poweroff": "Switched off", "wake": "Woke", "move": "Moved a part", "move-gone": "Moved a part from a dead machine", "switch": "Gave a part to its standby",
-         "mtu": "Measured the MTU", "rotate-ring": "Replaced the keys of an unlock ring",
-         "window": "Let it open by itself for a while:", "ring-off": "Switched auto-unlock off:",
-         "ring-on": "Switched auto-unlock on:", "ring-window": "Let a machine unlock for a while:",
-         "erase": "Erased a person everywhere"}
+         "backup": "Backed up the network", "watch": "Checked for rebooted masters", "save": "Backed up",
+         "update": "Updated", "rotate": "Rotated the SSH keys", "setup": "Set up", "build": "Made the install media", "desk-build": "Made the install media",
+         "restore": "Restored data", "unlock": "Unlocked", "remove": "Removed", "rotate-seed": "Rotated the service secrets",
+         "tell-test": "Sent a test notification", "start-new": "Backed up without restoring", "prune": "Removed old snapshots",
+         "doctor": "Checked the tools of the control node", "adopt": "Adopted", "service": "Restarted, stopped or started a container",
+         "reboot": "Rebooted", "poweroff": "Powered off", "firmware": "Installed firmware updates",
+         "firmware-now": "Installed firmware updates and rebooted", "wake": "Powered on", "move": "Moved an app", "move-gone": "Moved an app from an unreachable machine", "switch": "Switched over to a warm standby",
+         "mtu": "Measured the MTU", "rotate-ring": "Rotated the Tang keys of a Tang server",
+         "window": "Opened an unlock window:", "ring-off": "Turned automated unlocking off:",
+         "ring-on": "Turned automated unlocking on:", "ring-window": "Opened an unlock window:",
+         "erase": "Erased a person everywhere", "netboot": "Started a reinstall over the network",
+         "netboot-cancel": "Cancelled a reinstall over the network"}
 # while it runs or waits (the control page's words since 2.200)
 DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "check": "Checking the names",
-        "backup": "Saving the network", "watch": "Looking for restarted masters", "save": "Saving the data of",
-        "update": "Updating every machine", "rotate": "Replacing the SSH keys", "setup": "Setting up", "build": "Making the install media of", "desk-build": "Making the install media of", "restore": "Bringing back on", "unlock": "Unlocking", "wake": "Waking", "remove": "Removing", "reboot": "Restarting", "poweroff": "Switching off",
-        "rotate-seed": "Replacing the secrets inside the services", "tell-test": "Sending a test message",
-        "rotate-ring": "Replacing the keys of an unlock ring",
-        "window": "Letting it open by itself for a while:",
-        "ring-off": "Switching auto-unlock off:", "ring-on": "Switching auto-unlock on:",
-        "ring-window": "Letting a machine unlock for a while:",
-        "move": "Moving a part between", "move-gone": "Moving a part from its newest backup, between", "switch": "Giving a part to its standby, from",
-        "start-new": "Starting a new backup history of", "prune": "Removing old snapshots on",
-        "doctor": "Checking the tools of this machine", "service": "Looking after a container on",
-        "erase": "Erasing a person everywhere"}
+        "backup": "Backing up the network", "watch": "Checking for rebooted masters", "save": "Backing up",
+        "update": "Updating the network", "rotate": "Rotating the SSH keys", "setup": "Setting up", "build": "Making the install media of", "desk-build": "Making the install media of", "restore": "Restoring on", "unlock": "Unlocking", "wake": "Powering on", "remove": "Removing", "reboot": "Rebooting", "poweroff": "Powering off",
+        "firmware": "Installing firmware updates on", "firmware-now": "Installing firmware updates and rebooting",
+        "rotate-seed": "Rotating the service secrets", "tell-test": "Sending a test notification",
+        "rotate-ring": "Rotating the Tang keys of a Tang server",
+        "window": "Opening an unlock window:",
+        "ring-off": "Turning automated unlocking off:", "ring-on": "Turning automated unlocking on:",
+        "ring-window": "Opening an unlock window:",
+        "move": "Moving an app between", "move-gone": "Moving an app from its newest backup, between", "switch": "Switching over to its warm standby, from",
+        "start-new": "Backing up without restoring:", "prune": "Removing old snapshots on",
+        "doctor": "Checking the tools of this machine", "service": "Restarting, stopping or starting a container on",
+        "erase": "Erasing a person everywhere", "netboot": "Preparing a reinstall over the network of",
+        "netboot-cancel": "Cancelling a reinstall over the network of"}
 KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "change", "move-gone": "change", "switch": "change", "remove": "change",
            "adopt": "change", "rotate": "change", "rotate-seed": "change", "rotate-ring": "change", "update": "update",
            "backup": "backup", "save": "backup", "prune": "backup", "start-new": "backup", "reboot": "start", "wake": "start",
-           "poweroff": "start", "unlock": "start", "erase": "change"}
+           "poweroff": "start", "unlock": "start", "erase": "change", "firmware": "update", "firmware-now": "update",
+           "netboot": "change", "netboot-cancel": "change"}
 FILTERS = (("all", "All"), ("changes", "Changes"), ("backups", "Backups"), ("problems", "Problems"))
 SAME = 900          # seconds: the control node's record and the machine's own of one thing
 
@@ -88,6 +93,8 @@ def _own(e):
 def _logged(e):
     """A line of the control node's log: who did what there."""
     a = e.get("what") or ""
+    if a == "netboot" and e.get("netboot") == "cancel":
+        a = "netboot-cancel"
     who = e.get("user") or ""
     if e.get("address"):
         who = "%s (%s)" % (who, e["address"]) if who else e["address"]
@@ -103,6 +110,8 @@ def _logged(e):
 
 def _job(j):
     a = j.get("action") or ""
+    if a == "netboot" and j.get("module") == "cancel":
+        a = "netboot-cancel"
     when = j.get("started") or j.get("id") or ""
     doing = (j.get("state") or "") in ("running", "waiting")
     return {"time": when, "ts": _ts(when), "what": (DOING if doing else VERBS).get(a, a), "who": j.get("user") or "",

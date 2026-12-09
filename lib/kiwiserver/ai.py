@@ -92,7 +92,7 @@ def _key(fleet, host):
     key = api_key(fleet, host)
     if not key:
         raise KiwiError("%s: no API key on record: make one on https://ai.%s (Settings, API), then "
-                        "kiwi-server ai key FLEET %s" % (host.name, host.hostname, host.name))
+                        "kiwi-server ai key NETWORK %s" % (host.name, host.hostname, host.name))
     return key
 
 
@@ -120,10 +120,10 @@ def _call(fleet, host, path, body=None, timeout=300):
         if e.code in (401, 403):
             raise KiwiError("%s: the AI refused the key, or this computer may not reach it (%d %s)" % (host.name, e.code, said))
         if e.code == 400 and "no model loaded" in said.lower():
-            raise KiwiError("%s: no model is loaded: kiwi-server ai load FLEET %s" % (host.name, host.name))
+            raise KiwiError("%s: no model is loaded: kiwi-server ai load NETWORK %s" % (host.name, host.name))
         raise KiwiError("%s: the AI said %d to %s: %s" % (host.name, e.code, path, said))
     except (urllib.error.URLError, OSError) as e:
-        raise KiwiError("%s: the AI does not answer at %s (%s): is the machine on?" % (host.name, base_url(host), e))
+        raise KiwiError("%s: the AI is unreachable at %s (%s): is the machine on?" % (host.name, base_url(host), e))
 
 
 def _json(fleet, host, path, body=None, timeout=60):
@@ -330,7 +330,7 @@ def lean_ready(fleet, host, name=None, context=None, say=util.say, run=None):
     fleet's first. Its context is the fleet's ai.context, not one asked for per load."""
     entries = models(fleet, host)
     if not entries:
-        raise KiwiError("%s: llama.cpp offers no model: ai.models in the fleet names them" % host.name)
+        raise KiwiError("%s: llama.cpp offers no model: ai.models in the fleet file names them" % host.name)
     if name:
         e, _q = pick(entries, lean_id(name))
     else:       # the one in memory, else the fleet's first; the list's first only when the fleet names none it has
@@ -341,7 +341,7 @@ def lean_ready(fleet, host, name=None, context=None, say=util.say, run=None):
     if there:
         say("%s: %s is loaded" % (host.name, short(e["id"])))
     elif e["state"] == "sleeping":
-        say("%s: %s is asleep and comes back with the next request" % (host.name, short(e["id"])))
+        say("%s: %s is idle and loads again with the next request" % (host.name, short(e["id"])))
     else:
         say("%s: loading %s" % (host.name, short(e["id"])))
         began = time.time()
@@ -351,9 +351,9 @@ def lean_ready(fleet, host, name=None, context=None, say=util.say, run=None):
             say(where)
     have = lean_context(fleet, host, e["id"])
     if context and have and int(context) != have:
-        say("%s: its context is %d tokens, the fleet's ai.context: change it there, not per load" % (host.name, have))
+        say("%s: its context is %d tokens, the fleet file's ai.context: change it there, not per load" % (host.name, have))
     if not have:
-        raise KiwiError("%s: how much context %s has is not known: set ai.context in the fleet" % (host.name, e["id"]))
+        raise KiwiError("%s: how much context %s has is not known: set ai.context in the fleet file" % (host.name, e["id"]))
     return {"model": e["id"], "quant": "", "context": have, "images": False, "loaded": e["state"] not in ("loaded", "sleeping")}
 
 
@@ -449,7 +449,7 @@ def bench(fleet, host, names=None, say=util.say, context=None, top_k=TOP_K):
     entries = models(fleet, host)
     if not entries:
         raise KiwiError("%s: no model is downloaded yet (%s)" % (
-            host.name, "ai.models in the fleet names them" if lean(host) else "its page: choose one"))
+            host.name, "ai.models in the fleet file names them" if lean(host) else "its page: choose one"))
     before = status(fleet, host) if any(e["loaded"] for e in entries) else None
     # every model at one context, the one in use: the numbers are for comparing
     last = chosen(fleet, host)

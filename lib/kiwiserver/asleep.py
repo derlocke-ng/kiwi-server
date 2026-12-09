@@ -42,9 +42,9 @@ done
 logger -t kiwi-asleep "asleep until %(until)s"
 exec rtcwake -m mem -t "$u"
 '''
-SERVICE = ("[Unit]\nDescription=kiwi-server: asleep from %(from)s until %(until)s\n\n"
+SERVICE = ("[Unit]\nDescription=kiwi-server: suspended from %(from)s until %(until)s\n\n"
            "[Service]\nType=oneshot\nExecStart=%(path)s\n")
-TIMER = ("[Unit]\nDescription=kiwi-server: asleep from %(from)s until %(until)s\n\n"
+TIMER = ("[Unit]\nDescription=kiwi-server: suspended from %(from)s until %(until)s\n\n"
          "[Timer]\nOnCalendar=*-*-* %(from)s:00\nOnCalendar=*:0/15\nAccuracySec=1min\n\n[Install]\nWantedBy=timers.target\n")
 INSTALL = "set -eu\n" + unitsh.PRELUDE + r'''
 install -d -m 0755 /usr/local/sbin
@@ -77,7 +77,7 @@ def problems(cfg):
     if not a:
         return []
     if not isinstance(a, dict) or set(a) - {"from", "until"}:
-        return ["asleep is {from: HH:MM, until: HH:MM}: when it sleeps and when it wakes"]
+        return ["asleep is {from: HH:MM, until: HH:MM}: when it is suspended and when it wakes"]
     out = []
     for k in ("from", "until"):
         if not TIME.match(str(a.get(k) or "")):
@@ -111,9 +111,9 @@ def after_apply(host, tgt, runner=None):
     try:
         if window(host):
             run(tgt, install_script(host))
-            util.say("%s: asleep from %s until %s (it wakes by its clock; Wake-on-LAN wakes it earlier)"
+            util.say("%s: suspended from %s until %s (it wakes by its clock; Wake-on-LAN wakes it earlier)"
                      % ((host.name,) + window(host)))
         else:
             run(tgt, REMOVE)
     except KiwiError as e:
-        util.warn("%s: its sleep window was not set: %s" % (host.name, e))
+        util.warn("%s: its suspend window was not set: %s" % (host.name, e))

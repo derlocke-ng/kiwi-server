@@ -14,19 +14,23 @@ FRESH = ("enroll", "build", "install", "invalid", "bare")      # a machine's pha
 # (key, one, many, level), the worst first: a site's state is the first of these one of its
 # machines has. Waiting for its key, asleep and being installed are their own, never "not reachable".
 STATES = (
-    ("bad", "has a problem", "have a problem", "bad"),
-    ("down", "not reachable", "not reachable", "bad"),
-    ("unlock", "waits for unlock", "wait for unlock", "warn"),
-    ("warn", "wants a look", "want a look", "warn"),
+    ("bad", "critical", "critical", "bad"),
+    ("down", "unreachable", "unreachable", "bad"),
+    ("unlock", "waiting for unlock", "waiting for unlock", "warn"),
+    ("warn", "warning", "warnings", "warn"),
     ("installing", "being installed", "being installed", "plain"),
-    ("new", "not set up yet", "not set up yet", "plain"),
-    ("unknown", "not checked yet", "not checked yet", "plain"),
-    ("asleep", "asleep", "asleep", "plain"),
-    ("ok", "fine", "fine", "ok"),
+    ("new", "not installed", "not installed", "plain"),
+    ("unknown", "pending", "pending", "plain"),
+    ("asleep", "suspended", "suspended", "plain"),
+    ("ok", "OK", "OK", "ok"),
 )
 WORDS = {k: one for k, one, _many, _level in STATES}
+# the words of before (8 Dec 2026): a filter saved with one of them still finds its machines
+WORDS_BEFORE = {"bad": "has a problem", "down": "not reachable", "unlock": "waits for unlock", "warn": "wants a look",
+                "new": "not set up yet", "unknown": "not checked yet", "ok": "fine"}
 LEVEL = {k: level for k, _one, _many, level in STATES}
 KEYS = ("state", "site", "part", "role")
+ALIAS = {"app": "part"}       # an app is what runs on a machine (the word list of 8 Dec 2026); part: stays
 
 
 MASTERS = "Masters"
@@ -34,11 +38,11 @@ MASTERS = "Masters"
 # what a machine is, in words: the page and the app say the same
 # what kind of machine it is, in the project's own words (the owner, 2 Dec 2026: "Master is named
 # Master … but nodes are called Home server (node); why not just call it what it is, a node")
-KIND = {"master": "Master", "node": "Node", "node-gw": "Node (gateway)", "node-cloud": "Node (cloud)", "bare": "Bare machine"}
+KIND = {"master": "Master", "node": "Node", "node-gw": "Gateway node", "node-cloud": "Node (Files and passwords)", "bare": "Bare machine"}
 
 
 def kind(role, standby_of=""):
-    return ("Standby of %s" % standby_of) if standby_of else KIND.get(role, role or "")
+    return ("Standby master of %s" % standby_of) if standby_of else KIND.get(role, role or "")
 
 
 # the parts nearly every machine has: they say least about what a machine is for
@@ -54,10 +58,13 @@ def short(name, title=""):
     return str(name)
 
 
-# A part's name in a list of the settings (the app's list of a machine's parts): the product's name
-# where the title has one in brackets, else the title; a few that would read twice are said shorter.
-SETTINGS_SHORT = {"vpn-client": "VPN", "vpn-server": "VPN server", "tor": "Tor", "onion": "Onion", "gateway": "Gateway",
-                  "control": "Control", "games": "Games", "cache": "Cache", "ai": "AI", "hub": "Hub"}
+# A part's name in a list of the settings (Kiwi Server's narrow list of a machine's parts): the
+# program's name where its title (module.yaml) has one in brackets, else the title. Said otherwise
+# only where the brackets hold no program (NBDE, VRRP, policy routing), where two parts would get one
+# name (restic), or where the program is not what people pick it for; by module name.
+SETTINGS_SHORT = {"vpn-client": "VPN client", "vpn-server": "VPN server", "onion": "Onion services", "gateway": "Gateway",
+                  "control": "Control node", "ai": "Local AI", "hub": "Hub", "tang": "Tang server", "vip": "Virtual IP",
+                  "backup": "Backup", "backup-server": "Backup server"}
 
 
 def product_name(name, title=""):
@@ -71,7 +78,9 @@ def product_name(name, title=""):
 
 # People's computers (`clients:`) in the Machines table, at the site they stand at, under its
 # machines: what they are, whether they are on, their system. What is done with one is under Devices.
-DESKTOP_STATE = {"on": ("on", "ok"), "away": ("away", "dim"), "never": ("not joined", "dim")}
+DESKTOP_STATE = {"on": ("on", "ok"), "away": ("away", "dim"), "never": ("not joined", "dim")}     # API values: the Kiwi app reads them
+# what the page and the Kiwi Server app show for them (the word list of 8 Dec 2026)
+DESKTOP_WORDS = {"on": "Reporting", "away": "Away", "not joined": "Not enrolled"}
 ELSEWHERE = "elsewhere"     # a place no machine of the network stands at (a laptop on the road)
 
 
@@ -91,7 +100,7 @@ def desktops(clients, reports=None, why=""):
             words, level = DESKTOP_STATE.get(report.get("state"), (str(report.get("state") or "?"), "dim"))
         out.append({"name": name, "kind": "Managed desktop" if block.get("kind") == "managed" else "Desktop",
                     "state": words, "level": level, "system": str(facts.get("os") or ""), "place": str(facts.get("place") or ""),
-                    "line": why if report is None else "runs on %s's hardware" % report["box_of"] if report.get("box_of") else ""})
+                    "line": why if report is None else "runs on the VM host %s" % report["box_of"] if report.get("box_of") else ""})
     return out
 
 
@@ -145,19 +154,19 @@ def desk_settings(block, managed=None, mode=None, rings=None, network_rings=()):
     b.pop("killswitch_modes", None)         # no longer read: only a managed computer is restricted
     if b.get("kind") != "managed":
         if mode not in (None, "", "auto"):
-            raise KiwiError("the kill switch of a person's own computer is theirs: the network sets it on a managed desktop")
+            raise KiwiError("the kill switch of an unmanaged desktop is its person's: the network sets it on a managed desktop")
         b.pop("killswitch_mode", None)
     elif mode is not None:
         if mode in ("", "auto", "full"):    # full: a managed desktop's own
             b.pop("killswitch_mode", None)
         elif mode not in KILLSWITCH:
-            raise KiwiError("the kill switch's mode is %s" % ", ".join(KILLSWITCH))
+            raise KiwiError("the kill switch's mode is full (full tunnel), network (split tunnel) or off")
         else:
             b["killswitch_mode"] = mode
     if rings is not None:
         bad = [r for r in rings if r not in network_rings]
         if bad:
-            raise KiwiError("no ring called %s in this network" % ", ".join(bad))
+            raise KiwiError("no Tang server called %s in this network" % ", ".join(bad))
         u = dict(b.get("unlock") or {}) if isinstance(b.get("unlock"), dict) else {}
         if rings:
             u["rings"] = [r for r in network_rings if r in rings]
@@ -195,7 +204,7 @@ def desk_install(block, **changes):
             inst.pop(key, None)
             continue
         if key == "system" and value not in clientiso.SYSTEMS:
-            raise KiwiError("its system is one of %s" % ", ".join(sorted(clientiso.SYSTEMS)))
+            raise KiwiError("its operating system is one of %s" % ", ".join(sorted(clientiso.SYSTEMS)))
         if key == "keymap" and not re.fullmatch(r"[a-z0-9-]{2,24}", value):
             raise KiwiError("its keyboard is a layout's short name, like us, de or fr")
         if key == "timezone" and not re.fullmatch(r"[A-Za-z0-9_+-]{1,32}(/[A-Za-z0-9_+-]{1,32}){0,2}", value):
@@ -203,19 +212,19 @@ def desk_install(block, **changes):
         if key == "lang" and not re.fullmatch(r"[a-z]{2,3}_[A-Z]{2}(\.UTF-8)?", value):
             raise KiwiError("its language is one like en_US.UTF-8 or de_DE.UTF-8")
         if key == "disk" and value != "all" and not re.fullmatch(r"/dev/(disk/by-id/)?[A-Za-z0-9._:-]{2,80}", value):
-            raise KiwiError("its disk is all (every disk of the computer) or one device, like /dev/nvme0n1")
+            raise KiwiError("its disk is all (every disk of the desktop) or one device, like /dev/nvme0n1")
         if key == "disk_key" and value not in ("network", "own"):
-            raise KiwiError("its LUKS password is the network's (network) or its person's (own)")
+            raise KiwiError("its LUKS password is network-managed (network) or user-set (own)")
         if key == "network":
             if value != "dhcp":
                 if not isinstance(value, dict) or not re.fullmatch(_IP + r"/\d{1,2}", str(value.get("address") or "")) \
                         or not re.fullmatch(_IP, str(value.get("gateway") or "")):
-                    raise KiwiError("its network is dhcp, or a fixed address with its router: 192.168.1.40/24 and 192.168.1.1")
+                    raise KiwiError("its network is dhcp, or a static IP address with its default gateway: 192.168.1.40/24 and 192.168.1.1")
                 dns = value.get("dns") or []
                 if isinstance(dns, str):
                     dns = [x for x in re.split(r"[\s,]+", dns) if x]
                 if not all(re.fullmatch(_IP, str(x)) for x in dns):
-                    raise KiwiError("its name servers are addresses, like 192.168.1.1")
+                    raise KiwiError("its DNS servers are addresses, like 192.168.1.1")
                 value = {"address": value["address"], "gateway": value["gateway"], **({"dns": list(dns)} if dns else {})}
         if key == "wifi":
             if not isinstance(value, dict) or not value.get("ssid"):
@@ -228,7 +237,7 @@ def desk_install(block, **changes):
             value = {"ssid": ssid, **({"password": pw} if pw else {})}
         if key == "admin_key":
             if "\n" in value or not re.match(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) [A-Za-z0-9+/=]+( [^\"]*)?$", value):
-                raise KiwiError("the IT department's key is one SSH public key, like ssh-ed25519 AAAA… it@company")
+                raise KiwiError("the admin SSH key is one SSH public key, like ssh-ed25519 AAAA… it@company")
         if key not in ("system", "keymap", "timezone", "lang", "disk", "disk_key", "network", "wifi", "admin_key"):
             raise KiwiError("a desktop's install has no setting %s" % key)
         inst[key] = value
@@ -254,8 +263,9 @@ def where(machines, desks=()):
     the same place, and what has a gateway node as its router stands where that node stands. A place
     is called what most machines reporting from it have as their written site (`network.site`).
     A machine that reports no place stands where it is written; a desktop at a place no machine stands
-    at is `elsewhere`. Masters stay a group of their own. Sets m["site"] and m["written_site"],
-    and d["site"] for each desktop."""
+    at is `elsewhere`. Masters stay a group of their own. Sets m["site"], m["written_site"] and
+    m["moved"] (carried to another site than its settings say: "moved here" on the page), and
+    d["site"] for each desktop."""
     parent = {}
 
     def find(p):
@@ -287,6 +297,7 @@ def where(machines, desks=()):
         place = str(facts(m).get("place") or "")
         if not is_master(m) and place and find(place) in named:
             m["site"] = named[find(place)]
+        m["moved"] = not is_master(m) and str(m.get("site") or "home") != m["written_site"]
     for d in desks:
         place = d.get("place") or ""
         d["site"] = named.get(find(place), ELSEWHERE) if place and place in parent else ELSEWHERE
@@ -339,16 +350,18 @@ def parse(q):
     f = {k: [] for k in KEYS + ("text",)}
     for word in str(q or "").split()[:20]:
         key, sep, value = word.partition(":")
-        if sep and key.lower() in KEYS:
+        key = ALIAS.get(key.lower(), key.lower())
+        if sep and key in KEYS:
             if value:
-                f[key.lower()].append(value.lower())
+                f[key].append(value.lower())
         else:
             f["text"].append(word.lower())
     return f
 
 
 def _state_is(key, value):
-    return value == key or value in slug(WORDS[key]).split("-") or value == slug(WORDS[key])
+    return value == key or any(value in slug(w).split("-") or value == slug(w)
+                               for w in (WORDS[key], WORDS_BEFORE.get(key, WORDS[key])))
 
 
 def match(m, f, titles=None):
@@ -426,6 +439,94 @@ def table(machines, q="", titles=None, desks=()):
                                                key=lambda s: s.lower())}
 
 
+# What a controller (the Android app) reads of the table (GET /api/machine-table): each row as the page
+# shows it, nothing more: no facts, no output, no address. A field the page adds later does not reach it.
+TABLE_MACHINE = ("name", "st", "role", "kind", "standby_of", "site", "moved")
+TABLE_DESKTOP = ("name", "state", "site")
+
+
+def table_json(t):
+    """table()'s answer as JSON for a controller: {all, shown, filtered, q, counts, sites, groups}, each
+    group {site, masters, level, fine, counts, machines, desktops}; a machine's `kind` is the Role
+    column's words (kind()), `moved` whether it was carried to another site (where())."""
+    def machine(m):
+        row = {k: m.get(k) for k in TABLE_MACHINE}
+        row.update(kind=kind(m.get("role"), m.get("standby_of") or ""), standby_of=m.get("standby_of") or "",
+                   site=str(m.get("site") or "home"), moved=bool(m.get("moved")))
+        return row
+    return {"all": t["all"], "shown": t["shown"], "filtered": t["filtered"], "q": t["q"], "counts": t["counts"],
+            "sites": t["sites"],
+            "groups": [{"site": g["site"], "masters": g["masters"], "level": g["level"], "fine": g["fine"], "counts": g["counts"],
+                        "machines": [machine(m) for m in g["machines"]],
+                        "desktops": [{k: d.get(k) for k in TABLE_DESKTOP} for d in g["desktops"]]} for g in t["groups"]]}
+
+
+def device_names(folder):
+    """The devices of a network by their WireGuard configs in secrets/devices (NAME@MASTER.conf is a device's config
+    from a second master, not a device of its own)."""
+    import os
+    try:
+        files = os.listdir(folder)
+    except OSError:
+        return []
+    return sorted(f[:-5] for f in files if f.endswith(".conf") and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", f[:-5]))
+
+
+def device_rows(folder, names, info):
+    """Every device with what its WireGuard config says: [{name, address, group, master, site, split, places, internet,
+    own_key}]. Its address and what goes through the tunnel are read; its key stays where it is. With two masters in use
+    (two-masters.md): its address on each (`places`), and the master that carries its Internet (`internet`, its first
+    peer). The control page (control.device_rows) and Kiwi Server read them the same way."""
+    import ipaddress
+    import os
+    from . import util, wgeasy
+    groups = (info or {}).get("groups") or {}
+    two = masters_in_use(info)
+    # the master a device connects to (its Endpoint) and that master's site
+    masters = {str(h.get("wg_host")): (h["name"], h.get("site") or "home") for h in (info or {}).get("hosts") or [] if h.get("wg_host")}
+    nets = []
+    for g, cidr in groups.items():
+        try:
+            nets.append((g, ipaddress.ip_network(str(cidr), strict=False)))
+        except ValueError:
+            pass
+    out = []
+    for n in names:
+        try:
+            text = util.read_text(os.path.join(folder, n + ".conf"))
+        except OSError:
+            text = ""
+        m = re.search(r"^\s*Address\s*=\s*([0-9A-Fa-f.:]+)", text, re.M)
+        allowed = re.search(r"^\s*AllowedIPs\s*=\s*(.*)$", text, re.M)
+        end = re.search(r"^\s*Endpoint\s*=\s*(\S+)", text, re.M)
+        at = masters.get(end.group(1).rsplit(":", 1)[0].strip("[]") if end else "", ("", ""))
+        addr, group = (m.group(1) if m else ""), ""
+        # with two masters its config has an address on each, its exit's first: the group is by the one in the groups' range
+        every = re.search(r"^\s*Address\s*=\s*(.*)$", text, re.M)
+        for a in [addr] + [x.strip().split("/")[0] for x in (every.group(1).split(",") if every else [])]:
+            try:
+                ip = ipaddress.ip_address(a) if a else None
+                group = next((g for g, net in nets if ip is not None and ip in net), "")
+            except ValueError:
+                continue
+            if group:
+                break
+        row = {"name": n, "address": addr, "group": group, "master": at[0], "site": at[1],
+               "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1), "places": [], "internet": "",
+               "own_key": wgeasy.own_key(text)}         # its key made on the phone: nothing here to scan
+        if two:         # a phone's one config has both; a computer's agent has a config per master
+            configs = {two[0]["name"]: text}
+            for x in two[1:]:
+                try:
+                    configs[x["name"]] = util.read_text(os.path.join(folder, "%s@%s.conf" % (n, x["name"])))
+                except OSError:
+                    pass
+            row.update(places=device_places(list(configs.values()), two),
+                       internet=internet_of(configs, two, groups, (info or {}).get("exits")))
+        out.append(row)
+    return out
+
+
 def device_table(rows, q=""):
     """The Devices table: {all, shown, q, filtered, devices, groups, sites}. The filter's text:
     `group:NAME` and `site:NAME` (twice is either-or) and bare words, each a part of a name or the
@@ -474,10 +575,10 @@ def masters_in_use(listing):
 def answer_words(st):
     """Whether a master answers now, in words, from its state in the last look: (words, level)."""
     if st in ("ok", "warn", "bad"):
-        return "answers", "ok"
+        return "reachable", "ok"
     if st == "down":
-        return "does not answer", "bad"
-    return WORDS.get(st, "not checked yet"), "warn" if st == "unlock" else "plain"
+        return "unreachable", "bad"
+    return WORDS.get(st, "pending"), "warn" if st == "unlock" else "plain"
 
 
 def masters_now(masters, machines):
@@ -492,8 +593,8 @@ def masters_now(masters, machines):
         out.append(dict(x, state=st, answers=level == "ok", words=words, level=level))
     up = [x["name"] for x in out if x["answers"]]
     gone = [x["name"] for x in out if x["state"] == "down"]
-    line = ("%s %s not answer: %s carries the network until %s back" % (
-        " and ".join(gone), "does" if len(gone) == 1 else "do", " and ".join(up), "it is" if len(gone) == 1 else "they are")
+    line = ("%s %s unreachable: %s carries the network until %s back" % (
+        " and ".join(gone), "is" if len(gone) == 1 else "are", " and ".join(up), "it is" if len(gone) == 1 else "they are")
         if gone and up else "")
     return out, line
 

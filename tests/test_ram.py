@@ -125,7 +125,7 @@ class TestRam(Base):
         self.assertIn("coreos.luks", errs["b"])
         self.assertIn("ram.copy_to_ram must be true or false", errs["c"])
         self.assertIn("unknown key 'keep_logs'", errs["d"])
-        self.assertIn("does not support target coreos-ram", errs["n"])
+        self.assertIn("does not support the operating system coreos-ram", errs["n"])
 
     def test_keep_and_put_back(self):
         f = self.ram_fleet()
@@ -206,7 +206,7 @@ class TestRam(Base):
         self.assertIn(ram.HOST_KEY, paths)
         self.assertTrue(os.path.isfile(os.path.join(out, "trifle", "trifle.role.sh")))
         readme = util.read_text(os.path.join(out, "trifle", "README.txt"))
-        self.assertIn("kiwi-server watch", readme)
+        self.assertIn("kiwi-server ram-watch", readme)
         self.assertNotIn("install disk", readme)
         with self.assertRaisesRegex(KiwiError, "never carries the role"):
             cli._render_or_build(type("A", (), {"fleet": f.path, "hosts": ["trifle"], "offline": True, "bare": False,

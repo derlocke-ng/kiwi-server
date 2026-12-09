@@ -33,7 +33,7 @@ Ihr Datenschutzbeauftragter.
 
 ## Die Tätigkeiten
 
-Eine Tätigkeit je Teil, der personenbezogene Daten hält. Jeder läuft auf einer Maschine; der
+Eine Tätigkeit je App, die personenbezogene Daten hält. Jede läuft auf einer Maschine; der
 Standort sagt, wo diese Maschine steht. Die Maßnahmen für alle stehen in {{ files.tom }}.
 
 {% for a in f.activities %}
@@ -42,7 +42,7 @@ Standort sagt, wo diese Maschine steht. Die Maßnahmen für alle stehen in {{ fi
 
 | | |
 |---|---|
-| Teil und Maschine | `{{ a.part if a.part not in ("vpn", "control") else ("vpn-server" if a.part == "vpn" else "control") }}` auf {{ a.machine }} ({{ w.site(a.site) }}) |
+| App und Maschine | `{{ a.part if a.part not in ("vpn", "control") else ("vpn-server" if a.part == "vpn" else "control") }}` auf {{ a.machine }} ({{ w.site(a.site) }}) |
 | Zweck | {{ w.BLANK }} (zum Beispiel: {{ d.purpose }}) |
 | Rechtsgrundlage (Art. 6, und Art. 9, wo er gilt) | {{ w.BLANK }} |
 | Betroffene Personen | {{ d.who }} |
@@ -53,13 +53,13 @@ Standort sagt, wo diese Maschine steht. Die Maßnahmen für alle stehen in {{ fi
 | Löschung auf Antrag (Art. 17) | {{ w.BLANK }} |
 
 {% else %}
-Kein Teil dieses Netzwerks hält personenbezogene Daten, von denen kiwi-server weiß. Tätigkeiten
+Keine App dieses Netzwerks hält personenbezogene Daten, von denen kiwi-server weiß. Tätigkeiten
 anderer Software: {{ w.BLANK }}
 {% endfor %}
 
 ## Bekannte Lücken
 
-- kiwi-server löscht eine Person noch nicht in allen Teilen auf einmal. Eine Person, die aus
+- kiwi-server löscht eine Person noch nicht in allen Apps auf einmal. Eine Person, die aus
   den Konten entfernt wurde, behält ihre Daten in Nextcloud, Paperless und Immich, bis jemand
   sie dort löscht.
 - Die Aufbewahrung der Protokolle setzt kiwi-server noch nicht (siehe {{ files.tom }}, *Protokolle*).

@@ -53,7 +53,7 @@ def _openssl(args, data, passphrase):
         r = subprocess.run(["openssl", "enc"] + args + ["-pass", "env:KIWI_BACKUP_PASS"],
                            input=data, capture_output=True, env=env)
     except FileNotFoundError:
-        raise KiwiError("openssl is required for fleet backups")
+        raise KiwiError("openssl is required for network backups")
     if r.returncode != 0:
         lines = (r.stderr or b"").decode(errors="replace").strip().splitlines() or ["failed"]
         raise KiwiError("openssl: %s" % lines[-1])
@@ -68,7 +68,7 @@ def decrypt(data, passphrase):
     try:
         return _openssl(["-d"] + ENC_ARGS, data, passphrase)
     except KiwiError:
-        raise KiwiError("the passphrase does not open this copy")
+        raise KiwiError("the backup passphrase does not open this network backup")
 
 
 def _walk(path):
@@ -133,7 +133,7 @@ def restore(data, passphrase, into):
         tar = tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz")
         members = tar.getmembers()
     except (tarfile.TarError, OSError, EOFError, zlib.error):
-        raise KiwiError("the passphrase does not open this copy, or it is not a kiwi-server fleet backup")
+        raise KiwiError("the backup passphrase does not open this network backup, or it is not a kiwi-server network backup")
     os.makedirs(into, mode=0o700, exist_ok=True)
     names = []
     kw = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
@@ -218,7 +218,7 @@ def _signature(key, manifest):
 def pack(fleet_name, files, when=None, key=None):
     """The copy from {name: bytes}, its list in front, signed with the copy key when there is one."""
     now = time.time() if when is None else when
-    manifest = {"format": FORMAT, "what": "a kiwi-server network: its secret store and its fleet file, for the store's keys",
+    manifest = {"format": FORMAT, "what": "a kiwi-server network: its secret store and its fleet file, for the secret store's keys",
                 "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "kiwi-server": VERSION, "fleet": fleet_name,
                 "files": [{"name": n, "size": len(b), "sha256": hashlib.sha256(b).hexdigest()} for n, b in files.items()]}
     if key:
@@ -236,7 +236,7 @@ def create_copy(fleet, when=None):
     """The copy of a fleet that has a store, as it is now. Needs the public keys only."""
     st = storemod.Store.for_fleet(fleet.path)
     if not st.exists():
-        raise KiwiError("this fleet has no secret store: its backup is locked with a passphrase")
+        raise KiwiError("this network has no secret store: its network backup is encrypted with a backup passphrase")
     st.sync()                   # what changed in the open store, into secrets.age first
     files = {storemod.FILE: util.read_bytes(st.file), storemod.RECIPIENTS: util.read_bytes(st.recipients)}
     for path, name in copy_files(fleet):
@@ -248,8 +248,8 @@ def create_copy(fleet, when=None):
     return pack(os.path.basename(fleet.path), files, when, key or None)
 
 
-UNSIGNED = ("this copy has no signature. Copies are signed since 2.170.0, once the store has its copy key "
-            "(kiwi-server secrets copy-key FLEET --identity RECOVERY-KEY-FILE); an older copy of yours has none, and "
+UNSIGNED = ("this network backup has no signature. Network backups are signed since 2.170.0, once the secret store has "
+            "its signing key (kiwi-server secrets copy-key NETWORK --identity RECOVERY-KEY-FILE); an older network backup of yours has none, and "
             "neither would one someone else made")
 
 
@@ -262,7 +262,7 @@ def check_signature(manifest, identity, unsigned_ok=False):
             return UNSIGNED
         raise util.NamedError("unsigned-copy", UNSIGNED + ": open it only when you know it is yours (--unsigned)")
     if not hmac.compare_digest(str(manifest["signature"]), _signature(storemod.copy_key_from(identity), manifest)):
-        raise KiwiError("this copy is not your network's: its signature does not match your recovery key. Someone "
+        raise KiwiError("this network backup is not your network's: its signature does not match your recovery key. Someone "
                         "may have put another network in its place; nothing was opened")
     return None
 
@@ -298,7 +298,7 @@ def _check_recipients(blob):
             keys = 0
             break
     if not keys:
-        raise KiwiError("the copy's list of keys (%s) is not one a store writes" % storemod.RECIPIENTS)
+        raise KiwiError("the network backup's list of keys (%s) is not one a secret store writes" % storemod.RECIPIENTS)
 
 
 def read_copy(data):
@@ -309,31 +309,31 @@ def read_copy(data):
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
             for m in tar.getmembers():
                 if not m.isreg() or not _safe(m.name) or m.name in files or m.size > len(data):
-                    raise KiwiError("the copy holds something that is not allowed: %r" % m.name[:80])
+                    raise KiwiError("the network backup holds something that is not allowed: %r" % m.name[:80])
                 files[m.name] = tar.extractfile(m).read()
     except (tarfile.TarError, EOFError):
-        raise KiwiError("this is not a copy of a network, or it is cut short")
+        raise KiwiError("this is not a network backup, or it is cut short")
     try:
         manifest = json.loads(files.pop(MANIFEST))
         fmt, fleet_name = manifest["format"], manifest["fleet"]
         listed = {f["name"]: f["sha256"] for f in manifest["files"]}
     except (KeyError, ValueError, TypeError):
-        raise KiwiError("this is not a copy of a network: it has no list of its files")
+        raise KiwiError("this is not a network backup: it has no list of its files")
     if fmt != FORMAT:
-        raise KiwiError("this copy is of a kind this version does not know (%r): a newer kiwi-server opens it" % (fmt,))
+        raise KiwiError("this network backup is of a kind this version does not know (%r): a newer kiwi-server opens it" % (fmt,))
     if set(listed) != set(files):
-        raise KiwiError("the copy is damaged: its files are not the ones its list names")
+        raise KiwiError("the network backup is damaged: its files are not the ones its list names")
     for name, blob in files.items():
         if hashlib.sha256(blob).hexdigest() != listed[name]:
-            raise KiwiError("the copy is damaged: %s is not what its list says" % name)
+            raise KiwiError("the network backup is damaged: %s is not what its list says" % name)
     needed = (storemod.FILE, storemod.RECIPIENTS)
     if not _safe(fleet_name) or "/" in fleet_name or not all(n in files for n in needed + (fleet_name + ".age",)):
-        raise KiwiError("this is not a copy of a network: the store or the fleet file is missing")
+        raise KiwiError("this is not a network backup: the secret store or the fleet file is missing")
     for name in files:
         plain = name[:-4]
         if name not in needed and (not name.endswith(".age") or not plain or plain in needed
                                    or plain.split("/")[0] == "secrets"):
-            raise KiwiError("the copy holds something that is not allowed: %r" % name[:80])
+            raise KiwiError("the network backup holds something that is not allowed: %r" % name[:80])
     _check_recipients(files[storemod.RECIPIENTS])
     return manifest, files
 
@@ -355,8 +355,8 @@ def open_copy(data, identity, unsigned_ok=False):
                 raise           # the key may be right: this computer's age is too old for it, and it says what helps
             except KiwiError:
                 if name == storemod.FILE:
-                    raise util.NamedError("copy-key-wrong", "that key does not open this copy")
-                raise KiwiError("the copy is damaged: the key opens its store but not %s" % name)
+                    raise util.NamedError("copy-key-wrong", "that key does not open this network backup")
+                raise KiwiError("the network backup is damaged: the key opens its secret store but not %s" % name)
             if name != storemod.FILE:
                 plain[name[:-4]] = opened
     finally:
@@ -397,12 +397,12 @@ def recovery_key(path=None, passphrase_path=None):
             raise KiwiError("recovery key file not found: %s" % p)
         key = next((ln for ln in util.read_text(p).splitlines() if ln.strip().upper().startswith("AGE-SECRET-KEY-")), "")
         if not key:
-            raise KiwiError("this copy opens with the network's recovery key (AGE-SECRET-KEY-…), not with a passphrase"
+            raise KiwiError("this network backup opens with the network's recovery key (AGE-SECRET-KEY-…), not with a backup passphrase"
                             if not path else "%s holds no recovery key (a line that starts with AGE-SECRET-KEY-)" % p)
     elif os.environ.get("KIWI_RECOVERY_KEY"):
         key = os.environ["KIWI_RECOVERY_KEY"]
     elif not sys.stdin.isatty():
-        raise KiwiError("this copy opens with the network's recovery key: give --recovery-file FILE, "
+        raise KiwiError("this network backup opens with the network's recovery key: give --recovery-file FILE, "
                         "or export KIWI_RECOVERY_KEY")
     else:
         import getpass
@@ -431,14 +431,14 @@ def passphrase(fleet=None, path=None, confirm=False):
     if os.environ.get("KIWI_BACKUP_PASS"):
         return os.environ["KIWI_BACKUP_PASS"]
     if not sys.stdin.isatty():
-        raise KiwiError("no passphrase: set backup.passphrase_file in the fleet, give --passphrase-file, "
+        raise KiwiError("no backup passphrase: set backup.passphrase_file in the fleet file, give --backup-passphrase-file, "
                         "or export KIWI_BACKUP_PASS")
     import getpass
     pw = getpass.getpass("backup passphrase: ")
     if not pw:
-        raise KiwiError("an empty passphrase protects nothing")
+        raise KiwiError("an empty backup passphrase protects nothing")
     if confirm and getpass.getpass("again: ") != pw:
-        raise KiwiError("the passphrases differ")
+        raise KiwiError("the backup passphrases differ")
     return pw
 
 
@@ -484,10 +484,10 @@ def fetch_remote(target, name=None, runner=subprocess.run):
     if not name:
         names = list_remote(target, runner)
         if not names:
-            raise KiwiError("%s keeps no fleet backups in %s" % (target, REMOTE_DIR))
+            raise KiwiError("%s keeps no network backups in %s" % (target, REMOTE_DIR))
         name = names[0]
     if not is_name(name):
-        raise KiwiError("not a fleet backup name: %r" % name)
+        raise KiwiError("not a network backup name: %r" % name)
     return name, _ssh(target, "cat %s/%s" % (REMOTE_DIR, shlex.quote(name)), None, runner)
 
 
@@ -562,10 +562,10 @@ def prune_timer(fleet_path, every, systemctl=_systemctl_user):
     cli = shutil.which("kiwi-server") or os.path.abspath(sys.argv[0])
     os.makedirs(d, exist_ok=True)
     util.write_bytes(os.path.join(d, unit + ".service"), (
-        "[Unit]\nDescription=Kiwi Network: old snapshots off the backup nodes of %s\n\n"
+        "[Unit]\nDescription=Kiwi Network: old snapshots off the backup servers of %s\n\n"
         "[Service]\nType=oneshot\nExecStart=%s prune %s\n" % (fleet_path, shlex.quote(cli), shlex.quote(fleet_path))).encode(), 0o644)
     util.write_bytes(os.path.join(d, unit + ".timer"), (
-        "[Unit]\nDescription=Kiwi Network: prune the backup nodes of %s every %s\n\n"
+        "[Unit]\nDescription=Kiwi Network: prune the backup servers of %s every %s\n\n"
         "[Timer]\nOnCalendar=%s\nRandomizedDelaySec=1h\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
         % (fleet_path, every, _EVERY[every])).encode(), 0o644)
     systemctl("daemon-reload")
@@ -643,36 +643,198 @@ def put_back_wireguard(host, tgt, runner=subprocess.run):
     return b"restored" in out
 
 
-def give_key(host, tgt, client, private, public, runner=subprocess.run):
-    """A client of this master's wg-easy gets the key it has on the network's first master
-    (docs/design/two-masters.md): a phone's one config then reaches both. wg-easy has no call for
-    a client's key, so its state file is changed and the VPN server started again (its peers are
-    back within seconds; the other master carries the network meanwhile). False when it had it."""
-    f = _wireguard_file(host)
-    out = remote.run(tgt, "cat %s" % shlex.quote(f), runner=runner)
+def wireguard_state(host, tgt, runner=subprocess.run):
+    """wg-easy's state file on this master, {server, clients}."""
+    out = remote.run(tgt, "cat %s" % shlex.quote(_wireguard_file(host)), runner=runner)
     try:
         state = json.loads(out)
-        clients = state["clients"]
+        if not isinstance(state["clients"], dict):
+            raise TypeError
     except (ValueError, KeyError, TypeError):
         raise KiwiError("%s: its VPN server's state is not wg-easy's" % host.name)
-    mine = [c for c in clients.values() if c.get("name") == client]
+    return state
+
+
+_WG_KEY = re.compile(r"[A-Za-z0-9+/]{43}=")
+# the running interface changed the way wg-easy 7 changes it itself after every change (its saveConfig): wg0.conf
+# written, then `wg syncconf` from it in its container. A peer that stays keeps its session.
+_WG_SYNC = "bash -c 'wg syncconf wg0 <(wg-quick strip wg0)'"
+
+
+def _put_keys(host, tgt, state, changes, runner):
+    """`changes` ({client id: (private, public)}) into wg-easy's state file and into the running interface, with no
+    restart: in wg0.conf the client's PublicKey line, then wg syncconf. Only when that cannot be done is the VPN
+    server started again (its peers are gone for a few seconds). "live" or "restarted"."""
+    f = _wireguard_file(host)
+    conf = f[:-len(".json")] + ".conf"
+    lines, odd = [], False
+    for cid, (private, public) in changes.items():
+        c = state["clients"][cid]
+        old = c.get("publicKey") or ""
+        if c.get("enabled", True) is not False and old != public:      # a disabled client is in no wg0.conf
+            if _WG_KEY.fullmatch(old) and _WG_KEY.fullmatch(public):
+                lines.append((old, public))
+            else:
+                odd = True
+        c["privateKey"], c["publicKey"] = private, public
+        c["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+    q, qc = shlex.quote(f), shlex.quote(conf)
+    script = 'cat > %s.new\nchmod --reference=%s %s.new 2>/dev/null || chmod 600 %s.new\nmv %s.new %s\n' % (q, q, q, q, q, q)
+    if odd:
+        live = "false"
+    elif not lines:
+        live = "true"
+    else:
+        # keys are base64: no # and no quote in them; + and / are plain characters to sed's and grep's basic patterns
+        line = "^[[:space:]]*PublicKey[[:space:]]*=[[:space:]]*%s[[:space:]]*$"
+        found = " && ".join("[ \"$(grep -c '%s' %s)\" = 1 ]" % (line % old, qc) for old, _new in lines)
+        edits = " ".join("-e 's#^\\([[:space:]]*PublicKey[[:space:]]*=[[:space:]]*\\)%s[[:space:]]*$#\\1%s#'" % (old, new)
+                         for old, new in lines)
+        live = ("{ [ -f %s ] && %s && sed %s %s > %s.new && { chmod --reference=%s %s.new 2>/dev/null || chmod 600 %s.new; } && "
+                "mv %s.new %s && { { command -v docker >/dev/null 2>&1 && docker exec km-vpn-server %s; } || "
+                "{ command -v podman >/dev/null 2>&1 && podman exec km-vpn-server %s; }; }; }"
+                % (qc, found, edits, qc, qc, qc, qc, qc, qc, qc, _WG_SYNC, _WG_SYNC))
+    script += ('if %s; then echo live; else\n'
+               'systemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
+               'echo restarted; fi\necho given' % live)
+    done = remote.run(tgt, script, (json.dumps(state, indent=2) + "\n").encode(), runner=runner)
+    if b"given" not in done:
+        raise KiwiError("%s: the WireGuard key was not written" % host.name)
+    return "live" if b"live" in done else "restarted"
+
+
+# a one-time place on a master's VPN that ends by itself (docs/design/phone-vpn.md, One QR code): the master's own
+# timer, so that it ends also while the control node is locked or gone. First at once a key nobody holds in place of
+# its key (wg-easy's state file and wg0.conf, then the running interface as wg-easy changes it, _WG_SYNC: no restart,
+# no other peer notices); then the client is deleted through wg-easy's own API, so that what wg-easy holds in memory
+# agrees, and the keys given since wg-easy started (a phone's own key, a second master's copy) are given again right
+# after, as kiwi-server does around every change (keys_pending, give_back). The units and the script hold names and
+# a public key, no secret; wg-easy's password stays in its container.
+_END_SWAP = (r'const fs=require("fs");const [o,n]=process.argv.slice(1);const f="/etc/wireguard/wg0.json";'
+             r'const s=JSON.parse(fs.readFileSync(f,"utf8"));let hit=0;for(const c of Object.values(s.clients||{})){'
+             r'if(c.publicKey===o){c.publicKey=n;c.privateKey="";c.updatedAt=new Date().toISOString();hit=1}}'
+             r'if(hit){fs.writeFileSync(f+".new",JSON.stringify(s,null,2)+"\n",{mode:0o600});fs.renameSync(f+".new",f)}'
+             r'const w="/etc/wireguard/wg0.conf";if(fs.existsSync(w)){fs.writeFileSync(w,fs.readFileSync(w,"utf8").split(o).join(n))}')
+_END_DROP = (r'const fs=require("fs"),http=require("http");const name=process.argv[1];const F="/etc/wireguard/wg0.json",'
+             r'W="/etc/wireguard/wg0.conf";function call(m,p,b,c){return new Promise((ok,no)=>{const d=b?JSON.stringify(b):null;'
+             r'const h={"Content-Type":"application/json"};if(c)h.Cookie=c;if(d)h["Content-Length"]=Buffer.byteLength(d);'
+             r'const r=http.request({host:"127.0.0.1",port:51821,path:p,method:m,headers:h},s=>{let t="";s.on("data",x=>t+=x);'
+             r's.on("end",()=>s.statusCode<300?ok({h:s.headers,t}):no(new Error(m+" "+p+": "+s.statusCode)))});r.on("error",no);'
+             r'if(d)r.write(d);r.end()})}(async()=>{const l=await call("POST","/api/session",{password:process.env.PASSWORD});'
+             r'const c=(l.h["set-cookie"]||[]).map(x=>x.split(";")[0]).join("; ");'
+             r'const mem=JSON.parse((await call("GET","/api/wireguard/client",null,c)).t)||[];'
+             r'const file=(JSON.parse(fs.readFileSync(F,"utf8")).clients)||{};const me=mem.filter(x=>x.name===name);'
+             r'if(!me.length){console.log("gone");return}const held={};for(const x of mem){const f=file[x.id];'
+             r'if(x.name!==name&&f&&f.publicKey&&f.publicKey!==x.publicKey)held[x.id]=[f.privateKey||"",f.publicKey,x.publicKey]}'
+             r'for(const x of me)await call("DELETE","/api/wireguard/client/"+x.id,null,c);if(Object.keys(held).length){'
+             r'const s=JSON.parse(fs.readFileSync(F,"utf8"));let w=fs.existsSync(W)?fs.readFileSync(W,"utf8"):"";'
+             r'for(const [id,[pr,pu,old]] of Object.entries(held)){if(s.clients[id]){s.clients[id].privateKey=pr;'
+             r's.clients[id].publicKey=pu}w=w.split(old).join(pu)}fs.writeFileSync(F+".new",JSON.stringify(s,null,2)+"\n",'
+             r'{mode:0o600});fs.renameSync(F+".new",F);if(w)fs.writeFileSync(W,w)}console.log("removed")})()'
+             r'.catch(e=>{console.error(String(e&&e.message||e));process.exit(1)})')
+
+
+def end_unit(client):
+    """The name of the master's timer that ends a one-time place: kiwi-join-end-CLIENT."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", client or ""):
+        raise KiwiError("%r is no device name" % client)
+    return "kiwi-join-end-%s" % client
+
+
+def end_key_at(host, tgt, client, public, until, runner=subprocess.run, now=False):
+    """The client `client` of this machine's wg-easy (a master, or a standby that carries its peers) ends by itself at
+    `until` (seconds since 1970, UTC): a systemd timer there (Persistent: a machine that was off then does it when it
+    starts) runs a service that waits for the VPN server, puts a key nobody holds in place of `public` at once, then
+    deletes the client through wg-easy's API (the keys given meanwhile given again), and takes its own units away. A
+    failed try is tried again (two minutes later, for a day). Set again, its timer is re-armed with the new end.
+    `now`: its end has passed: the service runs now."""
+    unit = end_unit(client)
+    if not _WG_KEY.fullmatch(public or ""):
+        raise KiwiError("%s: not a WireGuard public key" % client)
+    when = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(int(until)))
+    script = ("#!/bin/sh\n# kiwi-server: the one-time place %s on this machine's VPN ends (docs/design/phone-vpn.md)\n"
+              "ex() { if command -v docker >/dev/null 2>&1 && docker inspect km-vpn-server >/dev/null 2>&1; then docker exec -i "
+              "km-vpn-server \"$@\"; else podman exec -i km-vpn-server \"$@\"; fi; }\n"
+              "n=0\nuntil ex true >/dev/null 2>&1; do n=$((n + 1)); [ \"$n\" -ge 60 ] && exit 1; sleep 10; done\n"
+              "new=$(ex sh -c 'wg genkey | wg pubkey') && [ -n \"$new\" ] || exit 1\n"
+              "ex node -e %s %s \"$new\" || exit 1\n"
+              "ex %s || systemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n"
+              "ex node -e %s %s || exit 1\n"
+              "ex %s || true\n"
+              "systemctl stop %s.timer 2>/dev/null\nsystemctl disable %s.timer 2>/dev/null\n"
+              "rm -f /etc/systemd/system/%s.timer /etc/systemd/system/%s.service /etc/kiwi/join-end/%s.sh\nsystemctl daemon-reload\n"
+              % (client, shlex.quote(_END_SWAP), shlex.quote(public), _WG_SYNC, shlex.quote(_END_DROP), shlex.quote(client),
+                 _WG_SYNC, unit, unit, unit, unit, client))
+    timer = ("[Unit]\nDescription=kiwi-server: the one-time VPN key %s ends\n[Timer]\nOnCalendar=%s\n"
+             "Persistent=true\nAccuracySec=1s\n[Install]\nWantedBy=timers.target\n" % (client, when))
+    service = ("[Unit]\nDescription=kiwi-server: the one-time VPN key %s ends\n"
+               "Wants=km-vpn-server.service\nAfter=km-vpn-server.service docker.service network-online.target\n"
+               "StartLimitIntervalSec=1d\nStartLimitBurst=40\n"
+               "[Service]\nType=oneshot\nExecStart=/bin/sh /etc/kiwi/join-end/%s.sh\nRestart=on-failure\nRestartSec=120\n"
+               % (client, client))
+    install = ("mkdir -p /etc/kiwi/join-end\ncat > /etc/kiwi/join-end/%s.sh <<'KIWI_END'\n%sKIWI_END\n"
+               "cat > /etc/systemd/system/%s.service <<'KIWI_END'\n%sKIWI_END\n"
+               "cat > /etc/systemd/system/%s.timer <<'KIWI_END'\n%sKIWI_END\n"
+               "systemctl daemon-reload && systemctl enable %s.timer >/dev/null 2>&1 && %s && echo ends"
+               % (client, script, unit, service, unit, timer, unit,
+                  "systemctl start --no-block %s.service" % unit if now else "systemctl restart %s.timer" % unit))
+    if b"ends" not in remote.run(tgt, install, runner=runner):
+        raise KiwiError("%s: the end of %s was not set there" % (host.name, client))
+
+
+def drop_end(host, tgt, client, runner=subprocess.run):
+    """The master's timer of a one-time place, taken away (the place went another way)."""
+    unit = end_unit(client)
+    remote.run(tgt, "systemctl disable --now %s.timer >/dev/null 2>&1; rm -f /etc/systemd/system/%s.timer "
+                    "/etc/systemd/system/%s.service /etc/kiwi/join-end/%s.sh; systemctl daemon-reload; true"
+               % (unit, unit, unit, client), runner=runner)
+
+
+def give_key(host, tgt, client, private, public, runner=subprocess.run):
+    """A client of this master's wg-easy gets a key wg-easy did not make: the one it has on the network's first
+    master (docs/design/two-masters.md), or the public key a phone made (phone-vpn.md, `private` ""). wg-easy 7
+    has no call for a client's key, so its state file is changed and the running interface the way wg-easy changes
+    it (_put_keys): no other peer notices. wg-easy reads the file at its next start; until then a change through
+    its API writes the old key back, and kiwi-server gives it again (keys_pending, give_back). "live", "restarted"
+    (it could not be done live: the VPN server was started again), or False when it had it."""
+    state = wireguard_state(host, tgt, runner)
+    clients = state["clients"]
+    mine = [(cid, c) for cid, c in clients.items() if c.get("name") == client]
     if not mine:
-        raise KiwiError("%s: its VPN server has no client called %s" % (host.name, client))
-    c = mine[0]
+        raise KiwiError("%s: nothing called %s is on its VPN server" % (host.name, client))
+    cid, c = mine[0]
     if c.get("privateKey") == private and c.get("publicKey") == public:
         return False
     if any(x is not c and x.get("publicKey") == public for x in clients.values()):
-        raise KiwiError("%s: another client there has the key of %s" % (host.name, client))
-    c["privateKey"], c["publicKey"] = private, public
-    c["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
-    q = shlex.quote(f)
-    script = ('cat > %s.new\nchmod --reference=%s %s.new 2>/dev/null || chmod 600 %s.new\nmv %s.new %s\n'
-              'systemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
-              'echo given' % (q, q, q, q, q, q))
-    done = remote.run(tgt, script, (json.dumps(state, indent=2) + "\n").encode(), runner=runner)
-    if b"given" not in done:
-        raise KiwiError("%s: the key was not written" % host.name)
-    return True
+        raise KiwiError("%s: something else on its VPN server has the WireGuard key of %s" % (host.name, client))
+    return _put_keys(host, tgt, state, {cid: (private, public)}, runner)
+
+
+def keys_pending(host, tgt, listed, own=None, runner=subprocess.run):
+    """The keys given on this master since its wg-easy last started, {client id: (private, public)}: in its state
+    file, not in what wg-easy holds in memory (`listed`: its API's list of clients). A change through its API
+    writes the file anew from memory, the old keys back in: these are given again right after (give_back).
+    `own` ({client name: public key}): the keys phones made, as the fleet keeps them; one that is not in the file
+    (written over on wg-easy's own page) is given again too."""
+    state = wireguard_state(host, tgt, runner)
+    held = {str(c.get("id")): c.get("publicKey") for c in listed or [] if c.get("id")}
+    out = {cid: (c.get("privateKey") or "", c.get("publicKey")) for cid, c in state["clients"].items()
+           if cid in held and c.get("publicKey") and held[cid] != c.get("publicKey")}
+    for cid, c in state["clients"].items():
+        if (own or {}).get(c.get("name")) and c.get("publicKey") != own[c["name"]]:
+            out[cid] = ("", own[c["name"]])
+    return out
+
+
+def give_back(host, tgt, keys, runner=subprocess.run):
+    """The keys of keys_pending again, after a change through wg-easy's API wrote them over: live, as give_key
+    gives them. A client that is gone meanwhile is left out. "live", "restarted", or None when none was over."""
+    if not keys:
+        return None
+    state = wireguard_state(host, tgt, runner)
+    changes = {cid: k for cid, k in keys.items() if cid in state["clients"]
+               and (state["clients"][cid].get("privateKey") or "", state["clients"][cid].get("publicKey")) != k}
+    return _put_keys(host, tgt, state, changes, runner) if changes else None
 
 
 def keep_wireguard(host, tgt, runner=subprocess.run):

@@ -37,6 +37,9 @@ import re
 from .util import KiwiError
 
 FLAGS = ("peers", "internet", "admin")
+# the group of the phones' one-time places on the VPN (docs/design/phone-vpn.md, One QR code): it reaches the
+# control page and nothing else; made when the first phone code needs it, never a new device's choice
+JOIN_GROUP = "kiwi-join"
 FLAG_DEFAULT = {"peers": True, "internet": True, "admin": False}
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 WORD = re.compile(r"^[a-z0-9][a-z0-9.-]{0,120}(:[0-9]{1,5})?$")
@@ -95,7 +98,7 @@ def canon(entry, found, domain, group=True, partners=()):
     m = by_name.get(machine)
     if m and not port:
         if m["master"]:
-            raise KiwiError("%s: the master's own pages are its admin pages; a group gets them with admin" % entry)
+            raise KiwiError("%s: the master's own services are admin services; a group gets them with admin" % entry)
         if service in m["services"]:
             return "%s.%s" % (service, m["name"])
         raise KiwiError("%s has no service called %s (it has: %s)" % (m["name"], service, ", ".join(m["services"]) or "none"))
@@ -144,6 +147,22 @@ def words(reach):
     return ", ".join({"nodes": "every node", "apps": "every app"}.get(e, e) for e in reach)
 
 
+def group_words(row):
+    """What a VPN group may reach, in a line beside its name where a device is added: the Access rules
+    page's words (`words`), with "admin pages" when its admin switch is on and "not the other devices"
+    when its peers switch is off; a group that reaches nothing of the network says where its Internet
+    goes. `row`: a "group" row of `view` (reach, admin, peers, internet)."""
+    reach = list(row.get("reach") or [])
+    if not reach:
+        return "nothing of the network" + (", only the Internet through the VPN" if row.get("internet", True) else "")
+    out = [words(reach)]
+    if row.get("admin"):
+        out.append("admin pages")   # tests/drills/app-walk.py looks for these words
+    if not row.get("peers", True):
+        out.append("not the other devices")
+    return ", ".join(out)
+
+
 def _loose(reach, found, domain, group, partners=()):
     """What the file says, in short form where it can be read; the rest as written."""
     out = []
@@ -179,6 +198,49 @@ def view(groups, partners, found, domain, device_addresses=None):
         rows.append({"kind": "network", "name": name, "range": str((p.get("seen_as") or {}).get("mesh") or p.get("mesh") or ""), "reach": reach,
                      "open": shape(reach, found), "says": words(reach), "devices": [], "from": list(p.get("from") or [])})
     return rows
+
+
+def change_argv(rules, changes, new="", new_lan="", new_as="nothing"):
+    """What `kiwi-server access` is told for changes of the Access rules ({who: {reach, peers, internet, admin, exit}},
+    kiwiserver.ui.access_changes) against the rules as they are (`access --porcelain`), and a new group (its name, a
+    subnet for a LAN group, its initial access: nothing, apps, all): [(name, argv)], only what differs. KiwiError for
+    a name that is none. The control node and Kiwi Server run the same commands."""
+    now = {x["name"]: x for x in rules["who"]}
+    in_use = list(rules.get("masters") or [rules.get("master")])
+    todo = []
+    if new:
+        if not NAME.match(new) or new in now:
+            raise KiwiError("a new group needs a name of its own: lowercase letters, digits and hyphens")
+        # what a new group starts with: nothing, every app, or everything with the admin pages
+        if new_lan:             # a group of the home network: a subnet at home (docs/design/lans.md)
+            todo.append((new, [new, "--new", "--lan", new_lan] + {"apps": ["apps"], "all": ["all", "--admin", "yes"]}.get(new_as, [])))
+        else:
+            todo.append((new, [new, "--new"] + {"apps": ["apps", "--peers", "yes"],
+                                                 "all": ["all", "--peers", "yes", "--admin", "yes"]}.get(new_as, [])))
+    for name, c in changes.items():
+        x = now.get(name)
+        if x is None:
+            raise KiwiError("no group or linked network called %s" % name)
+        reach = [str(e) for e in c.get("reach") or []]
+        for e in reach:
+            if not (WORD.match(e) or _address(e)) or e.startswith("-"):
+                raise KiwiError("%r is not a machine, a service like cloud.papaya or a port like papaya:22" % e)
+        argv = []
+        if sorted(reach) != sorted(x["reach"]):
+            argv = [name] + (reach or ["nothing"])
+        if x["kind"] in ("group", "lan"):
+            keys = FLAGS if x["kind"] == "group" else ("admin",)       # the home's router decides the rest
+            flags = [("--%s" % k, "yes" if c.get(k) else "no") for k in keys if bool(c.get(k)) != bool(x[k])]
+            if flags:
+                argv = (argv or [name, "--add"]) + [w for f in flags for w in f]
+        way = str(c.get("exit") or "")
+        if x["kind"] == "group" and way and len(in_use) > 1 and way != (x.get("exit") or in_use[0]):
+            if way not in in_use:
+                raise KiwiError("%s: %s is not a master in use (there is: %s)" % (name, way, ", ".join(in_use)))
+            argv = (argv or [name, "--add"]) + ["--exit", way]
+        if argv:
+            todo.append((name, argv))
+    return todo
 
 
 def lan_view(lan, found, domain):
@@ -229,7 +291,7 @@ def vlan_problems(vlans, address="", mesh="", lan=None):
         if mesh:
             try:
                 if net.overlaps(ipaddress.ip_network(str(mesh), strict=False)):
-                    bad.append("network.vlans: VLAN %d: %s is in the VPN's mesh %s" % (vid, net, mesh))
+                    bad.append("network.vlans: VLAN %d: %s is in the VPN subnet %s" % (vid, net, mesh))
             except ValueError:
                 pass
         for other, o in nets:
@@ -238,7 +300,7 @@ def vlan_problems(vlans, address="", mesh="", lan=None):
         nets.append((vid, net))
         name = v.get("name")
         if name is not None and not NAME.match(str(name)):
-            bad.append("network.vlans: VLAN %d: %r is not a name (small letters, digits and -)" % (vid, name))
+            bad.append("network.vlans: VLAN %d: %r is not a name (lowercase letters, digits and hyphens)" % (vid, name))
         g = (lan or {}).get(str(name)) if name else None
         if isinstance(g, dict) and g.get("subnet"):
             try:
@@ -249,7 +311,7 @@ def vlan_problems(vlans, address="", mesh="", lan=None):
                 pass
         card = v.get("interface")
         if card is not None and not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", str(card)):
-            bad.append("network.vlans: VLAN %d: interface %r is not a card's name like eth0" % (vid, card))
+            bad.append("network.vlans: VLAN %d: interface %r is not a network interface's name like eth0" % (vid, card))
         for k in set(v) - {"id", "address", "name", "interface"}:
             bad.append("network.vlans: VLAN %d: %s is not a setting of a VLAN (id, address, name, interface)" % (vid, k))
     return bad
@@ -270,10 +332,10 @@ def lan_problems(lan, mesh="", vpn_groups=()):
     bad, seen = [], []
     for name, g in (lan or {}).items():
         if not NAME.match(str(name)) or name in ("all", "nodes", "nothing", "apps"):
-            bad.append("lan.groups: %r is not a name for a group (small letters, digits and -)" % name)
+            bad.append("lan.groups: %r is not a name for a LAN group (lowercase letters, digits and hyphens)" % name)
             continue
         if name in (vpn_groups or ()):
-            bad.append("lan.groups.%s: a group of the VPN has that name too: one of them needs another" % name)
+            bad.append("lan.groups.%s: a VPN group has that name too: one of them needs another" % name)
         g = g if isinstance(g, dict) else {}
         try:
             net = ipaddress.ip_network(str(g.get("subnet") or ""), strict=False)
@@ -286,7 +348,7 @@ def lan_problems(lan, mesh="", vpn_groups=()):
         if mesh:
             try:
                 if net.overlaps(ipaddress.ip_network(str(mesh), strict=False)):
-                    bad.append("lan.groups.%s: %s is in the VPN's mesh %s" % (name, net, mesh))
+                    bad.append("lan.groups.%s: %s is in the VPN subnet %s" % (name, net, mesh))
             except ValueError:
                 pass
         for other, o in seen:
@@ -294,7 +356,7 @@ def lan_problems(lan, mesh="", vpn_groups=()):
                 bad.append("lan.groups.%s: %s overlaps %s's" % (name, net, other))
         seen.append((name, net))
         for k in set(g) - {"subnet", "reach", "admin"}:
-            bad.append("lan.groups.%s: %s is not a setting of a group of the home network (subnet, reach, admin)" % (name, k))
+            bad.append("lan.groups.%s: %s is not a setting of a LAN group (subnet, reach, admin)" % (name, k))
     return bad
 
 
@@ -394,7 +456,7 @@ def default_group(groups):
     """The group a new device lands in unless someone chooses another: `family` (the apps), or else
     the first group without the admin pages. A device outside every group reaches everything,
     admin pages included, so that is never the default."""
-    groups = groups or {}
+    groups = {n: g for n, g in (groups or {}).items() if n != JOIN_GROUP}
     if "family" in groups and not (groups["family"] or {}).get("admin", FLAG_DEFAULT["admin"]):
         return "family"
     return next((n for n in sorted(groups) if not (groups[n] or {}).get("admin", FLAG_DEFAULT["admin"])), None)
@@ -420,7 +482,7 @@ def next_range(groups, mesh):
     for sub in list(net.subnets(new_prefix=24))[1:255]:      # the first is the plain mesh, the last the partners' addresses
         if not any(sub.overlaps(u) for u in used):
             return str(sub)
-    raise KiwiError("no free range left in %s" % mesh)
+    raise KiwiError("no free VPN subnet left in %s" % mesh)
 
 
 def change(groups, name, found, domain, mesh, reach=None, add=(), remove=(), new=False, flags=None, partners=(), exit=None,
@@ -432,10 +494,10 @@ def change(groups, name, found, domain, mesh, reach=None, add=(), remove=(), new
     groups = {k: dict(v or {}) for k, v in (groups or {}).items()}
     if name not in groups:
         if not new:
-            raise KiwiError("no group called %s (there is: %s). --new makes it; --new --lan 192.168.20.0/24 a group of "
-                            "the home network" % (name, ", ".join(groups) or "none"))
+            raise KiwiError("no group called %s (there is: %s). --new makes it; --new --lan 192.168.20.0/24 a LAN "
+                            "group" % (name, ", ".join(groups) or "none"))
         if not NAME.match(name) or name in ("all", "nodes", "nothing"):
-            raise KiwiError("a group's name: small letters, digits and -")
+            raise KiwiError("a group's name: lowercase letters, digits and hyphens")
         groups[name] = {"subnet": next_range(groups, mesh), "reach": [], "peers": False}
     g = groups[name]
     have = _loose(g.get("reach", ["all"]), found, domain, True, partners)
@@ -448,7 +510,7 @@ def change(groups, name, found, domain, mesh, reach=None, add=(), remove=(), new
             have.append(e)
     gone = [canon(e, found, domain, True, partners) for e in remove]
     if gone and "all" in have:
-        raise KiwiError("%s reaches everything: say what it may reach instead, e.g. access <fleet> %s nodes" % (name, name))
+        raise KiwiError("%s reaches everything: say what it may reach instead, e.g. access <network> %s nodes" % (name, name))
     have = [e for e in have if e not in gone]
     if "all" in have:
         have = ["all"]

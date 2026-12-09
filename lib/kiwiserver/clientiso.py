@@ -38,7 +38,7 @@ rm -rf /etc/kiwi-client-join
 systemctl disable kiwi-join-once.service
 """
 JOIN_UNIT = """[Unit]
-Description=kiwi-server: this computer joins its network, once
+Description=kiwi-server: this computer enrols in its network, once
 Wants=network-online.target
 After=network-online.target
 ConditionPathExists=/etc/kiwi-client-join/url
@@ -129,7 +129,7 @@ def kickstart(name, img, join_url, ca_pem, keymap="us", timezone="UTC", lang="en
     managed computer has none, its people log in with the network's accounts), and the join at the
     first start."""
     if not re.fullmatch(r"https://[^\s'\"]+/api/client/join/[A-Za-z0-9_-]{16,64}", join_url or ""):
-        raise KiwiError("the join address is not one of the control page's")
+        raise KiwiError("the enrolment address is not one of the control page's")
     if "BEGIN CERTIFICATE" not in (ca_pem or ""):
         raise KiwiError("the network's CA is missing")
     for what, value in (("keymap", keymap), ("timezone", timezone), ("lang", lang)):
@@ -141,14 +141,14 @@ def kickstart(name, img, join_url, ca_pem, keymap="us", timezone="UTC", lang="en
         if "\n" in key or not re.match(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) [A-Za-z0-9+/=]+( [^\"]*)?$", key):
             raise KiwiError("--admin-key holds no SSH public key")
         # (no colon in the comment: it is /etc/passwd's field separator, useradd stops with status 3)
-        admin = ('user --name=kiwi --groups=wheel --lock --gecos="IT department access (kiwi-server)"\n'
+        admin = ('user --name=kiwi --groups=wheel --lock --gecos="Network admin access (kiwi-server)"\n'
                  'sshkey --username=kiwi "%s"\n' % key)
     secret = ""
     if passphrase is None and luks is not None:     # the network keeps its LUKS password
         passphrase = luks
     if passphrase is not None:
         if not passphrase or "'" in passphrase or "\n" in passphrase:
-            raise KiwiError("the passphrase from --passphrase-file is empty or has a quote or a line break")
+            raise KiwiError("the LUKS password (--luks-password-file) is empty or has a quote or a line break")
         secret = " --passphrase=%s" % shlex.quote(passphrase)
     if disk != "all" and not re.fullmatch(r"/dev/(disk/by-id/)?[A-Za-z0-9._:-]{2,80}", str(disk)):
         raise KiwiError("its disk is all, or one device like /dev/nvme0n1")

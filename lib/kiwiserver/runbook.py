@@ -13,19 +13,19 @@ from .util import KiwiError
 
 # case: (who sees it, its actions, what it is in words)
 CASES = {
-    "part-down": ("machine", ("restart", "tell"), "a part is down"),
+    "part-down": ("machine", ("restart", "tell"), "an app is down"),
     # old snapshots are pruned from where the keys are (kiwi-server prune): a machine cannot delete its backups
     "disk-full": ("machine", ("prune-images", "tell"), "its disk fills up"),
     "update-failed": ("machine", ("roll-back", "tell"), "an update fails"),
     "cut-off": ("machine", ("keep-running", "stop", "tell"), "it is cut off from the network"),
-    "machine-gone": ("control", ("restart", "tell"), "it does not answer"),
+    "machine-gone": ("control", ("restart", "tell"), "it is unreachable"),
     "backup-overdue": ("control", ("backup-now", "tell"), "its backup is overdue"),
     "certificate-due": ("control", ("apply", "tell"), "a certificate runs out"),
 }
 KEYS = ("case", "for", "do", "after", "tries", "at")
-DOING = {"restart": "restarted", "tell": "you are told", "prune-images": "images no container uses are removed",
-         "roll-back": "it goes back to the image before",
-         "keep-running": "it keeps running", "stop": "its parts with a permission stop",
+DOING = {"restart": "restarted", "tell": "you are told", "prune-images": "container images no container uses are removed",
+         "roll-back": "it goes back to the OS image before",
+         "keep-running": "it keeps running", "stop": "its apps with a permission stop",
          "backup-now": "a backup starts", "apply": "it is applied"}
 
 

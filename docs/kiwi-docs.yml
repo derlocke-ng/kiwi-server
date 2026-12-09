@@ -7,7 +7,7 @@ pages:
   - getting-started.md: Getting started
   - using.md: Using your network
   - examples.md: Example setups
-  - gui.md: The desktop app
+  - gui.md: Kiwi Server
   - control.md: The control node
   - fleet.md: The fleet file
   - roles.md: Roles and modules
@@ -15,35 +15,37 @@ pages:
   - machines.md: Machines
   - boards.md: Boards
   - backups.md: Backups
-  - recovery.md: When something breaks
+  - recovery.md: Recovery
   - security.md: Security
   - routers.md: Routers
+  - words.md: Words
   - modules.md: Module reference
   - development.md: Development
   - testing-hardware.md: Testing on real hardware
   - ROADMAP.md: Roadmap
   - design/decisions.md: "Design: standing decisions"
   - design/engine.md: "Design: machines that keep themselves current"
+  - design/rotate-ca-vpn.md: "Design: rotating the CA and the WireGuard keys"
   - design/names.md: "Design: names are asked, not copied"
   - design/control-plane.md: "Design: the control plane"
   - design/controllers.md: "Design: controllers"
   - design/ram-master.md: "Design: a master in RAM"
-  - design/federation.md: "Design: federation"
-  - design/lans.md: "Design: groups of the home network, and VLANs"
+  - design/federation.md: "Design: linked networks"
+  - design/lans.md: "Design: LAN groups and VLANs"
   - design/local-first.md: "Design: local first"
   - design/ai.md: "Design: a local AI"
   - design/recovery.md: "Design: autonomy and recovery"
-  - design/clients.md: "Design: people's computers as clients"
-  - design/onion.md: "Design: hidden services"
-  - design/starter.md: "Design: the starter image"
+  - design/clients.md: "Design: desktops and Kiwi Agent"
+  - design/onion.md: "Design: onion services"
+  - design/starter.md: "Design: the starter stick"
   - design/standby.md: "Design: a standby master"
   - design/two-masters.md: "Design: two masters, both in use"
-  - design/phone-vpn.md: "Design: the phone's VPN in the Kiwi app"
+  - design/phone-vpn.md: "Design: the phone's VPN in Kiwi"
   - design/compliance.md: "Design: GDPR, GoBD and the security rules of the EU and Germany"
   - design/encryption.md: "Design: encrypted disks by default"
-  - design/unlock.md: "Design: who opens whom"
-  - design/ui.md: "Design: the page and the apps as server management"
-  - design/scale.md: "Design: many machines, and services that move"
+  - design/unlock.md: "Design: NBDE"
+  - design/ui.md: "Design: the control page, Kiwi Server and Kiwi as server management"
+  - design/scale.md: "Design: many machines, and apps that move"
   - design/authority.md: "Design: one truth, permissions and policy"
   - design/runbook.md: "Design: a runbook, what happens in which case"
   - design/basics-twice.md: "Design: the network's basics twice"

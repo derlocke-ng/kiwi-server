@@ -114,9 +114,9 @@ for part in "${!seen[@]}"; do
 done
 '''
 
-SERVICE = ("[Unit]\nDescription=kiwi-server: fetch the data of the parts this machine keeps ready\nAfter=network-online.target\n\n"
+SERVICE = ("[Unit]\nDescription=kiwi-server: fetch the replicas of the apps this machine is the warm standby of\nAfter=network-online.target\n\n"
            "[Service]\nType=oneshot\nExecStart=%s\n" % PULL_PATH)
-TIMER = ("[Unit]\nDescription=kiwi-server: every minute, the data of the parts this machine keeps ready\n\n[Timer]\n"
+TIMER = ("[Unit]\nDescription=kiwi-server: every minute, the replicas of the apps this machine is the warm standby of\n\n[Timer]\n"
          "OnBootSec=1min\nOnUnitActiveSec=1min\nAccuracySec=5s\n\n[Install]\nWantedBy=timers.target\n")
 
 # rsync on both machines: Debian does not bring it
@@ -226,25 +226,25 @@ def errors(fleet, roles):
         if k in (None, {}):
             continue
         if not isinstance(k, dict):
-            errs.append("%s: keep_ready: a mapping of part to machine, like { vault: medlar }" % h.name)
+            errs.append("%s: keep_ready: a mapping of app to machine, like { vault: medlar }" % h.name)
             continue
         for part, m in kept(h).items():
             where = "%s: keep_ready.%s" % (h.name, part)
             other = fleet.hosts.get(m)
             if part not in _listed(h):
-                errs.append("%s: %s is not among %s's parts" % (where, part, h.name))
+                errs.append("%s: %s is not among %s's apps" % (where, part, h.name))
             if other is None:
                 errs.append("%s: there is no machine %s" % (where, m))
                 continue
             if other is h:
-                errs.append("%s: a machine cannot stand by for itself" % where)
+                errs.append("%s: a machine cannot be its own warm standby" % where)
             if part in _listed(other):
                 errs.append("%s: %s runs %s itself" % (where, m, part))
             if h.role in roles and other.role in roles and roles[h.role].node_type != roles[other.role].node_type:
-                errs.append("%s: %s is a %s and %s a %s: their parts keep their data under different names"
+                errs.append("%s: %s is a %s and %s a %s: their apps keep their data under different names"
                             % (where, h.name, roles[h.role].node_type, m, roles[other.role].node_type))
             if str((h.role_settings_raw or {}).get("docker_dir") or "") != str((other.role_settings_raw or {}).get("docker_dir") or ""):
-                errs.append("%s: the two machines keep their stacks in different folders (docker_dir)" % where)
+                errs.append("%s: the two machines keep their Compose projects in different folders (docker_dir)" % where)
     return errs
 
 
@@ -341,8 +341,8 @@ def after_apply(fleet, host, tgt, roles, ms, render, runner=None):
             for part, m in mine.items():
                 f = folders(render(host)[1], part)
                 if f is None:
-                    util.warn("%s: %s is not kept ready on %s: its data comes over through what the backup part knows of it, "
-                              "and %s has no backup part or the part keeps no data" % (host.name, part, m, host.name))
+                    util.warn("%s: %s has no warm standby on %s: its data comes over through what the backup app knows of it, "
+                              "and %s has no backup app or the app keeps no data" % (host.name, part, m, host.name))
                     continue
                 found[part] = f
                 pub = util.read_text(key_path(fleet, m) + ".pub").strip()
@@ -357,7 +357,7 @@ def after_apply(fleet, host, tgt, roles, ms, render, runner=None):
                 # where this machine keeps its volumes: the standby asks for those folders
                 where = {x.split()[1]: x.split()[2] for x in said if x.startswith("kiwi-volume ") and len(x.split()) == 3}
                 util.write_text(_volumes_path(fleet, host.name), json.dumps(where, sort_keys=True) + "\n", 0o644)
-                util.say("%s: %s kept ready on %s" % (host.name, ", ".join(sorted(found)),
+                util.say("%s: %s with a warm standby on %s" % (host.name, ", ".join(sorted(found)),
                                                      ", ".join(sorted({mine[p] for p in found}))))
             else:
                 run(tgt, REMOVE_SEND)
@@ -399,9 +399,9 @@ def after_apply(fleet, host, tgt, roles, ms, render, runner=None):
                                  "pull": PULL_PATH, "script": PULL, "unit": UNIT, "service": SERVICE, "timer": TIMER,
                                  "runtime": mine_rt}
         run(tgt, script, util.read_text(key_path(fleet, host.name)).encode())
-        util.say("%s: keeps ready: %s" % (host.name, ", ".join("%s of %s" % (p, a) for a, p in sorted(theirs))))
+        util.say("%s: warm standby of: %s" % (host.name, ", ".join("%s of %s" % (p, a) for a, p in sorted(theirs))))
     except (KiwiError, OSError, subprocess.CalledProcessError) as e:
-        util.warn("%s: its standby link was not set up: %s" % (host.name, e))
+        util.warn("%s: its warm standby was not set up: %s" % (host.name, e))
 
 
 AGE = "for f in %s/state/*.ok; do [ -e \"$f\" ] || continue; b=${f##*/}; echo \"${b%%.ok} $(( $(date +%%s) - $(cat \"$f\") ))\"; done" % DIR

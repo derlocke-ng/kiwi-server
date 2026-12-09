@@ -26,7 +26,7 @@ from .targets import coreos, debian
 from .util import KiwiError
 
 # the files of a fresh install that matter on a running system
-_FILES = ("kiwi-reboot-if-required.service", "kiwi-reboot-if-required.timer", "sshd-kiwi.conf",
+_FILES = ("kiwi-reboot-if-required.service", "kiwi-reboot-if-required.timer", "window-restart.sh", "sshd-kiwi.conf",
           "sudoers-kiwi", "authorized_keys", "motd", "20auto-upgrades", "52kiwi-updates")
 
 _SCRIPT = r"""
@@ -59,6 +59,7 @@ install -m 0644 "$D/sshd-kiwi.conf" /etc/ssh/sshd_config.d/50-kiwi.conf
 [ -s "$D/motd" ] && install -m 0644 "$D/motd" /etc/motd
 install -m 0644 "$D/kiwi-reboot-if-required.service" "$D/kiwi-reboot-if-required.timer" /etc/systemd/system/
 install -d -m 0700 %(role_dir)s
+install -m 0755 "$D/window-restart.sh" %(role_dir)s/window-restart.sh
 %(updates)s
 %(lock_root)s
 %(network)s
@@ -113,7 +114,7 @@ def network_script(host, now=False):
         "dns": " ".join(shlex.quote("DNS=" + d) for d in dns), "dns_nm": shlex.quote(" ".join(dns)),
         "now": "networkctl reload 2>/dev/null || systemctl restart systemd-networkd" if now else ":",
         "now_nm": 'nmcli connection up "$con" >/dev/null 2>&1 || true' if now else ":",
-        "later": "" if now else ": it takes it with its next restart"}
+        "later": "" if now else ": it takes it with its next reboot"}
 
 
 def script(host, lock_root=False):
@@ -159,7 +160,7 @@ def bundle(host):
 _COREOS_HEAD = r"""
 set -eu
 D=$(cd "$(dirname "$0")" && pwd)
-[ -e /run/ostree-booted ] || { echo "not a CoreOS system: this takes over a machine the starter stick installed" >&2; exit 3; }
+[ -e /run/ostree-booted ] || { echo "not a CoreOS system: this adopts a machine the starter stick installed" >&2; exit 3; }
 put() {     # put <file of the bundle> <mode> <path> [keep: not over a file that is there]
     if [ "${4:-}" = keep ] && [ -e "$3" ]; then return 0; fi
     install -D -m "$2" "$D/$1" "$3"
@@ -186,7 +187,7 @@ def coreos_files(host, role_script, root_encrypted=False):
     and the files it puts in place, name -> (text, mode). `root_encrypted`: its root is in LUKS
     already (the starter stick's, with a TPM)."""
     if host.target != "coreos":
-        raise KiwiError("%s: a machine that runs CoreOS is taken over as target: coreos (its target is %s)"
+        raise KiwiError("%s: a machine that runs CoreOS is adopted as target: coreos (its target is %s)"
                         % (host.name, host.target))
     rings = unlock.wanted(host)
     if rings and not root_encrypted:
@@ -241,7 +242,7 @@ def coreos_files(host, role_script, root_encrypted=False):
             (now if not u.get("contents") or u["name"].endswith(".timer") else later).append(
                 "systemctl enable %s%s" % ("--now " if not u.get("contents") or u["name"].endswith(".timer") else "", name))
     lines += ["systemctl daemon-reload"] + later + now
-    lines += ["sshd -t", "systemctl reload sshd", 'echo "adopted: $U has the fleet\'s keys"', ""]
+    lines += ["sshd -t", "systemctl reload sshd", 'echo "adopted: $U has the admin SSH keys"', ""]
     out["adopt.sh"] = ("\n".join(lines), 0o700)
     return out
 
@@ -281,7 +282,7 @@ def run_coreos(host, login, role_script, key=None, runner=subprocess.run):
         raise KiwiError("%s: the adopt script exited with %d" % (host.name, r.returncode))
     tgt = admin_target(host, login)
     if not remote.run_ok(tgt):
-        raise KiwiError("%s: adopted, but %s does not let the fleet's key in" % (host.name, tgt))
+        raise KiwiError("%s: adopted, but %s does not let the admin SSH key in" % (host.name, tgt))
     return tgt
 
 
@@ -365,5 +366,5 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None):
             raise KiwiError("%s: the adopt script exited with %d" % (host.name, r.returncode))
     tgt = admin_target(host, login)
     if not remote.run_ok(tgt):
-        raise KiwiError("%s: adopted, but %s does not let the fleet's key in" % (host.name, tgt))
+        raise KiwiError("%s: adopted, but %s does not let the admin SSH key in" % (host.name, tgt))
     return tgt

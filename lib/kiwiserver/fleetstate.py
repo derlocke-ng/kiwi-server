@@ -184,6 +184,19 @@ def change(fleet_dir, mutate):
     return result
 
 
+def note_renewed(fleet_dir, name, at):
+    """A certificate a render renewed for machine `name` (a Riseup certificate, one of the network's CA),
+    and when. Any look renders; the machine has it only from an apply or its pieces, and the control node
+    applies one whose certificate was renewed after its last apply (Control.riseup_due, certificates_due)."""
+    change(fleet_dir, lambda state: state.setdefault("renewed", {}).__setitem__(name, int(at)))
+
+
+def renewed_since_apply(state, name):
+    """True when a certificate of `name` was renewed after its last apply (note_renewed)."""
+    at, applied = (state.get("renewed") or {}).get(name), (state.get("applied") or {}).get(name)
+    return isinstance(at, (int, float)) and isinstance(applied, (int, float)) and at > applied
+
+
 def take(fleet_dir, theirs, sent=0):
     """The keeper's state came (a sync): it becomes this copy's, with the changes made here since
     that it has not had yet. `sent`: how many of the outbox's steps it took with this answer."""
@@ -227,14 +240,14 @@ def hand_over(fleet_dir, theirs):
     for name, t in (mine.get("applied") or {}).items():
         if isinstance(t, (int, float)) and t > ((theirs.get("applied") or {}).get(name) or 0):
             steps.append(["set", ["applied", name], t])
-            for key in ("rendered", "rendered_system", "backup_clients"):
+            for key in ("rendered", "rendered_system", "rendered_data", "backup_clients"):
                 if name in (mine.get(key) or {}):
                     steps.append(["set", [key, name], mine[key][name]])
     for name, mid in (mine.get("installed_media") or {}).items():
         if name not in (theirs.get("installed_media") or {}):
             steps.append(["set", ["installed_media", name], mid])
     # a machine switched off from here, a part held back from here: the keeper had no word of them
-    for key in ("off", "hold", "hold_parts"):
+    for key in ("off", "hold", "hold_parts", "renewed"):
         for name, v in (mine.get(key) or {}).items():
             if name not in (theirs.get(key) or {}):
                 steps.append(["set", [key, name], v])

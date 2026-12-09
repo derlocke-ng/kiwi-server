@@ -227,7 +227,7 @@ class TestErase(unittest.TestCase):
         self.assertEqual((rows["git@lychee"]["tick"], rows["git@lychee"]["ref"]), (True, "dora"))
         # Jabber keeps its own addresses: one row per name, none ticked
         self.assertEqual((rows["xmpp:jabber.lychee.kiwi@lychee"]["tick"], rows["xmpp:jabber.lychee.kiwi@lychee"]["why"]), (False, "own"))
-        self.assertEqual(rows["xmpp:jabber.lychee.kiwi@lychee"]["label"], "Jabber (jabber.lychee.kiwi)")
+        self.assertEqual(rows["xmpp:jabber.lychee.kiwi@lychee"]["label"], "XMPP (jabber.lychee.kiwi)")
         self.assertEqual((rows["xmpp-join@lychee"]["tick"], rows["xmpp-join@lychee"]["why"]), (False, "own"))
         self.assertEqual((rows["vault@lychee"]["found"], rows["vault@lychee"]["why"]), (None, "by hand"))
         self.assertEqual(got["backups"], {"days": 186, "text": "up to 6 months"})
@@ -252,8 +252,8 @@ class TestErase(unittest.TestCase):
         # the sign-up page forgets the request with the person's words; the others' stay, and Jabber's too (kept)
         self.assertEqual(self.requests("kn-signup"), ["emil"])
         self.assertEqual(self.requests("kn-xmpp-join"), ["dora"])
-        self.assertIn("Paperless on lychee: kept (retention duty)", said)
-        self.assertIn("Jabber (jabber.lychee.kiwi) on lychee: kept (a user of its own with the same name)", said)
+        self.assertIn("Documents (Paperless) on lychee: kept (retention duty)", said)
+        self.assertIn("XMPP (jabber.lychee.kiwi) on lychee: kept (a user of its own with the same name)", said)
         self.assertNotIn("made-up words", json.dumps(got) + " ".join(said))          # nothing of the person but the name
 
     def test_a_part_ticked_by_hand_is_erased_and_one_left_out_is_kept(self):
@@ -316,7 +316,7 @@ class TestErase(unittest.TestCase):
         self.assertNotIn("accounts@lychee", got["erased"])
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "deleted")))             # the account stays
         self.assertIn("cloud@lychee", got["erased"])                                     # the rest is done
-        self.assertTrue(any("stays until every part is done" in s for s in said), said)
+        self.assertTrue(any("stays until every app is done" in s for s in said), said)
         # a Jabber that is stopped: its addresses are its own, so the account does not wait for it
         self.parts["running"] = [c for c in self.parts["running"] if not c.startswith("kn-xmpp")] + ["kn-immich-db"]
         self.parts["stopped"] = ["kn-xmpp", "kn-xmpp-join"]
@@ -393,7 +393,7 @@ class TestErase(unittest.TestCase):
         got = self.erase(said=said)
         self.assertIn("signup@lychee", got["erased"])
         self.assertNotIn("accounts@lychee", got["erased"])
-        self.assertIn("Accounts on lychee: no account dora (deleted before)", said)
+        self.assertIn("Accounts (Kanidm) on lychee: no account dora (deleted before)", said)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "deleted")))     # no account to delete
         self.parts.update(cloud={}, paperless={}, immich={}, git={}, xmpp={})
         self.signup = {"kn-signup": [], "kn-xmpp-join": []}
@@ -409,11 +409,11 @@ class TestErase(unittest.TestCase):
         for bad in ("Dora", "d", "dora;rm", "../x", ""):
             with self.assertRaisesRegex(KiwiError, "2-32 lowercase"):
                 erasemod.where(ms, acc, bad, run=self.run_here, reach=lambda h, o=None: h.name)
-        with self.assertRaisesRegex(KiwiError, "not a part on a machine"):
+        with self.assertRaisesRegex(KiwiError, "not an app on a machine"):
             erasemod.erase(ms, acc, "dora", only=["cloud"], run=self.run_here, reach=lambda h, o=None: h.name)
         with self.assertRaisesRegex(KiwiError, "not an Immich user"):
             erasemod.erase_script("immich", ms[0], "dora", "1; drop table")
-        with self.assertRaisesRegex(KiwiError, "not a Jabber address"):
+        with self.assertRaisesRegex(KiwiError, "not an XMPP address"):
             erasemod.erase_script("xmpp", ms[0], "dora", {"container": "kn-xmpp", "domain": "x; rm -rf /"})
 
     def test_how_long_the_backups_keep_it(self):
@@ -422,7 +422,7 @@ class TestErase(unittest.TestCase):
         data = h(name="lychee", modules=["cloud", "backup"], module_settings={})
         self.assertEqual(erasemod.backups([data, server], {"lychee"}), {"days": 56, "text": "up to 8 weeks"})
         server.module_settings["backup-server"].update(keep_monthly=12, offsite_url="sftp://box.example.org:23/kiwi")
-        self.assertEqual(erasemod.backups([data, server], {"lychee"})["text"], "up to 12 months, the copy at another place too")
+        self.assertEqual(erasemod.backups([data, server], {"lychee"})["text"], "up to 12 months, the offsite copy too")
         data.modules = ["cloud"]                                            # that machine is not backed up
         self.assertEqual(erasemod.backups([data, server], {"lychee"})["days"], 0)
 

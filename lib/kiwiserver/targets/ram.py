@@ -55,7 +55,7 @@ def host_key(host):
             raise KiwiError("ssh-keygen is not installed")
         if r.returncode != 0:
             raise KiwiError("ssh-keygen: %s" % r.stderr.strip()[:300])
-        util.say("%s: made its SSH host key in %s; every image of it carries the key" % (host.name, d))
+        util.say("%s: made its SSH host key in %s; every OS image of it carries the SSH host key" % (host.name, d))
     return util.read_text(key), util.read_text(key + ".pub").strip()
 
 
@@ -240,7 +240,7 @@ def watch_timer(fleet_path, on, systemctl=None):
     r = systemctl("enable", "--now", unit + ".timer")
     if r.returncode != 0:
         raise KiwiError("the timer did not start: %s" % (r.stderr.strip().splitlines() or ["systemctl failed"])[-1])
-    util.say("%s.timer looks at the RAM masters of %s every minute while this computer is on; "
+    util.say("%s.timer checks the RAM masters of %s every minute while this controller is on; "
              "journalctl --user -u %s" % (unit, fleet_path, unit))
 
 

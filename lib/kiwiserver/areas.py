@@ -43,6 +43,7 @@ MACHINE_MENU = (("reboot", "Reboot…", "Gone for a few minutes, then back by it
                 ("poweroff", "Power off…", "It stays off until someone powers it on", 1),
                 ("apply", "Apply again…", "Sets it up again the way the settings say", 2),
                 ("mtu", "Measure the MTU", "How big a packet gets through its VPN tunnel. Changes nothing", 2),
+                ("netboot", "Reinstall over the network…", "Its disk is wiped at its next network boot", 4),
                 ("rebuild", "Rebuild…", "For a machine that is lost or was replaced", 4),
                 ("remove", "Remove…", "It leaves the network for good", 4))
 # what the list of controllers (Controllers, on the page and in Kiwi Server) says each one is: the keys that are not a

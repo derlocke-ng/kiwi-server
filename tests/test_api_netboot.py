@@ -13,6 +13,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from unittest import mock
 
@@ -278,6 +279,42 @@ class TestNetbootApi(StoreBase):
         got = self.call("GET", "/api/machines/fig/netboot")[1]
         self.assertEqual((got["state"], got["node"], got["can"]), ("fetched", "lime", True))
         self.assertNotIn("secret", json.dumps(got))
+
+    def form(self, path, fields, cookie=""):
+        """(status, Location) of a page's form, posted as a browser posts it."""
+        class Stay(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **kw):
+                return None
+        req = urllib.request.Request(self.url + path, data=urllib.parse.urlencode(fields).encode(),
+                                     headers=dict({"Origin": "null"}, **({"Cookie": cookie} if cookie else {})))
+        try:
+            with urllib.request.build_opener(Stay).open(req) as r:
+                return r.status, ""
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, e.headers.get("location") or "", (e.headers.get("set-cookie") or "").split(";")[0]
+
+    def test_the_pages_forms(self):
+        """The ⋮ entry's question (restart=1 when its switch is on) and the banner's Cancel: the API's functions."""
+        _st, _to, cookie = self.form("/login", {"password": PW})
+        self.assertTrue(cookie.startswith("kiwi_session="), cookie)
+        csrf = self.c.csrf(cookie.split("=", 1)[1])
+        self.assertEqual(self.form("/hosts/fig/netboot", {"restart": "1", "csrf": "wrong"}, cookie)[1], "/login")
+        st, to, _c = self.form("/hosts/fig/netboot", {"restart": "1", "csrf": csrf}, cookie)
+        self.assertEqual(st, 303)
+        jid = to.rsplit("/", 1)[1]
+        self.ended(jid)
+        self.assertIn("--yes --restart", self.c.log(jid)[0])
+        self.assertEqual(self.c.audit_tail(1)[0]["user"], "admin")
+        self.assertEqual(self.form("/hosts/kiwi/netboot", {"csrf": csrf}, cookie)[0], 400)      # (its MAC is not known)
+        self.assertEqual(self.form("/hosts/fig/netboot/cancel", {"csrf": csrf}, cookie)[0], 400)  # (nothing waits)
+        piece = {"boot.ipxe": "", "grub.cfg": "", "id": "abc", "loader": "fedora", "https": "", "efi": {}, "public": {},
+                 "secret": {}, "fetch": []}
+        netboot.enqueue(self.c.netboot_dir, MAC, netboot.tar(self.f.hosts["fig"], piece, mac=MAC, via="lime"), self.c.netboot_book)
+        st, to, _c = self.form("/hosts/fig/netboot/cancel", {"csrf": csrf}, cookie)
+        self.assertEqual(st, 303)
+        self.ended(to.rsplit("/", 1)[1])
+        self.assertTrue(self.c.log(to.rsplit("/", 1)[1])[0].strip().endswith("--cancel"))
 
     def test_a_job_under_way_and_one_that_failed(self):
         busy = job("20991231-000000-aaaaaa", "running")

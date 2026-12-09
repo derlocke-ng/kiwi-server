@@ -84,14 +84,17 @@ def posted(a, ask, button, ctx, cls="adw-f"):
 
 
 # the verbs Kiwi Server's alert dialog shows in red (ui_then): the page's says them the same way
-DESTRUCTIVE = ("Remove", "Revoke", "Delete", "Skip", "Prune", "Restore", "Reboot", "Power off")
+DESTRUCTIVE = ("Remove", "Revoke", "Delete", "Skip", "Prune", "Restore", "Reboot", "Power off", "Reinstall")
 
 
 def asks(ask=None, confirm="", label=""):
     """The page's alert dialog for a form or a button (ALERT below): [heading, body, verb, destructive] from the model's
-    `ask`, or from a question the page's act says (its first sentence the heading, the button's words the verb)."""
+    `ask`, or from a question the page's act says (its first sentence the heading, the button's words the verb). A
+    model's `ask` with a switch ({name, label}, its fourth) adds it as a fifth: the form carries name=1 when it is on."""
+    switch = None
     if ask:
         heading, body, verb = (list(ask) + ["", "", ""])[:3]
+        switch = ask[3] if len(ask) > 3 and isinstance(ask[3], dict) else None
     elif confirm:
         heading, mark, body = confirm.partition("? ")
         heading += "?" if mark else ""
@@ -99,7 +102,10 @@ def asks(ask=None, confirm="", label=""):
     else:
         return ""
     verb = verb or (label or "OK").rstrip("…")
-    return ' data-ask="%s"' % esc(_js([heading, body.strip(), verb, verb.split(" ")[0] in DESTRUCTIVE or verb in DESTRUCTIVE]))
+    said = [heading, body.strip(), verb, verb.split(" ")[0] in DESTRUCTIVE or verb in DESTRUCTIVE]
+    if switch:
+        said.append({"name": switch.get("name") or "", "label": switch.get("label") or ""})
+    return ' data-ask="%s"' % esc(_js(said))
 
 
 def _js(text):
@@ -125,6 +131,9 @@ def menu(entries, ctx, title):
         if a is None:
             continue
         inner = '<span><b>%s</b>%s</span>' % (esc(e["label"]), ('<small>%s</small>' % esc(e["line"])) if e.get("line") else "")
+        if e.get("off"):                # greyed, its line says why (Kiwi Server: an insensitive entry)
+            items.append('<span class="mi off" role="menuitem" aria-disabled="true">%s</span>' % inner)
+            continue
         mi = "mi adw-narrow" if e.get("narrow") else "mi"         # (an entry only a narrow window has here: a button beside it on a wide one)
         if "href" in a:
             items.append('<a class="%s" role="menuitem" href="%s"%s>%s</a>' % (
@@ -848,6 +857,9 @@ background:var(--adw-card);color:var(--adw-fg);box-shadow:0 0 0 1px rgb(0 0 6/5%
 dialog.adw-alert::backdrop{background:rgb(0 0 6/32%)}dialog.adw-alert h2{font-size:136%;font-weight:800;margin:0 0 10px}
 dialog.adw-alert p{margin:0 0 6px;overflow-wrap:anywhere}.adw-alert-b{display:flex;gap:12px;margin-top:18px}.adw-alert-b>.adw-btn{flex:1;border-radius:999px;min-height:40px}
 .adw-alert-b .destructive-t{color:var(--adw-destructive)}.adw-alert-b .suggested-t{color:var(--adw-accent)}
+.adw-alert-sw{display:flex;align-items:center;gap:12px;margin:14px 0 0;padding:0 12px;min-height:50px;border-radius:12px;text-align:left;
+background:color-mix(in srgb,currentColor 7%,transparent);cursor:pointer}.adw-alert-sw[hidden]{display:none}.adw-alert-sw>span{flex:1}
+.pop .mi.off{cursor:default;opacity:.55}.pop .mi.off:hover{background:none}
 .adw-note,.adw-empty{margin:0}.adw-note a{color:var(--adw-accent);margin-left:8px}.adw-rt .sel{user-select:text;cursor:text}
 .adw-status{display:flex;flex-direction:column;align-items:center;text-align:center;gap:12px;padding:48px 12px}.adw-status .big{width:128px;height:128px;opacity:.55}
 .adw-status p{margin:0;max-width:60ch}
@@ -1029,17 +1041,20 @@ var wide=matchMedia('(min-width:761px)');(wide.addEventListener?wide.addEventLis
 # browser's OK/Cancel): a form or a button with data-ask shows it first, its heading, its body, Cancel and the verb
 # (red where it removes or restarts something); Escape is Cancel. Without JavaScript a form is sent as it is.
 ALERT = """<dialog id="adw-alert" class="adw-alert" aria-labelledby="adw-alert-h"><h2 id="adw-alert-h" class="heading"></h2><p></p>
+<label class="adw-alert-sw" hidden><span></span><input class="adw-sw" type="checkbox" role="switch"></label>
 <div class="adw-alert-b"><button type="button" class="adw-btn cancel">Cancel</button><button type="button" class="adw-btn verb"></button></div></dialog>
-<script>(function(){var d=document.getElementById('adw-alert');if(!d||!d.showModal)return;var go=null,v=d.querySelector('.verb');
+<script>(function(){var d=document.getElementById('adw-alert');if(!d||!d.showModal)return;var go=null,v=d.querySelector('.verb'),sw=d.querySelector('.adw-alert-sw'),on=sw.querySelector('input'),sn='';
 function ask(a,then){d.querySelector('h2').textContent=a[0];var p=d.querySelector('p');p.textContent=a[1]||'';p.hidden=!a[1];
+sn=a[4]&&a[4].name||'';sw.hidden=!sn;sw.querySelector('span').textContent=sn?a[4].label:'';on.checked=false;
 v.textContent=a[2]||'OK';v.className='adw-btn verb '+(a[3]?'destructive-t':'suggested-t');go=then;d.showModal();v.focus()}
-d.querySelector('.cancel').onclick=function(){d.close()};v.onclick=function(){d.close();if(go)go()};
+function put(f){if(sn&&on.checked&&f){var h=document.createElement('input');h.type='hidden';h.name=sn;h.value='1';f.appendChild(h)}}
+d.querySelector('.cancel').onclick=function(){d.close()};v.onclick=function(){var g=go;d.close();if(g)g()};
 d.addEventListener('close',function(){go=null});window.adwAsk=ask;
 document.addEventListener('submit',function(e){var f=e.target;if(!f.dataset||!f.dataset.ask)return;e.preventDefault();var s=e.submitter;
 ask(JSON.parse(f.dataset.ask),function(){if(s&&s.name){var h=document.createElement('input');h.type='hidden';h.name=s.name;h.value=s.value;f.appendChild(h)}
-HTMLFormElement.prototype.submit.call(f)})},true);
+put(f);HTMLFormElement.prototype.submit.call(f)})},true);
 document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('button[data-ask]');if(!b||b.form&&b.form.dataset.ask)return;
-if(b.dataset.asked){delete b.dataset.asked;return}e.preventDefault();e.stopPropagation();ask(JSON.parse(b.dataset.ask),function(){b.dataset.asked=1;b.click()})},true)})()</script>"""
+if(b.dataset.asked){delete b.dataset.asked;return}e.preventDefault();e.stopPropagation();ask(JSON.parse(b.dataset.ask),function(){put(b.form);b.dataset.asked=1;b.click()})},true)})()</script>"""
 
 # a row with somewhere to go opens it at a click anywhere on it (not on its own buttons): an AdwActionRow's activation;
 # a column as wide as Kiwi Server's AdwClamp gives it (1040 px at most, tightening from 760 px)

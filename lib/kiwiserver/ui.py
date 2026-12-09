@@ -166,7 +166,9 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "table_state": "unknown" if locked else "bad" if phase == "invalid" and not new else said.get("state") or "unknown", "answered": bool(said), "new": new, "problems": problems,
             "notes": said.get("notes") or [], "facts": said.get("facts") or {}, "story": said.get("story") or "",
             "locked": bool(said.get("locked")), "output": said.get("output") or "", "pending": pending,
-            "firmware": None, "last_seen": last_seen or 0, "wol": bool(listed.get("wol"))}
+            "firmware": None, "last_seen": last_seen or 0, "wol": bool(listed.get("wol")),
+            # its reinstall over the network (GET /api/machines/NAME/netboot, `netboot --porcelain`): None when not asked
+            "netboot": listed.get("netboot") if isinstance(listed.get("netboot"), dict) else None}
 
 
 def tags(modules, facts=None):
@@ -460,8 +462,9 @@ def machine_place(net, name, tab="overview"):
             "story": "" if locked else story(m), "pending": "" if locked else m["pending"],
             "chips": [] if locked else chips(m)}
     place = {"key": "machine", "title": name, "sub": m["hostname"], "back": {"to": "/machines", "label": "Machines"},
-             "menu": [{"label": label, "line": line, "do": "machine:%s:%s" % (key, name), "section": sec}
-                      for key, label, line, sec in areas.MACHINE_MENU],
+             "menu": [dict({"label": label, "line": line, "do": "machine:%s:%s" % (key, name), "section": sec},
+                           **(netboot_entry(m) if key == "netboot" else {}))
+                      for key, label, line, sec in areas.MACHINE_MENU if key != "mtu" or m["role"] == "node"],
              "hero": hero, "tab": tab,
              "tabs": [{"key": k, "title": t, "icon": i, "to": "/hosts/%s?tab=%s" % (name, k)} for k, t, i in TABS],
              "parts": machine_overview(m) if tab == "overview" else machine_services(m, net) if tab == "services" else
@@ -487,9 +490,63 @@ def machine_banner(m, now=None):
     return None
 
 
+# ---- reinstall over the network (netboot.py; GET /api/machines/NAME/netboot) ----
+def netboot_ask(m):
+    """The question before a machine is reinstalled over the network: [heading, body, verb, switch]. Kiwi Server draws
+    it as an AdwAlertDialog with an AdwSwitchRow, the page as its alert dialog with a switch; the switch's name is what
+    the answer carries (restart: the machine restarts at once)."""
+    node = (m.get("netboot") or {}).get("node") or "its netboot node"
+    return ["Reinstall %s over the network?" % m["name"],
+            "Its disk is wiped at its next network boot, and %s installs it again." % node,
+            "Reinstall", {"name": "restart", "label": "Restart it now"}]
+
+
+def netboot_entry(m):
+    """The ⋮ entry's own: its question, or greyed with the reason when it cannot be (`can` false)."""
+    nb = m.get("netboot") or {}
+    if nb.get("can") is False:
+        why = str(nb.get("cant_why") or "")
+        if why.startswith(m["name"] + ": "):
+            why = why[len(m["name"]) + 2:]
+        return {"off": True, "line": capital(why) or "Not possible now"}
+    return {"ask": netboot_ask(m)}
+
+
+def clock_at(t, now=None):
+    """HH:MM of a time ahead, "tomorrow HH:MM" when it is not today."""
+    now = now or time.time()
+    at = time.localtime(t)
+    hhmm = time.strftime("%H:%M", at)
+    return hhmm if time.localtime(now)[:3] == at[:3] else "tomorrow " + hhmm
+
+
+def netboot_banner(m, now=None):
+    """A machine's reinstall over the network in one line, with its one step: it waits on its netboot node (a quiet
+    Cancel), its installer is being made, it fetched it, or it did not happen (why; Reinstall… when it can)."""
+    nb, name = m.get("netboot") or {}, m["name"]
+    state, node = nb.get("state"), nb.get("node") or "its netboot node"
+    if state in ("waiting", "held"):
+        title = ("Waits for its reinstall on %s until %s" % (node, clock_at(nb["until"], now)) if nb.get("until")
+                 else "Its reinstall on %s is being prepared" % node)
+        return {"kind": "banner", "title": title, "level": "warn", "key": "netboot",
+                "button": button("Cancel", "netboot-cancel:%s" % name, "flat")}
+    if state == "fetched":
+        return {"kind": "banner", "title": "Reinstalls itself now: it fetched its installer from %s" % node, "level": "ok",
+                "key": "netboot"}
+    if state == "failed":
+        why = nb.get("why") or "its installer could not be made"
+        again = button("Reinstall…", "machine:netboot:%s" % name, "", netboot_ask(m)) if nb.get("can") else None
+        return dict({"kind": "banner", "title": "Not reinstalled: %s" % why, "level": "bad", "key": "netboot"},
+                    **({"button": again} if again else {}))
+    return None
+
+
 def machine_overview(m):
     name, f, parts = m["name"], m["facts"], []
     banner = machine_banner(m)
+    if banner:
+        parts.append(banner)
+    banner = netboot_banner(m)
     if banner:
         parts.append(banner)
     if m["state"] == "new":

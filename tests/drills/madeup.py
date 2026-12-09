@@ -33,7 +33,7 @@ def facts(load, cpus, mem, disks, running, backup=None, up=400000):
 MACHINES = [
     ("sorbet", "master", ["vpn-client", "vpn-server", "dns", "reverse-proxy", "backup"], ["wg", "pihole"], "ok", [],
      facts(0.21, 2, (4, 1.3), [("/var", 60, 14)], 9, 7 * 3600)),
-    ("papaya", "node", ["vpn-client", "reverse-proxy", "cloud", "vault", "immich", "paperless", "gateway", "backup", "backup-server", "control", "accounts"],
+    ("papaya", "node", ["vpn-client", "reverse-proxy", "cloud", "vault", "immich", "paperless", "gateway", "backup", "backup-server", "control", "accounts", "netboot"],
      ["cloud", "vault", "photos", "paperless", "control", "id"], "ok", [], facts(0.9, 4, (16, 9.2), [("/var", 230, 61), ("/var/mnt/data", 1800, 1210)], 21, 5 * 3600)),
     ("lychee", "node", ["vpn-client", "reverse-proxy", "portainer", "backup-server", "tang", "backup"], ["portainer"], "ok", [],
      facts(0.1, 2, (4, 1.1), [("/var", 480, 395)], 6, 6 * 3600)),
@@ -481,6 +481,30 @@ def accounts(*argv, user="admin"):
     return {"state": "done"}
 
 
+# Reinstall over the network (GET /api/machines/NAME/netboot, `netboot NETWORK NAME --porcelain`): papaya runs the
+# netboot app at home; lime waits for its reinstall there, medlar's was lost, kumquat (at a friend's) has no netboot node
+def netboot(name, now=None):
+    now = now or time.time()
+    mac = "52:54:00:%s" % ":".join(("%06x" % (sum(map(ord, name)) * 2654435 % 0xffffff))[i:i + 2] for i in (0, 2, 4))
+    row = {"state": "none", "until": None, "node": "papaya", "mac": mac, "why": None, "at": None, "job": None,
+           "can": True, "cant_why": None}
+    if name == "lime":
+        row.update(state="held", until=int(now) + 5 * 3600 + 1200, at=int(now) - 600)
+    elif name == "medlar":
+        row.update(state="failed", at=int(now) - 3000, why="the control node restarted before papaya fetched its installer")
+    elif name == "kumquat":
+        row.update(node=None, mac=None, can=False,
+                   cant_why="kumquat: no machine at its site (friend) runs the netboot app: add netboot to a node there")
+    elif name in ("papaya", "sorbet", "guava"):
+        reason = {"papaya": "papaya runs this control node: reinstalling it would wipe the network data it keeps while the "
+                            "job runs on it",
+                  "sorbet": "sorbet: no machine at its site (hoster) runs the netboot app: add netboot to a node there",
+                  "guava": "guava: its MAC address is not known: set it in its settings (network.mac, aa:bb:cc:dd:ee:ff), "
+                           "or apply it once: an apply learns it"}[name]
+        row.update(node=None if name != "guava" else "papaya", mac=None, can=False, cant_why=reason)
+    return row
+
+
 if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py list|status|secrets|onion ...
     what = sys.argv[1] if len(sys.argv) > 1 else ""
     listed, status = answers()
@@ -530,6 +554,9 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         for ago, w, state, said in ((26, "update", "ok", "started"), (3, "profile", "ok", "")):
             print("%s  %-9s %-8s %-7s %-14s %s" % (time.strftime("%d %b %H:%M", time.localtime(now - ago * 3600)), sys.argv[-1],
                                                    state, w, "-", said))
+        sys.exit(0)
+    if what == "netboot" and "--porcelain" in sys.argv:     # netboot FLEET NAME --porcelain: its reinstall, made up
+        print(json.dumps(netboot([x for x in sys.argv[2:] if not x.startswith("--")][1])))
         sys.exit(0)
     if what == "accounts":              # accounts FLEET list|requests|invites|… : the made-up sign-up below
         print(json.dumps(accounts(*sys.argv[3:])))

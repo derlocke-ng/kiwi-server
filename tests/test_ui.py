@@ -716,6 +716,49 @@ class PlacesTest(unittest.TestCase):
                                                       for m in net["machines"]]), "quince")
         self.assertEqual((quince["parts"][0]["kind"], quince["parts"][0]["button"]["do"]), ("banner", "run:unlock:quince"))
 
+    def test_reinstall_over_the_network(self):
+        """A machine's ⋮ has Reinstall over the network…: its question names the netboot node and has a Restart it now
+        switch and a red Reinstall; greyed with the reason when it cannot be; then one line on top while it waits
+        (until when, a quiet Cancel), when it fetched its installer, or when it did not happen (why, Reinstall…)."""
+        import html
+        import types
+        net = made_up_net()
+        for m in net["machines"]:
+            m["netboot"] = madeup.netboot(m["name"], now=1000)
+
+        def entry(name):
+            return next(e for e in ui.machine_place(net, name)["menu"] if e["do"] == "machine:netboot:%s" % name)
+        quince = entry("quince")
+        self.assertEqual(quince["label"], "Reinstall over the network…")
+        self.assertEqual(quince["ask"], ["Reinstall quince over the network?",
+                                         "Its disk is wiped at its next network boot, and papaya installs it again.",
+                                         "Reinstall", {"name": "restart", "label": "Restart it now"}])
+        self.assertIn("Reinstall", uihtml.DESTRUCTIVE)
+        kumquat = entry("kumquat")
+        self.assertEqual((kumquat.get("off"), kumquat["line"]),
+                         (True, "No machine at its site (friend) runs the netboot app: add netboot to a node there"))
+        self.assertNotIn("ask", kumquat)
+        self.assertIsNone(ui.netboot_banner(next(m for m in net["machines"] if m["name"] == "quince")))
+        lime = ui.machine_overview(next(m for m in net["machines"] if m["name"] == "lime"))
+        line = next(p for p in lime if p.get("key") == "netboot")
+        self.assertTrue(line["title"].startswith("Waits for its reinstall on papaya until "), line["title"])
+        self.assertEqual((line["button"]["label"], line["button"]["do"], line["button"]["style"]),
+                         ("Cancel", "netboot-cancel:lime", "flat"))
+        medlar = next(p for p in ui.machine_overview(next(m for m in net["machines"] if m["name"] == "medlar"))
+                      if p.get("key") == "netboot")
+        self.assertEqual(medlar["title"], "Not reinstalled: the control node restarted before papaya fetched its installer")
+        self.assertEqual(medlar["button"]["do"], "machine:netboot:medlar")
+        fetched = dict(next(m for m in net["machines"] if m["name"] == "lime"), netboot={"state": "fetched", "node": "papaya"})
+        self.assertEqual(ui.netboot_banner(fetched)["title"], "Reinstalls itself now: it fetched its installer from papaya")
+        busy = dict(fetched, netboot={"state": "waiting", "node": "papaya", "until": None, "job": "j1"})
+        self.assertEqual(ui.netboot_banner(busy)["title"], "Its reinstall on papaya is being prepared")
+        # the page draws the question with its switch, the greyed entry with its reason
+        ctx = types.SimpleNamespace(tok="", act=lambda do, label="": {"post": "/hosts/x/netboot"}, slots={}, open_details=False)
+        drawn = uihtml.menu([quince, kumquat], ctx, "More")
+        self.assertIn('"Reinstall", true, {"name": "restart", "label": "Restart it now"}', html.unescape(drawn))
+        self.assertIn('class="mi off"', drawn)
+        self.assertEqual(drawn.count("<form"), 1)
+
     def test_hints_name_no_place_to_walk_to(self):
         """A hint says what is wrong and why; what helps is its button (facts.ACTIONS `do`), not a quoted label or a
         place to find (the UX review of 8 Dec 2026), and never a command."""

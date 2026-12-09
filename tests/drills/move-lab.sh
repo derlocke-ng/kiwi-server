@@ -1,13 +1,14 @@
 #!/bin/bash
 # A part with data moves between two machines of the engine's lab (tests/drills/engine-lab.sh), through the control
-# node (recovery audit, 9 Dec 2026): `move` on this computer goes there as a job; the part must run on the new machine
+# node (recovery audit, 9 Dec 2026): Move… on the machine's page, a job there (this computer does not reach the lab's
+# control node API; on a real network `kiwi-server move` goes there the same way); the part must run on the new machine
 # with a marker from its data, not on the old one, and stay so while both machines fetch their pieces (the engine
 # must not bring it back); then it moves back. Lab values only.
 #
 #   tests/drills/move-lab.sh [PART FROM TO DATA_DIR]     (default: paste deb2 ctl, paste's volume privatebin_data)
 #
 # The machine it goes to needs the backup app (the data comes over through it): the drill gives ctl one, backing up
-# to core1, and pushes that to the control node first. One PASS or FAIL line per check.
+# to core1, on its settings page first. One PASS or FAIL line per check.
 top=$(cd "$(dirname "$0")/../.." && pwd)
 L=/run/user/1000/kiwi-lab
 F=$L/fleet.yaml
@@ -26,18 +27,9 @@ if [ -z "${KEEP_IMAGE:-}" ]; then        # the control node on this checkout
     lab login 2>&1 | tail -1
 fi
 if ! python3 -c "import sys,yaml; h=yaml.safe_load(open('$F'))['hosts']['$to']['node']; sys.exit(0 if 'backup' in h.get('modules',[]) else 1)"; then
-    say "$to gets the backup app (to core1), pushed to the control node"
-    python3 - "$F" "$to" <<'PY'
-import sys
-import yaml
-path, name = sys.argv[1], sys.argv[2]
-d = yaml.safe_load(open(path))
-n = d["hosts"][name]["node"]
-n["modules"] = list(n.get("modules") or []) + ["backup"]
-n["backup"] = {"servers": ["https://backup.core1.lab"]}
-open(path, "w").write(yaml.safe_dump(d, sort_keys=False))
-PY
-    lab kiwi control push "$F" </dev/null 2>&1 | tail -3
+    say "$to gets the backup app (to core1), on its settings page"
+    lab walk "$top/tests/drills/walks/form.py" "/hosts/$to/settings" "f:node.modules+=backup" \
+        "f:node.backup.servers=https://backup.core1.lab" 2>&1 | tail -3
     for i in $(seq 1 20); do [ "$(on "$to" "systemctl is-enabled kn-backup.timer 2>/dev/null" | tail -1)" = enabled ] && break; sleep 20; done
     check "$to has the backup app (from its pieces)" "$(on "$to" "systemctl is-enabled kn-backup.timer 2>/dev/null" | tail -1)" enabled
 fi
@@ -45,7 +37,7 @@ marker="move-lab $(date +%s)"
 say "marker into $part's data on $from"
 on "$from" "echo '$marker' | sudo tee $data/kiwi-move-marker >/dev/null && echo put" | tail -1
 say "the plan"; lab kiwi move "$F" "$part" "$from" "$to" </dev/null 2>&1 | tail -8
-say "the move (goes to the control node)"; lab kiwi move "$F" "$part" "$from" "$to" --yes </dev/null 2>&1 | tail -12
+say "the move, from $from's page (a job of the control node)"; lab walk "$top/tests/drills/walks/move.py" "$from" "$part" "$to" 2>&1 | tail -14
 check "$part runs on $to" "$(runs "$to")" yes
 check "$part no longer runs on $from" "$(runs "$from")" no
 check "the marker came over" "$(on "$to" "sudo cat $data/kiwi-move-marker 2>/dev/null" | tail -1)" "$marker"
@@ -53,7 +45,7 @@ say "three minutes of pieces: nothing brings it back"
 sleep 180
 check "$part still on $to" "$(runs "$to")" yes
 check "$part still not on $from" "$(runs "$from")" no
-say "back: $to -> $from"; lab kiwi move "$F" "$part" "$to" "$from" --yes </dev/null 2>&1 | tail -6
+say "back: $to -> $from"; lab walk "$top/tests/drills/walks/move.py" "$to" "$part" "$from" 2>&1 | tail -8
 check "$part runs on $from again" "$(runs "$from")" yes
 check "$part no longer runs on $to" "$(runs "$to")" no
 check "the marker came back" "$(on "$from" "sudo cat $data/kiwi-move-marker 2>/dev/null" | tail -1)" "$marker"

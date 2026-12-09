@@ -16162,7 +16162,7 @@ class TestWeb(WebBase):
                           for n in ("papaya", "lime", "sorbet")], "changed": [], "newer_release": ["lime", "sorbet"]}
         util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps(info))
         body = self.ask("/")[1]
-        self.assertIn("A newer kiwi-server release has steps for 2 machines", body)
+        self.assertIn("A newer kiwi-server release changes 2 machines", body)
         line = body[body.index("A newer kiwi-server release"):]
         line = line[:line.index("</form>")]
         self.assertIn('<input type="hidden" name="action" value="update"><button>Update network</button>', line)

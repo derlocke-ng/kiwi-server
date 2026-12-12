@@ -13308,8 +13308,9 @@ class TestFacts(Base):
         self.assertEqual((got["sda"]["model"], got["sda"]["size"]), ("WD Red", 4 << 40))
         self.assertEqual(got["sdc"]["mounts"], ["/var/mnt/data"])
         # through the report's lines, as the agent sends them
-        f = facts.parse("blockdevs=%s\nbypath=pci-0000:00:09.0 /dev/vdb\n" % report)
-        self.assertEqual([d["name"] for d in f["disks"]], ["nvme0n1", "sda", "sdb", "sdc", "sdd", "vdb"])
+        f = facts.parse("disk=/ 1000 500\nblockdevs=%s\nbypath=pci-0000:00:09.0 /dev/vdb\n" % report)
+        self.assertEqual([d["name"] for d in f["drives"]], ["nvme0n1", "sda", "sdb", "sdc", "sdd", "vdb"])
+        self.assertEqual(f["disks"][0]["mount"], "/")              # (its filesystems and how full they are stay as they were)
         self.assertEqual(facts.disks_of("not json"), [])
         self.assertIn("kv blockdevs", facts.PROBE)
 

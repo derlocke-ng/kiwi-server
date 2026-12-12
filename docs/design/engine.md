@@ -77,7 +77,7 @@ starts its apps from what is on its disk, so it starts without the control node.
   the same certificate each time until 60 days before it ends or the key or the machine's names change;
   the agent puts them into sshd (checked against its own key, then `sshd -t`). The control node's own
   machine gets one this way too. `apply` still signs one over SSH as before.
-- **Tang servers** (built, 2.342): a machine with the `tang` app reports the thumbprints of each
+- **Tang servers** (built, 2.341; lab-proven on CoreOS, 12 Dec 2026): a machine with the `tang` app reports the thumbprints of each
   Tang server's signing keys with its facts. The bundle of a machine whose disk opens with Tang
   servers names them in `kiwi/unlock/tree.json`: how many must answer, and each Tang URL with the
   thumbprint its key must have. When the URLs or the threshold differ from what its disk is bound

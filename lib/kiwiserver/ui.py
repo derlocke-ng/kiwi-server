@@ -2064,12 +2064,41 @@ def _invite_form(xmpp):
                        {"name": "days", "label": "Valid for (days)", "value": "14", "pattern": "[0-9]{1,2}", "number": True}]}
 
 
+BACK_TO_ACCOUNTS = {"to": "/accounts", "label": "Accounts"}
+
+
+def account_new_place():
+    """New account, a page of its own (docs/design/look.md: a form is a page, never a dialog)."""
+    return {"key": "account-new", "title": "New account", "sub": "", "back": BACK_TO_ACCOUNTS, "parts": [
+        {"kind": "form", "title": "", "do": "account-new", "key": "acc-name", "submit": button("Create account", "account-new", "suggested"),
+         "info": "It comes with a reset link that sets its password or a passkey: hand it to its person.",
+         "fields": [{"name": "name", "label": "Name", "hint": "lowercase letters and digits", "pattern": "[a-z][a-z0-9_-]{1,31}",
+                     "required": True}]}]}
+
+
+def invite_place(xmpp=False):
+    """New invite code (for the accounts, or XMPP's), a page of its own."""
+    return {"key": "invite-new", "title": "New XMPP invite code" if xmpp else "New invite code", "sub": "", "back": BACK_TO_ACCOUNTS,
+            "parts": [dict(_invite_form(xmpp), title="")]}
+
+
+def account_erase_place():
+    """Erase someone deleted before: what is left of a person in the apps, found by their account's name."""
+    return {"key": "account-erase", "title": "Erase someone deleted before", "sub": "", "back": BACK_TO_ACCOUNTS, "parts": [
+        {"kind": "form", "title": "", "do": "account-erase", "submit": button("Find their data", "account-erase", "suggested"),
+         "info": "Delete takes the account only: their files, documents and photos stay in the apps. This finds them by the "
+                 "account's name.", "link": "docs/control.md#erase-a-person-everywhere",
+         "fields": [{"name": "name", "label": "Their account's name", "pattern": "[a-z][a-z0-9_-]{1,31}", "required": True}]}]}
+
+
 def accounts(v, now=None):
-    """Accounts as both sides show them: who asked for an account (Accept, Deny), the invite codes and a form to make
-    one, the accounts (each opens to its rights: Admin, Desktop login, the game page; Reset link, and Erase everywhere
-    and Delete under ⋮), single sign-on per service; XMPP's sign-up where the network has it. `v`: {available, people
-    (account_people), invites, waiting, jabber: {waiting, invites} or None, error, id_host, play (the game page's group
-    is there), connectable: [{host, module, label, connected}], shown: what the page shows once (a code, a link)}."""
+    """Accounts as both sides show them (docs/design/look.md; the owner, 12 Dec 2026: "the webui is dogshit … like
+    accounts"): who waits for an answer (sign-up requests, XMPP's among them) when someone does, the accounts with New
+    account… and Invite code… (pages of their own), each opening to its rights (Admin, Desktop login, the game page;
+    Reset link; Erase everywhere and Delete under ⋮), the invite codes that still work, single sign-on folded at the
+    foot, and what is rare under the area's ⋮. `v`: {available, people (account_people), invites, waiting, jabber:
+    {waiting, invites} or None, error, id_host, play (the game page's group is there), connectable: [{host, module,
+    label, connected}], shown: what the page shows once (a code, a link)}."""
     now = now or time.time()
     parts, ok = [], ["emblem-ok-symbolic", "ok", ""]
     shown = v.get("shown")
@@ -2086,20 +2115,17 @@ def accounts(v, now=None):
                       "desc": "No machine runs the accounts app. Switch it on in a machine's Settings, Add or remove…, then "
                               "apply that machine.", "buttons": [button("Machines", "/machines", "suggested")]})
         return {"key": "accounts", "title": "Accounts", "sub": "", "parts": parts}
-    people, live = v.get("people") or [], [i for i in v.get("invites") or [] if i.get("live")]
-    waiting = v.get("waiting") or []
-    parts.append({"kind": "tiles", "most": 3, "tiles": [
-        {"value": str(len(people)), "label": "Accounts", "level": "", "go": ""},
-        {"value": str(len(waiting)), "label": "Sign-up requests", "level": "warn" if waiting else "", "go": ""},
-        {"value": str(len(live)), "label": "Invite codes", "level": "", "go": ""}]})
+    people = v.get("people") or []
+    j = v.get("jabber")
     site = v.get("id_host") or ""
-    parts.append(group("Sign-up requests", _requests(waiting, False, now),
-                       buttons=[button("Sign-up page", "https://%s/join" % site, "flat")] if site else [],
-                       desc="People sign up at %s/join, with an invite code or by asking." % site if site else "",
-                       info="Accepted: the account is made, and the person sets their password with the reset link they see when "
-                            "they come back with their request code. No email.", link="docs/roles.md#accounts"))
-    parts.append(group("Invite codes", _invites(v.get("invites"), False, now)))
-    parts.append(_invite_form(False))
+    waiting = list(v.get("waiting") or [])
+    jwaiting = list((j or {}).get("waiting") or [])
+    if waiting or jwaiting:                 # (only when someone waits: no "Nobody is waiting" section)
+        parts.append(group("Waiting for you", (_requests(waiting, False, now) if waiting else [])
+                           + (_requests(jwaiting, True, now) if jwaiting else []),
+                           desc="They signed up at %s/join and wait for your answer." % site if site else "",
+                           info="Accepted: the account is made, and the person sets their password with the reset link they see "
+                                "when they come back with their request code. No email.", link="docs/roles.md#accounts"))
     rows = []
     for p in people:
         rights = [x for x, on in (("admin", p["admin"]), ("desktop login", p["computers"]), ("game page", p.get("games"))) if on]
@@ -2118,31 +2144,35 @@ def accounts(v, now=None):
                               {"label": "Delete…", "line": "The account only: their files stay in the apps", "do": "account-delete:" + p["name"], "apart": True,
                                "ask": ["Delete the account %s?" % p["name"], "Its person can no longer log in anywhere. Their files in "
                                        "Nextcloud or Forgejo stay.", "Delete"]}]))
-    parts.append(group("Accounts", rows or [row("No accounts yet", "New account, below, makes one with its reset link; or an "
-                                                                  "invite code lets a person sign up.", lines=0)]))
-    parts.append({"kind": "form", "title": "New account", "do": "account-new", "key": "acc-name",       # (the + menu's Account leads here) "submit": button("Create account", "account-new", "suggested"),
-                  "info": "It comes with a reset link that sets its password or a passkey: hand it to its person.",
-                  "fields": [{"name": "name", "label": "Name", "hint": "lowercase letters and digits", "pattern": "[a-z][a-z0-9_-]{1,31}",
-                              "required": True}]})
-    parts.append({"kind": "form", "title": "Erase someone deleted before", "do": "account-erase", "submit": button("Find their data", "account-erase"),
-                  "info": "Delete takes the account only: their files, documents and photos stay in the apps. This finds them by the "
-                          "account's name.", "link": "docs/control.md#erase-a-person-everywhere",
-                  "fields": [{"name": "name", "label": "Their account's name", "pattern": "[a-z][a-z0-9_-]{1,31}", "required": True}]})
+    parts.append(group("Accounts", rows or [row("No accounts yet", "New account… makes one with its reset link; an invite code "
+                                                                  "lets a person sign up.", lines=0)],
+                       # (one blue button: Accept where someone waits, else New account)
+                       buttons=[button("Invite code…", "accounts:invite", "flat"),
+                                button("New account…", "accounts:new", "flat" if waiting or jwaiting else "suggested")]))
+    live = [i for i in v.get("invites") or [] if i.get("live")]
+    if live:                                # (the ones that still work; spent and expired ones are gone)
+        parts.append(group("Invite codes", _invites(live, False, now),
+                           desc="Given to people to sign up at %s/join." % site if site else ""))
+    if j is not None:
+        jlive = [i for i in j.get("invites") or [] if i.get("live")]
+        parts.append(group("XMPP invite codes", _invites(jlive, True, now) if jlive else
+                           [row("None that works now", "XMPP addresses are kept apart from these accounts.", lines=0)],
+                           buttons=[button("XMPP invite code…", "accounts:invite-xmpp", "flat")]))
     sso = [row(c["label"], c["host"], pills=[("single sign-on on", "ok")] if c["connected"] else [], gap=True,
                buttons=[] if c["connected"] else [button("Enable single sign-on", "sso:%s:%s" % (c["module"], c["host"]))])
            for c in v.get("connectable") or []]
-    parts.append(group("Single sign-on", sso or [row("None of your machines runs a service that can do so yet", "Forgejo and Nextcloud can")],
-                       desc="Enable it for one, then apply its machine: it offers “Sign in with accounts”." if sso else "",
-                       info="OpenID Connect: the service logs people in with these accounts; a person's first login makes their "
-                            "user there."))
-    j = v.get("jabber")
-    if j is not None:
-        parts.append(group("XMPP sign-up requests", _requests(j.get("waiting") or [], True, now),
-                           desc="XMPP addresses are kept apart from these accounts. People sign up at /join on the XMPP server's "
-                                "web address."))
-        parts.append(group("XMPP invite codes", _invites(j.get("invites"), True, now)))
-        parts.append(_invite_form(True))
-    return {"key": "accounts", "title": "Accounts", "sub": "", "parts": parts}
+    on = sum(1 for c in v.get("connectable") or [] if c["connected"])
+    parts.append({"kind": "fold", "title": "Single sign-on: %d of %d services" % (on, len(sso)) if sso else "Single sign-on",
+                  "parts": [group("", sso or [row("None of your machines runs a service that can do so yet", "Forgejo and Nextcloud can")],
+                                  desc="Enable it for one, then apply its machine: it offers “Sign in with accounts”." if sso else "",
+                                  info="OpenID Connect: the service logs people in with these accounts; a person's first login "
+                                       "makes their user there.")]})
+    menu = [{"label": "Erase someone deleted before…", "line": "What is left of them in the apps, by their account's name",
+             "do": "accounts:erase"}]
+    if site:
+        menu.insert(0, {"label": "Sign-up page", "line": "%s/join, where people sign up" % site, "do": "https://%s/join" % site})
+    return {"key": "accounts", "title": "Accounts", "sub": "", "parts": parts, "menu": menu}
+
 
 
 # ---- Controllers ----

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **The control node collects its finished SSH connections** (kiwi-modules 0.164.0, control 1.2.3: `init: true`): its
+  process was the container's first and the background SSH connections became zombies, about a thousand a day, until
+  the container started no process at all (the lab, 12 Dec 2026: 2042 after three days, at podman's limit of 2048).
+- **A power cut no longer leaves a machine agent empty** (the lab, 9 Dec 2026, found on 12 Dec: core1's agent was 0
+  bytes after the power cut and it never reported again): the agent's files and systemd units are written to the disk
+  before they take the old ones' place (`kiwi_sync`, `kiwi_put`). XFS, CoreOS's root, keeps a rename made before the
+  data.
+
 - `POST /api/look`: Kiwi's *Check now*, a look at every machine as the page's header bar starts it.
 
 - Recovery, *A controller was lost or stolen*: says what the lost controller still reaches of the backups (the

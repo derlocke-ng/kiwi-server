@@ -4,6 +4,10 @@ services:
     image: {{ image }}
     container_name: {{ container_prefix }}-control
     command: ["serve", "/fleet/fleet.yaml", "--listen", "0.0.0.0:8740", "--status-minutes", "{{ status_minutes }}", "--wait"]
+    # an init as the container's first process: it collects the SSH connections that go on in the background
+    # (ControlPersist) when they end. Without it they stayed behind as zombies, about a thousand a day, until the
+    # container could start no process at all (the lab, 12 Dec 2026: 2042 after three days, at podman's limit of 2048)
+    init: true
     environment:
       # an apply of this machine restarts this container: the role then runs detached from it
       - KIWI_CONTROL_HOST={{ hostname.split('.')[0] }}

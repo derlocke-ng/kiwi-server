@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A switchover to a warm standby without the backup app says that nothing backs the app up there afterwards (the
+  recovery audit, 9 Dec 2026, G10); `kiwi-server switchover` shows the plan's notes.
+
 ## 2.341.0 — recovery you can lean on; machines bind their own Tang servers; Kiwi like the page
 
 - **A machine binds its disk to its Tang servers by itself** (docs/design/engine.md, "Tang servers"; the last step

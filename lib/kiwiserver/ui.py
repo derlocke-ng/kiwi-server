@@ -578,6 +578,8 @@ def machine_overview(m):
                           "level": "bad" if used > .95 else "warn" if used > .85 else None})
         if tiles:
             parts.append({"kind": "tiles", "tiles": tiles, "most": 4})
+    if f and f.get("drives"):
+        parts.append(disks_group(f["drives"]))
     # (each action once: the row is its button, the UX review of 8 Dec 2026; its Settings are its tab; Preview only where
     # it can work)
     rows = []
@@ -597,6 +599,34 @@ def machine_overview(m):
     parts.append({"kind": "fold", "title": "Details: operating system, addresses, what is installed, runbook",
                   "parts": [{"kind": "slot", "name": "details"}]})
     return parts
+
+
+# what each disk is, as a machine reports it (facts.disks_of; docs/design/disks.md): (pill, its colour)
+TRAN = {"nvme": "NVMe", "sata": "SATA", "sas": "SAS", "ata": "ATA", "mmc": "eMMC"}
+DISK_IS = {"system": ("system", "dim"), "data": ("data disk", "ok"), "empty": ("empty", "acc"), "has-data": ("has data", "warn")}
+
+
+def size_word(n):
+    """A disk's size as its maker says it (decimal: a 2 TB disk is 2 TB)."""
+    n = float(n or 0)
+    return "%.1f TB" % (n / 1e12) if n >= 1e12 else "%.0f GB" % (n / 1e9) if n >= 1e9 else "%.0f MB" % (n / 1e6)
+
+
+def disks_group(drives):
+    """A machine's Disks: each whole disk it reported, with its model, size, connection and what it is (system, data
+    disk, empty, has data). USB sticks are not listed: they are no disk for data."""
+    rows = []
+    for d in drives:
+        if d.get("is") == "usb":
+            continue
+        pill = DISK_IS.get(d.get("is")) or (d.get("is") or "?", "dim")
+        where = ", ".join(m for m in d.get("mounts") or [] if d.get("is") == "data")
+        rows.append(row(d.get("model") or d.get("name") or "Disk", " · ".join(x for x in (
+            size_word(d.get("size")), TRAN.get(d.get("tran") or "", (d.get("tran") or "").upper()) if d.get("tran") not in (None, "", "usb") else "",
+            where, "/dev/" + d["name"] if d.get("name") else "") if x), pills=[pill], lines=0))
+    return group("Disks", rows or [row("No disk reported yet")],
+                 info="What the machine reported with its last status. A data disk keeps the apps' data apart from the system; "
+                      "using an empty disk for data is coming (docs/design/disks.md).")
 
 
 # ---- Machines ----

@@ -718,6 +718,21 @@ class PlacesTest(unittest.TestCase):
         self.assertNotIn("sheet", [p["kind"] for p in empty["parts"]])
         self.assertIn('<textarea name="card"', str(uihtml.draw(empty["parts"], SheetCtx())))     # the page takes their link file pasted
 
+    def test_a_machine_shows_its_disks(self):
+        """docs/design/disks.md step 2: a machine's Overview lists each disk it reported (facts.disks_of), its model, size,
+        connection and what it is; USB sticks are left out."""
+        drives = [{"name": "nvme0n1", "size": 250059350016, "model": "Samsung SSD 980 250GB", "tran": "nvme", "is": "system",
+                   "mounts": ["/sysroot"]},
+                  {"name": "sda", "size": 2000398934016, "model": "ST2000DM008", "tran": "sata", "is": "data", "mounts": ["/var/mnt/data"]},
+                  {"name": "sdb", "size": 4000787030016, "model": "", "tran": "sata", "is": "empty", "mounts": []},
+                  {"name": "sdc", "size": 32017047552, "model": "SanDisk Ultra", "tran": "usb", "is": "usb", "mounts": []}]
+        g = ui.disks_group(drives)
+        self.assertEqual([(r["title"], r["sub"], r["pills"][0][0]) for r in g["rows"]],
+                         [("Samsung SSD 980 250GB", "250 GB · NVMe · /dev/nvme0n1", "system"),
+                          ("ST2000DM008", "2.0 TB · SATA · /var/mnt/data · /dev/sda", "data disk"),
+                          ("sdb", "4.0 TB · SATA · /dev/sdb", "empty")])
+        self.assertEqual(ui.disks_group([])["rows"][0]["title"], "No disk reported yet")
+
     def test_accounts_as_kiwi_server(self):
         place = ui.accounts(made_up_accounts())
         titles = [p.get("title") for p in place["parts"]]

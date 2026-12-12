@@ -18,7 +18,7 @@ import sys
 GB = 1048576
 
 
-def facts(load, cpus, mem, disks, running, backup=None, up=400000):
+def facts(load, cpus, mem, disks, running, backup=None, up=400000, drives=None):
     f = {"applied": "2026-11-15T06:10:00+00:00", "role_failed": "", "box": "", "mac": "", "kernel": "6.17.7-200.fc43.x86_64", "clock_synced": True,
          "clock_back": None, "fragmented": None, "skew": 0, "reboot": False, "failed_units": [], "secureboot_ca_missing": False, "kiwi_units": [{"name": "kiwi-stack-update", "active": "inactive", "sub": "dead"}, {"name": "kiwi-runbook", "active": "inactive", "sub": "dead"}], "runtime": "podman", "opened": {}, "partner_masters": {},
          "os": "Fedora CoreOS 43", "uptime": up, "load": [load, load, load], "cpus": cpus,
@@ -27,14 +27,27 @@ def facts(load, cpus, mem, disks, running, backup=None, up=400000):
          "running": running, "expected": running, "services": [], "asleep": []}
     if backup is not None:
         f["backup"] = {"last": 1, "age": backup, "held": "", "copies": []}
+    if drives:                              # (facts.disks_of: each whole disk the machine has)
+        f["drives"] = drives
     return f
+
+
+PAPAYA_DRIVES = [
+    {"name": "nvme0n1", "path": "/dev/nvme0n1", "id": "/dev/disk/by-id/nvme-Samsung_SSD_980_250GB_S64", "size": 250059350016,
+     "model": "Samsung SSD 980 250GB", "tran": "nvme", "usb": False, "is": "system", "mounts": ["/sysroot", "/var"]},
+    {"name": "sda", "path": "/dev/sda", "id": "/dev/disk/by-id/ata-ST2000DM008-2UB102_ZK20", "size": 2000398934016,
+     "model": "ST2000DM008-2UB102", "tran": "sata", "usb": False, "is": "data", "mounts": ["/var/mnt/data"]},
+    {"name": "sdb", "path": "/dev/sdb", "id": "/dev/disk/by-id/ata-WDC_WD40EFPX-68C6CN0_WX12", "size": 4000787030016,
+     "model": "WDC WD40EFPX-68C6CN0", "tran": "sata", "usb": False, "is": "empty", "mounts": []},
+    {"name": "sdc", "path": "/dev/sdc", "id": "/dev/disk/by-id/usb-SanDisk_Ultra_4C53", "size": 32017047552,
+     "model": "SanDisk Ultra", "tran": "usb", "usb": True, "is": "usb", "mounts": []}]
 
 
 MACHINES = [
     ("sorbet", "master", ["vpn-client", "vpn-server", "dns", "reverse-proxy", "backup"], ["wg", "pihole"], "ok", [],
      facts(0.21, 2, (4, 1.3), [("/var", 60, 14)], 9, 7 * 3600)),
     ("papaya", "node", ["vpn-client", "reverse-proxy", "cloud", "vault", "immich", "paperless", "gateway", "backup", "backup-server", "control", "accounts", "netboot"],
-     ["cloud", "vault", "photos", "paperless", "control", "id"], "ok", [], facts(0.9, 4, (16, 9.2), [("/var", 230, 61), ("/var/mnt/data", 1800, 1210)], 21, 5 * 3600)),
+     ["cloud", "vault", "photos", "paperless", "control", "id"], "ok", [], facts(0.9, 4, (16, 9.2), [("/var", 230, 61), ("/var/mnt/data", 1800, 1210)], 21, 5 * 3600, drives=PAPAYA_DRIVES)),
     ("lychee", "node", ["vpn-client", "reverse-proxy", "portainer", "backup-server", "tang", "backup"], ["portainer"], "ok", [],
      facts(0.1, 2, (4, 1.1), [("/var", 480, 395)], 6, 6 * 3600)),
     ("quince", "node", ["vpn-client", "reverse-proxy", "vault", "gateway", "backup"], ["vault"], "warn",

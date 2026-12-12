@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **A machine shows its disks** (docs/design/disks.md, step 2): its Overview lists each disk it reported with its model,
+  size, connection and what it is (system, data disk, empty, has data); USB sticks are left out. Using an empty disk for
+  data comes next.
+
 ## 2.343.0 — Kiwi draws every place as the page does; the store opens itself from an encrypted disk
 
 - **Kiwi draws every place as the page does** (the owner, 12 Dec 2026: "it's nothing like the webui at all"): any

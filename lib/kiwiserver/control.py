@@ -1849,11 +1849,15 @@ class Control:
     AUDIT_LOOK_EVERY = 3600     # seconds: how often a written line also looks for lines older than privacy.audit_days
 
     def audit(self, user, what, **more):
+        """A line into the audit log, chained to the one before and signed while the store is open (auditchain.py)."""
+        from . import auditchain
         line = dict({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "user": user, "what": what}, **more)
         path = os.path.join(self.dir, "audit.jsonl")
         with self._audit_lock:
+            text = auditchain.entry(line, auditchain.last_hash(path),
+                                    None if self.locked() else auditchain.key_from_seed(self.fleet_dir))
             with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as fh:
-                fh.write(json.dumps(line) + "\n")
+                fh.write(text + "\n")
             try:
                 self._audit_drop_old(path)
             except OSError:

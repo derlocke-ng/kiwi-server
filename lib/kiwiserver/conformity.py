@@ -29,9 +29,10 @@ def _names(xs, most=3):
     return ", ".join(xs[:most]) + (" +%d" % (len(xs) - most) if len(xs) > most else "")
 
 
-def checks(facts, hosts, fleet, pq=None):
+def checks(facts, hosts, fleet, pq=None, audit=None):
     """The measures, checked. `facts`: compliance.gather(); `hosts`: its resolved machines {name: host};
-    `pq`: whether the secret store has hybrid keys (None: unknown)."""
+    `pq`: whether the secret store has hybrid keys (None: unknown); `audit`: auditchain.verify() of the control node's
+    audit log (None: not on this machine)."""
     out = []
 
     def add(key, title, state, line, rules, info="", go=""):
@@ -98,10 +99,18 @@ def checks(facts, hosts, fleet, pq=None):
     add("people", "Logins by person", "open", "The control page has one password",
         [("NIS2", "§30 (10)"), ("GoBD", "Rz. 111")],
         "Planned: each person logs in with their account and a second factor; the audit log names them.")
-    audit = privacy.days(fleet.defaults, "audit_days")
-    add("audit", "Audit log", "partly", "Kept %s; changes not yet provable" % ("%d days" % audit if audit else "for good"),
-        [("GoBD", "Rz. 107–111"), ("BSI", "OPS.1.1.5"), ("NIS2", "§30 (2)")],
-        "Planned: each entry signs the one before, so a change shows.", "/activity")
+    days = privacy.days(fleet.defaults, "audit_days")
+    kept = "%d days" % days if days else "for good"
+    if audit is None:
+        state, line = "partly", "Kept %s; chained on the control node" % kept
+    elif audit["broken"]:
+        state, line = "open", "Changed: %d lines do not match" % len(audit["broken"])
+    elif audit["chained"]:
+        state, line = "ok", "Chained and signed since %s" % audit["since"][:10]
+    else:
+        state, line = "partly", "Kept %s; chained from its next entry" % kept
+    add("audit", "Audit log", state, line, [("GoBD", "Rz. 107–111"), ("BSI", "OPS.1.1.5"), ("NIS2", "§30 (2)")],
+        "Each entry names the hash of the one before and is signed with the network's key: a change shows.", "/activity")
     # people's rights and records
     add("erase", "Erase a person", "ok" if acc else "partly",
         "In every app, as one action" if acc else "Without accounts: in each app",

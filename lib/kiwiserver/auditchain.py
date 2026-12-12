@@ -1,0 +1,92 @@
+"""The control node's audit log, so that a change shows (GoBD Rz. 107–111, BSI OPS.1.1.5; docs/design/compliance.md,
+proposal 2). Each entry names the SHA-256 of the line before it (`prev`), and while the secret store is open it is
+signed with a key derived from the network's seed (`mac`, HMAC-SHA256 over the entry without its mac, keys sorted).
+Changing or removing a line in the middle breaks the chain at the next one; a changed signed line no longer matches
+its mac. Lines dropped from the front by privacy.audit_days are allowed: the first kept line's `prev` is taken as
+given. Lines before this existed have no `prev` and are counted, not checked.
+"""
+import hashlib
+import hmac
+import json
+import os
+
+KEY_INFO = b"kiwi-server audit log"
+
+
+def line_hash(raw):
+    """The SHA-256 of a line as written, without its newline."""
+    if isinstance(raw, str):
+        raw = raw.encode()
+    return hashlib.sha256(raw.rstrip(b"\n")).hexdigest()
+
+
+def key_from_seed(fleet_dir):
+    """The signing key, from the network's seed while the store is open; None while it is closed."""
+    try:
+        with open(os.path.join(fleet_dir, "secrets", "seed"), "rb") as fh:
+            seed = fh.read().strip()
+    except OSError:
+        return None
+    return hmac.new(seed, KEY_INFO, hashlib.sha256).digest() if seed else None
+
+
+def _mac(key, entry):
+    body = json.dumps({k: v for k, v in entry.items() if k != "mac"}, sort_keys=True, separators=(",", ":"))
+    return hmac.new(key, body.encode(), hashlib.sha256).hexdigest()
+
+
+def last_hash(path):
+    """The hash of the last line of the log, "" when it is empty or missing."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            back = min(size, 65536)
+            fh.seek(size - back)
+            lines = [x for x in fh.read().split(b"\n") if x.strip()]
+    except OSError:
+        return ""
+    return line_hash(lines[-1]) if lines else ""
+
+
+def entry(fields, prev, key=None):
+    """The line to write: the fields, the previous line's hash and, with a key, its signature."""
+    e = dict(fields, prev=prev)
+    if key:
+        e["mac"] = _mac(key, e)
+    return json.dumps(e)
+
+
+def verify(path, key=None):
+    """{lines, chained, signed, since, broken: [(line number, why)]}: what of the log can be shown unchanged."""
+    out = {"lines": 0, "chained": 0, "signed": 0, "since": "", "broken": []}
+    try:
+        with open(path, "rb") as fh:
+            raw = [x for x in fh.read().split(b"\n") if x.strip()]
+    except OSError:
+        return out
+    before = None
+    for n, x in enumerate(raw, 1):
+        out["lines"] += 1
+        try:
+            e = json.loads(x)
+        except ValueError:
+            e = None
+        if not isinstance(e, dict):
+            out["broken"].append((n, "not an entry"))
+            before = x
+            continue
+        if "prev" in e:
+            if out["chained"] and before is not None and e["prev"] != line_hash(before):
+                out["broken"].append((n, "the line before it was changed or removed"))
+            if not out["chained"]:
+                out["since"] = str(e.get("time") or "")
+            out["chained"] += 1
+            if "mac" in e:
+                out["signed"] += 1
+                if key and not hmac.compare_digest(str(e["mac"]), _mac(key, e)):
+                    out["broken"].append((n, "changed after it was written"))
+        elif out["chained"]:
+            out["broken"].append((n, "an entry without its chain"))
+        before = x
+    return out

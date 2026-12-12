@@ -622,8 +622,11 @@ def checked(fleet, roles, ms):
     hosts = _resolve(fleet, roles, ms)
     with riseup.offline():
         facts = gather(fleet, roles, ms, hosts=hosts)
+    from . import auditchain
     st = storemod.Store.for_fleet(fleet.path)
-    found = conformity.checks(facts, hosts, fleet, pq=st.exists() and st.pq())
+    log = os.path.join(fleet.dir, "control", "audit.jsonl")     # (the control node's: not on a controller)
+    audit = auditchain.verify(log, auditchain.key_from_seed(fleet.dir)) if os.path.isfile(log) else None
+    found = conformity.checks(facts, hosts, fleet, pq=st.exists() and st.pq(), audit=audit)
     return {"checks": found, "score": conformity.score(found)}
 
 

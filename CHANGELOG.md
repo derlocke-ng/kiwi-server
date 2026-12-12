@@ -8,6 +8,10 @@
   restore tests, how long logs are kept, TLS, post-quantum key exchange, admin access, second factor, erasing a person,
   documents for audits, updates …), what is open first, the rules behind its ⓘ. Facts, never a seal.
   `kiwi-server compliance NETWORK --checks` gives them as JSON (conformity.py).
+- **The audit log shows a change** (GoBD Rz. 107–111; proposal 2 of docs/design/compliance.md): each entry names the
+  SHA-256 of the line before it and, while the secret store is open, is signed with a key from the network's seed
+  (auditchain.py). Compliance checks the chain: a changed or removed line shows; lines dropped for privacy.audit_days
+  do not count as a change.
 - **The menus as data:** `GET /api/areas` (a controller's token or the page's login) answers the areas in their order,
   the + menu's kinds and a machine's ⋮, so a new area reaches Kiwi without a release of Kiwi.
 

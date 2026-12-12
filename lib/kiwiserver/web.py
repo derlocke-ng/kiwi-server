@@ -2891,8 +2891,26 @@ def make_app(control: Control):
                 out.append(p)
             return out
         said = re.sub(r"<[^>]+>", " ", str(kw.get("said") or "")).strip()
-        return JSONResponse({"place": dict(place, parts=slots(uimod.for_side(place.get("parts") or [], "page"))),
-                             "said": re.sub(r"\s+", " ", said), "here": here(request, None)},
+        drawn = dict(place, parts=slots(uimod.for_side(place.get("parts") or [], "page")))
+        where = here(request, None)
+        # what each button of it does, as the page's ctx.act answers it: none of them needs a round trip (/api/act
+        # stays for one that is not here); null where the page leaves it out
+        dos = set()
+
+        def collect(x):
+            if isinstance(x, dict):
+                for k in ("do", "go"):
+                    if isinstance(x.get(k), str) and x[k]:
+                        dos.add(x[k])
+                for v in x.values():
+                    collect(v)
+            elif isinstance(x, list):
+                for v in x:
+                    collect(v)
+        collect(drawn)
+        act = page_act(page_net()[0], where) if dos else None
+        return JSONResponse({"place": drawn, "said": re.sub(r"\s+", " ", said), "here": where,
+                             "acts": {d: act(d) for d in sorted(dos)} if act else {}},
                             headers={"Cache-Control": "no-store"})
 
     def here(request, nav):
@@ -5234,7 +5252,9 @@ def make_app(control: Control):
             body = uihtml.hero(m["hero"]) + uihtml.view_switcher(
                 m["tabs"], "settings", lambda t: to.get(t["key"]) or "/hosts/%s?tab=%s" % (host, t["key"])) + body
             place = dict(place, title=host, sub=m["sub"], back=m["back"])
-        return page("ui.html", request, "/machines" if host else "/settings", adw=True, place=place, body=body, said="")
+        # (what went wrong, or what was saved, in the place too: a controller draws it from there)
+        return page("ui.html", request, "/machines" if host else "/settings", adw=True, place=dict(place, parts=said + place["parts"]),
+                    body=body, said="")
 
     # settings whose effect only an apply carries out (cli.cmd_apply's steps after the role script), not the pieces
     APPLY_ONLY = (("unlock",), ("keep_ready",), ("admin", "ssh_port"), ("runbook",), ("tang",))

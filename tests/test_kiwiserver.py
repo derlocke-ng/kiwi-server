@@ -17105,6 +17105,9 @@ class TestWeb(WebBase):
                 seen[path] = (code, (out.get("place") or {}).get("key") if isinstance(out, dict) else None)
             self.assertEqual({p: v for p, v in seen.items() if v[0] != 200}, {})      # every area is a place
             self.assertEqual(seen["/hosts/a"][1], "machine")
+            got = call("/machines")[1]
+            self.assertEqual(got["acts"]["add:machine"], {"href": "/machines/add"})          # each button, as the page does it
+            self.assertIn("update-all", got["acts"])
             # what a button does, as the page does it
             self.assertEqual(call("/api/act", {"do": "run:apply:a"})[1], {"post": "/run", "fields": {"action": "apply", "host": "a"}})
             self.assertEqual(call("/api/act", {"do": "/services"})[1], {"href": "/services"})

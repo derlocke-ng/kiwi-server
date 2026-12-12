@@ -989,7 +989,10 @@ class Store:
         return self._linked_runtime() or self._home_runtime()
 
     def _home_runtime(self):
-        base = os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"
+        # KIWI_STORE_RAM: the control node's folder in the machine's memory (/dev/shm/…, bound into its container), so
+        # that its open store outlives a restart of the container (an update), and goes only with the machine's reboot
+        # (the owner, 12 Dec 2026: "can it do anything while locked?")
+        base = os.environ.get("KIWI_STORE_RAM") or os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"
         return os.path.join(base, "kiwi-server-%s" % self.store_id())
 
     def _linked_runtime(self):

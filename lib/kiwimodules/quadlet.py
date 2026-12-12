@@ -23,6 +23,9 @@ KNOWN_SERVICE_KEYS = {
     # what podman does with a container that stays unhealthy (kill: systemd starts it anew);
     # docker has no such thing and leaves it marked unhealthy
     "x-kiwi-health-on-failure",
+    # folders on the host it binds that have to be there before it starts, made then (each start, so also after a
+    # reboot for a folder in the machine's memory, /dev/shm); docker makes a missing bind folder by itself
+    "x-kiwi-host-dirs",
 }
 
 
@@ -223,6 +226,11 @@ def container_unit(service, body, networks, services, secrets=(), env_file=None,
     if restart != "no":
         svc.append("RestartSec=15")
     svc.append("TimeoutStartSec=900")
+    for d in body.get("x-kiwi-host-dirs") or []:
+        d = str(d)
+        if not d.startswith("/") or any(c.isspace() for c in d) or ".." in d.split("/"):
+            raise KiwiError("quadlet: %s: x-kiwi-host-dirs %r is not an absolute folder" % (service, d))
+        svc.append("ExecStartPre=/usr/bin/install -d -m 0700 %s" % d)
     if any(str((b or {}).get("network_mode") or "") == "service:%s" % service for b in services.values()):
         # others live in its network namespace: a container left there (one started by hand, say)
         # keeps the old one from being replaced, and the unit would fail to start over and over

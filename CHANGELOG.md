@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `POST /api/look`: Kiwi's *Check now*, a look at every machine as the page's header bar starts it.
+
 - **A rebuilt machine that had backups waits for them** (the recovery audit, 9 Dec 2026, G2): the network remembers
   when a backup of a machine succeeded once (`backed_up`, from its status); its backup app gets `had_backups` (kiwi-modules
   0.163.0) and, rebuilt while its backup servers have nothing of it yet, waits ("Rebuilt: waiting" on Backups) instead of

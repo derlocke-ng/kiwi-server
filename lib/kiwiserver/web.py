@@ -5440,6 +5440,15 @@ def make_app(control: Control):
         local = re.fullmatch(r"/(?![/\\])[^\s\\]*", back or "") and not urllib.parse.urlsplit(back).netloc
         return RedirectResponse(back if local else "/", status_code=303)
 
+    @app.post("/api/look")
+    def api_look(request: Request):
+        """The header bar's Check now for a controller (Kiwi): a look at every machine in the background, as the page's
+        /refresh; read /api/status or /api/home again for what it finds. {looking}: false while the store is closed."""
+        if not bearer(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        control.look()
+        return {"looking": bool(control.looking)}
+
     @app.post("/run")
     def run(request: Request, action: str = Form(...), host: str = Form(""), csrf: str = Form(""), at: str = Form(""),
             module: str = Form(""), only: str = Form("")):

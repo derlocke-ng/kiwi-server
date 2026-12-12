@@ -872,7 +872,7 @@ def home_json(net, picture=None):
                          "text": in_plain_words(p.get("text") or "", "page"), "hint": p.get("hint") or "",
                          "target": p.get("target") or "", "actions": p.get("actions") or [],
                          "buttons": [{k: b[k] for k in ("label", "do", "ask")} for b in problem_actions(host, p)]})
-    return {"sub": place["sub"],
+    return {"sub": place["sub"], "locked": bool(net.get("locked")),
             "banner": {"text": first["title"], "level": first["mark"][1]},
             "tiles": [{"value": t["value"], "words": t["label"], "level": t.get("level") or "plain", "to": t.get("go"),
                        "tip": t.get("tip") or ""} for t in tiles],

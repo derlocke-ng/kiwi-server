@@ -5866,7 +5866,7 @@ def make_app(control: Control):
         up = {h.get("host") for h in st.get("hosts") or [] if h.get("state") in ("ok", "warn", "bad")}
         silent = [{k: x.get(k) for k in ("host", "site", "label", "since")} for x in control.health().get("services") or []
                   if not x.get("ok") and x.get("host") in up]
-        return dict(st, emergencies=control.emergencies(), silent=silent)
+        return dict(st, emergencies=control.emergencies(), silent=silent, locked=control.locked())
 
     @app.get("/api/machines")
     @app.get("/api/v1/machines")
@@ -5897,6 +5897,23 @@ def make_app(control: Control):
         # a network restored from a network backup that has not reached the machines yet: {at}, as Home's banner says
         out["restored"] = control.restored()
         return out
+
+    @app.post("/api/store/open")
+    async def api_store_open(request: Request):
+        """{password}: the secret store opened with the page's password by a controller (Kiwi, when the control node
+        restarted and its store is closed), with the login's checks: five wrong ones from one address in ten
+        minutes wait. {open: true}; 403 for a wrong password or while it waits. The audit log names the controller."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        password = str((body or {}).get("password") or "")
+        if not password:
+            return JSONResponse({"error": "a JSON object: {password}"}, status_code=400)
+        if not await run_in_threadpool(control.open_store, password, who, address(request)):
+            return JSONResponse({"error": "the password did not open it (or too many tries: wait ten minutes)"},
+                                status_code=403)
+        return {"open": True}
 
     @app.post("/api/restored/publish")
     @app.post("/api/v1/restored/publish")

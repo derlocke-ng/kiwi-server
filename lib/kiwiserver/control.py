@@ -1451,10 +1451,11 @@ class Control:
     def _control_key(self):
         return next((key for name, key in self.store.ways() if name == "control"), None)
 
-    def login(self, password, address="?"):
+    def login(self, password, address="?", who="admin"):
         """A session token, or None. The password is right when the key it makes opens the
         store (locked) or is the store's control key (open). Five wrong ones from one address
-        in ten minutes: it waits until the oldest is ten minutes old."""
+        in ten minutes: it waits until the oldest is ten minutes old. `who`: whom the audit log
+        names (a controller that opens the store with the page's password: open_store)."""
         now = self.clock()
         recent = [t for t in self.failures.get(address, []) if now - t < 600]
         self.failures[address] = recent
@@ -1466,17 +1467,24 @@ class Control:
             if self.locked():
                 with self.lock:
                     self._open(identity)
-                self.audit("admin", "opened the secret store", address=address)
+                self.audit(who, "opened the secret store", address=address)
             elif storemod.public_of(identity) != self._control_key():
                 raise KiwiError("wrong password")
         except KiwiError:
             recent.append(now)
-            self.audit("admin", "login failed", address=address)
+            self.audit(who, "login failed", address=address)
             return None
         self._identity = identity
-        self.audit("admin", "login", address=address)
+        self.audit(who, "login", address=address)
         threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring, if one is named
         return self._token("admin", int(now))
+
+    def open_store(self, password, who, address="?"):
+        """The secret store opened with the page's password by a controller (Kiwi: POST /api/store/open), with the
+        login's checks and its waiting after five wrong ones. True when it is open (already, or now)."""
+        if not self.locked():
+            return True
+        return self.login(password, address, who=who) is not None
 
     def _token(self, user, issued):
         """user|issued|expires|mac: it ends SESSION_IDLE_MINUTES after its last use, and

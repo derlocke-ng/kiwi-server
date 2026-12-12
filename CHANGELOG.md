@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Kiwi opens a closed secret store**: after the control node restarted, a controller's token opened nothing and Kiwi's
+  screens stayed empty. `POST /api/store/open {password}` opens it with the page's password and the login's checks, the
+  audit log naming the controller; `/api/status` and `/api/home` say `locked`.
+
 - **A new machine reports from its first start** (docs/design/engine.md, "A new machine"): with a control node, its
   install media (CoreOS, Debian, Armbian) carry its machine agent and the agent's key; the first role's unit puts the
   agent in place once, after a role that worked, and removes both. It keeps itself current from then on, with no first

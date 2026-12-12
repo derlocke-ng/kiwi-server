@@ -16342,6 +16342,44 @@ class TestWeb(WebBase):
             self.assertNotIn(gone, self.ask(path)[1], path)
         self.assertIn("<dt>VPN address</dt><dd>10.8.0.5</dd>", self.ask("/hosts/fig")[1])
 
+    def test_a_controller_opens_a_closed_store_with_the_pages_password(self):
+        """Kiwi, 12 Dec 2026: the control node restarted and its store is closed; a controller's token alone opened
+        nothing. /api/status and /api/home say `locked`, and POST /api/store/open {password} opens it with the login's
+        checks (five wrong ones wait), the audit log naming the controller."""
+        import urllib.error
+        import urllib.request
+
+        def call(path, body=None, token="tok"):
+            req = urllib.request.Request(self.url + path, data=json.dumps(body).encode() if body is not None else None,
+                                         method="POST" if body is not None else "GET",
+                                         headers=dict({"Content-Type": "application/json"},
+                                                      **({"Authorization": "Bearer " + token} if token else {})))
+            try:
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    return r.status, json.loads(r.read() or b"{}")
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.loads(e.read() or b"{}")
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.wait_look()
+        self.c.lock_store()
+        self.assertTrue(self.c.locked())
+        self.assertEqual(call("/api/store/open", {"password": self.PW}, None)[0], 401)
+        with mock.patch.object(self.c, "controller", lambda t: "pixel" if t == "tok" else None):
+            self.assertIs(call("/api/v1/status")[1]["locked"], True)
+            self.assertEqual(call("/api/store/open", {})[0], 400)
+            self.assertEqual(call("/api/store/open", {"password": "not it"})[0], 403)
+            self.assertTrue(self.c.locked())
+            self.assertEqual(call("/api/v1/store/open", {"password": self.PW}), (200, {"open": True}))
+            self.assertFalse(self.c.locked())
+            self.assertIs(call("/api/status")[1]["locked"], False)
+            self.assertIs(call("/api/home")[1]["locked"], False)
+            self.assertEqual(call("/api/store/open", {"password": "anything"}), (200, {"open": True}))   # (open already)
+        said = json.dumps(self.c.audit_tail(10))
+        self.assertIn("pixel", said)
+        self.assertIn("opened the secret store", said)
+        self.assertIn("login failed", said)
+
     def test_a_controller_sees_where_each_machine_desktop_and_device_stands(self):
         """The Android app shows a network of many machines at several sites as the page does: /api/machines
         says where each machine is shown and whether it was carried there, /api/clients each desktop's site,

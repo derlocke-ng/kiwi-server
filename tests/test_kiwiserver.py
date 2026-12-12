@@ -15486,7 +15486,8 @@ class TestControl(StoreBase):
         made = []
         with mock.patch.object(controlmod.subprocess, "run", lambda *a, **kw: made.append(a) or subprocess.CompletedProcess(a, 0, "", "")):
             c.publish(wait=True)
-            self.assertEqual(made, [])
+            # (the keyring step a restore starts in the background, `control ring`, may land in here: not publishing)
+            self.assertEqual([a for a in made if a[0][-2:-1] != ["ring"]], [])
             self.assertEqual(c.rotation_tick(), [])
             self.assertTrue(c.publish_restored("admin"))
         self.assertIsNone(c.restored())

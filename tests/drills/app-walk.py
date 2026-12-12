@@ -322,7 +322,7 @@ def script(win):
                     area.add_one("pc")
                     yield from settled(400)
                     ways = [x.get_title() for x in walk(area.nav.get_visible_page()) if isinstance(x, Adw.ActionRow)]
-                    if ways != ["Desktop", "Managed desktop", "Only its VPN"]:
+                    if ways != ["Desktop", "Managed desktop", "VPN only"]:
                         raise RuntimeError("PC or laptop offers %s" % ways)
                     area.add_computer_page(managed=True)
                     yield from settled(400)

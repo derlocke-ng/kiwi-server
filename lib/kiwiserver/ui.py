@@ -75,6 +75,12 @@ def short(seconds):
 
 
 # ---- the pieces ----
+# how long a text of a place may be, in characters (docs/design/look.md, Words; the owner, 12 Dec 2026: "people
+# tend to hate reading long ass texts"). Longer only behind an ⓘ. Kiwi Server, the page and Kiwi keep to the same
+# numbers; tests/test_short_texts.py checks every place.
+TEXT_LIMITS = {"label": 30, "title": 40, "sub": 60, "line": 60, "desc": 80, "text": 80, "info": 240}
+
+
 def row(title, sub="", **kw):
     return dict(kw, title=title, sub=sub)
 

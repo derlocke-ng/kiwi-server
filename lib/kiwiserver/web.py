@@ -812,7 +812,7 @@ moment. Do it now and then, and after changing the settings for every machine.</
 {% macro picker() %}<label>Apps</label><p class="muted small" style="margin:0 0 6px">Preset
 <select name="preset" class="startfrom" style="width:auto;display:inline-block;padding:3px 8px">{% for k, title, ms in starts %}
 <option value="{{ k }}" data-mods="{{ ms|join(" ") }}"{% if k == "cloud" %} selected{% endif %}>{{ title }}</option>{% endfor %}</select>,
-then tick what else it runs. Point at an app for what it is.</p><input type="hidden" name="parts_shown" value="1">
+then tick more.</p><input type="hidden" name="parts_shown" value="1">
 <div class="partpick">{% for g, xs in part_groups %}<fieldset><legend>{{ g }}</legend>{% for x in xs %}<label title="{{ x.title }}{% if x.text %}: {{ x.text }}{% endif %}"><input
 type="checkbox" name="modules" value="{{ x.name }}"><span class="part">{{ x.name }}</span></label>{% endfor %}</fieldset>{% endfor %}</div>{% endmacro %}
 
@@ -822,10 +822,7 @@ type="checkbox" name="modules" value="{{ x.name }}"><span class="part">{{ x.name
 <div class="tiles">{% for x in ways %}<a class="tile" href="/machines/add?kind={{ kind }}&amp;way={{ x.key }}"><b>{{ x.title }}</b><span>{{ x.text }}</span>
 </a>{% endfor %}</div>
 {% else %}<p class="muted"><a href="/machines/add">{{ kind_title }}</a> · <a href="/machines/add?kind={{ kind }}">{{ w.title }}</a></p>
-<p>{{ w.text }}</p>
 {% if w.form == "stick" %}<form method="post" action="/machines/take-in" class="card">{{ tok }}
-<p class="muted" style="margin:0 0 8px">A machine you started from the starter stick, on this LAN, shows its IP address and a
-setup code on its screen. Type both here: the code shows that you are at that machine.</p>
 <label for="t_address">IP address</label><input id="t_address" name="address" placeholder="192.168.1.40" required>
 <label for="t_code">Setup code</label><input id="t_code" name="code" placeholder="abcd-1234" autocomplete="off" required>
 {{ picker() }}
@@ -843,7 +840,6 @@ setup code on its screen. Type both here: the code shows that you are at that ma
 <input id="d_gateway" name="gateway" placeholder="192.168.1.1" value="{{ router if router and router != "?" else "" }}">
 <label class="check"><input type="checkbox" name="plain" value="1"><span>Disk not encrypted{{ info("Tick to accept it: its passwords and keys then rest on a disk that whoever takes it can read. Without the tick, a machine whose disk is not encrypted gets none of them and is not adopted.") }}</span></label>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<p class="muted small">Then it is adopted and set up; its page shows how it goes.</p>
 <div class="actions"><button class="primary">Adopt</button></div></form>
 {% elif w.form == "media" %}<form method="post" action="/machines/add" class="card">{{ tok }}<input type="hidden" name="then" value="{{ w.key }}">
 {{ picker() }}
@@ -854,16 +850,10 @@ setup code on its screen. Type both here: the code shows that you are at that ma
 {% if w.key == "debian" %}<input type="hidden" name="target" value="debian">{% else %}<label for="target">Operating system</label><select id="target" name="target"><option value="ucore">uCore (updates itself, rolls back)</option>
 <option value="debian">Debian 13</option></select></details>{% endif %}
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<p class="muted small">{% if w.key == "debian" %}Then it is adopted; its page shows how it goes.{% else %}Then its page shows
-each next step as a button: its VPN, its install media, and <em>Set it up</em> once it runs.{% endif %}</p>
 <div class="actions"><button class="primary">Add it</button></div></form>
 {% elif w.form == "master" %}<form method="post" action="/machines/add-master" class="card">{{ tok }}<input type="hidden" name="way" value="{{ w.key }}">
-<p>A master makes your services open from anywhere, through your own VPN, and carries your devices' VPN. It is
-a small rented server (or a machine at home whose port your router forwards). Your nodes go onto its VPN:
-after it is set up, each one goes onto it and is set up again (Home lists the setup steps).</p>
 {% if w.key == "netcup" %}{% for p, pname in hosters.items() %}<div class="lookup-m" data-provider="{{ p }}" data-name="{{ pname }}">
-<label>A server at {{ pname }}</label><p class="muted" style="margin:0 0 4px">Log in at {{ pname }} in your browser:
-the page lists your servers, and the one you pick is installed for you later (everything on it is erased then).</p>
+<label>A server at {{ pname }}</label><p class="muted" style="margin:0 0 4px">Pick it after logging in. It is erased.</p>
 <input type="hidden" name="hoster" value=""><input type="hidden" name="provider_server" value="">
 <div class="actions"><button type="button" class="hoster-go">Log in at {{ pname }} and pick it</button></div>
 <select class="hoster-list" style="display:none" aria-label="Your server at {{ pname }}"></select>
@@ -916,7 +906,7 @@ document.querySelectorAll(".lookup-m").forEach(function (box) {
 <label for="b_name">Name{{ info("Empty: it is named after a fruit.") }}</label><input id="b_name" name="name">
 <label class="check"><input type="checkbox" name="plain" value="1"><span>SD card not encrypted{{ info("Tick to accept it: the disk image made here is not encrypted, so its passwords and keys rest on an SD card or eMMC that whoever takes it can read. Without the tick, the board gets none of them and is not set up.") }}</span></label>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<p class="muted small">Then its page shows each next step: its VPN, its disk image (made here, about 1 GB, written to its SD card), and <em>Set it up</em> once it runs.</p>
+
 <div class="actions"><button class="primary">Add it</button></div></form>
 {% elif w.form == "router" %}<form method="post" action="/machines/router" class="card">{{ tok }}
 <label for="r_name">Name</label><input id="r_name" name="name" value="router" required>
@@ -933,7 +923,7 @@ document.querySelectorAll(".lookup-m").forEach(function (box) {
 <input id="s_address" name="address" placeholder="203.0.113.8" required>
 <label for="s_name">Name{{ info("Empty: the master's name with -b.") }}</label><input id="s_name" name="name">
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<p class="muted small">Then its page shows each next step: its install media, uploaded at your hosting provider, and <em>Set it up</em>.</p>
+
 <div class="actions"><button class="primary">Add it</button></div></form>
 {% elif w.form == "bare" %}<form method="post" action="/machines/bare" class="card">{{ tok }}
 <label for="x_name">Name{{ info("Empty: it is named after a fruit.") }}</label><input id="x_name" name="name">
@@ -2167,7 +2157,7 @@ A computer that is on your VPN already and should manage the network too: <a hre
 {% if way == "desktop" %}{{ manage_field(false, aw.MANAGE_INFO_PC) }}{% endif %}
 <p class="muted small">Then its enrolment code for Kiwi Agent on it, and its install media if it gets its operating system from the network.</p>
 <div class="actions"><button class="primary">Add it</button></div></form>
-{% elif way == "vpn" %}<p class="muted"><a href="/add">PC or laptop</a> · <a href="/add?kind=pc">Only its VPN</a></p>
+{% elif way == "vpn" %}<p class="muted"><a href="/add">PC or laptop</a> · <a href="/add?kind=pc">VPN only</a></p>
 <form method="post" action="/add/vpn" class="card addone">{{ tok }}
 <label for="vn">Name</label><input id="vn" name="name" value="{{ name }}" placeholder="work-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
 {{ group_field(groups, pick, "vg") }}

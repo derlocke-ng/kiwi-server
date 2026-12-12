@@ -6049,7 +6049,7 @@ class DeviceDialog(Area):
         self.form_kind = kind
         phone = kind == "phone"
         self.form.set_title("Smartphone" if phone else "PC or laptop, only its VPN")
-        self.form_page.set_title("Smartphone" if phone else "Only its VPN")
+        self.form_page.set_title("Smartphone" if phone else "VPN only")
         self.name.set_title("Name, like annas-phone" if phone else "Name, like work-laptop")
         self.manage.set_subtitle("May manage the network, with the Kiwi app on it" if phone else
                                  "May manage the network, with the Kiwi Server app on it")

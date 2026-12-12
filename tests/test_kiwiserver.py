@@ -18049,7 +18049,7 @@ if args[0] == "enroll":
         self.assertNotIn("--split", util.read_text(os.path.join(self.c.fleet_dir, "secrets", "devices", "kids-phone.conf")))
         # a PC or laptop: three ways; only its VPN, as a controller: an invite for Kiwi Server
         body = self.ask("/add?kind=pc")[1]
-        for way in ("Desktop", "Managed desktop", "Only its VPN"):
+        for way in ("Desktop", "Managed desktop", "VPN only"):
             self.assertIn("<b>%s</b>" % way, body)
         status, headers, body = self.fetch("/add/vpn", {"name": "work-laptop", "group": "admins", "manage": "yes",
                                                         "traffic": "network", "csrf": tok})
@@ -20417,8 +20417,8 @@ class TestFirstRunPage(StoreBase):
         # a master comes, from Add a machine: a rented server; the machines at home go onto its VPN
         self.assertIn('href="/machines/add"', self.ask("/machines", cookie=cookie)[1])
         body = self.ask("/machines/add?kind=rented", cookie=cookie)[1]
-        self.assertIn("A server at netcup", body)
-        self.assertIn("A server at another hosting provider", body)
+        self.assertIn("<b>netcup</b>", body)
+        self.assertIn("<b>Other provider</b>", body)
         body = self.ask("/machines/add?kind=rented&way=elsewhere", cookie=cookie)[1]
         self.assertIn('action="/machines/add-master"', body)
         self.assertNotIn("Log in at netcup and pick it", body)                  # (only on the netcup way)
@@ -20453,7 +20453,7 @@ class TestFirstRunPage(StoreBase):
         for title in ("Node", "Master", "Board", "Desktop", "Router"):
             self.assertIn("<b>%s</b>" % title, body)
         body = self.ask("/machines/add?kind=home", cookie=cookie)[1]
-        for title in ("It runs the starter stick", "Install media made here", "It runs Debian already"):
+        for title in ("Starter stick", "Install media", "Debian"):
             self.assertIn("<b>%s</b>" % title, body)
         for kind, way in (("home", "stick"), ("home", "media"), ("home", "debian"), ("home", "bare"), ("rented", "netcup"),
                           ("board", "image"), ("board", "debian"), ("desktop", "desktop"), ("router", "openwrt")):

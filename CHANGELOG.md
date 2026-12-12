@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **An update no longer closes the control node's secret store** (the owner, 12 Dec 2026: kiwi2's control node was
+  locked after 2.341.0, and a locked control node refuses every report): with kiwi-modules 0.165.0 (control 1.3.0) the
+  open store lives in the machine's memory (`KIWI_STORE_RAM`, `/dev/shm/kn-control`), not the container's. A restart of
+  the container keeps it open; a reboot of the machine closes it.
+
 - **Kiwi opens a closed secret store**: after the control node restarted, a controller's token opened nothing and Kiwi's
   screens stayed empty. `POST /api/store/open {password}` opens it with the page's password and the login's checks, the
   audit log naming the controller; `/api/status` and `/api/home` say `locked`.

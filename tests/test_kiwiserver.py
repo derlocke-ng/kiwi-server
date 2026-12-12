@@ -14758,6 +14758,27 @@ class TestStoreKinds(StoreBase):
         with self.assertRaisesRegex(KiwiError, "does not open"):
             store.decrypt_file(classic, path)
 
+    def test_the_control_nodes_open_store_outlives_a_restart_of_its_container(self):
+        """The owner, 12 Dec 2026: an update restarted damson's container and its store was closed; a closed control node
+        refuses every report. With KIWI_STORE_RAM (the machine's memory, bound into the container) the open store is
+        still there for the next process: locked only after the machine itself restarts."""
+        rc, _out, err = self.run_cli("secrets", "init", self.f.path)
+        self.assertEqual(rc, 0, err)
+        keep = os.path.join(self.tmp, "machine-shm")                       # stands in for /dev/shm/kn-control
+        os.makedirs(keep, mode=0o700)
+        with mock.patch.dict(os.environ, {"KIWI_STORE_RAM": keep}):
+            c = self.control()
+            c.set_password(self.PW)
+            st = store.Store.for_fleet(self.f.path)
+            st.lock()
+            self.assertTrue(c.locked())
+            self.assertTrue(c.login(self.PW))
+            self.assertTrue(os.path.realpath(st.link).startswith(os.path.realpath(keep)))   # opened into the machine's RAM
+            again = self.control()                                          # the container restarted: a new process
+            self.assertFalse(again.locked())
+        shutil.rmtree(keep)                                                 # the machine restarted: its memory is gone
+        self.assertTrue(self.control().locked())
+
     def test_a_store_with_combined_keys_is_combined_in_every_way_to_open_it(self):
         """Combined keys are an option, chosen when the store is made (the owner, 8 Dec 2026: never forced)."""
         self.needs_pq()

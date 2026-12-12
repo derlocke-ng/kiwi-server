@@ -8,6 +8,8 @@ services:
     # (ControlPersist) when they end. Without it they stayed behind as zombies, about a thousand a day, until the
     # container could start no process at all (the lab, 12 Dec 2026: 2042 after three days, at podman's limit of 2048)
     init: true
+    # its folder in the machine's memory, made before each start (also after a reboot)
+    x-kiwi-host-dirs: ["/dev/shm/{{ container_prefix }}-control"]
     environment:
       # an apply of this machine restarts this container: the role then runs detached from it
       - KIWI_CONTROL_HOST={{ hostname.split('.')[0] }}
@@ -17,6 +19,9 @@ services:
 {% endif %}
       # the opened store, job logs and renders: in RAM, gone with the container
       - XDG_RUNTIME_DIR=/run/kiwi
+      # the open secret store in the machine's memory (bound below): it outlives a restart of this container (an
+      # update), and goes with a reboot of the machine (the owner, 12 Dec 2026)
+      - KIWI_STORE_RAM=/store-ram
 {% if public_status_hostname or website_hostname %}
       - KIWI_PUBLIC_DIR=/public
 {% endif %}
@@ -44,6 +49,7 @@ services:
     volumes:
       # fleet.yaml and the encrypted store (secrets.age): no secret is on this disk in the clear
       - {{ docker_dir }}/{{ container_prefix }}-control:/fleet:Z
+      - /dev/shm/{{ container_prefix }}-control:/store-ram:Z
 {% if public_status_hostname or website_hostname %}
       # what the public pages may show, written after each look
       - {{ docker_dir }}/{{ container_prefix }}-control-public:/public:z

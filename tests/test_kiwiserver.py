@@ -16783,6 +16783,32 @@ class TestWeb(WebBase):
             self.assertEqual(len(saved), 1)
             self.assertEqual(self.ask("/hosts/a/quiet", {"key": "disk-plain"})[0], 303)       # no form of this session
             self.assertEqual(len(saved), 1)
+        # Kiwi's Mute (12 Dec 2026): the same with a controller's token, an answer in JSON
+        import urllib.error
+        import urllib.request
+
+        def post(path, body, token="tok"):
+            req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), method="POST",
+                                         headers={"Content-Type": "application/json",
+                                                  **({"Authorization": "Bearer " + token} if token else {})})
+            try:
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    return r.status, json.loads(r.read() or b"{}")
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.loads(e.read() or b"{}")
+        saved.clear()
+        self.assertEqual(post("/api/hosts/a/quiet", {"key": "disk-plain"}, None)[0], 401)
+        with mock.patch.object(self.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes, user)) or ["quiet"]), \
+                mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None):
+            self.assertEqual(post("/api/v1/hosts/a/quiet", {"key": "disk-plain"}), (200, {"quiet": ["disk-plain"]}))
+            self.assertEqual(saved, [("a", {("quiet",): ["disk-plain"]}, "phone")])     # the audit log names the controller
+            code, out = post("/api/hosts/a/quiet", {"key": "role-failed"})
+            self.assertEqual(code, 400)
+            self.assertIn("not a warning that can be left out", out["error"])
+            self.assertEqual(post("/api/hosts/nobody/quiet", {"key": "disk-plain"})[0], 404)
+            self.assertEqual(len(saved), 1)
+        self.assertNotIn("disk-plain", json.dumps((self.c.status() or {})["hosts"][0]["problems"]))   # gone from the pages
 
     def test_auto_unlock_is_switched_on_the_disk_unlock_page(self):
         """The owner, 23 Nov 2026: switch auto-unlock per machine by stopping a ring. A machine with a
@@ -23902,6 +23928,18 @@ class TestRecovery(Base):
         self.assertTrue(gone["app"].startswith("move:"))
         self.assertNotIn("rebuild:sorbet", rebuild)                 # the master has its own case
         self.assertEqual([h["app"] for h in by["computer"]["how"]], [None, "rotate"])
+        self.assertNotIn("offsite", by["computer"]["you"])                  # no offsite copy here: nothing to say of it
+        # an offsite copy: the lost controller knew its login, which only its provider changes (the recovery audit, G9)
+        lychee = f.raw["hosts"]["lychee"]
+        role = lychee.get("role", "node")
+        block = dict(lychee[role], **{"backup-server": dict(lychee[role].get("backup-server") or {},
+                                                            offsite_url="sftp://u1.example:23/kiwi")})
+        off = self.network(lychee=dict(lychee, **{role: block}))
+        computer = next(k for k in self.report(off)[0]["cases"] if k["id"] == "computer")
+        self.assertIn("It also knew the login of the offsite copy of lychee: change that password at the offsite host",
+                      computer["you"])
+        self.assertEqual(computer["how"][-1], {"label": "Offsite password of lychee", "command": "",
+                                               "page": "/hosts/lychee?tab=settings&section=mod:backup-server", "app": None})
         self.assertEqual([h["app"] for h in by["network"]["how"]], ["restore-copy", "copy"])
         # a whole home: the master, the machine with the backups, the others
         self.assertEqual([h["label"] for h in by["home"]["how"]][:3], ["Restore network", "1. sorbet", "2. lychee"])

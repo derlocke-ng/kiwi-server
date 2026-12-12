@@ -1,0 +1,28 @@
+#!/bin/bash
+# plain WireGuard (vpn-server's wg_easy off; kiwi-server's docs/design/wireguard-plain.md): wg0.conf comes from the
+# network's data, rendered by kiwi-server. A changed wg0.conf (a new peer, one gone, a new address) is loaded into the
+# running interface (wg syncconf): nobody is dropped and nothing restarts. wg0's PostUp runs start.sh, as with wg-easy.
+set -u
+conf=/etc/wireguard/wg0.conf
+down() { wg-quick down "$conf" >/dev/null 2>&1; exit 0; }
+trap down TERM INT
+if [ ! -s "$conf" ]; then
+  echo "vpn-server: $conf is missing: kiwi-server renders it from the network's data (secrets/wg-easy/<name>.conf)" >&2
+  sleep 30
+  exit 1
+fi
+wg-quick up "$conf" || exit 1
+have=$(sha256sum "$conf")
+echo "vpn-server: wg0 is up with $(grep -c '^\[Peer\]' "$conf") peers"
+while :; do
+  sleep 10 &
+  wait $!
+  now=$(sha256sum "$conf" 2>/dev/null) || continue
+  [ "$now" = "$have" ] && continue
+  if wg syncconf wg0 <(wg-quick strip "$conf"); then
+    have=$now
+    echo "vpn-server: wg0 has the peers of $conf now ($(grep -c '^\[Peer\]' "$conf"))"
+  else
+    echo "vpn-server: wg syncconf refused $conf; wg0 keeps the peers it had" >&2
+  fi
+done

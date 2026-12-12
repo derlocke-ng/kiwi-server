@@ -3,8 +3,8 @@ schema_version: "1.0"
 module:
   name: vpn-server
   title: VPN server (wg-easy)
-  version: 1.3.0
-  description: "wg-easy — the entry point for every device, desktop and node; its default route points at the VPN client for the multihop"
+  version: 1.4.0
+  description: "WireGuard — the entry point for every device, desktop and node; its default route points at the VPN client for the multihop. wg-easy, or plain WireGuard whose peers come from the network's data (wg_easy off)"
   category: core
   node_types: [master]
 
@@ -25,6 +25,7 @@ firewall:
 templates:
   compose: docker-compose.yml.j2
   start_script: start.sh.j2
+  run_script: run.sh.j2
   fed_dns: fed-dns.py.j2
   fed_dns_conf: fed-dns.json.j2
   wg_conntrack_service: kn-wg-conntrack.service.j2
@@ -32,9 +33,14 @@ templates:
 derived:
   # a partner seen under another domain or mesh here (kiwi-server: federation.yaml seen_as)
   translated: "{{ 'yes' if (federation or {}).values() | selectattr('seen_as') | list else '' }}"
+  # plain WireGuard (docs/design/wireguard-plain.md in kiwi-server): no wg-easy, no API, no web page
+  plain: "{{ '' if wg_easy else 'yes' }}"
+  wg_page: "{{ 'yes' if wg_easy and has_reverse_proxy else '' }}"
 
 outputs:
   start_script: { path: "{{ container_prefix }}-vpn-server/start.sh", mode: 0755 }
+  run_script: { path: "{{ container_prefix }}-vpn-server/run.sh", mode: 0755, when: plain }
+  server_config: { path: "{{ container_prefix }}-vpn-server/wg0.conf", mode: 0600, when: plain }
   fed_dns: { path: "{{ container_prefix }}-vpn-server/fed-dns/fed-dns.py", mode: 0644, when: translated }
   fed_dns_conf: { path: "{{ container_prefix }}-vpn-server/fed-dns/fed-dns.json", mode: 0644, when: translated }
   wg_conntrack_service: { kind: host_unit, name: kn-wg-conntrack.service }
@@ -47,11 +53,12 @@ host_integration:
   kernel_modules: [wireguard]
 
 urls:
-  - "wg-easy admin: {% if has_reverse_proxy %}https://{{ wg_hostname or 'wg.' ~ hostname }} from the VPN (admin groups), or {% endif %}http://127.0.0.1:51821 on the master (ssh -L 51821:127.0.0.1:51821 {{ hostname }})"
+  - "{% if wg_easy %}wg-easy admin: {% if has_reverse_proxy %}https://{{ wg_hostname or 'wg.' ~ hostname }} from the VPN (admin groups), or {% endif %}http://127.0.0.1:51821 on the master (ssh -L 51821:127.0.0.1:51821 {{ hostname }}){% endif %}"
 
 logins:
   - label: VPN server (wg-easy)
     password: wg_password
+    when: wg_easy
     note: "wg-easy asks for the password only."
 
 nginx:
@@ -60,7 +67,7 @@ nginx:
       admin: true
       proxy_pass: "http://{{ '127.0.0.1' if module_config.get('reverse-proxy', {}).get('network_mode') == 'vpn-server' else container_prefix ~ '-vpn-server' }}:51821"
       websocket: true
-      when: has_reverse_proxy
+      when: wg_page
       comment: wg-easy (WireGuard clients)
 
 backup:
@@ -79,6 +86,17 @@ validate:
     error: "federation.yaml: exit names groups this VPN does not have: {{ federation.values() | rejectattr('exit', 'sameas', true) | selectattr('exit') | map(attribute='exit') | sum(start=[]) | reject('in', (groups or {}).keys() | list + (['isolated'] if isolated_subnet else [])) | join(', ') }} (its groups: {{ (groups or {}).keys() | join(', ') }})"
 
 settings:
+  - key: wg_easy
+    type: bool
+    label: wg-easy
+    help: "On: wg-easy runs the VPN server, with its API and its web page. Off: plain WireGuard; its peers come from the network's data (kiwi-server keeps them and renders wg0.conf), a new one is loaded without dropping anyone, and there is no web page."
+    default: true
+  - key: server_config
+    type: file
+    group: Generated
+    label: WireGuard server config
+    help: "With wg-easy off: the wg0.conf kiwi-server renders from the network's data. Empty: secrets/wg-easy/<name>.conf."
+    fallback_file: "secrets/wg-easy/{name}.conf"
   - key: wg_host
     required: true
     label: Public endpoint

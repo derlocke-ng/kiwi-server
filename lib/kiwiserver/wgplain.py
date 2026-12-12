@@ -1,0 +1,225 @@
+"""The master's VPN server without wg-easy (docs/design/wireguard-plain.md, decided by the owner on 12 Dec 2026).
+
+With vpn-server's `wg_easy` off the master runs plain WireGuard. Its peers are kept here, in the network's data, in the
+same file and shape the fleet kept as wg-easy's copy (`secrets/wg-easy/<master>.json`: {server: {privateKey,
+publicKey, address}, clients: {id: {name, address, privateKey, publicKey, preSharedKey, enabled, ...}}}), so a master
+that switches has nothing to convert. Its `wg0.conf` is rendered from that file into `secrets/wg-easy/<name>.conf`,
+for the master and each of its standbys; vpn-server's `server_config` ships it, and the master's run.sh loads a changed
+one with `wg syncconf` (nobody is dropped, nothing restarts).
+
+`Peers` has the calls of wgeasy.WgEasy (clients, client, create, delete, set_address, configuration), so enrolling a
+machine, a device or a phone reads the same on both: one list of peers, no API, no password, no state file to repair.
+"""
+import base64
+import ipaddress
+import json
+import os
+import shlex
+import subprocess
+import time
+import uuid
+
+from . import remote, util, wgeasy
+from .util import KiwiError
+
+# what wg-easy 7 put into every client config, and what the plain master does the same
+KEEPALIVE = 25
+ALLOWED = "0.0.0.0/0, ::/0"
+
+
+def plain(host):
+    """Whether this master (or standby) runs plain WireGuard: its vpn-server's wg_easy is off."""
+    vs = (getattr(host, "module_settings", None) or {}).get("vpn-server") or {}
+    return "vpn-server" in (getattr(host, "modules", None) or []) and vs.get("wg_easy") is False
+
+
+def owner(host):
+    """The master whose peers this machine carries: itself, or the master it stands by for."""
+    return getattr(host, "standby_of", None) or host.name
+
+
+def state_path(fleet, name):
+    return fleet.resolve_path("secrets/wg-easy/%s.json" % name)
+
+
+def conf_path(fleet, name):
+    return fleet.resolve_path("secrets/wg-easy/%s.conf" % name)
+
+
+def new_key():
+    private = base64.b64encode(os.urandom(32)).decode()
+    return private, wgeasy.public_key(private)
+
+
+class Peers:
+    """A master's WireGuard peers in the network's data, with the calls of wgeasy.WgEasy."""
+
+    def __init__(self, fleet, master):
+        self.fleet, self.master = fleet, master
+        self.name = owner(master)
+        self.vs = (master.module_settings or {}).get("vpn-server") or {}
+        self.path = state_path(fleet, self.name)
+        try:
+            self.state = json.loads(util.read_text(self.path)) if os.path.isfile(self.path) else None
+        except ValueError as e:
+            raise KiwiError("%s: %s is not a WireGuard state (%s)" % (self.name, self.path, e))
+        if not self.state:                  # a master that never ran wg-easy: its own key, made here
+            private, public = new_key()
+            self.state = {"server": {"privateKey": private, "publicKey": public,
+                                     "address": str(self.vs.get("server_ip") or "10.8.0.1")}, "clients": {}}
+        self.state.setdefault("clients", {})
+
+    def login(self):
+        return self
+
+    # ---- wgeasy.WgEasy's calls ----
+    def clients(self):
+        return [dict({k: v for k, v in c.items() if k not in ("privateKey", "preSharedKey")}, id=cid)
+                for cid, c in self.state["clients"].items()]
+
+    def client(self, name):
+        return next((c for c in self.clients() if c.get("name") == name), None)
+
+    def create(self, name):
+        if self.client(name):
+            raise KiwiError("%s: %s is on its VPN already" % (self.name, name))
+        private, public = new_key()
+        now = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        cid = str(uuid.uuid4())
+        self.state["clients"][cid] = {"name": name, "address": self.free_address(), "privateKey": private,
+                                      "publicKey": public, "preSharedKey": new_key()[0], "createdAt": now,
+                                      "updatedAt": now, "enabled": True}
+        self.save()
+        return self.client(name)
+
+    def delete(self, cid):
+        if self.state["clients"].pop(cid, None) is None:
+            raise KiwiError("%s: no VPN peer %s" % (self.name, cid))
+        self.save()
+
+    def set_address(self, cid, address):
+        c = self.state["clients"].get(cid)
+        if c is None:
+            raise KiwiError("%s: no VPN peer %s" % (self.name, cid))
+        ipaddress.ip_address(address)
+        if any(x.get("address") == address for k, x in self.state["clients"].items() if k != cid):
+            raise KiwiError("%s: %s has another VPN peer already" % (self.name, address))
+        c["address"] = address
+        c["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        self.save()
+
+    def configuration(self, cid):
+        """The client's config, as wg-easy 7 wrote it (getClientConfiguration)."""
+        c = self.state["clients"].get(cid)
+        if c is None:
+            raise KiwiError("%s: no VPN peer %s" % (self.name, cid))
+        dns = str(self.vs.get("server_ip") or self.state["server"].get("address") or "10.8.0.1")
+        mtu = self.vs.get("wg_mtu")
+        return ("[Interface]\nPrivateKey = %s\nAddress = %s/24\nDNS = %s\n%s\n[Peer]\nPublicKey = %s\nPresharedKey = %s\n"
+                "AllowedIPs = %s\nPersistentKeepalive = %d\nEndpoint = %s:%s\n") % (
+                    c.get("privateKey") or "", c["address"], dns, "MTU = %s\n" % mtu if mtu else "",
+                    self.state["server"]["publicKey"], c.get("preSharedKey") or "", ALLOWED, KEEPALIVE,
+                    self.vs.get("wg_host") or "", self.vs.get("wg_port") or 51820)
+
+    # ---- what wg-easy's state file needed by hand (backup.give_key): here a plain change of the data ----
+    def give_key(self, name, private, public):
+        """A peer's key made elsewhere (a phone's own key, the same key as on the first master): its public half here,
+        its private half only where it is given (empty for a phone's)."""
+        cid = next((k for k, c in self.state["clients"].items() if c.get("name") == name), None)
+        if cid is None:
+            raise KiwiError("%s: no VPN peer %s" % (self.name, name))
+        c = self.state["clients"][cid]
+        if (c.get("privateKey"), c.get("publicKey")) == (private, public):
+            return None
+        c["privateKey"], c["publicKey"] = private, public
+        self.save()
+        return "given"
+
+    def set_server_key(self, private):
+        """A new key of the master itself (rotate): the peers keep theirs, each config gets the new public key."""
+        self.state["server"]["privateKey"], self.state["server"]["publicKey"] = private, wgeasy.public_key(private)
+        self.save()
+
+    def free_address(self):
+        """The first free address of the default pattern (wg-easy 7's WG_DEFAULT_ADDRESS, 10.8.0.x: 2 and on)."""
+        pattern = str(self.vs.get("wg_default_address") or "10.8.0.x")
+        taken = {c.get("address") for c in self.state["clients"].values()} | {self.state["server"].get("address")}
+        for n in range(2, 255):
+            a = pattern.replace("x", str(n))
+            if a not in taken:
+                return a
+        raise KiwiError("%s: no free VPN address left in %s" % (self.name, pattern))
+
+    def save(self):
+        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+        util.write_text(self.path, json.dumps(self.state, indent=2) + "\n", 0o600)
+        write_confs(self.fleet, self.master, self.state)
+
+
+def server_conf(state, name):
+    """The master's wg0.conf: its key, its address, start.sh as PostUp (as wg-easy's WG_POST_UP), one [Peer] per enabled
+    client with a key. Inside the container the port is 51820; vpn-server publishes wg_port onto it."""
+    s = state["server"]
+    out = ["# The VPN server of %s: plain WireGuard from the network's data (kiwi-server, secrets/wg-easy/%s.json)." % (name, name),
+           "# Not to edit here: every change of the network writes it anew.",
+           "# PublicKey = %s" % s["publicKey"],
+           "[Interface]", "PrivateKey = %s" % s["privateKey"], "Address = %s/24" % s["address"], "ListenPort = 51820",
+           "PostUp = bash /etc/wireguard/start.sh", "PostDown = true"]
+    def order(kv):                          # (as they were added; within a second by address: the same file every time)
+        try:
+            ip = int(ipaddress.ip_address(kv[1].get("address") or "0.0.0.0"))
+        except ValueError:
+            ip = 0
+        return kv[1].get("createdAt") or "", ip, kv[0]
+    for cid, c in sorted(state.get("clients", {}).items(), key=order):
+        if c.get("enabled", True) is False or not c.get("publicKey") or not c.get("address"):
+            continue
+        out += ["", "# %s (%s)" % (c.get("name") or "?", cid), "[Peer]", "PublicKey = %s" % c["publicKey"]]
+        if c.get("preSharedKey"):
+            out.append("PresharedKey = %s" % c["preSharedKey"])
+        out.append("AllowedIPs = %s/32" % c["address"])
+    return "\n".join(out) + "\n"
+
+
+def write_confs(fleet, master, state=None):
+    """The wg0.conf of the master and of each standby that carries its peers, into the network's data (their
+    vpn-server's server_config). Returns the names whose conf changed."""
+    name = owner(master)
+    if state is None:
+        path = state_path(fleet, name)
+        if not os.path.isfile(path):
+            return []
+        state = json.loads(util.read_text(path))
+    text = server_conf(state, name)
+    changed = []
+    for n in [name] + [s.name for s in fleet.standbys(name)]:
+        dest = conf_path(fleet, n)
+        if os.path.isfile(dest) and util.read_text(dest) == text:
+            continue
+        util.write_text(dest, text, 0o600)
+        changed.append(n)
+    return changed
+
+
+def _conf_on(host):
+    return "%s/km-vpn-server/wg0.conf" % ((host.role_settings or {}).get("docker_dir") or "/home/user/docker")
+
+
+def push(host, tgt, runner=subprocess.run):
+    """The conf onto a running master now (its run.sh loads it within ten seconds), so that a device added gets in at
+    once; the pieces carry the same file at the master's next update."""
+    text = util.read_bytes(conf_path(host.fleet, host.name))
+    f = shlex.quote(_conf_on(host))
+    out = remote.run(tgt, 'mkdir -p "$(dirname %s)"\numask 077\ncat > %s.new\ncmp -s %s.new %s && { rm -f %s.new; echo same; exit 0; }\n'
+                          'mv %s.new %s\necho put' % (f, f, f, f, f, f, f), text, runner=runner)
+    return b"put" in out
+
+
+def push_all(fleet, master, ssh=None):
+    """push() to the master and its standbys; one that is not reached gets it with its next update."""
+    for h in [master] + list(fleet.standbys(owner(master))):
+        try:
+            if push(h, remote.reach(h, ssh) if h is master else remote.reach(h)):
+                util.say("%s: its VPN server has the network's peers now" % h.name)
+        except KiwiError as e:
+            util.warn("%s: its VPN server gets the new peers with its next update (not reached now: %s)" % (h.name, e))

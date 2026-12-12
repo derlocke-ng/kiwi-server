@@ -23088,10 +23088,13 @@ class TestFirstRunPage(StoreBase):
         fleet = os.path.join(self.dir, "fleet.yaml")
         home = self.ask("/", cookie=cookie)[1]
         menu = home[home.index('data-menu="add"'):home.index('<a class="nav')]       # the sidebar's +, before the menu
-        self.assertEqual(re.findall(r"<b>([^<]+)</b>", menu)[:2], ["Smartphone or PC", "Machine"])
+        self.assertEqual(re.findall(r"<b>([^<]+)</b>", menu)[:3], ["Smartphone", "PC or laptop", "Node"])
+        self.assertEqual(menu.count("<hr>"), 2)                               # (a line between its three sections)
         at = [menu.index("<b>%s</b>" % name) for _k, name, _l, _p in areas.ADD]
         self.assertEqual(at, sorted(at))                                     # the list's order
-        for href in ("/add", "/machines/add", "/accounts#acc-name", "/federation#link", "/controllers#add"):
+        for href in ("/add?kind=phone", "/add?kind=pc", "/machines/add?kind=home", "/machines/add?kind=board",
+                     "/machines/add?kind=rented", "/machines/add?kind=router", "/accounts/new", "/federation#link",
+                     "/controllers#add"):
             self.assertIn('href="%s"' % href, menu)
         self.assertIn('href="/hosts/%s/settings#s-role"' % node, menu)        # App: which machine, then its apps
         self.assertEqual(home.count('data-menu="add"'), 2)                   # the sidebar's, and a phone's header

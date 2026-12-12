@@ -473,7 +473,7 @@ router's page lists it under the name {{ m.name }}.</p><input id="at-{{ m.name }
 # a device's, a desktop's and a controller's ⋮ use item() inside one
 MENUS = """{% macro item(name, line="", pic="") %}{% if pic %}{{ icon(pic) }}{% endif %}<span><b>{{ name }}</b>{% if line %}<small>{{ line }}</small>{% endif %}</span>{% endmacro %}
 {% macro addmenu(pic="plus") %}<details class="pm start add" data-menu="add"><summary title="Add" aria-label="Add">{{ icon(pic) }}</summary>
-<div class="pop" role="menu">{% for key, name, line, pic in add_menu %}{% if key == "app" %}{% set names = shell.machines if shell and shell.machines else [] %}
+<div class="pop" role="menu">{% for key, name, line, pic in add_menu %}{% if not loop.first and add_section.get(key, 3) != add_section.get(add_menu[loop.index0 - 1][0], 3) %}<hr>{% endif %}{% if key == "app" %}{% set names = shell.machines if shell and shell.machines else [] %}
 {% if names %}<details class="sub" data-menu="add-app"><summary class="mi" role="menuitem">{{ item(name, line, pic) }}<span class="go">›</span></summary>
 <div class="sublist"><p class="mh">{{ add_app }}</p>{% for n, kind in names %}<a class="mi" role="menuitem" href="/hosts/{{ n }}/settings#s-role">{{ item(n, kind) }}</a>{% endfor %}</div></details>
 {% else %}<span class="mi" style="opacity:.55">{{ item(name, "No machine yet: add one first", pic) }}</span>{% endif %}
@@ -829,21 +829,17 @@ setup code on its screen. Type both here: the code shows that you are at that ma
 <label for="t_address">IP address</label><input id="t_address" name="address" placeholder="192.168.1.40" required>
 <label for="t_code">Setup code</label><input id="t_code" name="code" placeholder="abcd-1234" autocomplete="off" required>
 {{ picker() }}
-<label for="t_name">Name</label><p class="muted" style="margin:0 0 4px">Empty: it is named after a fruit.</p><input id="t_name" name="name">
-{% if not router %}<label for="t_gateway">Default gateway</label><p class="muted" style="margin:0 0 4px">Your router's address: no machine of this
-network reports it yet, and this one keeps the IP address it has. Like 192.168.1.1.</p><input id="t_gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
+<label for="t_name">Name{{ info("Empty: it is named after a fruit.") }}</label><input id="t_name" name="name">
+{% if not router %}<label for="t_gateway">Default gateway{{ info("Your router's address: no machine of this network reports it yet, and this one keeps the IP address it has. Like 192.168.1.1.") }}</label><input id="t_gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button class="primary">Adopt</button></div></form>
 {% elif w.form == "debian" %}<form method="post" action="/machines/adopt" class="card">{{ tok }}<input type="hidden" name="kind" value="{{ kind }}">
-<label for="d_address">IP address</label><input id="d_address" name="address" placeholder="192.168.1.40" required>
-<p class="muted small" style="margin:2px 0 0">It keeps it as its static IP address.</p>
+<label for="d_address">IP address{{ info("It keeps it as its static IP address.") }}</label><input id="d_address" name="address" placeholder="192.168.1.40" required>
 <label for="d_login">User name</label><input id="d_login" name="login" value="root" autocomplete="off" required>
-<label for="d_password">Password</label><input id="d_password" name="password" type="password" autocomplete="new-password" required>
-<p class="muted small" style="margin:2px 0 0">Used once to put the network's SSH key on it (and for sudo), kept nowhere.</p>
+<label for="d_password">Password{{ info("Used once to put the network's SSH key on it (and for sudo), kept nowhere.") }}</label><input id="d_password" name="password" type="password" autocomplete="new-password" required>
 {{ picker() }}
-<label for="d_name">Name</label><p class="muted" style="margin:0 0 4px">Empty: it is named after a fruit.</p><input id="d_name" name="name">
-<label for="d_gateway">Default gateway</label><p class="muted" style="margin:0 0 4px">The router of the LAN it is in
-now{% if router and router != "?" %} (filled in: your network's; change it for a machine elsewhere){% endif %}.</p>
+<label for="d_name">Name{{ info("Empty: it is named after a fruit.") }}</label><input id="d_name" name="name">
+<label for="d_gateway">Default gateway{{ info("The router of the LAN it is in now" ~ (" (filled in: your network's; change it for a machine elsewhere)" if router and router != "?" else "") ~ ".") }}</label>
 <input id="d_gateway" name="gateway" placeholder="192.168.1.1" value="{{ router if router and router != "?" else "" }}">
 <label class="check"><input type="checkbox" name="plain" value="1"><span>Disk not encrypted{{ info("Tick to accept it: its passwords and keys then rest on a disk that whoever takes it can read. Without the tick, a machine whose disk is not encrypted gets none of them and is not adopted.") }}</span></label>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
@@ -851,11 +847,9 @@ now{% if router and router != "?" %} (filled in: your network's; change it for a
 <div class="actions"><button class="primary">Adopt</button></div></form>
 {% elif w.form == "media" %}<form method="post" action="/machines/add" class="card">{{ tok }}<input type="hidden" name="then" value="{{ w.key }}">
 {{ picker() }}
-<label for="address">Static IP address</label><p class="muted" style="margin:0 0 4px">An address in your LAN
-that nothing else uses, like 192.168.1.30. Empty: DHCP (your router gives it one).</p><input id="address" name="address">
-{% if not router %}<label for="gateway">Default gateway</label><p class="muted" style="margin:0 0 4px">Needed with a static IP
-address: no machine of this network reports your router's address yet. Like 192.168.1.1.</p><input id="gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
-<label for="mname">Name</label><p class="muted" style="margin:0 0 4px">Empty: it is named after a fruit.</p><input id="mname" name="name">
+<label for="address">Static IP address{{ info("An address in your LAN that nothing else uses, like 192.168.1.30. Empty: DHCP (your router gives it one).") }}</label><input id="address" name="address" placeholder="192.168.1.30">
+{% if not router %}<label for="gateway">Default gateway{{ info("Needed with a static IP address: no machine of this network reports your router's address yet. Like 192.168.1.1.") }}</label><input id="gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
+<label for="mname">Name{{ info("Empty: it is named after a fruit.") }}</label><input id="mname" name="name">
 {% if w.key != "debian" %}<details><summary>More settings</summary>{% endif %}
 {% if w.key == "debian" %}<input type="hidden" name="target" value="debian">{% else %}<label for="target">Operating system</label><select id="target" name="target"><option value="ucore">uCore (updates itself, rolls back)</option>
 <option value="debian">Debian 13</option></select></details>{% endif %}
@@ -874,10 +868,8 @@ the page lists your servers, and the one you pick is installed for you later (ev
 <div class="actions"><button type="button" class="hoster-go">Log in at {{ pname }} and pick it</button></div>
 <select class="hoster-list" style="display:none" aria-label="Your server at {{ pname }}"></select>
 <p class="hoster-say muted" aria-live="polite"></p></div>{% endfor %}{% endif %}
-<label for="maddr">Public IP address</label><p class="muted" style="margin:0 0 4px">The IPv4 address your
-hosting provider shows, like 203.0.113.7, or a dynamic DNS name for a master at home. Picked above: filled in.</p><input id="maddr" name="address">
-<details><summary>More settings</summary><label for="mmname">Name</label><p class="muted" style="margin:0 0 4px">Empty: it is
-named after a fruit dish.</p><input id="mmname" name="name"></details>
+<label for="maddr">Public IP address{{ info("The IPv4 address your hosting provider shows, like 203.0.113.7, or a dynamic DNS name for a master at home. Picked above: filled in.") }}</label><input id="maddr" name="address">
+<details><summary>More settings</summary><label for="mmname">Name{{ info("Empty: it is named after a fruit dish.") }}</label><input id="mmname" name="name"></details>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button class="primary">Add the master</button></div></form>
 <script>
@@ -916,14 +908,12 @@ document.querySelectorAll(".lookup-m").forEach(function (box) {
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button class="primary">Add it</button></div></form>
 {% elif w.form == "board" %}<form method="post" action="/machines/board" class="card">{{ tok }}
-<label for="b_board">Board</label><p class="muted" style="margin:0 0 4px">Its name at dl.armbian.com.</p>
+<label for="b_board">Board{{ info("Its name at dl.armbian.com.") }}</label>
 <input id="b_board" name="board" list="boards" placeholder="odroidm1" required><datalist id="boards">{% for x in boards %}<option value="{{ x }}">{% endfor %}</datalist>
 {{ picker() }}
-<label for="b_address">Static IP address</label><p class="muted" style="margin:0 0 4px">An address in your LAN
-that nothing else uses, like 192.168.1.30. Empty: DHCP (your router gives it one).</p><input id="b_address" name="address">
-{% if not router %}<label for="b_gateway">Default gateway</label><p class="muted" style="margin:0 0 4px">Needed with a static IP
-address: no machine of this network reports your router's address yet. Like 192.168.1.1.</p><input id="b_gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
-<label for="b_name">Name</label><p class="muted" style="margin:0 0 4px">Empty: it is named after a fruit.</p><input id="b_name" name="name">
+<label for="b_address">Static IP address{{ info("An address in your LAN that nothing else uses, like 192.168.1.30. Empty: DHCP (your router gives it one).") }}</label><input id="b_address" name="address">
+{% if not router %}<label for="b_gateway">Default gateway{{ info("Needed with a static IP address: no machine of this network reports your router's address yet. Like 192.168.1.1.") }}</label><input id="b_gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
+<label for="b_name">Name{{ info("Empty: it is named after a fruit.") }}</label><input id="b_name" name="name">
 <label class="check"><input type="checkbox" name="plain" value="1"><span>SD card not encrypted{{ info("Tick to accept it: the disk image made here is not encrypted, so its passwords and keys rest on an SD card or eMMC that whoever takes it can read. Without the tick, the board gets none of them and is not set up.") }}</span></label>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <p class="muted small">Then its page shows each next step: its VPN, its disk image (made here, about 1 GB, written to its SD card), and <em>Set it up</em> once it runs.</p>
@@ -939,14 +929,14 @@ address: no machine of this network reports your router's address yet. Like 192.
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button class="primary">Put it on the VPN</button></div></form>
 {% elif w.form == "standby" %}<form method="post" action="/machines/standby" class="card">{{ tok }}
-<label for="s_address">Public IP address</label><p class="muted" style="margin:0 0 4px">As your hosting provider shows it.</p>
+<label for="s_address">Public IP address{{ info("As your hosting provider shows it.") }}</label>
 <input id="s_address" name="address" placeholder="203.0.113.8" required>
-<label for="s_name">Name</label><p class="muted" style="margin:0 0 4px">Empty: the master's name with -b.</p><input id="s_name" name="name">
+<label for="s_name">Name{{ info("Empty: the master's name with -b.") }}</label><input id="s_name" name="name">
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <p class="muted small">Then its page shows each next step: its install media, uploaded at your hosting provider, and <em>Set it up</em>.</p>
 <div class="actions"><button class="primary">Add it</button></div></form>
 {% elif w.form == "bare" %}<form method="post" action="/machines/bare" class="card">{{ tok }}
-<label for="x_name">Name</label><p class="muted" style="margin:0 0 4px">Empty: it is named after a fruit.</p><input id="x_name" name="name">
+<label for="x_name">Name{{ info("Empty: it is named after a fruit.") }}</label><input id="x_name" name="name">
 <label for="x_target">Operating system</label><select id="x_target" name="target"><option value="ucore">uCore (updates itself, rolls back)</option>
 <option value="debian">Debian 13</option></select>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
@@ -2784,8 +2774,10 @@ def make_app(control: Control):
     # the + in the corner: what to add, and where each entry leads (the flow that was there already)
     env.globals.update(controller_words=areasmod.controller_words)
     env.globals.update(main_menu=uimod.main_menu("page"), adw_look=lambda: os.environ.get("KIWI_UI") != "classic")
-    env.globals.update(add_menu=areasmod.ADD, add_app=areasmod.ADD_APP, machine_menu={k: (n, ln) for k, n, ln, _s in areasmod.MACHINE_MENU},
-                       add_links={"device": "/add", "machine": "/machines/add", "account": "/accounts#acc-name",
+    env.globals.update(add_menu=areasmod.ADD, add_section=areasmod.ADD_SECTION, add_app=areasmod.ADD_APP, machine_menu={k: (n, ln) for k, n, ln, _s in areasmod.MACHINE_MENU},
+                       add_links={"phone": "/add?kind=phone", "pc": "/add?kind=pc", "node": "/machines/add?kind=home",
+                                  "board": "/machines/add?kind=board", "master": "/machines/add?kind=rented",
+                                  "router": "/machines/add?kind=router", "account": "/accounts/new",
                                   "link": "/federation#link", "controller": "/controllers#add"})
 
     def parts(names):

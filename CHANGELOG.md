@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Add, first step** (docs/design/look.md, place 2): the + lists what can be added by what it is (Smartphone, PC or
+  laptop · Node, Board, Master, Router · App, Account, Linked network, Controller), each straight to its next step,
+  on the page and in Kiwi Server; Account opens New account (its old link went to a form that is gone). Add machine's
+  forms keep their explanations behind ⓘ instead of under every field, and show an example address. The page's + menu
+  no longer has the machine list's headings showing through it.
+
+## Unreleased
+
 - **A machine shows its disks** (docs/design/disks.md, step 2): its Overview lists each disk it reported with its model,
   size, connection and what it is (system, data disk, empty, has data); USB sticks are left out. Using an empty disk for
   data comes next.

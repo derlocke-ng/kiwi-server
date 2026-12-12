@@ -7826,6 +7826,42 @@ class TestJoinOverVpn(Base):
         self.assertIn("/etc/wireguard/kiwi-join.conf", [x["path"] for x in bu["storage"]["files"]])
         self.assertIn({"name": "wg-quick@kiwi-join.service", "enabled": True}, bu["systemd"]["units"])
 
+    def test_its_media_bring_its_machine_agent(self):
+        """docs/design/engine.md, "A new machine": with a control node, a machine's install media carry its agent (what
+        puts it in place, and its key), which the first role's unit runs once, after a role that worked, and removes:
+        the machine reports from its first start and keeps itself current, no first push over SSH."""
+        from kiwiserver import targets
+        from kiwiserver.targets import armbian as armbian_t, debian as debian_t
+        unit = targets.role_unit(types.SimpleNamespace(role="node", hostname="nashi.home"))
+        self.assertIn("ExecStartPost=-/usr/bin/bash -c '[ -f %s ] || exit 0; /usr/bin/bash %s < %s && rm -f %s %s'"
+                      % ((targets.AGENT_INSTALL, targets.AGENT_INSTALL, targets.AGENT_INSTALL_KEY) + (targets.AGENT_INSTALL,
+                                                                                                      targets.AGENT_INSTALL_KEY)), unit)
+        f = self.site_fleet("ucore")
+        fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
+        h = fleet.hosts["nashi"]
+        self.assertEqual(targets.agent_files(h), {})                            # (nothing told it yet)
+        h.agent_install, h.agent_key = "#!/bin/sh\n# installs the agent\n", "the-agent-key"
+        bu = coreos_t.build_butane(h, "#!/bin/sh\n")
+        got = {x["path"]: x for x in bu["storage"]["files"]}
+        self.assertEqual(got[targets.AGENT_INSTALL_KEY]["mode"], 0o600)
+        self.assertEqual(got[targets.AGENT_INSTALL_KEY]["contents"]["inline"], "the-agent-key")
+        self.assertEqual(got[targets.AGENT_INSTALL]["mode"], 0o700)
+        self.assertIn(targets.AGENT_INSTALL, armbian_t.files(h, "#!/bin/sh\n"))
+        late = debian_t.late_script(h)
+        self.assertIn("cp $S/agent-install.key $T%s" % targets.AGENT_INSTALL_KEY, late)
+        # the renderer tells it only where a control node is to report to (a Debian machine: its media need no tools)
+        fleet, roles, ms = cli.load(argparse.Namespace(fleet=self.site_fleet().path, roles_dir=None))
+        r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out"), None, ms)
+        with mock.patch.object(cli.agentmod, "install_text", lambda fl, host, m: "#!/bin/sh\n"), \
+                mock.patch.object(cli.agentmod, "key", lambda fl, host: "k"), mock.patch.object(util, "warn"):
+            o, _produced = r.render(fleet.hosts["nashi"])
+        self.assertEqual((fleet.hosts["nashi"].agent_install, fleet.hosts["nashi"].agent_key), ("#!/bin/sh\n", "k"))
+        media = os.path.join(o.dir, "nashi.kiwi-server")
+        self.assertEqual(util.read_text(os.path.join(media, "agent-install.key")), "k")
+        with mock.patch.object(cli.agentmod, "install_text", lambda fl, host, m: None), mock.patch.object(util, "warn"):
+            r.render(fleet.hosts["nashi"])
+        self.assertEqual((fleet.hosts["nashi"].agent_install, fleet.hosts["nashi"].agent_key), (None, None))
+
     def test_the_peer_is_made_once_and_goes_when_it_answers_on_its_own(self):
         f = self.site_fleet()
         made, gone = [], []

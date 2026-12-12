@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A new machine reports from its first start** (docs/design/engine.md, "A new machine"): with a control node, its
+  install media (CoreOS, Debian, Armbian) carry its machine agent and the agent's key; the first role's unit puts the
+  agent in place once, after a role that worked, and removes both. It keeps itself current from then on, with no first
+  push over SSH.
+
 - A switchover to a warm standby without the backup app says that nothing backs the app up there afterwards (the
   recovery audit, 9 Dec 2026, G10); `kiwi-server switchover` shows the plan's notes.
 - **What cannot be fetched again survives a power cut** (the recovery audit, 9 Dec 2026, G11; the lab's power cut): the

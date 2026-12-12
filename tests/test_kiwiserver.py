@@ -13279,6 +13279,40 @@ class TestCerts(Base):
 
 
 class TestFacts(Base):
+    def test_a_machine_reports_its_disks_as_a_person_reads_them(self):
+        """docs/design/disks.md (the owner, 12 Dec 2026: "we need to magically know what lines we should enter?"): each
+        whole disk with what it is to a person, and the name of it that stays."""
+        def disk(name, size, tran="sata", model="", children=(), fstype=None, mounts=(), idl=None, rm=False, typ="disk"):
+            return {"name": name, "path": "/dev/" + name, "size": size, "type": typ, "tran": tran, "rm": rm, "model": model,
+                    "fstype": fstype, "label": None, "mountpoints": list(mounts) or [None], "id-link": idl,
+                    **({"children": list(children)} if children else {})}
+        part = lambda n, fs, m=(): {"name": n, "type": "part", "fstype": fs, "mountpoints": list(m) or [None]}  # noqa: E731
+        report = json.dumps({"blockdevices": [
+            disk("zram0", 8 << 30, tran=None, fstype="swap", mounts=["[SWAP]"]),
+            disk("nvme0n1", 500 << 30, "nvme", "Samsung 980", [part("nvme0n1p1", "vfat", ["/boot/efi"]),
+                                                               {"name": "nvme0n1p3", "type": "part", "fstype": "crypto_LUKS",
+                                                                "mountpoints": [None],
+                                                                "children": [{"name": "luks-x", "type": "crypt", "fstype": "xfs",
+                                                                              "mountpoints": ["/sysroot"]}]}], idl="nvme-Samsung_980_S1"),
+            disk("sda", 4 << 40, model="WD Red", idl="ata-WD_Red_A"),
+            disk("sdb", 4 << 40, model="WD Red", children=[part("sdb1", "ext4")], idl="ata-WD_Red_B"),
+            disk("sdc", 1 << 40, model="Crucial", children=[part("sdc1", "xfs", ["/var/mnt/data"])], idl="ata-Crucial"),
+            disk("sdd", 32 << 30, tran="usb", model="SanDisk", children=[part("sdd1", "vfat")], idl="usb-SanDisk"),
+            disk("vdb", 20 << 30, tran="virtio")]}, separators=(",", ":"))
+        got = {d["name"]: d for d in facts.disks_of(report, {"/dev/vdb": "pci-0000:00:09.0"})}
+        self.assertNotIn("zram0", got)
+        self.assertEqual({n: d["is"] for n, d in got.items()},
+                         {"nvme0n1": "system", "sda": "empty", "sdb": "has-data", "sdc": "data", "sdd": "usb", "vdb": "empty"})
+        self.assertEqual(got["sda"]["id"], "/dev/disk/by-id/ata-WD_Red_A")
+        self.assertEqual(got["vdb"]["id"], "/dev/disk/by-path/pci-0000:00:09.0")          # (a virtual disk without a serial)
+        self.assertEqual((got["sda"]["model"], got["sda"]["size"]), ("WD Red", 4 << 40))
+        self.assertEqual(got["sdc"]["mounts"], ["/var/mnt/data"])
+        # through the report's lines, as the agent sends them
+        f = facts.parse("blockdevs=%s\nbypath=pci-0000:00:09.0 /dev/vdb\n" % report)
+        self.assertEqual([d["name"] for d in f["disks"]], ["nvme0n1", "sda", "sdb", "sdc", "sdd", "vdb"])
+        self.assertEqual(facts.disks_of("not json"), [])
+        self.assertIn("kv blockdevs", facts.PROBE)
+
     SAMPLE = """now=1000
 applied=2026-10-06T10:00:00Z
 os=Fedora CoreOS 44

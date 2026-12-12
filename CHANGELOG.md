@@ -6,6 +6,10 @@
   place of the control page, asked with `Accept: application/json` and a controller's token, answers the place the page
   draws (`kiwiserver.ui`'s data); `POST /api/act {do}` says what a button does, as the page does it; the page's forms
   take a controller's token instead of a session. One schema, drawn by the page, Kiwi Server and Kiwi.
+- A machine reports its disks with every status: each whole disk with its model, size, connection, the name of it
+  that stays (by-id, else by-path) and what it is (system, data disk, empty, has data, USB stick) (`facts.disks_of`;
+  docs/design/disks.md, step 1).
+
 - **The control node's secret store opens by itself after a reboot when its own disk is encrypted** (the owner, 12 Dec
   2026: "if it is encrypted, it unlocks itself"): after a login its key stays on that disk (`control/auto.key`, 0600),
   checked to be on dm-crypt (through LVM and btrfs too) each time, and removed if the disk is not encrypted. Otherwise a

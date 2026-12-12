@@ -597,7 +597,7 @@ class Store:
         fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        os.replace(path + ".new", path)
+        util.settle(path + ".new", path)
 
     # ---- a classic store moved to combined keys (docs/design/engine.md, Cryptography) ------
     # A choice a person makes per network, never asked for. age encrypts a file for one kind of

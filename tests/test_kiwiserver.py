@@ -5727,6 +5727,20 @@ class TestSshCa(Base):
         self.assertEqual(known.count("@cert-authority "), 1)
         self.assertIn("*.%s" % fleet.defaults["domain"], known)
 
+    def test_what_cannot_be_fetched_again_survives_a_power_cut(self):
+        """The recovery audit (9 Dec 2026, G11) and the lab's power cut (a machine agent of 0 bytes): a file written and
+        renamed a moment before the power goes comes back empty unless its bytes reached the disk first. The CA, the LUKS
+        passwords, the secret store, the move's pins and fleet file, the pieces, the sign-up list: util.settle, never a
+        bare rename."""
+        for name in ("certs", "partmove", "signup", "riseup", "pieces"):
+            text = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", name + ".py"))
+            self.assertNotIn("os.replace(", text, name)
+        luks_text = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "luks.py"))
+        self.assertIn("util.settle(next_path, key_path)", luks_text)
+        self.assertIn("os.fsync(fh.fileno())", util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "erase.py")))
+        store_text = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "store.py"))
+        self.assertIn('util.settle(path + ".new", path)', store_text)
+
     def test_the_host_certificate_travels_in_a_machines_pieces(self):
         """docs/design/engine.md, "The steps that needed SSH": the report says the host key (facts' sshhostkey), the
         control node signs it into the pieces (kept, so the pieces stay the same bytes), the agent puts it into sshd."""

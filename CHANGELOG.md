@@ -5,6 +5,8 @@
 - Recovery, *A controller was lost or stolen*: says what the lost controller still reaches of the backups (the
   recovery audit, 9 Dec 2026, G9). Rotated service secrets give the backup servers new passwords; an offsite copy's
   login only its host changes, so the case names each backup server with an offsite copy and links its settings.
+- `POST /api/hosts/{name}/quiet` (`{key}`): Kiwi's *Mute* on a warning, the same as the page's, from one function
+  (`quiet_warning`); 400 for a key that cannot be left out, 404 for no such machine.
 - **A rebuilt machine that had backups waits for them** (the recovery audit, 9 Dec 2026, G2): the network remembers
   when a backup of a machine succeeded once (`backed_up`, from its status); its backup app gets `had_backups` (kiwi-modules
   0.163.0) and, rebuilt while its backup servers have nothing of it yet, waits ("Rebuilt: waiting" on Backups) instead of

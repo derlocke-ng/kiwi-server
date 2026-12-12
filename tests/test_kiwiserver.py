@@ -16757,6 +16757,32 @@ class TestWeb(WebBase):
             self.assertEqual(len(saved), 1)
             self.assertEqual(self.ask("/hosts/a/quiet", {"key": "disk-plain"})[0], 303)       # no form of this session
             self.assertEqual(len(saved), 1)
+        # Kiwi's Mute (12 Dec 2026): the same with a controller's token, an answer in JSON
+        import urllib.error
+        import urllib.request
+
+        def post(path, body, token="tok"):
+            req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), method="POST",
+                                         headers={"Content-Type": "application/json",
+                                                  **({"Authorization": "Bearer " + token} if token else {})})
+            try:
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    return r.status, json.loads(r.read() or b"{}")
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.loads(e.read() or b"{}")
+        saved.clear()
+        self.assertEqual(post("/api/hosts/a/quiet", {"key": "disk-plain"}, None)[0], 401)
+        with mock.patch.object(self.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes, user)) or ["quiet"]), \
+                mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None):
+            self.assertEqual(post("/api/v1/hosts/a/quiet", {"key": "disk-plain"}), (200, {"quiet": ["disk-plain"]}))
+            self.assertEqual(saved, [("a", {("quiet",): ["disk-plain"]}, "phone")])     # the audit log names the controller
+            code, out = post("/api/hosts/a/quiet", {"key": "role-failed"})
+            self.assertEqual(code, 400)
+            self.assertIn("not a warning that can be left out", out["error"])
+            self.assertEqual(post("/api/hosts/nobody/quiet", {"key": "disk-plain"})[0], 404)
+            self.assertEqual(len(saved), 1)
+        self.assertNotIn("disk-plain", json.dumps((self.c.status() or {})["hosts"][0]["problems"]))   # gone from the pages
 
     def test_auto_unlock_is_switched_on_the_disk_unlock_page(self):
         """The owner, 23 Nov 2026: switch auto-unlock per machine by stopping a ring. A machine with a

@@ -15,6 +15,11 @@
 
 ## Unreleased
 
+- **The VPN server without wg-easy, per master** (docs/design/wireguard-plain.md; the owner, 12 Dec 2026): with
+  vpn-server's `wg_easy` off (kiwi-modules 0.166.0) a master runs plain WireGuard. Its peers are the network's data
+  (`secrets/wg-easy/<master>.json`, the copy kept so far, unchanged), its wg0.conf is rendered from them and loaded
+  without a restart; a device, a phone or a machine gets its place with no API, no tunnel and no password; rotation,
+  one-time places, a phone's own key and standbys work the same. wg-easy stays the default until the lab proof.
 - **A machine shows its disks** (docs/design/disks.md, step 2): its Overview lists each disk it reported with its model,
   size, connection and what it is (system, data disk, empty, has data); USB sticks are left out. Using an empty disk for
   data comes next.

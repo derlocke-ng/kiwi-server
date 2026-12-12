@@ -434,10 +434,13 @@ rot_says() {
     fi
     echo "kiwi-engine next$nx"
     f="$STACK_DIR/${STACK_PREFIX:-km}-vpn-server/wg0.json"
-    if [ -s "$f" ]; then
+    # plain WireGuard (docs/design/wireguard-plain.md): kiwi-server's wg0.conf names its public key (wg-easy's does not,
+    # and a wg0.json wg-easy left behind is old then)
+    k=$(sed -n 's/^# PublicKey = \([A-Za-z0-9+/=]*\)$/\1/p' "${f%.json}.conf" 2>/dev/null | head -n 1)
+    if [ -z "$k" ] && [ -s "$f" ]; then
         k=$(sed -n '/"server"/,/}/s/.*"publicKey"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9+/=]*\)".*/\1/p' "$f" | head -n 1)
-        echo "kiwi-engine server $k"
     fi
+    if [ -n "$k" ]; then echo "kiwi-engine server $k"; fi
 }
 if [ "${1:-}" = last ]; then
     # its last report, when the machine goes down (kiwi-agent-last.service stops): why, so that a

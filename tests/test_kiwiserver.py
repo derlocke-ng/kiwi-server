@@ -10210,6 +10210,37 @@ class TestManage(Base):
                            "hosts": {"gate": {"role": "master", "master": self.master(**master_over)},
                                      "sh3": {"role": "node", "node": {"preset": "minimal"}}}})
 
+    def test_enroll_on_a_master_with_plain_wireguard(self):
+        """docs/design/wireguard-plain.md (the owner, 12 Dec 2026): vpn-server's wg_easy off, the master's peers are the
+        network's data. A node and a phone get their place with no API, no tunnel and no password; the master's wg0.conf
+        names them, and its render ships it (server_config); a phone taken off is out of it."""
+        from kiwiserver import wgplain
+        pushed = []
+
+        def read(p):
+            with open(p) as fh:
+                return fh.read()
+        with mock.patch.object(wgplain, "push_all", lambda fleet, m, ssh=None: pushed.append(m.name)):
+            f = self.manage_fleet(**{"vpn-server": {"wg_host": "vpn.example.org", "wg_easy": False}})
+            rc, out, err = self.run_cli("enroll", f.path, "sh3")
+            self.assertEqual(rc, 0, err)
+            node = read(os.path.join(self.tmp, "secrets", "sh3.kiwi.conf"))
+            self.assertIn("Address = 10.8.0.2/24", node)
+            self.assertIn("Endpoint = vpn.example.org:51820", node)
+            rc, out, err = self.run_cli("device", "add", f.path, "annas-phone")
+            self.assertEqual(rc, 0, err)
+            server = read(os.path.join(self.tmp, "secrets", "wg-easy", "gate.conf"))
+            for conf in (node, read(os.path.join(self.tmp, "secrets", "devices", "annas-phone.conf"))):
+                self.assertIn("PublicKey = %s\n" % wgeasy.public_key(wgeasy.private_key(conf)), server)
+            self.assertEqual(pushed, ["gate", "gate"])          # (onto the master at once, each time)
+            rc, out, err = self.run_cli("script", f.path, "gate", "--offline")
+            self.assertEqual(rc, 0, err)
+            import base64
+            self.assertIn(base64.b64encode(server.encode()).decode(), out)      # its wg0.conf, in what it runs
+            rc, out, err = self.run_cli("device", "remove", f.path, "annas-phone")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(len(re.findall(r"\[Peer\]", read(os.path.join(self.tmp, "secrets", "wg-easy", "gate.conf")))), 1)
+
     def test_enroll_on_two_masters_in_use(self):
         """docs/design/two-masters.md: a node and a device get a place on each master in use, a config per master:
         NAME.conf for the network's first master, NAME@MASTER.conf for the other."""

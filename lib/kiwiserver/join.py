@@ -15,7 +15,7 @@ import ipaddress
 import os
 import re
 
-from . import remote, util, wgeasy
+from . import remote, util, wgeasy, wgplain
 from .util import KiwiError
 
 TABLE = 4242
@@ -73,11 +73,13 @@ def make(fleet, master, wg_password, mesh, host, ssh=None, api=None):
         return util.read_text(dest)
 
     def create(url):
-        c_api = wgeasy.WgEasy(url, wg_password).login()
+        c_api = wgplain.Peers(fleet, master) if wgplain.plain(master) else wgeasy.WgEasy(url, wg_password).login()
         c = c_api.client(peer_name(host)) or c_api.create(peer_name(host))
         return c_api.configuration(c["id"])
-    if api:
+    if api or wgplain.plain(master):
         raw = create(api)
+        if wgplain.plain(master):
+            wgplain.push_all(fleet, master, ssh)
     else:
         with remote.Tunnel(remote.reach(master, ssh), 51821) as url:
             raw = create(url)
@@ -93,11 +95,13 @@ def make(fleet, master, wg_password, mesh, host, ssh=None, api=None):
 def drop(fleet, master, wg_password, host, ssh=None, api=None):
     """The join peer off the master and its config out of the fleet."""
     def delete(url):
-        c_api = wgeasy.WgEasy(url, wg_password).login()
+        c_api = wgplain.Peers(fleet, master) if wgplain.plain(master) else wgeasy.WgEasy(url, wg_password).login()
         c = c_api.client(peer_name(host))
         if c is not None:
             c_api.delete(c["id"])
-    if api:
+            if wgplain.plain(master):
+                wgplain.push_all(fleet, master, ssh)
+    if api or wgplain.plain(master):
         delete(api)
     else:
         with remote.Tunnel(remote.reach(master, ssh), 51821) as url:

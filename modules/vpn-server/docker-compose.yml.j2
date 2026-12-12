@@ -1,4 +1,5 @@
-# vpn-server (wg-easy) — the entry point; start.sh (WG_POST_UP) sets the double hop and the isolation rules
+# vpn-server — the entry point; start.sh (wg0's PostUp) sets the double hop and the isolation rules. wg-easy, or plain
+# WireGuard (wg_easy off): run.sh brings up the wg0.conf kiwi-server renders, with the image's wg-quick and iptables
 services:
   {{ container_prefix }}-vpn-server:
     image: {{ image }}
@@ -6,7 +7,12 @@ services:
     cap_add:
       - NET_ADMIN
       - SYS_MODULE
+{% if not wg_easy %}
+    entrypoint: /bin/bash
+    command: ["/etc/wireguard/run.sh"]
+{% endif %}
     environment:
+{% if wg_easy %}
       - WG_HOST={{ wg_host }}
       - PASSWORD={{ wg_password }}
       - WG_PORT={{ wg_port }}
@@ -17,6 +23,9 @@ services:
       - WG_DEFAULT_DNS={{ server_ip }}
       - WG_DEFAULT_ADDRESS={{ wg_default_address }}
       - WG_MTU={{ wg_mtu }}
+{% else %}
+      - KIWI_WG=plain
+{% endif %}
 {% for k, v in extra_env.items() %}
       - {{ k }}={{ v }}
 {% endfor %}
@@ -25,7 +34,9 @@ services:
         ipv4_address: {{ container_ip }}
     ports:
       - "{{ public_ip ~ ':' if public_ip else '' }}{{ wg_port }}:51820/udp"
+{% if wg_easy %}
       - "127.0.0.1:51821:51821/tcp"
+{% endif %}
 {% if federation %}
       - "{{ public_ip ~ ':' if public_ip else '' }}{{ federation_port }}:{{ federation_port }}/udp"
 {% endif %}

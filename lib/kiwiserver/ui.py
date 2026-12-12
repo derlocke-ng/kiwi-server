@@ -443,6 +443,7 @@ def home(net):
         parts.append(group("Network", rows, key="network"))
     alone = not any(m["role"] == "master" for m in ms)
     parts.append(group("Shortcuts", key="shortcuts", rows=[
+        row("Update network", "Every machine to its settings, newest versions", go="update-all", act=True),
         row("Machines", "The state of each, add one, update the network", go="/machines"),
         row("Services", "Open what runs on them, with its logins", go="/services"),
         row("Add smartphone or PC", "Without a master: your services at home" if alone else
@@ -835,8 +836,9 @@ def machines(net, q="", now=None):
     table = {"kind": "table", "counts": counts, "groups": groups, "empty": empty, "cols": MACHINE_COLS, "hide": HIDE,
              "filter": {"q": t["q"], "placeholder": "Filter: a name, state:unreachable, site:%s, app:dns, role:node"
                                                     % machtable.slug("home" if "home" in t["sites"] or not t["sites"] else t["sites"][0])},
-             # (narrow: "menu": under 760 px it goes into the ⋮ beside it, first, as Kiwi Server's narrow window has it)
-             "buttons": [dict(button("Update network…", "update-all"), narrow="menu",
+             # (in sight at every width: the owner looked for it on his phone, 12 Dec 2026; look.md: an action people look
+             # for is never only in a ⋮)
+             "buttons": [dict(button("Update network…", "update-all"),
                               tip="Every machine to the network's settings and the newest versions of what it runs"),
                          button("Add machine", "add:machine", "suggested")],
              "menu": [{"label": "Render every machine", "line": "Their files, to look at; nothing is applied", "do": "render-all"},

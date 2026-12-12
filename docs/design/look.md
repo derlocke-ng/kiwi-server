@@ -37,6 +37,7 @@ the new thing is.
 
 - A row: what it is, one line under it, its state at the end, › when it opens.
 - Actions on a row go into its **⋮**; Remove and Delete last, apart.
+- An action people look for (Update network, Add machine) is never only in a ⋮, at any width; only rare ones are.
 - On a phone a table becomes rows.
 
 ## States and words

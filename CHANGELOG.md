@@ -8,6 +8,9 @@
 
 ## Unreleased
 
+- **Update network in sight** (the owner, 12 Dec 2026, on his phone: "where can I click update?"): Machines keeps
+  *Update network…* as a button at every width (it went into the ⋮ under 760 px), and Home's Shortcuts start with
+  *Update network*. look.md: an action people look for is never only in a ⋮.
 - **Short texts everywhere** (the owner, 12 Dec 2026: "this problem is everywhere"; docs/design/look.md, Words): a
   title is at most 40 characters, the line under it 60, a description 80, an ⓘ 240 (`ui.TEXT_LIMITS`);
   `tests/test_short_texts.py` checks every place Kiwi Server, the page and Kiwi draw, the lists of what can be added and

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `POST /api/hosts/{name}/quiet` (`{key}`): Kiwi's *Mute* on a warning, the same as the page's, from one function
+  (`quiet_warning`); 400 for a key that cannot be left out, 404 for no such machine.
+
 - **Kiwi draws Home, Services and the Machines table as the page does at phone width** (the owner, 12 Dec 2026):
   `GET /api/home` and `GET /api/services` give those places as data in the page's words, from the same functions
   (`ui.home_json`, `ui.services_json`); `GET /api/machine-table` adds each machine's second line and last backup, each

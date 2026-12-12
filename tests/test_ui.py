@@ -409,7 +409,7 @@ class PlacesTest(unittest.TestCase):
         self.assertTrue(all(isinstance(x["buttons"], list) and "actions" in x for x in out["problems"]))
         self.assertEqual([f["label"] for f in out["facts"]],
                          [r["title"] for r in next(p for p in place["parts"] if p.get("title") == "Network")["rows"]])
-        self.assertEqual([x["to"] for x in out["shortcuts"]][:3], ["/machines", "/services", "add:device"])
+        self.assertEqual([x["to"] for x in out["shortcuts"]][:4], ["update-all", "/machines", "/services", "add:device"])
         self.assertEqual(out["map"]["w"], 340)
 
     def test_services_as_data_for_kiwi(self):
@@ -1010,7 +1010,7 @@ class PlacesTest(unittest.TestCase):
         self.assertIn('<h2 class="heading">Problems</h2>', html)
         self.assertNotIn("This controller is not on your VPN yet", html)        # Kiwi Server's own
         self.assertIn("<!--notices-->", html)
-        self.assertEqual(html.count('class="adw-row'), len(re.findall(r'class="adw-row[ "]', html)))
+        self.assertEqual(html.count('class="adw-row') - html.count('class="adw-rowform'), len(re.findall(r'class="adw-row[ "]', html)))
         # the page asks with its own alert dialog, as Kiwi Server (heading, body, the verb; red where it removes)
         ctl = str(uihtml.draw(ui.controllers(made_up_net(side="page"))["parts"], Ctx()))
         self.assertNotIn("confirm(", html + ctl)
@@ -1044,10 +1044,10 @@ class PlacesTest(unittest.TestCase):
         html = str(uihtml.draw(ui.devices(net)["parts"], Ctx()))
         narrow = re.search(r"#tbl-devices \.adw-tr\{grid-template-columns:([^}]*)\}[^@]*\.c-group\{display:none\}\}$", html.split("<style>")[1].split("</style>")[0])
         self.assertEqual(narrow.group(1), "minmax(120px,1fr) minmax(0,230px) minmax(0,150px) 44px")
-        # Machines: Update network… goes into the ⋮ beside it, as in Kiwi Server's narrow window
+        # Machines: Update network… in sight at every width (the owner looked for it on his phone, 12 Dec 2026)
         machines = str(uihtml.draw(ui.machines(made_up_net())["parts"], Ctx()))
-        self.assertIn('class="adw-btn adw-wide">Update network…', machines)
-        self.assertIn('<button class="mi adw-narrow" role="menuitem"><span><b>Update network…</b>', machines)
+        self.assertIn('class="adw-btn">Update network…', machines)
+        self.assertNotIn('<button class="mi adw-narrow" role="menuitem"><span><b>Update network…</b>', machines)
         self.assertIn('<label class="c-tick"><input type="checkbox" name="host" value="quince"', machines)     # the row's height to tap
         # Settings: the sections in lists under their headings, a section's page with its back button; a section asked
         # for by its address (or an error) opens at once

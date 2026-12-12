@@ -23243,6 +23243,32 @@ class TestRecovery(Base):
         from kiwimodules.resolver import _htpasswd_sha
         self.assertEqual(lines[f.hosts[other].hostname], _htpasswd_sha(env["RESTIC_REST_PASSWORD"]))
 
+    def test_a_machine_whose_backup_succeeded_waits_for_it_when_rebuilt(self):
+        """The recovery audit, 9 Dec 2026 (G2): a machine rebuilt while its backup servers were rebuilt too started an
+        empty history. A backup of it that succeeded once is remembered (backed_up, from its status); its backup app
+        then gets had_backups and waits for its backups instead. A removed machine is forgotten."""
+        net = self.network()
+        hosts = net.raw["hosts"]
+        server = next(n for n, h in hosts.items() if "backup-server" in ((h.get(h.get("role", "node")) or {}).get("modules") or []))
+        other = next(n for n, h in hosts.items() if n != server and h.get("role", "node") == "node")
+        oh = hosts[other]
+        block = dict(oh["node"], modules=sorted(set(oh["node"].get("modules") or []) | {"backup"}),
+                     backup={"servers": ["https://backup.%s.home" % server]})
+        f = self.network(**{other: dict(oh, node=block)})
+
+        def script():
+            r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+            return r.script(f.hosts[other])[1].files["kiwi/backup.sh"][0]
+        self.assertIn("HAD_BACKUPS=no", script())
+        cli.record_backed_up(f, {"host": other, "ok": True, "facts": {"backup": {"last": None, "age": None}}},
+                             {"host": "gone", "ok": False, "facts": {}})
+        self.assertNotIn("backed_up", cli.fleet_state(f))                  # nothing succeeded yet: nothing said
+        cli.record_backed_up(f, {"host": other, "ok": True, "facts": {"backup": {"last": 1765300000, "age": 60}}})
+        cli.record_backed_up(f, {"host": other, "ok": True, "facts": {"backup": {"last": 1765400000, "age": 60}}})
+        self.assertEqual(cli.fleet_state(f)["backed_up"], {other: 1765300000})   # the first one stays
+        self.assertIn("HAD_BACKUPS=yes", script())
+        self.assertEqual([e for e in cli.settings_errors(self.roles, self.ms, f.hosts[other]) if "backup." in e], [])
+
     def test_the_local_ai_is_reached_from_the_lan_and_the_vpn_only(self):
         """ai.listen (docs/design/ai.md): kiwi-server fills in the machine's home network and the mesh."""
         net = self.network()

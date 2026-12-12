@@ -7,6 +7,11 @@
   (`secrets/wg-easy/<master>.json`, the copy kept so far, unchanged), its wg0.conf is rendered from them and loaded
   without a restart; a device, a phone or a machine gets its place with no API, no tunnel and no password; rotation,
   one-time places, a phone's own key and standbys work the same. wg-easy stays the default until the lab proof.
+- **Codes shown once reach Kiwi apart** (Kiwi's question, 12 Dec 2026): an answer with an invite code, a reset link, an
+  enrolment code, a controller invite, a phone's QR link or a device's VPN configuration carries it as `shown_once`
+  ([{title, text, code, qr, note}]) beside the place, never inside it, so Kiwi shows it in its own dialog and keeps it
+  nowhere. A person's computer's LUKS password is no longer in its place for a controller: its Show asks
+  `GET /api/hosts/NAME/luks-password` (audited, no-store).
 
 ## 2.343.0 — Kiwi draws every place as the page does; the store opens itself from an encrypted disk
 

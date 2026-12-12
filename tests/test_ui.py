@@ -274,7 +274,7 @@ def places():
 class PlacesTest(unittest.TestCase):
     def test_home_says_what_kiwi_server_says(self):
         place = ui.home(made_up_net(checked=1))
-        self.assertEqual(place["parts"][0]["rows"][0]["title"], "1 of 9 machines is critical or unreachable")    # the banner
+        self.assertEqual(place["parts"][0]["rows"][0]["title"], "1 of 9 machines critical or unreachable")    # the banner
         tiles = place["parts"][1]["tiles"]
         self.assertEqual([(t["value"], t["label"]) for t in tiles][:3],
                          [("7/9", "machines reachable"), ("49/49", "containers running"), ("2", "with warnings")])
@@ -295,8 +295,8 @@ class PlacesTest(unittest.TestCase):
         self.assertIn(("3", "devices on your VPN"), [(t["value"], t["label"]) for t in more["parts"][1]["tiles"]])
         down = next(p for p in more["parts"] if p.get("title") == "Services down")
         self.assertEqual([b["do"] for b in down["rows"][0]["buttons"]], ["/hosts/papaya"])
-        self.assertEqual(more["parts"][0]["rows"][0]["title"], "1 of 9 machines is critical or unreachable")
-        self.assertEqual(ui.home(made_up_net())["parts"][0]["rows"][0]["title"], "Checking your machines… this takes a minute.")
+        self.assertEqual(more["parts"][0]["rows"][0]["title"], "1 of 9 machines critical or unreachable")
+        self.assertEqual(ui.home(made_up_net())["parts"][0]["rows"][0]["title"], "Checking your machines…")
         problems = next(p for p in ui.for_side(place["parts"], "app") if p.get("title") == "Problems")
         self.assertEqual([r["title"] for r in problems["rows"]], ["quince", "medlar", "lime"])
         # (the UX review of 8 Dec 2026: "Unreachable." said once; the VPN question only on a controller, never on the
@@ -346,7 +346,7 @@ class PlacesTest(unittest.TestCase):
     def test_a_machines_overview_in_kiwi_servers_order(self):
         place = ui.machine_place(made_up_net(), "quince")
         kinds = [p.get("title") or p.get("name") or p["kind"] for p in ui.for_side(place["parts"], "app")]
-        self.assertEqual(kinds, ["Problems", "tiles", "Actions", "note", "Details: operating system, addresses, what is installed, runbook"])
+        self.assertEqual(kinds, ["Problems", "tiles", "Actions", "note", "OS, addresses, software, runbook"])
         self.assertEqual(place["hero"]["pill"], ("Warning", "warn"))
         self.assertEqual([t["key"] for t in place["tabs"]], ["overview", "services", "settings", "backups", "history"])
 
@@ -466,8 +466,8 @@ class PlacesTest(unittest.TestCase):
         place = ui.recovery(made_up_recovery(), now=121)
         ready, cases = [p for p in place["parts"] if p["kind"] == "group"]
         self.assertEqual(ready["title"], "Readiness")
-        self.assertTrue(ready["desc"].startswith("1 gap: each says what to do."))
-        self.assertIn("Last status check 2 min ago.", ready["desc"])
+        self.assertTrue(ready["desc"].startswith("1 gap, each with what to do"))
+        self.assertIn("checked 2 min ago", ready["desc"])
         self.assertEqual([r["icon"][:2] for r in ready["rows"]], [["dialog-warning-symbolic", "warn"],
                                                                   ["dialog-question-symbolic", "dim"], ["emblem-ok-symbolic", "ok"]])
         self.assertEqual(ready["rows"][2]["sub"], "")            # (a ready check says no fix)
@@ -869,7 +869,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(medlar["title"], "Not reinstalled: the control node restarted before papaya fetched its installer")
         self.assertEqual(medlar["button"]["do"], "machine:netboot:medlar")
         fetched = dict(next(m for m in net["machines"] if m["name"] == "lime"), netboot={"state": "fetched", "node": "papaya"})
-        self.assertEqual(ui.netboot_banner(fetched)["title"], "Reinstalls itself now: it fetched its installer from papaya")
+        self.assertEqual(ui.netboot_banner(fetched)["title"], "Reinstalling from papaya")
         busy = dict(fetched, netboot={"state": "waiting", "node": "papaya", "until": None, "job": "j1"})
         self.assertEqual(ui.netboot_banner(busy)["title"], "Its reinstall on papaya is being prepared")
         # the page draws the question with its switch, the greyed entry with its reason
@@ -918,9 +918,10 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual([e["do"] for e in rows["SSH keys"]["menu"]], ["rotate:ssh:skip:lime", "rotate:ssh:skip:quince"])
         self.assertEqual(rows["lime-tang"]["menu"][0]["do"], "rotate:ring:lime-tang:skip:fig")
         self.assertTrue(rows["Finish"]["off"])
-        self.assertIn("deb2 (accounts restarts", rows["Finish"]["sub"])
+        self.assertIn("deb2", rows["Finish"]["sub"])
+        self.assertIn("deb2 (accounts restarts", rows["CA certificate"]["info"])       # (why: behind the ⓘ beside it)
         self.assertEqual(rows["kiwiCA.pem"]["where"], "page")
-        self.assertEqual(rows["crumble"]["sub"], "Switches by itself in its maintenance window, on 2026-12-13 03:30")
+        self.assertEqual(rows["crumble"]["sub"], "Switches in its maintenance window, 2026-12-13 03:30")
         self.assertEqual(rows["sorbet"]["buttons"][0]["do"], "rotate:wireguard:sorbet:finish")
         self.assertIn("annas-pixel", rows["Devices of crumble to update"]["sub"])
         # each do as each side runs it

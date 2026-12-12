@@ -45,3 +45,27 @@ class ShortTextsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShortTemplatesTest(unittest.TestCase):
+    """The page's own templates that the default look still draws (Add, a phone's QR code, login, first run, logins,
+    rebuild, the public status and game pages): no paragraph over 100 characters of words (look.md, Words)."""
+    DRAWN = ("add.html", "addone.html", "login.html", "setup.html", "logins.html", "rebuild.html", "status.html", "play.html")
+
+    def test_no_long_paragraph_on_the_pages_people_see(self):
+        import re
+        from kiwiserver import web
+        src = open(web.__file__).read()
+        long = []
+        for name, body in re.findall(r'"([\w.-]+\.html)":\s*"""(.*?)"""', src, re.S) + \
+                re.findall(r'TEMPLATES\["([\w.-]+\.html)"\]\s*=\s*"""(.*?)"""', src, re.S):
+            if name not in self.DRAWN:
+                continue
+            body = re.sub(r"<script.*?</script>|<style.*?</style>|\{#.*?#\}", " ", body, flags=re.S)
+            body = re.sub(r"\{%-?\s*(?:else|elif|endif|if|for|endfor)\b.*?%\}", "<>", body, flags=re.S)   # (each branch its own run)
+            text = re.sub(r"\{%.*?%\}|\{\{.*?\}\}", " ", body, flags=re.S)
+            for m in re.finditer(r">([^<>]{101,})<", text):
+                words = " ".join(m.group(1).split())
+                if len(words) > 100 and not re.search(r"[{};]\s*\w+:", words):     # (not CSS)
+                    long.append("%s: %s" % (name, words[:90]))
+        self.assertEqual(long, [])

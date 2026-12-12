@@ -16616,7 +16616,7 @@ class TestWeb(WebBase):
         self.assertEqual((out["shown"], out["filtered"], out["q"], [g["site"] for g in out["groups"]]), (2, True, "site:friend", ["friend"]))
         # Home and Services as the page shows them (ui.home_json, ui.services_json), the map's layout with its ways
         out = said["/api/home"][1]
-        self.assertEqual(out["banner"], {"text": "1 of 5 machines is critical or unreachable", "level": "bad"})
+        self.assertEqual(out["banner"], {"text": "1 of 5 machines critical or unreachable", "level": "bad"})
         self.assertEqual(out["tiles"][0]["value"], "4/5")
         self.assertIn("/hosts/papaya", [b["to"] for b in out["map"]["boxes"]])
         self.assertEqual(said["/api/v1/services"][1]["empty"]["title"], "No services yet")
@@ -17348,7 +17348,7 @@ class TestWeb(WebBase):
         code, body = self.ask("/status")                                           # the store is locked, nobody is logged in
         self.assertEqual(code, 200)
         for words in ("1 service is down", "Files (Nextcloud)", "does not answer", "for 40 minutes", "Passwords (Vaultwarden)",
-                      "<b>2<small> of 2</small></b>", "Sun 03:30", "so far", "This status page needs no login"):
+                      "<b>2<small> of 2</small></b>", "Sun 03:30", "so far", "No login, no admin services"):
             self.assertIn(words, body)
         for words in ("control.papaya.home", "csrf", 'href="/machines"', "Log out"):
             self.assertNotIn(words, body)                                          # no admin page, no admin menu, nothing to post
@@ -17369,7 +17369,7 @@ class TestWeb(WebBase):
         code, body = self.ask("/start")                                            # one page at status.<host>: the status page
         self.assertEqual(code, 200)
         for words in ("Passwords (Vaultwarden)", "Passwords, kept and shared safely", "abcdefghijklmnopqrstuvwxyz234567", "Sign up",
-                      "https://id.example.org/join", "1 service is down", "not on the VPN yet", "Kiwi: status"):
+                      "https://id.example.org/join", "1 service is down", "Off the VPN these do not open", "Kiwi: status"):
             self.assertIn(words, body)
         for words in ("control.papaya.home", "all services", "Game servers"):         # no admin page, no second page, no games here
             self.assertNotIn(words, body)
@@ -17377,7 +17377,7 @@ class TestWeb(WebBase):
         self.assertEqual(code, 200)
         for words in ("chat.example.org", "Run by people, not by a company", "Sign up"):
             self.assertIn(words, body)
-        for words in ("Vaultwarden", "Nextcloud", "papaya", "not on the VPN yet"):
+        for words in ("Vaultwarden", "Nextcloud", "papaya", "Off the VPN these do not open"):
             self.assertNotIn(words, body)
         # one machine's part, where its own name leads (https://papaya.home)
         util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": now, "hosts": [
@@ -23337,7 +23337,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("Rebuild…", found)
         self.assertIn('name="action" value="build"', found)
         self.assertIn('name="host" value="%s"' % node, found)
-        self.assertIn("It has no backups: after the set-up it starts empty", found)
+        self.assertIn("No backups: it starts empty", found)
         self.assertNotIn("First: back up its data", found)                         # nothing of it is saved anywhere
         self.assertNotIn(" open>", found[:80])
         write(os.path.join(self.c.media_dir(), node, node + ".iso"), "an image")  # its media are made: the next steps

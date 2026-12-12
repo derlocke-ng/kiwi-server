@@ -486,20 +486,13 @@ TEMPLATES = {
     "login.html": """{% extends "base.html" %}{% block main %}
 <h1>Kiwi</h1><p class="muted">The control page of your network.</p>
 {% if damaged %}<div class="banner bad">This machine's network data is damaged: {{ damaged | join(", ") }}
-{{ "is" if damaged|length == 1 else "are" }} empty. That is what a power cut in the middle of a change left behind on
-older versions. No password opens it as it is.</div>
+{{ "is" if damaged|length == 1 else "are" }} empty{{ info("Left by a power cut during a change, on older versions. No password opens it.") }}</div>
 <div class="card"><p><strong>Restore it.</strong> From a controller: the Kiwi Server app offers
-<em>Send this controller's data</em> at its next sync (or Sync now in its menu). It goes over SSH, since this machine no
-longer knows which controllers may sync with it.</p>
-<p>Without a controller: the newest network backup is on your other machines and in this machine's own
-backups. Start this machine's control page anew and choose <em>Restore network…</em>, with your recovery key
-(<a href="/help">Help</a>).</p></div>{% endif %}
+<em>Send this controller's data</em> at its next sync.</p>
+<p>Without a controller: start the control page anew, <em>Restore network…</em>, recovery key.</p></div>{% endif %}
 <form method="post" action="/login" class="card">
-{% if locked %}<p class="warn"><strong>The secret store is closed.</strong> That is normal after a reboot or a
-power cut. Your password opens it; until then this machine looks after nothing by itself.</p>
-{% if auto and auto.disk %}<p class="muted">It opens it by itself with its key on its own encrypted disk: you pressed Lock,
-or the key is an older password's.</p>{% elif auto %}<p class="muted">It also tries to open it by itself, with the Tang server on {{ auto.server }}, which has not
-answered yet. Is that machine on?</p>{% endif %}{% endif %}
+{% if locked %}<p class="warn"><strong>The secret store is closed.</strong>{{ info("Normal after a restart. Until it is open, this machine does nothing by itself.") }}</p>
+{% if auto and auto.disk %}<p class="muted">Locked by hand, or its key is an older password's.</p>{% elif auto %}<p class="muted">Waiting for the Tang server on {{ auto.server }}.</p>{% endif %}{% endif %}
 <label for="pw">Password</label><input id="pw" type="password" name="password" autocomplete="current-password" autofocus>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button class="primary">{{ "Open and log in" if locked else "Log in" }}</button></div></form>
@@ -534,15 +527,14 @@ its <strong>recovery key</strong>, the one you wrote down when the network was m
 <label for="b-copy">Network backup</label><input id="b-copy" type="file" name="copy" required>
 <label for="b-key">Recovery key</label><p class="muted" style="margin:0 0 4px">It starts with AGE-SECRET-KEY-.</p>
 <input id="b-key" name="recovery" autocomplete="off" required>
-<label for="b-code">Setup code</label><p class="muted" style="margin:0 0 4px">Shown where the control page was started: in the
-terminal, or in the log of its container kn-control. It proves that this is your machine.</p>
+<label for="b-code">Setup code</label>{{ info("Shown where the control page was started: its terminal, or the log of kn-control.") }}
 <input id="b-code" name="code" value="{{ back_code }}" required>
 <label for="b-pw">New control page password</label><p class="muted" style="margin:0 0 4px">12 characters at least.
 The password of the page you had before stops working.</p>
 <input id="b-pw" type="password" name="password" autocomplete="new-password" required>
 <label for="b-pw2">The password again</label><input id="b-pw2" type="password" name="again" autocomplete="new-password" required>
 <label style="display:flex;gap:8px;align-items:flex-start;font-weight:400"><input type="checkbox" name="unsigned" value="1" style="width:auto;margin-top:3px">
-<span>Open it without a signature. Only for a network backup of yours made before 2.170.0: nobody can tell whether such a backup was changed.</span></label>
+<span>Open it without a signature{{ info("Only for a network backup made before 2.170.0: nobody can tell whether it was changed.") }}</span></label>
 <p class="muted">When it is back, look at the machines' names on the first page: they should be yours.</p>
 <div class="actions"><button class="primary">Restore network</button></div></form></details>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
@@ -554,8 +546,7 @@ The password of the page you had before stops working.</p>
 {% for q in step.questions if q.type == "machines" %}
 <div id="machines">{% for m in machines %}{% set i = loop.index0 %}<div class="card machine"><div class="row"><strong>{{ "This machine" if m.this else "Node" }}</strong>
 {% if not m.this %}<button type="button" class="drop">Remove</button>{% endif %}</div>
-{% if m.this %}<p class="muted">The machine this page runs on. It becomes your first node, as it is: nothing is
-installed again, and it keeps the IP address it has now, {{ m.address }}.</p>
+{% if m.this %}<p class="muted">Becomes your first node as it is, at {{ m.address }}.</p>
 <input type="hidden" name="nodes.{{ i }}.address" value="{{ m.address }}">{% endif %}
 {% for f in q.fields if not f.advanced and not (m.this and f.id == "address") %}{{ field(f, "nodes.%d.%s" % (i, f.id), m.get(f.id, ""), errors.get("nodes.%d.%s" % (i, f.id))) }}{% endfor %}
 <details><summary>More settings</summary>
@@ -574,8 +565,7 @@ installed again, and it keeps the IP address it has now, {{ m.address }}.</p>
 <summary>More settings</summary>{% for q in more %}
 {{ field(q, q.id, values.get(q.id, q.default or ""), errors.get(q.id)) }}{% endfor %}</details>{% endif %}
 {% if step.id == "keys" %}
-<label for="code">Setup code</label><p class="muted" style="margin:0 0 4px">Shown where the control page was started: in the
-terminal, or in the log of its container kn-control. It proves that this is your machine.</p>
+<label for="code">Setup code</label>{{ info("Shown where the control page was started: its terminal, or the log of kn-control.") }}
 <input id="code" name="code" value="{{ values.get('code', '') }}">{% if errors.get("code") %}<p class="bad">{{ errors.code }}</p>{% endif %}
 <label for="pw">Control page password</label><p class="muted" style="margin:0 0 4px">12 characters at least. It opens
 the secret store after every reboot of this machine.</p>
@@ -1839,8 +1829,7 @@ Its services, asked from the network itself.{% else %}{% if h.strangers and abou
 <span class="muted small">Checked {{ age(now - h.checked) }} ago, every ten minutes.</span>{% endif %}</p>
 {% set down = h.services|rejectattr("ok")|list %}{% set off = (h.machines.of or 0) - (h.machines.on or 0) %}
 {% if not h.checked %}<div class="banner warn">Nothing has been checked yet.</div>
-{% elif stale %}<div class="banner warn">Not checked for {{ age(now - h.checked) }}. The machine that checks is off, or its secret store waits for
-the people who run this network to open it.</div>
+{% elif stale %}<div class="banner warn">Not checked for {{ age(now - h.checked) }}: its checker is off or locked.</div>
 {% elif down %}<div class="banner bad">{{ down|length }} {{ "service is" if down|length == 1 else "services are" }} down</div>
 {% elif off > 0 and not one %}<div class="banner warn">The services are up. {{ off }} {{ "machine is" if off == 1 else "machines are" }} unreachable.</div>
 {% else %}<div class="banner ok">Everything works</div>{% endif %}
@@ -1855,7 +1844,7 @@ the people who run this network to open it.</div>
 <td class="wide"><div class="spark" role="img" aria-label="{{ s.label }}: each of the last 90 days">{% for b in s.bars %}<span class="{% if b.pct is none %}none{% elif b.pct >= 99.9 %}up{% elif b.pct >= 99 %}dip{% elif b.pct >= 90 %}part{% else %}down{% endif %}" style="height:{{ 100 if b.pct is none or b.pct >= 99.9 else [b.pct, 25]|max|int }}%" title="{{ b.day }}: {% if b.pct is none %}not checked{% else %}{{ "%.1f"|format(b.pct) }} % available{% if b.ms is not none %}, {{ b.ms }} ms{% endif %}{% endif %}"></span>{% endfor %}</div></td>
 <td>{% if s.uptime is none %}<span class="sm">not yet</span>{% else %}<span class="badge plain {{ "ok" if s.uptime >= 99 else "warn" if s.uptime >= 90 else "bad" }}">{{ "%.2f"|format(s.uptime) if s.uptime < 100 else "100" }} %</span>{% endif %}</td>
 <td class="wide">{% if s.ms is not none %}{{ s.ms }} <span class="sm">ms</span>{% else %}<span class="sm">–</span>{% endif %}</td></tr>{% endfor %}</tbody></table>
-<p class="muted small">90 days ago on the left, today on the right: green was available all day, yellow had gaps, red was down most of the day.</p>{% endif %}
+<p class="muted small">90 days, today on the right{{ info("Green: up all day. Yellow: gaps. Red: down most of the day.") }}</p>{% endif %}
 {% if linked %}{% include "shared.html" %}{% endif %}
 {% if games %}<h2 id="games">Game servers</h2>
 <div class="scroll"><table class="tbl"><thead><tr><th>Server</th><th>State</th><th class="wide">Where to connect</th></tr></thead><tbody>
@@ -1864,8 +1853,7 @@ the people who run this network to open it.</div>
 <td class="wide">{% if g.address %}<code class="sm">{{ g.address }}</code>{% else %}<span class="sm">–</span>{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 {% if play_host %}<p class="muted small">Start, stop and read the logs on <a href="https://{{ play_host }}/">the game page</a>, with your account.</p>{% endif %}{% endif %}
 {% set hidden = h.services|selectattr("onion")|list %}{% if hidden %}<h2 id="tor">Onion services</h2>
-<p class="muted small">Each onion service is checked through Tor every ten minutes, by the machine it runs on: the way Tor Browser
-finds it.{% for site, a in h.onion.items() if site.startswith("status.") %} This page itself: <code>{{ a }}</code>.{% endfor %}</p>
+<p class="muted small">Checked through Tor every ten minutes.{% for site, a in h.onion.items() if site.startswith("status.") %} This page: <code>{{ a }}</code>.{% endfor %}</p>
 <div class="scroll"><table class="tbl"><thead><tr><th>Service</th><th class="wide">Onion address</th><th>State</th></tr></thead><tbody>
 {% for s in hidden %}{% set t = tor.get(s.onion) %}<tr><td><b>{{ s.label }}</b><br><code class="sm" style="overflow-wrap:anywhere">{{ s.onion }}</code></td>
 <td class="wide"><a class="sm" href="#" onclick="navigator.clipboard.writeText('http://{{ s.onion }}');this.textContent='copied';return false">copy the address</a></td>
@@ -1874,8 +1862,7 @@ finds it.{% for site, a in h.onion.items() if site.startswith("status.") %} This
 {% if h.strangers and h.services %}<div class="grid3">
 <div class="card" style="margin:0"><b>Run by people, not by a company</b><p class="muted small">No tracking, no ads, no selling of what you do here.
 The services are free software.</p></div>
-{% if h.onion %}<div class="card" style="margin:0"><b>Over Tor too</b><p class="muted small">Every service with an onion address opens in Tor Browser,
-without anyone seeing who you are or where you are.</p></div>{% endif %}
+{% if h.onion %}<div class="card" style="margin:0"><b>Over Tor too</b><p class="muted small">Onion addresses open in Tor Browser.</p></div>{% endif %}
 {% if h.join and h.join_public %}<div class="card" style="margin:0"><b>One account for everything</b><p class="muted small">With an invite code,
 or by asking. No email address is needed. <a href="{{ h.join }}">Sign up</a>.</p></div>{% endif %}</div>
 <style>.grid3{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;margin-top:22px}</style>{% endif %}
@@ -1884,12 +1871,8 @@ or by asking. No email address is needed. <a href="{{ h.join }}">Sign up</a>.</p
 <span class="muted small">{{ i.when }} · {% if i.to %}for {{ age(i.to - i.from) }}{% else %}for {{ age(now - i.from) }} so far{% endif %}</span></div>
 {% else %}<p class="muted">No incidents.</p>{% endfor %}{% endif %}
 {% if h.window %}<p class="muted small">Maintenance window: {{ h.window }}.</p>{% endif %}
-{% if not h.strangers %}<p class="muted small">On a phone or laptop that is not on the VPN yet, these addresses do not open: ask the people
-who run this network to add it{% if h.onion %}, or use the onion addresses with Tor Browser{% endif %}.</p>{% endif %}
-<p class="muted small" style="margin-top:28px">{% if h.strangers %}This page shows the services that are open to the Internet,
-asked the way you reach them, and nothing else.{% else %}This status page needs no login. It shows which services work, and no admin services or
-settings. The people who run this network see more on their control page.{% if mark %} The fingerprint of the network's CA certificate: <code>{{ mark }}</code>,
-the same as the Kiwi app shows for it.{% endif %}{% endif %}{% if contact %} Contact: {{ contact }}.{% endif %}</p>
+{% if not h.strangers %}<p class="muted small">Off the VPN these do not open{% if h.onion %}; the onion addresses do{% endif %}.</p>{% endif %}
+<p class="muted small" style="margin-top:28px">{% if h.strangers %}Public services only.{% else %}Which services work. No login, no admin services.{% if mark %} CA fingerprint: <code>{{ mark }}</code>{% endif %}{% endif %}{% if contact %} Contact: {{ contact }}.{% endif %}</p>
 {% endblock %}""",
 
     "accounts.html": """{% extends "base.html" %}{% block main %}
@@ -1997,12 +1980,10 @@ else {"title": "Game servers"} %}{% block title %}Kiwi: game servers{% endblock 
 <form method="post" action="out">{{ tok }}<button>Log out</button></form></span></div>{% endif %}
 {% if error %}<div class="banner bad">{{ error }}</div>{% endif %}
 {% if not ready %}<p>{{ why }}</p>
-{% elif not person %}<p>Start a game server when you want to play, stop it when you are done, and read what it says. With your
-account of the network{% if group %}, for the people in the group <b>{{ group }}</b>{% endif %}.</p>
+{% elif not person %}<p>Start and stop the game servers{% if group %} (group <b>{{ group }}</b>){% endif %}.</p>
 <p><a class="btn primary" href="signin">Log in</a></p>
 {% elif log is not none %}<p class="muted small">{{ "still running" if running else "done" }}</p><pre>{{ log }}</pre>
-{% else %}<p class="muted">An idle server starts for the first player who joins, or with <em>Start</em>; one stopped here stays
-stopped until someone starts it. Your clicks are written down with your name.</p>
+{% else %}<p class="muted">An idle server starts when someone joins{{ info("Or with Start. One stopped here stays stopped until someone starts it. Your clicks are logged with your name.") }}</p>
 {% if rows %}<div class="scroll"><table class="tbl"><thead><tr><th>Server</th><th>Where to connect</th><th>State</th><th></th></tr></thead><tbody>
 {% for r in rows %}<tr><td><b>{{ r.name }}</b>{% if r.title %}<br><span class="sm">{{ r.title }} · {{ r.machine }}</span>{% else %}<br><span class="sm">{{ r.machine }}</span>{% endif %}</td>
 <td>{% if r.address %}<code>{{ r.address }}</code>{% else %}<span class="sm">–</span>{% endif %}</td>
@@ -2106,10 +2087,8 @@ TEMPLATES["addone.html"] = """{% extends "base.html" %}{% set bar = {"title": "A
 {% if made %}
 {% if made.link %}<div class="card"><h2 style="margin-top:0">{{ made.name }}: QR code</h2>
 <p>{{ aw.KIWI_JOIN }}</p><div class="qr big">{{ qr }}</div>
-<p>It puts {{ made.name }} on the VPN and makes it a controller, in one go.{% if not made.vpn %}
-The network has no VPN yet: the phone joins as controller on your LAN (Wi-Fi).{% endif %}</p>
-<p class="muted small">It works once, for fifteen minutes. Whoever scans it gets in as {{ made.name }}: do not send it around.
-A QR code you no longer need: <a href="/controllers?show=invites#invites">Revoke it</a>.</p>
+<p>VPN and controller, with one scan.{% if not made.vpn %} No VPN yet: it joins on your Wi-Fi.{% endif %}</p>
+<p class="muted small">Once, for 15 minutes. Do not send it around. <a href="/controllers?show=invites#invites">Revoke</a></p>
 <p class="row" id="kiwi-wait" data-name="{{ made.name }}" hidden><span><span class="dot busy"></span><span>Waiting for {{ made.name }} to scan the QR code…</span></span></p>
 <p class="muted small">{{ aw.ANDROID_VPN }}</p>
 <p><a class="btn primary" id="kiwi-open" href="{{ aw.app_link(made.link) }}">Open in Kiwi app</a>
@@ -2144,7 +2123,7 @@ A computer that is on your VPN already and should manage the network too: <a hre
 {{ group_field(groups, pick) }}
 {{ manage_field(manage_on, aw.MANAGE_INFO_PHONE) }}
 <div class="traffic">{{ traffic_field() }}<p class="muted small" style="margin:0">A controller is not asked: the Kiwi app changes it itself.</p></div>
-{% if alone %}<p class="muted small">The network has no master yet, so no VPN: the phone joins on your LAN (Wi-Fi), and its VPN comes with a master.</p>{% endif %}
+{% if alone %}<p class="muted small">No master yet: it joins on your Wi-Fi.</p>{% endif %}
 <div class="actions"><button class="primary">Make QR code</button></div></form>{{ pick_script() }}
 {% elif way in ("desktop", "managed") %}<p class="muted"><a href="/add">PC or laptop</a> · <a href="/add?kind=pc">{{ way_title }}</a></p>
 <form method="post" action="/devices/computer-add" class="card addone">{{ tok }}<input type="hidden" name="back" value="add">
@@ -2155,7 +2134,7 @@ A computer that is on your VPN already and should manage the network too: <a hre
 {{ group_field(groups, pick, "cg") }}{% if groups %}<p class="muted small" style="margin:2px 0 0">A pentest system: a group of its own, out to the Internet and nothing at home.</p>{% endif %}
 {{ traffic_field(aw.traffic_default(way)) }}
 {% if way == "desktop" %}{{ manage_field(false, aw.MANAGE_INFO_PC) }}{% endif %}
-<p class="muted small">Then its enrolment code for Kiwi Agent on it, and its install media if it gets its operating system from the network.</p>
+<p class="muted small">Next: its enrolment code.</p>
 <div class="actions"><button class="primary">Add it</button></div></form>
 {% elif way == "vpn" %}<p class="muted"><a href="/add">PC or laptop</a> · <a href="/add?kind=pc">VPN only</a></p>
 <form method="post" action="/add/vpn" class="card addone">{{ tok }}
@@ -2171,8 +2150,7 @@ A computer that is on your VPN already and should manage the network too: <a hre
 # `list --porcelain`, which has no passwords; one is fetched from /api/hosts/<name>/logins
 # when it is asked for, and is in the page only from then on
 TEMPLATES["logins.html"] = """{% if logins %}<h2 id="logins" style="scroll-margin-top:64px">Logins</h2>
-<div class="card"><p class="muted">What you type to get into this machine's services. A password is fetched
-when you ask for it; the audit log notes that it was shown.</p>
+<div class="card"><p class="muted">Logins of its services{{ info("A password is fetched when you ask for it; the audit log notes it.") }}</p>
 {% for l in logins %}{% set web = l.address.startswith("https://") or l.address.startswith("http://") %}
 <div class="login" data-key="{{ l.module }}|{{ l.label }}|{{ l.address }}"
 {%- if not loop.first %} style="border-top:1px solid var(--line);margin-top:12px;padding-top:12px"{% endif %}>
@@ -2231,15 +2209,10 @@ when you ask for it; the audit log notes that it was shown.</p>
 TEMPLATES["rebuild.html"] = """{% if m.phase == "applied" %}{% from "step.html" import step with context %}
 <details id="rebuild" class="later" style="margin-top:28px;scroll-margin-top:64px"{% if m.media %} open{% endif %}>
 <summary>Rebuild…</summary>
-<p>For a machine that is lost or was replaced: install {{ m.name }} anew, under the same name. {% if m.provider %}A server that still answers is set up again as it
-is. One that does not is erased and installed anew at {{ m.provider }}.{% else %}Its install media erase the disk of the machine they start.{% endif %}</p>
-<p class="muted">{% if "backup" in m.modules %}Once it is set up, it finds its repository and restores its data
-by itself, then backs up as before.{% elif m.role == "master" %}It keeps no data of its own. Its VPN state
-comes back from the copy the network keeps of it; <a href="/recovery">Recovery</a> says whether there is one.
-{% else %}It has no backups: after the set-up it starts empty.{% endif %}</p>
+<p>{{ m.name }} installed anew, same name.{% if m.provider %} Not answering: erased and installed at {{ m.provider }}.{% else %} Its install media erase the disk.{% endif %}</p>
+<p class="muted">{% if "backup" in m.modules %}Then it restores its data by itself.{% elif m.role == "master" %}Its VPN state comes back from the network's copy (<a href="/recovery">Recovery</a>).{% else %}No backups: it starts empty.{% endif %}</p>
 {% if "backup" in m.modules and m.state != "down" %}<div class="card"><p><strong>First: back up its data.</strong>
-{{ m.name }} still answers. Installed anew, it gets back what its last backup holds{% if m.facts.backup and m.facts.backup.age is not none %},
-and that one is {{ age(m.facts.backup.age) }} old{% endif %}. What changed since then would be gone.</p>
+It gets back its last backup{% if m.facts.backup and m.facts.backup.age is not none %} ({{ age(m.facts.backup.age) }} old){% endif %}; newer changes are lost.</p>
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="save">
 <input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Back up now</button></form></div>{% endif %}
 {{ step(dict(m, phase="build" if m.provider or not m.media else "install"), tok) }}</details>{% endif %}"""

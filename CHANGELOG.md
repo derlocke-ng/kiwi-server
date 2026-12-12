@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Recovery, *A controller was lost or stolen*: says what the lost controller still reaches of the backups (the
+  recovery audit, 9 Dec 2026, G9). Rotated service secrets give the backup servers new passwords; an offsite copy's
+  login only its host changes, so the case names each backup server with an offsite copy and links its settings.
+
 - **Kiwi draws Home, Services and the Machines table as the page does at phone width** (the owner, 12 Dec 2026):
   `GET /api/home` and `GET /api/services` give those places as data in the page's words, from the same functions
   (`ui.home_json`, `ui.services_json`); `GET /api/machine-table` adds each machine's second line and last backup, each

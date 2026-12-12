@@ -722,18 +722,26 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
                         _how("Rotate keys", "kiwi-server rotate %s ring all\nkiwi-server rotate %s ssh\nkiwi-server rotate %s seed"
                              % (f, f, f), "/controllers", "rotate")]})
 
-    # a computer that manages the network
+    # a computer that manages the network. What it knew of the backups (the recovery audit, 9 Dec 2026, G9): rotated, the
+    # service secrets give the backup servers new passwords, so it fetches nothing from them; the keys inside a backup stay
+    # (restic's never change), so whoever reaches the data can read it. The backup servers are reached only with those
+    # passwords; an offsite copy with its account's login, which it knew and which only its provider changes.
+    offsite = sorted(h.name for h in hosts.values() if "backup-server" in h.modules
+                     and str((h.module_settings.get("backup-server") or {}).get("offsite_url") or ""))
     out.append({"id": "computer", "title": "A controller was lost or stolen",
                 "by_itself": "Nothing. It can still open the secret store, and it knows what it saw.",
                 "you": "Remove it under Controllers, so it can no longer open the secret store or get anything new. "
-                       "Then rotate the SSH keys and the service secrets. If it knew the password "
-                       "of the control page, change that too. Not rotated yet: the passwords of the machines' backups and "
-                       "the key of the copy at another place; with them it can still read those backups."
+                       "Then rotate the SSH keys and the service secrets: the backup servers get new passwords too. If it "
+                       "knew the password of the control page, change that too."
+                + (" It also knew the login of the offsite copy of %s: change that password at the offsite host, then in "
+                   "the backup server's settings (Offsite password). Until then it can still fetch that copy and read it."
+                   % names(offsite) if offsite else "")
                 + (" The controllers that can open the secret store now: %s." % names(computers) if computers else ""),
                 "how": [_how("Controllers", "kiwi-server secrets remove %s %s" % (f, computers[0] if len(computers) == 1
                                                                                  else "<controller>"), "/controllers"),
                         _how("Rotate keys", "kiwi-server rotate %s ssh\nkiwi-server rotate %s seed" % (f, f),
-                             "/controllers", "rotate")]})
+                             "/controllers", "rotate")]
+                + [_how("Offsite password of %s" % n, "", _settings(n, "mod:backup-server")) for n in offsite]})
 
     # the network itself
     holders = [WAY_WORDS.get(n, n) for n in ways if n != "recovery"]

@@ -13308,8 +13308,9 @@ class TestFacts(Base):
         self.assertEqual((got["sda"]["model"], got["sda"]["size"]), ("WD Red", 4 << 40))
         self.assertEqual(got["sdc"]["mounts"], ["/var/mnt/data"])
         # through the report's lines, as the agent sends them
-        f = facts.parse("blockdevs=%s\nbypath=pci-0000:00:09.0 /dev/vdb\n" % report)
-        self.assertEqual([d["name"] for d in f["disks"]], ["nvme0n1", "sda", "sdb", "sdc", "sdd", "vdb"])
+        f = facts.parse("disk=/ 1000 500\nblockdevs=%s\nbypath=pci-0000:00:09.0 /dev/vdb\n" % report)
+        self.assertEqual([d["name"] for d in f["drives"]], ["nvme0n1", "sda", "sdb", "sdc", "sdd", "vdb"])
+        self.assertEqual(f["disks"][0]["mount"], "/")              # (its filesystems and how full they are stay as they were)
         self.assertEqual(facts.disks_of("not json"), [])
         self.assertIn("kv blockdevs", facts.PROBE)
 
@@ -17086,6 +17087,75 @@ class TestWeb(WebBase):
                 self.assertEqual(post("tok"), (200, {"checking": True}))
         self.assertEqual(looked, [1])
         self.c.looking = False
+
+    def test_a_controller_gets_every_place_as_the_page_draws_it_and_runs_its_buttons(self):
+        """Kiwi, 12 Dec 2026 (the owner: "it's nothing like the webui at all"): a place route asked with Accept:
+        application/json and a controller's token answers the place the page draws; a slot names the API with its data;
+        POST /api/act says what a button does; the page's forms take the token instead of a session."""
+        import urllib.error
+        import urllib.request
+
+        class Stay(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **kw):
+                return None
+        op = urllib.request.build_opener(Stay)
+
+        def call(path, body=None, token="tok", form=None, accept="application/json"):
+            data = json.dumps(body).encode() if body is not None else urllib.parse.urlencode(form).encode() if form is not None else None
+            headers = {"Accept": accept}
+            if token:
+                headers["Authorization"] = "Bearer " + token
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+            req = urllib.request.Request(self.url + path, data=data, method="POST" if data is not None else "GET", headers=headers)
+            try:
+                with op.open(req, timeout=20) as r:
+                    text = r.read()
+                    return r.status, (json.loads(text) if text[:1] in (b"{", b"[") else text), dict(r.headers)
+            except urllib.error.HTTPError as e:
+                with e:
+                    text = e.read()
+                    return e.code, (json.loads(text) if text[:1] in (b"{", b"[") else text), dict(e.headers)
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.wait_look()
+        info = {"hosts": [{"name": "a", "hostname": "a.home", "role": "node", "phase": "applied", "modules": [], "sites": []}]}
+        util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps(info))
+        self.assertEqual(call("/machines", token=None)[0], 303)                     # nobody: the login, as before
+        saved = []
+        with mock.patch.object(self.c, "controller", lambda t: "pixel" if t == "tok" else None):
+            for path, key in (("/machines", "machines"), ("/services", "services"), ("/", "home"), ("/backups", "backups")):
+                code, out, _h = call(path)
+                self.assertEqual(code, 200, path)
+                self.assertEqual(out["place"]["key"], key, path)
+                self.assertIsInstance(out["place"]["parts"], list)
+            home = call("/")[1]["place"]["parts"]
+            slot = next(p for p in home if p.get("kind") == "slot" and p.get("name") == "next")
+            self.assertEqual(slot["data"], ["/api/steps"])
+            self.assertEqual(call("/machines?format=json", accept="text/html")[1]["place"]["key"], "machines")
+            seen = {}
+            for path in ("/devices", "/accounts", "/access", "/federation", "/recovery", "/unlock", "/controllers",
+                         "/controllers/lost", "/activity", "/settings", "/hosts/a", "/hosts/a?tab=settings", "/modules", "/help",
+                         "/hosts/a/settings"):
+                code, out, _h = call(path)
+                seen[path] = (code, (out.get("place") or {}).get("key") if isinstance(out, dict) else None)
+            self.assertEqual({p: v for p, v in seen.items() if v[0] != 200}, {})      # every area is a place
+            self.assertEqual(seen["/hosts/a"][1], "machine")
+            got = call("/machines")[1]
+            self.assertEqual(got["acts"]["add:machine"], {"href": "/machines/add"})          # each button, as the page does it
+            self.assertIn("update-all", got["acts"])
+            # what a button does, as the page does it
+            self.assertEqual(call("/api/act", {"do": "run:apply:a"})[1], {"post": "/run", "fields": {"action": "apply", "host": "a"}})
+            self.assertEqual(call("/api/act", {"do": "/services"})[1], {"href": "/services"})
+            self.assertEqual(call("/api/act", {"do": "nothing-like-it:x"})[0], 404)
+            # and the page's form, with the token instead of a session
+            with mock.patch.object(self.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes, user)) or ["quiet"]):
+                code, _out, h = call("/hosts/a/quiet", form={"key": "disk-plain"})
+            self.assertEqual(code, 303)
+            self.assertEqual(saved, [("a", {("quiet",): ["disk-plain"]}, "pixel")])
+        self.assertEqual(call("/api/act", {"do": "run:apply:a"}, token=None)[0], 401)
+        # (a page without a token still needs its session's form token)
+        self.assertEqual(self.ask("/hosts/a/quiet", {"key": "disk-plain"})[0], 303)
+        self.assertEqual(len(saved), 1)
 
     def test_a_warning_says_what_to_do_and_can_be_left_out(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)

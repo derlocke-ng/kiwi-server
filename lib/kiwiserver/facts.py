@@ -552,8 +552,8 @@ def parse(data, local_now=None):
     if raw.get("luks"):
         out["encryption"] = (raw["luks"] if raw["luks"] in ("none", "ram")
                              else ("bound" if _int(raw["luks"]) else "key"))
-    if raw.get("blockdevs"):
-        out["disks"] = disks_of(raw["blockdevs"], bypath)
+    if raw.get("blockdevs"):            # (not "disks": that is its filesystems and how full they are)
+        out["drives"] = disks_of(raw["blockdevs"], bypath)
     if raw.get("engine_rings"):         # ok, bound AT, or waits WHY: its agent and the Tang servers its pieces name
         out["rings_bind"] = raw["engine_rings"].strip()[:300]
     if raw.get("swap"):                 # ok, or "plain WHERE": memory can land on a disk in the clear there

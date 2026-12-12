@@ -2847,6 +2847,8 @@ def make_app(control: Control):
         return response
 
     def page(template, request=None, nav=None, **kw):
+        if wants_json(request):
+            return place_json(template, request, kw)
         # tok: the hidden field every form of a logged-in page carries (see posted())
         tok = ""
         if request is not None:
@@ -2862,6 +2864,54 @@ def make_app(control: Control):
         secret = any(kw.get(k) for k in ("config", "invite", "invite_qr", "join", "made", "cert", "key", "luks_password"))
         return HTMLResponse(env.get_template(template).render(tok=tok, nav=nav, shell=frame, **kw),
                             headers={"Cache-Control": "no-store"} if secret else None)
+
+    # where each slot's data is for a controller (the page fills them from its own templates)
+    SLOT_DATA = {"notices": ["/api/status", "/api/machines"], "next": ["/api/steps"], "next-step": ["/api/steps?machine={host}"],
+                 "picture": ["/api/home"], "logins": ["/api/hosts/{host}/logins"], "said": [], "ordered": [],
+                 "details": ["/api/machines/{host}"], "documents": [], "extras": [], "sshca-sign": ["/api/sshca"]}
+
+    def place_json(template, request, kw):
+        """A place of kiwiserver.ui as data, for a controller that draws it in its own widgets (Kiwi): the same place the
+        page draws, without what is Kiwi Server's alone; a slot names the API with its data. 406 for a page that is no
+        place (a form of its own, a file)."""
+        place = kw.get("place")
+        if not isinstance(place, dict):
+            return JSONResponse({"error": "this page is no place of kiwiserver.ui", "page": template}, status_code=406)
+        host = (request.path_params or {}).get("name") or ""
+
+        def slots(parts):
+            out = []
+            for p in parts:
+                p = dict(p)
+                if p.get("kind") == "slot":
+                    p["data"] = [u.format(host=host) for u in SLOT_DATA.get(p.get("name"), [])]
+                for k in ("parts", "pages"):
+                    if isinstance(p.get(k), list):
+                        p[k] = slots(p[k])
+                out.append(p)
+            return out
+        said = re.sub(r"<[^>]+>", " ", str(kw.get("said") or "")).strip()
+        drawn = dict(place, parts=slots(uimod.for_side(place.get("parts") or [], "page")))
+        where = here(request, None)
+        # what each button of it does, as the page's ctx.act answers it: none of them needs a round trip (/api/act
+        # stays for one that is not here); null where the page leaves it out
+        dos = set()
+
+        def collect(x):
+            if isinstance(x, dict):
+                for k in ("do", "go"):
+                    if isinstance(x.get(k), str) and x[k]:
+                        dos.add(x[k])
+                for v in x.values():
+                    collect(v)
+            elif isinstance(x, list):
+                for v in x:
+                    collect(v)
+        collect(drawn)
+        act = page_act(page_net()[0], where) if dos else None
+        return JSONResponse({"place": drawn, "said": re.sub(r"\s+", " ", said), "here": where,
+                             "acts": {d: act(d) for d in sorted(dos)} if act else {}},
+                            headers={"Cache-Control": "no-store"})
 
     def here(request, nav):
         """The address of the page being shown, for coming back to it (`auto` is the page's own reload)."""
@@ -2896,7 +2946,13 @@ def make_app(control: Control):
                               for h in info.get("hosts") or [] if h.get("name")], side=side)
 
     def user(request):
-        return control.session(request.cookies.get(COOKIE))
+        """Who asks: the page's login (its cookie), or a controller by its token (Kiwi draws the page's places, 12 Dec
+        2026: GET a place with Accept: application/json, POST a form as the page does)."""
+        return control.session(request.cookies.get(COOKIE)) or (bearer(request) if "authorization" in request.headers else None)
+
+    def wants_json(request):
+        return request is not None and ("application/json" in (request.headers.get("accept") or "")
+                                        or request.query_params.get("format") == "json")
 
     def address(request):
         return util.client_address(request)
@@ -2906,10 +2962,11 @@ def make_app(control: Control):
         Origin header: under the proxy's no-referrer policy browsers send `Origin: null` with
         a form, the same as a hostile page can. The session's token in the form is what another
         site cannot know, and the cookie is SameSite=Strict besides."""
-        u = user(request)
+        u = control.session(request.cookies.get(COOKIE))
         if u and hmac.compare_digest(control.csrf(request.cookies.get(COOKIE)), csrf or ""):
             return u
-        return None
+        # a controller by its token: no browser sends that header by itself, so no other site can make it post
+        return bearer(request) if "authorization" in request.headers else None
 
     def login_page():
         return RedirectResponse("/login", status_code=303)
@@ -4832,7 +4889,7 @@ def make_app(control: Control):
                 menu_ctx = PageCtx(request, net, {}, "/hosts/" + name)
                 acts = markupsafe.Markup(uihtml.menu(place["menu"], menu_ctx, "More for this machine").replace(
                     'class="pm adw-menu" data-menu="row"', 'class="pm flat" data-menu="machine"', 1))
-                shared = dict(adw=True, ui_hero=uihtml.hero(place["hero"]), acts_html=acts,
+                shared = dict(adw=True, place=place, ui_hero=uihtml.hero(place["hero"]), acts_html=acts,
                               ui_tabs=uihtml.view_switcher(place["tabs"], tab, lambda t: to.get(t["key"]) or "/hosts/%s?tab=%s" % (name, t["key"])),
                               ui_body=uihtml.draw(place["parts"], PageCtx(request, net, marks, "/hosts/%s?tab=%s" % (name, tab)
                                                                           if tab == "history" else "/hosts/" + name))
@@ -5195,7 +5252,9 @@ def make_app(control: Control):
             body = uihtml.hero(m["hero"]) + uihtml.view_switcher(
                 m["tabs"], "settings", lambda t: to.get(t["key"]) or "/hosts/%s?tab=%s" % (host, t["key"])) + body
             place = dict(place, title=host, sub=m["sub"], back=m["back"])
-        return page("ui.html", request, "/machines" if host else "/settings", adw=True, place=place, body=body, said="")
+        # (what went wrong, or what was saved, in the place too: a controller draws it from there)
+        return page("ui.html", request, "/machines" if host else "/settings", adw=True, place=dict(place, parts=said + place["parts"]),
+                    body=body, said="")
 
     # settings whose effect only an apply carries out (cli.cmd_apply's steps after the role script), not the pieces
     APPLY_ONLY = (("unlock",), ("keep_ready",), ("admin", "ssh_port"), ("runbook",), ("tang",))
@@ -5900,6 +5959,24 @@ def make_app(control: Control):
         # a network restored from a network backup that has not reached the machines yet: {at}, as Home's banner says
         out["restored"] = control.restored()
         return out
+
+    @app.post("/api/act")
+    async def api_act(request: Request):
+        """{do, here?}: what a button of a place does, as the page does it (page_act): {href} a place to GET (with Accept:
+        application/json), {post, fields, confirm} a form to POST there with the token (its 303 Location: a job, or the
+        place to show next), {copy} text to copy, {get} a page to fetch. 404 {error} for a `do` the page has no way for."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        do = str((body or {}).get("do") or "")
+        if not do:
+            return JSONResponse({"error": "a JSON object: {do, here}"}, status_code=400)
+        net = (await run_in_threadpool(page_net))[0]
+        got = page_act(net, str((body or {}).get("here") or "/"))(do)
+        if not got:
+            return JSONResponse({"error": "the page has no way for %s" % do}, status_code=404)
+        return got
 
     @app.post("/api/store/open")
     async def api_store_open(request: Request):
@@ -7052,6 +7129,8 @@ def make_app(control: Control):
     # Kiwi Server's frame around every page, drawn from the same definition as Kiwi Server's. The page's own templates
     # stay for now: KIWI_UI=classic (or ?look=classic for one page) draws them.
     def classic(request):
+        if wants_json(request):             # a controller draws the shared places, never the old pages
+            return False
         if request is not None and request.query_params.get("look") in ("shared", "classic"):
             return request.query_params.get("look") == "classic"
         return os.environ.get("KIWI_UI") == "classic"

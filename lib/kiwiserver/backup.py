@@ -639,8 +639,11 @@ def put_back_wireguard(host, tgt, runner=subprocess.run):
     if not os.path.isfile(path):
         return False
     f = shlex.quote(_wireguard_file(host))
-    script = ('[ -s %s ] && { echo present; exit 0; }\nmkdir -p "$(dirname %s)"\numask 027\ncat > %s.new && mv %s.new %s\necho restored'
-              % (f, f, f, f, f))
+    # (a master back from plain WireGuard: its peers are the network's data, wg-easy's file there may be older)
+    was_plain = shlex.quote(_wireguard_file(host)[:-len(".json")] + ".conf")
+    script = ('grep -q "^# The VPN server of" %s 2>/dev/null || { [ -s %s ] && { echo present; exit 0; }; }\n'
+              'mkdir -p "$(dirname %s)"\numask 027\ncat > %s.new && mv %s.new %s\necho restored'
+              % (was_plain, f, f, f, f, f))
     if getattr(host, "standby_of", None):       # a standby: the master's peers, whenever they changed
         script = ('mkdir -p "$(dirname %s)"\numask 027\ncat > %s.new\ncmp -s %s.new %s && { rm -f %s.new; echo present; exit 0; }\n'
                   'mv %s.new %s\nsystemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'

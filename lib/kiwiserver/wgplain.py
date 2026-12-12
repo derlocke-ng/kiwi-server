@@ -207,11 +207,17 @@ def _conf_on(host):
 
 def push(host, tgt, runner=subprocess.run):
     """The conf onto a running master now (its run.sh loads it within ten seconds), so that a device added gets in at
-    once; the pieces carry the same file at the master's next update."""
+    once; the pieces carry the same file at the master's next update. wg-easy's state file beside it gets the same
+    peers: a master switched back to wg-easy starts with every peer it has now."""
     text = util.read_bytes(conf_path(host.fleet, host.name))
+    state = util.read_bytes(state_path(host.fleet, owner(host)))
     f = shlex.quote(_conf_on(host))
-    out = remote.run(tgt, 'mkdir -p "$(dirname %s)"\numask 077\ncat > %s.new\ncmp -s %s.new %s && { rm -f %s.new; echo same; exit 0; }\n'
-                          'mv %s.new %s\necho put' % (f, f, f, f, f, f, f), text, runner=runner)
+    j = shlex.quote(_conf_on(host)[:-len(".conf")] + ".json")
+    script = ('mkdir -p "$(dirname %s)"\numask 077\nhead -c %d > %s.new\ncat > %s.new\n'
+              'cmp -s %s.new %s || mv %s.new %s\nrm -f %s.new\n'
+              'cmp -s %s.new %s && { rm -f %s.new; echo same; exit 0; }\nmv %s.new %s\necho put'
+              % (f, len(state), j, f, j, j, j, j, j, f, f, f, f, f))
+    out = remote.run(tgt, script, state + text, runner=runner)
     return b"put" in out
 
 

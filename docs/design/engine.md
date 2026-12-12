@@ -189,7 +189,16 @@ browser accepts a hybrid certificate yet; the CA's key type becomes a setting th
 changed), and the Tang servers (Tang's exchange is classical; opening a disk with it needs the
 disk itself as well).
 
-## Open, to be settled while building step 2
+## Settled while building step 2
 
-- What exactly counts as "restarts an app" for each module.
-- How many times a machine tries bundles that fail before it waits for new ones.
+- **What restarts an app** is what kiwi-stack's apply would restart for the new bundle: a container whose
+  Compose service, unit or files changed. Files and new parts are written and started at once. Whether the
+  restart waits depends on where the change came from: a change to the machine's own settings (a person asked
+  for it there) restarts at once; any other one (another machine's change, a module's new version, a rotated
+  key) holds its restarts for the machine's update window (`KS_HOLD_RESTARTS`, `kiwi-stack held`), which the
+  agent runs then or at once when a person says so. A machine's first bundle is never held. (`pieces.keep`:
+  `how` now or hold; `ks_stack_hold` in kiwi-stack.)
+- **Failing bundles:** a bundle whose apply ran and failed is tried three times, once per report, then the
+  machine waits for other bundles; *Try again* (the order `again`) clears the count. A bundle that could not be
+  fetched (the control node locked or away) does not count and is asked for again with the next report. After a
+  failed apply the machine goes back to the folder it ran before. (machineagent.SCRIPT: `engine`.)

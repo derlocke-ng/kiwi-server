@@ -21178,7 +21178,7 @@ class TestFirstRunPage(StoreBase):
             ("DNS server (Pi-hole)", "https://pihole.%s/admin" % host.hostname, "", pihole)])
         # the audit says that they were shown, and of which machine: nothing else
         last = self.c.audit_tail(1)[0]
-        self.assertEqual(sorted(last), ["hosts", "time", "user", "what"])
+        self.assertEqual(sorted(k for k in last if k not in ("prev", "mac")), ["hosts", "time", "user", "what"])   # (+ its chain)
         self.assertEqual((last["what"], last["hosts"], last["user"]), ("logins shown", [master], "admin"))
         log = util.read_text(os.path.join(self.c.dir, "audit.jsonl"))
         for secret in (wg, pihole):

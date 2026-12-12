@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **Compliance** (the owner, 12 Dec 2026: "a huge selling point in germany … all what is necessary"): a new area under
+  Safety, on the page, in Kiwi Server and in Kiwi. Per rule family (DSGVO, GoBD, NIS2, BSI, TR-02102, CRA) how many
+  measures hold; each measure checked against the network (encrypted disks and secrets, backups and a copy elsewhere,
+  restore tests, how long logs are kept, TLS, post-quantum key exchange, admin access, second factor, erasing a person,
+  documents for audits, updates …), what is open first, the rules behind its ⓘ. Facts, never a seal.
+  `kiwi-server compliance NETWORK --checks` gives them as JSON (conformity.py).
+- **The audit log shows a change** (GoBD Rz. 107–111; proposal 2 of docs/design/compliance.md): each entry names the
+  SHA-256 of the line before it and, while the secret store is open, is signed with a key from the network's seed
+  (auditchain.py). Compliance checks the chain: a changed or removed line shows; lines dropped for privacy.audit_days
+  do not count as a change.
+- **The menus as data:** `GET /api/areas` (a controller's token or the page's login) answers the areas in their order,
+  the + menu's kinds and a machine's ⋮, so a new area reaches Kiwi without a release of Kiwi.
+
 ## 2.344.0 — short words everywhere, hybrid keys by default, a master without wg-easy, an update that goes through
 
 - **Update network no longer stops at a standby master** (kiwi2, 13 Dec 2026: the update failed at crumble-b, and
@@ -23,21 +38,6 @@
   classic and post-quantum keys combined (X25519 with ML-KEM-768) wherever age makes them (1.3 or later); classic stays
   an option (`store_keys: classic`, `secrets init --classic-keys`). The first-run form offers Hybrid first; a first run
   over the API without `store_keys` follows the kind of the controller key it is sent. Kiwi already makes hybrid keys.
-
-- **Compliance** (the owner, 12 Dec 2026: "a huge selling point in germany … all what is necessary"): a new area under
-  Safety, on the page, in Kiwi Server and in Kiwi. Per rule family (DSGVO, GoBD, NIS2, BSI, TR-02102, CRA) how many
-  measures hold; each measure checked against the network (encrypted disks and secrets, backups and a copy elsewhere,
-  restore tests, how long logs are kept, TLS, post-quantum key exchange, admin access, second factor, erasing a person,
-  documents for audits, updates …), what is open first, the rules behind its ⓘ. Facts, never a seal.
-  `kiwi-server compliance NETWORK --checks` gives them as JSON (conformity.py).
-- **The audit log shows a change** (GoBD Rz. 107–111; proposal 2 of docs/design/compliance.md): each entry names the
-  SHA-256 of the line before it and, while the secret store is open, is signed with a key from the network's seed
-  (auditchain.py). Compliance checks the chain: a changed or removed line shows; lines dropped for privacy.audit_days
-  do not count as a change.
-- **The menus as data:** `GET /api/areas` (a controller's token or the page's login) answers the areas in their order,
-  the + menu's kinds and a machine's ⋮, so a new area reaches Kiwi without a release of Kiwi.
-
-## Unreleased
 
 - **The VPN server without wg-easy, per master** (docs/design/wireguard-plain.md; the owner, 12 Dec 2026): with
   vpn-server's `wg_easy` off (kiwi-modules 0.166.0) a master runs plain WireGuard. Its peers are the network's data

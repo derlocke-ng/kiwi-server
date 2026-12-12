@@ -254,6 +254,13 @@ kiwi-server rotate ~/kiwi/fleet.yaml ssh
 kiwi-server rotate ~/kiwi/fleet.yaml seed
 ```
 
+With the service secrets, the backup servers get new passwords: the lost
+controller can no longer fetch anything from them. An offsite copy is
+different: the lost controller knew its account's login, and only the offsite
+host changes that. Change the password there, then in the backup server's
+settings (**Offsite password**). Until then it can still fetch that copy and
+read it. Recovery names the backup servers with an offsite copy.
+
 What is rotated and what is not yet:
 [Rotate keys](control.md#rotate-keys).
 

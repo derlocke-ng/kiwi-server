@@ -314,6 +314,8 @@ def settings_errors(roles, ms, host):
             return [str(e)]
     if "backup-server" in (host.modules or []):
         fill_backup_clients(host)
+    if "backup" in (host.modules or []):
+        fill_backup_history(host)
     return stack_errors(ms, host, role)
 
 
@@ -849,6 +851,8 @@ class Renderer:
             self.fill_netboot(host)     # its LAN address and its certificate (the installers fetch over HTTPS)
         if "backup-server" in host.modules:
             fill_backup_clients(host)
+        if "backup" in host.modules:
+            fill_backup_history(host)
         if role.node_type != "master" and "reverse-proxy" in host.modules:
             # a VPN group that reaches this node for some services only: refused at its other names
             pages = self._admin.get(host.hostname) or []
@@ -1541,7 +1545,8 @@ def cmd_remove(args):
     if aside:
         store.Store.for_fleet(fleet.path).sync()                # into secrets.age at once
     def forget(state):
-        for key in ("applied", "backup_clients", "rendered", "rendered_system", "rendered_data", "renewed", "hold", "hold_parts", "off", "installed_media"):
+        for key in ("applied", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "renewed", "hold",
+                    "hold_parts", "off", "installed_media"):
             (state.get(key) or {}).pop(name, None)
     try:
         change_state(fleet, forget)
@@ -1952,6 +1957,34 @@ def mark_off(fleet, name, off):
         if not marks:
             state.pop("off")
     change_state(fleet, do)
+
+
+def record_backed_up(fleet, *rows):
+    """A machine whose backup succeeded once (its status says when: facts.backup.last), remembered with that time
+    (`backed_up`). Rebuilt, its backup app then waits for its backups when no backup server has them yet, instead of
+    starting an empty history (fill_backup_history; the recovery audit, 9 Dec 2026, G2). A removed machine is forgotten."""
+    seen = {o["host"]: int(o["facts"]["backup"]["last"]) for o in rows
+            if o.get("ok") and isinstance((o.get("facts") or {}).get("backup"), dict) and o["facts"]["backup"].get("last")}
+    if not seen:
+        return
+    known = fleet_state(fleet).get("backed_up") or {}
+    new = {n: t for n, t in seen.items() if n not in known}
+    if not new:
+        return
+
+    def do(state):
+        for n, t in new.items():
+            state.setdefault("backed_up", {}).setdefault(n, t)
+    try:
+        change_state(fleet, do)
+    except OSError:
+        pass
+
+
+def fill_backup_history(host):
+    """The backup app's had_backups: the network saw a backup of this machine succeed (record_backed_up)."""
+    if (fleet_state(host.fleet).get("backed_up") or {}).get(host.name):
+        host.module_settings["backup"]["had_backups"] = True
 
 
 def record_applied(fleet, *names, only_new=False):
@@ -5570,6 +5603,7 @@ def cmd_status(args):
                 o = fut.result()
                 if o["ok"] and o["facts"].get("applied"):
                     record_applied(fleet, o["host"], only_new=True)
+                record_backed_up(fleet, o)
                 if any(p.get("key") in ("service", "unhealthy") for p in o["problems"]):
                     name_under_parts(fleet.hosts[o["host"]], roles, ms, o["problems"])
                 print(json.dumps(o), flush=True)
@@ -5577,6 +5611,7 @@ def cmd_status(args):
     with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(hosts))) as pool:
         out = list(pool.map(ask, hosts))
     record_applied(fleet, *[o["host"] for o in out if o["ok"] and o["facts"].get("applied")], only_new=True)
+    record_backed_up(fleet, *out)
     for o in out:                       # one after the other: the renderer is not shared between threads
         if any(p.get("key") in ("service", "unhealthy") for p in o["problems"]):
             name_under_parts(fleet.hosts[o["host"]], roles, ms, o["problems"])

@@ -5402,34 +5402,66 @@ def make_app(control: Control):
                                  "wrong": done["wrong"]}, status_code=400)
         return {"saved": done["saved"], "job": done["job"] or None, "error": done["error"] or None}
 
+    def quiet_warning(name, key, u):
+        """A warning this machine leaves out from now on (its setting `quiet`), for the page's Mute and for a controller:
+        written once, and gone from the pages at once (the next look says the same by itself). -> the machine's quiet
+        list. KiwiError: not a warning that can be left out, or no such machine."""
+        from .facts import QUIETABLE
+        if key not in QUIETABLE:
+            raise KiwiError("%s is not a warning that can be left out (%s)" % (key or "nothing", ", ".join(sorted(QUIETABLE))))
+        doc = formmod.Doc.parse(util.read_text(os.path.realpath(control.fleet_path)))
+        info = control.fleet_info()
+        if info is None:
+            raise KiwiError("the secret store is closed")
+        if name not in {h["name"] for h in info.get("hosts") or []}:
+            raise KiwiError("there is no machine called %s" % name)
+        now = list(doc.get(name, ("quiet",)) or [])
+        if key not in now:
+            control.save_settings(name, {("quiet",): now + [key]}, u)
+            now.append(key)
+        st = control.status() or {}
+        for h in st.get("hosts") or []:
+            if h.get("host") == name:
+                gone = [p for p in h.get("problems") or [] if p.get("key") == key and p.get("level") == "warn"]
+                h["problems"] = [p for p in h.get("problems") or [] if p not in gone]
+                h["notes"] = list(h.get("notes") or []) + ["left out on purpose: " + p["text"] for p in gone]
+                levels = {p.get("level") for p in h["problems"]}
+                h["state"] = "bad" if "bad" in levels else "warn" if "warn" in levels else "ok"
+        if st:
+            control._put(os.path.join(control.run, "status.json"), json.dumps(st))
+        return now
+
     @app.post("/hosts/{name}/quiet")
     def host_quiet(request: Request, name: str, key: str = Form(""), csrf: str = Form("")):
-        """A warning this machine leaves out from now on (its setting `quiet`): it stays as a note."""
+        """A warning this machine leaves out from now on (quiet_warning): it stays as a note."""
         u = posted(request, csrf)
         if not u:
             return login_page()
-        from .facts import QUIETABLE
-        if key not in QUIETABLE:
-            return RedirectResponse("/hosts/%s" % name, status_code=303)
         try:
-            doc = formmod.Doc.parse(util.read_text(os.path.realpath(control.fleet_path)))
-            now = list(doc.get(name, ("quiet",)) or [])
-            if key not in now:
-                control.save_settings(name, {("quiet",): now + [key]}, u)
-            # gone from the pages at once: the next look says the same by itself
-            st = control.status() or {}
-            for h in st.get("hosts") or []:
-                if h.get("host") == name:
-                    gone = [p for p in h.get("problems") or [] if p.get("key") == key and p.get("level") == "warn"]
-                    h["problems"] = [p for p in h.get("problems") or [] if p not in gone]
-                    h["notes"] = list(h.get("notes") or []) + ["left out on purpose: " + p["text"] for p in gone]
-                    levels = {p.get("level") for p in h["problems"]}
-                    h["state"] = "bad" if "bad" in levels else "warn" if "warn" in levels else "ok"
-            if st:
-                control._put(os.path.join(control.run, "status.json"), json.dumps(st))
+            quiet_warning(name, key, u)
         except KiwiError:
             pass
         return RedirectResponse("/hosts/%s" % name, status_code=303)
+
+    @app.post("/api/hosts/{name}/quiet")
+    async def api_host_quiet(request: Request, name: str):
+        """{key}: the warning a problem's Mute leaves out on this machine from now on (quiet_warning), as the page's
+        Mute; the audit log names the controller. {quiet: [...]}; 400 for a key that cannot be left out, 404 for no
+        such machine."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        try:
+            body = await request.json()
+            key = str((body or {}).get("key") or "")
+        except (ValueError, AttributeError):
+            return JSONResponse({"error": "a JSON body with key"}, status_code=400)
+        name = name.strip().lower()
+        try:
+            quiet = await run_in_threadpool(quiet_warning, name, key, who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=404 if "no machine called" in str(e) else 400)
+        return {"quiet": quiet}
 
     @app.post("/refresh")
     def refresh(request: Request, csrf: str = Form(""), back: str = Form("")):
@@ -5439,6 +5471,15 @@ def make_app(control: Control):
         # back to the page the header bar's Check now was pressed on: one of this control page's own, never elsewhere
         local = re.fullmatch(r"/(?![/\\])[^\s\\]*", back or "") and not urllib.parse.urlsplit(back).netloc
         return RedirectResponse(back if local else "/", status_code=303)
+
+    @app.post("/api/look")
+    def api_look(request: Request):
+        """The header bar's Check now for a controller (Kiwi): a look at every machine in the background, as the page's
+        /refresh; read /api/status or /api/home again for what it finds. {looking}: false while the store is closed."""
+        if not bearer(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        control.look()
+        return {"looking": bool(control.looking)}
 
     @app.post("/run")
     def run(request: Request, action: str = Form(...), host: str = Form(""), csrf: str = Form(""), at: str = Form(""),

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A machine shows its disks** (docs/design/disks.md, step 2): its Overview lists each disk it reported with its model,
+  size, connection and what it is (system, data disk, empty, has data); USB sticks are left out. Using an empty disk for
+  data comes next.
 - **Codes shown once reach Kiwi apart** (Kiwi's question, 12 Dec 2026): an answer with an invite code, a reset link, an
   enrolment code, a controller invite, a phone's QR link or a device's VPN configuration carries it as `shown_once`
   ([{title, text, code, qr, note}]) beside the place, never inside it, so Kiwi shows it in its own dialog and keeps it

@@ -129,8 +129,8 @@ The designs and the order to build in are in
    image with the container images inside. More hosting providers (cloud-init,
    Hetzner first), IPv6 end to end, NFSv4 with kernel TLS. `probe`,
    `build --boot`, `images.lock`, `migrate`, `master.exit`.
-   Data kept across a reinstall on one disk (design/data-partition.md; four
-   questions wait for the owner). Backups of desktops and the phone, Kiwi
+   Data disks picked from what a machine reports, the apps' data on them
+   (design/disks.md, decided 12 Dec 2026). Backups of desktops and the phone, Kiwi
    Agent (the app on a desktop), Windows. Mastodon, Matrix and email modules
    (the owner: not yet).
 

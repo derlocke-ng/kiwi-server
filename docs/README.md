@@ -52,7 +52,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | [Rotating the CA and the WireGuard keys](design/rotate-ca-vpn.md) | the network's CA and a master's WireGuard key replaced without cutting anyone off (designed, a first version tried) |
 | [Names are asked, not copied](design/names.md) | one zone of the network's names, made on the control node and answered by the masters and each site's gateway (designed, not built) |
 | [A network without a master](design/no-master.md) | one machine at home first, a master later |
-| [Keeping data across a reinstall](design/data-partition.md) | one-disk machines: a kept, encrypted data partition (not built; questions open) |
+| [Data disks](design/disks.md) | data disks picked from what a machine reports, no RAID, the apps' data on them (decided, not built) |
 | [Controllers](design/controllers.md) | several controllers managing one network: join, sync, rotation |
 | [Local first](design/local-first.md) | the LAN cache, network installs |
 | [A standby master](design/standby.md) | the same master on a second machine, which takes over when the first is gone |

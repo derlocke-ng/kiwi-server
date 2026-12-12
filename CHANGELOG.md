@@ -10,6 +10,11 @@
   before they take the old ones' place (`kiwi_sync`, `kiwi_put`). XFS, CoreOS's root, keeps a rename made before the
   data.
 
+- `POST /api/look`: Kiwi's *Check now*, a look at every machine as the page's header bar starts it.
+
+- Recovery, *A controller was lost or stolen*: says what the lost controller still reaches of the backups (the
+  recovery audit, 9 Dec 2026, G9). Rotated service secrets give the backup servers new passwords; an offsite copy's
+  login only its host changes, so the case names each backup server with an offsite copy and links its settings.
 - `POST /api/hosts/{name}/quiet` (`{key}`): Kiwi's *Mute* on a warning, the same as the page's, from one function
   (`quiet_warning`); 400 for a key that cannot be left out, 404 for no such machine.
 - **A rebuilt machine that had backups waits for them** (the recovery audit, 9 Dec 2026, G2): the network remembers

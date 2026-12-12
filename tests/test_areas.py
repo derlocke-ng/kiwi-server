@@ -44,7 +44,10 @@ class AreasTest(unittest.TestCase):
     def test_the_plus_and_a_machines_menu_are_one_list_for_page_and_app(self):
         """The + in the corner and a machine's ⋮ (the owner, 8 Dec 2026): one list each, read by the page and the app;
         every entry a name with one line, each with its drawing in the + menu."""
-        self.assertEqual([k for k, *_ in areas.ADD], ["device", "machine", "app", "account", "link", "controller"])
+        # (docs/design/look.md, 12 Dec 2026: the + asks what it is first, so its entries are the kinds themselves)
+        self.assertEqual([k for k, *_ in areas.ADD], ["phone", "pc", "node", "board", "master", "router", "app", "account",
+                                                      "link", "controller"])
+        self.assertEqual(sorted(set(areas.ADD_SECTION.values())), [1, 2])     # (the rest: the third section)
         for key, name, line, picture in areas.ADD:
             self.assertTrue(name[0].isupper() and line and not line.endswith("."), key)
             self.assertIn(picture, areas.ICONS, key)

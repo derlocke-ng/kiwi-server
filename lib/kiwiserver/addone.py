@@ -24,16 +24,14 @@ import urllib.parse
 import zlib
 
 KINDS = (
-    ("phone", "Smartphone", "Its VPN; with the Kiwi app it may be a controller too. One QR code."),
-    ("pc", "PC or laptop", "A desktop with Kiwi Agent, a managed desktop, or only its VPN (a device)."),
+    ("phone", "Smartphone", "VPN, or a controller"),
+    ("pc", "PC or laptop", "Desktop or VPN only"),
 )
 
 PC_WAYS = (
-    ("desktop", "Desktop", "Kiwi Agent on it keeps its VPN, the network's CA, its disk and its OS updates. "
-                           "Its person is its admin."),
-    ("managed", "Managed desktop", "Kiwi Agent on it, and its people log in with the network's accounts and are no "
-                                   "admins on it."),
-    ("vpn", "Only its VPN", "Its WireGuard config and nothing else (a device): for the WireGuard app or NetworkManager."),
+    ("desktop", "Desktop", "Kiwi Agent; its person is admin"),
+    ("managed", "Managed desktop", "Kiwi Agent; logins from Accounts"),
+    ("vpn", "VPN only", "A WireGuard config"),
 )
 
 # what each step asks

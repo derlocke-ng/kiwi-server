@@ -20,12 +20,19 @@ NAV = (("/", "Home", "home", ""), ("/machines", "Machines", "server", ""), ("/se
 # what the + in the corner adds (the owner, 8 Dec 2026: "maybe use a nice popup menu and then ppl can choose what to
 # add"): one popup menu on the control page and in Kiwi Server, in this order and these words, each entry opening the
 # flow that was there already: (key, name, one line, picture)
-ADD = (("device", "Smartphone or PC", "Its VPN, a desktop, or a controller", "phone"),
-       ("machine", "Machine", "A server, a board or a router", "server"),
-       ("app", "App", "Something that runs on a machine", "grid"),
-       ("account", "Account", "A person's login for the apps", "people"),
-       ("link", "Linked network", "Another Kiwi network, linked to this one", "link"),
-       ("controller", "Controller", "A computer or phone that manages this network", "screen"))
+ADD = (("phone", "Smartphone", "VPN, or a controller", "phone"),
+       ("pc", "PC or laptop", "Desktop or VPN only", "screen"),
+       ("node", "Node", "Server at a site", "server"),
+       ("board", "Board", "Odroid, Rock Pi …", "server"),
+       ("master", "Master", "Rented server", "server"),
+       ("router", "Router", "OpenWrt", "link"),
+       ("app", "App", "On a machine", "grid"),
+       ("account", "Account", "A person's login", "people"),
+       ("link", "Linked network", "Another Kiwi network", "link"),
+       ("controller", "Controller", "Manages this network", "screen"))
+# (docs/design/look.md, 12 Dec 2026: the + asks what it is first, so its entries are the kinds themselves, each to its
+# next step; a line between what a person has, the network's machines, and the rest)
+ADD_SECTION = {"phone": 1, "pc": 1, "node": 2, "board": 2, "master": 2, "router": 2}
 # a button that starts one of them says it by the entry's name (the UX review of 8 Dec 2026: the same thing was added
 # under three names); Add desktop… is the same flow at its desktop step (the word list: desktop, button Add desktop)
 ADD_LABELS = {"device": "Add smartphone or PC…", "desktop": "Add desktop…", "machine": "Add machine…", "controller": "Add controller…"}
@@ -42,7 +49,7 @@ ADD_APP = "To which machine?"           # the App entry's own list: the machines
 MACHINE_MENU = (("reboot", "Reboot…", "Gone for a few minutes, then back by itself", 1),
                 ("poweroff", "Power off…", "It stays off until someone powers it on", 1),
                 ("apply", "Apply again…", "Sets it up again the way the settings say", 2),
-                ("mtu", "Measure the MTU", "How big a packet gets through its VPN tunnel. Changes nothing", 2),
+                ("mtu", "Measure the MTU", "Packet size through its tunnel. Changes nothing", 2),
                 ("netboot", "Reinstall over the network…", "Its disk is wiped at its next network boot", 4),
                 ("rebuild", "Rebuild…", "For a machine that is lost or was replaced", 4),
                 ("remove", "Remove…", "It leaves the network for good", 4))

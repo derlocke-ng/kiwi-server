@@ -1356,7 +1356,7 @@ def cmd_init(args):
         util.say("wrote %s%s" % (dest, "".join(", %s" % os.path.relpath(p, fleet_dir) for p in made)))
         if not args.no_store and answers.get("store", True):
             st = store.Store.for_fleet(dest)
-            recovery, saved = st.init(combined=answers.get("store_keys") == "combined")
+            recovery, saved = st.init(combined=answers.get("store_keys", setupmod.store_keys_default()) == "combined")
             util.say("the secret store is made (%s) and open while you work" % store.FILE)
             if not saved:
                 util.warn("no keyring took the controller key: opening the secret store will ask for the recovery key below")
@@ -3939,7 +3939,9 @@ def secrets_store(args):
     if args.action == "forget":
         return secrets_forget(args.fleet, st, args.host, args.setting)
     if args.action == "init":
-        recovery, saved = st.init(combined=bool(getattr(args, "combined_keys", False)))
+        # (hybrid unless asked for classic, where age makes them: the owner, 12 Dec 2026)
+        recovery, saved = st.init(combined=bool(getattr(args, "combined_keys", False))
+                                  or (not getattr(args, "classic_keys", False) and store.pq_possible()))
         util.say("secrets/ is now %s, and open in memory" % store.FILE)
         if not saved:
             util.warn("no keyring took the controller key: opening will ask for the recovery key below")
@@ -4689,7 +4691,7 @@ def cmd_apply(args):
                 away.append(h.name)
                 util.warn("%s is unreachable: skipped, nothing changed there (%s)" % (h.name, str(e).splitlines()[-1][:120]))
                 continue
-            master = h.role in roles and roles[h.role].node_type == "master"
+            names, master = carefulmod.to_ask(r, roles, h)        # (a standby master: its containers only)
             silent = []
             if master:
                 # the sites that do not answer through it before its apply (a machine that is off) do
@@ -4699,7 +4701,6 @@ def cmd_apply(args):
             one(h, "")
             if h.name in failed:
                 raise KiwiError("%s failed: stopped here. Not touched: %s" % (h.name, left))
-            names = carefulmod.names_of(r, h)
             bad = carefulmod.answers(h, remote.reach(h), names)
             through = ""
             if not bad and master:
@@ -9200,9 +9201,10 @@ def build_parser():
                    help="open, close: the secret store (old names: unlock, lock); rekey: to hybrid keys (old name: move-pq)")
     s.add_argument("fleet", metavar="network")
     s.add_argument("--hybrid-keys", "--combined-keys", dest="combined_keys", action="store_true",
-                   help="init: the secret store with hybrid keys, classical and post-quantum combined (X25519 with ML-KEM-768; "
-                        "every controller that opens it needs age 1.3 or later). Without it: classic (X25519). "
-                        "--combined-keys is its old name")
+                   help="init: hybrid keys, classical and post-quantum combined (X25519 with ML-KEM-768), the default where "
+                        "age is 1.3 or later; --combined-keys is its old name")
+    s.add_argument("--classic-keys", dest="classic_keys", action="store_true",
+                   help="init: classic keys (X25519) only, for controllers with an older age")
     s.add_argument("--hybrid", action="store_true", help="rekey: to hybrid keys (the only kind it rekeys to)")
     s.add_argument("host", nargs="?", metavar="machine"); s.add_argument("setting", nargs="?", help="e.g. vpn-server.wg_password, or wg_password")
     s.add_argument("--for", default=None, metavar="TIME", help="open: close again after this long unused (default: autolock's idle, 30m; 0: stay open)")

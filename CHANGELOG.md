@@ -1,12 +1,10 @@
 # Changelog
 
-## Unreleased
+## 2.344.0 — short words everywhere, hybrid keys by default, a master without wg-easy, an update that goes through
 
 - **Update network no longer stops at a standby master** (kiwi2, 13 Dec 2026: the update failed at crumble-b, and
   crumble and damson were never updated): a careful update asked the standby for its master's sites (pihole, wg),
   which only the active master answers. A standby master is now asked for its containers' health only.
-
-## Unreleased
 
 - **Update network in sight** (the owner, 12 Dec 2026, on his phone: "where can I click update?"): Machines keeps
   *Update network…* as a button at every width (it went into the ⋮ under 760 px), and Home's Shortcuts start with
@@ -25,8 +23,6 @@
   classic and post-quantum keys combined (X25519 with ML-KEM-768) wherever age makes them (1.3 or later); classic stays
   an option (`store_keys: classic`, `secrets init --classic-keys`). The first-run form offers Hybrid first; a first run
   over the API without `store_keys` follows the kind of the controller key it is sent. Kiwi already makes hybrid keys.
-
-## Unreleased
 
 - **The VPN server without wg-easy, per master** (docs/design/wireguard-plain.md; the owner, 12 Dec 2026): with
   vpn-server's `wg_easy` off (kiwi-modules 0.166.0) a master runs plain WireGuard. Its peers are the network's data

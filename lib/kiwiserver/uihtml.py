@@ -241,7 +241,7 @@ def spark(bars):
     out = []
     for b in bars:
         pct = b.get("pct")
-        level = "none" if pct is None else "up" if pct >= 99.9 else "dip" if pct >= 99 else "part" if pct >= 90 else "down"
+        level = ui.bar_level(pct)
         out.append('<span class="%s" style="height:%d%%" title="%s: %s"></span>' % (
             level, 100 if pct is None or pct >= 99.9 else max(pct, 25), esc(b.get("day") or ""),
             "not checked" if pct is None else "%.1f %% available" % pct))

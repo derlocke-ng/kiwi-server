@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Kiwi draws Home, Services and the Machines table as the page does at phone width** (the owner, 12 Dec 2026):
+  `GET /api/home` and `GET /api/services` give those places as data in the page's words, from the same functions
+  (`ui.home_json`, `ui.services_json`); `GET /api/machine-table` adds each machine's second line and last backup, each
+  desktop's kind and state words, and `add`. Home's `map` is the network map's layout at phone width.
+
 - **A CoreOS machine bound to a Tang server after its install opens by itself at boot** (found by the lab's power
   cut, 9 Dec 2026): the network in its initramfs came only with an install that had the binding, so it waited for its
   LUKS password at every boot. Binding it now adds the same kargs (`rd.neednet=1`, its fixed address), written at

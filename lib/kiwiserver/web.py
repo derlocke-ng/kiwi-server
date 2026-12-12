@@ -2541,18 +2541,14 @@ def stats(machines, devices):
     return out
 
 
-def picture(machines, devices=0, per_row=4, linked=()):
-    """The network as a family tree (SVG; the app draws the same, both from picture.layout): the
-    masters on top, this network's with its standbys and the networks linked to it, the machines
-    under it in a zone per site, a dotted line from each linked network to what it may reach here.
-    Pointing at a machine or a linked network shows its lines and dims the rest. `per_row=1` is
-    the narrow one for a phone: a list with a branch to each machine."""
+def picture_layout(machines, devices=0, per_row=4, linked=()):
+    """The network map's layout (picture.layout: boxes, lines, zones), as the page draws it (picture) and Kiwi reads it
+    (/api/home's map): (layout, linked networks) or (None, []) without a master and another machine."""
     from . import picture as picmod
     masters = [m for m in machines if m["role"] == "master" and not m.get("standby_of")]
     rest = [m for m in machines if m["role"] and m["role"] != "master"]
     if not masters or not rest:
-        return ""
-    esc = markupsafe.escape
+        return None, []
     master = masters[0]
     cap = lambda m: ", ".join(tags(m["modules"])[:2]) or ("master" if m["role"] == "master" else "node")   # noqa: E731
     mcap = "master" + (" · %d %s on its VPN" % (devices, "device" if devices == 1 else "devices") if devices else "")
@@ -2567,8 +2563,20 @@ def picture(machines, devices=0, per_row=4, linked=()):
     others = [m for m in masters[1:]] + rest
     rows = [dict(name=m["name"], state=m["state"], cap=cap(m), site=m.get("site") or "home", up=m["state"] in ("ok", "warn", "bad"))
             for m in others]
-    lay = picmod.layout(dict(name=master["name"], state=master["state"], cap=mcap), rows, standbys, nets,
-                        width=340 if per_row == 1 else picmod.fit_width(rows, nets), narrow=per_row == 1)
+    return picmod.layout(dict(name=master["name"], state=master["state"], cap=mcap), rows, standbys, nets,
+                         width=340 if per_row == 1 else picmod.fit_width(rows, nets), narrow=per_row == 1), nets
+
+
+def picture(machines, devices=0, per_row=4, linked=()):
+    """The network as a family tree (SVG; the app draws the same, both from picture.layout): the
+    masters on top, this network's with its standbys and the networks linked to it, the machines
+    under it in a zone per site, a dotted line from each linked network to what it may reach here.
+    Pointing at a machine or a linked network shows its lines and dims the rest. `per_row=1` is
+    the narrow one for a phone: a list with a branch to each machine."""
+    lay, nets = picture_layout(machines, devices, per_row, linked)
+    if lay is None:
+        return ""
+    esc = markupsafe.escape
     allhosts = " ".join(b["name"] for b in lay["boxes"] if b["kind"] != "linked")
     allnets = " ".join(n["name"] for n in nets)
     shares = {n["name"]: n["reach"] for n in nets}
@@ -5964,10 +5972,51 @@ def make_app(control: Control):
     @app.get("/api/machine-table")
     def api_machines_table(request: Request, q: str = ""):
         """The Machines table as the page shows it (/api/v1/machine-table?q=…): its counts, and the machines
-        and desktops by site, filtered by `q` as the page's filter (machtable.table_json). Only reads."""
+        and desktops by site, filtered by `q` as the page's filter (machtable.table_json); per machine its second
+        line (`tags`) and last backup, per desktop its kind and state words, as the page's rows (ui.machine_table_more);
+        `add`: the page offers Add machine (action add:machine). Only reads."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
-        return machtable.table_json(machines_table(q)[2])
+        out = machtable.table_json(machines_table(q)[2])
+        net = page_net()[0]
+        try:
+            rows = control.clients()
+        except (KiwiError, OSError, ValueError):
+            rows = []
+        net["desktops"] = machtable.desktops({r["name"]: {"kind": r.get("kind")} for r in rows}, {r["name"]: r for r in rows})
+        net["titles"] = module_titles()
+        more = uimod.machine_table_more(net, q)
+        for g in out["groups"]:
+            for m in g["machines"]:
+                m.update(more["machines"].get(m["name"]) or {"tags": [], "backup": {"text": "–", "level": "plain"}})
+            for d in g["desktops"]:
+                d.update(more["desktops"].get(d["name"]) or {})
+        out["add"] = True
+        return out
+
+    @app.get("/api/home")
+    def api_home(request: Request):
+        """Home as the page shows it, as data for Kiwi (ui.home_json): its first line, tiles, masters, services down,
+        problems, Network card, shortcuts, and the phone-width network map's layout (`map`: picture.layout's
+        {w, h, boxes, lines, zones}, each box with `to`, or null). Only reads, as /api/status."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        net, ms, _st, info = page_net()
+        lay, _nets = picture_layout(ms, net.get("device_count") or 0, 1, (info or {}).get("linked"))
+        if lay is not None:
+            for b in lay["boxes"]:
+                b["to"] = "/federation" if b["kind"] in ("linked", "partner") else "/hosts/%s" % b["name"]
+        return uimod.home_json(net, lay)
+
+    @app.get("/api/services")
+    def api_services(request: Request):
+        """Services as the page shows them, as data for Kiwi (ui.services_json): tiles, each machine's services with
+        what the control node knows of them, the note at the foot. Only reads, as /api/status."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        net = page_net()[0]
+        net["health"], net["onion"] = services_known(net), onion_or_none() or {}
+        return uimod.services_json(net, time.time())
 
     # ---- devices ------------------------------------------------------------------------
     def devices_page(request, **kw):

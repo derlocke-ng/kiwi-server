@@ -321,12 +321,12 @@ def home(net):
     if net.get("device_count") is not None:
         tiles.append({"value": str(net["device_count"]), "label": "devices on your VPN", "go": "/devices", "tip": "Devices"})
     tiles.append({"value": store[0], "label": store[1], "level": store[2], "go": None, "tip": ""})
-    parts = [summary(net, n), {"kind": "tiles", "tiles": tiles, "most": len(tiles)}]
+    parts = [dict(summary(net, n), key="summary"), {"kind": "tiles", "tiles": tiles, "most": len(tiles)}]
     two, carries = machtable.masters_now(machtable.masters_in_use(net.get("info") or {}), [] if locked else ms)
     if two:
         parts.append(group("Masters", [row(x["name"], x.get("mesh") or "", pills=[(x["words"], x["level"] if x["level"] in ("ok", "warn", "bad") else "dim")],
                                            go="/hosts/%s" % x["name"]) for x in two],
-                           desc=(carries + ".") if carries else "",
+                           desc=(carries + ".") if carries else "", key="masters",
                            info="Each master has a VPN subnet of its own. Every machine and device has a VPN address on "
                                 "both: when one master is unreachable, the other carries the network."))
     if (net.get("store") or {}).get("kind") == "plain":
@@ -345,7 +345,8 @@ def home(net):
         now = time.time()
         parts.append(group("Services down", [row(x.get("label") or x.get("site") or "", "It does not answer at %s%s." % (
             x.get("site") or "", ", for %s" % short(now - x["since"]) if x.get("since") else ""), dot="bad", lines=2,
-            buttons=[button("Open %s" % x["host"], "/hosts/%s" % x["host"])]) for x in silent],
+            buttons=[button("Open %s" % x["host"], "/hosts/%s" % x["host"])], machine=x["host"],
+            url="https://%s" % x["site"] if x.get("site") else "") for x in silent], key="down",
             info="Its machine answers and may say that everything runs: the service itself was asked for a page and gave none. "
                  "Apply again on the machine's page sets it up again; its Logs are under Details there."))
     # what waits on the control node (a machine gone, changes to apply, a newer release): its own list
@@ -357,7 +358,7 @@ def home(net):
                                         for e in net["emergencies"]],
                            desc="Notified on every channel that is set, and again every 15 minutes until someone acknowledges it"))
     if n["attention"]:
-        parts.append(group("Problems", problem_rows(n["attention"], True)))
+        parts.append(group("Problems", problem_rows(n["attention"], True), key="problems"))
     parts.append({"kind": "slot", "name": "next"})          # Getting started / What next: each side's own guide
     parts.append({"kind": "slot", "name": "picture", "title": "Network map",
                   "desc": "Every machine holds a link to the master. A green line: the machine answers; a grey, broken one: "
@@ -379,9 +380,9 @@ def home(net):
         if peers:
             rows.append(row("Tunnels", value="%d of %d connected" % (peers["recent"], peers["total"])))
     if rows:
-        parts.append(group("Network", rows))
+        parts.append(group("Network", rows, key="network"))
     alone = not any(m["role"] == "master" for m in ms)
-    parts.append(group("Shortcuts", [
+    parts.append(group("Shortcuts", key="shortcuts", rows=[
         row("Machines", "The state of each, add one, update the network", go="/machines"),
         row("Services", "Open what runs on them, with its logins", go="/services"),
         row("Add smartphone or PC", "Without a master: your services at home" if alone else
@@ -780,29 +781,19 @@ def services(net, now=None):
     return {"key": "services", "title": "Services", "sub": "", "parts": parts}
 
 
-def service_rows(m, known, onion, n=None, domain=".home", now=None):
-    """One machine's services, each a row that opens it (what is known of it, its settings, admin page and logins under
-    ⋮), its onion address under it, and its Logins: Services and the machine's Services tab."""
-    now, n = now or time.time(), n if n is not None else {"up": 0, "down": 0, "public": 0, "tor": 0}
+def service_items(m, known, onion, domain=".home", now=None):
+    """One machine's services as data, once for its rows (service_rows) and for Kiwi (services_json): each with what is
+    known of it, where it is open (the Internet, Tor) and what its ⋮ offers."""
+    now = now or time.time()
     sites, logins = m.get("sites") or {}, m.get("logins") or []
     with_login = {(x.get("address") or "").split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0] for x in logins}
     checks = {o.get("address"): o for o in (m["facts"].get("onion") or [])}
-    rows = []
+    out = []
     for site, label in sites.items():
         label = label or health.label(site)
         first, module = site.split(".", 1)[0], health.module_of(site)
         h = (known or {}).get(site) or {}
         tor = onion.get("%s.%s" % (first, m["name"]))
-        pills = []
-        if known is not None:
-            pills.append(("Down", "bad") if h.get("down") else ("Up", "ok") if h.get("asked") else ("Pending", "dim"))
-            n["down" if h.get("down") else "up"] += 1 if h.get("asked") else 0
-        if not site.endswith(domain):
-            pills.append(("Internet", "warn"))
-            n["public"] += 1
-        if tor:
-            pills.append(("Tor", "dim"))
-            n["tor"] += 1
         menu = []
         if module:
             menu.append({"label": "Settings", "line": "What kiwi-server sets: web addresses, registration, sizes, switches",
@@ -813,22 +804,134 @@ def service_rows(m, known, onion, n=None, domain=".home", now=None):
         if site in with_login:
             menu.append({"label": "Logins…", "line": "What to type when it asks you to log in", "do": "logins:%s" % m["name"]})
         uptime = h.get("uptime")
-        rows.append(row(label, site + (" · for %s" % short(now - h["since"]) if h.get("since") and h.get("asked") else ""),
-                        go="https://" + site, link=True, pills=pills, spark=h.get("bars"), gap=True,
-                        value=("%s %%" % ("%.2f" % uptime if uptime < 100 else "100")) if uptime is not None else None,
-                        tip="%s: %s ms" % (label, h["ms"]) if h.get("ms") is not None else "", menu=menu))
+        x = {"site": site, "label": label, "watched": known is not None, "asked": bool(h.get("asked")), "down": bool(h.get("down")),
+             "public": not site.endswith(domain), "since": "for %s" % short(now - h["since"]) if h.get("since") and h.get("asked") else "",
+             "uptime": ("%s %%" % ("%.2f" % uptime if uptime < 100 else "100")) if uptime is not None else None,
+             "ms": h.get("ms"), "bars": h.get("bars"), "menu": menu, "onion": None}
         if tor:
-            address = "http://" + tor["address"]
-            who = "only " + ", ".join(tor["clients"]) if tor.get("clients") else "anyone with the address"
             check = checks.get(tor["address"])
-            rows.append(row("%s as an onion service (Tor Browser, %s)" % (label, who), address, copy=True, gap=True,
-                            pills=[("answers" if check["ok"] else "no answer", "dim" if check["ok"] else "bad")] if check else [],
-                            buttons=[dict(button("Copy the address", "copy:" + address, "flat", icon="edit-copy-symbolic"),
+            who = "only " + ", ".join(tor["clients"]) if tor.get("clients") else "anyone with the address"
+            x["onion"] = {"text": "%s as an onion service (Tor Browser, %s)" % (label, who), "address": "http://" + tor["address"],
+                          "answers": check["ok"] if check else None}
+        out.append(x)
+    return out
+
+
+def service_rows(m, known, onion, n=None, domain=".home", now=None):
+    """One machine's services, each a row that opens it (what is known of it, its settings, admin page and logins under
+    ⋮), its onion address under it, and its Logins: Services and the machine's Services tab."""
+    n = n if n is not None else {"up": 0, "down": 0, "public": 0, "tor": 0}
+    rows = []
+    for x in service_items(m, known, onion, domain, now):
+        pills = []
+        if x["watched"]:
+            pills.append(("Down", "bad") if x["down"] else ("Up", "ok") if x["asked"] else ("Pending", "dim"))
+            n["down" if x["down"] else "up"] += 1 if x["asked"] else 0
+        if x["public"]:
+            pills.append(("Internet", "warn"))
+            n["public"] += 1
+        if x["onion"]:
+            pills.append(("Tor", "dim"))
+            n["tor"] += 1
+        rows.append(row(x["label"], x["site"] + (" · " + x["since"] if x["since"] else ""),
+                        go="https://" + x["site"], link=True, pills=pills, spark=x["bars"], gap=True, value=x["uptime"],
+                        tip="%s: %s ms" % (x["label"], x["ms"]) if x["ms"] is not None else "", menu=x["menu"]))
+        o = x["onion"]
+        if o:
+            rows.append(row(o["text"], o["address"], copy=True, gap=True,
+                            pills=[("answers" if o["answers"] else "no answer", "dim" if o["answers"] else "bad")]
+                            if o["answers"] is not None else [],
+                            buttons=[dict(button("Copy the address", "copy:" + o["address"], "flat", icon="edit-copy-symbolic"),
                                           only_icon=True)]))
-    if logins:
+    if m.get("logins"):
         rows.append(go_row("Logins", "What to type when a service asks you to log in", "Logins…", "logins:%s" % m["name"],
                            "suggested"))
     return rows
+
+
+def bar_level(pct):
+    """A day's bar on Services, as every side colours it: none, up, dip, part or down."""
+    return "none" if pct is None else "up" if pct >= 99.9 else "dip" if pct >= 99 else "part" if pct >= 90 else "down"
+
+
+# ---- the places as data, for Kiwi (the phone app draws them in its own widgets) ----
+def home_json(net, picture=None):
+    """Home as data (GET /api/home), from the place the page draws (home()), top to bottom in its words: the first
+    line, the tiles, the masters (two in use), the services down, the problems, the Network card, the shortcuts, and
+    the network map's layout (`picture`: picture.layout's boxes, lines and zones, or None). The restored banner, the
+    setup steps and incidents are /api/machines', /api/steps' and /api/status'."""
+    place = home(net)
+    parts = place["parts"]
+    by = {x.get("key"): x for x in parts if x.get("key")}
+    first = by["summary"]["rows"][0]
+    tiles = next(x for x in parts if x.get("kind") == "tiles")["tiles"]
+    rows = lambda key: (by.get(key) or {}).get("rows") or []        # noqa: E731
+    problems = []
+    for host, p in numbers(net["machines"])["attention"]:
+        problems.append({"machine": host, "level": p.get("level") or "warn", "key": p.get("key") or "",
+                         "text": in_plain_words(p.get("text") or "", "page"), "hint": p.get("hint") or "",
+                         "target": p.get("target") or "", "actions": p.get("actions") or [],
+                         "buttons": [{k: b[k] for k in ("label", "do", "ask")} for b in problem_actions(host, p)]})
+    return {"sub": place["sub"],
+            "banner": {"text": first["title"], "level": first["mark"][1]},
+            "tiles": [{"value": t["value"], "words": t["label"], "level": t.get("level") or "plain", "to": t.get("go"),
+                       "tip": t.get("tip") or ""} for t in tiles],
+            "masters": [{"name": r["title"], "text": r["sub"], "words": r["pills"][0][0], "level": r["pills"][0][1]}
+                        for r in rows("masters")],
+            "carries": (by.get("masters") or {}).get("desc") or "",
+            "down": [{"title": r["title"], "text": r["sub"], "machine": r["machine"], "url": r["url"]} for r in rows("down")],
+            "problems": problems,
+            "facts": [{"label": r["title"], "value": r["value"]} for r in rows("network")],
+            "shortcuts": [{"to": r["go"], "title": r["title"], "text": r["sub"]} for r in rows("shortcuts")],
+            "map": picture}
+
+
+def services_json(net, now=None):
+    """Services as data (GET /api/services), from what the page draws (services(), service_items()): its tiles, each
+    machine's services, the note at its foot. A service's `up` is None while the control node does not watch it yet
+    (the page's Pending); `bars` are its 90 days, each with the level the page colours it."""
+    now = now or time.time()
+    place = services(net, now)
+    domain = "." + str((net.get("info") or {}).get("domain") or "home")
+    known, onion = net.get("health"), net.get("onion") or {}
+    groups = []
+    for m in net["machines"]:
+        if m["phase"] in machtable.FRESH or m["standby_of"]:
+            continue
+        items = service_items(m, known, onion, domain, now)
+        if not items and not m.get("logins"):
+            continue
+        groups.append({"machine": m["name"], "kind": machtable.kind(m["role"], m["standby_of"]), "hostname": m["hostname"] or "",
+                       "logins": bool(m.get("logins")),
+                       "services": [{"title": x["label"], "address": x["site"], "url": "https://" + x["site"], "since": x["since"],
+                                     "up": (not x["down"]) if x["watched"] and x["asked"] else None, "asked": x["asked"],
+                                     "uptime": x["uptime"], "ms": x["ms"], "public": x["public"], "tor": bool(x["onion"]),
+                                     "onion": x["onion"],
+                                     "bars": [dict(b, level=bar_level(b.get("pct"))) for b in x["bars"] or []],
+                                     "menu": [{"label": e["label"], "line": e["line"], "to": e["do"]} for e in x["menu"]]}
+                                    for x in items]})
+    tiles = next((x["tiles"] for x in place["parts"] if x.get("kind") == "tiles"), [])
+    foot = next((x for x in place["parts"] if x.get("kind") == "note"), None)
+    empty = next((x for x in place["parts"] if x.get("kind") == "status"), None)
+    return {"tiles": [{"value": t["value"], "words": t["label"], "level": t.get("level") or "plain"} for t in tiles],
+            "groups": groups,
+            "foot": {"text": foot["text"], "links": [{"label": a, "to": b} for a, b in foot.get("links") or []]} if foot else None,
+            "empty": {"title": empty["title"], "text": empty["desc"]} if empty else None}
+
+
+def machine_table_more(net, q=""):
+    """What the page's Machines table shows beyond machtable.table_json, from its own rows (machines()): per machine
+    its second line (`tags`) and its last backup ({text, level}), per desktop its kind, its state's words and level.
+    {"machines": {name: {...}}, "desktops": {name: {...}}} for /api/machine-table."""
+    table = next(x for x in machines(net, q)["parts"] if x.get("kind") == "table")
+    out = {"machines": {}, "desktops": {}}
+    for g in table["groups"]:
+        for r in g["rows"]:
+            if r.get("desk"):
+                out["desktops"][r["name"]] = {"kind": r["sub"], "words": r["state"][0], "level": r["state"][1] or "plain"}
+            else:
+                out["machines"][r["name"]] = {"tags": r["tags"], "backup": {"text": r["backup"][0], "level": r["backup"][1] or "plain"}}
+    return out
 
 
 # ---- Backups ----

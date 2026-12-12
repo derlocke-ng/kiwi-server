@@ -53,6 +53,8 @@ if mine and sys.argv[1:] == ["forget"]:
     tmp = p + ".new"
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
         json.dump(st, fh, indent=1)
+        fh.flush()
+        os.fsync(fh.fileno())           # on the disk before it takes the list's place (a power cut)
     os.replace(tmp, p)
 print("KIWI-SIGNUP %d" % len(mine))
 '''

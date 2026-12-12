@@ -5405,6 +5405,11 @@ class TestSetup(Base):
         self.assertIn("there is no app nonsense", stop("nonsense", "quince", "fig"))
         self.assertIn("trifle a master", stop("paste", "quince", "trifle"))
         self.assertIn("mango has no backup app", stop("paste", "quince", "mango"))
+        # a switchover needs no backup app on its standby, but says that nothing backs the app up there afterwards (G10)
+        sw = partmove.plan(fleet, roles, ms, "paste", "quince", "mango", standby=True)
+        self.assertNotIn("mango has no backup app", " ".join(sw["stops"]))
+        self.assertIn("mango has no backup app: after the switch nothing backs paste up until mango gets one", sw["notes"])
+        self.assertFalse(any("after the switch" in n for n in p["notes"]))
         self.assertIn("fig is not set up yet", stop("paste", "quince", "fig", applied={"quince": 1}))
         # the secrets its data was made with stay, under the new machine's name
         keys = p["pins"] or ["some_key"]             # (the pastebin has none of its own: any key shows the pin)
@@ -5726,6 +5731,20 @@ class TestSshCa(Base):
             known = fh.read()
         self.assertEqual(known.count("@cert-authority "), 1)
         self.assertIn("*.%s" % fleet.defaults["domain"], known)
+
+    def test_what_cannot_be_fetched_again_survives_a_power_cut(self):
+        """The recovery audit (9 Dec 2026, G11) and the lab's power cut (a machine agent of 0 bytes): a file written and
+        renamed a moment before the power goes comes back empty unless its bytes reached the disk first. The CA, the LUKS
+        passwords, the secret store, the move's pins and fleet file, the pieces, the sign-up list: util.settle, never a
+        bare rename."""
+        for name in ("certs", "partmove", "signup", "riseup", "pieces"):
+            text = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", name + ".py"))
+            self.assertNotIn("os.replace(", text, name)
+        luks_text = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "luks.py"))
+        self.assertIn("util.settle(next_path, key_path)", luks_text)
+        self.assertIn("os.fsync(fh.fileno())", util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "erase.py")))
+        store_text = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "store.py"))
+        self.assertIn('util.settle(path + ".new", path)', store_text)
 
     def test_the_host_certificate_travels_in_a_machines_pieces(self):
         """docs/design/engine.md, "The steps that needed SSH": the report says the host key (facts' sshhostkey), the

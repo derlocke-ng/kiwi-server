@@ -203,6 +203,11 @@ def plan(fleet, roles, ms, part, src_name, dst_name, applied=None, render=None, 
     out["closes"] = closes
     if not backup:
         notes.append("%s keeps no data of its own to carry: only its settings and secrets move" % part)
+    elif standby and "backup" not in _listed(dst):
+        # a switchover needs no backup app to carry the data (the replica does), but afterwards nothing backs the app
+        # up on a machine without one (the recovery audit, 9 Dec 2026, G10)
+        notes.append("%s has no backup app: after the switch nothing backs %s up until %s gets one"
+                     % (dst_name, part, dst_name))
     if gone and backup:
         notes.append("%s's data is as %s's newest backup has it: what came after that backup is lost "
                      "(kiwi-server backups %s %s lists them)" % (part, src_name, fleet.path, src_name))
@@ -263,7 +268,7 @@ def _write_pins(fleet, pins):
     tmp = path + ".new"
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
         fh.write(json.dumps(pins, indent=1, sort_keys=True) + "\n")
-    os.replace(tmp, path)
+    util.settle(tmp, path)
 
 
 def pin_secrets(fleet, part, src, dst, keys):
@@ -345,4 +350,4 @@ def write_fleet(fleet, data):
     tmp = fleet.path + ".new"
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
         fh.write(head + text)
-    os.replace(tmp, fleet.path)
+    util.settle(tmp, fleet.path)

@@ -6171,6 +6171,20 @@ def make_app(control: Control):
         out["add"] = True
         return out
 
+    @app.get("/api/areas")
+    def api_areas(request: Request):
+        """The menus as data (areas.py), for Kiwi to draw its More, its + and a machine's ⋮ from the node it talks to: a new
+        area reaches the phone without a release of Kiwi. nav: areas.NAV in its order (Home, Machines, Services first);
+        add: the + menu's kinds with their section; machine_menu: a machine's ⋮."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        return JSONResponse({
+            "nav": [{"to": to, "title": title, "icon": pic, "group": group} for to, title, pic, group in areasmod.NAV],
+            "add": [{"key": k, "title": t, "line": ln, "icon": pic, "section": getattr(areasmod, "ADD_SECTION", {}).get(k, 3)}
+                    for k, t, ln, pic in areasmod.ADD],
+            "machine_menu": [{"key": k, "label": n, "line": ln, "section": sec} for k, n, ln, sec in areasmod.MACHINE_MENU]},
+            headers={"Cache-Control": "no-store"})
+
     @app.get("/api/home")
     def api_home(request: Request):
         """Home as the page shows it, as data for Kiwi (ui.home_json): its first line, tiles, masters, services down,

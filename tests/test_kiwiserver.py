@@ -17178,6 +17178,12 @@ class TestWeb(WebBase):
             self.assertEqual(call("/api/act", {"do": "run:apply:a"})[1], {"post": "/run", "fields": {"action": "apply", "host": "a"}})
             self.assertEqual(call("/api/act", {"do": "/services"})[1], {"href": "/services"})
             self.assertEqual(call("/api/act", {"do": "nothing-like-it:x"})[0], 404)
+            # the menus as data: a new area reaches Kiwi without its release
+            got = call("/api/areas")[1]
+            self.assertEqual([a["title"] for a in got["nav"]][:3], ["Home", "Machines", "Services"])
+            self.assertIn({"to": "/compliance", "title": "Compliance", "icon": "shield", "group": "Safety"}, got["nav"])
+            self.assertEqual(got["machine_menu"][-1]["key"], "remove")
+            self.assertTrue(got["add"] and all({"key", "title", "line", "icon", "section"} <= set(a) for a in got["add"]))
             # a secret only on asking, shown once (Kiwi's own dialog, kept nowhere)
             with mock.patch.object(self.c, "desk_password", lambda n: "pw-of-" + n):
                 code, out, h = call("/api/hosts/a/luks-password")
@@ -17191,6 +17197,7 @@ class TestWeb(WebBase):
             self.assertEqual(saved, [("a", {("quiet",): ["disk-plain"]}, "pixel")])
         self.assertEqual(call("/api/act", {"do": "run:apply:a"}, token=None)[0], 401)
         self.assertEqual(call("/api/hosts/a/luks-password", token=None)[0], 401)
+        self.assertEqual(call("/api/areas", token=None)[0], 401)
         # (a page without a token still needs its session's form token)
         self.assertEqual(self.ask("/hosts/a/quiet", {"key": "disk-plain"})[0], 303)
         self.assertEqual(len(saved), 1)

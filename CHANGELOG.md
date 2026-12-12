@@ -8,6 +8,8 @@
   restore tests, how long logs are kept, TLS, post-quantum key exchange, admin access, second factor, erasing a person,
   documents for audits, updates …), what is open first, the rules behind its ⓘ. Facts, never a seal.
   `kiwi-server compliance NETWORK --checks` gives them as JSON (conformity.py).
+- **The menus as data:** `GET /api/areas` (a controller's token or the page's login) answers the areas in their order,
+  the + menu's kinds and a machine's ⋮, so a new area reaches Kiwi without a release of Kiwi.
 
 ## Unreleased
 

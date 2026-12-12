@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Update network no longer stops at a standby master** (kiwi2, 13 Dec 2026: the update failed at crumble-b, and
+  crumble and damson were never updated): a careful update asked the standby for its master's sites (pihole, wg),
+  which only the active master answers. A standby master is now asked for its containers' health only.
+
+## Unreleased
+
 - **Update network in sight** (the owner, 12 Dec 2026, on his phone: "where can I click update?"): Machines keeps
   *Update network…* as a button at every width (it went into the ⋮ under 760 px), and Home's Shortcuts start with
   *Update network*. look.md: an action people look for is never only in a ⋮.

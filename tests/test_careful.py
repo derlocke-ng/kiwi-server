@@ -156,3 +156,19 @@ class TestRestartInSteps(unittest.TestCase):
                                      sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0])
         # its rings answer with their advertisements before the next machine goes
         self.assertIn('curl -sf -o /dev/null --max-time 5 "http://127.0.0.1:$p/adv"', careful.RINGS_SCRIPT)
+
+
+class StandbyTest(unittest.TestCase):
+    def test_a_standby_master_is_asked_for_its_containers_only(self):
+        """kiwi2, 13 Dec 2026: Update network stopped at the standby master crumble-b, asked for crumble's pihole and wg
+        sites, which only the active master answers; crumble and damson were never updated."""
+        import types
+        roles = {"master": types.SimpleNamespace(node_type="master"), "node": types.SimpleNamespace(node_type="node")}
+        renderer = types.SimpleNamespace(scan=lambda: None, aliases=(), _names={"crumble.internal": [
+            "pihole.crumble.internal", "wg.crumble.internal"]})
+        master = types.SimpleNamespace(name="crumble", hostname="crumble.internal", domain="internal", role="master", standby_of=None)
+        standby = types.SimpleNamespace(name="crumble-b", hostname="crumble.internal", domain="internal", role="master",
+                                        standby_of="crumble")
+        self.assertEqual(careful.to_ask(renderer, roles, master), (["pihole.crumble.internal", "wg.crumble.internal"], True))
+        self.assertEqual(careful.to_ask(renderer, roles, standby), ([], False))
+

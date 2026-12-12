@@ -5,6 +5,10 @@
 - Recovery, *A controller was lost or stolen*: says what the lost controller still reaches of the backups (the
   recovery audit, 9 Dec 2026, G9). Rotated service secrets give the backup servers new passwords; an offsite copy's
   login only its host changes, so the case names each backup server with an offsite copy and links its settings.
+- **A rebuilt machine that had backups waits for them** (the recovery audit, 9 Dec 2026, G2): the network remembers
+  when a backup of a machine succeeded once (`backed_up`, from its status); its backup app gets `had_backups` (kiwi-modules
+  0.163.0) and, rebuilt while its backup servers have nothing of it yet, waits ("Rebuilt: waiting" on Backups) instead of
+  starting an empty history that the bring-back from the offsite copy would skip. A removed machine is forgotten.
 
 - **Kiwi draws Home, Services and the Machines table as the page does at phone width** (the owner, 12 Dec 2026):
   `GET /api/home` and `GET /api/services` give those places as data in the page's words, from the same functions

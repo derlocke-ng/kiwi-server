@@ -3,7 +3,7 @@
 ## Unreleased
 
 - A machine reports its disks with every status: each whole disk with its model, size, connection, the name of it
-  that stays (by-id, else by-path) and what it is (system, data disk, empty, has data, USB stick) (`facts.disks_of`;
+  that stays (by-id, else by-path) and what it is (system, data disk, empty, has data, USB stick) (`facts.disks_of`, the facts' `drives`;
   docs/design/disks.md, step 1).
 
 - **The control node's secret store opens by itself after a reboot when its own disk is encrypted** (the owner, 12 Dec

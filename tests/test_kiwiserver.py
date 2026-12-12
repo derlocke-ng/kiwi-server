@@ -9211,12 +9211,9 @@ class TestUnlock(Base):
             text = files()[cli.RING_TREE][0].decode()
             self.assertEqual(json.loads(text), {"t": 1, "pins": {"tang": [{"url": "http://192.168.2.30:7500", "thp": "A" * 43}]}})
             self.assertTrue(text.rstrip("\n").endswith('"t":1}'))               # (the agent reads the threshold last)
-            out = os.path.join(self.tmp, "pieces-out")
-            os.makedirs(out, exist_ok=True)
-            self.assertEqual(cli.ring_tree_files(f, self.roles, self.ms, h, out)[cli.RING_TREE][0].decode(), text)
+            self.assertEqual(cli.fleet_state(f)["tang_keys"], {"papaya/infra": "A" * 43})   # kept, across restarts
             write(os.path.join(reports, "papaya.txt"), "now=2\n")                # its Tang server is down a while
-            self.assertEqual(files(), {})                                        # (without a memory of its keys: nothing)
-            self.assertEqual(cli.ring_tree_files(f, self.roles, self.ms, h, out)[cli.RING_TREE][0].decode(), text)   # the same
+            self.assertEqual(files()[cli.RING_TREE][0].decode(), text)           # its pieces stay the same
             h.cfg["unlock"]["ssh"] = True                                        # SSH in its initramfs: the control node's
             self.assertEqual(files(), {})
             h.cfg["unlock"]["ssh"] = False

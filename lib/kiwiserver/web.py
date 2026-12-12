@@ -7128,6 +7128,17 @@ def make_app(control: Control):
             return shared_place(request, "/recovery", uimod.recovery(rep, error or ""))
         return page("breaks.html", request, "/recovery", rep=rep, error=error)
 
+    @app.get("/compliance")
+    def compliance_page(request: Request):
+        """Compliance at a glance (conformity.py): each measure the rules ask for, checked against the network."""
+        if not user(request):
+            return login_page()
+        try:
+            got = control.compliance_checks()
+        except (KiwiError, OSError) as e:
+            got = {"error": "The checks could not be made: %s" % e}
+        return shared_place(request, "/compliance", uimod.conformity(got))
+
     @app.get("/unlock")
     def unlock_page(request: Request):
         """Who opens whom (docs/design/unlock.md): read only, from the fleet."""

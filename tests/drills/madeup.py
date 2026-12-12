@@ -615,3 +615,23 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         sys.exit(0)
     print(json.dumps(listed if what == "list" else status if what == "status" else hidden() if what == "onion" else
                      {"store": True, "open": True} if what == "secrets" else {}))
+
+
+def compliance():
+    """Compliance at a glance for the made-up network (conformity.checks on made-up facts): a store with hybrid keys,
+    backups everywhere but one at the same site, logs kept a week, the BSI profile on one proxy of two."""
+    import types
+    from kiwiserver import conformity
+    machines = [{"name": n, "disk": "accepted" if n == "lime" else "encrypted", "public": n in ("sorbet", "papaya"),
+                 "updates": {"enabled": True}} for n, *_ in MACHINES]
+    data = [{"machine": "papaya", "parts": ["cloud"], "backed": True, "servers": ["lychee"], "together": False},
+            {"machine": "quince", "parts": ["vault"], "backed": True, "servers": ["quince"], "together": True}]
+    facts = {"machines": machines, "netcopy": {"store": True}, "backups": data, "groups": [{"name": "family"}],
+             "admin_from_mesh": False, "accounts": {"second_factor": False}, "processors": [{}, {}, {}],
+             "tax": [{"part": "cloud", "machine": "papaya"}]}
+    sets = {"papaya": {"backup": {"restore_test": "weekly"}, "reverse-proxy": {"tls_profile": "bsi"}, "cloud": {"company": True}},
+            "quince": {"backup": {"restore_test": "off"}}, "sorbet": {"reverse-proxy": {"tls_profile": "standard"}}}
+    hosts = {n: types.SimpleNamespace(module_settings=s) for n, s in sets.items()}
+    fleet = types.SimpleNamespace(defaults={"privacy": {"logs_days": 7, "dns_days": 7, "audit_days": 365}})
+    found = conformity.checks(facts, hosts, fleet, pq=True)
+    return {"checks": found, "score": conformity.score(found)}

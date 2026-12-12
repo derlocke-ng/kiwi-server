@@ -2875,3 +2875,40 @@ def settings_saved(host, saved, running, error=""):
     else:
         r = row("Saved. Every machine gets it when it is set up.", icon=ok)
     return [group("", [r], where="page")]
+
+
+# ---- Compliance (conformity.py): each measure the rules ask for, checked against the network ----
+CONFORMITY_STATE = {"ok": ("met", "ok"), "partly": ("partly", "warn"), "open": ("open", "bad")}
+
+
+def conformity(v):
+    """Compliance at a glance (the owner, 12 Dec 2026: "a huge selling point in germany … all what is necessary"): per
+    rule family how many measures hold, then what is open, then what holds. Facts about this network, never a seal.
+    `v`: {checks, score} of `kiwi-server compliance --checks` (compliance.checked), or {error}."""
+    parts = []
+    if v.get("error"):
+        parts.append(group("", [row(v["error"], icon=["dialog-warning-symbolic", "bad", ""], lines=0)]))
+        return {"key": "compliance", "title": "Compliance", "sub": "", "parts": parts}
+    score = v.get("score") or {}
+    parts.append({"kind": "tiles", "most": 6, "tiles": [
+        {"value": "%d/%d" % (met, of), "label": fam, "level": "" if met == of else "warn", "go": ""}
+        for fam, (met, of) in score.items()]})
+
+    def rows(cs):
+        out = []
+        for c in cs:
+            word, level = CONFORMITY_STATE.get(c["state"], ("?", "dim"))
+            rules = " · ".join(("%s %s" % (f, w)).strip() for f, w in c["rules"])
+            out.append(row(c["title"], c["line"], pills=[(word, level)], lines=0, mark=("measure", c["key"]),
+                           info=((c.get("info") + " " if c.get("info") else "") + rules)[:240],     # (look.md, Words: ⓘ ≤ 240)
+                           go=c.get("go") or None))
+        return out
+    todo = sorted((c for c in v.get("checks") or [] if c["state"] != "ok"), key=lambda c: c["state"] != "open")
+    done = [c for c in v.get("checks") or [] if c["state"] == "ok"]
+    if todo:
+        parts.append(group("To do", rows(todo), desc="Open first, then partly met"))
+    if done:
+        parts.append(group("In place", rows(done)))
+    parts.append({"kind": "note", "text": "Facts about this network, not a certificate. Your DPO or tax advisor confirms."})
+    return {"key": "compliance", "title": "Compliance", "sub": "", "parts": parts,
+            "menu": [{"label": "Documents for audits", "line": "TOM, Art. 30 record, procedure", "do": "/settings#documents"}]}

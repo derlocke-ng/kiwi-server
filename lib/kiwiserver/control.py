@@ -729,6 +729,30 @@ class Control:
         self.audit(user, "downloaded a network backup")
         return name, data
 
+    def compliance_checks(self):
+        """{checks, score}: each measure the rules ask for, checked against this node's copy of the fleet
+        (`kiwi-server compliance --checks`, conformity.py); kept five minutes."""
+        import json as jsonmod
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        kept = getattr(self, "_conformity", None)
+        if kept and time.time() - kept[0] < 300:
+            return kept[1]
+        argv = list(self.kiwi) + ["compliance", self.fleet_path, "--checks"]
+        try:
+            with self.lock:
+                r = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir,
+                                   env=self._env(), timeout=120)
+        except subprocess.TimeoutExpired:
+            raise KiwiError("the checks took too long")
+        try:
+            got = jsonmod.loads(r.stdout.decode(errors="replace").strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            lines = [x for x in r.stderr.decode(errors="replace").strip().splitlines() if x.strip()]
+            raise KiwiError((lines[-1] if lines else "no answer").replace("error: ", "")[:200])
+        self._conformity = (time.time(), got)
+        return got
+
     def audit_documents(self, lang, user="admin"):
         """(file name, bytes) of the documents for audits as a zip (`kiwi-server compliance`,
         compliance.py), in that language, written from this node's copy of the fleet. Drafts with

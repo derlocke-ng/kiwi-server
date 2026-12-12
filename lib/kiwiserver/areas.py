@@ -13,7 +13,7 @@ NAV = (("/", "Home", "home", ""), ("/machines", "Machines", "server", ""), ("/se
        ("/access", "Access rules", "shield", "Access"),
        ("/federation", "Linked networks", "link", "Access"),
        ("/backups", "Backups", "box", "Safety"), ("/recovery", "Recovery", "buoy", "Safety"),
-       ("/unlock", "NBDE", "lock", "Safety"),
+       ("/unlock", "NBDE", "lock", "Safety"), ("/compliance", "Compliance", "shield", "Safety"),
        ("/controllers", "Controllers", "screen", "Safety"),
        ("/activity", "Audit log", "pulse", "More"), ("/settings", "Settings", "sliders", "More"),
        ("/modules", "Module sources", "stack", "More"), ("/help", "Help", "help", "More"))

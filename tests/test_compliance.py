@@ -474,3 +474,30 @@ class TestCommand(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestChecks(Base):
+    """Compliance at a glance (conformity.py; the owner, 12 Dec 2026): each measure checked against the network, with
+    the rules it serves; facts, never a seal."""
+
+    def test_each_measure_says_what_holds_and_which_rules_it_serves(self):
+        from kiwiserver import conformity, ui
+        fleet, roles, ms = self.load()
+        got = compliance.checked(fleet, roles, ms)
+        by = {c["key"]: c for c in got["checks"]}
+        for key in ("disks", "store", "backups", "restore", "logs", "tls", "pq", "access", "2fa", "people", "audit",
+                    "erase", "docs", "processors", "archive", "updates", "incident", "security"):
+            self.assertIn(key, by)
+        for c in got["checks"]:
+            self.assertIn(c["state"], ("ok", "partly", "open"), c["key"])
+            self.assertTrue(c["rules"] and all(f in conformity.FAMILIES for f, _w in c["rules"]), c["key"])
+            limits = getattr(ui, "TEXT_LIMITS", {"title": 40, "sub": 60, "info": 240})
+            self.assertLessEqual(len(c["title"]), limits["title"], c["title"])
+            self.assertLessEqual(len(c["line"]), limits["sub"], c["line"])
+            self.assertLessEqual(len(c["info"]), limits["info"], c["info"])
+        self.assertEqual(by["people"]["state"], "open")         # (one shared password: said as it is)
+        self.assertEqual(by["archive"]["state"], "open")
+        self.assertEqual(by["store"]["state"], "open")          # (this made-up network has no secret store)
+        met, of = got["score"]["DSGVO"]
+        self.assertTrue(0 < met < of)
+        self.assertEqual(set(got["score"]) - set(conformity.FAMILIES), set())

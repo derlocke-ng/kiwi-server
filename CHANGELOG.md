@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Compliance** (the owner, 12 Dec 2026: "a huge selling point in germany … all what is necessary"): a new area under
+  Safety, on the page, in Kiwi Server and in Kiwi. Per rule family (DSGVO, GoBD, NIS2, BSI, TR-02102, CRA) how many
+  measures hold; each measure checked against the network (encrypted disks and secrets, backups and a copy elsewhere,
+  restore tests, how long logs are kept, TLS, post-quantum key exchange, admin access, second factor, erasing a person,
+  documents for audits, updates …), what is open first, the rules behind its ⓘ. Facts, never a seal.
+  `kiwi-server compliance NETWORK --checks` gives them as JSON (conformity.py).
+
+## Unreleased
+
 - **The VPN server without wg-easy, per master** (docs/design/wireguard-plain.md; the owner, 12 Dec 2026): with
   vpn-server's `wg_easy` off (kiwi-modules 0.166.0) a master runs plain WireGuard. Its peers are the network's data
   (`secrets/wg-easy/<master>.json`, the copy kept so far, unchanged), its wg0.conf is rendered from them and loaded

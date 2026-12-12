@@ -237,7 +237,7 @@ def script(win):
                         yield 150
                         said += [x.get_label() or "" for x in walk(m.get_popover()) if isinstance(x, Gtk.Label)]
                         m.popdown()
-                for word in {"accounts": ("The accounts" if gui.CLASSIC_UI else "Accounts", "anna", "Sign-up requests", "emil"),
+                for word in {"accounts": ("The accounts" if gui.CLASSIC_UI else "Accounts", "anna", "Sign-up requests" if gui.CLASSIC_UI else "Waiting for you", "emil"),
                              "access": ("family", "guests", "kiwi2", "annas-phone"),
                              "devices": ("Desktops", "annas-laptop", "reporting · Bluefin 43 · VPN kiwi-home · encrypted, bound to Tang servers",
                                          "VM host annas-laptop", "managed desktop · not enrolled",

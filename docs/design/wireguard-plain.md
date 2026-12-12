@@ -1,6 +1,7 @@
 # The master's VPN server without wg-easy
 
-Status: decided by the owner on 12 Dec 2026 (both questions: yes). Not built yet.
+Status: decided by the owner on 12 Dec 2026 (both questions: yes). Built as an option per master (vpn-server's
+`wg_easy` off, kiwi-server 2.344, kiwi-modules 0.166); wg-easy stays the default until the lab proof.
 
 ## Why
 
@@ -53,3 +54,24 @@ new config. Tried first on the lab master (gateb), then on crumble.
 
 The owner, 12 Dec 2026: replace wg-easy with plain WireGuard rendered from the fleet, and its web
 page goes with it. #590 (wg-easy 15) is not needed.
+
+## How it is built
+
+- **The peers** stay where the fleet kept wg-easy's copy, `secrets/wg-easy/<master>.json`, in the same shape, so a
+  master that switches has nothing to convert (`wgplain.Peers`, with the calls of wg-easy's API: enrolling a machine,
+  a device or a phone reads the same on both).
+- **The master's wg0.conf** is rendered from them into `secrets/wg-easy/<name>.conf` for the master and each standby;
+  vpn-server ships it (`server_config`) and its `run.sh` brings it up with wg-quick. A changed file is loaded with
+  `wg syncconf` within ten seconds; a new peer is also pushed onto the master at once.
+- **No longer needed** for such a master: the tunnel to port 51821, wg-easy's password, keeping a copy from the master,
+  giving keys back after each change, the Node.js in the one-time place's timer (it removes the peer with `wg set`).
+- **Rotation** changes the key in the data and loads it without a restart. The machine agent reports the server's key
+  from the `# PublicKey` line of the conf.
+- **The image** stays wg-easy 7's for now, for its wg-quick, iptables-nft and bash: no new download. An image of its
+  own can follow.
+
+## Switching a master
+
+1. Apply it once with wg-easy, so that the network's copy has every peer (also one added on wg-easy's page).
+2. Set vpn-server's `wg_easy` off and apply it: its peers keep their keys and addresses, no device needs a new config.
+

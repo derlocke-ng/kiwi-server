@@ -621,7 +621,13 @@ def _master_put(h, tgt, private, public, runner):
     """The master's VPN server (wg-easy) with this server key; it starts again with it (its tunnels stop for a
     few seconds). The state file as it is there now, with the new key, is returned."""
     import json
-    from . import backup as backupmod
+    from . import backup as backupmod, wgplain
+    if wgplain.plain(h):            # plain WireGuard: the network's data, loaded there without a restart (wg syncconf)
+        peers = wgplain.Peers(h.fleet, h)
+        if peers.state["server"]["publicKey"] != public:
+            peers.set_server_key(private)
+        wgplain.push(h, tgt, runner)
+        return peers.state
     st = backupmod.wireguard_state(h, tgt, runner)
     st["server"]["privateKey"], st["server"]["publicKey"] = private, public
     f = shlex.quote(backupmod._wireguard_file(h))
@@ -677,9 +683,12 @@ def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False,
         st = _master_put(h, reach(h), old_private, entry["old"], runner)
         util.write_text(_wg_copy(fleet, master), json.dumps(st, indent=2) + "\n", 0o600)
         for x in standbys:
-            from . import backup as backupmod
+            from . import backup as backupmod, wgplain
             try:
-                backupmod.put_back_wireguard(x, reach(x), runner)
+                if wgplain.plain(x):
+                    wgplain.push(x, reach(x), runner)
+                else:
+                    backupmod.put_back_wireguard(x, reach(x), runner)
             except KiwiError as e:
                 say("%s (its standby master) still has the new WireGuard key: %s" % (x.name, e))
         names = _rekey_configs(fleet, entry["new"], entry["old"])
@@ -716,9 +725,12 @@ def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False,
         st = _master_put(h, reach(h), private, entry["new"], runner)
         util.write_text(copy, json.dumps(st, indent=2) + "\n", 0o600)       # (a RAM master gets it back from here)
         for x in standbys:              # the same key answers on each standby master
-            from . import backup as backupmod
+            from . import backup as backupmod, wgplain
             try:
-                backupmod.put_back_wireguard(x, reach(x), runner)
+                if wgplain.plain(x):
+                    wgplain.push(x, reach(x), runner)
+                else:
+                    backupmod.put_back_wireguard(x, reach(x), runner)
                 say("%s (its standby master) has the new WireGuard key" % x.name)
             except KiwiError as e:
                 say("%s (its standby master) waits: %s. Apply it when it is reachable" % (x.name, e))

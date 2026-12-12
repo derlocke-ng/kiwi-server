@@ -20,7 +20,7 @@ import sys
 import time
 
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
-from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy
+from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
 from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod
 from .config import TARGETS
 from .targets import armbian as armbian_t, armbian_build, coreos as coreos_t, debian as debian_t, ram as ram_t
@@ -756,6 +756,13 @@ class Renderer:
             return None
         records = self.dns_records()   # the scan re-resolves every host, this one included,
         self.tls_for(host)             # so the certificate files are injected afterwards
+        if wgplain.plain(host):
+            # plain WireGuard (docs/design/wireguard-plain.md): its wg0.conf from the network's peers, which its
+            # vpn-server ships (server_config); a master that never ran wg-easy gets its own key here
+            if not os.path.isfile(wgplain.state_path(self.fleet, wgplain.owner(host))):
+                master = self.fleet.hosts.get(wgplain.owner(host)) or host
+                wgplain.Peers(self.fleet, master).save()
+            wgplain.write_confs(self.fleet, self.fleet.hosts.get(wgplain.owner(host)) or host)
         if "onion" in host.modules:
             # its hidden services: their keys and addresses from the seed, and the proxy's site for each
             keys, sites = {}, {}
@@ -1483,7 +1490,7 @@ def cmd_remove(args):
             vs = master.module_settings.get("vpn-server") or {}
 
             def drop(url):
-                api = wgeasy.WgEasy(url, vs["wg_password"]).login()
+                api = wgplain.Peers(fleet, master) if wgplain.plain(master) else wgeasy.WgEasy(url, vs["wg_password"]).login()
                 c = api.client(h.hostname)
                 if c is not None:
                     api.delete(c["id"])
@@ -1491,21 +1498,22 @@ def cmd_remove(args):
                 if j is not None:
                     api.delete(j["id"])
                 return c is not None or j is not None
-            if args.api:
+            if args.api or wgplain.plain(master):
                 was = drop(args.api)
             else:
                 with remote.Tunnel(remote.reach(master, args.ssh), 51821) as url:
                     was = drop(url)
             if was:
                 util.say("%s is off the VPN: its WireGuard key no longer works" % name)
-                if not args.api:
+                if not args.api or wgplain.plain(master):
                     try:
                         keep_identity(fleet, master, args.ssh)
                     except KiwiError as e:
                         util.warn("%s: the network's record of its WireGuard state was not refreshed: %s" % (master.name, e))
         except KiwiError as e:
-            util.warn("it could not be taken off the VPN (%s): do it on the admin page of the master's VPN server (wg.<master>), "
-                      "or run this again when the master answers" % str(e).splitlines()[0])
+            util.warn("it could not be taken off the VPN (%s): %s" % (str(e).splitlines()[0], "run this again when the master answers"
+                      if wgplain.plain(master) else "do it on the admin page of the master's VPN server (wg.<master>), or run this "
+                                                    "again when the master answers"))
     # what this computer keeps of it
     for rel in ("secrets/%s.conf" % h.hostname, "secrets/ram/%s" % name, "secrets/join/%s.conf" % h.hostname):
         p = fleet.resolve_path(rel)
@@ -5823,7 +5831,11 @@ def one_time_places(fleet, h, tgt, now=None):
 
 def keep_identity(fleet, master, ssh=None):
     """The master's WireGuard state into the fleet's copy, and on to its standbys: a device added
-    or removed there is added or removed on them too (a removed key must not keep working)."""
+    or removed there is added or removed on them too (a removed key must not keep working). Plain WireGuard
+    (wgplain): the network's data is the state; its wg0.conf goes onto the master and its standbys at once."""
+    if wgplain.plain(master):
+        wgplain.push_all(fleet, master, ssh)
+        return
     backupmod.keep_wireguard(master, remote.reach(master, ssh))
     for s in fleet.standbys(master.name):
         try:
@@ -5953,6 +5965,9 @@ def cmd_enroll(args):
         them: they are given again right after (give_back)."""
         if "keys" in held:
             return
+        if wgplain.plain(master):           # (plain WireGuard writes no key over: nothing to hold)
+            held["keys"] = {}
+            return
         held["names"] = {c.get("id"): c.get("name") for c in api.clients()}
         try:
             held["keys"] = backupmod.keys_pending(master, remote.reach(master, args.ssh), api.clients(), owned())
@@ -5977,8 +5992,19 @@ def cmd_enroll(args):
             util.warn("%s: the WireGuard key of %s could not be put on its running VPN server: the VPN server was restarted, "
                       "its devices and machines were off the VPN for a few seconds" % (master.name, who))
 
+    def peers(url):
+        """The master's peers: plain WireGuard's in the network's data (wgplain), else wg-easy's API at `url`."""
+        return wgplain.Peers(fleet, master) if wgplain.plain(master) else wgeasy.WgEasy(url, vs["wg_password"]).login()
+
+    def through(fn):
+        """fn(url of the master's wg-easy API): --api, or a tunnel to the master; none for plain WireGuard."""
+        if args.api or wgplain.plain(master):
+            return fn(args.api)
+        with remote.Tunnel(remote.reach(master, args.ssh), 51821) as url:
+            return fn(url)
+
     def enroll(url):
-        api = wgeasy.WgEasy(url, vs["wg_password"]).login()
+        api = peers(url)
         c = api.client(client_name)
         if own and any(x.get("publicKey") == own and x.get("name") != client_name for x in api.clients()):
             raise KiwiError("something else on the VPN of %s has this WireGuard key: a phone makes a key of its own" % master.name)
@@ -6002,7 +6028,7 @@ def cmd_enroll(args):
         return api.configuration(c["id"])
 
     def drop(url):
-        api = wgeasy.WgEasy(url, vs["wg_password"]).login()
+        api = peers(url)
         c = api.client(client_name)
         if c is not None:
             hold(api)
@@ -6012,11 +6038,7 @@ def cmd_enroll(args):
     if args.remove:                     # a lost phone: off the VPN, its config gone from the fleet
         if host:
             raise KiwiError("%s is a machine of the network, not a device: remove it from the fleet file instead" % name)
-        if args.api:
-            was = drop(args.api)
-        else:
-            with remote.Tunnel(remote.reach(master, args.ssh), 51821) as url:
-                was = drop(url)
+        was = through(drop)
         give_back()
         dest = fleet.resolve_path("secrets/devices/%s.conf" % conf_stem(fleet, master, name))
         had = os.path.isfile(dest)
@@ -6042,11 +6064,7 @@ def cmd_enroll(args):
             util.warn("%s: its WireGuard state in the network data was not refreshed: %s" % (master.name, e))
         util.say("%s is off the VPN: its WireGuard key no longer works" % name)
         return
-    if args.api:
-        text = enroll(args.api)
-    else:
-        with remote.Tunnel(remote.reach(master, args.ssh), 51821) as url:
-            text = enroll(url)
+    text = through(enroll)
     give_back()
     if own:
         # wg-easy 7 makes a client's keys itself and has no call for a public key alone: the phone's public key
@@ -6061,11 +6079,7 @@ def cmd_enroll(args):
         except KiwiError:
             if made:                    # nothing half-made stays: a client whose private key only the master had
                 try:
-                    if args.api:
-                        drop(args.api)
-                    else:
-                        with remote.Tunnel(remote.reach(master, args.ssh), 51821) as url:
-                            drop(url)
+                    through(drop)
                     give_back()
                 except KiwiError as e:
                     util.warn("%s: %s, made for it, is still on the VPN (%s): kiwi-server device remove %s %s "

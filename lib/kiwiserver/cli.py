@@ -8218,6 +8218,8 @@ def cmd_switch(args):
             print("  - %s" % x)
         raise SystemExit(1)
     print("  %s's replica of its data is %s" % (dst_name, "current" if (age or 0) < 90 else lifecyclemod._ago(age) + " old"))
+    for x in p.get("notes") or []:
+        print("  - %s" % x)
     if not args.yes:
         print("\nNothing was changed. With --yes it is done: kiwi-server switchover %s %s --yes" % (typed_path(fleet.path), part))
         return

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A switchover to a warm standby without the backup app says that nothing backs the app up there afterwards (the
+  recovery audit, 9 Dec 2026, G10); `kiwi-server switchover` shows the plan's notes.
 - **What cannot be fetched again survives a power cut** (the recovery audit, 9 Dec 2026, G11; the lab's power cut): the
   CA's keys, a rotated LUKS password, the secret store, a move's pins and fleet file, the pieces, the sign-up list and
   the Riseup account are forced to the disk before they take the old file's place (`util.settle`), as the fleet file

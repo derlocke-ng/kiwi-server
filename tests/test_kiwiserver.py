@@ -5405,6 +5405,11 @@ class TestSetup(Base):
         self.assertIn("there is no app nonsense", stop("nonsense", "quince", "fig"))
         self.assertIn("trifle a master", stop("paste", "quince", "trifle"))
         self.assertIn("mango has no backup app", stop("paste", "quince", "mango"))
+        # a switchover needs no backup app on its standby, but says that nothing backs the app up there afterwards (G10)
+        sw = partmove.plan(fleet, roles, ms, "paste", "quince", "mango", standby=True)
+        self.assertNotIn("mango has no backup app", " ".join(sw["stops"]))
+        self.assertIn("mango has no backup app: after the switch nothing backs paste up until mango gets one", sw["notes"])
+        self.assertFalse(any("after the switch" in n for n in p["notes"]))
         self.assertIn("fig is not set up yet", stop("paste", "quince", "fig", applied={"quince": 1}))
         # the secrets its data was made with stay, under the new machine's name
         keys = p["pins"] or ["some_key"]             # (the pastebin has none of its own: any key shows the pin)

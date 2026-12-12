@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.343.0 — Kiwi draws every place as the page does; the store opens itself from an encrypted disk
 
 - **Kiwi draws every place as the page does** (the owner, 12 Dec 2026: "it's nothing like the webui at all"): any
   place of the control page, asked with `Accept: application/json` and a controller's token, answers the place the page

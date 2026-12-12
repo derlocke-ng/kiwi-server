@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A machine binds its disk to its Tang servers by itself** (docs/design/engine.md, "Tang servers"; the last step
+  that needed the control node's SSH): Tang servers report their keys' thumbprints, a machine's pieces name the Tang
+  servers its disk opens with (`kiwi/unlock/tree.json`), and its machine agent (agent 4) binds again when they differ:
+  opened with the binding it has, the new one bound, the old one removed; no LUKS password travels. What it cannot
+  do (the old Tang servers silent, no room in the header) shows as a problem with Apply, which binds it as before.
 - **The control node collects its finished SSH connections** (kiwi-modules 0.164.0, control 1.2.3: `init: true`): its
   process was the container's first and the background SSH connections became zombies, about a thousand a day, until
   the container started no process at all (the lab, 12 Dec 2026: 2042 after three days, at podman's limit of 2048).

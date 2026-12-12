@@ -2716,12 +2716,14 @@ def host_cert_files(fleet, h, out):
 RING_TREE = "kiwi/unlock/tree.json"
 
 
-def ring_tree_files(fleet, roles, ms, h):
+def ring_tree_files(fleet, roles, ms, h, out=None):
     """The Tang servers its disk opens with, for its pieces (docs/design/engine.md, "Tang servers"): how many must answer,
     each Tang URL and the thumbprint its signing key must have, as the Tang servers' own reports say them
     (KIWI_AGENT_REPORTS, the control node's). Its machine agent binds the disk to them by itself when its disk is bound
     otherwise. {} where it does not: no Tang servers, a forwarded one or the controller's, SSH in the initramfs, or a
-    Tang server whose keys no report has said yet."""
+    Tang server whose keys no report has said yet. `out`: where the keys last said are kept (tang-keys.json), so that
+    a Tang server that is down for a while (its report says no keys then) changes no machine's pieces; its keys change
+    only with `rotate ring`, and its next report says the new ones (the lab, 12 Dec 2026)."""
     reports = os.environ.get("KIWI_AGENT_REPORTS") or ""
     cfg = h.cfg.get("unlock") or {}
     if not reports or not unlock.wanted(h) or cfg.get("ssh") or unlock._forwarded_rings(h):
@@ -2731,6 +2733,12 @@ def ring_tree_files(fleet, roles, ms, h):
     except KiwiError:
         return {}
     said = {}
+    kept_path = os.path.join(out, "tang-keys.json") if out else ""
+    try:
+        kept = json.loads(util.read_text(kept_path)) if kept_path and os.path.exists(kept_path) else {}
+    except (OSError, ValueError):
+        kept = {}
+    known = dict(kept)
 
     def tang(ring):
         server, port = servers[ring]                    # (KeyError: no machine runs it)
@@ -2742,15 +2750,20 @@ def ring_tree_files(fleet, roles, ms, h):
             except OSError:
                 said[server.name] = {}
         prints = said[server.name].get(ring)
-        if not prints:
+        where = "%s/%s" % (server.name, ring)
+        if prints:
+            known[where] = prints[0]
+        elif not known.get(where):
             raise KeyError(ring)
-        return {"url": unlock.url(h, ring, server, port), "thp": prints[0]}
+        return {"url": unlock.url(h, ring, server, port), "thp": known[where]}
     try:
         base = {"t": int(cfg.get("threshold") or 1), "pins": {"tang": [tang(r) for r in cfg["rings"]]}}
         sw = unlock.switch_ring(h)
         tree = {"t": 2, "pins": {"sss": [base], "tang": [tang(sw)]}} if sw else base
     except (KeyError, KiwiError, ValueError, TypeError):
         return {}
+    if kept_path and known != kept:
+        util.write_text(kept_path, json.dumps(known, indent=1, sort_keys=True) + "\n", 0o600)
     return {RING_TREE: ((json.dumps(tree, separators=(",", ":"), sort_keys=True) + "\n").encode(), 0o644)}
 
 
@@ -2769,7 +2782,7 @@ def cmd_pieces(args):
                 continue
             if errs:
                 raise KiwiError("; ".join(errs[:3]))
-            made = r.pieces(h, extra=dict(host_cert_files(fleet, h, args.out), **ring_tree_files(fleet, roles, ms, h)))
+            made = r.pieces(h, extra=dict(host_cert_files(fleet, h, args.out), **ring_tree_files(fleet, roles, ms, h, args.out)))
             if made is None:        # a bare machine: nothing to fetch
                 continue
             own = hashlib.sha256(json.dumps(h.overrides, sort_keys=True, default=str).encode()).hexdigest()

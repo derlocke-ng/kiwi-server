@@ -497,7 +497,8 @@ backups. Start this machine's control page anew and choose <em>Restore network�
 <form method="post" action="/login" class="card">
 {% if locked %}<p class="warn"><strong>The secret store is closed.</strong> That is normal after a reboot or a
 power cut. Your password opens it; until then this machine looks after nothing by itself.</p>
-{% if auto %}<p class="muted">It also tries to open it by itself, with the Tang server on {{ auto.server }}, which has not
+{% if auto and auto.disk %}<p class="muted">It opens it by itself with its key on its own encrypted disk: you pressed Lock,
+or the key is an older password's.</p>{% elif auto %}<p class="muted">It also tries to open it by itself, with the Tang server on {{ auto.server }}, which has not
 answered yet. Is that machine on?</p>{% endif %}{% endif %}
 <label for="pw">Password</label><input id="pw" type="password" name="password" autocomplete="current-password" autofocus>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
@@ -2057,10 +2058,12 @@ connection. A rented server: reboot it in its hosting provider's panel. The cont
 <a href="/settings">Settings for every machine</a>, in the runbook settings, choose <em>restart</em>. It then
 powers a master that has been unreachable for 15 minutes off and on at its hosting provider, at most three times a day, and
 the <a href="/activity">audit log</a> says when.</dd>
-<dt>…get in after a restart?</dt><dd>{% if auto %}Nothing to do: the control node opens its secret store by itself with the
+<dt>…get in after a restart?</dt><dd>{% if auto and auto.disk %}Nothing to do: the control node's disk is encrypted, and
+the secret store opens by itself with its key there.{% elif auto %}Nothing to do: the control node opens its secret store by itself with the
 Tang server “{{ auto.ring }}” on {{ auto.server }}. If that machine is off, log in here once.{% else %}Log in here once: that
-opens the secret store again. It can also open by itself with a Tang server on another of your machines: this
-machine's settings, <code>unlock: { control: &lt;a Tang server on another machine&gt; }</code>.{% endif %}</dd></dl></div>
+opens the secret store again. On a control node whose own disk is encrypted it opens by itself from the next login on;
+it can also open with a Tang server on another of your machines: this machine's settings,
+<code>unlock: { control: &lt;a Tang server on another machine&gt; }</code>.{% endif %}</dd></dl></div>
 <h2>Build tools</h2><div class="card"><p>To make install media and check settings, the control node
 needs a few programs of its own. The check lists each one; "!!" marks one that is missing (some are optional).</p>
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="doctor"><button>Check tools</button></form></div>

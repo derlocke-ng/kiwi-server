@@ -15401,6 +15401,40 @@ class TestControl(StoreBase):
         self.assertIsNone(c.job("../../etc/passwd"))
         self.assertFalse(c.has_ram_masters())
 
+    def test_on_an_encrypted_disk_it_opens_by_itself_after_a_restart(self):
+        """The owner, 12 Dec 2026: "if it is encrypted, it unlocks itself, since it is already encrypted". With its own
+        disk encrypted, its key stays on that disk and the store opens by itself after a restart; never on a plain disk.
+        Lock pressed by a person holds until a login or a restart."""
+        self.init()
+        c = self.control()
+        c.set_password(self.PW)
+        c.kiwi = [sys.executable, "-c", "print('{}')"]                 # no Tang server for it
+        with mock.patch.object(util, "on_encrypted_disk", lambda path: True):
+            c.login(self.PW)
+            c.arm_auto()
+            self.assertEqual(oct(os.stat(c.disk_key_file).st_mode & 0o777), "0o600")
+            self.assertEqual(c.auto_state(), {"disk": True})
+            c.lock_store()
+            self.assertFalse(c.try_auto())                              # a person pressed Lock: it stays closed
+            fresh = self.control()                                      # a restart: the process that starts afterwards
+            self.assertTrue(fresh.locked())
+            self.assertTrue(fresh.try_auto())
+            self.assertFalse(fresh.locked())
+            self.assertIn("secret store opened by itself: its key is on its own encrypted disk",
+                          [e["what"] for e in fresh.audit_tail(5)])
+            fresh.lock_store()
+            fresh.login(self.PW)                                        # a login lifts the Lock's hold
+            self.assertFalse(fresh._held_closed)
+        with mock.patch.object(util, "on_encrypted_disk", lambda path: False):
+            self.assertIsNone(fresh.auto_state())
+            fresh.arm_auto()                                            # on a plain disk: never there
+            self.assertFalse(os.path.exists(fresh.disk_key_file))
+            write(fresh.disk_key_file, "AGE-SECRET-KEY-1X\n")
+            again = self.control()
+            again.lock_store() if not again.locked() else None
+            self.assertFalse(self.control().try_auto())                 # (moved to a plain disk: the key goes)
+            self.assertFalse(os.path.exists(fresh.disk_key_file))
+
     def test_a_ring_on_another_machine_unlocks_it_after_a_restart(self):
         self.init()
         c = self.control()

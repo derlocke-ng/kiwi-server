@@ -34,6 +34,13 @@ PRESETS = {         # what a machine at home does, in the words the wizard shows
 }
 
 
+
+def store_keys_default():
+    """The secret store's keys when nobody chooses (the owner, 12 Dec 2026: "hybrids as default, yes"): hybrid,
+    classic and post-quantum combined, where this machine's age makes them (1.3 or later); else classic."""
+    from . import store as storemod
+    return "combined" if storemod.pq_possible() else "classic"
+
 def router_on_record(data):
     """The router's address a machine of the fleet file names (`network.gateway`), or "": what a new
     machine with a fixed address takes without being asked."""
@@ -589,11 +596,12 @@ def questions(found=None):
              "advanced": True,
              "help": "This controller reaches your machines with an SSH key instead of a password. The network's own "
                      "SSH key travels with it when you later add another controller."},
-            {"id": "store_keys", "label": "Keys of the secret store", "type": "choice", "default": "classic", "advanced": True,
-             "options": [{"value": "classic", "label": "Classic (X25519)"},
-                         {"value": "combined", "label": "Hybrid: classical and post-quantum combined (X25519 with ML-KEM-768)"}],
-             "help": "Hybrid keys stay safe if one of the two is broken one day, a quantum computer included. Every "
-                     "controller that opens the secret store then needs age 1.3 or later. Classic is what age has always used."},
+            {"id": "store_keys", "label": "Keys of the secret store", "type": "choice", "default": store_keys_default(),
+             "advanced": True,
+             "options": [{"value": "combined", "label": "Hybrid (X25519 + ML-KEM-768)"},
+                         {"value": "classic", "label": "Classic (X25519)"}],
+             "help": "Hybrid stays safe if one of the two is broken, by a quantum computer too. Every controller then "
+                     "needs age 1.3 or later."},
             {"id": "lan_subnet", "label": "Your home network", "default": found["subnet"], "advanced": have_lan,
              "help": "Like 192.168.1.0/24. Your router's settings page shows it."},
             {"id": "lan_gateway", "label": "Default gateway", "default": found["gateway"], "advanced": have_lan,

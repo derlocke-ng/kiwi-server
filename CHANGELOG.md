@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Hybrid keys are the default** (the owner, 12 Dec 2026: "hybrids as default, yes"): a new secret store gets
+  classic and post-quantum keys combined (X25519 with ML-KEM-768) wherever age makes them (1.3 or later); classic stays
+  an option (`store_keys: classic`, `secrets init --classic-keys`). The first-run form offers Hybrid first; a first run
+  over the API without `store_keys` follows the kind of the controller key it is sent. Kiwi already makes hybrid keys.
+
+## Unreleased
+
 - **The VPN server without wg-easy, per master** (docs/design/wireguard-plain.md; the owner, 12 Dec 2026): with
   vpn-server's `wg_easy` off (kiwi-modules 0.166.0) a master runs plain WireGuard. Its peers are the network's data
   (`secrets/wg-easy/<master>.json`, the copy kept so far, unchanged), its wg0.conf is rendered from them and loaded

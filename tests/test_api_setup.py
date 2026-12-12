@@ -110,7 +110,8 @@ class TestFirstRunApi(StoreBase):
                 for k in ("label", "type", "options", "when", "fields", "lookup", "secret", "required"):
                     self.assertEqual(g.get(k), m.get(k), (g["id"], k))
         qs = {q["id"]: q for s in out["steps"] for q in s["questions"]}
-        self.assertEqual(qs["store_keys"]["default"], "classic")                     # hybrid keys: an option, never the default
+        from kiwiserver import store as storemod
+        self.assertEqual(qs["store_keys"]["default"], "combined" if storemod.pq_possible() else "classic")   # (hybrid: the default, 12 Dec 2026)
         self.assertFalse(qs["lan_subnet"]["advanced"])
         self.assertTrue(qs["lan_subnet"]["help"].startswith("Check that it is your home's."))
         self.assertEqual(qs["exit_key"]["secret"], True)
@@ -164,8 +165,8 @@ class TestFirstRunApi(StoreBase):
         st, out, _h = self.call("POST", "/api/setup", {"code": self.c.setup_code(), "answers": CLASSIC, "password": "short",
                                                       "controller": {"name": "phone", "key": public}})
         self.assertIn("12 characters", out["wrong"]["password"])
-        if pq_public:                                   # a key of the other kind: refused before anything is made
-            st, out, _h = self.setup(None, pq_public)
+        if pq_public:                                   # a key of the other kind than chosen: refused before anything is made
+            st, out, _h = self.setup({"store_keys": "classic"}, pq_public)
             self.assertEqual(st, 400)
             self.assertIn("hybrid", out["wrong"]["controller.key"])
             self.assertIn("classic keys", out["wrong"]["controller.key"])

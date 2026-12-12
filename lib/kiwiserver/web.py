@@ -3595,7 +3595,11 @@ def make_app(control: Control):
         if not isinstance(c, dict):
             wrong["controller"] = "An object: {name, key}, the controller's name and its controller key."
             c = {}
-        combined = str(given.get("store_keys") or "").strip() == "combined"
+        # (not chosen: the kind of the controller's key, so that a controller with classic keys still starts a network)
+        combined = str(given.get("store_keys") or "").strip() == "combined" if given.get("store_keys") \
+            else storemod.is_public(str(c.get("key") or "")) and storemod.is_pq(str(c.get("key") or ""))
+        if isinstance(answers, dict) and not given.get("store_keys"):
+            answers["store_keys"] = "combined" if combined else "classic"
         for k, why in first_controller_problems((c.get("name"), c.get("key")), combined).items():
             wrong["controller.%s" % ("key" if k == "kind" else k)] = why
         if wrong:

@@ -19046,7 +19046,8 @@ class TestControllers(StoreBase):
             self.n.remove("control")
 
     def test_a_second_fleet_folder_on_one_computer_keeps_its_key(self):
-        write(os.path.join(self.env["FAKE_KEYRING"], "item"), "AGE-SECRET-KEY-1THEKEYTHISCOMPUTERHASALREADY")
+        held = "AGE-SECRET-KEY-PQ-1THEKEYTHISCOMPUTERHASALREADY" if self.n.store.pq() else "AGE-SECRET-KEY-1THEKEYTHISCOMPUTERHASALREADY"
+        write(os.path.join(self.env["FAKE_KEYRING"], "item"), held)     # (one of the store's kind: hybrid by default)
         rc, out = self.laptop_does("join", self.n.new_invite(self.url))
         self.assertNotEqual(rc, 0)
         self.assertIn("in this controller's keyring already", out)
@@ -23220,7 +23221,11 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("<b>recovery</b><small>your recovery key, on paper</small>", rows)
         self.assertIn("<b>control</b><small>the control node: your password</small>", rows)
         self.assertNotIn('value="recovery"', rows)                         # never removed here
-        self.assertIn('<a class="btn sb" href="/controllers/move">Rekey to hybrid…</a>', body)     # a row's button, not a link
+        rekey = '<a class="btn sb" href="/controllers/move">Rekey to hybrid…</a>'      # a row's button, not a link
+        if self.c.store.pq():           # (a new store is hybrid where age makes it: the owner, 12 Dec 2026)
+            self.assertNotIn(rekey, body)
+        else:
+            self.assertIn(rekey, body)
         invites = body[body.index('<div class="gh" id="invites"><h2>Controller invites</h2>'):body.index('id="lost"')]
         self.assertIn('action="/controllers/withdraw"', invites)
         self.assertIn("return confirm('Revoke the controller invite for annas-pixel?", invites)

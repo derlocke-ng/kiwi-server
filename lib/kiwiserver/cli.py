@@ -2713,6 +2713,47 @@ def host_cert_files(fleet, h, out):
     return {sshca.PIECE_CERT: (cert.encode(), 0o644), sshca.PIECE_USER_CA: ((sshca.public(fleet) + "\n").encode(), 0o644)}
 
 
+RING_TREE = "kiwi/unlock/tree.json"
+
+
+def ring_tree_files(fleet, roles, ms, h):
+    """The Tang servers its disk opens with, for its pieces (docs/design/engine.md, "Tang servers"): how many must answer,
+    each Tang URL and the thumbprint its signing key must have, as the Tang servers' own reports say them
+    (KIWI_AGENT_REPORTS, the control node's). Its machine agent binds the disk to them by itself when its disk is bound
+    otherwise. {} where it does not: no Tang servers, a forwarded one or the controller's, SSH in the initramfs, or a
+    Tang server whose keys no report has said yet."""
+    reports = os.environ.get("KIWI_AGENT_REPORTS") or ""
+    cfg = h.cfg.get("unlock") or {}
+    if not reports or not unlock.wanted(h) or cfg.get("ssh") or unlock._forwarded_rings(h):
+        return {}
+    try:
+        servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
+    except KiwiError:
+        return {}
+    said = {}
+
+    def tang(ring):
+        server, port = servers[ring]                    # (KeyError: no machine runs it)
+        if isinstance(server, unlock.OperatorRing) or server is h:
+            raise KeyError(ring)
+        if server.name not in said:
+            try:
+                said[server.name] = facts.parse(util.read_text(os.path.join(reports, server.name + ".txt"))).get("tang_keys") or {}
+            except OSError:
+                said[server.name] = {}
+        prints = said[server.name].get(ring)
+        if not prints:
+            raise KeyError(ring)
+        return {"url": unlock.url(h, ring, server, port), "thp": prints[0]}
+    try:
+        base = {"t": int(cfg.get("threshold") or 1), "pins": {"tang": [tang(r) for r in cfg["rings"]]}}
+        sw = unlock.switch_ring(h)
+        tree = {"t": 2, "pins": {"sss": [base], "tang": [tang(sw)]}} if sw else base
+    except (KeyError, KiwiError, ValueError, TypeError):
+        return {}
+    return {RING_TREE: ((json.dumps(tree, separators=(",", ":"), sort_keys=True) + "\n").encode(), 0o644)}
+
+
 def cmd_pieces(args):
     """What each machine should run, written as the two pieces it fetches itself (pieces.py), where the
     control node serves them from. One line per machine: its name and the two checksums."""
@@ -2728,7 +2769,7 @@ def cmd_pieces(args):
                 continue
             if errs:
                 raise KiwiError("; ".join(errs[:3]))
-            made = r.pieces(h, extra=host_cert_files(fleet, h, args.out))
+            made = r.pieces(h, extra=dict(host_cert_files(fleet, h, args.out), **ring_tree_files(fleet, roles, ms, h)))
             if made is None:        # a bare machine: nothing to fetch
                 continue
             own = hashlib.sha256(json.dumps(h.overrides, sort_keys=True, default=str).encode()).hexdigest()

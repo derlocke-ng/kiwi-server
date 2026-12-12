@@ -77,9 +77,18 @@ starts its apps from what is on its disk, so it starts without the control node.
   the same certificate each time until 60 days before it ends or the key or the machine's names change;
   the agent puts them into sshd (checked against its own key, then `sshd -t`). The control node's own
   machine gets one this way too. `apply` still signs one over SSH as before.
-- **Tang servers:** the bundle names the Tang servers, their Tang URLs and the threshold (how
-  many must answer). The machine makes its own Clevis binding. When a Tang URL changes, the
-  machines that use it bind again at once, before any restart.
+- **Tang servers** (built, 2.342): a machine with the `tang` app reports the thumbprints of each
+  Tang server's signing keys with its facts. The bundle of a machine whose disk opens with Tang
+  servers names them in `kiwi/unlock/tree.json`: how many must answer, and each Tang URL with the
+  thumbprint its key must have. When the URLs or the threshold differ from what its disk is bound
+  to, the machine agent binds the disk again by itself: it opens with its present binding (`clevis
+  luks pass`, so the old Tang servers must still answer), binds the new one (Clevis fetches each
+  advertisement and checks it against the thumbprint), then removes the old one. No LUKS
+  password travels in a bundle. When the old Tang servers no longer answer, or the header has no
+  room for a second binding, its report says so, and an apply from the control node binds it with
+  the LUKS password on record, as before. Not covered: forwarded Tang servers, SSH in the
+  initramfs, the first binding (there is nothing to open with yet), and new keys of a Tang server
+  at the same URL (`rotate ring`).
 - **Backup servers:** a backup server's bundle changes when it gets a backup client, and it
   follows like any machine.
 

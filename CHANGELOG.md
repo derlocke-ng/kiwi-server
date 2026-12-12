@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A machine binds its disk to its Tang servers by itself** (docs/design/engine.md, "Tang servers"; the last step
+  that needed the control node's SSH): Tang servers report their keys' thumbprints, a machine's pieces name the Tang
+  servers its disk opens with (`kiwi/unlock/tree.json`), and its machine agent (agent 4) binds again when they differ:
+  opened with the binding it has, the new one bound, the old one removed; no LUKS password travels. What it cannot
+  do (the old Tang servers silent, no room in the header) shows as a problem with Apply, which binds it as before.
+
 - **Kiwi draws Home, Services and the Machines table as the page does at phone width** (the owner, 12 Dec 2026):
   `GET /api/home` and `GET /api/services` give those places as data in the page's words, from the same functions
   (`ui.home_json`, `ui.services_json`); `GET /api/machine-table` adds each machine's second line and last backup, each

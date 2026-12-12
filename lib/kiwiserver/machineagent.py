@@ -152,6 +152,60 @@ ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), a
     systemctl reload sshd 2>/dev/null || systemctl reload ssh 2>/dev/null
     logger -t kiwi-agent "its SSH host certificate from the control node is in sshd"
 }
+# ---- its disk's Tang servers, as its pieces name them (kiwi/unlock/tree.json; docs/design/engine.md, "Tang servers"):
+# bound otherwise (other Tang URLs or another threshold), the disk is bound again by itself. It opens with the binding it
+# has (clevis luks pass: those Tang servers must answer), binds the new one (Clevis checks each Tang server's key against
+# the thumbprint named), then removes the old one. No LUKS password travels. What it could not do waits in $eng/rings
+# ("waits WHY"), which its report says; an apply from the control node binds it with the LUKS password on record
+rings() {
+    local f dev devs listing slots slot want_t want_u have_t have_u tmp
+    [ -s "$eng/current" ] || return 0
+    f="$eng/$(tr ' ' '-' < "$eng/current")/kiwi/unlock/tree.json"
+    [ -s "$f" ] || { rm -f "$eng/rings"; return 0; }
+    command -v clevis >/dev/null 2>&1 || { echo "waits Clevis is not on this machine" > "$eng/rings"; return 0; }
+    devs=""
+    for dev in $(blkid -c /dev/null -t TYPE=crypto_LUKS -o device 2>/dev/null); do
+        clevis luks list -d "$dev" 2>/dev/null | grep -q '^[0-9]*: sss ' && devs="$devs $dev"
+    done
+    set -- $devs
+    if [ $# -ne 1 ]; then
+        if [ $# -eq 0 ]; then echo "waits its disk has no Tang binding to open with yet" > "$eng/rings"
+        else echo "waits more than one disk has a Tang binding:$devs" > "$eng/rings"; fi
+        return 0
+    fi
+    dev=$1
+    listing=$(clevis luks list -d "$dev" 2>/dev/null)
+    slots=$(printf '%s\n' "$listing" | sed -n 's/^\([0-9]*\): .*/\1/p' | tr '\n' ' ')
+    have_t=$(printf '%s\n' "$listing" | head -n 1 | sed -n "s/^[0-9]*: sss '{\"t\":\([0-9]*\).*/\1/p")
+    have_u=$(printf '%s\n' "$listing" | grep -o '"url":"[^"]*"' | sort -u | tr '\n' ' ')
+    want_t=$(sed -n 's/.*"t":\([0-9]*\)}$/\1/p' "$f" | tail -n 1)          # (sorted keys: the outer threshold is last)
+    want_u=$(grep -o '"url":"[^"]*"' "$f" | sort -u | tr '\n' ' ')
+    if [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_t" = "$want_t" ] && [ "$have_u" = "$want_u" ]; then
+        [ "$(cut -d' ' -f1 "$eng/rings" 2>/dev/null)" = bound ] || echo ok > "$eng/rings"
+        return 0
+    fi
+    apply_lock || return 0          # an apply over SSH runs: it may bind it right now
+    tmp=$(mktemp -d -p "${KIWI_AGENT_RUN:-/run}" kiwi-rings.XXXXXX) || return 0
+    chmod 0700 "$tmp"
+    for slot in $slots; do
+        clevis luks pass -d "$dev" -s "$slot" > "$tmp/key" 2>/dev/null && [ -s "$tmp/key" ] && break
+        : > "$tmp/key"
+    done
+    if [ ! -s "$tmp/key" ]; then
+        rm -rf "$tmp"
+        echo "waits none of the Tang servers its disk is bound to answers now" > "$eng/rings"; return 0
+    fi
+    if ! clevis luks bind -y -k "$tmp/key" -d "$dev" sss "$(cat "$f")" > "$tmp/log" 2>&1; then
+        echo "waits the new binding did not take: $(tail -n 1 "$tmp/log" | tr -d '\r' | cut -c1-160)" > "$eng/rings"
+        rm -rf "$tmp"; return 0
+    fi
+    rm -rf "$tmp"                   # (the key was in /run, RAM, for these seconds only)
+    for slot in $slots; do
+        clevis luks unbind -f -d "$dev" -s "$slot" >/dev/null 2>&1 || logger -t kiwi-agent "its old Tang binding in slot $slot stays: clevis luks unbind failed"
+    done
+    echo "bound $(date +%s)" > "$eng/rings"
+    logger -t kiwi-agent "its disk is bound to the Tang servers its pieces name: $want_u"
+}
 engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW WINDOW SIGNATURE"
     local kind plain secret at how window sign want now tries new rc prev x applied=0 hold=0
     while read -r kind plain secret at how window sign; do
@@ -407,8 +461,9 @@ else
     # what the orders came to, since the last report the control node took
     [ -s "$st/told" ] && cat "$st/told" >> "$body"
     # the pieces it runs, and the ones that did not apply (agent 2: it runs the whole role its pieces bring; agent 3:
-    # it says what a rotation of the CA or a master's WireGuard key waits for)
-    echo "kiwi-engine agent 3" >> "$body"
+    # it says what a rotation of the CA or a master's WireGuard key waits for; agent 4: it binds its disk to the Tang
+    # servers its pieces name)
+    echo "kiwi-engine agent 4" >> "$body"
     (rot_says) >> "$body" 2>/dev/null || true
     [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
     [ -s "$eng/failed" ] && echo "kiwi-engine failed $(cat "$eng/failed")" >> "$body"
@@ -438,6 +493,7 @@ if [ "$out" = 200 ]; then
     engine "$resp"      # (a machine from its install media has no kiwi-stack yet: its first pieces bring the role)
     netboot "$resp"     # a netboot node: the installers that wait for its LAN's machines
     (ssh_cert) || true  # its SSH host certificate, as its pieces bring it
+    (rings) || true     # its disk bound to the Tang servers its pieces name
     # what was held restarts in this machine's update window
     if [ -x "$stack" ] && [ -s "$pending" ] && in_window "$(cat "$eng/window" 2>/dev/null)"; then
         logger -t kiwi-agent "the update window: what was held restarts ($(tr '\n' ' ' < "$pending"))"

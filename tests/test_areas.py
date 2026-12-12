@@ -12,11 +12,11 @@ from kiwiserver import areas, machtable  # noqa: E402
 
 
 class AreasTest(unittest.TestCase):
-    def test_fifteen_areas_each_with_its_drawing(self):
+    def test_sixteen_areas_each_with_its_drawing(self):
         keys = areas.keys()
         self.assertEqual([k for k, *_ in keys][:3], ["home", "machines", "services"])
-        self.assertEqual(len(keys), 15)
-        self.assertEqual(len({k for k, *_ in keys}), 15)
+        self.assertEqual(len(keys), 16)                     # (Compliance since 12 Dec 2026)
+        self.assertEqual(len({k for k, *_ in keys}), 16)
         for key, words, picture, group in keys:
             self.assertTrue(words and words[0].isupper(), key)
             self.assertIn(picture, areas.ICONS, key)

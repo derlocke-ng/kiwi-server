@@ -250,6 +250,7 @@ def places():
     yield ui.devices(made_up_devices(made_up_net())), ("app", "page")
     yield ui.recovery(made_up_recovery(True)), ("app", "page")
     yield ui.nbde(*made_up_nbde()), ("app", "page")
+    yield ui.conformity(madeup.compliance()), ("app", "page")
     net = made_up_net(invites=madeup.open_invites(), old_store=True, control="papaya.example")
     yield ui.home(net), ("app", "page")
     for side in ("app", "page"):            # (a place made for one side: what is in it is that side's)
@@ -732,6 +733,21 @@ class PlacesTest(unittest.TestCase):
                           ("ST2000DM008", "2.0 TB · SATA · /var/mnt/data · /dev/sda", "data disk"),
                           ("sdb", "4.0 TB · SATA · /dev/sdb", "empty")])
         self.assertEqual(ui.disks_group([])["rows"][0]["title"], "No disk reported yet")
+
+    def test_compliance_says_per_rule_how_much_holds_and_what_is_open_first(self):
+        """Compliance (conformity.py; the owner, 12 Dec 2026): per rule family how many measures hold, what is open before
+        what is partly met, what holds below; facts, never a seal."""
+        place = ui.conformity(madeup.compliance())
+        tiles = place["parts"][0]["tiles"]
+        self.assertEqual([t["label"] for t in tiles][:3], ["DSGVO", "GoBD", "NIS2"])
+        self.assertTrue(all("/" in t["value"] for t in tiles))
+        todo = next(p for p in place["parts"] if p.get("title") == "To do")
+        states = [r["pills"][0][0] for r in todo["rows"]]
+        self.assertEqual(states, sorted(states, key=lambda w: w != "open"))     # open first
+        self.assertIn("Logins by person", [r["title"] for r in todo["rows"]])
+        self.assertIn("DSGVO", next(r for r in todo["rows"] if r["title"] == "Disks encrypted")["info"])
+        self.assertIn("not a certificate", place["parts"][-1]["text"])
+        self.assertEqual(ui.conformity({"error": "no answer"})["parts"][0]["rows"][0]["title"], "no answer")
 
     def test_accounts_as_kiwi_server(self):
         place = ui.accounts(made_up_accounts())

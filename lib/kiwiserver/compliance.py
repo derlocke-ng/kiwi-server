@@ -616,6 +616,20 @@ def leaks(docs, secrets):
     return [(name, where) for name, text in sorted(docs.items()) for value, where in secrets.items() if value in text]
 
 
+def checked(fleet, roles, ms):
+    """{checks, score}: each measure the rules ask for, checked against the network (conformity.py)."""
+    from . import conformity, store as storemod
+    hosts = _resolve(fleet, roles, ms)
+    with riseup.offline():
+        facts = gather(fleet, roles, ms, hosts=hosts)
+    from . import auditchain
+    st = storemod.Store.for_fleet(fleet.path)
+    log = os.path.join(fleet.dir, "control", "audit.jsonl")     # (the control node's: not on a controller)
+    audit = auditchain.verify(log, auditchain.key_from_seed(fleet.dir)) if os.path.isfile(log) else None
+    found = conformity.checks(facts, hosts, fleet, pq=st.exists() and st.pq(), audit=audit)
+    return {"checks": found, "score": conformity.score(found)}
+
+
 def make(fleet, roles, ms, lang, now=None):
     """{file name: Markdown}, checked: never made with a machine whose parts are not known, nor with
     a document that would show a secret or an address."""
@@ -659,6 +673,9 @@ def cmd(args):
     """`kiwi-server compliance <fleet> [--lang de|en] [--out DIR | --zip FILE]`."""
     import sys
     fleet, roles, ms = load(args.fleet)
+    if getattr(args, "checks", False):      # the measures checked live (conformity.py), as JSON
+        print(json.dumps(checked(fleet, roles, ms)))
+        return 0
     lang = args.lang or "de"
     docs = make(fleet, roles, ms, lang)
     if args.zip:

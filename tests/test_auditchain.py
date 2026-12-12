@@ -1,0 +1,74 @@
+"""The control node's audit log shows a change (auditchain.py; GoBD Rz. 107–111): each entry names the hash of the one
+before and is signed while the store is open."""
+import json
+import os
+import shutil
+import tempfile
+import unittest
+
+from kiwiserver import auditchain
+
+
+class AuditChainTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.log = os.path.join(self.tmp, "audit.jsonl")
+        os.makedirs(os.path.join(self.tmp, "secrets"))
+        with open(os.path.join(self.tmp, "secrets", "seed"), "w") as fh:
+            fh.write("S" * 32)
+        self.key = auditchain.key_from_seed(self.tmp)
+
+    def write(self, n, old=0, key=True):
+        with open(self.log, "a") as fh:
+            for i in range(old):                    # (lines from before the chain)
+                fh.write(json.dumps({"time": "2026-12-01T10:00:0%d+0100" % i, "user": "admin", "what": "old %d" % i}) + "\n")
+        for i in range(n):
+            line = auditchain.entry({"time": "2026-12-12T10:00:%02d+0100" % i, "user": "admin", "what": "did %d" % i},
+                                    auditchain.last_hash(self.log), self.key if key else None)
+            with open(self.log, "a") as fh:
+                fh.write(line + "\n")
+
+    def lines(self):
+        with open(self.log) as fh:
+            return fh.read().splitlines()
+
+    def put(self, lines):
+        with open(self.log, "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+    def test_an_untouched_log_shows_no_change(self):
+        self.write(5, old=2)
+        got = auditchain.verify(self.log, self.key)
+        self.assertEqual((got["lines"], got["chained"], got["signed"], got["broken"]), (7, 5, 5, []))
+        self.assertEqual(got["since"], "2026-12-12T10:00:00+0100")
+        self.assertIsNone(auditchain.key_from_seed(os.path.join(self.tmp, "nothing")))   # (store closed: no key)
+
+    def test_a_changed_line_shows(self):
+        self.write(5)
+        lines = self.lines()
+        e = json.loads(lines[2])
+        e["what"] = "nothing happened"
+        lines[2] = json.dumps(e)
+        self.put(lines)
+        broken = auditchain.verify(self.log, self.key)["broken"]
+        self.assertIn((3, "changed after it was written"), broken)
+        self.assertIn((4, "the line before it was changed or removed"), broken)
+
+    def test_a_removed_line_shows_and_lines_dropped_from_the_front_do_not(self):
+        self.write(5)
+        lines = self.lines()
+        self.put(lines[:2] + lines[3:])
+        self.assertEqual(auditchain.verify(self.log, self.key)["broken"], [(3, "the line before it was changed or removed")])
+        self.put(lines[2:])                         # privacy.audit_days dropped the oldest
+        self.assertEqual(auditchain.verify(self.log, self.key)["broken"], [])
+
+    def test_a_line_written_while_the_store_was_closed_is_chained_but_not_signed(self):
+        self.write(2)
+        self.write(1, key=False)
+        got = auditchain.verify(self.log, self.key)
+        self.assertEqual((got["chained"], got["signed"], got["broken"]), (3, 2, []))
+
+
+if __name__ == "__main__":
+    unittest.main()

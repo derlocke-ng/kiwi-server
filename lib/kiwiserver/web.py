@@ -2875,13 +2875,24 @@ def make_app(control: Control):
         page draws, without what is Kiwi Server's alone; a slot names the API with its data. 406 for a page that is no
         place (a form of its own, a file)."""
         place = kw.get("place")
+        once = list((place or {}).get("shown_once") or []) if isinstance(place, dict) else []
+        once += kw_once(kw)
         if not isinstance(place, dict):
+            if once:                    # (a form's answer that is no place, e.g. a device's configuration: only the code)
+                return JSONResponse({"place": None, "said": "", "here": here(request, None), "acts": {}, "shown_once": once},
+                                    headers={"Cache-Control": "no-store"})
             return JSONResponse({"error": "this page is no place of kiwiserver.ui", "page": template}, status_code=406)
+        place = {k: v for k, v in place.items() if k != "shown_once"}
         host = (request.path_params or {}).get("name") or ""
 
         def slots(parts):
             out = []
             for p in parts:
+                if p.get("once"):           # a code shown once: in shown_once, never in the place a controller keeps
+                    continue
+                if p.get("secret"):         # a secret shown on asking (a LUKS password): a button that asks for it
+                    p = uimod.group(p.get("title") or "", [uimod.row("Show", buttons=[uimod.button("Show", p["secret"])])],
+                                    info=p.get("info") or "")
                 p = dict(p)
                 if p.get("kind") == "slot":
                     p["data"] = [u.format(host=host) for u in SLOT_DATA.get(p.get("name"), [])]
@@ -2909,9 +2920,37 @@ def make_app(control: Control):
                     collect(v)
         collect(drawn)
         act = page_act(page_net()[0], where) if dos else None
-        return JSONResponse({"place": drawn, "said": re.sub(r"\s+", " ", said), "here": where,
-                             "acts": {d: act(d) for d in sorted(dos)} if act else {}},
-                            headers={"Cache-Control": "no-store"})
+        answer = {"place": drawn, "said": re.sub(r"\s+", " ", said), "here": where,
+                  "acts": {d: act(d) for d in sorted(dos)} if act else {}}
+        if once:
+            answer["shown_once"] = once
+        return JSONResponse(answer, headers={"Cache-Control": "no-store"})
+
+    def kw_once(kw):
+        """What a page shows once, from what it was given (an enrolment code, a controller invite, a device's
+        configuration, a phone's QR link), as a controller shows it: [{title, text, code, qr (an SVG), note}]."""
+        out = []
+        name = kw.get("shown") if isinstance(kw.get("shown"), str) else kw.get("joining") or ""
+        made = kw.get("made") if isinstance(kw.get("made"), dict) else {}
+        name = name or made.get("name") or ""
+        if kw.get("join"):
+            out.append({"title": "%s: enrolment code" % name if name else "Enrolment code",
+                        "text": "Copy it into Kiwi Agent on that computer. It works once.", "code": str(kw["join"])})
+        if kw.get("invite"):
+            out.append({"title": "%s: controller invite" % name if name else "Controller invite",
+                        "text": "Paste it into Kiwi Server on that computer, or scan it with Kiwi. It works once.",
+                        "code": str(kw["invite"]), "qr": str(kw.get("invite_qr") or control.qr_svg(str(kw["invite"])))})
+        if made.get("link"):
+            out.append({"title": "%s: QR code" % made.get("name"), "text": "Scan it with Kiwi on the phone. It works once, for "
+                        "fifteen minutes.", "code": made["link"], "qr": str(kw.get("qr") or control.qr_svg(made["link"])),
+                        "note": "Whoever scans it gets in as %s: do not send it around." % made.get("name")})
+        config = kw.get("config") or made.get("config")
+        if config:
+            out.append({"title": "%s: VPN configuration" % name if name else "VPN configuration",
+                        "text": "Scan it with the WireGuard app, or import the text.", "code": str(config),
+                        "qr": str(kw.get("qr") or control.qr_svg(str(config))),
+                        "note": "Whoever has it is on your VPN as %s: do not send it around." % (name or "this device")})
+        return out
 
     def here(request, nav):
         """The address of the page being shown, for coming back to it (`auto` is the page's own reload)."""
@@ -6226,6 +6265,23 @@ def make_app(control: Control):
                     people=v["people"], play_group=PLAY_GROUP if PLAY_HOST else "",
                     invites=v["invites"], live=[i for i in v["invites"] if i.get("live")], waiting=v["waiting"],
                     id_host=id_host, now=now, error=error, **kw)
+
+    @app.get("/api/hosts/{name}/luks-password")
+    def luks_password_api(request: Request, name: str):
+        """A person's computer's LUKS password, for a controller to show once (its Show of the LUKS password)."""
+        who = user(request)
+        if not who:
+            return JSONResponse({"error": "log in first"}, status_code=401)
+        try:
+            pw = control.desk_password(name)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=503)
+        if not pw:
+            return JSONResponse({"error": "%s has no LUKS password kept here" % name}, status_code=404)
+        control.audit(who, "LUKS password shown", hosts=[name], address=address(request))
+        return JSONResponse({"place": None, "said": "", "here": "/machines/%s" % name, "acts": {},
+                             "shown_once": [{"title": "%s: LUKS password" % name, "text": uimod.DESK_LUKS_INFO, "code": pw}]},
+                            headers={"Cache-Control": "no-store"})
 
     @app.get("/accounts/new")
     def account_new_page(request: Request):

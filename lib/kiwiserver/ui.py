@@ -1475,8 +1475,9 @@ def desktop_overview(v, said, now):
              row("Machine agent", said["agent"] or "–", property=True, lines=0), row("Profile", f.get("profile") or "–", property=True, lines=0)]
     parts.append(group("Status", rows, desc="From its last report to the control node" if rep else (row_.get("line") or "No report of it yet")))
     if v.get("luks"):
+        # (secret: a controller gets it only on asking, shown once, never in a place it keeps)
         parts.append(group("LUKS password", [row("Show", expand=[row(v["luks"], copy=True, lines=0)], mark=("luks", name))],
-                           info=DESK_LUKS_INFO, where="page"))
+                           info=DESK_LUKS_INFO, where="page", secret="/api/hosts/%s/luks-password" % name))
     return parts
 
 
@@ -2091,6 +2092,15 @@ def account_erase_place():
          "fields": [{"name": "name", "label": "Their account's name", "pattern": "[a-z][a-z0-9_-]{1,31}", "required": True}]}]}
 
 
+def once_of(place, shown):
+    """A place that shows a code once (an invite code, a reset link): `shown_once` for a controller, which shows it in
+    its own dialog and keeps it nowhere (the page draws the part marked `once`)."""
+    if shown and shown.get("value"):
+        place["shown_once"] = [{"title": shown["title"], "text": shown.get("text") or "", "code": shown["value"],
+                                "note": shown.get("note") or ""}]
+    return place
+
+
 def accounts(v, now=None):
     """Accounts as both sides show them (docs/design/look.md; the owner, 12 Dec 2026: "the webui is dogshit … like
     accounts"): who waits for an answer (sign-up requests, XMPP's among them) when someone does, the accounts with New
@@ -2107,14 +2117,14 @@ def accounts(v, now=None):
         if shown.get("value"):
             rows.append(row(shown["value"], shown.get("note") or "", copy=True, lines=0,
                             buttons=[button("Copy", "copy:" + shown["value"], icon="edit-copy-symbolic")]))
-        parts.append(group("", rows, where="page"))
+        parts.append(group("", rows, where="page", once=True))     # (a controller gets it as shown_once, never in the place)
     if v.get("error"):
         parts.append(group("", [row(v["error"], icon=["dialog-warning-symbolic", "bad", ""], lines=0)]))
     if not v.get("available"):
         parts.append({"kind": "status", "icon": "system-users-symbolic", "title": "No accounts yet",
                       "desc": "No machine runs the accounts app. Switch it on in a machine's Settings, Add or remove…, then "
                               "apply that machine.", "buttons": [button("Machines", "/machines", "suggested")]})
-        return {"key": "accounts", "title": "Accounts", "sub": "", "parts": parts}
+        return once_of({"key": "accounts", "title": "Accounts", "sub": "", "parts": parts}, shown)
     people = v.get("people") or []
     j = v.get("jabber")
     site = v.get("id_host") or ""
@@ -2171,7 +2181,7 @@ def accounts(v, now=None):
              "do": "accounts:erase"}]
     if site:
         menu.insert(0, {"label": "Sign-up page", "line": "%s/join, where people sign up" % site, "do": "https://%s/join" % site})
-    return {"key": "accounts", "title": "Accounts", "sub": "", "parts": parts, "menu": menu}
+    return once_of({"key": "accounts", "title": "Accounts", "sub": "", "parts": parts, "menu": menu}, shown)
 
 
 

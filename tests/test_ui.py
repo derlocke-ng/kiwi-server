@@ -745,6 +745,10 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual((none["kind"], none["buttons"][0]["do"]), ("status", "/machines"))
         shown = ui.accounts(made_up_accounts(shown={"title": "An invite code", "value": "kiwi-1", "text": "Give it", "note": "Once"}))
         self.assertEqual(shown["parts"][0]["where"], "page")
+        # (a controller gets the code apart, shown once: the part is marked and the place says it on top)
+        self.assertTrue(shown["parts"][0]["once"])
+        self.assertEqual(shown["shown_once"], [{"title": "An invite code", "text": "Give it", "code": "kiwi-1", "note": "Once"}])
+        self.assertNotIn("shown_once", ui.accounts(made_up_accounts()))
 
     def test_a_machines_services_and_backups_tabs_as_kiwi_server(self):
         """A machine's Services tab: its services to open, then its containers (⋮ Restart, Stop… or Start, Log); its

@@ -3263,21 +3263,44 @@ class AccountsDialog(Area):
                                  "connected": os.path.isfile(os.path.join(secrets_dir, "%s-%s.json" % (h["name"], m)))}
                                 for h in hosts for m, label in self.CONNECTABLE if m in (h.get("modules") or [])]}
         place = uimod.accounts(view)
-        col = Column()
-        col.show(self.win.ui_draw(place["parts"], local={
+        # (docs/design/look.md: New account, an invite code and erasing someone are pages of their own, pushed with Back)
+        self.handlers = {
             "signup-accept": lambda rest: self.answer("accept", rest), "signup-deny": lambda rest: self.answer("deny", rest),
             "invite-revoke": lambda rest: self.answer("revoke", rest), "invite-make": self.make_invite,
             "account-new": lambda _r, typed: self.create(typed.get("name", "")), "account-link": self.reset_link,
             "account-delete": lambda name: self.act(["delete", name], "%s deleted" % name),
             "account-erase": lambda name, typed=None: self.erase(name or (typed or dict()).get("name", "")),
-            "account-group": self.right, "sso": self.single_sign_on}))
+            "account-group": self.right, "sso": self.single_sign_on, "accounts": self.sub}
+        col = Column()
+        col.show(self.win.ui_draw(place["parts"], local=self.handlers))
         head = Adw.HeaderBar()
         again = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh")
         again.connect("clicked", lambda *_: self.load())
         head.pack_end(again)
+        if place.get("menu"):               # what is rare: the sign-up page, erasing someone deleted before
+            def entries(menu=place["menu"]):
+                return [(None, e["label"], e.get("line") or "",
+                         (lambda d=e["do"]: Gtk.UriLauncher.new(d).launch(self, None, None)) if e["do"].startswith("https://")
+                         else (lambda d=e["do"]: self.sub(d.partition(":")[2]))) for e in menu]
+            head.pack_end(menu_button(entries, "More for Accounts", css_classes=["flat"]))
         tb = Adw.ToolbarView(content=col.widget)
         tb.add_top_bar(head)
-        self.set_child(tb)
+        self.nav = Adw.NavigationView()
+        self.nav.add(Adw.NavigationPage(child=tb, title="Accounts"))
+        self.set_child(self.nav)
+
+    def sub(self, rest, *_):
+        """One of Accounts' pages of its own (uimod.account_new_place, invite_place, account_erase_place), pushed."""
+        make = {"new": uimod.account_new_place, "invite": uimod.invite_place, "invite-xmpp": lambda: uimod.invite_place(True),
+                "erase": uimod.account_erase_place}.get(rest)
+        if make is None:
+            return
+        place = make()
+        col = Column()
+        col.show(self.win.ui_draw(place["parts"], local=self.handlers))
+        tb = Adw.ToolbarView(content=col.widget)
+        tb.add_top_bar(Adw.HeaderBar())
+        self.nav.push(Adw.NavigationPage(child=tb, title=place["title"]))
 
     # the ways of Accounts' buttons (kiwiserver.ui.accounts), as `kiwi-server accounts` takes them
     def answer(self, op, rest):

@@ -718,13 +718,40 @@ class PlacesTest(unittest.TestCase):
         self.assertNotIn("sheet", [p["kind"] for p in empty["parts"]])
         self.assertIn('<textarea name="card"', str(uihtml.draw(empty["parts"], SheetCtx())))     # the page takes their link file pasted
 
+    def test_a_machine_shows_its_disks(self):
+        """docs/design/disks.md step 2: a machine's Overview lists each disk it reported (facts.disks_of), its model, size,
+        connection and what it is; USB sticks are left out."""
+        drives = [{"name": "nvme0n1", "size": 250059350016, "model": "Samsung SSD 980 250GB", "tran": "nvme", "is": "system",
+                   "mounts": ["/sysroot"]},
+                  {"name": "sda", "size": 2000398934016, "model": "ST2000DM008", "tran": "sata", "is": "data", "mounts": ["/var/mnt/data"]},
+                  {"name": "sdb", "size": 4000787030016, "model": "", "tran": "sata", "is": "empty", "mounts": []},
+                  {"name": "sdc", "size": 32017047552, "model": "SanDisk Ultra", "tran": "usb", "is": "usb", "mounts": []}]
+        g = ui.disks_group(drives)
+        self.assertEqual([(r["title"], r["sub"], r["pills"][0][0]) for r in g["rows"]],
+                         [("Samsung SSD 980 250GB", "250 GB · NVMe · /dev/nvme0n1", "system"),
+                          ("ST2000DM008", "2.0 TB · SATA · /var/mnt/data · /dev/sda", "data disk"),
+                          ("sdb", "4.0 TB · SATA · /dev/sdb", "empty")])
+        self.assertEqual(ui.disks_group([])["rows"][0]["title"], "No disk reported yet")
+
     def test_accounts_as_kiwi_server(self):
         place = ui.accounts(made_up_accounts())
         titles = [p.get("title") for p in place["parts"]]
-        self.assertEqual([t for t in titles if t], ["Sign-up requests", "Invite codes", "New invite code", "Accounts", "New account",
-                                                    "Erase someone deleted before", "Single sign-on", "XMPP sign-up requests",
-                                                    "XMPP invite codes", "New XMPP invite code"])
-        self.assertEqual([t["label"] for t in place["parts"][0]["tiles"]], ["Accounts", "Sign-up requests", "Invite codes"])
+        # (docs/design/look.md, the owner 12 Dec 2026: who waits first, the accounts, the codes that work; forms are pages,
+        # what is rare under ⋮, single sign-on folded)
+        self.assertEqual([t for t in titles if t][:4], ["Waiting for you", "Accounts", "Invite codes", "XMPP invite codes"])
+        self.assertTrue(titles[-1].startswith("Single sign-on"))
+        self.assertNotIn("tiles", [p["kind"] for p in place["parts"]])
+        self.assertNotIn("form", [p["kind"] for p in place["parts"]])
+        accounts = next(p for p in place["parts"] if p.get("title") == "Accounts")
+        self.assertEqual([(b["label"], b["do"], b["style"]) for b in accounts["buttons"]],
+                         [("Invite code…", "accounts:invite", "flat"), ("New account…", "accounts:new", "flat")])   # (Accept is blue)
+        self.assertIn("accounts:erase", [e["do"] for e in place["menu"]])
+        self.assertEqual(ui.account_new_place()["parts"][0]["submit"]["label"], "Create account")    # (it said Save)
+        self.assertEqual(ui.invite_place(True)["title"], "New XMPP invite code")
+        self.assertEqual(ui.account_erase_place()["back"]["to"], "/accounts")
+        nobody = ui.accounts(dict(made_up_accounts(), waiting=[], jabber=None))
+        self.assertNotIn("Waiting for you", [p.get("title") for p in nobody["parts"]])         # (no section for nobody)
+        self.assertEqual(next(p for p in nobody["parts"] if p.get("title") == "Accounts")["buttons"][1]["style"], "suggested")
         anna = next(r for p in place["parts"] if p.get("title") == "Accounts" for r in p["rows"] if r["title"] == "anna")
         self.assertEqual([x["title"] for x in anna["expand"]], ["Admin", "Desktop login", "Game page"])
         self.assertEqual(anna["expand"][0]["switch"]["do"], "account-group:admins:on:anna")
@@ -921,6 +948,7 @@ class PlacesTest(unittest.TestCase):
         app = app[app.index("    def ui_action(self"):app.index("    def ui_then(self")]
         # (what an area gives ui_draw as its own: `local={"show": …}`)
         app += "".join(m.group(0) for m in re.finditer(r'local=\{[^}]*\}', whole_app))
+        app += "".join(m.group(0) for m in re.finditer(r'self\.handlers = \{[^}]*\}', whole_app))      # (Accounts' own)
         with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py")) as fh:
             page = fh.read()
         page = page[page.index("    def page_act(net"):page.index("    class PageCtx")]
@@ -1184,9 +1212,11 @@ class SharedPageTest(unittest.TestCase):
         case.c.has_jabber_join = lambda: True
         status, body = case.ask("/accounts")
         self.assertEqual(status, 200)
-        for words in ('<h2 class="heading">Sign-up requests</h2>', '<form class="adw-form" method="post" action="/accounts/invite">',
+        for words in ('<h2 class="heading">Waiting for you</h2>', 'href="/accounts/new"', 'data-menu="area"',
                       '<details class="adw-exp" id="account-anna">', 'name="hint" value="4db9"'):
             self.assertIn(words, body)
+        self.assertIn('<form class="adw-form" method="post" action="/accounts/invite">', case.ask("/accounts/invite")[1])
+        self.assertIn('action="/accounts/create"', case.ask("/accounts/new")[1])
         self.assertIn('<table class="tbl">', case.ask("/accounts?look=classic")[1])
         status, body = case.ask("/access")               # Access rules: one form, its groups folded, one Save
         self.assertEqual(status, 200)

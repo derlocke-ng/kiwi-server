@@ -112,6 +112,15 @@ def names_of(renderer, host):
                   if n.endswith(domain) and n != host.hostname and "*" not in n and n not in renderer.aliases)
 
 
+def to_ask(renderer, roles, host):
+    """(its sites to ask after its apply, whether the network's sites are asked through it). A standby master stands by:
+    its names are its master's and answered there, and its VPN carries nobody until it takes over, so only its
+    containers' health counts (kiwi2, 13 Dec 2026: an update stopped at crumble-b on crumble's pihole and wg sites)."""
+    if getattr(host, "standby_of", None):
+        return [], False
+    return names_of(renderer, host), host.role in roles and roles[host.role].node_type == "master"
+
+
 def holds(host, address, run=remote.run, reach=remote.reach):
     """Does this machine hold the site's moving address now? None when it does not say."""
     try:

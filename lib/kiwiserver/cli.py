@@ -4691,7 +4691,7 @@ def cmd_apply(args):
                 away.append(h.name)
                 util.warn("%s is unreachable: skipped, nothing changed there (%s)" % (h.name, str(e).splitlines()[-1][:120]))
                 continue
-            master = h.role in roles and roles[h.role].node_type == "master"
+            names, master = carefulmod.to_ask(r, roles, h)        # (a standby master: its containers only)
             silent = []
             if master:
                 # the sites that do not answer through it before its apply (a machine that is off) do
@@ -4701,7 +4701,6 @@ def cmd_apply(args):
             one(h, "")
             if h.name in failed:
                 raise KiwiError("%s failed: stopped here. Not touched: %s" % (h.name, left))
-            names = carefulmod.names_of(r, h)
             bad = carefulmod.answers(h, remote.reach(h), names)
             through = ""
             if not bad and master:

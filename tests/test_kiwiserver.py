@@ -17147,12 +17147,19 @@ class TestWeb(WebBase):
             self.assertEqual(call("/api/act", {"do": "run:apply:a"})[1], {"post": "/run", "fields": {"action": "apply", "host": "a"}})
             self.assertEqual(call("/api/act", {"do": "/services"})[1], {"href": "/services"})
             self.assertEqual(call("/api/act", {"do": "nothing-like-it:x"})[0], 404)
+            # a secret only on asking, shown once (Kiwi's own dialog, kept nowhere)
+            with mock.patch.object(self.c, "desk_password", lambda n: "pw-of-" + n):
+                code, out, h = call("/api/hosts/a/luks-password")
+            self.assertEqual((code, out["place"], out["shown_once"][0]["code"], {k.lower(): v for k, v in h.items()}.get("cache-control")), (200, None, "pw-of-a", "no-store"))
+            with mock.patch.object(self.c, "desk_password", lambda n: None):
+                self.assertEqual(call("/api/hosts/a/luks-password")[0], 404)
             # and the page's form, with the token instead of a session
             with mock.patch.object(self.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes, user)) or ["quiet"]):
                 code, _out, h = call("/hosts/a/quiet", form={"key": "disk-plain"})
             self.assertEqual(code, 303)
             self.assertEqual(saved, [("a", {("quiet",): ["disk-plain"]}, "pixel")])
         self.assertEqual(call("/api/act", {"do": "run:apply:a"}, token=None)[0], 401)
+        self.assertEqual(call("/api/hosts/a/luks-password", token=None)[0], 401)
         # (a page without a token still needs its session's form token)
         self.assertEqual(self.ask("/hosts/a/quiet", {"key": "disk-plain"})[0], 303)
         self.assertEqual(len(saved), 1)

@@ -1,0 +1,51 @@
+"""A job in a few words per machine (jobsummary.py; the owner, 13 Dec 2026: kiwi2's update failed at crumble-b and the
+phone could not show why)."""
+import unittest
+
+from kiwiserver import jobsummary
+
+KIWI2 = [":: one after the other, each asked before the next: crumble-b, crumble, damson",
+         ":: crumble-b: sending the role script to core@crumble.internal",
+         ":: role master applied — log: /var/log/kiwi-server-role.log",
+         "error: crumble-b is applied, and of its services these do not answer: pihole.crumble.internal, "
+         "wg.crumble.internal. Stopped here. Not touched: crumble, damson"]
+
+
+class SummaryTest(unittest.TestCase):
+    def test_a_careful_update_that_stopped_says_who_failed_why_and_who_is_left(self):
+        got = jobsummary.summarize(["--careful", "--reboot", "crumble", "crumble-b", "damson"], KIWI2, "failed")
+        self.assertEqual([(s["name"], s["state"]) for s in got["steps"]],
+                         [("crumble-b", "failed"), ("crumble", "left"), ("damson", "left")])
+        self.assertEqual(got["steps"][0]["error"],
+                         "of its services these do not answer: pihole.crumble.internal, wg.crumble.internal")
+        self.assertEqual((got["left"], got["stopped"]), (["crumble", "damson"], "crumble-b failed: stopped there"))
+
+    def test_while_it_runs_and_when_it_went_through(self):
+        lines = KIWI2[:2]
+        got = jobsummary.summarize(["crumble", "crumble-b", "damson"], lines)
+        self.assertEqual([(s["name"], s["state"], s["step"]) for s in got["steps"]],
+                         [("crumble-b", "running", "applying"), ("crumble", "waiting", ""), ("damson", "waiting", "")])
+        done = KIWI2[:2] + [":: crumble-b: it has no service to ask, no container reports unhealthy",
+                            ":: crumble: its OS update waits for a reboot: rebooting it",
+                            ":: crumble: back from its reboot, its disk unlocked, its services and containers well",
+                            ":: lime is unreachable: skipped, nothing changed there (no route to host)"]
+        got = jobsummary.summarize(["crumble", "crumble-b", "damson", "lime"], done, "ok")
+        self.assertEqual({s["name"]: s["state"] for s in got["steps"]},
+                         {"crumble-b": "ok", "crumble": "ok", "damson": "ok", "lime": "skipped"})
+        self.assertEqual(got["steps"][-1]["error"], "unreachable: no route to host")
+
+    def test_a_job_of_several_names_its_failed_ones_at_its_end(self):
+        lines = [":: a: sending the role script to core@a", ":: b: sending the role script to core@b",
+                 "error: the role script failed on b", "failed: b"]
+        got = jobsummary.summarize(["a", "b"], lines, "failed")
+        self.assertEqual({s["name"]: s["state"] for s in got["steps"]}, {"a": "ok", "b": "failed"})
+        self.assertEqual(got["steps"][1]["error"], "the role script failed on b")
+
+    def test_the_log_filtered(self):
+        self.assertEqual(jobsummary.shown(KIWI2, "errors"), KIWI2[-1:])
+        self.assertEqual(len(jobsummary.shown(KIWI2, "all")), 4)
+        self.assertIn(KIWI2[1], jobsummary.shown(KIWI2, "changes"))
+
+
+if __name__ == "__main__":
+    unittest.main()

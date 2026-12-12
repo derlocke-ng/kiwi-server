@@ -849,7 +849,12 @@ def machines(net, q="", now=None):
                      "machines": [dict(button("Check now", "ticked:status"), tip="A status check of the ticked machines"),
                                   dict(button("Preview", "ticked:plan"),
                                        tip="Shows what Apply would change on the ticked machines. Changes nothing."),
-                                  dict(button("Apply", "ticked:apply"), tip="Sets the ticked machines up the way the settings say now")],
+                                  dict(button("Apply", "ticked:apply"), tip="Sets the ticked machines up the way the settings say now"),
+                                  # (one machine or a few, the control node too: Update network for just these, 13 Dec 2026)
+                                  dict(button("Update", "ticked:update", ask=["Update the ticked machines?",
+                                                                              "OS and apps, one after the other; a reboot "
+                                                                              "where an update needs it.", "Update"]),
+                                       tip="OS and app updates of the ticked machines, one after the other")],
                      "desktops": [dict(button("Update OS", "ticked:desk-update"), tip="The ticked desktops' OS update, now"),
                                   dict(button("Apply profile", "ticked:desk-profile"),
                                        tip="The network's CA and VPN set up again on the ticked desktops")]}}

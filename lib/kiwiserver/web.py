@@ -1285,19 +1285,36 @@ while, and when it is OK again. What everyone on your network sees without a log
 {% endblock %}""",
 
     "job.html": """{% extends "base.html" %}{% set bar = {"title": title, "back": back, "to": place_name(back)} %}{% block main %}
-<p id="say" class="banner {{ 'ok' if job.state == 'ok' else 'bad' if job.state == 'failed' else 'warn' }}">{{ say[job.state] }}</p>
+<p id="say" class="banner {{ 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state == 'failed' else 'warn' }}">{{ say[job.state] }}</p>
+{#- each machine: how it went, why one failed, who is left (jobsummary.py); the full log behind it -#}
+{% set sm = job.summary or {} %}{% set steps = sm.steps or [] %}
+{% if steps %}<div class="list" id="steps">{% for x in steps %}<div class="row"><span class="dot {{ {'ok': 'ok', 'failed': 'bad', 'skipped': 'warn', 'running': 'busy'}.get(x.state, '') }}"></span>
+<span class="rt"><b>{{ x.name }}</b><small>{{ {'ok': 'done', 'failed': 'failed', 'skipped': 'skipped', 'left': 'not reached', 'running': x.step or 'working', 'waiting': 'waiting'}.get(x.state, x.state) }}{% if x.error %}: {{ x.error }}{% endif %}</small></span></div>{% endfor %}</div>
+{% set again = steps | selectattr("state", "in", ["failed", "left"]) | map(attribute="name") | list %}
+{% if job.state == "failed" and again %}<div class="actions">
+<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="{{ job.action }}">{% for h in again %}<input type="hidden" name="host" value="{{ h }}">{% endfor %}<button class="primary">Retry</button></form>
+{% if sm.left %}{% set bad = steps | selectattr("state", "equalto", "failed") | map(attribute="name") | list %}<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="{{ job.action }}">{% for h in sm.left %}<input type="hidden" name="host" value="{{ h }}">{% endfor %}<button>Skip {{ bad | join(", ") }}</button></form>{% endif %}
+</div>{% endif %}{% endif %}
 <p id="open" class="card" style="display:none">Open this page to go on: <a id="openlink" target="_blank" rel="noopener"></a></p>
-<details {% if job.state == 'failed' or job.action == 'service' %}open{% endif %}><summary>Log</summary><pre id="log"></pre>
+<details {% if (job.state == 'failed' and not steps) or job.action == 'service' %}open{% endif %}><summary>Log</summary><pre id="log"></pre>
 <p class="small"><a href="/api/jobs/{{ job.id }}/log?text=1" target="_blank" rel="noopener">Open as text</a> ·
+<a href="/api/jobs/{{ job.id }}/log?text=1&amp;show=errors" target="_blank" rel="noopener">Errors only</a> ·
+<a href="/api/jobs/{{ job.id }}/log?text=1&amp;show=changes" target="_blank" rel="noopener">Changes</a> ·
 <a href="/api/jobs/{{ job.id }}/log?text=1&amp;download=1">Download</a></p></details>
 <script>
-const say={{ say|tojson }};let off=0;const log=document.getElementById("log"),el=document.getElementById("say");
-let away=0;async function poll(){let r;try{r=await fetch("/api/jobs/{{ job.id }}/log?offset="+off)}catch(e){r={ok:false,status:0}}
-if(!r.ok){if(r.status==404&&away){el.textContent="The control page restarted while the job ran (an apply to its own machine does that), and the job ended with it. Start it again: an apply that has nothing left to do ends at once.";el.className="banner warn";return}
-away=1;el.textContent="The control page is away for a moment (an apply to its own machine restarts it). Waiting for it…";el.className="banner warn";setTimeout(poll,3000);return}
-let d;try{d=await r.json()}catch(e){el.textContent="The control page restarted while the job ran, and the job ended with it. Log in again and start it once more: an apply that has nothing left to do ends at once.";el.className="banner warn";return}away=0;log.textContent+=d.text;off=d.offset;el.textContent=say[d.state];
-el.className="banner "+(d.state=="ok"?"ok":d.state=="failed"?"bad":"warn");
-if(d.state=="failed")log.parentElement.open=true;
+const say={{ say|tojson }};let off=0,since=0;const log=document.getElementById("log"),el=document.getElementById("say");
+function clock(){const s=Math.round((Date.now()-since)/1000);return Math.floor(s/60)+":"+String(s%60).padStart(2,"0")}
+// the control node restarts (its own apply, an update): a count while it is away, the page again when it is back
+async function away(){if(!since)since=Date.now();el.className="banner warn";
+el.textContent="The control node restarts{{ ' to update itself' if job.restarts_control else '' }} · "+clock()+". This page reloads when it is back.";
+let up=false;try{up=(await fetch("/healthz",{cache:"no-store"})).ok}catch(e){}
+if(up){setTimeout(()=>location.reload(),1500)}else setTimeout(away,3000)}
+async function poll(){let r;try{r=await fetch("/api/jobs/{{ job.id }}/log?offset="+off)}catch(e){r={ok:false,status:0}}
+if(!r.ok){if(r.status==401||r.status==404){if(since){location.reload();return}}return away()}
+let d;try{d=await r.json()}catch(e){return away()}
+log.textContent+=d.text;off=d.offset;el.textContent=say[d.state]||d.state;
+el.className="banner "+(d.state=="ok"||d.state=="restarted"?"ok":d.state=="failed"?"bad":"warn");
+if(d.state!="{{ job.state }}"&&(d.state=="ok"||d.state=="failed"))return location.reload();
 const u=log.textContent.match(/https:\\/\\/[^\\s"']+/g),o=document.getElementById("open");
 if(u&&d.state=="running"){const a=document.getElementById("openlink");a.href=a.textContent=u[u.length-1];o.style.display=""}else o.style.display="none";
 if(d.state=="waiting"||d.state=="running")setTimeout(poll,1500)}
@@ -5606,7 +5623,7 @@ def make_app(control: Control):
                     said.append("%s: %s" % (name, e))
             return RedirectResponse("/machines?" + urllib.parse.urlencode({"ordered": "; ".join(said)}), status_code=303)
         hosts = list(dict.fromkeys(str(h) for h in form.getlist("host")))[:1000]
-        if action not in ("status", "plan", "apply") or not hosts:
+        if action not in ("status", "plan", "apply", "update") or not hosts:
             return RedirectResponse("/machines", status_code=303)
         try:
             jid = control.start(action, hosts, user=u)
@@ -5625,7 +5642,8 @@ def make_app(control: Control):
         said = "netboot-cancel" if j["action"] == "netboot" and j.get("module") == "cancel" else j["action"]
         title = "%s %s" % (VERB.get(said, said), what if j["action"] in ("status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "start-new", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "netboot") else "")
         say = {"waiting": "Waiting for another job to finish…", "running": "Working… this can take a few minutes.",
-               "ok": "Done.", "failed": "That did not work. The lines below say why."}
+               "ok": "Done.", "failed": "That did not work. Each machine below says why.",
+               "restarted": "The control node restarted during this job: its own update. It is back."}
         if j["action"] == "plan":
             say["ok"] = "Done. Nothing was changed; the lines below say what Apply would do."
         if j["action"] in ("build", "desk-build"):
@@ -5898,16 +5916,19 @@ def make_app(control: Control):
         return {"orders": control.orders(host or None)}
 
     @app.get("/api/jobs/{jid}/log")
-    def job_log(request: Request, jid: str, offset: int = 0, text: int = 0, download: int = 0):
+    def job_log(request: Request, jid: str, offset: int = 0, text: int = 0, download: int = 0, show: str = "all"):
         """A job's log: in pieces for the page that follows it, or whole as text (text=1), to read
-        at any size or to keep (download=1)."""
+        at any size or to keep (download=1); `show`: all, errors (its errors and warnings) or changes."""
         if not user(request) and not bearer(request):
             return JSONResponse({"error": "log in"}, status_code=401)
         j = control.job(jid)
         if not j:
             return JSONResponse({"error": "no such job"}, status_code=404)
         if text:
+            from . import jobsummary
             whole, _off = control.log(jid, 0)
+            if show in ("errors", "changes"):
+                whole = "\n".join(jobsummary.shown(whole.splitlines(), show)) + "\n"
             head = {"Content-Disposition": 'attachment; filename="kiwi-%s.log"' % jid} if download else {}
             return PlainTextResponse(whole, headers=head)
         text, off = control.log(jid, offset)
@@ -7939,7 +7960,7 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=404)
 
     # (module: what a job is about where the action needs it, e.g. a netboot's "cancel" or reinstall; null otherwise)
-    JOB_FIELDS = ("id", "action", "hosts", "user", "state", "started", "ended", "rc", "module")
+    JOB_FIELDS = ("id", "action", "hosts", "user", "state", "started", "ended", "rc", "module", "summary")
 
     @app.get("/api/jobs")
     def api_jobs(request: Request):

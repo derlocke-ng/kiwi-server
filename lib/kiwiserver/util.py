@@ -207,6 +207,74 @@ def _write(path, data, mode, binary):
     settle(tmp, path)
 
 
+def on_encrypted_disk(path):
+    """Is `path` on an encrypted disk (dm-crypt, LUKS), directly or under LVM? Read from /sys by the device the folder is
+    on; whatever cannot be told counts as not encrypted."""
+    try:
+        dev = os.stat(path).st_dev
+    except OSError:
+        return False
+
+    def crypt(major, minor, depth=0):
+        base = "/sys/dev/block/%d:%d" % (major, minor)
+        try:
+            with open(os.path.join(base, "dm", "uuid")) as fh:
+                if fh.read().startswith("CRYPT-"):
+                    return True
+        except OSError:
+            return False                            # not a device-mapper device: a plain disk or partition
+        if depth > 4:
+            return False
+        slaves = os.path.join(base, "slaves")
+        try:
+            names = os.listdir(slaves)
+        except OSError:
+            return False
+        found = []
+        for n in names:
+            try:
+                with open(os.path.join(slaves, n, "dev")) as fh:
+                    ma, mi = fh.read().strip().split(":")
+                found.append(crypt(int(ma), int(mi), depth + 1))
+            except (OSError, ValueError):
+                return False
+        return bool(found) and all(found)
+    if os.major(dev):
+        return crypt(os.major(dev), os.minor(dev))
+    # btrfs (and others) give their files a device of their own: the mount's source names the disk (/dev/mapper/NAME),
+    # found in /sys by that name (also inside a container, which has no /dev/mapper)
+    try:
+        real = os.path.realpath(path)
+        best, source = "", ""
+        with open("/proc/self/mountinfo") as fh:
+            for line in fh:
+                pre, _sep, post = line.partition(" - ")
+                f, g = pre.split(), post.split()
+                if len(f) < 5 or len(g) < 2:
+                    continue
+                point = f[4].replace("\\040", " ")
+                if (real == point or real.startswith(point.rstrip("/") + "/")) and len(point) >= len(best):
+                    best, source = point, g[1]
+        if source.startswith("/dev/mapper/"):
+            name = source[len("/dev/mapper/"):]
+            for d in os.listdir("/sys/block"):
+                try:
+                    with open("/sys/block/%s/dm/name" % d) as fh:
+                        if fh.read().strip() != name:
+                            continue
+                    with open("/sys/block/%s/dev" % d) as fh:
+                        ma, mi = fh.read().strip().split(":")
+                    return crypt(int(ma), int(mi))
+                except (OSError, ValueError):
+                    continue
+        elif source.startswith("/dev/"):
+            rdev = os.stat(source).st_rdev
+            return crypt(os.major(rdev), os.minor(rdev))
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def write_text(path, text, mode=0o644):
     """Write a file whole or not at all, with the requested mode (secrets get 0600), and
     so that it survives a power cut once this returns."""

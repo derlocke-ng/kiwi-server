@@ -329,6 +329,7 @@ class Control:
         self._moves_lock = threading.RLock()  # a computer's move begun, asked about, given up: one at a time
         self._session_key = pysecrets.token_bytes(32)   # sessions end with the process, as the open store does
         self._identity = None                 # the key the password made, while the store is open
+        self._held_closed = False             # a person pressed Lock: it stays closed until a login or a restart
         self._saved = {}                      # name -> sha256 of the fleet file as it was last saved or opened
         self._age = {}                        # name -> sha256 of its encrypted file on disk, as this process left it
         self._arming = threading.Lock()       # see arm_auto
@@ -805,8 +806,24 @@ class Control:
     def auto_file(self):
         return os.path.join(self.dir, "auto.jwe")
 
+    @property
+    def disk_key_file(self):
+        """Its key on its own disk, for a disk that is encrypted (the owner, 12 Dec 2026: "if it is encrypted, it unlocks
+        itself, since it is already encrypted"): the store opens by itself after a restart."""
+        return os.path.join(self.dir, "auto.key")
+
+    def _disk_encrypted(self):
+        return util.on_encrypted_disk(self.dir)
+
     def auto_state(self):
-        """{"ring", "server"} when it unlocks by itself, else None."""
+        """{"ring", "server"} when a Tang server opens it, {"disk": true} (with those when there is one) when it opens
+        with its key on its own encrypted disk, else None."""
+        if os.path.isfile(self.disk_key_file) and self._disk_encrypted():
+            ring = self._ring_state() or {}
+            return dict(ring, disk=True)
+        return self._ring_state()
+
+    def _ring_state(self):
         path = self.auto_file + ".json"
         if os.path.isfile(self.auto_file) and os.path.isfile(path):
             try:
@@ -821,9 +838,20 @@ class Control:
         with self._arming:
             return self._arm_auto()
 
+    def _arm_disk(self):
+        """Its key on its own disk while that disk is encrypted, and never on one that is not."""
+        if self._disk_encrypted():
+            util.write_text(self.disk_key_file, self._identity + "\n", 0o600)
+            return True
+        if os.path.exists(self.disk_key_file):
+            os.remove(self.disk_key_file)
+            self.audit("control", "its disk is not encrypted: the secret store no longer opens by itself from it")
+        return False
+
     def _arm_auto(self):
         if self.locked() or not self._identity:
             return None
+        self._arm_disk()
         r = subprocess.run(list(self.kiwi) + ["control", "ring", self.fleet_path], capture_output=True, text=True,
                            stdin=subprocess.DEVNULL, cwd=self.fleet_dir)
         try:
@@ -861,8 +889,26 @@ class Control:
         return names
 
     def try_auto(self):
-        """Locked, and a ring may open it: ask the ring. True when it opened."""
-        if not self.locked() or not self.ready() or not os.path.isfile(self.auto_file):
+        """Locked, and its own encrypted disk or a ring may open it: its key from the disk, else ask the ring. True when
+        it opened. Not after a person pressed Lock (until a login or a restart of the control node)."""
+        if not self.locked() or not self.ready() or self._held_closed:
+            return False
+        if os.path.isfile(self.disk_key_file):
+            if not self._disk_encrypted():      # (moved onto a plain disk: the key goes, the ring or a person opens it)
+                os.remove(self.disk_key_file)
+                self.audit("control", "its disk is not encrypted: the secret store no longer opens by itself from it")
+            else:
+                identity = util.read_text(self.disk_key_file).strip()
+                try:
+                    self.store.recover_move()
+                    with self.lock:
+                        self._open(identity)
+                    self._identity = identity
+                    self.audit("control", "secret store opened by itself: its key is on its own encrypted disk")
+                    return True
+                except KiwiError:
+                    pass                        # an older password's key: the ring, or the next login
+        if not os.path.isfile(self.auto_file):
             return False
         self.store.recover_move()
         try:
@@ -1475,6 +1521,7 @@ class Control:
             self.audit(who, "login failed", address=address)
             return None
         self._identity = identity
+        self._held_closed = False
         self.audit(who, "login", address=address)
         threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring, if one is named
         return self._token("admin", int(now))
@@ -1533,6 +1580,7 @@ class Control:
     def lock_store(self, user="admin"):
         with self.lock:                       # after the running job
             self._close()
+        self._held_closed = True              # it does not open itself again until a login or a restart
         self.audit(user, "closed the secret store")
 
     def reload_if_pushed(self, wait=True, timeout=None):

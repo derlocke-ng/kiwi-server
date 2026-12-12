@@ -92,11 +92,19 @@ kv secureboot_ca "$(systemctl is-failed -q bootloader-update.service 2>/dev/null
 """ + firmware.PROBE + r"""kv kiwi_units "$(systemctl list-units --all --no-legend --plain --type=service 'kiwi-*' 2>/dev/null | awk '{print $1":"$3":"$4}' | tr '\n' ' ')"
 """ + DISK + r"""# the data disks kiwi-server mounts (fleet.yaml mounts) that are not in LUKS
 kv plaindata "$(sed -n '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/p' /etc/fstab 2>/dev/null | grep -v '^#' | grep -vc '^/dev/mapper/kiwi-data')"
+# its machine agent could not bind its disk to the Tang servers its pieces name (machineagent: rings)
+if [ -s /var/lib/kiwi-server/engine/rings ]; then kv engine_rings "$(head -c 300 /var/lib/kiwi-server/engine/rings | tr '\n' ' ')"; fi
 if [ -f /etc/kiwi-server/stack.env ]; then
     # shellcheck disable=SC1091
     . /etc/kiwi-server/stack.env
     rt=${STACK_RUNTIME:-podman}
     kv runtime "$rt"
+    # the Tang servers it runs: the thumbprints of their signing keys (public), which the bundles of the machines they
+    # open name, so that those bind their disks by themselves (docs/design/engine.md, "Tang servers")
+    for c in $("$rt" ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-tang-[a-z0-9-]+$'); do
+        tp=$("$rt" exec "$c" printenv TANG_PORT 2>/dev/null); case $tp in ""|*[!0-9]*) tp=7500 ;; esac
+        kv tang_keys "${c#k?-tang-} $(timeout 10 "$rt" exec "$c" tang-show-keys "$tp" 2>/dev/null | grep -E '^[A-Za-z0-9_-]{20,}$' | tr '\n' ',' | sed 's/,$//')"
+    done
     if [ -x "${STACK_DIR:-}/kiwi/backup.sh" ]; then
         kv backup "$(stat -c %Y "$STACK_DIR/kiwi/backup/last-success" 2>/dev/null || echo 0)"
         if [ -f "$STACK_DIR/kiwi/backup/held" ]; then kv backup_held "$(head -c 300 "$STACK_DIR/kiwi/backup/held" | tr '\n' ' ')"; fi
@@ -313,6 +321,7 @@ def parse(data, local_now=None):
     """The probe's lines as a dict."""
     raw, disks, containers, units, certificates, repos, copies, onion, opened, partner_masters = {}, {}, {}, [], [], [], [], [], {}, {}
     kept, acted, restarts, out_extra, tests, firmware_found = [], [], {}, {}, [], []
+    tang_keys = {}                  # the Tang servers it runs: {ring: [thumbprints of their signing keys]}
     for line in data.splitlines():
         key, sep, value = line.partition("=")
         if not sep:
@@ -328,6 +337,10 @@ def parse(data, local_now=None):
         elif key == "service":
             name, _, state = value.partition(" ")
             units.append((name, state.strip() or "unknown"))
+        elif key == "tang_keys":
+            ring, _, prints = value.partition(" ")
+            if re.fullmatch(r"[a-z0-9-]+", ring):
+                tang_keys[ring] = [p for p in prints.split(",") if re.fullmatch(r"[A-Za-z0-9_-]{20,}", p)]
         elif key == "backup_copy":
             name, _, at = value.partition(" ")
             copies.append({"server": name, "last": _int(at)})
@@ -481,6 +494,8 @@ def parse(data, local_now=None):
     if raw.get("luks"):
         out["encryption"] = (raw["luks"] if raw["luks"] in ("none", "ram")
                              else ("bound" if _int(raw["luks"]) else "key"))
+    if raw.get("engine_rings"):         # ok, bound AT, or waits WHY: its agent and the Tang servers its pieces name
+        out["rings_bind"] = raw["engine_rings"].strip()[:300]
     if raw.get("swap"):                 # ok, or "plain WHERE": memory can land on a disk in the clear there
         out["swap"] = raw["swap"][:200]
     if raw.get("vpn"):
@@ -489,6 +504,8 @@ def parse(data, local_now=None):
                          "mtu": _int(raw.get("tunnel")), "forward": raw.get("forward") == "1"}
     if len(peers) == 2:
         out["peers"] = {"total": peers[0], "recent": peers[1]}
+    if tang_keys:
+        out["tang_keys"] = tang_keys
     return out
 
 
@@ -527,6 +544,8 @@ HINTS = {
                   "this warning.",
     "data-disk-plain": "Its data disk is encrypted when it is set up again empty, or mute this warning.",
     "swap-plain": "Put its swap on the encrypted disk, use zram, or turn swap off; or mute this warning.",
+    "rings-bind": "Apply it: the control node binds its disk with its LUKS password. Until then it opens with the Tang "
+                  "servers it is bound to now.",
 }
 # What a person can do about a problem, beside the hint: [{label, page, app, run}]. `page`: a
 # page of the control page; `app`: the app's own action for it; `run`: a job for this machine
@@ -556,6 +575,7 @@ ACTIONS = {
     "locked": [_UNLOCK, _RINGS, _BREAKS],
     "rebuilt": [_UNLOCK, _RINGS, _BREAKS],
     "role-failed": [{"label": "Apply", "run": "apply"}],
+    "rings-bind": [{"label": "Apply", "run": "apply"}],
     "not-applied": [{"label": "Apply", "run": "apply"}],
     "tunnel": [{"label": "Apply", "run": "apply"}],
     "clock": [{"label": "Apply", "run": "apply"}],
@@ -735,6 +755,10 @@ def assess(f, quiet=(), now=None):
         # (an encrypted disk with a swap beside it in the clear: what is in memory, passwords among it, can land there)
         problems.append(warn("it swaps to a disk in the clear (%s): what is in its memory can land there"
                              % (swap[5:].strip() or "a swap partition or file"), "swap-plain"))
+    rb = str(f.get("rings_bind") or "")
+    if rb.startswith("waits "):     # its pieces name other Tang servers, and it could not bind its disk to them itself
+        problems.append(warn("its disk is still bound to other Tang servers than its settings name: %s" % rb[6:].strip(),
+                             "rings-bind"))
     if f.get("plain_data_disks"):
         n = f["plain_data_disks"]
         problems.append(warn("%s not encrypted: whoever takes %s can read everything on %s"

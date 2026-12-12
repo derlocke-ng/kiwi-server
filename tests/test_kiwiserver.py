@@ -5787,6 +5787,88 @@ class TestSshCa(Base):
         self.assertIn('Public key: ED25519-CERT $k', machineagent.SCRIPT)
         self.assertIn("sshhostkey", __import__("kiwiserver.facts", fromlist=["x"]).PROBE)
 
+    def test_the_agent_binds_its_disk_to_the_tang_servers_its_pieces_name(self):
+        """docs/design/engine.md, "Tang servers": the machine agent binds its disk again by itself when its pieces name
+        other Tang URLs or another threshold. It opens with the binding it has (clevis luks pass), binds the new one,
+        then removes the old one; no LUKS password travels. What it cannot do it says ("waits WHY")."""
+        from kiwiserver import machineagent
+        s = machineagent.SCRIPT
+        body = re.search(r"^apply_lock\(\) \{.*?^\}$", s, re.S | re.M).group(0) + "\n" \
+            + re.search(r"^rings\(\) \{.*?^\}$", s, re.S | re.M).group(0)
+        self.assertIn("(rings) || true", s)
+        m = tempfile.mkdtemp(dir=self.tmp)
+        eng, run, bin_, st = (os.path.join(m, x) for x in ("engine", "run", "bin", "clevis"))
+        for x in (eng, run, bin_, st):
+            os.makedirs(x)
+        write(os.path.join(eng, "current"), "aa bb\n")
+        folder = os.path.join(eng, "aa-bb", "kiwi", "unlock")
+        os.makedirs(folder)
+        # Clevis stood in for: its bindings in a file, a slot's key "k" + its number, what it was asked noted
+        write(os.path.join(bin_, "clevis"), r"""#!/bin/bash
+S=%s
+case "$1 $2" in
+"luks list") cat "$S/listing" 2>/dev/null ;;
+"luks pass") [ -f "$S/dead" ] && exit 1; printf 'k%%s' "${@: -1}" ;;
+"luks bind") [ -f "$S/full" ] && { echo "no free key slot" >&2; exit 1; }
+             echo "bind $(cat "$5") ${@: -1}" >> "$S/log"; echo "3: sss '${@: -1}'" >> "$S/listing" ;;
+"luks unbind") echo "unbind ${@: -1}" >> "$S/log"; grep -v "^${@: -1}:" "$S/listing" > "$S/l.new"; mv "$S/l.new" "$S/listing" ;;
+esac
+""" % st)
+        write(os.path.join(bin_, "blkid"), "#!/bin/sh\necho /dev/vda4\n")
+        write(os.path.join(bin_, "logger"), "#!/bin/sh\nexit 0\n")
+        for x in ("clevis", "blkid", "logger"):
+            os.chmod(os.path.join(bin_, x), 0o755)
+
+        def tree(t, *urls):
+            text = json.dumps({"pins": {"tang": [{"thp": "T" * 43, "url": u} for u in urls]}, "t": t}, separators=(",", ":"),
+                              sort_keys=True)
+            write(os.path.join(folder, "tree.json"), text + "\n")
+            return text
+
+        def bound(t, *urls):
+            return "1: sss '%s'\n" % json.dumps({"t": t, "pins": {"tang": [{"url": u} for u in urls]}}, separators=(",", ":"))
+
+        def go(listing, *marks):
+            for x in ("log", "dead", "full"):
+                if os.path.exists(os.path.join(st, x)):
+                    os.unlink(os.path.join(st, x))
+            for x in marks:
+                write(os.path.join(st, x), "")
+            write(os.path.join(st, "listing"), listing)
+            env = dict(os.environ, PATH=bin_ + os.pathsep + os.environ["PATH"], KIWI_AGENT_RUN=run)
+            subprocess.run(["bash", "-c", "eng=%s\n%s\nrings" % (shlex.quote(eng), body)], env=env, check=True, capture_output=True)
+            said = util.read_text(os.path.join(eng, "rings")).strip() if os.path.exists(os.path.join(eng, "rings")) else None
+            log = util.read_text(os.path.join(st, "log")).splitlines() if os.path.exists(os.path.join(st, "log")) else []
+            return said, log
+        a, b = "http://10.0.0.1:7500", "http://203.0.113.5:7612"
+        tree(1, a)
+        self.assertEqual(go(bound(1, a)), ("ok", []))                           # bound as named: nothing to do
+        new = tree(1, b)                                                        # its Tang server moved to the master
+        said, log = go(bound(1, a))
+        self.assertTrue(said.startswith("bound "), said)
+        self.assertEqual(log, ["bind k1 %s" % new, "unbind 1"])                   # the new one first, then the old one goes
+        self.assertEqual([x for x in os.listdir(run) if x != "kiwi-apply.lock"], [])   # the key it opened with is gone
+        self.assertEqual(go(bound(1, b))[1], [])                                # and now it is bound so
+        tree(2, a, b)                                                           # two of them now
+        self.assertEqual(go(bound(1, a, b))[1][-1], "unbind 1")
+        self.assertEqual(go(bound(1, a), "dead"),                               # the old ones do not answer: it waits
+                         ("waits none of the Tang servers its disk is bound to answers now", []))
+        said, log = go(bound(1, a), "full")
+        self.assertEqual((said, log), ("waits the new binding did not take: no free key slot", []))   # the old one stays
+        self.assertEqual(go(bound(1, a) + bound(1, a).replace("1:", "2:", 1))[1][-2:], ["unbind 1", "unbind 2"])
+        self.assertEqual(go("")[0], "waits its disk has no Tang binding to open with yet")
+        os.unlink(os.path.join(folder, "tree.json"))                            # its pieces name none: nothing said
+        self.assertEqual(go(bound(1, a)), (None, []))
+        # its report says what waits; the page shows it as a problem with Apply
+        f = facts.parse("engine_rings=waits none of the Tang servers its disk is bound to answers now\n")
+        self.assertEqual(f["rings_bind"], "waits none of the Tang servers its disk is bound to answers now")
+        _state, problems, _notes = facts.assess(f)
+        p = next(x for x in problems if x.get("key") == "rings-bind")
+        self.assertEqual(p["text"], "its disk is still bound to other Tang servers than its settings name: none of the Tang "
+                                    "servers its disk is bound to answers now")
+        self.assertEqual(facts.actions("rings-bind"), [{"label": "Apply", "run": "apply"}])
+        self.assertFalse(any(x.get("key") == "rings-bind" for x in facts.assess(facts.parse("engine_rings=bound 1765300000\n"))[1]))
+
     def test_a_key_is_let_in_for_a_while(self):
         fleet = self.gate()
         sshca.init(fleet)
@@ -9114,6 +9196,31 @@ class TestUnlock(Base):
             "lychee": {"target": "debian", "network": lychee_net or {"address": "192.168.2.61/16"}, "disk": "/dev/sda",
                        "debian": {"encrypt": True}, "unlock": {"rings": list(rings), "threshold": threshold},
                        "role": "node", "node": dict(node, preset="minimal")}}})
+
+    def test_the_pieces_name_the_tang_servers_a_disk_opens_with(self):
+        """docs/design/engine.md, "Tang servers": a machine's pieces name its Tang servers, each URL with the thumbprint
+        its Tang server's own report says (tang_keys), so that its agent binds by itself. Nothing where it does not."""
+        f = self.unlock_fleet()
+        reports = os.path.join(self.tmp, "reports")
+        os.makedirs(reports, exist_ok=True)
+        h = f.hosts["lychee"]
+        files = lambda: cli.ring_tree_files(f, self.roles, self.ms, h)                     # noqa: E731
+        with mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": reports}):
+            self.assertEqual(files(), {})                                        # papaya has not said its keys yet
+            write(os.path.join(reports, "papaya.txt"), "now=1\ntang_keys=infra %s,%s\n" % ("A" * 43, "B" * 43))
+            text = files()[cli.RING_TREE][0].decode()
+            self.assertEqual(json.loads(text), {"t": 1, "pins": {"tang": [{"url": "http://192.168.2.30:7500", "thp": "A" * 43}]}})
+            self.assertTrue(text.rstrip("\n").endswith('"t":1}'))               # (the agent reads the threshold last)
+            self.assertEqual(cli.fleet_state(f)["tang_keys"], {"papaya/infra": "A" * 43})   # kept, across restarts
+            write(os.path.join(reports, "papaya.txt"), "now=2\n")                # its Tang server is down a while
+            self.assertEqual(files()[cli.RING_TREE][0].decode(), text)           # its pieces stay the same
+            h.cfg["unlock"]["ssh"] = True                                        # SSH in its initramfs: the control node's
+            self.assertEqual(files(), {})
+            h.cfg["unlock"]["ssh"] = False
+            h.cfg["unlock"]["opens"] = "by-a-person"                             # nothing to bind
+            self.assertEqual(files(), {})
+        self.assertEqual(files(), {})                                            # not on the control node: nothing
+
 
     def servers(self, f):
         return unlock.ring_servers(f, lambda h: rolesmod.resolve_settings(self.roles[h.role], h, self.ms))
@@ -21817,7 +21924,7 @@ class TestFirstRunPage(StoreBase):
         # its first pieces: the whole role, and the agent put in place with its key
         self.assertEqual(whole(), [os.path.join(eng, "%s-%s.new" % (first["plain"], first["secret"]))])
         self.assertEqual(util.read_text(os.path.join(m, "agent-key")), key)
-        self.assertEqual(reported()["agent"], 3)       # (2: the whole role; 3: what a rotation waits for, rotate-ca-vpn.md)
+        self.assertEqual(reported()["agent"], 4)       # (2: the whole role; 3: what a rotation waits for; 4: it binds its Tang servers)
         self.assertGreaterEqual(reported()["agent"], pieces.WHOLE_AGENT)
         # and the network remembers what it has: an apply of that role script would have given it the same
         from kiwiserver import fleetstate

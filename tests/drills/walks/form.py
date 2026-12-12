@@ -58,6 +58,7 @@ f = Form()
 f.feed(form_html)
 if not changes:
     print(" ".join(dict.fromkeys(n for n in f.names if n != "csrf"))); sys.exit(0)
+then = changes.pop("then", None)       # (Save & apply: the form's button, then=apply)
 for k, v in changes.items():
     if k not in f.names:
         print("no field %s (there are: %s)" % (k, " ".join(dict.fromkeys(f.names))[:500])); sys.exit(1)
@@ -74,5 +75,7 @@ for k, v in more:
         print("no field %s" % k); sys.exit(1)
     print("%s: + %r" % (k, v))
     f.pairs.append([k, v])
+if then:
+    f.pairs.append(["then", then])
 st, h, body = ask(action, [tuple(p) for p in f.pairs], cookie)
 print(st, h.get("location") or re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body))[:400])

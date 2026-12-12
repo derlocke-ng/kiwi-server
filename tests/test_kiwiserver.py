@@ -9315,6 +9315,40 @@ class TestUnlock(Base):
         self.assertNotIn(key, sent[0][0])
         self.assertIn("clevis luks pass", sent[0][0])
 
+    def test_a_coreos_disk_bound_later_gets_the_network_at_boot(self):
+        """The lab's power cut (9 Dec 2026): a CoreOS machine bound to a Tang server after its install waited for its LUKS
+        password at every boot: the network in its initramfs came only with an install that had the binding. Bound now,
+        the same kargs are added (rpm-ostree kargs, from the next boot on); an ip= it has already stays."""
+        h = self.coreos_host()
+        self.assertEqual(unlock.boot_network_kargs(h), ["rd.neednet=1"])            # by DHCP: the network alone
+        h.cfg.setdefault("network", {}).update(dhcp=False, address="10.79.0.22/24", gateway="10.79.0.1")
+        want = unlock.boot_network_kargs(h)                                    # a fixed address: that one at boot too
+        self.assertEqual(want[0], "rd.neednet=1")
+        self.assertTrue(want[1].startswith("ip=10.79.0.22::10.79.0.1:255.255.255.0::"), want)
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work, True)
+        tool = os.path.join(work, "rpm-ostree")
+        write(tool, '#!/bin/bash\nif [ "$1" = kargs ] && [ $# -eq 1 ]; then cat %s/kargs; else echo "$*" >> %s/did; fi\n' % (work, work))
+        os.chmod(tool, 0o755)
+        env = dict(os.environ, PATH=work + os.pathsep + os.environ["PATH"])
+
+        def run(kargs):
+            write(os.path.join(work, "kargs"), kargs)
+            if os.path.exists(os.path.join(work, "did")):
+                os.unlink(os.path.join(work, "did"))
+            r = subprocess.run(["bash", "-c", unlock.BOOT_NETWORK_COREOS], input="\n".join(want) + "\n", text=True,
+                               capture_output=True, env=env)
+            did = util.read_text(os.path.join(work, "did")) if os.path.exists(os.path.join(work, "did")) else ""
+            return r.stdout.strip(), did.strip()
+        out, did = run("root=UUID=x rw")                                       # neither: both added
+        self.assertEqual(out, "updated")
+        self.assertEqual(did, "kargs --append-if-missing=rd.neednet=1 --append-if-missing=%s" % want[1])
+        self.assertEqual(run("root=UUID=x rd.neednet=1 %s" % want[1]), ("", ""))   # already there: nothing
+        out, did = run("rd.neednet=1 ip=dhcp")                                 # its own ip= stays
+        self.assertEqual((out, did), ("", ""))
+        self.assertIn("BOOT_NETWORK_COREOS", util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "unlock.py")).split("def bind(")[1])
+        self.assertIn("ostree admin finalize-staged", unlock.BOOT_NETWORK_COREOS)          # (a power cut keeps them)
+
     def test_via_names_the_way_to_a_ring_off_the_lan(self):
         f = self.unlock_fleet()
         h, srv = f.hosts["lychee"], f.hosts["papaya"]

@@ -1410,15 +1410,29 @@ def picture(fleet, roles, ms):
         sw = switch_ring(h)
         sw_server = servers.get(sw, (None, 0))[0] if sw else None
         sw_on = bool(sw_server) and sw not in [str(x) for x in ((getattr(sw_server, "module_settings", None) or {}).get("tang") or {}).get("stopped") or []]
-        rows.append({"name": h.name, "way": _way(h), "auto": wanted(h) and (not sw or sw_on), "window": int(cfg.get("window") or 5),
+        way, auto = _way(h), wanted(h) and (not sw or sw_on)
+        # after a restart (of this machine, or of every one at once, a power cut): `opens` by itself; `waits` for a
+        # machine that could unlock it and is not up; `you`: a person unlocks it by its settings (no Tang server,
+        # automated unlocking off, or only this controller's); `empty`: in memory, it starts empty; "": nothing to unlock.
+        # (The owner, 12 Dec 2026: the page said "comes back unlocked", green, for two machines he unlocks by hand
+        # and one in RAM.)
+        if way == "in RAM":
+            after = "empty"
+        elif way == "not encrypted":
+            after = ""
+        elif not rings or not auto or all(x["server"] == "operator" for x in rings):
+            after = "you"
+        else:
+            after = "waits" if h.name in stuck else "opens"
+        rows.append({"name": h.name, "way": way, "auto": auto, "window": int(cfg.get("window") or 5),
                      "switch": sw, "switch_on": sw_on, "switch_server": getattr(sw_server, "name", None),
                      "can_window": waits_for_a_person(h) and bool(cfg.get("ssh")),
                      "threshold": int(cfg.get("threshold") or 1) if rings else 0,
                      "rings": rings, "openers": who_opens, "needs": sorted(needs.get(h.name, [])),
-                     "power_cut": "waits" if h.name in stuck else "opens" if rings else ""})
+                     "power_cut": after, "refill": control.name if control is not None else ""})
     for r in rows:
         r["line"] = line(r)
-        r["attention"] = r["power_cut"] == "waits" and r.get("auto", True) and bool(r["rings"])
+        r["attention"] = r["power_cut"] == "waits"
     return rows
 
 
@@ -1457,22 +1471,39 @@ def line(r):
 
 
 def summary(rows):
-    """(state, sentence): what a power cut of everything does, once for the whole network."""
-    waits = [r["name"] for r in rows if r.get("attention")]
-    if waits:
-        return "bad", "After a power cut, %s wait%s for you: no machine that could unlock %s is up." % (
-            _either(waits, "and"), "s" if len(waits) == 1 else "", "it" if len(waits) == 1 else "them")
+    """(state, sentence): what a restart of every machine at once does (a power cut), for the whole network. Green only
+    when everything comes back by itself: `bad` when a machine that should unlock by itself cannot, `warn` when one waits
+    for a person by its settings or starts empty in memory (the owner, 12 Dec 2026)."""
+    def names(xs):
+        return _either(xs, "and"), "s" if len(xs) == 1 else ""
+    stuck = [r["name"] for r in rows if r.get("power_cut") == "waits"]
+    you = [r["name"] for r in rows if r.get("power_cut") == "you"]
+    empty = [r for r in rows if r.get("power_cut") == "empty"]
+    said = []
+    if stuck:
+        said.append("%s wait%s for you: no machine that could unlock %s is up" % (names(stuck) + ("it" if len(stuck) == 1 else "them",)))
+    if you:
+        said.append("%s wait%s for you to unlock %s (Unlock disk, or the LUKS password at the console)"
+                    % (names(you) + ("it" if len(you) == 1 else "them",)))
+    if empty:
+        who = sorted({r.get("refill") or "" for r in empty})
+        said.append("%s run%s in memory and start%s empty: %s" % (
+            names([r["name"] for r in empty]) + ("s" if len(empty) == 1 else "",
+            "the control node %s applies %s role again" % (who[0], "its" if len(empty) == 1 else "their")
+            if who and who[0] and len(who) == 1 else "nothing applies %s role again until a controller does" % ("its" if len(empty) == 1 else "their"))))
+    if said:
+        return ("bad" if stuck else "warn"), "After a restart, " + "; ".join(said) + "."
     first = sorted({m for r in rows for m in r.get("needs") or []})
     if first:
-        return "ok", ("After a power cut everything comes back unlocked, as long as %s start%s: %s need%s no "
+        return "ok", ("After a restart everything comes back unlocked by itself, as long as %s start%s: %s need%s no "
                       "unlocking, and the others unlock each other from there." % (
                           _either(first, "and"), "s" if len(first) == 1 else "", "it" if len(first) == 1 else "they",
                           "s" if len(first) == 1 else ""))
-    return "ok", "After a power cut everything comes back unlocked."
+    return "ok", "After a restart everything comes back unlocked by itself."
 
 
 def say_picture(rows, out=print):
-    """The rows in words: one line per machine, and what a power cut does."""
+    """The rows in words: one line per machine, and what a restart does."""
     width = max([len(r["name"]) for r in rows] + [6])
     for r in rows:
         out("%-*s  %s" % (width, r["name"], r["line"]))

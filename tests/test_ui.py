@@ -487,11 +487,11 @@ class PlacesTest(unittest.TestCase):
     def test_nbde_as_kiwi_server(self):
         place = ui.nbde(*made_up_nbde())
         top, each = [p for p in place["parts"] if p["kind"] == "group"]
-        self.assertEqual(top["rows"][0]["title"], "After a power cut")
-        self.assertEqual(top["rows"][0]["icon"][1], "warn")          # quince waits after a power cut
+        self.assertEqual(top["rows"][0]["title"], "After a restart")
+        self.assertEqual(top["rows"][0]["icon"][1], "warn")          # quince waits after a restart
         rows = {r["title"]: r for r in each["rows"]}
         self.assertEqual(rows["quince"]["switch"]["do"], "ring:on:quince-own")
-        self.assertEqual(rows["quince"]["icon"][2], "After a power cut it waits for you")
+        self.assertEqual(rows["quince"]["icon"][2], "After a restart it waits for you")
         self.assertEqual([b["do"] for b in rows["quince"]["buttons"]], ["ring:window:quince-own"])
         self.assertEqual(rows["papaya"]["switch"]["do"], "ring:off:papaya-own")
         self.assertNotIn("buttons", rows["papaya"])                 # (its unlock window only while it is off)
@@ -538,8 +538,8 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual([p["title"] for p in place["parts"]], ["Read", "How do I…", "Build tools", "Glossary", "About"])
         self.assertTrue(all(r["go"].startswith("https://") for r in place["parts"][0]["rows"]))
         page = ui.for_side(place["parts"], "page")
-        self.assertIn("…get in after a power cut?", [r["title"] for r in page[1]["rows"]])
-        self.assertNotIn("…get in after a power cut?", [r["title"] for r in ui.for_side(place["parts"], "app")[1]["rows"]])
+        self.assertIn("…get in after a restart?", [r["title"] for r in page[1]["rows"]])
+        self.assertNotIn("…get in after a restart?", [r["title"] for r in ui.for_side(place["parts"], "app")[1]["rows"]])
         self.assertEqual([r["title"] for r in page[4]["rows"]], ["Version"])
         self.assertNotIn("unlock: {", str(place))           # (no configuration to type: the owner, 7 Dec 2026)
 

@@ -324,7 +324,7 @@ def keep(folder_path, name, made, key_text, version, at, own="", window="-", rec
         tmp = os.path.join(d, kind + ".tmp")
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
             fh.write(blob)
-        os.replace(tmp, os.path.join(d, kind))
+        util.settle(tmp, os.path.join(d, kind))
     # (which part each container is of: the page names what waits by its part, not by its container)
     # (and the fingerprints of the role script these pieces are: a machine that runs them has what an apply
     # of that script would have given it, and the control node notes so: cli.note_runs)

@@ -89,7 +89,7 @@ class Signup:
         tmp = self.path + ".new"
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
             json.dump(state, fh, indent=1)
-        os.replace(tmp, self.path)
+        util.settle(tmp, self.path)
 
     # ---- Kanidm --------------------------------------------------------------------------
     def kanidm(self, method, path, body=None):

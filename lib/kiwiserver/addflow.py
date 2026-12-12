@@ -8,11 +8,11 @@ server), `board` (an Armbian image made for it), `router` (its script run on it,
 once), `desktop` (a person's computer)."""
 
 KINDS = (
-    ("home", "Node", "A PC or a small server at a site: at home, at an office"),
-    ("rented", "Master", "A rented server at a hosting provider (netcup or another); a second one: a standby master"),
-    ("board", "Board", "A node on an Odroid, a Rock Pi and the like"),
-    ("desktop", "Desktop", "A person's PC or laptop with Kiwi Agent: Add smartphone or PC, at its desktop step"),
-    ("router", "Router", "An OpenWrt router: your LAN onto the VPN"),
+    ("home", "Node", "Server at a site"),
+    ("rented", "Master", "Rented server"),
+    ("board", "Board", "Odroid, Rock Pi …"),
+    ("desktop", "Desktop", "A person's PC"),
+    ("router", "Router", "OpenWrt"),
 )
 
 # a word for each step's question
@@ -24,42 +24,28 @@ def ways(kind, alone=False, master=""):
     `alone`: the network has no master yet; `master`: its name when it has one."""
     if kind == "home":
         return [
-            dict(key="stick", title="It runs the starter stick", form="stick",
-                 text="Its screen shows its IP address and a setup code: it is adopted and set up from here."),
-            dict(key="media", title="Install media made here", form="media",
-                 text="A file for a USB stick, made here; the machine installs itself from it."),
-            dict(key="debian", title="It runs Debian already", form="debian",
-                 text="Adopted as it is: its user name and password, given once, put the network's SSH key on it; "
-                      "the password is kept nowhere."),
-            dict(key="bare", title="Only its OS, a role later", form="bare",
-                 text="A bare machine: its operating system and nothing else yet; its role later, in its settings."),
+            dict(key="stick", title="Starter stick", form="stick", text="Adopted by its setup code"),
+            dict(key="media", title="Install media", form="media", text="USB stick made here"),
+            dict(key="debian", title="Debian", form="debian", text="Adopted as it runs"),
+            dict(key="bare", title="Bare", form="bare", text="OS only, role later"),
         ]
     if kind == "rented":
         if alone:
             return [
-                dict(key="netcup", title="A server at netcup", form="master",
-                     text="Log in at netcup, pick the server; it is installed for you (everything on it is erased)."),
-                dict(key="elsewhere", title="A server at another hosting provider", form="master",
-                     text="Its install media are made here; you upload them at your hosting provider as an ISO."),
+                dict(key="netcup", title="netcup", form="master", text="Installed for you"),
+                dict(key="elsewhere", title="Other provider", form="master", text="ISO to upload"),
             ]
         return [dict(key="standby", title="Standby master", form="standby",
-                     text="A second rented server: failover for your master%s, it takes over when the master is gone; its "
-                          "install media are made here." % (" (%s)" % master if master else ""))]
+                     text="Failover for %s" % master if master else "Failover for the master")]
     if kind == "board":
         return [
-            dict(key="image", title="A disk image made for it", form="board",
-                 text="Armbian for the board, with the network in it, made here; you write it to its SD card."),
-            dict(key="debian", title="It runs Armbian or Debian already", form="debian",
-                 text="Adopted as it is: its user name and password, given once, put the network's SSH key on it; "
-                      "the password is kept nowhere."),
+            dict(key="image", title="Disk image", form="board", text="Armbian for its SD card"),
+            dict(key="debian", title="Armbian or Debian", form="debian", text="Adopted as it runs"),
         ]
     if kind == "desktop":
-        return [dict(key="desktop", title="A desktop", form="desktop",
-                     text="Added here; then its enrolment code for Kiwi Agent, or install media that enrol it by themselves.")]
+        return [dict(key="desktop", title="Desktop", form="desktop", text="Then its enrolment code")]
     if kind == "router":
-        return [dict(key="openwrt", title="An OpenWrt router", form="router",
-                     text="Its LAN onto your VPN: its IP address and root password, given once and kept nowhere; it goes "
-                          "onto the VPN and its script is run there for you.")]
+        return [dict(key="openwrt", title="OpenWrt", form="router", text="Its LAN onto the VPN")]
     return []
 
 

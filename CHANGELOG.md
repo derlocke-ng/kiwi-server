@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Short texts everywhere** (the owner, 12 Dec 2026: "this problem is everywhere"; docs/design/look.md, Words): a
+  title is at most 40 characters, the line under it 60, a description 80, an ⓘ 240 (`ui.TEXT_LIMITS`);
+  `tests/test_short_texts.py` checks every place Kiwi Server, the page and Kiwi draw, the lists of what can be added and
+  done, and the page's own templates. About 140 texts were cut; what did not fit went behind the ⓘ. The Add ways are
+  their words: Starter stick, Install media, Debian, Bare. Kiwi checks its own strings against the same numbers.
+- **Add, first step** (docs/design/look.md, place 2): the + lists what can be added by what it is (Smartphone, PC or
+  laptop · Node, Board, Master, Router · App, Account, Linked network, Controller), each straight to its next step,
+  on the page and in Kiwi Server; Account opens New account (its old link went to a form that is gone). Add machine's
+  forms keep their explanations behind ⓘ instead of under every field, and show an example address. The page's + menu
+  no longer has the machine list's headings showing through it.
 - **Hybrid keys are the default** (the owner, 12 Dec 2026: "hybrids as default, yes"): a new secret store gets
   classic and post-quantum keys combined (X25519 with ML-KEM-768) wherever age makes them (1.3 or later); classic stays
   an option (`store_keys: classic`, `secrets init --classic-keys`). The first-run form offers Hybrid first; a first run

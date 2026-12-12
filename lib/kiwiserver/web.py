@@ -473,7 +473,7 @@ router's page lists it under the name {{ m.name }}.</p><input id="at-{{ m.name }
 # a device's, a desktop's and a controller's ⋮ use item() inside one
 MENUS = """{% macro item(name, line="", pic="") %}{% if pic %}{{ icon(pic) }}{% endif %}<span><b>{{ name }}</b>{% if line %}<small>{{ line }}</small>{% endif %}</span>{% endmacro %}
 {% macro addmenu(pic="plus") %}<details class="pm start add" data-menu="add"><summary title="Add" aria-label="Add">{{ icon(pic) }}</summary>
-<div class="pop" role="menu">{% for key, name, line, pic in add_menu %}{% if key == "app" %}{% set names = shell.machines if shell and shell.machines else [] %}
+<div class="pop" role="menu">{% for key, name, line, pic in add_menu %}{% if not loop.first and add_section.get(key, 3) != add_section.get(add_menu[loop.index0 - 1][0], 3) %}<hr>{% endif %}{% if key == "app" %}{% set names = shell.machines if shell and shell.machines else [] %}
 {% if names %}<details class="sub" data-menu="add-app"><summary class="mi" role="menuitem">{{ item(name, line, pic) }}<span class="go">›</span></summary>
 <div class="sublist"><p class="mh">{{ add_app }}</p>{% for n, kind in names %}<a class="mi" role="menuitem" href="/hosts/{{ n }}/settings#s-role">{{ item(n, kind) }}</a>{% endfor %}</div></details>
 {% else %}<span class="mi" style="opacity:.55">{{ item(name, "No machine yet: add one first", pic) }}</span>{% endif %}
@@ -486,20 +486,13 @@ TEMPLATES = {
     "login.html": """{% extends "base.html" %}{% block main %}
 <h1>Kiwi</h1><p class="muted">The control page of your network.</p>
 {% if damaged %}<div class="banner bad">This machine's network data is damaged: {{ damaged | join(", ") }}
-{{ "is" if damaged|length == 1 else "are" }} empty. That is what a power cut in the middle of a change left behind on
-older versions. No password opens it as it is.</div>
+{{ "is" if damaged|length == 1 else "are" }} empty{{ info("Left by a power cut during a change, on older versions. No password opens it.") }}</div>
 <div class="card"><p><strong>Restore it.</strong> From a controller: the Kiwi Server app offers
-<em>Send this controller's data</em> at its next sync (or Sync now in its menu). It goes over SSH, since this machine no
-longer knows which controllers may sync with it.</p>
-<p>Without a controller: the newest network backup is on your other machines and in this machine's own
-backups. Start this machine's control page anew and choose <em>Restore network…</em>, with your recovery key
-(<a href="/help">Help</a>).</p></div>{% endif %}
+<em>Send this controller's data</em> at its next sync.</p>
+<p>Without a controller: start the control page anew, <em>Restore network…</em>, recovery key.</p></div>{% endif %}
 <form method="post" action="/login" class="card">
-{% if locked %}<p class="warn"><strong>The secret store is closed.</strong> That is normal after a reboot or a
-power cut. Your password opens it; until then this machine looks after nothing by itself.</p>
-{% if auto and auto.disk %}<p class="muted">It opens it by itself with its key on its own encrypted disk: you pressed Lock,
-or the key is an older password's.</p>{% elif auto %}<p class="muted">It also tries to open it by itself, with the Tang server on {{ auto.server }}, which has not
-answered yet. Is that machine on?</p>{% endif %}{% endif %}
+{% if locked %}<p class="warn"><strong>The secret store is closed.</strong>{{ info("Normal after a restart. Until it is open, this machine does nothing by itself.") }}</p>
+{% if auto and auto.disk %}<p class="muted">Locked by hand, or its key is an older password's.</p>{% elif auto %}<p class="muted">Waiting for the Tang server on {{ auto.server }}.</p>{% endif %}{% endif %}
 <label for="pw">Password</label><input id="pw" type="password" name="password" autocomplete="current-password" autofocus>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button class="primary">{{ "Open and log in" if locked else "Log in" }}</button></div></form>
@@ -534,15 +527,14 @@ its <strong>recovery key</strong>, the one you wrote down when the network was m
 <label for="b-copy">Network backup</label><input id="b-copy" type="file" name="copy" required>
 <label for="b-key">Recovery key</label><p class="muted" style="margin:0 0 4px">It starts with AGE-SECRET-KEY-.</p>
 <input id="b-key" name="recovery" autocomplete="off" required>
-<label for="b-code">Setup code</label><p class="muted" style="margin:0 0 4px">Shown where the control page was started: in the
-terminal, or in the log of its container kn-control. It proves that this is your machine.</p>
+<label for="b-code">Setup code</label>{{ info("Shown where the control page was started: its terminal, or the log of kn-control.") }}
 <input id="b-code" name="code" value="{{ back_code }}" required>
 <label for="b-pw">New control page password</label><p class="muted" style="margin:0 0 4px">12 characters at least.
 The password of the page you had before stops working.</p>
 <input id="b-pw" type="password" name="password" autocomplete="new-password" required>
 <label for="b-pw2">The password again</label><input id="b-pw2" type="password" name="again" autocomplete="new-password" required>
 <label style="display:flex;gap:8px;align-items:flex-start;font-weight:400"><input type="checkbox" name="unsigned" value="1" style="width:auto;margin-top:3px">
-<span>Open it without a signature. Only for a network backup of yours made before 2.170.0: nobody can tell whether such a backup was changed.</span></label>
+<span>Open it without a signature{{ info("Only for a network backup made before 2.170.0: nobody can tell whether it was changed.") }}</span></label>
 <p class="muted">When it is back, look at the machines' names on the first page: they should be yours.</p>
 <div class="actions"><button class="primary">Restore network</button></div></form></details>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
@@ -554,8 +546,7 @@ The password of the page you had before stops working.</p>
 {% for q in step.questions if q.type == "machines" %}
 <div id="machines">{% for m in machines %}{% set i = loop.index0 %}<div class="card machine"><div class="row"><strong>{{ "This machine" if m.this else "Node" }}</strong>
 {% if not m.this %}<button type="button" class="drop">Remove</button>{% endif %}</div>
-{% if m.this %}<p class="muted">The machine this page runs on. It becomes your first node, as it is: nothing is
-installed again, and it keeps the IP address it has now, {{ m.address }}.</p>
+{% if m.this %}<p class="muted">Becomes your first node as it is, at {{ m.address }}.</p>
 <input type="hidden" name="nodes.{{ i }}.address" value="{{ m.address }}">{% endif %}
 {% for f in q.fields if not f.advanced and not (m.this and f.id == "address") %}{{ field(f, "nodes.%d.%s" % (i, f.id), m.get(f.id, ""), errors.get("nodes.%d.%s" % (i, f.id))) }}{% endfor %}
 <details><summary>More settings</summary>
@@ -574,8 +565,7 @@ installed again, and it keeps the IP address it has now, {{ m.address }}.</p>
 <summary>More settings</summary>{% for q in more %}
 {{ field(q, q.id, values.get(q.id, q.default or ""), errors.get(q.id)) }}{% endfor %}</details>{% endif %}
 {% if step.id == "keys" %}
-<label for="code">Setup code</label><p class="muted" style="margin:0 0 4px">Shown where the control page was started: in the
-terminal, or in the log of its container kn-control. It proves that this is your machine.</p>
+<label for="code">Setup code</label>{{ info("Shown where the control page was started: its terminal, or the log of kn-control.") }}
 <input id="code" name="code" value="{{ values.get('code', '') }}">{% if errors.get("code") %}<p class="bad">{{ errors.code }}</p>{% endif %}
 <label for="pw">Control page password</label><p class="muted" style="margin:0 0 4px">12 characters at least. It opens
 the secret store after every reboot of this machine.</p>
@@ -812,7 +802,7 @@ moment. Do it now and then, and after changing the settings for every machine.</
 {% macro picker() %}<label>Apps</label><p class="muted small" style="margin:0 0 6px">Preset
 <select name="preset" class="startfrom" style="width:auto;display:inline-block;padding:3px 8px">{% for k, title, ms in starts %}
 <option value="{{ k }}" data-mods="{{ ms|join(" ") }}"{% if k == "cloud" %} selected{% endif %}>{{ title }}</option>{% endfor %}</select>,
-then tick what else it runs. Point at an app for what it is.</p><input type="hidden" name="parts_shown" value="1">
+then tick more.</p><input type="hidden" name="parts_shown" value="1">
 <div class="partpick">{% for g, xs in part_groups %}<fieldset><legend>{{ g }}</legend>{% for x in xs %}<label title="{{ x.title }}{% if x.text %}: {{ x.text }}{% endif %}"><input
 type="checkbox" name="modules" value="{{ x.name }}"><span class="part">{{ x.name }}</span></label>{% endfor %}</fieldset>{% endfor %}</div>{% endmacro %}
 
@@ -822,62 +812,44 @@ type="checkbox" name="modules" value="{{ x.name }}"><span class="part">{{ x.name
 <div class="tiles">{% for x in ways %}<a class="tile" href="/machines/add?kind={{ kind }}&amp;way={{ x.key }}"><b>{{ x.title }}</b><span>{{ x.text }}</span>
 </a>{% endfor %}</div>
 {% else %}<p class="muted"><a href="/machines/add">{{ kind_title }}</a> · <a href="/machines/add?kind={{ kind }}">{{ w.title }}</a></p>
-<p>{{ w.text }}</p>
 {% if w.form == "stick" %}<form method="post" action="/machines/take-in" class="card">{{ tok }}
-<p class="muted" style="margin:0 0 8px">A machine you started from the starter stick, on this LAN, shows its IP address and a
-setup code on its screen. Type both here: the code shows that you are at that machine.</p>
 <label for="t_address">IP address</label><input id="t_address" name="address" placeholder="192.168.1.40" required>
 <label for="t_code">Setup code</label><input id="t_code" name="code" placeholder="abcd-1234" autocomplete="off" required>
 {{ picker() }}
-<label for="t_name">Name</label><p class="muted" style="margin:0 0 4px">Empty: it is named after a fruit.</p><input id="t_name" name="name">
-{% if not router %}<label for="t_gateway">Default gateway</label><p class="muted" style="margin:0 0 4px">Your router's address: no machine of this
-network reports it yet, and this one keeps the IP address it has. Like 192.168.1.1.</p><input id="t_gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
+<label for="t_name">Name{{ info("Empty: it is named after a fruit.") }}</label><input id="t_name" name="name">
+{% if not router %}<label for="t_gateway">Default gateway{{ info("Your router's address: no machine of this network reports it yet, and this one keeps the IP address it has. Like 192.168.1.1.") }}</label><input id="t_gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button class="primary">Adopt</button></div></form>
 {% elif w.form == "debian" %}<form method="post" action="/machines/adopt" class="card">{{ tok }}<input type="hidden" name="kind" value="{{ kind }}">
-<label for="d_address">IP address</label><input id="d_address" name="address" placeholder="192.168.1.40" required>
-<p class="muted small" style="margin:2px 0 0">It keeps it as its static IP address.</p>
+<label for="d_address">IP address{{ info("It keeps it as its static IP address.") }}</label><input id="d_address" name="address" placeholder="192.168.1.40" required>
 <label for="d_login">User name</label><input id="d_login" name="login" value="root" autocomplete="off" required>
-<label for="d_password">Password</label><input id="d_password" name="password" type="password" autocomplete="new-password" required>
-<p class="muted small" style="margin:2px 0 0">Used once to put the network's SSH key on it (and for sudo), kept nowhere.</p>
+<label for="d_password">Password{{ info("Used once to put the network's SSH key on it (and for sudo), kept nowhere.") }}</label><input id="d_password" name="password" type="password" autocomplete="new-password" required>
 {{ picker() }}
-<label for="d_name">Name</label><p class="muted" style="margin:0 0 4px">Empty: it is named after a fruit.</p><input id="d_name" name="name">
-<label for="d_gateway">Default gateway</label><p class="muted" style="margin:0 0 4px">The router of the LAN it is in
-now{% if router and router != "?" %} (filled in: your network's; change it for a machine elsewhere){% endif %}.</p>
+<label for="d_name">Name{{ info("Empty: it is named after a fruit.") }}</label><input id="d_name" name="name">
+<label for="d_gateway">Default gateway{{ info("The router of the LAN it is in now" ~ (" (filled in: your network's; change it for a machine elsewhere)" if router and router != "?" else "") ~ ".") }}</label>
 <input id="d_gateway" name="gateway" placeholder="192.168.1.1" value="{{ router if router and router != "?" else "" }}">
 <label class="check"><input type="checkbox" name="plain" value="1"><span>Disk not encrypted{{ info("Tick to accept it: its passwords and keys then rest on a disk that whoever takes it can read. Without the tick, a machine whose disk is not encrypted gets none of them and is not adopted.") }}</span></label>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<p class="muted small">Then it is adopted and set up; its page shows how it goes.</p>
 <div class="actions"><button class="primary">Adopt</button></div></form>
 {% elif w.form == "media" %}<form method="post" action="/machines/add" class="card">{{ tok }}<input type="hidden" name="then" value="{{ w.key }}">
 {{ picker() }}
-<label for="address">Static IP address</label><p class="muted" style="margin:0 0 4px">An address in your LAN
-that nothing else uses, like 192.168.1.30. Empty: DHCP (your router gives it one).</p><input id="address" name="address">
-{% if not router %}<label for="gateway">Default gateway</label><p class="muted" style="margin:0 0 4px">Needed with a static IP
-address: no machine of this network reports your router's address yet. Like 192.168.1.1.</p><input id="gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
-<label for="mname">Name</label><p class="muted" style="margin:0 0 4px">Empty: it is named after a fruit.</p><input id="mname" name="name">
+<label for="address">Static IP address{{ info("An address in your LAN that nothing else uses, like 192.168.1.30. Empty: DHCP (your router gives it one).") }}</label><input id="address" name="address" placeholder="192.168.1.30">
+{% if not router %}<label for="gateway">Default gateway{{ info("Needed with a static IP address: no machine of this network reports your router's address yet. Like 192.168.1.1.") }}</label><input id="gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
+<label for="mname">Name{{ info("Empty: it is named after a fruit.") }}</label><input id="mname" name="name">
 {% if w.key != "debian" %}<details><summary>More settings</summary>{% endif %}
 {% if w.key == "debian" %}<input type="hidden" name="target" value="debian">{% else %}<label for="target">Operating system</label><select id="target" name="target"><option value="ucore">uCore (updates itself, rolls back)</option>
 <option value="debian">Debian 13</option></select></details>{% endif %}
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<p class="muted small">{% if w.key == "debian" %}Then it is adopted; its page shows how it goes.{% else %}Then its page shows
-each next step as a button: its VPN, its install media, and <em>Set it up</em> once it runs.{% endif %}</p>
 <div class="actions"><button class="primary">Add it</button></div></form>
 {% elif w.form == "master" %}<form method="post" action="/machines/add-master" class="card">{{ tok }}<input type="hidden" name="way" value="{{ w.key }}">
-<p>A master makes your services open from anywhere, through your own VPN, and carries your devices' VPN. It is
-a small rented server (or a machine at home whose port your router forwards). Your nodes go onto its VPN:
-after it is set up, each one goes onto it and is set up again (Home lists the setup steps).</p>
 {% if w.key == "netcup" %}{% for p, pname in hosters.items() %}<div class="lookup-m" data-provider="{{ p }}" data-name="{{ pname }}">
-<label>A server at {{ pname }}</label><p class="muted" style="margin:0 0 4px">Log in at {{ pname }} in your browser:
-the page lists your servers, and the one you pick is installed for you later (everything on it is erased then).</p>
+<label>A server at {{ pname }}</label><p class="muted" style="margin:0 0 4px">Pick it after logging in. It is erased.</p>
 <input type="hidden" name="hoster" value=""><input type="hidden" name="provider_server" value="">
 <div class="actions"><button type="button" class="hoster-go">Log in at {{ pname }} and pick it</button></div>
 <select class="hoster-list" style="display:none" aria-label="Your server at {{ pname }}"></select>
 <p class="hoster-say muted" aria-live="polite"></p></div>{% endfor %}{% endif %}
-<label for="maddr">Public IP address</label><p class="muted" style="margin:0 0 4px">The IPv4 address your
-hosting provider shows, like 203.0.113.7, or a dynamic DNS name for a master at home. Picked above: filled in.</p><input id="maddr" name="address">
-<details><summary>More settings</summary><label for="mmname">Name</label><p class="muted" style="margin:0 0 4px">Empty: it is
-named after a fruit dish.</p><input id="mmname" name="name"></details>
+<label for="maddr">Public IP address{{ info("The IPv4 address your hosting provider shows, like 203.0.113.7, or a dynamic DNS name for a master at home. Picked above: filled in.") }}</label><input id="maddr" name="address">
+<details><summary>More settings</summary><label for="mmname">Name{{ info("Empty: it is named after a fruit dish.") }}</label><input id="mmname" name="name"></details>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button class="primary">Add the master</button></div></form>
 <script>
@@ -916,17 +888,15 @@ document.querySelectorAll(".lookup-m").forEach(function (box) {
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button class="primary">Add it</button></div></form>
 {% elif w.form == "board" %}<form method="post" action="/machines/board" class="card">{{ tok }}
-<label for="b_board">Board</label><p class="muted" style="margin:0 0 4px">Its name at dl.armbian.com.</p>
+<label for="b_board">Board{{ info("Its name at dl.armbian.com.") }}</label>
 <input id="b_board" name="board" list="boards" placeholder="odroidm1" required><datalist id="boards">{% for x in boards %}<option value="{{ x }}">{% endfor %}</datalist>
 {{ picker() }}
-<label for="b_address">Static IP address</label><p class="muted" style="margin:0 0 4px">An address in your LAN
-that nothing else uses, like 192.168.1.30. Empty: DHCP (your router gives it one).</p><input id="b_address" name="address">
-{% if not router %}<label for="b_gateway">Default gateway</label><p class="muted" style="margin:0 0 4px">Needed with a static IP
-address: no machine of this network reports your router's address yet. Like 192.168.1.1.</p><input id="b_gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
-<label for="b_name">Name</label><p class="muted" style="margin:0 0 4px">Empty: it is named after a fruit.</p><input id="b_name" name="name">
+<label for="b_address">Static IP address{{ info("An address in your LAN that nothing else uses, like 192.168.1.30. Empty: DHCP (your router gives it one).") }}</label><input id="b_address" name="address">
+{% if not router %}<label for="b_gateway">Default gateway{{ info("Needed with a static IP address: no machine of this network reports your router's address yet. Like 192.168.1.1.") }}</label><input id="b_gateway" name="gateway" placeholder="192.168.1.1">{% endif %}
+<label for="b_name">Name{{ info("Empty: it is named after a fruit.") }}</label><input id="b_name" name="name">
 <label class="check"><input type="checkbox" name="plain" value="1"><span>SD card not encrypted{{ info("Tick to accept it: the disk image made here is not encrypted, so its passwords and keys rest on an SD card or eMMC that whoever takes it can read. Without the tick, the board gets none of them and is not set up.") }}</span></label>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<p class="muted small">Then its page shows each next step: its VPN, its disk image (made here, about 1 GB, written to its SD card), and <em>Set it up</em> once it runs.</p>
+
 <div class="actions"><button class="primary">Add it</button></div></form>
 {% elif w.form == "router" %}<form method="post" action="/machines/router" class="card">{{ tok }}
 <label for="r_name">Name</label><input id="r_name" name="name" value="router" required>
@@ -939,14 +909,14 @@ address: no machine of this network reports your router's address yet. Like 192.
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button class="primary">Put it on the VPN</button></div></form>
 {% elif w.form == "standby" %}<form method="post" action="/machines/standby" class="card">{{ tok }}
-<label for="s_address">Public IP address</label><p class="muted" style="margin:0 0 4px">As your hosting provider shows it.</p>
+<label for="s_address">Public IP address{{ info("As your hosting provider shows it.") }}</label>
 <input id="s_address" name="address" placeholder="203.0.113.8" required>
-<label for="s_name">Name</label><p class="muted" style="margin:0 0 4px">Empty: the master's name with -b.</p><input id="s_name" name="name">
+<label for="s_name">Name{{ info("Empty: the master's name with -b.") }}</label><input id="s_name" name="name">
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<p class="muted small">Then its page shows each next step: its install media, uploaded at your hosting provider, and <em>Set it up</em>.</p>
+
 <div class="actions"><button class="primary">Add it</button></div></form>
 {% elif w.form == "bare" %}<form method="post" action="/machines/bare" class="card">{{ tok }}
-<label for="x_name">Name</label><p class="muted" style="margin:0 0 4px">Empty: it is named after a fruit.</p><input id="x_name" name="name">
+<label for="x_name">Name{{ info("Empty: it is named after a fruit.") }}</label><input id="x_name" name="name">
 <label for="x_target">Operating system</label><select id="x_target" name="target"><option value="ucore">uCore (updates itself, rolls back)</option>
 <option value="debian">Debian 13</option></select>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
@@ -1859,8 +1829,7 @@ Its services, asked from the network itself.{% else %}{% if h.strangers and abou
 <span class="muted small">Checked {{ age(now - h.checked) }} ago, every ten minutes.</span>{% endif %}</p>
 {% set down = h.services|rejectattr("ok")|list %}{% set off = (h.machines.of or 0) - (h.machines.on or 0) %}
 {% if not h.checked %}<div class="banner warn">Nothing has been checked yet.</div>
-{% elif stale %}<div class="banner warn">Not checked for {{ age(now - h.checked) }}. The machine that checks is off, or its secret store waits for
-the people who run this network to open it.</div>
+{% elif stale %}<div class="banner warn">Not checked for {{ age(now - h.checked) }}: its checker is off or locked.</div>
 {% elif down %}<div class="banner bad">{{ down|length }} {{ "service is" if down|length == 1 else "services are" }} down</div>
 {% elif off > 0 and not one %}<div class="banner warn">The services are up. {{ off }} {{ "machine is" if off == 1 else "machines are" }} unreachable.</div>
 {% else %}<div class="banner ok">Everything works</div>{% endif %}
@@ -1875,7 +1844,7 @@ the people who run this network to open it.</div>
 <td class="wide"><div class="spark" role="img" aria-label="{{ s.label }}: each of the last 90 days">{% for b in s.bars %}<span class="{% if b.pct is none %}none{% elif b.pct >= 99.9 %}up{% elif b.pct >= 99 %}dip{% elif b.pct >= 90 %}part{% else %}down{% endif %}" style="height:{{ 100 if b.pct is none or b.pct >= 99.9 else [b.pct, 25]|max|int }}%" title="{{ b.day }}: {% if b.pct is none %}not checked{% else %}{{ "%.1f"|format(b.pct) }} % available{% if b.ms is not none %}, {{ b.ms }} ms{% endif %}{% endif %}"></span>{% endfor %}</div></td>
 <td>{% if s.uptime is none %}<span class="sm">not yet</span>{% else %}<span class="badge plain {{ "ok" if s.uptime >= 99 else "warn" if s.uptime >= 90 else "bad" }}">{{ "%.2f"|format(s.uptime) if s.uptime < 100 else "100" }} %</span>{% endif %}</td>
 <td class="wide">{% if s.ms is not none %}{{ s.ms }} <span class="sm">ms</span>{% else %}<span class="sm">–</span>{% endif %}</td></tr>{% endfor %}</tbody></table>
-<p class="muted small">90 days ago on the left, today on the right: green was available all day, yellow had gaps, red was down most of the day.</p>{% endif %}
+<p class="muted small">90 days, today on the right{{ info("Green: up all day. Yellow: gaps. Red: down most of the day.") }}</p>{% endif %}
 {% if linked %}{% include "shared.html" %}{% endif %}
 {% if games %}<h2 id="games">Game servers</h2>
 <div class="scroll"><table class="tbl"><thead><tr><th>Server</th><th>State</th><th class="wide">Where to connect</th></tr></thead><tbody>
@@ -1884,8 +1853,7 @@ the people who run this network to open it.</div>
 <td class="wide">{% if g.address %}<code class="sm">{{ g.address }}</code>{% else %}<span class="sm">–</span>{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 {% if play_host %}<p class="muted small">Start, stop and read the logs on <a href="https://{{ play_host }}/">the game page</a>, with your account.</p>{% endif %}{% endif %}
 {% set hidden = h.services|selectattr("onion")|list %}{% if hidden %}<h2 id="tor">Onion services</h2>
-<p class="muted small">Each onion service is checked through Tor every ten minutes, by the machine it runs on: the way Tor Browser
-finds it.{% for site, a in h.onion.items() if site.startswith("status.") %} This page itself: <code>{{ a }}</code>.{% endfor %}</p>
+<p class="muted small">Checked through Tor every ten minutes.{% for site, a in h.onion.items() if site.startswith("status.") %} This page: <code>{{ a }}</code>.{% endfor %}</p>
 <div class="scroll"><table class="tbl"><thead><tr><th>Service</th><th class="wide">Onion address</th><th>State</th></tr></thead><tbody>
 {% for s in hidden %}{% set t = tor.get(s.onion) %}<tr><td><b>{{ s.label }}</b><br><code class="sm" style="overflow-wrap:anywhere">{{ s.onion }}</code></td>
 <td class="wide"><a class="sm" href="#" onclick="navigator.clipboard.writeText('http://{{ s.onion }}');this.textContent='copied';return false">copy the address</a></td>
@@ -1894,8 +1862,7 @@ finds it.{% for site, a in h.onion.items() if site.startswith("status.") %} This
 {% if h.strangers and h.services %}<div class="grid3">
 <div class="card" style="margin:0"><b>Run by people, not by a company</b><p class="muted small">No tracking, no ads, no selling of what you do here.
 The services are free software.</p></div>
-{% if h.onion %}<div class="card" style="margin:0"><b>Over Tor too</b><p class="muted small">Every service with an onion address opens in Tor Browser,
-without anyone seeing who you are or where you are.</p></div>{% endif %}
+{% if h.onion %}<div class="card" style="margin:0"><b>Over Tor too</b><p class="muted small">Onion addresses open in Tor Browser.</p></div>{% endif %}
 {% if h.join and h.join_public %}<div class="card" style="margin:0"><b>One account for everything</b><p class="muted small">With an invite code,
 or by asking. No email address is needed. <a href="{{ h.join }}">Sign up</a>.</p></div>{% endif %}</div>
 <style>.grid3{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;margin-top:22px}</style>{% endif %}
@@ -1904,12 +1871,8 @@ or by asking. No email address is needed. <a href="{{ h.join }}">Sign up</a>.</p
 <span class="muted small">{{ i.when }} · {% if i.to %}for {{ age(i.to - i.from) }}{% else %}for {{ age(now - i.from) }} so far{% endif %}</span></div>
 {% else %}<p class="muted">No incidents.</p>{% endfor %}{% endif %}
 {% if h.window %}<p class="muted small">Maintenance window: {{ h.window }}.</p>{% endif %}
-{% if not h.strangers %}<p class="muted small">On a phone or laptop that is not on the VPN yet, these addresses do not open: ask the people
-who run this network to add it{% if h.onion %}, or use the onion addresses with Tor Browser{% endif %}.</p>{% endif %}
-<p class="muted small" style="margin-top:28px">{% if h.strangers %}This page shows the services that are open to the Internet,
-asked the way you reach them, and nothing else.{% else %}This status page needs no login. It shows which services work, and no admin services or
-settings. The people who run this network see more on their control page.{% if mark %} The fingerprint of the network's CA certificate: <code>{{ mark }}</code>,
-the same as the Kiwi app shows for it.{% endif %}{% endif %}{% if contact %} Contact: {{ contact }}.{% endif %}</p>
+{% if not h.strangers %}<p class="muted small">Off the VPN these do not open{% if h.onion %}; the onion addresses do{% endif %}.</p>{% endif %}
+<p class="muted small" style="margin-top:28px">{% if h.strangers %}Public services only.{% else %}Which services work. No login, no admin services.{% if mark %} CA fingerprint: <code>{{ mark }}</code>{% endif %}{% endif %}{% if contact %} Contact: {{ contact }}.{% endif %}</p>
 {% endblock %}""",
 
     "accounts.html": """{% extends "base.html" %}{% block main %}
@@ -2017,12 +1980,10 @@ else {"title": "Game servers"} %}{% block title %}Kiwi: game servers{% endblock 
 <form method="post" action="out">{{ tok }}<button>Log out</button></form></span></div>{% endif %}
 {% if error %}<div class="banner bad">{{ error }}</div>{% endif %}
 {% if not ready %}<p>{{ why }}</p>
-{% elif not person %}<p>Start a game server when you want to play, stop it when you are done, and read what it says. With your
-account of the network{% if group %}, for the people in the group <b>{{ group }}</b>{% endif %}.</p>
+{% elif not person %}<p>Start and stop the game servers{% if group %} (group <b>{{ group }}</b>){% endif %}.</p>
 <p><a class="btn primary" href="signin">Log in</a></p>
 {% elif log is not none %}<p class="muted small">{{ "still running" if running else "done" }}</p><pre>{{ log }}</pre>
-{% else %}<p class="muted">An idle server starts for the first player who joins, or with <em>Start</em>; one stopped here stays
-stopped until someone starts it. Your clicks are written down with your name.</p>
+{% else %}<p class="muted">An idle server starts when someone joins{{ info("Or with Start. One stopped here stays stopped until someone starts it. Your clicks are logged with your name.") }}</p>
 {% if rows %}<div class="scroll"><table class="tbl"><thead><tr><th>Server</th><th>Where to connect</th><th>State</th><th></th></tr></thead><tbody>
 {% for r in rows %}<tr><td><b>{{ r.name }}</b>{% if r.title %}<br><span class="sm">{{ r.title }} · {{ r.machine }}</span>{% else %}<br><span class="sm">{{ r.machine }}</span>{% endif %}</td>
 <td>{% if r.address %}<code>{{ r.address }}</code>{% else %}<span class="sm">–</span>{% endif %}</td>
@@ -2126,10 +2087,8 @@ TEMPLATES["addone.html"] = """{% extends "base.html" %}{% set bar = {"title": "A
 {% if made %}
 {% if made.link %}<div class="card"><h2 style="margin-top:0">{{ made.name }}: QR code</h2>
 <p>{{ aw.KIWI_JOIN }}</p><div class="qr big">{{ qr }}</div>
-<p>It puts {{ made.name }} on the VPN and makes it a controller, in one go.{% if not made.vpn %}
-The network has no VPN yet: the phone joins as controller on your LAN (Wi-Fi).{% endif %}</p>
-<p class="muted small">It works once, for fifteen minutes. Whoever scans it gets in as {{ made.name }}: do not send it around.
-A QR code you no longer need: <a href="/controllers?show=invites#invites">Revoke it</a>.</p>
+<p>VPN and controller, with one scan.{% if not made.vpn %} No VPN yet: it joins on your Wi-Fi.{% endif %}</p>
+<p class="muted small">Once, for 15 minutes. Do not send it around. <a href="/controllers?show=invites#invites">Revoke</a></p>
 <p class="row" id="kiwi-wait" data-name="{{ made.name }}" hidden><span><span class="dot busy"></span><span>Waiting for {{ made.name }} to scan the QR code…</span></span></p>
 <p class="muted small">{{ aw.ANDROID_VPN }}</p>
 <p><a class="btn primary" id="kiwi-open" href="{{ aw.app_link(made.link) }}">Open in Kiwi app</a>
@@ -2164,7 +2123,7 @@ A computer that is on your VPN already and should manage the network too: <a hre
 {{ group_field(groups, pick) }}
 {{ manage_field(manage_on, aw.MANAGE_INFO_PHONE) }}
 <div class="traffic">{{ traffic_field() }}<p class="muted small" style="margin:0">A controller is not asked: the Kiwi app changes it itself.</p></div>
-{% if alone %}<p class="muted small">The network has no master yet, so no VPN: the phone joins on your LAN (Wi-Fi), and its VPN comes with a master.</p>{% endif %}
+{% if alone %}<p class="muted small">No master yet: it joins on your Wi-Fi.</p>{% endif %}
 <div class="actions"><button class="primary">Make QR code</button></div></form>{{ pick_script() }}
 {% elif way in ("desktop", "managed") %}<p class="muted"><a href="/add">PC or laptop</a> · <a href="/add?kind=pc">{{ way_title }}</a></p>
 <form method="post" action="/devices/computer-add" class="card addone">{{ tok }}<input type="hidden" name="back" value="add">
@@ -2175,9 +2134,9 @@ A computer that is on your VPN already and should manage the network too: <a hre
 {{ group_field(groups, pick, "cg") }}{% if groups %}<p class="muted small" style="margin:2px 0 0">A pentest system: a group of its own, out to the Internet and nothing at home.</p>{% endif %}
 {{ traffic_field(aw.traffic_default(way)) }}
 {% if way == "desktop" %}{{ manage_field(false, aw.MANAGE_INFO_PC) }}{% endif %}
-<p class="muted small">Then its enrolment code for Kiwi Agent on it, and its install media if it gets its operating system from the network.</p>
+<p class="muted small">Next: its enrolment code.</p>
 <div class="actions"><button class="primary">Add it</button></div></form>
-{% elif way == "vpn" %}<p class="muted"><a href="/add">PC or laptop</a> · <a href="/add?kind=pc">Only its VPN</a></p>
+{% elif way == "vpn" %}<p class="muted"><a href="/add">PC or laptop</a> · <a href="/add?kind=pc">VPN only</a></p>
 <form method="post" action="/add/vpn" class="card addone">{{ tok }}
 <label for="vn">Name</label><input id="vn" name="name" value="{{ name }}" placeholder="work-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
 {{ group_field(groups, pick, "vg") }}
@@ -2191,8 +2150,7 @@ A computer that is on your VPN already and should manage the network too: <a hre
 # `list --porcelain`, which has no passwords; one is fetched from /api/hosts/<name>/logins
 # when it is asked for, and is in the page only from then on
 TEMPLATES["logins.html"] = """{% if logins %}<h2 id="logins" style="scroll-margin-top:64px">Logins</h2>
-<div class="card"><p class="muted">What you type to get into this machine's services. A password is fetched
-when you ask for it; the audit log notes that it was shown.</p>
+<div class="card"><p class="muted">Logins of its services{{ info("A password is fetched when you ask for it; the audit log notes it.") }}</p>
 {% for l in logins %}{% set web = l.address.startswith("https://") or l.address.startswith("http://") %}
 <div class="login" data-key="{{ l.module }}|{{ l.label }}|{{ l.address }}"
 {%- if not loop.first %} style="border-top:1px solid var(--line);margin-top:12px;padding-top:12px"{% endif %}>
@@ -2251,15 +2209,10 @@ when you ask for it; the audit log notes that it was shown.</p>
 TEMPLATES["rebuild.html"] = """{% if m.phase == "applied" %}{% from "step.html" import step with context %}
 <details id="rebuild" class="later" style="margin-top:28px;scroll-margin-top:64px"{% if m.media %} open{% endif %}>
 <summary>Rebuild…</summary>
-<p>For a machine that is lost or was replaced: install {{ m.name }} anew, under the same name. {% if m.provider %}A server that still answers is set up again as it
-is. One that does not is erased and installed anew at {{ m.provider }}.{% else %}Its install media erase the disk of the machine they start.{% endif %}</p>
-<p class="muted">{% if "backup" in m.modules %}Once it is set up, it finds its repository and restores its data
-by itself, then backs up as before.{% elif m.role == "master" %}It keeps no data of its own. Its VPN state
-comes back from the copy the network keeps of it; <a href="/recovery">Recovery</a> says whether there is one.
-{% else %}It has no backups: after the set-up it starts empty.{% endif %}</p>
+<p>{{ m.name }} installed anew, same name.{% if m.provider %} Not answering: erased and installed at {{ m.provider }}.{% else %} Its install media erase the disk.{% endif %}</p>
+<p class="muted">{% if "backup" in m.modules %}Then it restores its data by itself.{% elif m.role == "master" %}Its VPN state comes back from the network's copy (<a href="/recovery">Recovery</a>).{% else %}No backups: it starts empty.{% endif %}</p>
 {% if "backup" in m.modules and m.state != "down" %}<div class="card"><p><strong>First: back up its data.</strong>
-{{ m.name }} still answers. Installed anew, it gets back what its last backup holds{% if m.facts.backup and m.facts.backup.age is not none %},
-and that one is {{ age(m.facts.backup.age) }} old{% endif %}. What changed since then would be gone.</p>
+It gets back its last backup{% if m.facts.backup and m.facts.backup.age is not none %} ({{ age(m.facts.backup.age) }} old){% endif %}; newer changes are lost.</p>
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="save">
 <input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Back up now</button></form></div>{% endif %}
 {{ step(dict(m, phase="build" if m.provider or not m.media else "install"), tok) }}</details>{% endif %}"""
@@ -2784,8 +2737,10 @@ def make_app(control: Control):
     # the + in the corner: what to add, and where each entry leads (the flow that was there already)
     env.globals.update(controller_words=areasmod.controller_words)
     env.globals.update(main_menu=uimod.main_menu("page"), adw_look=lambda: os.environ.get("KIWI_UI") != "classic")
-    env.globals.update(add_menu=areasmod.ADD, add_app=areasmod.ADD_APP, machine_menu={k: (n, ln) for k, n, ln, _s in areasmod.MACHINE_MENU},
-                       add_links={"device": "/add", "machine": "/machines/add", "account": "/accounts#acc-name",
+    env.globals.update(add_menu=areasmod.ADD, add_section=areasmod.ADD_SECTION, add_app=areasmod.ADD_APP, machine_menu={k: (n, ln) for k, n, ln, _s in areasmod.MACHINE_MENU},
+                       add_links={"phone": "/add?kind=phone", "pc": "/add?kind=pc", "node": "/machines/add?kind=home",
+                                  "board": "/machines/add?kind=board", "master": "/machines/add?kind=rented",
+                                  "router": "/machines/add?kind=router", "account": "/accounts/new",
                                   "link": "/federation#link", "controller": "/controllers#add"})
 
     def parts(names):

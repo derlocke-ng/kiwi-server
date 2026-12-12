@@ -20,6 +20,7 @@ import os
 import sys
 import threading
 import traceback
+import madeup  # noqa: E402  (the made-up network the walk opens: its disks, below)
 
 if os.environ.get("KIWI_PRIVATE_SESSION") != "1" or os.environ.get("GDK_BACKEND") not in ("broadway", "wayland"):
     sys.exit("app-walk: only through tests/drills/app-preview.sh (a private session, drawn by Broadway)")
@@ -418,7 +419,8 @@ def script(win):
                                    % (changed or "nothing", *want))
             # in sight: Check now, Preview, Settings (and Apply when it waits); the rarer ones under ⋮, in the page's order
             # (each action once, the row its button; Settings is its tab: the UX review of 8 Dec 2026)
-            if [r for r in rows if r not in waits + ("Install firmware updates…",)] != ["Check now", "Preview"]:
+            disks = {d["model"] for d in madeup.PAPAYA_DRIVES}      # (its Disks group: rows of their own)
+            if [r for r in rows if r not in waits + ("Install firmware updates…",) and r not in disks] != ["Check now", "Preview"]:
                 raise RuntimeError("a machine's Actions are %s" % rows)
             rarer = [n for k, n, _l, _s in gui.areasmod.MACHINE_MENU if k != "mtu" or win.value_of(node, "role", "") == "node"]
             if [n for n in menu if n in rarer] != rarer or menu[-1] != "Remove…":

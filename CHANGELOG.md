@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.342.0 — first contact from the media; an update keeps the store open; NBDE says what a restart does
 
 - **An update no longer closes the control node's secret store** (the owner, 12 Dec 2026: kiwi2's control node was
   locked after 2.341.0, and a locked control node refuses every report): with kiwi-modules 0.165.0 (control 1.3.0) the

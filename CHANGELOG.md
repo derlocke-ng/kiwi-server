@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.341.0 — recovery you can lean on; machines bind their own Tang servers; Kiwi like the page
 
 - **A machine binds its disk to its Tang servers by itself** (docs/design/engine.md, "Tang servers"; the last step
   that needed the control node's SSH): Tang servers report their keys' thumbprints, a machine's pieces name the Tang
@@ -15,7 +15,7 @@
   before they take the old ones' place (`kiwi_sync`, `kiwi_put`). XFS, CoreOS's root, keeps a rename made before the
   data.
 
-- `POST /api/look`: Kiwi's *Check now*, a look at every machine as the page's header bar starts it.
+- `POST /api/check`: Kiwi's *Check now*, every machine checked as the page's header bar starts it.
 
 - Recovery, *A controller was lost or stolen*: says what the lost controller still reaches of the backups (the
   recovery audit, 9 Dec 2026, G9). Rotated service secrets give the backup servers new passwords; an offsite copy's

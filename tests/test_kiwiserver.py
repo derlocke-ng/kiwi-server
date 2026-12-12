@@ -16850,13 +16850,13 @@ class TestWeb(WebBase):
         self.assertEqual(web.bars({}), [])
         self.assertEqual(web.stats([], []), [])
 
-    def test_a_controller_starts_a_look_as_the_header_bars_check_now(self):
-        """Kiwi's Check now (12 Dec 2026): POST /api/look starts what the page's /refresh starts, with a token only."""
+    def test_a_controller_starts_a_check_as_the_header_bars_check_now(self):
+        """Kiwi's Check now (12 Dec 2026): POST /api/check starts what the page's /refresh starts, with a token only."""
         import urllib.error
         import urllib.request
 
         def post(token):
-            req = urllib.request.Request(self.url + "/api/v1/look", data=b"", method="POST",
+            req = urllib.request.Request(self.url + "/api/v1/check", data=b"", method="POST",
                                          headers={"Authorization": "Bearer " + token} if token else {})
             try:
                 with urllib.request.urlopen(req, timeout=10) as r:
@@ -16872,7 +16872,7 @@ class TestWeb(WebBase):
         with mock.patch.object(self.c, "look", look):
             self.assertEqual(post(None)[0], 401)
             with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None):
-                self.assertEqual(post("tok"), (200, {"looking": True}))
+                self.assertEqual(post("tok"), (200, {"checking": True}))
         self.assertEqual(looked, [1])
         self.c.looking = False
 

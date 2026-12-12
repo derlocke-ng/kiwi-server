@@ -52,4 +52,4 @@ pages:
   - design/no-master.md: "Design: a network without a master"
   - design/public-services.md: "Design: services for the public"
   - design/website.md: "Design: a public website"
-  - design/data-partition.md: "Design: keeping the data across a reinstall"
+  - design/disks.md: "Design: data disks, picked not typed"

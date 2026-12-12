@@ -1685,7 +1685,7 @@ class RotateDialog(Area):
 
 class UnlockDialog(Area):
     """Who opens whom (`unlock FLEET --porcelain`, docs/design/unlock.md): how each machine's disk
-    opens at boot, with which rings, and whether it comes back by itself after a power cut."""
+    opens at boot, with which rings, and whether it comes back by itself after a restart."""
 
     def __init__(self, win):
         super().__init__(title="NBDE", content_width=620, content_height=640)
@@ -1732,7 +1732,7 @@ class UnlockDialog(Area):
         rows = got.get("machines") or []
         state, said = got.get("summary") or ["ok", ""]
         top = Adw.PreferencesGroup()
-        row = long_row("After a power cut", said)
+        row = long_row("After a restart", said)
         img = Gtk.Image(icon_name="emblem-ok-symbolic" if state == "ok" else "dialog-warning-symbolic", valign=Gtk.Align.CENTER)
         img.add_css_class("success" if state == "ok" else "warning")
         row.add_prefix(img)
@@ -1748,7 +1748,7 @@ class UnlockDialog(Area):
                                                for r in m["rings"]))
             if m.get("attention"):
                 img = Gtk.Image(icon_name="dialog-warning-symbolic", valign=Gtk.Align.CENTER,
-                                tooltip_text="After a power cut it waits for you")
+                                tooltip_text="After a restart it waits for you")
                 img.add_css_class("warning")
                 row.add_prefix(img)
             if m.get("switch"):             # its own ring: auto-unlock is that ring running or stopped
@@ -5763,7 +5763,7 @@ class ControlSetupDialog(Adw.Dialog):
         if self.rings:
             # short, so the name is never cut off; a machine cannot open itself, so its own
             # rings are not offered for it
-            self.ring = Adw.ComboRow(title="After a power cut", subtitle="Opens its secret store after a reboot")
+            self.ring = Adw.ComboRow(title="After a restart", subtitle="Opens its secret store after a restart")
             g.add(self.ring)
             self.host.connect("notify::selected", lambda *_: self.offer_rings())
             self.offer_rings()

@@ -2057,7 +2057,7 @@ connection. A rented server: reboot it in its hosting provider's panel. The cont
 <a href="/settings">Settings for every machine</a>, in the runbook settings, choose <em>restart</em>. It then
 powers a master that has been unreachable for 15 minutes off and on at its hosting provider, at most three times a day, and
 the <a href="/activity">audit log</a> says when.</dd>
-<dt>…get in after a power cut?</dt><dd>{% if auto %}Nothing to do: the control node opens its secret store by itself with the
+<dt>…get in after a restart?</dt><dd>{% if auto %}Nothing to do: the control node opens its secret store by itself with the
 Tang server “{{ auto.ring }}” on {{ auto.server }}. If that machine is off, log in here once.{% else %}Log in here once: that
 opens the secret store again. It can also open by itself with a Tang server on another of your machines: this
 machine's settings, <code>unlock: { control: &lt;a Tang server on another machine&gt; }</code>.{% endif %}</dd></dl></div>

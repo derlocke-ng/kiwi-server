@@ -9277,6 +9277,34 @@ class TestUnlock(Base):
         self.assertEqual(files(), {})                                            # not on the control node: nothing
 
 
+    def test_after_a_restart_nothing_green_waits_for_a_person(self):
+        """The owner, 12 Dec 2026, on kiwi2's NBDE page: "everything comes back unlocked", green, for crumble (a master
+        in RAM) and crumble-b and damson (unlocked by him). Now each says what it does after a restart, and the page is
+        green only when everything comes back by itself."""
+        f = self.unlock_fleet()
+        lychee = f.hosts["lychee"]
+        roles, ms = self.roles, self.ms
+        rows = {r["name"]: r for r in unlock.picture(f, roles, ms)}
+        self.assertEqual(rows["lychee"]["power_cut"], "opens")                 # papaya's Tang server opens it
+        self.assertEqual(unlock.summary(list(rows.values()))[0], "ok")
+        lychee.cfg["unlock"]["opens"] = "by-a-person"                          # automated unlocking off: a person
+        rows = {r["name"]: r for r in unlock.picture(f, roles, ms)}
+        self.assertEqual(rows["lychee"]["power_cut"], "you")
+        state, words = unlock.summary(list(rows.values()))
+        self.assertEqual(state, "warn")
+        self.assertEqual(words, "After a restart, lychee waits for you to unlock it (Unlock disk, or the LUKS password at "
+                                "the console).")
+        lychee.cfg["unlock"]["rings"] = []                                     # encrypted, no Tang server at all
+        self.assertEqual({r["name"]: r for r in unlock.picture(f, roles, ms)}["lychee"]["power_cut"], "you")
+        # kiwi2 as it is: a master in RAM that the control node applies again, two machines he unlocks
+        said = unlock.summary([{"name": "crumble", "power_cut": "empty", "refill": "damson"},
+                               {"name": "crumble-b", "power_cut": "you"}, {"name": "damson", "power_cut": "you"}])
+        self.assertEqual(said, ("warn", "After a restart, crumble-b and damson wait for you to unlock them (Unlock disk, or "
+                                        "the LUKS password at the console); crumble runs in memory and starts empty: the "
+                                        "control node damson applies its role again."))
+        self.assertIn("nothing applies its role again", unlock.summary([{"name": "x", "power_cut": "empty", "refill": ""}])[1])
+        self.assertEqual(unlock.summary([{"name": "a", "power_cut": "waits"}, {"name": "b", "power_cut": "you"}])[0], "bad")
+
     def servers(self, f):
         return unlock.ring_servers(f, lambda h: rolesmod.resolve_settings(self.roles[h.role], h, self.ms))
 
@@ -23710,7 +23738,7 @@ class TestRecovery(Base):
         rc, out, err = self.run_cli("unlock", self.network().path)
         self.assertEqual(rc, 0, err)
         self.assertIn("papaya  Unlocked by lychee", out)                          # the machines, not the rings
-        self.assertIn("After a power cut everything comes back unlocked, as long as lychee starts", out)
+        self.assertIn("After a restart everything comes back unlocked by itself, as long as lychee starts", out)
         self.assertEqual(unlock.line({"way": "by itself", "rings": [{"ring": "a", "server": "x", "path": "the LAN"},
                                       {"ring": "b", "server": "y", "path": "the LAN"}], "threshold": 2, "auto": True}),
                          "Unlocked by 2 of x and y together")

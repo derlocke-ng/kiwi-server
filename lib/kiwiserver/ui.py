@@ -1207,7 +1207,7 @@ def nbde(machines, said, error="", waiting=()):
             "kind": "status", "icon": "changes-prevent-symbolic", "title": "No machines yet",
             "desc": "How each machine's disk is unlocked at boot shows here."}]}
     state, words = said or ("ok", "")
-    parts = [group("", [row("After a power cut", words, lines=0,
+    parts = [group("", [row("After a restart", words, lines=0,
                             icon=["emblem-ok-symbolic", "ok", ""] if state == "ok" else ["dialog-warning-symbolic", "warn", ""])])]
     rows = []
     for m in machines:
@@ -1221,7 +1221,7 @@ def nbde(machines, said, error="", waiting=()):
             inside.append(row("To switch its automated unlocking", "a Tang server of its own in its settings (NBDE)",
                               buttons=[button("Settings", "/hosts/%s?tab=settings" % m["name"], "flat")]))
         r = row(m["name"], m.get("line") or m["way"], lines=0, mark=("machine", m["name"]),
-                icon=["dialog-warning-symbolic", "warn", "After a power cut it waits for you"] if m.get("attention") else None)
+                icon=["dialog-warning-symbolic", "warn", "After a restart it waits for you"] if m.get("attention") else None)
         if m["name"] in waiting:            # (it waits now: its one next step, as its banner says)
             r["sub"] = "Waiting for unlock now. " + r["sub"]
             r["buttons"] = [button("Unlock disk", "run:unlock:%s" % m["name"], "suggested")]
@@ -1645,7 +1645,7 @@ def help_place(version="", auto=None):
                                                  "audit log says when.", "Settings", "/settings")]
     rows = [row(q, expand=[row(a, lines=0, buttons=[button(label, do, "flat")])], mark=("question", str(i)))
             for i, (q, a, label, do) in enumerate(how)]
-    rows.append(row("…get in after a power cut?", where="page", mark=("question", "power"), expand=[row(
+    rows.append(row("…get in after a restart?", where="page", mark=("question", "power"), expand=[row(
         ("Nothing to do: the control node opens its secret store by itself with the Tang server “%s” on %s. If that "
          "machine is off, log in here once." % (auto["ring"], auto["server"])) if auto else
         "Log in here once: that opens the secret store again. It can also open by itself with a Tang server on another of "

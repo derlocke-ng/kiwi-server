@@ -5,6 +5,10 @@
 - **Kiwi opens a closed secret store**: after the control node restarted, a controller's token opened nothing and Kiwi's
   screens stayed empty. `POST /api/store/open {password}` opens it with the page's password and the login's checks, the
   audit log naming the controller; `/api/status` and `/api/home` say `locked`.
+- **NBDE says what a restart really does** (the owner, 12 Dec 2026): it said "After a power cut everything comes back
+  unlocked", green, for a master in RAM and two machines he unlocks by hand. Each machine now opens by itself, waits
+  for a machine that is not up, waits for you (no Tang server, automated unlocking off, or only this controller's), or
+  starts empty in memory; the page is green only when everything comes back by itself. "After a restart" everywhere.
 
 - **A new machine reports from its first start** (docs/design/engine.md, "A new machine"): with a control node, its
   install media (CoreOS, Debian, Armbian) carry its machine agent and the agent's key; the first role's unit puts the

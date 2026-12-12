@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Kiwi draws every place as the page does** (the owner, 12 Dec 2026: "it's nothing like the webui at all"): any
+  place of the control page, asked with `Accept: application/json` and a controller's token, answers the place the page
+  draws (`kiwiserver.ui`'s data); `POST /api/act {do}` says what a button does, as the page does it; the page's forms
+  take a controller's token instead of a session. One schema, drawn by the page, Kiwi Server and Kiwi.
+
 ## 2.342.0 — first contact from the media; an update keeps the store open; NBDE says what a restart does
 
 - **An update no longer closes the control node's secret store** (the owner, 12 Dec 2026: kiwi2's control node was

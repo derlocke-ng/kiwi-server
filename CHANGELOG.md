@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **The control node's secret store opens by itself after a reboot when its own disk is encrypted** (the owner, 12 Dec
+  2026: "if it is encrypted, it unlocks itself"): after a login its key stays on that disk (`control/auto.key`, 0600),
+  checked to be on dm-crypt (through LVM and btrfs too) each time, and removed if the disk is not encrypted. Otherwise a
+  Tang server on another machine or a login opens it, as before. **Lock** holds until the next login or restart.
+
 ## 2.342.0 — first contact from the media; an update keeps the store open; NBDE says what a restart does
 
 - **An update no longer closes the control node's secret store** (the owner, 12 Dec 2026: kiwi2's control node was

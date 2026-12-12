@@ -1646,10 +1646,13 @@ def help_place(version="", auto=None):
     rows = [row(q, expand=[row(a, lines=0, buttons=[button(label, do, "flat")])], mark=("question", str(i)))
             for i, (q, a, label, do) in enumerate(how)]
     rows.append(row("…get in after a restart?", where="page", mark=("question", "power"), expand=[row(
+        "Nothing to do: the control node's disk is encrypted, and the secret store opens by itself with its key there."
+        if auto and auto.get("disk") else
         ("Nothing to do: the control node opens its secret store by itself with the Tang server “%s” on %s. If that "
          "machine is off, log in here once." % (auto["ring"], auto["server"])) if auto else
-        "Log in here once: that opens the secret store again. It can also open by itself with a Tang server on another of "
-        "your machines: the control node's settings, NBDE.", lines=0)]))
+        "Log in here once: that opens the secret store again. On a control node whose own disk is encrypted it opens by "
+        "itself from the next login on; it can also open with a Tang server on another of your machines: the control "
+        "node's settings, NBDE.", lines=0)]))
     parts = [group("Read", read, desc="The documentation; a page opens in your browser."),
              group("How do I…", rows),
              group("Build tools", [go_row("Check tools", "Making install media and checking settings need a few programs; the "

@@ -426,8 +426,12 @@ changes.
 [Rekey the secret store to hybrid keys](security.md#rekey-the-secret-store-to-hybrid-keys) says
 what changes.
 
-So after a power cut someone logs in once, from the phone. Or the node opens its secret
-store by itself, with the help of a Tang server on another machine:
+An update or a restart of the control node's container keeps its secret store open; a reboot of
+its machine closes it. Then it opens by itself when the control node's own disk is encrypted:
+after a login its key stays on that disk (`control/auto.key`), checked to be on an encrypted
+disk each time, and never written to one that is not. **Lock** on the page holds until the next
+login or restart. Otherwise someone logs in once, from the phone (Kiwi asks for the password),
+or the node opens its secret store with the help of a Tang server on another machine:
 
 ```yaml
 papaya:

@@ -764,8 +764,9 @@ def end_key_at(host, tgt, client, public, until, runner=subprocess.run, now=Fals
     if not _WG_KEY.fullmatch(public or ""):
         raise KiwiError("%s: not a WireGuard public key" % client)
     when = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(int(until)))
-    conf = shlex.quote(wgplain._conf_on(host))
-    plain_script = ("#!/bin/sh\n# kiwi-server: the one-time place %s on this machine's VPN ends (docs/design/phone-vpn.md)\n"
+    plain = wgplain.plain(host)
+    conf = shlex.quote(wgplain._conf_on(host)) if plain else ""
+    plain_script = None if not plain else ("#!/bin/sh\n# kiwi-server: the one-time place %s on this machine's VPN ends (docs/design/phone-vpn.md)\n"
                     "ex() { if command -v docker >/dev/null 2>&1 && docker inspect km-vpn-server >/dev/null 2>&1; then docker exec -i "
                     "km-vpn-server \"$@\"; else podman exec -i km-vpn-server \"$@\"; fi; }\n"
                     "n=0\nuntil ex true >/dev/null 2>&1; do n=$((n + 1)); [ \"$n\" -ge 60 ] && exit 1; sleep 10; done\n"
@@ -775,7 +776,7 @@ def end_key_at(host, tgt, client, public, until, runner=subprocess.run, now=Fals
                     "systemctl stop %s.timer 2>/dev/null\nsystemctl disable %s.timer 2>/dev/null\n"
                     "rm -f /etc/systemd/system/%s.timer /etc/systemd/system/%s.service /etc/kiwi/join-end/%s.sh\nsystemctl daemon-reload\n"
                     % (client, shlex.quote(public), conf, shlex.quote(public), unit, unit, unit, unit, client))
-    script = plain_script if wgplain.plain(host) else ("#!/bin/sh\n# kiwi-server: the one-time place %s on this machine's VPN ends (docs/design/phone-vpn.md)\n"
+    script = plain_script if plain else ("#!/bin/sh\n# kiwi-server: the one-time place %s on this machine's VPN ends (docs/design/phone-vpn.md)\n"
               "ex() { if command -v docker >/dev/null 2>&1 && docker inspect km-vpn-server >/dev/null 2>&1; then docker exec -i "
               "km-vpn-server \"$@\"; else podman exec -i km-vpn-server \"$@\"; fi; }\n"
               "n=0\nuntil ex true >/dev/null 2>&1; do n=$((n + 1)); [ \"$n\" -ge 60 ] && exit 1; sleep 10; done\n"

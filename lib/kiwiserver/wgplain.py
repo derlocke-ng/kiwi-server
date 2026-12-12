@@ -202,7 +202,7 @@ def write_confs(fleet, master, state=None):
 
 
 def _conf_on(host):
-    return "%s/km-vpn-server/wg0.conf" % ((host.role_settings or {}).get("docker_dir") or "/home/user/docker")
+    return "%s/km-vpn-server/wg0.conf" % ((getattr(host, "role_settings", None) or {}).get("docker_dir") or "/home/user/docker")
 
 
 def push(host, tgt, runner=subprocess.run):

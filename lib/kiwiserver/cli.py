@@ -1065,6 +1065,10 @@ class Renderer:
             produced.append(o.stack)
         elif os.path.isdir(o.stack):
             shutil.rmtree(o.stack)
+        # the machine agent on the install media: it reports from its first start and keeps the machine current,
+        # no first push over SSH (docs/design/engine.md, "A new machine")
+        host.agent_install = agentmod.install_text(self.fleet, host, self.ms)
+        host.agent_key = agentmod.key(self.fleet, host) if host.agent_install else None
         host.join_conf = None
         if joinmod.wanted(host):
             jp = joinmod.path(self.fleet, host)

@@ -20,7 +20,7 @@ import shutil
 from .. import adopt as adoptmod
 from .. import util
 from ..util import KiwiError
-from . import ROLE_DIR, ROLE_SCRIPT, role_unit
+from . import ROLE_DIR, ROLE_SCRIPT, agent_files, role_unit
 
 DL = "https://dl.armbian.com/%s/%s_%s_%s"
 ADOPT_DIR = ROLE_DIR + "/adopt"
@@ -91,6 +91,7 @@ def files(host, role_script):
     for name, (text, mode) in adoptmod.bundle_files(host, lock_root=True).items():
         out["%s/%s" % (ADOPT_DIR, name)] = (text, mode)
     out[ROLE_SCRIPT] = (role_script, 0o700)
+    out.update(agent_files(host))
     out["/etc/systemd/system/kiwi-adopt.service"] = (
         ADOPT_UNIT % {"host": host.hostname, "dir": ADOPT_DIR, "done": ADOPT_DONE}, 0o644)
     out["/etc/systemd/system/kiwi-role.service"] = (

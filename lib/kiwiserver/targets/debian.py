@@ -9,7 +9,7 @@ readable — and the same directory is what `render` leaves next to it.
 import ipaddress
 
 from .. import luks, unlock
-from . import ROLE_DIR, ROLE_SCRIPT, WINDOW_SCRIPT, on_calendar, role_unit, window_restart_sh
+from . import AGENT_INSTALL, AGENT_INSTALL_KEY, ROLE_DIR, ROLE_SCRIPT, WINDOW_SCRIPT, agent_files, on_calendar, role_unit, window_restart_sh
 
 CDROM_DIR = "/cdrom/kiwi-server"
 KERNEL_ARGS = "auto=true priority=critical"
@@ -175,6 +175,9 @@ def late_script(host):
         "mkdir -p $T%s" % ROLE_DIR,
         "cp $S/role.sh $T%s" % ROLE_SCRIPT,
         "chmod 0700 $T%s $T%s" % (ROLE_DIR, ROLE_SCRIPT),
+        # its machine agent, put in place once after the first role (kiwi-role.service)
+        "if [ -f $S/agent-install.sh ]; then cp $S/agent-install.sh $T%s; cp $S/agent-install.key $T%s; chmod 0700 $T%s; chmod 0600 $T%s; fi"
+        % (AGENT_INSTALL, AGENT_INSTALL_KEY, AGENT_INSTALL, AGENT_INSTALL_KEY),
         "cp $S/kiwi-role.service $T/etc/systemd/system/kiwi-role.service",
         "cp $S/kiwi-reboot-if-required.service $T/etc/systemd/system/",
         "cp $S/kiwi-reboot-if-required.timer $T/etc/systemd/system/",
@@ -306,6 +309,7 @@ def iso_files(host, role_script):
         "late.sh": (late_script(host), 0o755),
         "guard.sh": (guard_script(host), 0o755),
         "role.sh": (role_script, 0o600),
+        **{("agent-install.key" if p.endswith(".key") else "agent-install.sh"): (t, 0o600) for p, (t, _m) in agent_files(host).items()},
         "kiwi-role.service": (role_unit(host), 0o644),
         "kiwi-reboot-if-required.service": (svc, 0o644),
         "kiwi-reboot-if-required.timer": (timer, 0o644),

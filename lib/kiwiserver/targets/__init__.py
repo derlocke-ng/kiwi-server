@@ -7,6 +7,18 @@ Both hand the role script to a `kiwi-role.service` that runs it on first boot.
 """
 ROLE_DIR = "/var/lib/kiwi-server"
 ROLE_SCRIPT = ROLE_DIR + "/role.sh"
+# the machine agent from the install media (docs/design/engine.md, "A new machine"): what puts it in place and its key,
+# run once after the first role, then gone; the machine reports and keeps itself current from then on, no first push
+AGENT_INSTALL = ROLE_DIR + "/agent-install.sh"
+AGENT_INSTALL_KEY = ROLE_DIR + "/agent-install.key"
+
+
+def agent_files(host):
+    """{path: (text, mode)} of the agent for the install media, or {} (a network without a control node)."""
+    text, key = getattr(host, "agent_install", None), getattr(host, "agent_key", None)
+    if not text or not key:
+        return {}
+    return {AGENT_INSTALL: (text, 0o700), AGENT_INSTALL_KEY: (key, 0o600)}
 ROLE_MARKER = ROLE_DIR + "/role.done"
 
 # The update window's restart, the same script on Debian, Armbian (window-restart.sh, from
@@ -115,6 +127,9 @@ def role_unit(host, extra_conditions=(), after=("network-online.target",)):
         "Type=oneshot",
         "RemainAfterExit=yes",
         "ExecStart=/usr/bin/bash %s" % ROLE_SCRIPT,
+        # its machine agent, when the media brought it: once, after a role that worked
+        "ExecStartPost=-/usr/bin/bash -c '[ -f %s ] || exit 0; /usr/bin/bash %s < %s && rm -f %s %s'"
+        % (AGENT_INSTALL, AGENT_INSTALL, AGENT_INSTALL_KEY, AGENT_INSTALL, AGENT_INSTALL_KEY),
         "StandardOutput=journal+console",
         "StandardError=journal+console",
         "TimeoutStartSec=0",

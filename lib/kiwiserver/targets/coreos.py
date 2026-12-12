@@ -12,7 +12,7 @@ import yaml
 from .. import unlock, util
 from ..util import KiwiError
 from ..config import DAYS
-from . import ROLE_DIR, ROLE_SCRIPT, on_calendar, role_unit, window_restart_sh
+from . import ROLE_DIR, ROLE_SCRIPT, agent_files, on_calendar, role_unit, window_restart_sh
 
 BUTANE_VARIANT = "fcos"
 BUTANE_VERSION = "1.6.0"
@@ -283,6 +283,8 @@ def build_butane(host, role_script):
     # ---- the role -----------------------------------------------------------------
     dirs.append({"path": ROLE_DIR, "mode": 0o700})
     files.append(_file(ROLE_SCRIPT, role_script, mode=0o700))
+    for path, (text, mode) in agent_files(host).items():
+        files.append(_file(path, text, mode=mode))
     units.append({"name": "kiwi-role.service", "enabled": True,
                   "contents": role_unit(host, extra_conditions=[UCORE_SIGNED_MARKER] if ucore else [])})
 

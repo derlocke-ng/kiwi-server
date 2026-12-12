@@ -322,7 +322,7 @@ def script(win):
                     area.add_one("pc")
                     yield from settled(400)
                     ways = [x.get_title() for x in walk(area.nav.get_visible_page()) if isinstance(x, Adw.ActionRow)]
-                    if ways != ["Desktop", "Managed desktop", "Only its VPN"]:
+                    if ways != ["Desktop", "Managed desktop", "VPN only"]:
                         raise RuntimeError("PC or laptop offers %s" % ways)
                     area.add_computer_page(managed=True)
                     yield from settled(400)
@@ -580,8 +580,10 @@ def script(win):
         raise RuntimeError("no + in the sidebar's header to add a machine with one click")
     # the + is one menu of what to add, in the page's order and words (areas.ADD); App leads to a machine's apps
     added = win.add_menu()
-    if [e[1] for e in added] != [name for _k, name, _l, _p in gui.areasmod.ADD]:
-        raise RuntimeError("the + offers %s" % [e[1] for e in added])
+    if [e[1] for e in added if e] != [name for _k, name, _l, _p in gui.areasmod.ADD]:      # (None: a line between sections)
+        raise RuntimeError("the + offers %s" % [e[1] for e in added if e])
+    if added.count(None) != 2:
+        raise RuntimeError("the + menu's sections: %d lines" % added.count(None))
     win.b_add.popup()
     yield 300
     win.b_add.get_popover().show_page("App")
@@ -590,7 +592,7 @@ def script(win):
     win.b_add.popdown()
     if sorted(machines) != sorted(hosts):
         raise RuntimeError("the + menu's App offers the machines %s" % machines)
-    app_entry = dict((e[1], e[3]) for e in added)["App"]
+    app_entry = dict((e[1], e[3]) for e in added if e)["App"]
     next(e for e in app_entry[1:] if e[1] == node)[3]()     # a machine of App: its Settings, at Add or remove
     yield from settled(700)
     if win.current_scope != node or win.host_stack.get_visible_child_name() != "settings" or win.settings_section != "parts":

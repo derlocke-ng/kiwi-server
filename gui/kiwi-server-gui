@@ -4886,7 +4886,7 @@ class AddMachineDialog(Adw.Dialog):
     app runs kiwi-server for it, and a password asked for (a machine's or a router's login) is given
     once, on the command's stdin, and kept nowhere."""
 
-    def __init__(self, win):
+    def __init__(self, win, kind=""):
         super().__init__(title="Add machine", content_width=620, content_height=680)
         self.win = win
         doc = win.doc
@@ -4898,6 +4898,10 @@ class AddMachineDialog(Adw.Dialog):
         for key, title, text in addflow.KINDS:
             g.add(self.row(title, text, lambda k=key, t=title: self.ways_page(k, t)))
         self.nav.add(self.page("Add machine", g))
+        if kind:                    # (from the + menu: what it is was asked there)
+            title = next((t for k, t, _x in addflow.KINDS if k == kind), "")
+            if title:
+                self.ways_page(kind, title)
 
     @staticmethod
     def page(title, *groups):
@@ -6045,7 +6049,7 @@ class DeviceDialog(Area):
         self.form_kind = kind
         phone = kind == "phone"
         self.form.set_title("Smartphone" if phone else "PC or laptop, only its VPN")
-        self.form_page.set_title("Smartphone" if phone else "Only its VPN")
+        self.form_page.set_title("Smartphone" if phone else "VPN only")
         self.name.set_title("Name, like annas-phone" if phone else "Name, like work-laptop")
         self.manage.set_subtitle("May manage the network, with the Kiwi app on it" if phone else
                                  "May manage the network, with the Kiwi Server app on it")
@@ -12055,11 +12059,24 @@ class Window(Adw.ApplicationWindow):
             (None, h, machtable.kind((self.status.get(h) or {}).get("role") or self.value_of(h, "role", "bare"),
                                      (self.status.get(h) or {}).get("standby_of") or ""),
              lambda h=h: self.open_settings(h, "parts")) for h in hosts]
-        then = {"device": self.add_one_flow, "machine": self.add_machine_flow, "app": apps if hosts else None,
-                "account": lambda: self.select_scope(":accounts"), "link": lambda: self.select_scope(":federation"),
-                "controller": self.move_dialog}
-        return [(pic, name, line if hosts or key != "app" else "No machine yet: add one first", then[key])
-                for key, name, line, pic in areasmod.ADD]
+        then = {"phone": lambda: self.add_one_flow("phone"), "pc": lambda: self.add_one_flow("pc"),
+                "node": lambda: self.add_machine_flow(kind="home"), "board": lambda: self.add_machine_flow(kind="board"),
+                "master": lambda: self.add_machine_flow(kind="rented"), "router": lambda: self.add_machine_flow(kind="router"),
+                "app": apps if hosts else None, "account": self.add_account,
+                "link": lambda: self.select_scope(":federation"), "controller": self.move_dialog}
+        out = []
+        for key, name, line, pic in areasmod.ADD:     # (a line between sections, as on the page)
+            if out and areasmod.ADD_SECTION.get(key, 3) != areasmod.ADD_SECTION.get(out[-1][4], 3):
+                out.append(None)
+            out.append((pic, name, line if hosts or key != "app" else "No machine yet: add one first", then[key], key))
+        return [e[:4] if e else None for e in out]
+
+    def add_account(self):
+        """+ Account: Accounts, at its New account page."""
+        self.select_scope(":accounts")
+        there = self.area_bins["accounts"].get_child() if "accounts" in getattr(self, "area_bins", {}) else None
+        if isinstance(there, AccountsDialog) and getattr(there, "nav", None) is not None:
+            there.sub("new")            # (still asking the accounts: their page, with its New account…)
 
     def machine_menu(self):
         """A machine's ⋮ (areas.MACHINE_MENU, as on the control page): its rarer actions, each asking first where it did
@@ -12096,12 +12113,13 @@ class Window(Adw.ApplicationWindow):
             last = sec
         return out
 
-    def add_machine_flow(self, *_a):
-        """Add a machine, as the control page has it: what it is, how it gets its system, what it does."""
+    def add_machine_flow(self, *_a, kind=""):
+        """Add a machine, as the control page has it: what it is, how it gets its system, what it does. `kind`: the +
+        menu's, its way step shown at once (Back goes to the kinds)."""
         if not self.doc.path:
             self.toast("Open or start a network first")
             return
-        AddMachineDialog(self).present(self)
+        AddMachineDialog(self, kind).present(self)
 
     def take_in_dialog(self):
         """A machine started from the starter stick waits at home with an address and a setup code on its

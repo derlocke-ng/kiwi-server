@@ -893,6 +893,7 @@ details.adw-help>summary::-webkit-details-marker,details.adw-menu>summary::-webk
 /* the frame: Kiwi Server's sidebar (its own header bar, Find under it, the areas, the machines by state, the store) */
 .shell{grid-template-columns:clamp(250px,27vw,340px) minmax(0,1fr)}
 .side.adw-side{padding:0;gap:0;background:var(--adw-side);border-right:1px solid rgb(0 0 6/7%)}
+.side.adw-side:has(details[open]){z-index:30}
 .adw-shb{display:grid;grid-template-columns:auto auto 1fr auto;align-items:center;gap:6px;min-height:47px;padding:0 6px;position:sticky;top:0;background:var(--adw-side);z-index:2}
 .adw-shb .adw-wt{display:flex;flex-direction:column;align-items:center;min-width:0;line-height:normal;text-align:center;padding:0 6px}
 .adw-wt b{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}

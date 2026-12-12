@@ -53,6 +53,23 @@ the new thing is.
 - Red only in the question before something is removed or erased.
 - A button's label is what it does: Save, Apply, Remove, not OK or Submit.
 
+## Words
+
+The owner, 12 Dec 2026: long texts are a problem everywhere. A label is the word itself ("Bare", "Debian",
+"Install media"), not a sentence about it. Longest, in characters (`kiwiserver.ui.TEXT_LIMITS`, checked by
+`tests/test_short_texts.py` on every place; Kiwi's own strings keep to the same numbers):
+
+| Text | At most |
+|---|---|
+| a button, a tab, a menu entry | 30 |
+| a row's title, a group's heading | 40 |
+| the line under a row or a menu entry | 60 |
+| a group's description, a note | 80 |
+| behind an ⓘ | 240 |
+
+Whatever does not fit goes behind the ⓘ or into the docs. One word per thing, the proper term (LUKS, NBDE, Tang,
+WireGuard), never a friendlier synonym.
+
 ## Errors
 
 Said where it happened, in plain words, with what to do next. Never an exception's text.

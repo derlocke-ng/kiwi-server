@@ -7,6 +7,13 @@
   ([{title, text, code, qr, note}]) beside the place, never inside it, so Kiwi shows it in its own dialog and keeps it
   nowhere. A person's computer's LUKS password is no longer in its place for a controller: its Show asks
   `GET /api/hosts/NAME/luks-password` (audited, no-store).
+- **Accounts, calmer** (docs/design/look.md; the owner, 12 Dec 2026: "the webui is dogshit … like accounts"): who waits
+  for an answer first (sign-up requests, XMPP's among them) and only while someone does; then the accounts; then the
+  invite codes that still work (spent and expired ones are gone). New account…, Invite code… and XMPP invite code… are
+  pages of their own with Back (`/accounts/new`, `/accounts/invite`); Erase someone deleted before and the sign-up page
+  sit under the area's ⋮; single sign-on is folded at the foot with how many services have it. New account's button
+  says Create account (it said Save). The page and Kiwi Server draw it the same; a place's `menu` is now drawn as the
+  area's ⋮ in the page's header bar.
 
 ## 2.343.0 — Kiwi draws every place as the page does; the store opens itself from an encrypted disk
 

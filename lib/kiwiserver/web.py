@@ -6254,8 +6254,10 @@ def make_app(control: Control):
         if not classic(request):        # Accounts from kiwiserver.ui, as Kiwi Server draws it
             place = uimod.accounts(dict(v, id_host=id_host, play=bool(PLAY_HOST), connectable=connectable, error=error,
                                         shown=kw.get("shown")), now)
-            body = uihtml.draw(place["parts"], PageCtx(request, page_net()[0], {}, "/accounts"))
-            resp = page("ui.html", request, "/accounts", adw=True, place=place, body=body, said="")
+            ctx = PageCtx(request, page_net()[0], {}, "/accounts")
+            body = uihtml.draw(place["parts"], ctx)
+            resp = page("ui.html", request, "/accounts", adw=True, place=place, body=body, said="",
+                        acts_html=place_menu(place, ctx, "More for Accounts"))
             if kw.get("shown"):
                 resp.headers["Cache-Control"] = "no-store"
             return resp
@@ -6280,6 +6282,25 @@ def make_app(control: Control):
         return JSONResponse({"place": None, "said": "", "here": "/machines/%s" % name, "acts": {},
                              "shown_once": [{"title": "%s: LUKS password" % name, "text": uimod.DESK_LUKS_INFO, "code": pw}]},
                             headers={"Cache-Control": "no-store"})
+
+    @app.get("/accounts/new")
+    def account_new_page(request: Request):
+        """New account, a page of its own (docs/design/look.md); its form posts to /accounts/create as before."""
+        if not user(request):
+            return login_page()
+        return shared_place(request, "/accounts", uimod.account_new_place())
+
+    @app.get("/accounts/invite")
+    def invite_new_page(request: Request, xmpp: str = ""):
+        if not user(request):
+            return login_page()
+        return shared_place(request, "/accounts", uimod.invite_place(bool(xmpp)))
+
+    @app.get("/accounts/erase-deleted")
+    def account_erase_page(request: Request):
+        if not user(request):
+            return login_page()
+        return shared_place(request, "/accounts", uimod.account_erase_place())
 
     @app.get("/accounts")
     def accounts_get(request: Request):
@@ -7277,6 +7298,9 @@ def make_app(control: Control):
                        "poweroff": "Power off %s? It stays off.%s" % (host, big),
                        "apply": "Apply %s again? Apps that changed restart for a moment." % host}.get(key)
                 return dict(run(key), confirm=ask) if ask else run(key)
+            if verb == "accounts":          # Accounts' pages of their own: New account, an invite code, erase someone
+                return {"href": {"new": "/accounts/new", "invite": "/accounts/invite", "invite-xmpp": "/accounts/invite?xmpp=1",
+                                 "erase": "/accounts/erase-deleted"}.get(rest, "/accounts")}
             if verb == "netboot-cancel":
                 return {"post": "/hosts/%s/netboot/cancel" % host}
             if verb == "firmware":
@@ -7450,7 +7474,13 @@ def make_app(control: Control):
         """A place of kiwiserver.ui that needs nothing of the page's own but its frame (Recovery, NBDE …)."""
         net, _ms, _st, _info = page_net()
         body = uihtml.draw(place["parts"], PageCtx(request, net, slots or {}, here))
-        return page("ui.html", request, here, adw=True, place=place, body=body, said=said)
+        ctx = PageCtx(request, net, slots or {}, here)
+        return page("ui.html", request, here, adw=True, place=place, body=body, said=said, acts_html=place_menu(place, ctx))
+
+    def place_menu(place, ctx, title="More"):
+        """An area's ⋮ in the header bar, from its place's `menu` (docs/design/look.md: what is rare goes there)."""
+        return markupsafe.Markup(uihtml.menu(place["menu"], ctx, title).replace(
+            'class="pm adw-menu" data-menu="row"', 'class="pm flat" data-menu="area"', 1)) if place.get("menu") else ""
 
     def shared_devices(request, **kw):
         """Devices from kiwiserver.ui: Kiwi Server's groups as tables (devices on the VPN, desktops); what the page says

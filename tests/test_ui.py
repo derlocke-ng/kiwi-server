@@ -389,6 +389,65 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(watched["parts"][0]["tiles"][1]["value"], "1")
         self.assertEqual(ui.services(dict(net, machines=[]))["parts"][0]["kind"], "status")
 
+    def test_home_as_data_for_kiwi(self):
+        """Kiwi draws the page's Home at phone width in its own widgets (the owner, 12 Dec 2026): GET /api/home is the
+        place the page draws, as data, in its words; nothing worked out a second time."""
+        net = made_up_net(checked=1, device_count=3, silent=[{"host": "papaya", "site": "cloud.papaya.example",
+                                                             "label": "Nextcloud", "since": 0}])
+        place, out = ui.home(net), ui.home_json(net, {"w": 340, "h": 10, "boxes": [], "lines": [], "zones": []})
+        json.dumps(out)
+        self.assertEqual(out["banner"], {"text": place["parts"][0]["rows"][0]["title"], "level": "bad"})
+        self.assertEqual([(t["value"], t["words"], t["level"]) for t in out["tiles"]][:3],
+                         [("7/9", "machines reachable", "bad"), ("49/49", "containers running", "plain"), ("2", "with warnings", "warn")])
+        self.assertTrue(out["tiles"][0]["to"].startswith("/machines?q=state:"))     # a tile's way: a page path, a filter in it
+        self.assertIn(("3", "devices on your VPN", "/devices"), [(t["value"], t["words"], t["to"]) for t in out["tiles"]])
+        self.assertIsNone(out["tiles"][-1]["to"])                                    # the secret store's: nowhere
+        self.assertEqual(out["down"], [{"title": "Nextcloud", "text": "It does not answer at cloud.papaya.example.",
+                                        "machine": "papaya", "url": "https://cloud.papaya.example"}])
+        rows = next(p for p in ui.for_side(place["parts"], "page") if p.get("title") == "Problems")["rows"]
+        self.assertEqual([(x["machine"], x["level"]) for x in out["problems"]], [(r["title"], r["dot"]) for r in rows])
+        self.assertTrue(all(isinstance(x["buttons"], list) and "actions" in x for x in out["problems"]))
+        self.assertEqual([f["label"] for f in out["facts"]],
+                         [r["title"] for r in next(p for p in place["parts"] if p.get("title") == "Network")["rows"]])
+        self.assertEqual([x["to"] for x in out["shortcuts"]][:3], ["/machines", "/services", "add:device"])
+        self.assertEqual(out["map"]["w"], 340)
+
+    def test_services_as_data_for_kiwi(self):
+        net = made_up_net()
+        out = ui.services_json(net)
+        json.dumps(out)
+        first = out["groups"][0]["services"][0]
+        self.assertTrue(first["url"].startswith("https://"))
+        self.assertIsNone(first["up"])                                  # not watched: the page's Pending
+        site = first["address"]
+        watched = ui.services_json(dict(net, health={site: {"asked": True, "down": True, "since": 0,
+                                                            "bars": [{"day": "d", "pct": 99.5, "ms": 3}], "uptime": 99.5}},
+                                        onion={"cloud.papaya": {"address": "abc.onion", "clients": ["anna"]}}))
+        x = next(s for g in watched["groups"] for s in g["services"] if s["address"] == site)
+        self.assertEqual((x["up"], x["uptime"], x["bars"][0]["level"]), (False, "99.50 %", "dip"))
+        self.assertEqual([t["words"] for t in watched["tiles"]], ["up", "down", "on the Internet", "onion services"])
+        self.assertEqual(watched["foot"]["links"][0]["to"], "/access#tor")
+        tor = [s for g in watched["groups"] for s in g["services"] if s["tor"]]
+        for s in tor:
+            self.assertEqual(s["onion"]["address"], "http://abc.onion")
+            self.assertIn("only anna", s["onion"]["text"])
+        # the page's rows say the same
+        place = ui.services(net)
+        self.assertEqual([r["title"] for p in place["parts"] if p["kind"] == "group" for r in p["rows"] if r.get("link")],
+                         [s["title"] for g in out["groups"] for s in g["services"]])
+        self.assertEqual(ui.services_json(dict(net, machines=[]))["empty"]["title"], "No services yet")
+
+    def test_machine_table_beyond_the_counts_for_kiwi(self):
+        net = dict(made_up_net(), desktops=[{"name": "anna-pc", "kind": "Desktop", "state": "on", "level": "ok", "system": "Fedora",
+                                             "line": "", "place": ""}])
+        more = ui.machine_table_more(net)
+        json.dumps(more)
+        rows = {r["name"]: r for p in ui.machines(net)["parts"] if p.get("kind") == "table" for g in p["groups"] for r in g["rows"]}
+        for name, x in more["machines"].items():
+            self.assertEqual(x["tags"], rows[name]["tags"])
+            self.assertEqual(x["backup"]["text"], rows[name]["backup"][0])
+        self.assertEqual(more["desktops"]["anna-pc"], {"kind": "Desktop", "words": rows["anna-pc"]["state"][0], "level": "ok"})
+
     def test_backups_as_kiwi_server(self):
         place = ui.backups(made_up_net())
         groups = [p["title"] for p in place["parts"] if p["kind"] == "group"]

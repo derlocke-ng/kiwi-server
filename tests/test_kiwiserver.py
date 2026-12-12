@@ -16217,7 +16217,8 @@ class TestWeb(WebBase):
         util.write_text(os.path.join(ddir, "laptop.conf"), "[Interface]\nPrivateKey = %s\nAddress = 10.8.4.7/32\n\n[Peer]\n"
                         "PresharedKey = %s\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = vpn.example:51820\n" % (private, preshared), 0o600)
         self.c._gen = getattr(self.c, "_gen", 0) + 1
-        routes = ("/api/machines", "/api/clients", "/api/devices", "/api/machine-table", "/api/v1/machine-table?q=site%3Afriend")
+        routes = ("/api/machines", "/api/clients", "/api/devices", "/api/machine-table", "/api/v1/machine-table?q=site%3Afriend",
+                  "/api/home", "/api/v1/services")
         for route in routes:
             self.assertEqual(get(route, None)[0], 401, route)                       # neither a login nor a token
         with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None):
@@ -16274,8 +16275,23 @@ class TestWeb(WebBase):
                           ("home", False, [("lime", "ok", "Gateway node", "home", False), ("papaya", "ok", "Node", "home", False)],
                            [("annas-laptop", "on")]),
                           ("elsewhere", False, [], [("on-the-road", "on"), ("spare", "not joined")])])
+        # beside it what the page's rows show (Kiwi draws the page's table, 12 Dec 2026): a machine's second line and
+        # last backup, a desktop's kind and state in the page's words, and that Add machine is offered
+        ms = {m["name"]: m for g in out["groups"] for m in g["machines"]}
+        self.assertIn("moved here", ms["lychee"]["tags"])
+        self.assertNotIn("moved here", ms["papaya"]["tags"])
+        self.assertEqual(ms["papaya"]["backup"], {"text": "–", "level": "plain"})
+        ds = {d["name"]: d for g in out["groups"] for d in g["desktops"]}
+        self.assertEqual((ds["spare"]["words"], ds["annas-laptop"]["kind"]), ("Not enrolled", "Desktop"))    # (the page's word)
+        self.assertTrue(out["add"])
         out = said["/api/v1/machine-table?q=site%3Afriend"][1]
         self.assertEqual((out["shown"], out["filtered"], out["q"], [g["site"] for g in out["groups"]]), (2, True, "site:friend", ["friend"]))
+        # Home and Services as the page shows them (ui.home_json, ui.services_json), the map's layout with its ways
+        out = said["/api/home"][1]
+        self.assertEqual(out["banner"], {"text": "1 of 5 machines is critical or unreachable", "level": "bad"})
+        self.assertEqual(out["tiles"][0]["value"], "4/5")
+        self.assertIn("/hosts/papaya", [b["to"] for b in out["map"]["boxes"]])
+        self.assertEqual(said["/api/v1/services"][1]["empty"]["title"], "No services yet")
         # the page says the same: lychee, and only lychee, moved here
         page = self.ask("/machines")[1]
         self.assertEqual(page.count(">moved here</span>"), 1)

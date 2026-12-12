@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.341.0 — recovery you can lean on; machines bind their own Tang servers; Kiwi like the page
 
 - **A machine binds its disk to its Tang servers by itself** (docs/design/engine.md, "Tang servers"; the last step
   that needed the control node's SSH): Tang servers report their keys' thumbprints, a machine's pieces name the Tang

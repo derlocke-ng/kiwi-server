@@ -6,6 +6,7 @@ from `wg show latest-handshakes`, public keys only, never `wg show dump`, which
 carries the private one. `kiwi-server status --porcelain` parses this and says
 what is wrong; the app shows that and decides nothing of its own.
 """
+import json
 import re
 import time
 from . import atrest, firmware, util
@@ -93,6 +94,12 @@ kv secureboot_ca "$(systemctl is-failed -q bootloader-update.service 2>/dev/null
 """ + DISK + r"""# the data disks kiwi-server mounts (fleet.yaml mounts) that are not in LUKS
 kv plaindata "$(sed -n '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/p' /etc/fstab 2>/dev/null | grep -v '^#' | grep -vc '^/dev/mapper/kiwi-data')"
 # its machine agent could not bind its disk to the Tang servers its pieces name (machineagent: rings)
+# its disks, as data (docs/design/disks.md): each whole disk with what is on it, and the name of it that does not change
+# (by-id, else by-path: a virtual disk without a serial)
+if command -v lsblk >/dev/null 2>&1; then
+    kv blockdevs "$(lsblk -J -b -o NAME,PATH,SIZE,TYPE,TRAN,RM,MODEL,FSTYPE,LABEL,MOUNTPOINTS,ID-LINK 2>/dev/null | tr -d '\n' | tr -s ' ')"
+    for p in /dev/disk/by-path/*; do [ -e "$p" ] && kv bypath "${p##*/} $(readlink -f "$p")"; done 2>/dev/null
+fi
 if [ -s /var/lib/kiwi-server/engine/rings ]; then kv engine_rings "$(head -c 300 /var/lib/kiwi-server/engine/rings | tr '\n' ' ')"; fi
 if [ -f /etc/kiwi-server/stack.env ]; then
     # shellcheck disable=SC1091
@@ -317,11 +324,58 @@ def place_from_raw(measured, salt):
     return measured
 
 
+SYSTEM_MOUNTS = ("/", "/boot", "/boot/efi", "/efi", "/sysroot", "/usr", "/var", "/etc", "/home", "/var/home", "/var/home/user",
+                 "/home/user", "[SWAP]")
+
+
+def disks_of(text, bypath=None):
+    """Each whole disk a machine has, from its lsblk report (docs/design/disks.md): {name, path, id, size, model, tran,
+    usb, is}. `is`: system (it carries what the machine runs on), data (a filesystem of it is mounted elsewhere: a data
+    disk), empty (no partition, no filesystem), has-data (a filesystem or partitions, not mounted), or usb (a stick: not
+    offered). `id`: /dev/disk/by-id/… or /dev/disk/by-path/…, the name that stays; "" when it has none. Not loop,
+    zram, CD drives or device-mapper devices themselves."""
+    try:
+        devs = json.loads(text).get("blockdevices") or []
+    except (ValueError, AttributeError):
+        return []
+
+    def walk(d):
+        yield d
+        for c in d.get("children") or []:
+            yield from walk(c)
+    out = []
+    for d in devs:
+        if d.get("type") != "disk" or str(d.get("name") or "").startswith(("zram", "loop", "sr", "ram")):
+            continue
+        all_ = list(walk(d))
+        mounts = [m for x in all_ for m in (x.get("mountpoints") or []) if m]
+        fs = [x.get("fstype") for x in all_ if x.get("fstype")]
+        usb = d.get("tran") == "usb" or bool(d.get("rm"))
+        if any(m in SYSTEM_MOUNTS or m.startswith("/sysroot") for m in mounts):
+            is_ = "system"
+        elif usb:
+            is_ = "usb"
+        elif mounts:
+            is_ = "data"
+        elif len(all_) == 1 and not fs:
+            is_ = "empty"
+        else:
+            is_ = "has-data"
+        path = str(d.get("path") or "/dev/" + str(d.get("name") or ""))
+        ident = ("/dev/disk/by-id/" + d["id-link"]) if d.get("id-link") else (
+            "/dev/disk/by-path/" + (bypath or {})[path]) if path in (bypath or {}) else ""
+        out.append({"name": d.get("name") or "", "path": path, "id": ident, "size": int(d.get("size") or 0),
+                    "model": str(d.get("model") or "").strip(), "tran": d.get("tran") or "", "usb": usb, "is": is_,
+                    "mounts": [m for m in mounts if m != "[SWAP]"][:6]})
+    return out
+
+
 def parse(data, local_now=None):
     """The probe's lines as a dict."""
     raw, disks, containers, units, certificates, repos, copies, onion, opened, partner_masters = {}, {}, {}, [], [], [], [], [], {}, {}
     kept, acted, restarts, out_extra, tests, firmware_found = [], [], {}, {}, [], []
     tang_keys = {}                  # the Tang servers it runs: {ring: [thumbprints of their signing keys]}
+    bypath = {}                     # /dev/NAME -> its by-path name
     for line in data.splitlines():
         key, sep, value = line.partition("=")
         if not sep:
@@ -337,6 +391,10 @@ def parse(data, local_now=None):
         elif key == "service":
             name, _, state = value.partition(" ")
             units.append((name, state.strip() or "unknown"))
+        elif key == "bypath":
+            name, _, dev = value.partition(" ")
+            if name and dev.startswith("/dev/") and dev not in bypath and "-part" not in name:
+                bypath[dev] = name
         elif key == "tang_keys":
             ring, _, prints = value.partition(" ")
             if re.fullmatch(r"[a-z0-9-]+", ring):
@@ -494,6 +552,8 @@ def parse(data, local_now=None):
     if raw.get("luks"):
         out["encryption"] = (raw["luks"] if raw["luks"] in ("none", "ram")
                              else ("bound" if _int(raw["luks"]) else "key"))
+    if raw.get("blockdevs"):
+        out["disks"] = disks_of(raw["blockdevs"], bypath)
     if raw.get("engine_rings"):         # ok, bound AT, or waits WHY: its agent and the Tang servers its pieces name
         out["rings_bind"] = raw["engine_rings"].strip()[:300]
     if raw.get("swap"):                 # ok, or "plain WHERE": memory can land on a disk in the clear there

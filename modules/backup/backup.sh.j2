@@ -32,6 +32,7 @@ IMAGE={{ image }}
 TARGETS=({{ targets | join(' ') }})
 TARGET=${TARGETS[0]}
 AUTO_RESTORE={{ 'yes' if (restore or 'auto') == 'auto' else 'no' }}
+HAD_BACKUPS={{ 'yes' if had_backups else 'no' }}   # the network saw a backup of this machine succeed (kiwi-server says)
 
 MODULES=({{ backup_sources | map(attribute='name') | join(' ') }})
 declare -A FREEZE FROZEN BULK EXCLUDE SERVICES NO_RESTORE UNDONE=()
@@ -440,6 +441,13 @@ held() { # true while this machine must not back up; says why on stderr
         echo "backup: $(name "$t") holds snapshots of $HOST and this machine made none of them: rebuilt? Restore first (kiwi-stack restore MODULE...), or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2
         return 0
     done
+    # none holds any, yet the network saw this machine's backups: its backup servers were rebuilt too and do not
+    # have them back yet (the bring-back from the offsite copy). A first backup now would start an empty history
+    # that the bring-back then skips (the recovery audit, 9 Dec 2026, G2): it waits, and restores once they are back.
+    if [[ $HAD_BACKUPS == yes ]]; then
+        echo "backup: no backup server has snapshots of $HOST, though it had backups: they are not back yet? Restore when they are (kiwi-stack restore MODULE...), or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2
+        return 0
+    fi
     return 1
 }
 

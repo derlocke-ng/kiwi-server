@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Update network in sight** (the owner, 12 Dec 2026, on his phone: "where can I click update?"): Machines keeps
+  *Update network…* as a button at every width (it went into the ⋮ under 760 px), and Home's Shortcuts start with
+  *Update network*. look.md: an action people look for is never only in a ⋮.
+
+## Unreleased
+
 - **The VPN server without wg-easy, per master** (docs/design/wireguard-plain.md; the owner, 12 Dec 2026): with
   vpn-server's `wg_easy` off (kiwi-modules 0.166.0) a master runs plain WireGuard. Its peers are the network's data
   (`secrets/wg-easy/<master>.json`, the copy kept so far, unchanged), its wg0.conf is rendered from them and loaded

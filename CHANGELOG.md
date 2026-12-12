@@ -12,6 +12,10 @@
   on the page and in Kiwi Server; Account opens New account (its old link went to a form that is gone). Add machine's
   forms keep their explanations behind ⓘ instead of under every field, and show an example address. The page's + menu
   no longer has the machine list's headings showing through it.
+- **Hybrid keys are the default** (the owner, 12 Dec 2026: "hybrids as default, yes"): a new secret store gets
+  classic and post-quantum keys combined (X25519 with ML-KEM-768) wherever age makes them (1.3 or later); classic stays
+  an option (`store_keys: classic`, `secrets init --classic-keys`). The first-run form offers Hybrid first; a first run
+  over the API without `store_keys` follows the kind of the controller key it is sent. Kiwi already makes hybrid keys.
 
 ## Unreleased
 

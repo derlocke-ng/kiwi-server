@@ -156,7 +156,7 @@ def ensure(full, location="", proto="tcp", get=None, answers=None):
     fd = os.open(full + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write(text)
-    os.replace(full + ".new", full)
+    util.settle(full + ".new", full)
     util.say("riseup: %s %s, gateway %s (%s)" % ("a new certificate in" if old else "a certificate in",
                                                   os.path.basename(full), remote[2], remote[3]))
     _done[full] = "new"

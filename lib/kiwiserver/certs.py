@@ -64,7 +64,7 @@ def _new_key(path, kind):
     """A private key of this kind (CA_KEYS) at path, only root may read it."""
     _openssl(["genpkey"] + CA_KEYS[ca_key_kind(kind)][0] + ["-out", path + ".tmp"])
     os.chmod(path + ".tmp", 0o600)
-    os.replace(path + ".tmp", path)
+    util.settle(path + ".tmp", path)
 
 
 def key_kind(key_or_pem, private=False):
@@ -306,7 +306,7 @@ def _ensure_host_cert(ca_dir, hostname, days=CERT_DAYS, ca_days=DAYS, name_const
     if not os.path.isfile(key):
         _openssl(["genrsa", "-out", key + ".tmp", "4096"])
         os.chmod(key + ".tmp", 0o600)
-        os.replace(key + ".tmp", key)
+        util.settle(key + ".tmp", key)
     _openssl(["req", "-new", "-key", key, "-subj", "/C=NZ/ST=kiwi/L=kiwi/O=kiwi/OU=kiwi/CN=%s" % hostname,
               "-out", csr])
     _openssl(["x509", "-req", "-in", csr, "-CA", ca_pem, "-CAkey", ca_key, "-CAcreateserial",
@@ -339,7 +339,7 @@ def _ensure_names_cert(ca_dir, label, names, days=CERT_DAYS, ca_days=DAYS, name_
                   "-addext", "subjectAltName=%s" % ",".join(_san(n) for n in names),
                   "-keyout", key + ".tmp", "-out", full])
         os.chmod(key + ".tmp", 0o600)
-        os.replace(key + ".tmp", key)
+        util.settle(key + ".tmp", key)
         return key, full
     ca_key, ca_pem = _ensure_ca(ca_dir, ca_days, name_constraints)
     key, full, crt = os.path.join(d, "privkey.pem"), os.path.join(d, "fullchain.pem"), os.path.join(d, "cert.pem")
@@ -354,7 +354,7 @@ def _ensure_names_cert(ca_dir, label, names, days=CERT_DAYS, ca_days=DAYS, name_
                          "subjectAltName=%s\n" % ",".join(_san(n) for n in names))
     _openssl(["genrsa", "-out", key + ".tmp", "4096"])
     os.chmod(key + ".tmp", 0o600)
-    os.replace(key + ".tmp", key)
+    util.settle(key + ".tmp", key)
     _openssl(["req", "-new", "-key", key, "-subj", "/C=NZ/ST=kiwi/L=kiwi/O=kiwi/OU=kiwi/CN=%s" % label, "-out", csr])
     _openssl(["x509", "-req", "-in", csr, "-CA", ca_pem, "-CAkey", ca_key, "-CAcreateserial",
               "-days", str(days)] + _digest(ca_key) + ["-extfile", ext, "-out", crt])
@@ -430,7 +430,7 @@ def _reissue(ca_dir, label):
         _openssl(["req", "-new", "-key", key, "-subj", "/C=NZ/ST=kiwi/L=kiwi/O=kiwi/OU=kiwi/CN=%s" % (cn or label), "-out", csr])
         _openssl(["x509", "-req", "-in", csr, "-CA", ca_pem, "-CAkey", ca_key, "-CAcreateserial",
                   "-days", str(days)] + _digest(ca_key) + ["-extfile", ext, "-out", crt + ".new"])
-        os.replace(crt + ".new", crt)
+        util.settle(crt + ".new", crt)
         util.write_text(full, util.read_text(crt) + chain(ca_dir), 0o644)
     finally:
         for f in (csr, ext, crt + ".new"):
@@ -486,11 +486,11 @@ def begin_rotation(ca_dir, key_type=None, days=DAYS, name_constraints=()):
         util.write_text(old_only, old_pem, 0o644)
         util.write_bytes(os.path.join(ca_dir, OLD_KEY), util.read_bytes(key), 0o600)
         _sign_ca_key(key, old_only, util.read_text(nxt_pem), nxt_key, domains, days, os.path.join(ca_dir, CROSS + ".new"))
-        os.replace(os.path.join(ca_dir, CROSS + ".new"), os.path.join(ca_dir, CROSS))
+        util.settle(os.path.join(ca_dir, CROSS + ".new"), os.path.join(ca_dir, CROSS))
         # the trust first, then the key that signs: a crash between leaves both CAs trusted and the old one
         # signing, as before (the next begin says the rotation is under way; undo puts it straight)
         util.write_text(pem, util.read_text(nxt_pem) + old_pem, 0o644)
-        os.replace(nxt_key, key)
+        util.settle(nxt_key, key)
         os.unlink(nxt_pem)
         return reissue_all(ca_dir)
 
@@ -520,7 +520,7 @@ def undo_rotation(ca_dir):
         key, pem = os.path.join(ca_dir, "kiwiCA.key"), os.path.join(ca_dir, "kiwiCA.pem")
         util.write_bytes(key + ".tmp", util.read_bytes(old_key), 0o600)
         util.write_text(pem, util.read_text(old_pem), 0o644)
-        os.replace(key + ".tmp", key)
+        util.settle(key + ".tmp", key)
         os.unlink(os.path.join(ca_dir, CROSS))
         for p in (old_key, old_pem, os.path.join(ca_dir, "kiwiCA.old.srl")):
             if os.path.isfile(p):

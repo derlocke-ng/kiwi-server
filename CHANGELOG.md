@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **What cannot be fetched again survives a power cut** (the recovery audit, 9 Dec 2026, G11; the lab's power cut): the
+  CA's keys, a rotated LUKS password, the secret store, a move's pins and fleet file, the pieces, the sign-up list and
+  the Riseup account are forced to the disk before they take the old file's place (`util.settle`), as the fleet file
+  and the store's own writes were already.
+
 ## 2.341.0 — recovery you can lean on; machines bind their own Tang servers; Kiwi like the page
 
 - **A machine binds its disk to its Tang servers by itself** (docs/design/engine.md, "Tang servers"; the last step

@@ -240,7 +240,7 @@ def swap(host, tgt):
     if wants_reencrypt(host):
         util.say("%s: giving the disk a new volume key, this takes some minutes" % host.name)
         remote.run(tgt, REENCRYPT_SCRIPT, ("%s\n%s\n" % (new, words[1])).encode())
-    os.replace(next_path, key_path)
+    util.settle(next_path, key_path)
     os.remove(once_file(host))
     util.say("%s: the one-time LUKS password is replaced; the machine asks for the LUKS password in %s at every boot until it has a Clevis binding"
              % (host.name, key_path))

@@ -5774,6 +5774,15 @@ class TestSshCa(Base):
         # the agent takes it from the folder it runs into sshd, checked against its own key and by sshd -t
         from kiwiserver import machineagent
         self.assertIn("ssh_cert() {", machineagent.SCRIPT)
+        # its files reach the disk before they take the old ones' place (a power cut left an agent of 0 bytes, XFS)
+        self.assertIn("kiwi_sync %(path)s.new && mv -f %(path)s.new %(path)s", machineagent.INSTALL)
+        self.assertIn("kiwi_put %(dir)s/facts.sh", machineagent.INSTALL)
+        self.assertNotIn("cat > %(dir)s/", machineagent.INSTALL)
+        from kiwiserver import unitsh
+        t = tempfile.mkdtemp(dir=self.tmp)
+        r = subprocess.run(["bash", "-c", unitsh.PRELUDE + '\nprintf "a\\nb" | kiwi_put "$1/f" && cat "$1/f"; ls "$1"', "-", t],
+                           capture_output=True, text=True)
+        self.assertEqual(r.stdout, "a\nbf\n")                                 # written, and no .new left behind
         self.assertIn("(ssh_cert) || true", machineagent.SCRIPT)
         self.assertIn('Public key: ED25519-CERT $k', machineagent.SCRIPT)
         self.assertIn("sshhostkey", __import__("kiwiserver.facts", fromlist=["x"]).PROBE)

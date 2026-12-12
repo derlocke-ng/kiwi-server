@@ -467,23 +467,24 @@ INSTALL = "set -eu\n" + unitsh.PRELUDE + r'''
 install -d -m 0700 %(dir)s
 key=$(cat)
 umask 077
-printf '%%s' "$key" > %(dir)s/key.new && mv %(dir)s/key.new %(dir)s/key
-cat > %(dir)s/conf <<'KIWI_EOF'
+printf '%%s' "$key" | kiwi_put %(dir)s/key
+kiwi_put %(dir)s/conf <<'KIWI_EOF'
 URL=%(url)s
 NAME=%(name)s
 KIWI_EOF
-cat > %(dir)s/ca.pem <<'KIWI_EOF'
+kiwi_put %(dir)s/ca.pem <<'KIWI_EOF'
 %(ca)sKIWI_EOF
-cat > %(dir)s/salt <<'KIWI_EOF'
+kiwi_put %(dir)s/salt <<'KIWI_EOF'
 %(salt)s
 KIWI_EOF
-cat > %(dir)s/facts.sh <<'KIWI_FACTS_EOF'
+kiwi_put %(dir)s/facts.sh <<'KIWI_FACTS_EOF'
 %(facts)s
 KIWI_FACTS_EOF
 umask 022
+# the agent itself: written, executable and on the disk before it takes the old one's place (kiwi_put)
 cat > %(path)s.new <<'KIWI_EOF'
 %(script)sKIWI_EOF
-chmod 0755 %(path)s.new && mv %(path)s.new %(path)s
+chmod 0755 %(path)s.new && kiwi_sync %(path)s.new && mv -f %(path)s.new %(path)s
 kiwi_unit %(unit)s.service <<'KIWI_EOF'
 %(service)sKIWI_EOF
 kiwi_unit %(unit)s.timer <<'KIWI_EOF'

@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: control
   title: Control node (kiwi-server)
-  version: 1.2.2
+  version: 1.2.3
   description: "The control node (design/control-plane.md in kiwi-server): kiwi-server with the control page at control.<hostname>, for the VPN only. It keeps the fleet file and the secrets in the secret store, which its password opens into RAM; then it runs a status check on every machine by itself, applies the role of RAM masters, and runs the applies started from a phone."
   category: system
   node_types: [node]

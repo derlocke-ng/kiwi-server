@@ -275,3 +275,28 @@ not tried on a phone yet); kiwi-app is another repository and was not read for t
 | Update the control node itself | none | *Update everything…* runs on the control node | *Update everything* (2.265.0) |
 | The agent's reports | `status --reports DIR` | nothing to click | nothing to click (2.264.0) |
 | People's computers that report (clients) | `client add`, `install`, `list`, `remove` | Devices, *People's computers*: the list, *Add a computer…*, *Update now*, *Apply its profile*, *Join command*, *Remove* | Devices, *Computers that report* |
+
+## Kiwi, the Android app (12 December 2026, kiwi-app v0.1.224 and later)
+
+From kiwi-server #632 on, Kiwi draws every place of the page from the same data (a place asked with
+`Accept: application/json`, each button's action in `acts`, `POST /api/act` for the rest). Parity between the
+page and Kiwi is no longer kept area by area: a place changed in `kiwiserver.ui` reaches both. Kiwi keeps
+screens of its own for adding, Settings (until it draws `pages`), its VPN, the lock and the service directory.
+
+Built in Kiwi besides (as the Kiwi session listed it):
+
+- Devices: list, add with its QR code, change the tunnel, remove.
+- One Add: smartphone or PC, desktop, controller; the phone's one QR code.
+- Home's setup steps; a lost machine's first install again.
+- Add machine: every kind and way (take-in, adopt, routers); netcup's login and its servers.
+- Install media downloaded with resume and SHA-256; a desktop's install settings; remove a desktop.
+- Link a network by its link file; the share sheet takes one.
+- History tab and Audit log with filters.
+- Controllers: list, Remove, Lost or stolen (Rotate keys, CA and WireGuard rotation), invites with Withdraw, the
+  control page password, the SSH CA, close the secret store now; rekey to hybrid keys.
+- Open a closed store with the page password; reinstall over the network; Mute; Check now.
+- Moving apps: warm standby, Switch over, Move with its preview; firmware updates; NBDE after a restart.
+- The VPN itself (wireguard-go), its Quick Settings tile, auto-connect, the share sheet for configs.
+
+Not in Kiwi: documents for audits, writing a USB stick (EtchDroid does it), the plan for moving a network
+(a terminal only).

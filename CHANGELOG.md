@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.358.0 — changes go to the control node; a person's data as one file
 
 - **`client add`, `client remove`, `add`, `access`, `onion`, `sources` and `link --accept` send this copy to the
   control node first**, as a job does, so the node works from what this computer has (a group made here with `--new`

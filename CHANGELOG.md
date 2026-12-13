@@ -37,6 +37,9 @@
   file did not write them (their default is on), which would have cut a group off the Internet at its next change; a
   moved part's pins never make a plain secrets folder in a closed store; `device seen` on a master that has no stack
   yet says not seen instead of no answer.
+- **A person's data as one encrypted file** (backlog 40, step 1): `accounts NETWORK export NAME --out FILE` puts their
+  account, their sign-up request and (on the control node) the audit lines naming them into one AES-256 zip; its
+  password is printed once. The control node's job `export` keeps it in control/exports/. No page yet.
 
 ## 2.357.1 — the fleet file never on the control node's disk
 

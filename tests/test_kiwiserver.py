@@ -22878,6 +22878,7 @@ class TestFirstRunPage(StoreBase):
         self.assertRegex(link, r"^https://control\.test\.home/api/client/join/[A-Za-z0-9_-]+#ca=[0-9a-f]{64}$")
         status, ca_text, _ = self.ask("/api/client/ca")
         self.assertEqual(status, 200)
+        self.assertEqual(self.ask("/api/client/ca?download=1")[:2], (200, ca_text))     # Devices' Download: the same file
         self.assertEqual(hashlib.sha256(ca_text.encode()).hexdigest(), link.split("#ca=")[1])
         # the join code: what a person sees and types (the owner, 7 Dec 2026: tokens, not shell commands).
         # The page's name and five groups of five; the page proves its CA to the holder of the code with a
@@ -23292,6 +23293,24 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(len(left), 5)
         self.assertIn(done + ".json", left)                     # the newest stay
         self.assertFalse(os.path.exists(os.path.join(self.c.jobs_dir, "20000101-000000-aaaaaa.log")))
+
+    def test_the_mtu_found_is_written_with_one_button(self):
+        """The research of 13 Dec 2026 (D6): the MTU job ended "or run this again with --write". Its page has Write it:
+        the job mtu-write (mtu NETWORK NAME --write)."""
+        cookie, _csrf = self.made()
+        a = sorted(self.data()["hosts"])[0]
+        self.c.kiwi = [sys.executable, "-c", "import sys\n"
+                       "if '--porcelain' in sys.argv: sys.exit(0)\n"
+                       "print(sys.argv[3] + ': use 1380: this node\\'s path is permanent, so wg_mtu has to be 1380 on it and on the master')"]
+        jid = self.c.start("mtu", [a], user="anna")
+        for _ in range(200):
+            if self.c.job(jid)["state"] not in ("waiting", "running"):
+                break
+            time.sleep(0.05)
+        body = self.ask("/jobs/" + jid, cookie=cookie)[1]
+        self.assertIn("Its best MTU is 1380. Write it sets it for %s and its master" % a, body)
+        self.assertIn('<input type="hidden" name="action" value="mtu-write"><input type="hidden" name="host" value="%s"><button class="primary">Write it</button>' % a, body)
+        self.assertEqual(self.c.argv("mtu-write", [a])[-2:], [a, "--write"])
 
     def test_a_running_job_can_be_stopped(self):
         """The research of 13 Dec 2026: a job has no time limit, and one that hung held every other job, the look and the

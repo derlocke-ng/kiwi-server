@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Write it** on the MTU measurement's page (the job `mtu-write`): the MTU found is set for the node and its master
+  with one button, where the job ended "or run this again with --write"; and **CA certificate, Download** on Devices,
+  for a phone or PC that has only the VPN (it was offered only while a CA rotation ran). The research of 13 Dec 2026.
+
 ## 2.350.0 — hung jobs stop, the control node prunes, buttons not commands
 
 - **Stop takes a job that is just starting**: a Stop in the instant between "running" and its process was ignored,

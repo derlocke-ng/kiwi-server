@@ -3466,13 +3466,14 @@ def cmd_mtu(args):
     if not args.write or not new:
         util.say("  in %s, under %s's %s: and %s's %s:, wg_mtu: %d%s"
                  % (os.path.basename(fleet.path), host.name, host.role, master.name, master.role, largest,
-                    "" if args.write else " (or run this again with --write)"))
+                    "" if args.write else util.do(" (Write it on this page)", " (or run this again with --write)")))
         if args.write:
             raise KiwiError("%s is not laid out so that one line can change: set it by hand" % fleet.path)
         return
     util.write_text(fleet.path, new, 0o600)
-    util.say("  wrote wg_mtu: %d for %s and %s; next: kiwi-server apply %s %s %s"
-             % (largest, host.name, master.name, typed_path(fleet.path), master.name, host.name))
+    util.say("  wrote wg_mtu: %d for %s and %s; next: %s"
+             % (largest, host.name, master.name, util.do("Apply both", "kiwi-server apply %s %s %s"
+                                                       % (typed_path(fleet.path), master.name, host.name))))
 
 
 def admin_password_into_store(path, st):

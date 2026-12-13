@@ -557,6 +557,8 @@ class PlacesTest(unittest.TestCase):
         place = ui.devices(net)
         tables = [p for p in place["parts"] if p["kind"] == "table"]
         self.assertEqual([t["title"] for t in tables], ["On your VPN", "Desktops"])
+        ca = [r for p in ui.for_side(place["parts"], "page") if p["kind"] == "group" for r in p["rows"] if r["title"] == "CA certificate"]
+        self.assertEqual([b["do"] for b in ca[0]["buttons"]], ["/api/client/ca?download=1"])     # the page's: a file to import
         devs, desks = tables
         rows = {r["name"]: r for g in devs["groups"] for r in g["rows"]}
         self.assertEqual(sorted(rows), ["annas-phone", "laptop", "tablet"])

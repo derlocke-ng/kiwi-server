@@ -1533,6 +1533,10 @@ def devices(net, q="", now=None):
                              "minmax(0,130px)", "34px"),
                   "groups": [{"title": "", "slug": "", "n": len(drows), "rows": drows}] if drows else [],
                   "empty": "" if drows else "No desktop yet: Add desktop… enrols one with Kiwi Agent."})
+    # the network's CA, for a phone or PC that has only the VPN (plain WireGuard): its sites' certificates check out
+    # (the research of 13 Dec 2026: offered only while a CA rotation ran)
+    parts.append(group("", [row("CA certificate", "For a device with only the VPN",
+                                buttons=[button("Download", "/api/client/ca?download=1", "flat")])], where="page"))
     parts.append(group("This controller", [go_row("Connect this controller", "Split tunnel: only your network goes through the VPN",
                                                   "Connect…", "connect")], where="app"))
     return {"key": "devices", "title": "Devices", "sub": "", "parts": parts}

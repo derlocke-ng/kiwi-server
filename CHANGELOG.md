@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **A company's records kept ten years** (GoBD Rz. 107–111, §147 AO; kiwi-modules 0.167.0): the backup server's
+  `keep_yearly` (default 0) and `kiwi-server prune --keep-yearly`; the documents for audits name the years; Compliance's
+  archive check is met in part with 10 years (a write-once offsite copy and Paperless's archive role still to come).
+
 ## 2.345.0 — Compliance at a glance, jobs that say why, Update for one machine
 
 - **A failed update says why, and what is left** (kiwi2, 13 Dec 2026): an apply's or an update's job shows each machine

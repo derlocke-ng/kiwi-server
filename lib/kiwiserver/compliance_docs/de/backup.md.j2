@@ -34,7 +34,7 @@ So geschieht es:
 | Sicherungsmaschine | Standort | Hält den neuesten Stand von | Kopie an einem anderen Ort |
 |---|---|---|---|
 {% for s in f.stores %}
-| {{ s.machine }} | {{ w.site(s.site) }} | {{ s.kept.daily }} Tagen, {{ s.kept.weekly }} Wochen, {{ s.kept.monthly }} Monaten | {{ ((s.offsite.name or s.offsite.host or w.BLANK) ~ ", jede Nacht um " ~ s.offsite.time ~ ", vor dem Versand noch einmal verschlüsselt (" ~ ("SFTP" if s.offsite.kind == "sftp" else "WebDAV über HTTPS") ~ ")") if s.offsite else "keine" }} |
+| {{ s.machine }} | {{ w.site(s.site) }} | {{ s.kept.daily }} Tagen, {{ s.kept.weekly }} Wochen, {{ s.kept.monthly }} Monaten{% if s.kept.yearly %}, {{ s.kept.yearly }} Jahren{% endif %} | {{ ((s.offsite.name or s.offsite.host or w.BLANK) ~ ", jede Nacht um " ~ s.offsite.time ~ ", vor dem Versand noch einmal verschlüsselt (" ~ ("SFTP" if s.offsite.kind == "sftp" else "WebDAV über HTTPS") ~ ")") if s.offsite else "keine" }} |
 {% else %}
 | Keine Maschine hält Sicherungen (App backup-server) | | | |
 {% endfor %}

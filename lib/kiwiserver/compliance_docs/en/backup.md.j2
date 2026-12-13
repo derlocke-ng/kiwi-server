@@ -33,7 +33,7 @@ How it is done:
 | Backup server | Site | Keeps the newest snapshot of | Offsite copy |
 |---|---|---|---|
 {% for s in f.stores %}
-| {{ s.machine }} | {{ w.site(s.site) }} | {{ s.kept.daily }} days, {{ s.kept.weekly }} weeks, {{ s.kept.monthly }} months | {{ ((s.offsite.name or s.offsite.host or w.BLANK) ~ ", every night at " ~ s.offsite.time ~ ", encrypted once more before it leaves (" ~ ("SFTP" if s.offsite.kind == "sftp" else "WebDAV over HTTPS") ~ ")") if s.offsite else "none" }} |
+| {{ s.machine }} | {{ w.site(s.site) }} | {{ s.kept.daily }} days, {{ s.kept.weekly }} weeks, {{ s.kept.monthly }} months{% if s.kept.yearly %}, {{ s.kept.yearly }} years{% endif %} | {{ ((s.offsite.name or s.offsite.host or w.BLANK) ~ ", every night at " ~ s.offsite.time ~ ", encrypted once more before it leaves (" ~ ("SFTP" if s.offsite.kind == "sftp" else "WebDAV over HTTPS") ~ ")") if s.offsite else "none" }} |
 {% else %}
 | No machine keeps backups (backup-server app) | | | |
 {% endfor %}

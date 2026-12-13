@@ -8677,13 +8677,14 @@ def cmd_prune(args):
         raise KiwiError("none of these machines runs the backup-server app")
     if args.ssh and len(servers) != 1:
         raise KiwiError("--ssh goes with exactly one machine")
-    flags = {"daily": args.keep_daily, "weekly": args.keep_weekly, "monthly": args.keep_monthly}
+    flags = {"daily": args.keep_daily, "weekly": args.keep_weekly, "monthly": args.keep_monthly,
+             "yearly": getattr(args, "keep_yearly", None)}
     failed = []
     for h in servers:
         cfg = h.module_settings["backup-server"]
         keep = {k: v if v is not None else int(cfg.get("keep_" + k, backupmod.KEEP[k]) or 0) for k, v in flags.items()}
         if not any(keep.values()):
-            raise KiwiError("%s: keeping 0 days, weeks and months would keep nothing" % h.name)
+            raise KiwiError("%s: keeping 0 days, weeks, months and years would keep nothing" % h.name)
         data = cfg.get("data_dir") or "%s/kn-backup-server/data" % (h.role_settings.get("docker_dir") or "/home/user/docker")
         tgt = remote.reach(h, args.ssh)
         for name in cfg.get("clients") or []:
@@ -9621,6 +9622,7 @@ def build_parser():
     s.add_argument("--keep-daily", type=int, metavar="N", help="retention policy: days with a snapshot to keep (default: the backup server's keep_daily)")
     s.add_argument("--keep-weekly", type=int, metavar="N", help="weeks (default: keep_weekly)")
     s.add_argument("--keep-monthly", type=int, metavar="N", help="months (default: keep_monthly)")
+    s.add_argument("--keep-yearly", type=int, metavar="N", help="years (default: keep_yearly; 10 for a company's records, GoBD)")
     s.add_argument("--dry-run", action="store_true", help="only say what would go")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the one machine given, instead of admin@hostname")
     s.add_argument("--every", choices=("day", "week", "off"),

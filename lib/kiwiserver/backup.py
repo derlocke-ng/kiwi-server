@@ -496,7 +496,7 @@ def fetch_remote(target, name=None, runner=subprocess.run):
 
 # ---- old snapshots of the machines' data (the backup and backup-server modules) ----------
 
-KEEP = {"daily": 7, "weekly": 4, "monthly": 6}
+KEEP = {"daily": 7, "weekly": 4, "monthly": 6, "yearly": 0}   # (yearly: GoBD, keep_yearly)
 
 
 def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=False, runner=subprocess.run):

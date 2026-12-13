@@ -184,7 +184,7 @@ def _set(h, module):
 def _kept(h):
     s = _set(h, "backup-server")
     out = {}
-    for k, default in (("keep_daily", 7), ("keep_weekly", 4), ("keep_monthly", 6)):
+    for k, default in (("keep_daily", 7), ("keep_weekly", 4), ("keep_monthly", 6), ("keep_yearly", 0)):
         try:
             out[k[5:]] = int(s.get(k) if s.get(k) is not None else default)
         except (TypeError, ValueError):

@@ -85,6 +85,24 @@ def ring_ports(host):
     return [str(p) for p in rings.values()] if isinstance(rings, dict) else []
 
 
+def kept_from_restart(host, tgt=None, run=remote.run):
+    """Why an update must not restart this machine now, or "": its disk opens only when someone unlocks it, it waits
+    at boot for a Tang server forwarded to it, or the Tang servers that open it do not answer now. Its own maintenance
+    window does not restart it then either (unlock's key-only and rings-answer guards); the update restarted it past
+    them (kiwi2, 13 Dec 2026: Update network rebooted crumble-b, which waited at boot for its LUKS password)."""
+    from . import unlock
+    if unlock.forwarded(host):
+        return "it waits at boot for a Tang server forwarded to it"
+    if unlock._way(host).startswith("by a person"):
+        return "its disk opens only when someone unlocks it"
+    if tgt is not None and unlock.wanted(host):
+        try:
+            run(tgt, "[ ! -x {0} ] || {0} >/dev/null 2>&1".format(unlock.RINGS_ANSWER_PATH))
+        except KiwiError:
+            return "the Tang servers that open its disk do not answer now"
+    return ""
+
+
 def restart_and_wait(host, reach, boot, run=remote.run, wait=BACK, sleep=time.sleep, clock=time.monotonic):
     """Restart the machine and wait until it answers with another boot id: its disk opened (by its rings, or
     its LUKS password typed). KiwiError when it is not back within `wait` seconds."""

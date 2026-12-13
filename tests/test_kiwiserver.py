@@ -9658,6 +9658,38 @@ class TestUnlock(Base):
         h.cfg["unlock"]["ssh"] = False
         self.assertIsNone(unlock.waiting_at(h, runner=scan("PINNED")))
 
+    def test_a_boot_system_with_a_key_not_on_record_is_told_apart(self):
+        """kiwi2, 13 Dec 2026: crumble-b waited at boot with a key from before its reinstall, and status said unreachable.
+        The key not on record is said as such; unlock still sends such a one no LUKS password."""
+        f, h = self.tunnel_host()
+        path = f.resolve_path("secrets/known_hosts.initramfs")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as out:
+            out.write("[lychee.home]:2222 ssh-ed25519 PINNED\n")
+
+        def scan(shown):
+            return lambda argv, capture_output=True: subprocess.CompletedProcess(
+                argv, 0, ("192.168.2.61 ssh-ed25519 %s\n" % shown).encode(), b"")
+        with mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: addr == "192.168.2.61"), \
+                mock.patch.object(remote, "speaks_ssh", lambda addr, port=22, timeout=4: True):
+            self.assertIsNone(unlock.boot_key_unknown(h, runner=scan("PINNED")))          # on record: waiting_at's case
+            self.assertEqual(unlock.boot_key_unknown(h, runner=scan("SOMEONE-ELSE")), "192.168.2.61")
+            h.target = "coreos"                 # (its boot system's port is the system's own SSH too)
+            self.assertIsNone(unlock.boot_key_unknown(h, runner=scan("SOMEONE-ELSE")))
+        self.assertIn("boot-key", facts.HINTS)
+        self.assertEqual([a["label"] for a in facts.actions("boot-key")], ["Recovery"])     # no Unlock: it would not help
+
+    def test_the_boot_key_of_a_machine_without_rings_goes_on_record_too(self):
+        """kiwi2, 13 Dec 2026: crumble-b (Debian, encrypted, no ring, its password over SSH at boot) had its boot key on
+        record from before its reinstall: the apply recorded it only for machines with rings."""
+        def host(target="debian", encrypt=True, **unlock_cfg):
+            return types.SimpleNamespace(name="crumble-b", target=target, cfg={"unlock": dict(unlock_cfg), "debian": {"encrypt": encrypt}})
+        self.assertTrue(unlock.ssh_only(host(ssh=True)))
+        self.assertFalse(unlock.ssh_only(host(ssh=True, rings=["infra"])))         # with rings: bind() records it
+        self.assertFalse(unlock.ssh_only(host(ssh=True, encrypt=False)))
+        self.assertFalse(unlock.ssh_only(host()))
+        self.assertFalse(unlock.ssh_only(host(target="coreos", ssh=True)))
+
     def test_a_session_that_never_got_in_is_not_an_open_disk(self):
         f, h = self.tunnel_host()
         _calls, a, b = self.fake_remote()

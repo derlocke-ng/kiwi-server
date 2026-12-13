@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **An update does not reboot a machine that cannot unlock by itself** (kiwi2, 13 Dec 2026: Update network rebooted
+  crumble-b, whose disk opens only with its LUKS password over SSH, and it waited at boot until morning): with
+  `--reboot`, a machine whose disk opens only when someone unlocks it, that waits for a forwarded Tang server, or whose
+  Tang servers do not answer now is not rebooted; the update says so and goes on. Its own maintenance window held back
+  already.
+- **A boot system with an unknown key is said as such**: a machine waiting at boot whose SSH key there is not on record
+  (installed anew, or another machine at its address) is "waiting for unlock … with a boot key not on record", with
+  its own banner, not "unreachable"; its LUKS password is still not sent there.
+- **The boot key of a machine without rings goes on record at every apply** (crumble-b's was from before its reinstall).
 - **The scratch disk switches off an earlier install's LVM first** (crumble's disk still held a Debian's volume group,
   switched on at boot, which kept the disk busy): a volume group on the named disk is deactivated before it is erased.
 

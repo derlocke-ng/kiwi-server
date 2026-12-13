@@ -566,6 +566,9 @@ def machine_banner(m, now=None):
     if m["locked"]:
         return {"kind": "banner", "title": "Its disk waits for unlock at boot",
                 "level": "warn", "button": button("Unlock disk", "run:unlock:%s" % name, "suggested")}
+    if any(p.get("key") == "boot-key" for p in m.get("problems") or []):     # (unlock would not send it the disk's key)
+        return {"kind": "banner", "title": "Waits for unlock: boot key not on record", "level": "bad",
+                "button": button("Check now", "check:%s" % name, "suggested")}
     if m["answered"] and not m["ok"] and m["state"] not in ("asleep", "new"):
         seen = " · last report %s ago" % short(now - m["last_seen"]) if m["last_seen"] else ""
         if m["wol"]:            # (Wake: another machine of its LAN wakes it)

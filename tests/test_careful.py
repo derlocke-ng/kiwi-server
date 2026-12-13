@@ -172,3 +172,29 @@ class StandbyTest(unittest.TestCase):
         self.assertEqual(careful.to_ask(renderer, roles, master), (["pihole.crumble.internal", "wg.crumble.internal"], True))
         self.assertEqual(careful.to_ask(renderer, roles, standby), ([], False))
 
+
+class RestartGuardTest(unittest.TestCase):
+    def test_an_update_does_not_restart_a_machine_that_cannot_unlock_by_itself(self):
+        """kiwi2, 13 Dec 2026: Update network rebooted crumble-b, whose disk opens only with its LUKS password over SSH; it
+        waited at boot until morning. Its own maintenance window holds back for that; the update now does too."""
+        from unittest import mock
+        from kiwiserver import unlock
+        h = types.SimpleNamespace(name="crumble-b")
+
+        def ways(forwarded=False, way="by itself", wanted=True):
+            return mock.patch.multiple(unlock, forwarded=lambda x: forwarded, _way=lambda x: way, wanted=lambda x: wanted)
+
+        def answer(tgt, script):
+            return b""
+
+        def silent(tgt, script):
+            raise KiwiError("exit status 1")
+        with ways(way="by a person"):
+            self.assertEqual(careful.kept_from_restart(h, "t", run=answer), "its disk opens only when someone unlocks it")
+        with ways(forwarded=True):
+            self.assertIn("forwarded", careful.kept_from_restart(h, "t", run=answer))
+        with ways():
+            self.assertEqual(careful.kept_from_restart(h, "t", run=answer), "")
+            self.assertIn("do not answer", careful.kept_from_restart(h, "t", run=silent))
+        with ways(way="not encrypted", wanted=False):
+            self.assertEqual(careful.kept_from_restart(h, "t", run=silent), "")

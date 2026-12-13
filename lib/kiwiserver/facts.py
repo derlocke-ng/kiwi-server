@@ -573,6 +573,8 @@ def parse(data, local_now=None):
 HINTS = {
     "unreachable": "Is it on and on the network? Look at its screen or reboot it.",
     "locked": "Its disk waits for its LUKS password, or for the Tang servers it is bound to.",
+    "boot-key": "Its boot system shows an SSH key the network has not on record: installed anew, or another machine at its "
+                "address. Its LUKS password is not sent there until its key is checked.",
     "rebuilt": "When it is installed and on, unlock its disk if it is encrypted, then apply it.",
     "role-failed": "The output of its last apply says where it stopped (its Details). Apply it again.",
     "not-applied": "Apply it.",
@@ -633,6 +635,7 @@ ACTIONS = {
     "crash-loop": [_CONTAINERS], "failed-units": [_CONTAINERS],
     "restart-held": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "locked": [_UNLOCK, _RINGS, _BREAKS],
+    "boot-key": [_BREAKS],
     "rebuilt": [_UNLOCK, _RINGS, _BREAKS],
     "role-failed": [{"label": "Apply", "run": "apply"}],
     "rings-bind": [{"label": "Apply", "run": "apply"}],

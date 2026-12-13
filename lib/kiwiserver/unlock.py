@@ -427,6 +427,12 @@ def wanted(host):
     return bool(u.get("rings")) and u.get("opens", "by-itself") != "by-a-person"
 
 
+def ssh_only(host):
+    """Encrypted, no ring, its LUKS password over SSH at boot (Debian, Armbian): its boot system's key goes on record at
+    every apply, as for a machine with rings (kiwi2, 13 Dec 2026: crumble-b's was from before its reinstall)."""
+    return bool(host.cfg["unlock"].get("ssh")) and not wanted(host) and debian_like(host) and _way(host) != "not encrypted"
+
+
 def waits_for_a_person(host):
     """Auto-unlock switched off: rings named, not bound; its key or Open now opens it."""
     u = host.cfg["unlock"]
@@ -1222,6 +1228,22 @@ def waiting_at(host, runner=subprocess.run):
     port = ssh_port(host)
     for a in remote.addresses(host):
         if remote._answers(a, port) and remote.shows_key_from(a, port, _known_hosts(host), runner):
+            return a
+    return None
+
+
+def boot_key_unknown(host, runner=subprocess.run):
+    """The address where this machine's boot system answers with an SSH key that is not on record, or None: it was
+    installed anew, or another machine answers there. Unlock sends such a one only the one-time key, never the disk's,
+    so it is not "waiting for unlock" as the network can help, and not unreachable either (kiwi2, 13 Dec 2026:
+    crumble-b waited at boot for hours, the page said unreachable). Debian's boot system only: on CoreOS the port is
+    the system's own SSH too."""
+    if not host.cfg["unlock"].get("ssh") or not debian_like(host):
+        return None
+    port = ssh_port(host)
+    for a in remote.addresses(host):
+        if remote._answers(a, port) and not remote.shows_key_from(a, port, _known_hosts(host), runner) \
+                and remote.speaks_ssh(a, port):
             return a
     return None
 

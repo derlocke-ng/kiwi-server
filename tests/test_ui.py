@@ -273,6 +273,14 @@ def places():
 
 
 class PlacesTest(unittest.TestCase):
+    def test_a_boot_key_not_on_record_has_its_own_banner(self):
+        """kiwi2, 13 Dec 2026: crumble-b waited at boot with a key not on record; its page said Unreachable."""
+        m = {"name": "crumble-b", "locked": False, "answered": True, "ok": False, "state": "down", "wol": False, "last_seen": 0,
+             "problems": [{"key": "boot-key", "level": "bad", "text": "waiting for unlock at 192.168.2.70, with a boot key not on record"}]}
+        b = ui.machine_banner(m)
+        self.assertEqual((b["title"], b["button"]["do"]), ("Waits for unlock: boot key not on record", "check:crumble-b"))
+        self.assertEqual(ui.machine_banner(dict(m, problems=[]))["title"], "Unreachable")
+
     def test_home_says_what_waits_for_kiwi_too(self):
         """Owner, 13 Dec 2026: the page said crumble-b waits, Kiwi said all is well: the page drew it in a slot of its
         own. Now a group of Home (page and Kiwi); Kiwi Server says it in its foot bar."""

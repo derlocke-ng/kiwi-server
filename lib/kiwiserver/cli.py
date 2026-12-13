@@ -4666,6 +4666,11 @@ def cmd_apply(args):
                 unlock.drop_standin(h, tgt)
             elif h.target == "debian" and luks.uses_one_time_key(h):    # encrypted, no ring: its key only
                 remote.run(tgt, unlock.INSTALL_KEY_ONLY)
+            if unlock.ssh_only(h):          # no ring: its boot system's key on record at every apply too
+                try:
+                    unlock._initramfs_ssh(h, tgt)
+                except KiwiError as e:
+                    util.warn("%s: its boot system's SSH key is not on record: %s" % (h.name, str(e).splitlines()[-1][:160]))
             if not unlock.wanted(h) and (h.target in ("debian", "coreos", "ucore")
                                          or (h.target == "armbian" and h.cfg["armbian"].get("encrypt"))):
                 unlock.unbind_rings(h, tgt)     # rings taken out of the fleet: their bindings go too
@@ -4742,7 +4747,11 @@ def cmd_apply(args):
                 # its system's update waits for a restart: now, and the next machine waits until it is back with
                 # its disk open, its rings answering and its sites and services well (careful.py)
                 needs, boot = carefulmod.needs_restart(h, remote.reach(h))
-                if needs:
+                why = carefulmod.kept_from_restart(h, remote.reach(h)) if needs else ""
+                if why:
+                    util.say("%s: its OS update waits for a reboot, but %s: not rebooted (Restart on its page when it can "
+                             "be unlocked)" % (h.name, why))
+                elif needs:
                     util.say("%s: its OS update waits for a reboot: rebooting it" % h.name)
                     carefulmod.restart_and_wait(h, lambda: remote.reach(h), boot)
                     ports = carefulmod.ring_ports(h)
@@ -5602,10 +5611,13 @@ def cmd_status(args):
                         "problems": [], "notes": ["off: it runs only when someone starts it (on_demand; Wake starts it)"],
                         "facts": {}}
             at = unlock.waiting_at(h)
+            stranger = None if at else unlock.boot_key_unknown(h)
             if at:
                 e = "waiting for unlock: its disk is locked, the machine waits at %s: %s" % (at, unlock.locked_advice(h, args.fleet))
-            key = "locked" if at else "unreachable"
-            problems = [{"level": "bad", "text": ("%s" if at else "unreachable: %s") % e, "key": key,
+            elif stranger:
+                e = "waiting for unlock at %s, with a boot key not on record" % stranger
+            key = "locked" if at else "boot-key" if stranger else "unreachable"
+            problems = [{"level": "bad", "text": ("%s" if at or stranger else "unreachable: %s") % e, "key": key,
                          "hint": facts.HINTS[key], "actions": facts.actions(key)}]
             # its story: install media newer than its last apply mean it is being installed anew, or
             # waits at its first start for its disk's key (which no host key on record can tell yet)

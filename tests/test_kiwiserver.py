@@ -15609,6 +15609,9 @@ class TestControl(StoreBase):
         # whole network, 13 Dec 2026)
         self.assertEqual(c.argv("update", ["b"])[-4:], ["--update", "--careful", "--reboot", "b"])
         self.assertEqual(c.argv("update", ["new", "nobody"])[-1:], ["new"])
+        self.assertEqual(c.argv("vps-restart", ["a"])[-4:], ["vps", "restart", c.fleet_path, "a"])     # at its provider
+        with self.assertRaises(KiwiError):
+            c.argv("vps-restart", [])
         with self.assertRaises(KiwiError):
             c.start("apply", ["fig; rm -rf /"])
         with self.assertRaises(KiwiError):

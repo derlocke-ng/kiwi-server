@@ -7365,7 +7365,7 @@ def make_app(control: Control):
             if not m.get("role"):
                 continue                    # a look at a machine the fleet file no longer names
             listed = {k: m.get(k) for k in ("role", "standby_of", "hostname", "modules", "phase", "site", "vpn_ip", "applied", "wol", "engine",
-                                            "luks_kept")}
+                                            "luks_kept", "provider")}
             listed["netboot"] = reinstalls.get(m["name"])
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
             x["firmware"], x["page"], x["waiting"] = m.get("firmware"), m, bool(m.get("waiting"))
@@ -7432,6 +7432,8 @@ def make_app(control: Control):
                     return {"post": "/hosts/%s/netboot" % host}
                 m = (by.get(host) or {}).get("page") or {}
                 ask = {"reboot": power_ask(dict(m, name=host), "restart"), "poweroff": power_ask(dict(m, name=host), "off"),
+                       "vps-restart": "Restart %s at its hosting provider? It is switched off and on: what it was doing "
+                                      "stops, as with a power cut." % host,
                        "apply": "Apply %s again? Apps that changed restart for a moment." % host}.get(key)
                 return dict(run(key), confirm=ask) if ask else run(key)
             if verb == "luks" and HOST.fullmatch(rest or ""):      # a machine's LUKS password: shown on its page, logged

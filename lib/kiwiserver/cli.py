@@ -1481,6 +1481,10 @@ def cmd_remove(args):
             raise KiwiError("this takes %s out of the network for good: add --yes to go ahead" % name)
         if input("%s leaves the network for good. Type its name to go ahead: " % name).strip() != name:
             raise KiwiError("not confirmed, nothing touched")
+    # a network with a control node: it takes the machine out, and keeps what that changes (notes on the control
+    # node's data as the truth, step 2: a change goes to the node, not into a copy that is pushed later)
+    if forward_to_control(fleet, "remove", [name], ""):
+        return 0
     # who still counts on it: said, not changed (their settings are the owner's)
     for x in others:
         raw = x.role_settings_raw
@@ -8009,7 +8013,7 @@ def control_hosts(fleet):
 
 
 def forward_to_control(fleet, action, hosts, part):
-    """A move or a switchover as a job on the control node, when this copy belongs to one and this is not it: the
+    """A move, a switchover or a machine's removal as a job on the control node, when this copy belongs to one and this is not it: the
     control node keeps what it changes, and the machines that keep themselves current follow its copy (recovery
     audit, 9 Dec 2026: done here, the next pieces took the app away from its new machine again). True when sent
     there (it exits on failure); False: do it here."""

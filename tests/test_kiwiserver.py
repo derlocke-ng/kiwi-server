@@ -23878,11 +23878,10 @@ class TestFirstRunPage(StoreBase):
         from kiwiserver import VERSION, selfupdate
         self.made()
         a = sorted(self.data()["hosts"])[0]
-        seen, go = os.path.join(self.tmp, "argv"), os.path.join(self.tmp, "go")
+        seen = os.path.join(self.tmp, "argv")
         write(seen, "")
-        # the network's update (--careful) ends once `go` is there: the hand-over names its job a moment after it starts
-        self.c.kiwi = [sys.executable, "-c", "import os, sys, time; open(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
-                       "while '--careful' in sys.argv and not os.path.exists(%r): time.sleep(0.05)" % (seen, go)]
+        # every job ends at once: the hand-over names the network's update before it starts (backlog 92)
+        self.c.kiwi = [sys.executable, "-c", "import sys; open(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')" % seen]
         util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": [{"name": a, "phase": "applied"}]}))   # set up
         major, minor, patch = selfupdate.version(VERSION)
         later = "%d.%d.%d" % (major, minor, patch + 1)
@@ -23897,14 +23896,21 @@ class TestFirstRunPage(StoreBase):
             self.assertEqual((handed["user"], handed["from"], handed["to"]), ("anna", VERSION, later))
             self.assertTrue(handed["ended"])
             self.assertIsNone(self.c.handed_tick(now=time.time()))            # it waits for the restart
-            with mock.patch.object(controlmod, "VERSION", later):            # back on the newer release
+            # back on the newer release. Its update ends before start() returns (backlog 92: it ended unnamed, and the
+            # hand-over stayed), and the hand-over is taken before the job's end is written (seen as it was a moment)
+            start, write_meta, at_end = self.c.start, self.c._write, []
+
+            def ending(meta):
+                if meta.get("action") == "update" and meta.get("ended"):
+                    at_end.append(selfupdate.read(self.c.dir))
+                return write_meta(meta)
+            with mock.patch.object(controlmod, "VERSION", later), mock.patch.object(self.c, "_write", ending), \
+                    mock.patch.object(self.c, "start", lambda *a, **k: start(*a, **dict(k, wait=True))):
                 nxt = self.c.handed_tick(now=time.time())
-            write(go, "")
-            eventually(lambda: self.c.job(nxt)["state"] in ("ok", "failed"))
-            self.assertEqual((self.c.job(nxt)["action"], self.c.job(nxt)["user"]), ("update", "anna"))
+            self.assertEqual(at_end, [None])                                  # its update ended: taken
+            self.assertIsNone(selfupdate.read(self.c.dir))
+            self.assertEqual((self.c.job(nxt)["action"], self.c.job(nxt)["user"], self.c.job(nxt)["state"]), ("update", "anna", "ok"))
             self.assertIn("--careful", util.read_text(seen))
-            eventually(lambda: selfupdate.read(self.c.dir), lambda x: x is None)     # (taken just after its end is written)
-            self.assertIsNone(selfupdate.read(self.c.dir))                    # its update ended: taken
             self.assertIsNone(self.c.handed_tick(now=time.time()))            # once
             self.c.newest_release = lambda: VERSION                          # nothing newer: the update itself
             self.assertEqual(self.c.job(self.c.start("update", user="anna", wait=True))["action"], "update")
@@ -23914,6 +23920,16 @@ class TestFirstRunPage(StoreBase):
             last = self.c.handed_tick(now=time.time())
             self.assertEqual(self.c.job(last)["action"], "update")
             eventually(lambda: self.c.job(last)["state"] in ("ok", "failed"))
+            self.assertIsNone(selfupdate.read(self.c.dir))
+            # a start that fails: the hand-over names no job, and the next tick starts it
+            selfupdate.hand_over(self.c.dir, "anna", VERSION, later, time.time())
+            selfupdate.ended(self.c.dir, time.time() - selfupdate.FALLBACK - 1)
+            with mock.patch.object(self.c, "locked", lambda: True), self.assertRaises(KiwiError):
+                self.c.handed_tick(now=time.time())
+            self.assertIsNone(selfupdate.read(self.c.dir)["job"])
+            again = self.c.handed_tick(now=time.time())
+            eventually(lambda: self.c.job(again)["state"] in ("ok", "failed"))
+            self.assertIsNone(selfupdate.read(self.c.dir))
         from kiwiserver import timeline
         self.assertEqual(timeline.VERBS["self-update"], "Updated the control node")
 

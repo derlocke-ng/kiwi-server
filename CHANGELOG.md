@@ -6,6 +6,9 @@
   gives kiwi2, on the node and on its computers alike. A network without a control node keeps its folder's name. Once
   linked, the name stays: `federation.yaml` keeps it with each link (`our_name`); links made before keep the name they
   were made with.
+- **The update a control node's self-update hands over is taken also when it ends at once**: the hand-over names
+  its job before the job starts (a start that fails names none, for the next try), and is taken before the job's end
+  is written.
 
 ## 2.358.0 — changes go to the control node; a person's data as one file
 

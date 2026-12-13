@@ -1615,8 +1615,15 @@ class Control:
         if not got["moved"]:
             util.warn("control: the update to %s brought this node no restart: the network's update runs on %s"
                       % (got.get("to") or "?", VERSION))
-        jid = self.start("update", user=who, self_first=False)        # (a start that fails leaves it for the next tick)
+        # named in the hand-over before the job can end: its end takes the hand-over by that name (an update that
+        # ended at once used to end unnamed, and the hand-over stayed)
+        jid = self.job_id()
         selfupdate.started(self.dir, jid, VERSION)
+        try:
+            self.start("update", user=who, self_first=False, job=jid)
+        except Exception:
+            selfupdate.started(self.dir, None, VERSION)     # not started: the next tick tries again
+            raise
         return jid
 
     def rotation_tick(self, now=None):
@@ -2182,7 +2189,7 @@ class Control:
             keys = [k for k in (module or "").split(",") if k]
             if not erasemod.NAME.match(at or "") or not all(erasemod.KEY.match(k) for k in keys):
                 raise KiwiError("which account, and which apps?")
-            out = os.path.join(self.dir, "exports", "%s.zip" % (job or time.strftime("%Y%m%d-%H%M%S-") + pysecrets.token_hex(3)))
+            out = os.path.join(self.dir, "exports", "%s.zip" % (job or self.job_id()))
             return list(self.kiwi) + ["accounts", self.fleet_path, "export", at, "--password-stdin", "--out", out] + (
                 ["--only", ",".join(keys)] if keys else [])
         if action == "service":             # module: the container's name, at: what to do with it
@@ -2380,13 +2387,19 @@ class Control:
             argv.append("--once")
         return argv
 
+    @staticmethod
+    def job_id():
+        """A new job's id: when it was made, and six hex digits."""
+        return time.strftime("%Y%m%d-%H%M%S-") + pysecrets.token_hex(3)
+
     def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None, why="",
-              self_first=True):
+              self_first=True, job=None):
         """A job in a thread; its id. The jobs wait for each other. `secret`: given to the command on
         its stdin and kept nowhere (a machine's login password for adopt). `why`: a step of a rotation
         the control node takes by itself (rotation_tick). Update network with a newer release out: this node
         updates itself first and the network's update follows after its restart (selfupdate.py; `self_first`
-        False: the update itself, as handed over)."""
+        False: the update itself, as handed over). `job`: its id, made beforehand (job_id) by who names it
+        somewhere before it can end."""
         # a copy pushed over SSH a moment ago is the one this job works with, not the one still open
         # here (lab, 8 Dec 2026: an apply right after a push rendered the machine without its new part)
         self.reload_if_pushed(wait=False)
@@ -2403,7 +2416,7 @@ class Control:
                 return self.start("self-update", [me], user=user, wait=wait, at=to)
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
-        jid = time.strftime("%Y%m%d-%H%M%S-") + pysecrets.token_hex(3)
+        jid = job or self.job_id()
         argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid)
         if action == "update":                  # its machines, in its order: each one's History says so, and how it went
             hosts = [a for a in argv[argv.index("--update") + 1:] if not a.startswith("-")]    # (not its options)
@@ -2549,8 +2562,7 @@ class Control:
                 self._gen += 1          # whatever a job did: nothing that was read before it is kept
                 meta.update(state="ok" if rc == 0 else "stopped" if meta["id"] in self._stopped else "failed",
                             ended=self.clock(), rc=rc)
-                self._sweep_jobs()      # before its end is written: who sees the job ended sees the old files gone
-                self._write(meta)
+                # the hand-over before its end is written too: who sees the job ended sees the hand-over as it follows
                 if meta["action"] == "self-update":     # the network's update follows: after the restart, or later
                     with contextlib.suppress(OSError, ValueError):
                         selfupdate.ended(self.dir, time.time())
@@ -2558,6 +2570,8 @@ class Control:
                     with contextlib.suppress(OSError, ValueError):
                         if (selfupdate.read(self.dir) or {}).get("job") == meta["id"]:
                             selfupdate.done(self.dir)
+                self._sweep_jobs()      # before its end is written: who sees the job ended sees the old files gone
+                self._write(meta)
         kept = {}
         with contextlib.suppress(OSError, ValueError):  # (the job's result and why, beyond a restart of this node)
             kept = self._keep(meta)

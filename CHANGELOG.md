@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Check names** on Services and **Unlock window** on NBDE for a machine whose automated unlocking is off (the
+  research of 13 Dec 2026: both jobs were there, with no button), on the page and in Kiwi Server.
 - **A job that hangs is stopped by itself** (the research of 13 Dec 2026): one that says nothing for an hour is stopped
   as Stop stops it, by the control node, with the reason in its log and the audit log, and the next job goes on. Jobs
   that copy data (backup, restore, move, switch, prune) may be quiet for hours: Stop is theirs.

@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: control
   title: Control node (kiwi-server)
-  version: 1.3.0
+  version: 1.4.0
   description: "The control node (design/control-plane.md in kiwi-server): kiwi-server with the control page at control.<hostname>, for the VPN only. It keeps the fleet file and the secrets in the secret store, which its password opens into RAM; then it runs a status check on every machine by itself, applies the role of RAM masters, and runs the applies started from a phone."
   category: system
   node_types: [node]
@@ -60,6 +60,7 @@ nginx:
   extra_directives:
     - "allow {{ mesh_subnet }};"
     - "{% if allow_from %}allow {{ allow_from }};{% endif %}"
+    - "{% for n in controller_lans %}allow {{ n }}; {% endfor %}"
     - "allow 127.0.0.1;"
     - "deny all;"
   extra_locations:
@@ -281,6 +282,13 @@ settings:
     label: More containers on the game page
     help: "Containers besides the game servers that the game page lists, as machine/container, e.g. papaya/kn-jellyfin. Only containers of a machine's Compose project (kn-…, km-…)."
     default: []
+  - key: controller_lans
+    type: list
+    group: Advanced
+    label: Controllers from the LAN
+    help: "Networks from which a controller (Kiwi with its token) reaches this control node when the VPN is away, e.g. 192.168.2.0/24. From there the control node takes only a controller's token, never the page's login."
+    default: []
+    pattern: '[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}'
   - key: allow_from
     label: Allowed network
     help: "One more address or subnet that may open the page besides the VPN, e.g. the admin's LAN 192.168.0.0/16. Empty: the VPN only."

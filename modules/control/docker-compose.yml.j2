@@ -13,6 +13,7 @@ services:
     environment:
       # an apply of this machine restarts this container: the role then runs detached from it
       - KIWI_CONTROL_HOST={{ hostname.split('.')[0] }}
+      - KIWI_CONTROLLER_LANS={{ controller_lans | join(' ') }}
 {% if proxy_ip %}
       # the reverse proxy in front: the only one whose X-Real-IP the page believes
       - KIWI_PROXY={{ proxy_ip }}

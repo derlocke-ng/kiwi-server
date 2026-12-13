@@ -5374,6 +5374,35 @@ class TestSetup(Base):
         self.assertEqual(sent, [("mtu-write", ["b"], "")])
         self.assertEqual(util.read_text(f.path), before)
 
+    def test_add_on_a_copy_with_a_control_node_is_done_there(self):
+        """The control node's data is the truth (authority.md §1b, step 2): `add` on a controller whose network has a
+        control node is its page's Add machine there (POST /api/machines/add), each of its options as the form's field;
+        what no form has (bare, a node without --home) stays here."""
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}})
+        write(os.path.join(os.path.dirname(f.path), "control", "remote"), json.dumps({"url": "https://control.x"}))
+        before = util.read_text(f.path)
+        sent = []
+        with mock.patch.object(controlsync, "machine_add_api", lambda d, body, key=None: sent.append(body) or {"name": body.get("name") or "fig", "job": None}), \
+                mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: 0), \
+                mock.patch.object(sys, "stdin", io.StringIO("geheim\n")):
+            cli.main(["add", f.path, "node", "fig", "--home", "--preset", "cloud", "--modules", "cloud,vault", "--address", "192.168.1.40",
+                      "--gateway", "192.168.1.1"])
+            cli.main(["add", f.path, "node", "kiwi", "--home", "--os", "armbian", "--board", "odroidm1", "--accept-plain-disk"])
+            cli.main(["add", f.path, "node", "deb", "--take-over", "root@192.168.1.41", "--password-stdin"])
+            cli.main(["add", f.path, "standby", "--address", "203.0.113.8"])
+        self.assertEqual(sent, [
+            {"kind": "home", "way": "media", "address": "192.168.1.40", "gateway": "192.168.1.1", "name": "fig", "preset": "cloud",
+             "modules": ["cloud", "vault"]},
+            {"kind": "board", "way": "image", "name": "kiwi", "board": "odroidm1", "preset": "minimal", "plain": True},
+            {"kind": "home", "way": "debian", "address": "192.168.1.41", "name": "deb", "login": "root", "password": "geheim",
+             "preset": "minimal", "plain": False},
+            {"kind": "rented", "way": "standby", "address": "203.0.113.8"}])
+        self.assertEqual(util.read_text(f.path), before)
+        with mock.patch.object(controlsync, "machine_add_api", lambda *a, **kw: self.fail("bare has no form")):
+            self.assertFalse(cli.add_on_node(argparse.Namespace(fleet=f.path, role="bare", name="b", address=None, gateway=None,
+                                                                modules=None, take_over=None, home=False, target=None, board=None,
+                                                                preset=None, accept_plain_disk=False, arch=None, password_stdin=False)))
+
     def test_a_part_moves_to_another_machine_with_its_secrets_and_its_name(self):
         """partmove: the plan, what stops it, the fleet file after it, the secrets pinned to the new
         machine, and the old machine's way into its backups for the one restore."""

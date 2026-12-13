@@ -1401,10 +1401,52 @@ def cmd_names(args):
                       "masters": setupmod.MASTERS, "nodes": setupmod.NODES}))
 
 
+def add_on_node(args):
+    """`add` on a computer whose network has a control node: there, as its page's Add machine (the control node's data
+    as the truth, step 2), and the copy here follows. False: no control node, this is it, or no form of the page fits
+    (bare, a node without --home): here, as before."""
+    from . import controlsync
+    d = os.path.dirname(os.path.abspath(args.fleet))
+    if os.environ.get("KIWI_CONTROL_HOST") or os.environ.get("KIWI_NO_FORWARD") or not controlsync.remote_of(d):
+        return False
+    take_over = getattr(args, "take_over", None)
+    apps = {"modules": [m for m in args.modules.split(",") if m]} if args.modules is not None else {}
+    common = {"address": args.address or "", "gateway": getattr(args, "gateway", None) or "", "name": args.name or ""}
+    if args.role == "standby":
+        body = {"kind": "rented", "way": "standby", "address": args.address or "", "name": args.name or ""}
+    elif args.role == "master":
+        body = {"kind": "rented", "way": "elsewhere", "address": args.address or "", "name": args.name or ""}
+    elif args.role == "node" and take_over:
+        if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}@[0-9.]+", take_over):
+            raise KiwiError("--take-over takes its login, like root@192.168.1.40")
+        password = sys.stdin.readline().rstrip("\n") if args.password_stdin else None
+        if not password:
+            raise KiwiError("--take-over: its login's password on stdin (--password-stdin)")
+        login, address = take_over.split("@", 1)
+        body = dict(common, kind="board" if args.arch == "arm64" else "home", way="debian", address=address, login=login,
+                    password=password, preset=args.preset or "minimal", plain=bool(args.accept_plain_disk), **apps)
+    elif args.role == "node" and getattr(args, "home", False) and (args.target == "armbian" or args.board):
+        body = dict(common, kind="board", way="image", board=args.board or "", preset=args.preset or "minimal",
+                    plain=bool(args.accept_plain_disk), **apps)
+    elif args.role == "node" and getattr(args, "home", False):
+        body = dict(common, kind="home", way="media", preset=args.preset or "minimal", target=args.target or "", **apps)
+    else:
+        return False
+    body = {k: v for k, v in body.items() if v != ""}
+    made = controlsync.machine_add_api(d, body)
+    controlsync.pull_api(d, os.path.basename(args.fleet))
+    util.say("%s is added on the control node%s" % (made.get("name") or made.get("machine") or body.get("name") or "it",
+                                                    "; its page shows the next step" if made.get("next") or made.get("job") is None
+                                                    else ", and its job %s runs there" % made["job"]))
+    return True
+
+
 def cmd_add(args):
     """A new host in the fleet file, named after a fruit (a node) or a fruit dish (a master)
     unless a name is given."""
     import yaml
+    if add_on_node(args):
+        return
     data = yaml.safe_load(util.read_text(args.fleet)) or {}
     taken = set(data.get("hosts") or {})
     off = setupmod.alone(data)

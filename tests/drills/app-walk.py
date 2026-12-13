@@ -424,7 +424,7 @@ def script(win):
                 raise RuntimeError("a machine's Actions are %s" % rows)
             rented = bool((win.status.get(node) or {}).get("provider"))     # (Restart at provider: a rented machine's only)
             rarer = [n for k, n, _l, _s in gui.areasmod.MACHINE_MENU
-                     if (k != "mtu" or win.value_of(node, "role", "") == "node") and (k not in ("vps-restart", "vps-server") or rented)]
+                     if (k != "mtu" or win.value_of(node, "role", "") == "node") and (k not in ("vps-restart", "vps-server") or rented) and k != "luks"]
             if [n for n in menu if n in rarer] != rarer or menu[-1] != "Remove…":
                 raise RuntimeError("a machine's ⋮ offers %s" % menu)
         win.fleet_info["changed"] = []

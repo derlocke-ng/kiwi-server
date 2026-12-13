@@ -554,7 +554,8 @@ def machine_place(net, name, tab="overview"):
              "menu": [dict({"label": label, "line": line, "do": "machine:%s:%s" % (key, name), "section": sec},
                            **(netboot_entry(m) if key == "netboot" else {}))
                       for key, label, line, sec in areas.MACHINE_MENU
-                      if (key != "mtu" or m["role"] == "node") and (key not in ("vps-restart", "vps-server") or m.get("provider"))],
+                      if (key != "mtu" or m["role"] == "node") and (key not in ("vps-restart", "vps-server") or m.get("provider"))
+                      and (key != "luks" or m.get("luks_kept"))],
              "hero": hero, "tab": tab,
              "tabs": [{"key": k, "title": t, "icon": i, "to": "/hosts/%s?tab=%s" % (name, k)} for k, t, i in TABS],
              "parts": machine_overview(m) if tab == "overview" else machine_services(m, net) if tab == "services" else
@@ -665,11 +666,8 @@ def machine_overview(m):
         parts.append(group("Address", [row("Its name does not resolve from here", "No other address of it is on record",
                                            info="Applied once over its IP address, Kiwi Server remembers that address.",
                                            buttons=[button("Apply over IP address…", "apply-at:%s" % name)])]))
-    if m.get("luks_kept"):
-        # for its screen, when nothing else can open it (the research of 13 Dec 2026: no surface showed it). Shown on
-        # asking, each time in the audit log; a controller keeps it in no place (secret: Kiwi asks the API)
-        parts.append(group("LUKS password", [row("Show", "Each time is in the audit log", buttons=[button("Show", "luks:%s" % name)])],
-                           info=MACHINE_LUKS_INFO, secret="/api/hosts/%s/luks-password" % name))
+    # its LUKS password: under ⋮ (machine:luks), shown on asking, each time in the audit log (the owner, 13 Dec 2026:
+    # not in its Overview); a controller keeps it in no place (Kiwi asks /api/hosts/NAME/luks-password)
     notes = [t for t in m["notes"] if not t.startswith(("backups here", "last backup"))]
     if notes:
         parts.append(group("Details", [note_row(t) for t in notes]))

@@ -4966,8 +4966,9 @@ def make_app(control: Control):
                     pw = control.machine_password(name)
                     if pw:
                         control.audit(user(request), "LUKS password shown", hosts=[name], address=address(request))
-                        place = dict(place, parts=[dict(p, rows=[uimod.row(pw, "Each time is in the audit log", copy=True, lines=0)])
-                                                   if p.get("kind") == "group" and p.get("secret") else p for p in place["parts"]])
+                        place = dict(place, parts=[uimod.group("LUKS password", [uimod.row(pw, "Each time is in the audit log",
+                                                                                         copy=True, lines=0)],
+                                                               info=uimod.MACHINE_LUKS_INFO)] + list(place["parts"]))
                 to = {"overview": "/hosts/%s" % name, "settings": "/hosts/%s/settings" % name}
                 marks = {k: lambda _p, k=k: markupsafe.Markup("<!--kiwi:%s-->" % k) for k in ("details", "extras")}
                 marks["next-step"] = lambda p: slot_group(p, "<!--kiwi:next-step-->")
@@ -7511,6 +7512,8 @@ def make_app(control: Control):
                     return {"href": "/hosts/%s#%s" % (host, key)}
                 if key == "vps-server":     # its server snapshots and rescue system: a page of their own
                     return {"href": "/hosts/%s/server" % host}
+                if key == "luks":           # shown on its page once, in the audit log
+                    return {"href": "/hosts/%s?show=luks" % host}
                 if key == "netboot":        # (the model's question, with its switch: restart=1)
                     return {"post": "/hosts/%s/netboot" % host}
                 m = (by.get(host) or {}).get("page") or {}

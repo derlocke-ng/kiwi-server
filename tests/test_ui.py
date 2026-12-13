@@ -293,12 +293,12 @@ class PlacesTest(unittest.TestCase):
         net = made_up_net(checked=1)
         m = net["machines"][0]
         m["luks_kept"] = True
-        parts = ui.machine_overview(m)
-        g = next(p for p in parts if p.get("title") == "LUKS password")
-        self.assertEqual((g["secret"], [b["do"] for b in g["rows"][0]["buttons"]]),
-                         ("/api/hosts/%s/luks-password" % m["name"], ["luks:%s" % m["name"]]))
-        m["luks_kept"] = False
+        # under ⋮, not in its Overview (the owner, 13 Dec 2026)
         self.assertFalse(any(p.get("title") == "LUKS password" for p in ui.machine_overview(m)))
+        menu = [e["do"] for e in ui.machine_place(net, m["name"])["menu"]]
+        self.assertIn("machine:luks:%s" % m["name"], menu)
+        m["luks_kept"] = False
+        self.assertNotIn("machine:luks:%s" % m["name"], [e["do"] for e in ui.machine_place(net, m["name"])["menu"]])
 
     def test_a_boot_key_not_on_record_has_its_own_banner(self):
         """kiwi2, 13 Dec 2026: crumble-b waited at boot with a key not on record; its page said Unreachable."""

@@ -5643,7 +5643,7 @@ def make_app(control: Control):
         try:
             jid = control.start(action, [host] if host else [], user=u,
                                 at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "apply", "rotate-ca",
-                                                    "rotate-wireguard") else "",
+                                                    "rotate-wireguard", "vps-revert", "vps-rescue") else "",
                                 module=module if action in ("restore", "service", "rotate-ring", "rotate-ca", "rotate-wireguard", "switch",
                                                             "ring-on", "ring-off", "ring-window") else "",
                                 only=bool(only) and action == "setup")
@@ -6869,6 +6869,42 @@ def make_app(control: Control):
         ms, _st, _info = machines()
         return page("backups.html", request, "/backups", live=True, machines=ms)
 
+    @app.get("/hosts/{name}/server")
+    def server_page(request: Request, name: str):
+        """A rented machine at its provider (kiwiserver.ui.server_place): its server snapshots and its rescue system.
+        A place: the page draws it, Kiwi reads it (a controller's token, Accept: application/json)."""
+        if not user(request):
+            return login_page()
+        if not HOST.fullmatch(name):
+            return RedirectResponse("/machines", status_code=303)
+        try:
+            server = control.vps_server(name)
+        except (KiwiError, OSError, subprocess.TimeoutExpired) as e:
+            server = {"error": "Its provider took too long to answer." if isinstance(e, subprocess.TimeoutExpired) else str(e)}
+        shown = None
+        if request.query_params.get("show") == "rescue" and server.get("rescue_password") and not wants_json(request):
+            shown = control.rescue_password(name)
+            if shown:
+                control.audit(user(request), "rescue password shown", hosts=[name], address=address(request))
+        return shared_place(request, "/machines", uimod.server_place(name, server, shown))
+
+    @app.get("/api/hosts/{name}/rescue-password")
+    def rescue_password_api(request: Request, name: str):
+        """A rented machine's rescue system's root password while it is on, for a controller to show once."""
+        who = user(request) or bearer(request)
+        if not who:
+            return JSONResponse({"error": "log in first"}, status_code=401)
+        if not HOST.fullmatch(name or ""):
+            return JSONResponse({"error": "no such machine"}, status_code=404)
+        pw = control.rescue_password(name)
+        if not pw:
+            return JSONResponse({"error": "%s is not in its rescue system" % name}, status_code=404)
+        control.audit(who, "rescue password shown", hosts=[name], address=address(request))
+        return JSONResponse({"place": None, "said": "", "here": "/hosts/%s/server" % name, "acts": {},
+                             "shown_once": [{"title": "%s: rescue system's root password" % name,
+                                             "text": "root@ its address, in its provider's rescue system", "code": pw}]},
+                            headers={"Cache-Control": "no-store"})
+
     @app.get("/backups/{name}")
     def snapshots(request: Request, name: str):
         if not user(request):
@@ -7476,6 +7512,8 @@ def make_app(control: Control):
                 key = rest.split(":")[0]
                 if key in ("rebuild", "remove"):
                     return {"href": "/hosts/%s#%s" % (host, key)}
+                if key == "vps-server":     # its server snapshots and rescue system: a place of their own
+                    return {"href": "/hosts/%s/server" % host}
                 if key == "luks":           # shown on its page once, in the audit log
                     return {"href": "/hosts/%s?show=luks" % host}
                 if key == "netboot":        # (the model's question, with its switch: restart=1)
@@ -7486,6 +7524,17 @@ def make_app(control: Control):
                                       "stops, as with a power cut." % host,
                        "apply": "Apply %s again? Apps that changed restart for a moment." % host}.get(key)
                 return dict(run(key), confirm=ask) if ask else run(key)
+            if verb == "vps-revert":        # Server snapshots: back to one (vps-revert:SNAPSHOT:MACHINE), asked first
+                snap = rest.rsplit(":", 1)[0]
+                return {"post": "/run", "fields": {"action": "vps-revert", "host": host, "at": snap},
+                        "confirm": "Put %s back to %s? What it wrote since is gone." % (host, snap)}
+            if verb == "vps-rescue":        # ...its provider's rescue system on or off (vps-rescue:on|off:MACHINE)
+                what = rest.split(":")[0]
+                return {"post": "/run", "fields": {"action": "vps-rescue", "host": host, "at": what},
+                        "confirm": "Restart %s into the rescue system? Its services are away until it is off again." % host
+                        if what == "on" else "Restart %s into its own system?" % host}
+            if verb == "rescue" and HOST.fullmatch(rest or ""):    # its rescue password: shown on its place, logged
+                return {"href": "/hosts/%s/server?show=rescue" % rest}
             if verb == "luks" and HOST.fullmatch(rest or ""):      # a machine's LUKS password: shown on its page, logged
                 return {"href": "/hosts/%s?show=luks" % rest}
             if verb == "accounts":          # Accounts' pages of their own: New account, an invite code, erase someone

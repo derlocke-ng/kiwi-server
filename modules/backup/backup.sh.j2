@@ -228,10 +228,12 @@ backup() { # to each server in turn: one that fails costs only its own copy
 
 # The freshest snapshot of one part of a module made at or before a moment (in nanoseconds), on
 # $TARGET, as "NANOSECONDS SHORT-ID", or nothing: restic picks only the newest by itself, so its
-# list is read here, the snapshots' time and short id and nothing else.
+# list is read here, the snapshots' time and short id and nothing else. Exit 1: none there;
+# 2: the server did not answer (not the same: a rebuilt machine marked itself restored when its
+# server was away, and backed up its empty state over its history; the research of 13 Dec 2026).
 snapshot_at() { # MODULE KIND EPOCH
     local json t id e best='' best_e=0
-    json=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --host "$REPO_HOST" --tag "$1,$2" --json) || return 1
+    json=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --host "$REPO_HOST" --tag "$1,$2" --json) || return 2
     while read -r t id; do
         e=$(date -d "$t" +%s%N 2>/dev/null) || continue
         if (( e <= $3 && e > best_e )); then best=$id; best_e=$e; fi
@@ -240,22 +242,28 @@ snapshot_at() { # MODULE KIND EPOCH
 }
 
 freshest() { # MODULE KIND EPOCH: "TARGET SHORT-ID" of the freshest copy on any server, or nothing
-    local t found best='' best_e=0
+    # (exit 2 when a server did not answer: what it holds could be the freshest; AWAY names them)
+    local t found best='' best_e=0 rc
+    AWAY=()
     for t in "${TARGETS[@]}"; do
         TARGET=$t
-        found=$(snapshot_at "$1" "$2" "$3") || continue
+        found=$(snapshot_at "$1" "$2" "$3"); rc=$?
+        if (( rc == 2 )); then AWAY+=("$(name "$t")"); continue; fi
+        (( rc == 0 )) || continue
         if (( ${found%% *} > best_e )); then best_e=${found%% *}; best="$t ${found#* }"; fi
     done
+    [[ -z ${AWAY[*]:-} ]] || return 2         # (not the count of AWAY: Jinja reads its brace-hash as a comment)
     [[ -n $best ]] && echo "$best"
 }
 
 # The same, and for a module whose every folder was read the other way before (a game's worlds were
 # read with the server running) the snapshots made so: they hold the same folders.
-freshest_of() { # MODULE KIND EPOCH
-    local other=bulk other_folders=${BULK[$1]}
+freshest_of() { # MODULE KIND EPOCH  (exit 1: nothing stored; 2: a server did not answer)
+    local other=bulk other_folders=${BULK[$1]} rc
     [[ $2 == bulk ]] && { other=frozen; other_folders=${FROZEN[$1]}; }
-    freshest "$1" "$2" "$3" && return 0
-    [[ -z $other_folders ]] && freshest "$1" "$other" "$3"
+    freshest "$1" "$2" "$3"; rc=$?
+    if (( rc == 1 )) && [[ -z $other_folders ]]; then freshest "$1" "$other" "$3"; return; fi
+    return "$rc"
 }
 
 recorded() { # PATH: as restic names it among a snapshot's paths in its JSON: cleaned (no double
@@ -350,12 +358,21 @@ restore() { # [--at TIME] MODULE...
         [[ -v "BULK[$m]" ]] || { echo "backup: no module $m here (${MODULES[*]})" >&2; return 1; }
         [[ -z ${NO_RESTORE[$m]} ]] || { echo "backup: $m is not restored from here: ${NO_RESTORE[$m]}" >&2; return 1; }
     done
-    # every snapshot is found before anything stops: a time with nothing to restore changes nothing
+    # every snapshot is found before anything stops: a time with nothing to restore changes nothing,
+    # and a server that does not answer stops it all here (nothing stopped, nothing marked restored:
+    # the next try asks again)
+    local got found
     for m; do
         for kind in frozen bulk; do
             [[ $kind == frozen ]] && list=${FROZEN[$m]} || list=${BULK[$m]}
             [[ -n $list ]] || continue
-            if ! SNAP[$m,$kind]=$(freshest_of "$m" "$kind" "$at"); then
+            got=$(freshest_of "$m" "$kind" "$at"); found=$?
+            if (( found == 2 )); then
+                echo "backup: $m ($kind): the backup server ${AWAY[*]:-} did not answer: nothing was restored, the restore is tried again" >&2
+                return 1
+            fi
+            SNAP[$m,$kind]=$got
+            if (( found != 0 )); then
                 if [[ -n $exact ]]; then
                     echo "backup: no snapshot of $m ($kind) from $when or before: kiwi-stack snapshots $m" >&2
                     return 1
@@ -632,7 +649,9 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
         for kind in frozen bulk; do
             [[ $kind == frozen ]] && folders=${FROZEN[$m]} || folders=${BULK[$m]}
             [[ -n $folders ]] || continue
-            if found=$(freshest_of "$m" "$kind" "$when"); then SNAP[$kind]=$found; fi
+            found=$(freshest_of "$m" "$kind" "$when"); rc=$?
+            if (( rc == 2 )); then echo "restore test: the backup server ${AWAY[*]:-} did not answer" >&2; return 1; fi
+            if (( rc == 0 )); then SNAP[$kind]=$found; fi
         done
         [[ -z ${SNAP[*]:-} ]] || break
         echo "restore test: $m: nothing stored yet"

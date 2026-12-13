@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **kiwi-modules 0.168.0**: backup 1.3.1, a backup server that does not answer is not "nothing stored" (a rebuilt
+  machine no longer marks itself restored without restoring, and backs up its empty state on top), and the GHCR
+  copies of Docker Hub's images cover a master and the usual parts.
 - **The unlock kit, the control node's side** (the owner, 13 Dec 2026: the one machine at home, also the control node,
   waited at boot and neither the page nor Kiwi could open it; docs/design/unlock-kit.md): a controller gives its own
   SSH key for the boot systems (`POST /api/unlock/key`; the command `unlock` only, written there at once by the new

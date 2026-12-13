@@ -4,9 +4,10 @@ Step 3 of [engine.md](engine.md). Today every machine carries a copy of every na
 network, so one changed name or address means new pieces for nearly every machine. After this
 step the names are one file, the **zone**: the network's DNS records, made on the control node
 and fetched only by the machines that answer for names, the masters and each site's gateway.
-Every other machine asks them. The owner's answers of 8 December 2026 are worked in. Built so far:
-step 1 of the move below. The control node makes the zone (`lib/kiwiserver/zone.py`, which
-describes its format) and offers it to the masters and gateways. No machine uses it yet.
+Every other machine asks them. The owner's answers of 8 December 2026 are worked in; it waits for his
+word. Built so far, changing nothing on any machine: the control node makes the zone
+(`lib/kiwiserver/zone.py`, which describes its format) and offers it to the masters and gateways. No
+machine uses it yet.
 
 ## Why it is copied today
 

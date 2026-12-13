@@ -166,6 +166,20 @@ class TestRam(Base):
         self.assertEqual(util.read_bytes(os.path.join(ram.key_dir(h), "kept.tar")), b"TAR")
         self.assertTrue(ram.put_back(h, "core@trifle", runner=done(b"restored\n")))
         self.assertFalse(ram.put_back(h, "core@trifle", runner=done(b"present\n")))
+        # the script itself: any kept folder there means a master that did not boot empty (crumble, 13 Dec 2026: a ring,
+        # no public names, its Tang keys unpacked over the live ones at every apply)
+        stack = os.path.join(self.tmp, "stack")
+        h.role_settings["docker_dir"] = stack
+        tar = os.path.join(self.tmp, "kept-src")
+        os.makedirs(os.path.join(tar, "km-tang"))
+        util.write_bytes(os.path.join(tar, "km-tang", "k.jwk"), b"OLD", 0o600)
+        util.write_bytes(os.path.join(ram.key_dir(h), "kept.tar"),
+                         subprocess.run(["tar", "-cf", "-", "-C", tar, "km-tang"], capture_output=True, check=True).stdout, 0o600)
+        local = lambda argv, input=None, **kw: subprocess.run(["sh", "-c", argv[-1]], input=input, capture_output=True)  # noqa: E731
+        self.assertTrue(ram.put_back(h, "core@trifle", runner=local))                    # booted empty: put back
+        util.write_bytes(os.path.join(stack, "km-tang", "k.jwk"), b"LIVE", 0o600)
+        self.assertFalse(ram.put_back(h, "core@trifle", runner=local))                   # its own keys there: left alone
+        self.assertEqual(util.read_bytes(os.path.join(stack, "km-tang", "k.jwk")), b"LIVE")
 
     def test_state(self):
         self.assertEqual(ram.state("x", runner=done(b"blank\n")), "blank")

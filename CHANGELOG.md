@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.353.0 — server snapshots, boot key, recovery key on the page
 
 - **kiwi-stack 0.9.59**: each machine runs the weekly app update at its own fixed time within two hours of the set one,
   not every machine in the same ten minutes (the owner's yes, 13 Dec 2026).

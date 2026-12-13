@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **A machine's LUKS password is under its ⋮, not in its Overview** (the owner, 13 Dec 2026): "LUKS password…" shows
+  it on its page, each time in the audit log; Kiwi Server's ⋮ the same.
+
 ## 2.352.1 — fixes from a review
 
 - **kiwi-modules 0.172.0 and kiwi-stack 0.9.58** (the review of 13 Dec 2026): the Tang gate gathers its addresses

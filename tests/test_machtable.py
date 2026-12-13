@@ -2,8 +2,10 @@
 import os
 import sys
 import unittest
+from unittest import mock
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "lib"))
 from kiwiserver import machtable as mt  # noqa: E402
 
 
@@ -53,9 +55,13 @@ class TestMachineTable(unittest.TestCase):
     def test_every_part_has_a_name_of_its_own_in_the_list_of_its_settings(self):
         """Kiwi Server's narrow list of a machine's settings names each part from its title (module.yaml);
         the titles of 8 Dec 2026 gave backup and backup-server one name (restic), tang a standard (NBDE).
-        Every built-in module gets a name no other has, and the few said otherwise are real modules."""
+        Every built-in module gets a name no other has, and the few said otherwise are real modules.
+        This checkout's modules, read here: not the ones another test read first, nor the image's (KIWI_SERVER_HOME)."""
         from kiwiserver import titles
-        ms = titles.built_in()
+        with mock.patch.dict(os.environ, {"KIWI_SERVER_HOME": ROOT}), mock.patch.object(titles, "_READ", []):
+            for k in ("KIWI_MODULES_HOME", "KIWI_SERVER_MODULES"):         # (put back when the patch ends)
+                os.environ.pop(k, None)
+            ms = titles.built_in()
         said = {n: mt.product_name(n, m.title) for n, m in ms.modules.items()}
         self.assertEqual(sorted(x for x in set(said.values()) if list(said.values()).count(x) > 1), [])
         self.assertEqual([n for n in mt.SETTINGS_SHORT if n not in ms.modules], [])

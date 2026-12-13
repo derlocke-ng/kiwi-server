@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Stop takes a job that is just starting**: a Stop in the instant between "running" and its process was ignored,
+  and the job ran on.
 - **kiwi-modules 0.169.0**: a machine's own names lead to its proxy (a master's led to 127.0.0.1, where nothing
   answers: seen on crumble); the images a part's scripts run (restic, certbot, rclone, Kanidm's tools) are pulled at the
   apply and kept by the prune; backup-server 1.4.0 with `prune_every`.

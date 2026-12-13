@@ -2385,6 +2385,10 @@ class Control:
                                                 stdin=subprocess.PIPE if secret is not None else subprocess.DEVNULL,
                                                 start_new_session=True)
                         self._procs[meta["id"]] = proc
+                        if meta["id"] in self._stopped:     # stopped while it was being started
+                            import signal
+                            with contextlib.suppress(ProcessLookupError, PermissionError):
+                                os.killpg(proc.pid, signal.SIGTERM)
                         try:
                             if secret is not None:
                                 with contextlib.suppress(OSError):      # (BrokenPipe: it ended before it read it)
@@ -3698,8 +3702,9 @@ class Control:
         What it changed until then stays; its machines say it at their next look. True when it was running."""
         proc = self._procs.get(jid)
         meta = self.job(jid) or {}
-        if proc is None and meta.get("state") == "waiting":
-            # not begun: it never will (Kiwi offers Stop while a job waits too); _run sees it before it starts anything
+        if proc is None and meta.get("state") in ("waiting", "running"):
+            # not begun: it never will (Kiwi offers Stop while a job waits too); _run sees it before it starts anything,
+            # and right after (a Stop in the instant between "running" and its process: CI, 13 Dec 2026)
             self._stopped[jid] = user
             self.audit(user, "stopped a job", job=jid, hosts=list(meta.get("hosts") or []), part=meta.get("action") or "")
             return True

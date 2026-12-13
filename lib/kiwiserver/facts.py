@@ -86,9 +86,17 @@ if [ -n "$bt" ] && mkdir -p /run/kiwi-server 2>/dev/null && [ -w /run/kiwi-serve
 fi
 if [ -e /run/reboot-required ] || [ -e /run/ostree/staged-deployment ]; then
     kv reboot yes
-    # since when, by its own clock against itself (an age, not a time): the oldest of the two marks
-    since=$(stat -c %Y /run/reboot-required /run/ostree/staged-deployment 2>/dev/null | sort -n | head -n 1)
-    [ -n "$since" ] && kv reboot_age "$(( $(date +%s) - since ))"
+    # since when, by its own clock against itself (an age, not a time): since this probe first saw it after the last
+    # boot (the marks are written anew with each newer update: their times kept the age young; the review of 13 Dec)
+    if mkdir -p /run/kiwi-server 2>/dev/null && [ -w /run/kiwi-server ]; then
+        [ -s /run/kiwi-server/reboot-since ] || date +%s > /run/kiwi-server/reboot-since
+        since=$(cat /run/kiwi-server/reboot-since 2>/dev/null)
+    else
+        since=$(stat -c %Y /run/reboot-required /run/ostree/staged-deployment 2>/dev/null | sort -n | head -n 1)
+    fi
+    case $since in '' | *[!0-9]*) ;; *) kv reboot_age "$(( $(date +%s) - since ))" ;; esac
+else
+    rm -f /run/kiwi-server/reboot-since 2>/dev/null
 fi
 # its last update of the apps did not finish (kiwi-stack 0.9.54): postponed (a registry away), or images a full disk missed
 [ -e /run/kiwi-stack/update-postponed ] && kv update_postponed "$(cat /run/kiwi-stack/update-postponed 2>/dev/null)"

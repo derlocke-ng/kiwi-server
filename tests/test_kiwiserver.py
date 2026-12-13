@@ -23329,6 +23329,29 @@ class TestFirstRunPage(StoreBase):
         self.assertIn('<input type="hidden" name="action" value="mtu-write"><input type="hidden" name="host" value="%s"><button class="primary">Write it</button>' % a, body)
         self.assertEqual(self.c.argv("mtu-write", [a])[-2:], [a, "--write"])
 
+    def test_a_job_whose_state_cannot_be_written_still_ends(self):
+        """The review of 13 Dec 2026: on a full RAM disk the job's state file could not be written, the job's thread
+        died and it read "running" for ever. Its state is kept in memory then, and it ends as it ends."""
+        from kiwiserver import control as controlmod
+        self.made()
+        a = sorted(self.data()["hosts"])[0]
+        self.c.kiwi = [sys.executable, "-c", "print('ran')"]
+        real = controlmod.util.write_text
+
+        def full(path, *args, **kw):
+            if str(path).startswith(self.c.jobs_dir) and str(path).endswith(".json"):
+                raise OSError(28, "No space left on device")
+            return real(path, *args, **kw)
+        with mock.patch.object(controlmod.util, "write_text", full):
+            jid = self.c.start("status", [a], user="anna")
+            for _ in range(200):
+                if (self.c.job(jid) or {}).get("state") not in ("waiting", "running", None):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(self.c.job(jid)["state"], "ok")
+        self.assertIn("prune", self.c.SIDE_BY_SIDE)            # a prune holds only its backup servers
+        self.assertIn("/run/kiwi-server/reboot-since", __import__("kiwiserver.facts", fromlist=["PROBE"]).PROBE)
+
     def test_a_running_job_can_be_stopped(self):
         """The research of 13 Dec 2026: a job has no time limit, and one that hung held every other job, the look and the
         RAM masters' watch; only a console ended it. Stop ends its whole process group, and the next job goes on."""

@@ -166,6 +166,49 @@ class TestApiForms(WebBase):
             self.assertIn("did not answer", self.ask("/hosts/sorbet?tab=history")[1])
             self.assertEqual(self.call("GET", "/api/machines/nowhere/history")[:2], (404, {"error": "no such machine"}))
 
+    def test_a_controller_fetches_its_unlock_kit_and_gives_its_key(self):
+        """docs/design/unlock-kit.md (the owner, 13 Dec 2026): the phone's own SSH key goes into the boot systems by a job
+        of the control node, and the kit comes as an age file only that controller's key opens."""
+        from kiwiserver import unlock
+        self.log_in()
+        secret, public = store.keygen()
+        ways = self.c.controllers
+        self.enterContext(mock.patch.object(self.c, "controllers", lambda: list(ways()) + [("phone", public)]))
+        phone = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK0wmN/Cr3JXqmLW7u+g9pTh+wyqDHpSQEIQczXkVx9q"
+        self.assertEqual(self.call("GET", "/api/unlock/kit", token="")[0], 401)                 # a controller's token only
+        self.assertEqual(self.call("POST", "/api/unlock/key", {"public": "ssh-rsa AAAA"})[0], 400)
+        st, out, _h = self.call("POST", "/api/unlock/key", {"public": phone + " kiwi@pixel"})
+        self.assertEqual(st, 200, out)
+        job = self.c.job(out["job"])
+        self.assertEqual((job["action"], job["user"]), ("boot-keys", "control"))                # written at once, by itself
+        self.assertEqual(self.call("POST", "/api/unlock/key", {"public": phone})[1], {"job": ""})   # the same: nothing to do
+        kit = {"made": 1, "sum": "abc", "machines": [{"name": "papaya", "addresses": ["192.168.2.30"], "port": 2222,
+                                                      "host_key": "ssh-ed25519 AAAAboot", "password": "thediskkey", "ready": True}]}
+        with mock.patch.object(unlock, "kit", lambda fleet, name: dict(kit, **{"for": name})), \
+                mock.patch.object(self.c, "unlock_picture", lambda: []):
+            st, state, _h = self.call("GET", "/api/unlock")
+            self.assertEqual(state.get("kit"), {"sum": "abc", "key": True, "ready": ["papaya"], "waits": []}, state)
+            self.assertNotIn("thediskkey", json.dumps(state))
+            st, got, headers = self.call("GET", "/api/unlock/kit")
+        self.assertEqual((st, got["sum"], headers["Cache-Control"]), (200, "abc", "no-store"))
+        import base64
+        path = os.path.join(self.tmp, "kit.age")
+        with open(path, "wb") as fh:
+            fh.write(base64.b64decode(got["kit"]))
+        inside = json.loads(store.decrypt_file(secret, path))
+        self.assertEqual((inside["for"], inside["machines"][0]["password"]), ("phone", "thediskkey"))      # for its key only
+        line = self.c.audit_tail(1)[0]
+        self.assertEqual((line["user"], line["what"], line["hosts"]), ("phone", "unlock kit fetched", ["papaya"]))
+        self.assertNotIn("thediskkey", json.dumps(self.c.audit_tail(20)))
+        # the controller removed: its key leaves the boot systems too
+        with mock.patch.object(self.c.store, "remove", lambda name: None), mock.patch.object(self.c, "_for_the_keys_now", lambda: None):
+            self.c.remove("phone", user="admin")
+        from kiwiserver import config
+        self.assertEqual(unlock.controller_keys(config.Fleet.load(self.c.fleet_path)), {})
+        end = time.time() + 30                  # (its boot-keys job ends before the test's folder goes)
+        while any(j["state"] in ("waiting", "running") for j in self.c.jobs()) and time.time() < end:
+            time.sleep(0.05)
+
     def test_the_audit_log_as_its_page_shows_it(self):
         self.history_setup()
         st, out, _h = self.call("GET", "/api/timeline")

@@ -59,6 +59,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | [A local AI](design/ai.md) | the `ai` module: Unsloth Studio on a machine with a graphics card, or llama.cpp alone on one without |
 | [Encrypted disks by default](design/encryption.md) | every operating system encrypted, and how each disk unlocks at boot |
 | [NBDE](design/unlock.md) | the ways a disk unlocks at boot, Tang servers and openers, one picture for the page and the apps |
+| [Unlock from Kiwi](design/unlock-kit.md) | the unlock kit: how a phone sends a waiting machine its LUKS password when the control node is the one that waits |
 | [The control page, Kiwi Server and Kiwi as server management](design/ui.md) | the Machines table by site, a machine's story and states, one name per thing, speed, Kiwi Server on the shared kit |
 | [Many machines, and apps that move](design/scale.md) | why not Ansible or one cluster, what 2.259 built, machines that report in, names by service, moving an app, warm standby and failover, site controllers |
 | [One truth, permissions and policy](design/authority.md) | what was wrong with how kiwi-server decided things by itself, and the rebuild: one writer of the network data, permissions that run out (unused since 2.294.0), one policy table per app, a diagnosis before a decision; no app with data moves by itself |

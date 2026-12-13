@@ -894,6 +894,97 @@ def authorized_line(host):
     return "%s %s" % (",".join(options), public)
 
 
+# ---- the unlock kit: what a controller's phone needs to open a waiting machine by itself (docs/design/unlock-kit.md) ----
+# The owner, 13 Dec 2026: the one machine at home, also the control node, waited at boot and neither the page nor Kiwi
+# could send its LUKS password ("android can do ssh too you know"). A controller's phone keeps an SSH key of its own
+# in the boot systems, and a kit: where each machine waits, the key its boot system shows, its LUKS password.
+CONTROLLER_KEYS = "secrets/unlock_controllers.json"                 # {controller: "ssh-ed25519 AAAA…"}, in the secret store
+CONTROLLER_KEYS_IN = "secrets/unlock_controllers.installed.json"    # {machine: [key prints its boot system has]}
+_SSH_PUBLIC = re.compile(r"^ssh-ed25519 [A-Za-z0-9+/]{60,80}={0,2}$")
+
+
+def _json_at(fleet, rel):
+    try:
+        got = json.loads(util.read_text(fleet.resolve_path(rel)))
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def controller_keys(fleet):
+    """{controller: its SSH public key for the boot systems}."""
+    return {str(k): str(v) for k, v in _json_at(fleet, CONTROLLER_KEYS).items() if _SSH_PUBLIC.match(str(v))}
+
+
+def set_controller_key(fleet, name, public):
+    """A controller's SSH key for the boot systems (None: it goes). True when something changed. Only an Ed25519
+    public key, as OpenSSH writes it: the line goes into authorized_keys files."""
+    keys = controller_keys(fleet)
+    if public is not None:
+        one = str(public).strip()
+        public = " ".join(one.split()[:2])              # (its comment is not kept)
+        if "\n" in one or "\r" in one or not _SSH_PUBLIC.match(public):
+            raise KiwiError("not an Ed25519 SSH public key (ssh-ed25519 AAAA…)")
+    if keys.get(name) == public or (public is None and name not in keys):
+        return False
+    if public is None:
+        del keys[name]
+    else:
+        keys[name] = public
+    util.write_text(fleet.resolve_path(CONTROLLER_KEYS), json.dumps(keys, indent=1, sort_keys=True) + "\n", 0o600)
+    return True
+
+
+def key_print(public):
+    return hashlib.sha256(" ".join(str(public).split()[:2]).encode()).hexdigest()[:16]
+
+
+def controller_line(public):
+    """A controller's line in a Debian boot system: the command `unlock` and nothing else, never a forwarding."""
+    return ('no-agent-forwarding,no-X11-forwarding,no-pty,no-port-forwarding,'
+            'command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo %s; sleep 900;; esac" %s'
+            % (_CONNECTED, " ".join(str(public).split()[:2])))
+
+
+def password_over_ssh(host):
+    """Does this machine's boot system take its LUKS password over SSH, and is one on record? (Debian and Armbian
+    with unlock.ssh: also one with Tang servers, for when none of them answers.)"""
+    return debian_like(host) and bool(host.cfg["unlock"].get("ssh")) and bool(luks.current_key(host))
+
+
+def _boot_key_of(host):
+    """The SSH host key its boot system showed at its last apply ("ssh-ed25519 AAAA…"), or ""."""
+    path = _known_hosts(host)
+    lines = util.read_text(path).splitlines() if os.path.isfile(path) else []
+    for address in remote.addresses(host):
+        name = "[%s]:%d " % (address, ssh_port(host))
+        for ln in lines:
+            if ln.startswith(name):
+                return " ".join(ln[len(name):].split()[:2])
+    return ""
+
+
+def kit(fleet, controller):
+    """{made, sum, machines: [{name, addresses, port, host_key, password, ready}]} for one controller: the machines whose
+    boot system takes the LUKS password over SSH. `ready`: that controller's SSH key is in the machine's boot system.
+    `sum` changes when anything in it does (not the time)."""
+    mine = controller_keys(fleet).get(controller) or ""
+    installed = _json_at(fleet, CONTROLLER_KEYS_IN)
+    machines = []
+    for h in fleet.hosts.values():
+        try:
+            if not password_over_ssh(h):
+                continue
+        except (KiwiError, KeyError, TypeError):        # (a machine the fleet file gets wrong: not in the kit)
+            continue
+        machines.append({"name": h.name, "addresses": remote.addresses(h), "port": ssh_port(h), "host_key": _boot_key_of(h),
+                         "password": luks.current_key(h),
+                         "ready": bool(mine) and key_print(mine) in (installed.get(h.name) or [])})
+    machines.sort(key=lambda m: m["name"])
+    total = hashlib.sha256(json.dumps([machines, mine], sort_keys=True).encode()).hexdigest()[:32]
+    return {"made": int(time.time()), "sum": total, "machines": machines}
+
+
 def dropbear_conf(host):
     # no forwarded ring: nothing here needs forwarding at all
     return 'DROPBEAR_OPTIONS="-p %d -s -j%s -T 3 -I 600"' % (ssh_port(host), "" if _forwarded_rings(host) else " -k")
@@ -925,6 +1016,13 @@ def _initramfs_ssh(host, tgt, servers=None):
         name = "[%s]:%d" % (address, ssh_port(host))
         lines = [ln for ln in lines if not ln.startswith(name + " ")] + ["%s %s" % (name, key)]
     util.write_bytes(path, ("\n".join(lines) + "\n").encode(), 0o600)
+    # which controllers' keys its boot system has now: the kit says `ready` by it
+    if debian_like(host):
+        got = _json_at(host.fleet, CONTROLLER_KEYS_IN)
+        now = sorted(key_print(k) for k in controller_keys(host.fleet).values())
+        if got.get(host.name) != now:
+            got[host.name] = now
+            util.write_text(host.fleet.resolve_path(CONTROLLER_KEYS_IN), json.dumps(got, indent=1, sort_keys=True) + "\n", 0o600)
 
 
 def _coreos_key(host, tgt, servers):
@@ -1596,4 +1694,6 @@ def authorized_lines(host, servers=None):
     lines = [authorized_line(host)]
     for opener, _ring, via, _port in (openers(host, servers) if servers else []):
         lines.append(opener_line(host, opener, via))
+    if debian_like(host):           # each controller phone's own key: the command `unlock` only (the unlock kit)
+        lines += [controller_line(k) for _n, k in sorted(controller_keys(host.fleet).items())]
     return lines

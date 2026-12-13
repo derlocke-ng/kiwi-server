@@ -59,6 +59,7 @@ ACTIONS = {
     "start-new": ("backups", True),     # a rebuilt machine whose backups wait: a new history instead
     "prune": ("prune", True),           # old snapshots off a backup machine, by its keep_* settings
     "self-update": ("apply", True),     # this node alone to the newest release, before the network's update (selfupdate.py)
+    "boot-keys": ("unlock", False),     # the boot systems' SSH keys, after a controller phone's key came or went (unlock kit)
     "doctor": ("doctor", False),        # are this node's own tools here (install media, checks)
     "adopt": ("adopt", True),           # a waiting starter, taken in (take_in)
     "adopt-debian": ("adopt", True),    # a machine that runs Debian already, with its login's password once (adopt_debian)
@@ -1812,6 +1813,10 @@ class Control:
         self._tokens = {t: v for t, v in self._tokens.items() if v[0] != name}
         self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Recovery: "
                          "A controller was lost or stolen)" % name)
+        try:                            # its SSH key leaves every boot system too (the unlock kit)
+            self.set_unlock_key(name, None, user=user)
+        except (KiwiError, OSError, ValueError) as e:
+            util.warn("control: the unlock key of %s was not removed: %s" % (name, e))
 
     def challenge(self, name):
         """A token only that controller can read: encrypted to its key. None when there is no
@@ -2003,6 +2008,8 @@ class Control:
             # restarted where its system waits for it and back with its disk open and its rings answering before
             # the next; the first that is not well stops it (careful.py)
             return list(self.kiwi) + ["apply", self.fleet_path, "--update", "--careful", "--reboot"] + names
+        if action == "boot-keys":
+            return list(self.kiwi) + ["unlock", self.fleet_path, "--boot-keys"]
         if action == "self-update":         # this node's machine alone, to the newest release: the network's update follows
             return list(self.kiwi) + ["apply", self.fleet_path, "--update"] + list(hosts)
         if action == "backup":              # the network's own copy: where the fleet file says, else every machine that is set up
@@ -2905,6 +2912,53 @@ class Control:
         except ValueError:
             lines = [x for x in (r.stderr or "").strip().splitlines() if x.strip()]
             raise KiwiError((lines[-1] if lines else "no answer").replace("error: ", "")[:300])
+
+    # ---- the unlock kit (docs/design/unlock-kit.md): what a controller's phone needs to open a waiting machine itself ----
+    def _kit(self, name):
+        from . import config, unlock
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        if name not in dict(self.controllers()):
+            raise KiwiError("no such controller: %s" % name)
+        return unlock.kit(config.Fleet.load(self.fleet_path), name)
+
+    def unlock_kit(self, name, address=""):
+        """The kit for this controller as an age file only its key opens (store.encrypt_to, as its login challenge),
+        and the kit's sum. Each fetch is in the audit log, with the machines it holds and not what it holds of them."""
+        kit = self._kit(name)
+        blob = storemod.encrypt_to(dict(self.controllers())[name], json.dumps(kit).encode())
+        self.audit(name, "unlock kit fetched", hosts=[m["name"] for m in kit["machines"]], **({"address": address} if address else {}))
+        return blob, kit["sum"]
+
+    def unlock_kit_state(self, name):
+        """{sum, key, ready, waits}: whether the kit changed, whether this controller has given its SSH key, and the
+        machines whose boot system has it / still waits for it. Nothing secret."""
+        from . import config, unlock
+        kit = self._kit(name)
+        return {"sum": kit["sum"], "key": name in unlock.controller_keys(config.Fleet.load(self.fleet_path)),
+                "ready": [m["name"] for m in kit["machines"] if m["ready"]],
+                "waits": [m["name"] for m in kit["machines"] if not m["ready"]]}
+
+    def set_unlock_key(self, name, public, user=None):
+        """A controller's SSH key for the boot systems (None: it goes), kept in the secret store; the boot systems get
+        it by a job of this node at once (no apply, nothing restarts). The job's id, or "" when nothing changed."""
+        from . import config, unlock
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        if public is not None and name not in dict(self.controllers()):
+            raise KiwiError("no such controller: %s" % name)
+        with self.lock:
+            changed = unlock.set_controller_key(config.Fleet.load(self.fleet_path), name, public)
+            if changed:
+                self.store.sync()
+        if not changed:
+            return ""
+        self.audit(user or name, "unlock key of the controller %s %s" % (name, "removed" if public is None else "set"))
+        try:
+            return self.start("boot-keys", user="control")
+        except KiwiError as e:          # (said; the next apply of each machine writes them too)
+            util.warn("control: the boot systems' SSH keys were not written at once: %s" % e)
+            return ""
 
     def unlock_picture(self):
         """Who opens whom (unlock.picture), as `kiwi-server unlock FLEET --porcelain` gives it."""

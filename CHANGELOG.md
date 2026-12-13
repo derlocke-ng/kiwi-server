@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The unlock kit, the control node's side** (the owner, 13 Dec 2026: the one machine at home, also the control node,
+  waited at boot and neither the page nor Kiwi could open it; docs/design/unlock-kit.md): a controller gives its own
+  SSH key for the boot systems (`POST /api/unlock/key`; the command `unlock` only, written there at once by the new
+  job `boot-keys`, removed with the controller) and fetches its kit (`GET /api/unlock/kit`: an age file only its key
+  opens, with each such machine's addresses, boot key and LUKS password; `GET /api/unlock` says its `sum` and which
+  machines are `ready`). With it Kiwi can send a waiting machine its LUKS password itself. `kiwi-server unlock
+  NETWORK --boot-keys` writes the boot systems' keys from a terminal.
 - **Unlock, first part** (the research of 13 Dec 2026, notes/research-2026-12-13/1-unlock.md):
   - *Reboot* and *Power off* ask with one text on every surface, true for the machine and without a command: a disk
     that then waits for its LUKS password is said (the page said "back by itself" for every machine), and for the

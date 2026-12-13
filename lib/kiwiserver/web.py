@@ -7258,9 +7258,43 @@ def make_app(control: Control):
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
         try:
-            return {"machines": control.unlock_picture()}
+            out = {"machines": control.unlock_picture()}
+            who = bearer(request)
+            if who:                     # a controller: how its unlock kit stands (docs/design/unlock-kit.md)
+                out["kit"] = control.unlock_kit_state(who)
+            return out
         except (KiwiError, OSError) as e:
             return JSONResponse({"error": str(e)}, status_code=409)
+
+    @app.get("/api/unlock/kit")
+    def api_unlock_kit(request: Request):
+        """The unlock kit for the controller that asks: {kit: an age file for its key, base64; sum}. Inside, as JSON:
+        {made, sum, machines: [{name, addresses, port, host_key, password, ready}]}: what its phone needs to send a
+        waiting machine its LUKS password over SSH when this control node is the one that waits
+        (docs/design/unlock-kit.md). A controller's token only; every fetch is in the audit log."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        try:
+            blob, total = control.unlock_kit(who, address(request))
+        except (KiwiError, OSError) as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        return JSONResponse({"kit": base64.b64encode(blob).decode(), "sum": total}, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/unlock/key")
+    async def api_unlock_key(request: Request):
+        """{public: "ssh-ed25519 AAAA…"}: the asking controller's own SSH key for the boot systems (the command `unlock`
+        only). {job}: this node writes it into the boot systems at once; `GET /api/unlock` says `ready` per machine.
+        {public: null} takes it away."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        try:
+            jid = control.set_unlock_key(who, (body or {}).get("public"))
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {"job": jid}
 
     @app.get("/activity")
     def activity(request: Request):

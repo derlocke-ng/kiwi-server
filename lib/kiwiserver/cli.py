@@ -8654,6 +8654,24 @@ def cmd_firmware(args):
 def cmd_unlock(args):
     """A machine waiting at boot for a ring it cannot reach by itself: forward the ring in."""
     fleet, roles, ms = load(args)
+    if getattr(args, "boot_keys", False):
+        # the boot systems' SSH keys as the network has them now (a controller phone's key came or went:
+        # docs/design/unlock-kit.md): written and the boot system rebuilt, nothing else of the machine touched
+        servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
+        todo = [h for h in (fleet.select([args.host]) if args.host else fleet.hosts.values())
+                if unlock.debian_like(h) and h.cfg["unlock"].get("ssh") and unlock._way(h) != "not encrypted"]
+        failed = []
+        for h in todo:
+            try:
+                unlock._initramfs_ssh(h, remote.reach(h), servers)
+                util.say("%s: its boot system has the SSH keys of now" % h.name)
+            except KiwiError as e:
+                failed.append(h.name)
+                util.warn("%s: its boot system's SSH keys were not written: %s" % (h.name, str(e).splitlines()[-1][:160]))
+        store.Store.for_fleet(fleet.path).sync()
+        if failed:
+            raise KiwiError("failed: %s" % ", ".join(failed))
+        return
     if not args.host:                   # who opens whom (docs/design/unlock.md)
         rows = unlock.picture(fleet, roles, ms)
         if args.porcelain:
@@ -9679,6 +9697,9 @@ def build_parser():
                         "(the runbook types its LUKS password)")
     s.add_argument("--ring", metavar="NAME", help="which Tang server, when unlock.via forwards more than one")
     s.add_argument("--manual", action="store_true", help="remote unlock: type its LUKS password instead of forwarding a Tang server")
+    s.add_argument("--boot-keys", action="store_true",
+                   help="write the boot systems' SSH keys as the network has them now (every machine that takes its LUKS "
+                        "password over SSH, or the one named): after a controller phone's key came or went")
     s.add_argument("--address", metavar="ADDR", help="where the machine answers, instead of the network's addresses for it")
     s.add_argument("--port", type=int, metavar="N", help="the initramfs's SSH port, where something forwards it elsewhere")
     s.add_argument("--timeout", type=int, default=300, metavar="SECONDS", help="how long to wait for its initramfs (default %(default)s)")

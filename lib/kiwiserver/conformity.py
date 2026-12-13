@@ -29,7 +29,7 @@ def _names(xs, most=3):
     return ", ".join(xs[:most]) + (" +%d" % (len(xs) - most) if len(xs) > most else "")
 
 
-def checks(facts, hosts, fleet, pq=None, audit=None):
+def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
     """The measures, checked. `facts`: compliance.gather(); `hosts`: its resolved machines {name: host};
     `pq`: whether the secret store has hybrid keys (None: unknown); `audit`: auditchain.verify() of the control node's
     audit log (None: not on this machine)."""
@@ -96,9 +96,11 @@ def checks(facts, hosts, fleet, pq=None, audit=None):
     add("2fa", "Second factor", "ok" if acc and acc.get("second_factor") else "open",
         "For the accounts" if acc and acc.get("second_factor") else "Not required" if acc else "No accounts app",
         [("NIS2", "§30 (10)"), ("DSGVO", "Art. 32")], "accounts.second_factor: a passkey or TOTP for every login.", "/accounts")
-    add("people", "Logins by person", "open", "The control page has one password",
+    add("people", "Logins by person", ("ok" if acc and acc.get("second_factor") else "partly") if people else "open",
+        "Admins by their account" if people else "The control page has one password",
         [("NIS2", "§30 (10)"), ("GoBD", "Rz. 111")],
-        "Planned: each person logs in with their account and a second factor; the audit log names them.")
+        "Accounts, Single sign-on, Control page (admins): each admin logs in with their account, the audit log names them.",
+        "/accounts")
     days = privacy.days(fleet.defaults, "audit_days")
     kept = "%d days" % days if days else "for good"
     if audit is None:

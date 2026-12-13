@@ -3221,7 +3221,8 @@ class AccountsDialog(Area):
     # the services the network's accounts can sign people in to (kiwi-server accounts connect); shown by their
     # module's title, these words only where the module's spec is not known
     CONNECTABLE = (("git", "Forgejo (git)"), ("cloud", "Nextcloud (files)"), ("paperless", "Paperless (documents)"),
-                   ("vault", "Vaultwarden (passwords)"), ("immich", "Immich (photos)"), ("control", "Game page (play)"))
+                   ("vault", "Vaultwarden (passwords)"), ("immich", "Immich (photos)"), ("control", "Game page (play)"),
+                   ("control-page", "Control page (admins)"))
 
     def __init__(self, win):
         super().__init__(title="Accounts", content_width=660, content_height=720)
@@ -3290,9 +3291,10 @@ class AccountsDialog(Area):
                                                                  "invites": ji or []},
                 "error": "The accounts could not be asked: %s" % (perr or "no answer") if people is None and has else "",
                 "id_host": uimod.accounts_host(hosts), "play": bool(self.play_group),
-                "connectable": [{"host": h["name"], "module": m, "label": label if m == "control" else titles.get(m) or label,
+                "connectable": [{"host": h["name"], "module": m, "label": label if m in ("control", "control-page") else titles.get(m) or label,
                                  "connected": os.path.isfile(os.path.join(secrets_dir, "%s-%s.json" % (h["name"], m)))}
-                                for h in hosts for m, label in self.CONNECTABLE if m in (h.get("modules") or [])]}
+                                for h in hosts for m, label in self.CONNECTABLE
+                                if uimod.SSO_MODULE.get(m, m) in (h.get("modules") or [])]}
         place = uimod.accounts(view)
         # (docs/design/look.md: New account, an invite code and erasing someone are pages of their own, pushed with Back)
         self.handlers = {

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Admins log in with their own account** (docs/design/compliance.md, proposal 2; NIS2 §30 (10), GoBD Rz. 111): under
+  Accounts, Single sign-on, *Control page (admins)* gives the control page a client of its own at the network's
+  accounts, for the group admins only. The login page then offers *Log in with your account*: the accounts ask for
+  the password and the second factor, and the audit log names the person (account:anna). The page's password stays
+  and still opens the secret store after a restart. Compliance's *Logins by person* checks it.
+
 ## 2.345.0 — Compliance at a glance, jobs that say why, Update for one machine
 
 - **A failed update says why, and what is left** (kiwi2, 13 Dec 2026): an apply's or an update's job shows each machine

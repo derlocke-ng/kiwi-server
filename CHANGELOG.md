@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **A move or switch on the control node no longer leaves the fleet file on its disk in plain text** (found 13 Dec
+  2026): `move` and `switch` wrote the fleet file beside its link into RAM and put it in the link's place, so the
+  network's file rested unencrypted on the control node's disk until someone noticed. It is written through the link
+  now, as every other change; the pins of a moved part likewise, and never into a closed store. kiwi2's control node
+  was checked: its fleet file is still the link.
+
 ## 2.357.0 — a phone shows when it is on the VPN; the window waits for Tang servers
 
 - **A machine waits within its window for Tang servers that restart in the same window** (backlog 75, the owner's yes

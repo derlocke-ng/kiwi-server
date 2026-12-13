@@ -529,7 +529,7 @@ ks_firewall_lan() { # the table kiwi_lan, kept across reboots by kiwi-lan.servic
         ks_warn "the rules for the groups of the home network do not load: left as they were"
         return 0
     fi
-    mv "$f.new" "$f"
+    ks_replace "$f.new" "$f"         # (on the disk before it counts: a power cut left the home's group rules empty)
     "$nft" -f "$f"
     ks_say "the groups of the home network: ${#KS_STACK_LAN_RULES[@]} kept on this machine (nftables kiwi_lan)"
     ks_unit kiwi-lan.service <<UNIT
@@ -686,7 +686,7 @@ ks_stack_host_prep() {
             KS_STACK_FROM_THE_START=1
         fi
         printf '%s\n' '# kiwi-server stack: podman'"'"'s own DNS off port 53, so the dns module may publish it' \
-            '[network]' 'dns_bind_port = 5533' > /etc/containers/containers.conf.d/50-kiwi-dns.conf
+            '[network]' 'dns_bind_port = 5533' | ks_write /etc/containers/containers.conf.d/50-kiwi-dns.conf 0644
     fi
     # systemd-networkd (Armbian, some Debian) removes routes and routing rules it did not
     # make whenever it sets a card up anew: the stack's route to the mesh and the gateway's
@@ -718,11 +718,11 @@ ks_stack_host_prep() {
         install -d -m 0755 /etc/systemd/resolved.conf.d
         {
             echo '[Resolve]'
-            (( KS_STACK_NO_RESOLVED_STUB )) && echo 'DNSStubListener=no'
+            if (( KS_STACK_NO_RESOLVED_STUB )); then echo 'DNSStubListener=no'; fi
             # not the Pi-hole here: set for good, the machine had nobody to ask at boot until the
             # stack was up (kiwi-stack sets it in /run while the stack runs)
-            (( KS_STACK_NO_RESOLVED_STUB )) || echo '# nothing set for good: see /run/systemd/resolved.conf.d'
-        } > /etc/systemd/resolved.conf.d/90-kiwi-stack.conf
+            if (( ! KS_STACK_NO_RESOLVED_STUB )); then echo '# nothing set for good: see /run/systemd/resolved.conf.d'; fi
+        } | ks_write /etc/systemd/resolved.conf.d/90-kiwi-stack.conf 0644
         (( KS_STACK_NO_RESOLVED_STUB )) && ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
         systemctl restart systemd-resolved
     fi
@@ -1682,10 +1682,11 @@ ks_time_servers() { # KS_STACK_NTP: the time servers this machine asks first (it
         fi
         old=$(sed -n "/^$begin/,/^$end/p" "$f")
         if [[ $old != "$lines" ]]; then
-            sed -i "/^$begin/,/^$end/d" "$f"
-            if [[ -n $lines ]]; then
-                printf '%s\n' "$lines" | cat - "$f" > "$f.kiwi" && cat "$f.kiwi" > "$f" && rm -f "$f.kiwi"
-            fi
+            # the new file whole beside it, then in its place on the disk: written into the file itself, a power
+            # cut in the middle left chrony.conf empty (the research of 13 Dec 2026)
+            { if [[ -n $lines ]]; then printf '%s\n' "$lines"; fi; sed "/^$begin/,/^$end/d" "$f"; } > "$f.kiwi"
+            chmod --reference="$f" "$f.kiwi" 2>/dev/null || chmod 0644 "$f.kiwi"
+            ks_replace "$f.kiwi" "$f"
             systemctl restart chronyd.service 2>/dev/null || true
             changed=chrony
         fi

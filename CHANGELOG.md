@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **kiwi-stack 0.9.55 and 0.9.56**: `kiwi-stack address` works again (broken since 0.9.9), and the home's group
+  rules, podman's DNS port, systemd-resolved's drop-in and `chrony.conf` are written so that a power cut leaves the old
+  file or the new one, never an empty one.
 - **One judge of a backup's age** (the research of 13 Dec 2026): a machine whose last backup is three days old is
   "bad" on the machine too, as Home and its tile said (the machine said so after seven); one pair of thresholds in
   `facts` for every place.

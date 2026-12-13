@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.352.1 — fixes from a review
 
 - **kiwi-modules 0.172.0 and kiwi-stack 0.9.58** (the review of 13 Dec 2026): the Tang gate gathers its addresses
   before it flushes; a postponed update is tried again every 6 hours until it goes through, and an update that went

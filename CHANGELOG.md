@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.351.0 — buttons for what had none
 
 - **Server snapshot** in a rented machine's ⋮ (the page, Kiwi Server): a copy of its disk at its hosting provider,
   taken while it runs (`vps snapshot`; the research of 13 Dec 2026). Going back to one and the rescue system stay in

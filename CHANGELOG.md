@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The unlock kit says which boot systems Kiwi can talk to**: an apply records the dropbear version of each Debian
+  or Armbian boot system, and the kit says per machine `dropbear` and `pq` (a hybrid post-quantum key exchange:
+  sntrup761x25519 since 2022.83, mlkem768x25519 since 2025.88; Kiwi's SSH takes no other). `GET /api/unlock` lists
+  the boot systems without one in `kit.no_pq`.
+- **A machine's LUKS password on asking** (the research of 13 Dec 2026: no surface showed it, the one thing that
+  opens its disk at its screen when nothing else can): its overview has *LUKS password*, *Show*, on the page, in Kiwi
+  and in Kiwi Server; the page and Kiwi ask the control node, which writes each time into the audit log.
 - **The unlock kit, the control node's side** (the owner, 13 Dec 2026: the one machine at home, also the control node,
   waited at boot and neither the page nor Kiwi could open it; docs/design/unlock-kit.md): a controller gives its own
   SSH key for the boot systems (`POST /api/unlock/key`; the command `unlock` only, written there at once by the new

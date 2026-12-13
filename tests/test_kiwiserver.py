@@ -17375,8 +17375,18 @@ class TestWeb(WebBase):
             with mock.patch.object(self.c, "desk_password", lambda n: "pw-of-" + n):
                 code, out, h = call("/api/hosts/a/luks-password")
             self.assertEqual((code, out["place"], out["shown_once"][0]["code"], {k.lower(): v for k, v in h.items()}.get("cache-control")), (200, None, "pw-of-a", "no-store"))
-            with mock.patch.object(self.c, "desk_password", lambda n: None):
+            with mock.patch.object(self.c, "desk_password", lambda n: None), mock.patch.object(self.c, "machine_password", lambda n: None):
                 self.assertEqual(call("/api/hosts/a/luks-password")[0], 404)
+            # a machine's, as a person's computer's (the research of 13 Dec 2026: no surface showed it), logged
+            with mock.patch.object(self.c, "desk_password", lambda n: None), \
+                    mock.patch.object(self.c, "machine_password", lambda n: "disk-of-" + n):
+                code, out, h = call("/api/hosts/a/luks-password")
+            self.assertEqual((code, out["shown_once"][0]["code"], out["here"]), (200, "disk-of-a", "/hosts/a"))
+            self.assertEqual(out["shown_once"][0]["text"], __import__("kiwiserver.ui", fromlist=["ui"]).MACHINE_LUKS_INFO)
+            line = self.c.audit_tail(1)[0]
+            self.assertEqual((line["what"], line["hosts"]), ("LUKS password shown", ["a"]))
+            self.assertNotIn("disk-of-a", json.dumps(self.c.audit_tail(5)))
+            self.assertEqual(call("/api/hosts/a;b/luks-password")[0], 404)
             # and the page's form, with the token instead of a session
             with mock.patch.object(self.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes, user)) or ["quiet"]):
                 code, _out, h = call("/hosts/a/quiet", form={"key": "disk-plain"})

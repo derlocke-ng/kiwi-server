@@ -3024,7 +3024,7 @@ def make_app(control: Control):
                         "places": (h.get("places") or []) if two else [],     # two masters: its address on each
                         "phase": h.get("phase") or "", "provider": h.get("provider") or "", "address": h.get("address") or "",
                         "here": bool(h.get("here")), "wol": bool(h.get("wol")),
-                        "opens": h.get("opens") or "", "unlock_ssh": bool(h.get("unlock_ssh")),
+                        "opens": h.get("opens") or "", "unlock_ssh": bool(h.get("unlock_ssh")), "luks_kept": bool(h.get("luks_kept")),
                         "locked": bool((s or {}).get("locked")), "stage": (s or {}).get("stage") or "",
                         "waiting": h["name"] in waits,
                         "keep_ready": h.get("keep_ready") or {}, "applied": h.get("applied") or 0,
@@ -4941,6 +4941,13 @@ def make_app(control: Control):
                         pass
             if any(x["name"] == name for x in net["machines"]):
                 place = uimod.machine_place(net, name, tab)
+                if tab == "overview" and request.query_params.get("show") == "luks" and not net["locked"]:
+                    # Show of its LUKS password: in its group now, once, and in the audit log
+                    pw = control.machine_password(name)
+                    if pw:
+                        control.audit(user(request), "LUKS password shown", hosts=[name], address=address(request))
+                        place = dict(place, parts=[dict(p, rows=[uimod.row(pw, "Each time is in the audit log", copy=True, lines=0)])
+                                                   if p.get("kind") == "group" and p.get("secret") else p for p in place["parts"]])
                 to = {"overview": "/hosts/%s" % name, "settings": "/hosts/%s/settings" % name}
                 marks = {k: lambda _p, k=k: markupsafe.Markup("<!--kiwi:%s-->" % k) for k in ("details", "extras")}
                 marks["next-step"] = lambda p: slot_group(p, "<!--kiwi:next-step-->")
@@ -6328,19 +6335,24 @@ def make_app(control: Control):
 
     @app.get("/api/hosts/{name}/luks-password")
     def luks_password_api(request: Request, name: str):
-        """A person's computer's LUKS password, for a controller to show once (its Show of the LUKS password)."""
-        who = user(request)
+        """A machine's or a person's computer's LUKS password, for a controller to show once (its Show of the LUKS
+        password). Each time is in the audit log."""
+        who = user(request) or bearer(request)
         if not who:
             return JSONResponse({"error": "log in first"}, status_code=401)
+        if not HOST.fullmatch(name or ""):
+            return JSONResponse({"error": "no such machine"}, status_code=404)
         try:
-            pw = control.desk_password(name)
+            desk = control.desk_password(name)
+            pw = desk or control.machine_password(name)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=503)
         if not pw:
             return JSONResponse({"error": "%s has no LUKS password kept here" % name}, status_code=404)
         control.audit(who, "LUKS password shown", hosts=[name], address=address(request))
-        return JSONResponse({"place": None, "said": "", "here": "/machines/%s" % name, "acts": {},
-                             "shown_once": [{"title": "%s: LUKS password" % name, "text": uimod.DESK_LUKS_INFO, "code": pw}]},
+        return JSONResponse({"place": None, "said": "", "here": ("/desktops/%s" if desk else "/hosts/%s") % name, "acts": {},
+                             "shown_once": [{"title": "%s: LUKS password" % name,
+                                             "text": uimod.DESK_LUKS_INFO if desk else uimod.MACHINE_LUKS_INFO, "code": pw}]},
                             headers={"Cache-Control": "no-store"})
 
     @app.get("/accounts/new")
@@ -7352,7 +7364,8 @@ def make_app(control: Control):
         for m in ms:
             if not m.get("role"):
                 continue                    # a look at a machine the fleet file no longer names
-            listed = {k: m.get(k) for k in ("role", "standby_of", "hostname", "modules", "phase", "site", "vpn_ip", "applied", "wol", "engine")}
+            listed = {k: m.get(k) for k in ("role", "standby_of", "hostname", "modules", "phase", "site", "vpn_ip", "applied", "wol", "engine",
+                                            "luks_kept")}
             listed["netboot"] = reinstalls.get(m["name"])
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
             x["firmware"], x["page"], x["waiting"] = m.get("firmware"), m, bool(m.get("waiting"))
@@ -7421,6 +7434,8 @@ def make_app(control: Control):
                 ask = {"reboot": power_ask(dict(m, name=host), "restart"), "poweroff": power_ask(dict(m, name=host), "off"),
                        "apply": "Apply %s again? Apps that changed restart for a moment." % host}.get(key)
                 return dict(run(key), confirm=ask) if ask else run(key)
+            if verb == "luks" and HOST.fullmatch(rest or ""):      # a machine's LUKS password: shown on its page, logged
+                return {"href": "/hosts/%s?show=luks" % rest}
             if verb == "accounts":          # Accounts' pages of their own: New account, an invite code, erase someone
                 return {"href": {"new": "/accounts/new", "invite": "/accounts/invite", "invite-xmpp": "/accounts/invite?xmpp=1",
                                  "erase": "/accounts/erase-deleted"}.get(rest, "/accounts")}

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Server snapshots…** in a rented machine's ⋮ (the page and Kiwi Server): its snapshots at its provider, Take, Go
+  back… (asked first: what it wrote since is gone), and its provider's rescue system on and off, its root password on
+  asking, in the audit log. It replaces the menu's one-click Server snapshot (Take is on the page).
+
 ## 2.352.1 — fixes from a review
 
 - **kiwi-modules 0.172.0 and kiwi-stack 0.9.58** (the review of 13 Dec 2026): the Tang gate gathers its addresses

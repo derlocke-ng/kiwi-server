@@ -1621,6 +1621,86 @@ class SnapshotsDialog(Adw.Dialog):
         dlg.present(self)
 
 
+class ServerDialog(Adw.Dialog):
+    """A rented machine at its provider, as the control page's Server snapshots: take one, go back to one (asked first),
+    and its provider's rescue system on and off."""
+
+    def __init__(self, win, host):
+        super().__init__(title="Server snapshots of %s" % host, content_width=620, content_height=560)
+        self.win, self.host = win, host
+        self.page = Adw.PreferencesPage()
+        self.status = Adw.StatusPage(title="Asking its provider…", child=Adw.Spinner())
+        self.stack = Gtk.Stack()
+        self.stack.add_named(self.status, "wait")
+        self.stack.add_named(self.page, "list")
+        tb = Adw.ToolbarView(content=self.stack)
+        tb.add_top_bar(Adw.HeaderBar())
+        self.set_child(tb)
+        threading.Thread(target=self.load, daemon=True).start()
+
+    def load(self):
+        rc, out, err = run_cli(self.win.cli, ["vps", "snapshots", self.win.doc.path, self.host, "--porcelain"], timeout=60)
+        try:
+            rows = json.loads(out) if rc == 0 else None
+        except ValueError:
+            rows = None
+        GLib.idle_add(self.show_list, rows, err.strip())
+
+    def show_list(self, rows, err):
+        if rows is None:
+            self.status.set_title("No answer")
+            self.status.set_description(err.splitlines()[-1] if err else "")
+            self.status.set_child(None)
+            return False
+        g = Adw.PreferencesGroup()
+        new = plain_row("New server snapshot", "A copy of its disk now, while it runs")
+        b = Gtk.Button(label="Take", valign=Gtk.Align.CENTER, css_classes=["flat"])
+        b.connect("clicked", lambda *_: (self.close(), self.win.spawn(["vps", "snapshot", self.win.doc.path, self.host],
+                                                                      "Taking a server snapshot of %s…" % self.host)))
+        new.add_suffix(b)
+        g.add(new)
+        for s in reversed([x for x in rows if isinstance(x, dict)]):
+            row = plain_row(str(s.get("name") or ""), local_time(s.get("creationTime") or "") + (
+                " · %s" % s["description"] if s.get("description") else ""))
+            b = Gtk.Button(label="Go back…", valign=Gtk.Align.CENTER, css_classes=["flat"])
+            b.connect("clicked", self.ask_back, str(s.get("name") or ""))
+            row.add_suffix(b)
+            g.add(row)
+        self.page.add(g)
+        r = Adw.PreferencesGroup(title="Rescue system")
+        for label, sub, what in (("Start…", "Its provider's system instead of its own, for a machine that no longer starts", "on"),
+                                 ("Leave", "Back into its own system", "off")):
+            row = plain_row(label.rstrip("…"), sub)
+            b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["flat"])
+            b.connect("clicked", self.ask_rescue, what)
+            row.add_suffix(b)
+            r.add(row)
+        self.page.add(r)
+        self.stack.set_visible_child_name("list")
+        return False
+
+    def ask_back(self, _b, name):
+        dlg = Adw.AlertDialog(heading="Put %s back to %s?" % (self.host, name), body="What it wrote since is gone.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Go back")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: r == "go" and (self.close(), self.win.spawn(
+            ["vps", "revert", self.win.doc.path, self.host, "--name", name, "--yes"], "Putting %s back to %s…" % (self.host, name))))
+        dlg.present(self)
+
+    def ask_rescue(self, _b, what):
+        dlg = Adw.AlertDialog(heading="Restart %s into %s?" % (self.host, "the rescue system" if what == "on" else "its own system"),
+                              body="Its services are away until it is off again." if what == "on" else "")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Restart")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: r == "go" and (self.close(), self.win.spawn(
+            ["vps", "rescue", self.win.doc.path, self.host, "--name", what, "--yes"], "Rescue system %s for %s…" % (what, self.host))))
+        dlg.present(self)
+
+
 def long_row(title, subtitle="", **kw):
     """A row whose text is shown whole, over as many lines as it takes: `<` and `&` are just
     characters (use_markup is set before the text, which the constructor does not promise)."""
@@ -12150,8 +12230,7 @@ class Window(Adw.ApplicationWindow):
                 if self.value_of(name, "role", "bare") == "node" else False,
                 "apply": lambda: self.confirm_apply(name),
                 "vps-restart": (lambda: self.vps_restart_ask(name)) if (self.status.get(name) or {}).get("provider") else False,
-                "vps-snapshot": (lambda: self.spawn(["vps", "snapshot", self.doc.path, name], "Taking a server snapshot of %s…" % name))
-                if (self.status.get(name) or {}).get("provider") else False,
+                "vps-server": (lambda: ServerDialog(self, name).present(self)) if (self.status.get(name) or {}).get("provider") else False,
                 "rebuild": lambda: RebuildDialog(self, name).present(self),
                 "remove": self.remove_host_dialog}
         reinstall = uimod.netboot_entry(self.ui_machine(name))

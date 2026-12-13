@@ -51,7 +51,7 @@ class AreasTest(unittest.TestCase):
         for key, name, line, picture in areas.ADD:
             self.assertTrue(name[0].isupper() and line and not line.endswith("."), key)
             self.assertIn(picture, areas.ICONS, key)
-        self.assertEqual([k for k, *_ in areas.MACHINE_MENU], ["reboot", "poweroff", "vps-restart", "apply", "mtu", "vps-snapshot", "netboot", "rebuild",
+        self.assertEqual([k for k, *_ in areas.MACHINE_MENU], ["reboot", "poweroff", "vps-restart", "apply", "mtu", "vps-server", "netboot", "rebuild",
                                                            "remove"])
         self.assertEqual(areas.MACHINE_MENU[-1][:2], ("remove", "Remove…"))        # (what destroys: last, a section of its own)
         self.assertIn("plus", areas.ICONS)

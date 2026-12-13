@@ -554,7 +554,7 @@ def machine_place(net, name, tab="overview"):
              "menu": [dict({"label": label, "line": line, "do": "machine:%s:%s" % (key, name), "section": sec},
                            **(netboot_entry(m) if key == "netboot" else {}))
                       for key, label, line, sec in areas.MACHINE_MENU
-                      if (key != "mtu" or m["role"] == "node") and (key not in ("vps-restart", "vps-snapshot") or m.get("provider"))],
+                      if (key != "mtu" or m["role"] == "node") and (key not in ("vps-restart", "vps-server") or m.get("provider"))],
              "hero": hero, "tab": tab,
              "tabs": [{"key": k, "title": t, "icon": i, "to": "/hosts/%s?tab=%s" % (name, k)} for k, t, i in TABS],
              "parts": machine_overview(m) if tab == "overview" else machine_services(m, net) if tab == "services" else

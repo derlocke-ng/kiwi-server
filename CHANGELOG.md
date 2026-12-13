@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.345.0 — Compliance at a glance, jobs that say why, Update for one machine
 
 - **A failed update says why, and what is left** (kiwi2, 13 Dec 2026): an apply's or an update's job shows each machine
   first (done, failed with the reason in a line, skipped, not reached) with **Retry** and **Skip <machine>**; the log
@@ -10,8 +10,6 @@
 - **Updating the control node itself:** its job is kept when it starts and says *restarted* afterwards; the page counts
   while the control node is away and reloads when it answers again (`/healthz`).
 - **Update for the ticked machines** on Machines, on the page and in Kiwi Server: Update network for just these.
-
-## Unreleased
 
 - **Compliance** (the owner, 12 Dec 2026: "a huge selling point in germany … all what is necessary"): a new area under
   Safety, on the page, in Kiwi Server and in Kiwi. Per rule family (DSGVO, GoBD, NIS2, BSI, TR-02102, CRA) how many

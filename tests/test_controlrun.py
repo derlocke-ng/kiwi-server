@@ -89,6 +89,14 @@ class TestControlRun(unittest.TestCase):
             cs.time.monotonic = keep
         self.assertIn("did not come back within 5 minutes", str(e.exception))
 
+    def test_kiwi_server_names_its_buttons_and_a_terminal_its_commands(self):
+        """The research of 13 Dec 2026 (D8): what Kiwi Server says names what to press there; a terminal keeps the command."""
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"KIWI_FROM_APP": "1"}):
+            self.assertEqual(cs._update_it(), "Update network on its page")
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertIn("kiwi-server apply <network> <its machine> --update", cs._update_it())
+
     def test_a_job_the_page_never_had(self):
         with self.assertRaises(KiwiError) as e:                                     # 404 without a restart: as before
             self.run_with([(404, {})])

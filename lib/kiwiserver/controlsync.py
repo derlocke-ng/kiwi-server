@@ -40,6 +40,11 @@ REMOTE_DIGEST = ("cd %(dir)s 2>/dev/null || exit 0; [ -f secrets.age ] || exit 0
                  "cat " + STAMP + " 2>/dev/null || true")
 
 
+
+def _update_it():
+    """Where an old control node is updated: the page's button in an app, the command in a terminal."""
+    return util.do("Update network on its page", "update it (kiwi-server apply <network> <its machine> --update)")
+
 def control_host(fleet, name=None):
     hosts = [h for h in fleet.hosts.values() if "control" in (h.modules or [])]
     if name:
@@ -737,7 +742,7 @@ def order_api(fleet_dir, host, what, target="", key=None):
     api, _key = api_for(fleet_dir, key)
     status, out = api.call("POST", "/api/orders", {"host": host, "what": what, "target": target})
     if status == 404:
-        raise KiwiError("the control node is too old to take jobs: update it (kiwi-server apply <network> <its machine> --update)")
+        raise KiwiError("the control node is too old to take jobs: %s" % _update_it())
     if status != 200 or not isinstance(out, dict):
         raise KiwiError("the control node refused: %s" % ((out or {}).get("error") if isinstance(out, dict) else status))
     return out
@@ -757,7 +762,7 @@ def netboot_api(fleet_dir, host, key=None):
     api, _key = api_for(fleet_dir, key)
     status, out = api.call("GET", "/api/machines/%s/netboot" % host)
     if status == 404 and isinstance(out, dict) and "machine" not in str(out.get("error") or ""):
-        raise KiwiError("the control node is too old to say: update it (kiwi-server apply <network> <its machine> --update)")
+        raise KiwiError("the control node is too old to say: %s" % _update_it())
     if status != 200 or not isinstance(out, dict):
         raise KiwiError("the control node did not say (%s)" % _said(status, out))
     return out
@@ -987,7 +992,7 @@ def client_invite_api(fleet_dir, name, key=None, hours=None, link=False, code=Fa
     api, _key = api_for(fleet_dir, key)
     status, out = api.call("POST", "/api/client/invite", dict({"name": name}, **({"hours": hours} if hours else {})))
     if status == 404:
-        raise KiwiError("the control node is too old to make enrolment codes: update it (kiwi-server apply <network> <its machine> --update)")
+        raise KiwiError("the control node is too old to make enrolment codes: %s" % _update_it())
     if status != 200 or not isinstance(out, dict):
         raise KiwiError("the control node refused: %s" % ((out or {}).get("error") if isinstance(out, dict) else status))
     if code:
@@ -1002,7 +1007,7 @@ def clients_api(fleet_dir, key=None):
     api, _key = api_for(fleet_dir, key)
     status, out = api.call("GET", "/api/clients")
     if status == 404:
-        raise KiwiError("the control node is too old to know desktops: update it (kiwi-server apply <network> <its machine> --update)")
+        raise KiwiError("the control node is too old to know desktops: %s" % _update_it())
     if status != 200 or not isinstance(out, dict):
         raise KiwiError("the control node did not say (%s)" % _said(status, out))
     return out.get("clients") or []
@@ -1027,8 +1032,7 @@ def activity_api(fleet_dir, key=None):
     api, _key = api_for(fleet_dir, key)
     status, out = api.call("GET", "/api/activity")
     if status == 404:
-        raise KiwiError("the control node is too old to show its audit log: update it (kiwi-server apply <network> "
-                        "<its machine> --update)")
+        raise KiwiError("the control node is too old to show its audit log: %s" % _update_it())
     if status != 200:
         raise KiwiError("the control node refused (%s)" % _said(status, out))
     return out
@@ -1059,8 +1063,7 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
         job["at"] = at
     status, out = api.call("POST", "/api/jobs", job)
     if status in (404, 405):
-        raise KiwiError("the control node is too old to run a job for a controller: update it first "
-                        "(kiwi-server apply <network> <its machine> --update)")
+        raise KiwiError("the control node is too old to run a job for a controller: %s" % _update_it())
     if status != 200 or not out.get("job"):
         raise KiwiError("the control node refused: %s" % (out.get("error") or status))
     jid, offset, state, away = out["job"], 0, "waiting", None
@@ -1076,8 +1079,8 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
                 util.say("the control page is away (an apply to its own machine restarts it): waiting for it")
             if time.monotonic() - away > PATIENCE:
                 raise KiwiError("the control node did not come back within %d minutes, and job %s with it. "
-                                "Look at the machine it runs on (kiwi-server status), then run this again."
-                                % (PATIENCE // 60, jid))
+                                "Look at the machine it runs on%s, then run this again."
+                                % (PATIENCE // 60, jid, util.do("", " (kiwi-server status)")))
             time.sleep(max(wait, 2.0) if wait else 0)
             continue
         if status == 401:                       # a long job outlives the token, and a restart ends it: log in again
@@ -1107,7 +1110,7 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
     try:                                        # host keys it learned, what it wrote: here too
         pull_api(fleet_dir, fleet_name, key=key)
     except KiwiError as e:
-        util.warn("the job's changes did not come back here yet: %s (kiwi-server control pull)" % e)
+        util.warn("the job's changes did not come back here yet: %s (%s)" % (e, util.do("Sync now", "kiwi-server control pull")))
     return state == "ok"
 
 
@@ -1182,7 +1185,7 @@ def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None)
     status, out = api.call("PUT", "/api/fleet", {"base": there, "files": {
         n: base64.b64encode(b).decode() for n, b in blobs.items()}})
     if status == 409:
-        raise KiwiError("the control node's network data changed just now: kiwi-server control push again")
+        raise KiwiError("the control node's network data changed just now: %s again" % util.do("Sync now", "kiwi-server control push"))
     if status != 200:
         raise KiwiError("the control node did not take the push (%d)" % status)
     _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), out["revision"])
@@ -1448,11 +1451,11 @@ def answer(fleet_dir, fleet_name, folder, name, accept):
         return
     st = _plain_store(fleet_dir)
     if not st.is_open():
-        raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first")
+        raise util.NamedError("store-locked", "the secret store is closed: %s" % util.do("Open it first", "kiwi-server secrets open first"))
     there = folder_state(folder)
     _here, then = _stamp(fleet_dir, FOLDER_STAMP)
     if there and there != then:
-        raise KiwiError("the folder's network data is newer than this controller's: kiwi-server control pull first")
+        raise KiwiError("the folder's network data is newer than this controller's: %s first" % util.do("Sync now", "kiwi-server control pull"))
     st.add(name, req["key"])
     os.remove(path)
     push_dir(fleet_dir, fleet_name, folder)

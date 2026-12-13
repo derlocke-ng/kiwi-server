@@ -917,6 +917,10 @@ def services(net, now=None):
               {"value": str(n["down"]), "label": "down", "level": "bad" if n["down"] else None}] if known is not None else [])
     tiles += [{"value": str(n["public"]), "label": "on the Internet"}, {"value": str(n["tor"]), "label": "onion services"}]
     parts = [{"kind": "tiles", "tiles": tiles, "most": 4}] + groups
+    # every name over HTTPS from each master's Pi-hole, the public ones as a stranger reaches them (`check`; the research
+    # of 13 Dec 2026: the job was there, no button)
+    parts.append(group("", [row("Names", "Every site's name, asked as a visitor asks it",
+                                buttons=[button("Check names", "run:check:", "flat")])]))
     parts.append({"kind": "note", "text": "Settings: what kiwi-server sets. Admin page: the program's own."
                                           + (" Bars: 90 days." if known is not None else ""),
                   "links": [("Onion services and client authorization", "/access#tor"), ("Status page", "/status")]})
@@ -1386,6 +1390,11 @@ def nbde(machines, said, error="", waiting=()):
             r["buttons"] = [button("Unlock disk", "run:unlock:%s" % m["name"], "suggested")]
         r["sub"], rest = lines_in([r["sub"]])
         r["info"] = info_of(*rest)
+        if m.get("can_window") and not m.get("switch") and m["name"] not in waiting:
+            # automated unlocking off, no Tang server of its own: it unlocks by itself for a while (unlock --window; the
+            # research of 13 Dec 2026: the job was there, no button)
+            r["buttons"] = [dict(button("Unlock window: %d min" % m.get("window", 5), "run:window:%s" % m["name"], "flat"),
+                                 tip="It unlocks by itself for a while: reboot it now, and if it waits at boot it opens")]
         if m.get("switch"):
             if not m.get("switch_on"):
                 r["buttons"] = [dict(button("Unlock window: %d min" % m.get("window", 5), "ring:window:%s" % m["switch"], "flat"),

@@ -7162,6 +7162,25 @@ def _lan_groups(fleet):
     return dict(((fleet.defaults.get("lan") or {}).get("groups") or {}))
 
 
+def access_on_node(fleet, name, g, was, in_use, partner=False):
+    """A group's or a linked network's new rules sent to the control node (its Access rules: POST /api/access), when
+    the network has one and this is not it: the node's data changes, the copy here follows (step 2 of the control
+    node's data as the truth). `g`: the whole new state, worked out here as before. False: do it here."""
+    from . import controlsync
+    if os.environ.get("KIWI_CONTROL_HOST") or os.environ.get("KIWI_NO_FORWARD") or not controlsync.remote_of(fleet.dir):
+        return False
+    c = {"reach": list(g.get("reach") or [])}
+    if not partner:
+        c.update({k: bool(g.get(k)) for k in accessmod.FLAGS})
+        if g.get("exit") or ((was or {}).get("exit") and len(in_use) > 1):
+            c["exit"] = g.get("exit") or in_use[0]          # (the first master named: its exit goes)
+    controlsync.access_api(fleet.dir, {"who": {name: c}})
+    controlsync.pull_api(fleet.dir, os.path.basename(fleet.path))
+    util.say("%s may reach: %s (saved on the control node; Apply there brings it to the machines)"
+             % (name, accessmod.words(c["reach"])))
+    return True
+
+
 def cmd_access(args):
     """Who on the VPN may reach what: the VPN's groups and the linked networks, shown or
     changed (access.py). The rules reach the machines with the next apply."""
@@ -7228,6 +7247,8 @@ def cmd_access(args):
             if e not in have:
                 have.append(e)
         have = [e for e in have if e not in gone]
+        if access_on_node(fleet, args.who, {"reach": have}, None, in_use, partner=True):
+            return
         names = {m["name"] for m in found}
         touched = {e.split(".")[-1] for e in list(partners[args.who]["share"]) + have
                    if ":" not in e and "." in e and e.split(".")[-1] in names} | \
@@ -7239,6 +7260,8 @@ def cmd_access(args):
         new = accessmod.change(groups, args.who, found, domain, mesh, reach=None if (args.add or args.remove or only_exit) else what,
                                add=what if args.add else (), remove=what if args.remove else (), new=args.new, flags=flags,
                                partners=list(partners), exit=exit_to, masters=in_use)
+        if not args.new and access_on_node(fleet, args.who, new[args.who], groups.get(args.who) or {}, in_use):
+            return
         pages = lambda m: ["%s.%s" % (s, m["hostname"]) for s in m["admin"]]      # noqa: E731
         touched = {m["name"] for m in found if not m["master"] and
                    accessmod.node_rules(groups, m["name"], m["hostname"], pages(m))

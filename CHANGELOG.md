@@ -16,6 +16,9 @@
 - **`client add` (desktop add) on a computer goes to the control node** when the network has one (backlog 5, step 2):
   there it is Add on the page (POST /api/add: desktop or managed, its group, its traffic, with or without its VPN), and
   the join code for Kiwi Agent comes back; the copy here follows by a pull.
+- **`access` on a computer changes the rules on the control node** when the network has one (backlog 5, step 2): a
+  group's or a linked network's new rules, worked out here as before, go to Access rules there (POST /api/access); the
+  copy here follows. A new group and LAN groups are still made here.
 
 ## 2.357.1 — the fleet file never on the control node's disk
 

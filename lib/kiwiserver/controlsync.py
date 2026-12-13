@@ -474,6 +474,18 @@ def machine_add_api(fleet_dir, body, key=None):
     return out
 
 
+def access_api(fleet_dir, body, key=None):
+    """Who may reach what, changed on the control node as Access rules does (POST /api/access: {who: {name: {reach,
+    peers, internet, admin, exit}}}): the node's data, not a copy (authority.md §1b, step 2). {saved: [names]}."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("POST", "/api/access", body)
+    if status in (404, 405):
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or change it on its control page")
+    if status != 200:
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return out
+
+
 def parse_invite(link):
     """(the control node's URL, the code) of an invite link: https://control.<host>/#join=<code>."""
     link = (link or "").strip()

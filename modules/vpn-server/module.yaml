@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: vpn-server
   title: VPN server (wg-easy)
-  version: 1.4.1
+  version: 1.5.0
   description: "WireGuard — the entry point for every device, desktop and node; its default route points at the VPN client for the multihop. wg-easy, or plain WireGuard whose peers come from the network's data (wg_easy off)"
   category: core
   node_types: [master]
@@ -144,6 +144,13 @@ settings:
     default: {}
     key_pattern: '[a-z0-9-]+'
     pattern: '[0-9]+'
+  - key: relay_names
+    type: list
+    group: Advanced
+    label: Names that open the Tang gate
+    help: "Host names whose addresses also get through to the Tang servers and port forwards here, looked up every 30 s: a home's dynamic DNS name (MyFRITZ, DuckDNS). A home whose address changed in a power cut gets through before any of its machines is back on the VPN."
+    default: []
+    pattern: '[A-Za-z0-9.-]+'
   - key: wg_hostname
     label: Admin page host name
     help: "Empty: wg.<hostname>. Served by the reverse proxy when there is one, for admin groups only."

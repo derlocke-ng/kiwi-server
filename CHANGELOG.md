@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **A job that hangs is stopped by itself** (the research of 13 Dec 2026): one that says nothing for an hour is stopped
+  as Stop stops it, by the control node, with the reason in its log and the audit log, and the next job goes on. Jobs
+  that copy data (backup, restore, move, switch, prune) may be quiet for hours: Stop is theirs.
+
 ## 2.349.1 — apps not updated are said
 
 - **kiwi-stack 0.9.55 and 0.9.56**: `kiwi-stack address` works again (broken since 0.9.9), and the home's group

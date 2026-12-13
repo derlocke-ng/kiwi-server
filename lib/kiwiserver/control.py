@@ -730,6 +730,20 @@ class Control:
         self.audit(user, "downloaded a network backup")
         return name, data
 
+    def incident_report(self, since, until, lang="de", user="admin"):
+        """(file name, Markdown) of an incident report for [since, until] from the audit log (incident.py)."""
+        from . import incident
+        path = os.path.join(self.dir, "audit.jsonl")
+        try:
+            with open(path, errors="replace") as fh:
+                lines = fh.read().splitlines()
+        except OSError:
+            lines = []
+        net = str((self.fleet_info() or {}).get("domain") or "")
+        text = incident.report(lines, since, until, lang, network=net)
+        self.audit(user, "wrote an incident report", lang=lang)
+        return "incident-%s.md" % time.strftime("%Y%m%d-%H%M", time.localtime(until)), text
+
     def compliance_checks(self):
         """{checks, score}: each measure the rules ask for, checked against this node's copy of the fleet
         (`kiwi-server compliance --checks`, conformity.py); kept five minutes."""

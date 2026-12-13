@@ -3049,4 +3049,17 @@ def conformity(v):
         parts.append(group("In place", rows(done)))
     parts.append({"kind": "note", "text": "Facts about this network, not a certificate. Your DPO or tax advisor confirms."})
     return {"key": "compliance", "title": "Compliance", "sub": "", "parts": parts,
-            "menu": [{"label": "Documents for audits", "line": "TOM, Art. 30 record, procedure", "do": "/settings#documents"}]}
+            "menu": [{"label": "Documents for audits", "line": "TOM, Art. 30 record, procedure", "do": "/settings#documents"},
+                     {"label": "Incident report…", "line": "For the 24 h and 72 h reports", "do": "/compliance/incident"}]}
+
+
+def incident_place():
+    """Incident report: a period, a language, and the file (incident.py)."""
+    return {"key": "incident", "title": "Incident report", "sub": "", "back": {"to": "/compliance", "label": "Compliance"},
+            "parts": [{"kind": "form", "title": "", "do": "incident-make", "submit": button("Make report", "incident-make", "suggested"),
+                       "info": "What the network recorded in that time, with the fields the 24 h and 72 h reports ask for. "
+                               "A draft: a responsible person completes and sends it.",
+                       "fields": [{"name": "since", "label": "From", "hint": "2026-12-12 20:00", "required": True},
+                                  {"name": "until", "label": "Until", "hint": "now"},
+                                  {"name": "lang", "label": "Language", "kind": "choice", "value": "de",
+                                   "options": [("de", "Deutsch"), ("en", "English")]}]}]}

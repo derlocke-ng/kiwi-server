@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Incident report** (NIS2 §32 / BSIG 2025, DSGVO Art. 33; proposal 9 of docs/design/compliance.md): Compliance, ⋮,
+  *Incident report…*: a period and a language (de, en), and a Markdown file with the deadlines (24 h early warning,
+  72 h notifications, final report within a month), the fields the reports ask for, and what the audit log recorded
+  then: access (failed logins with their address), machines, changes (failed jobs with why), data.
 - **Admins log in with their own account** (docs/design/compliance.md, proposal 2; NIS2 §30 (10), GoBD Rz. 111): under
   Accounts, Single sign-on, *Control page (admins)* gives the control page a client of its own at the network's
   accounts, for the group admins only. The login page then offers *Log in with your account*: the accounts ask for

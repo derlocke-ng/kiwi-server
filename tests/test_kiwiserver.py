@@ -17167,6 +17167,17 @@ class TestWeb(WebBase):
         self.assertEqual(looked, [1])
         self.c.looking = False
 
+    def test_an_incident_report_from_the_audit_log(self):
+        """NIS2 §32, DSGVO Art. 33: Compliance, ⋮, Incident report: a period, a language, a Markdown file."""
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        page = self.ask("/compliance/incident?look=shared")[1]
+        self.assertIn('action="/compliance/incident.md"', page)
+        code, text = self.ask("/compliance/incident.md?since=2000-01-01&lang=en")[:2]
+        self.assertEqual(code, 200)
+        self.assertIn("# Security incident: report", text)
+        self.assertIn("| admin (", text)                                   # (the login just now, with its address)
+        self.assertIn("From and until", self.ask("/compliance/incident.md?since=yesterday")[1])
+        self.assertEqual(self.c.audit_tail(1)[0]["what"], "wrote an incident report")
     def test_an_admin_logs_in_with_their_account_and_the_audit_log_names_them(self):
         """docs/design/compliance.md, proposal 2: Log in with your account, at the accounts (its second factor there),
         back to the control page; only the admins group; the store opens with the password only."""

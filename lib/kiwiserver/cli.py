@@ -2660,6 +2660,20 @@ def cmd_modules(args):
                 print("               %-24s %-7s default=%r%s" % (s.key, s.type, s.default, req))
 
 
+def sources_on_node(fleet, op, url="", name="", ref=""):
+    """A module source added, moved on or removed on the control node (POST /api/modules, as its Module sources area),
+    when the network has one and this is not it: fetched and checked there, the copy here follows (step 2 of the
+    control node's data as the truth). False: here (no control node, or this is it)."""
+    from . import controlsync
+    if os.environ.get("KIWI_CONTROL_HOST") or os.environ.get("KIWI_NO_FORWARD") or not controlsync.remote_of(fleet.dir):
+        return False
+    said = controlsync.sources_api(fleet.dir, {"op": op, "url": url, "name": name or "", "ref": ref or ""})
+    controlsync.pull_api(fleet.dir, os.path.basename(fleet.path))
+    for i, line in enumerate(x for x in said.splitlines() if x.strip()):
+        util.say(("on the control node: " if i == 0 else "") + line)
+    return True
+
+
 def cmd_sources(args):
     """Module sources (sources.py): list them, add one by its link (pinned to the commit it is now),
     move one's pin to what it is now, remove one, or make a new one's folder to start from."""
@@ -2716,6 +2730,9 @@ def cmd_sources(args):
     if what == "add":
         if not rest and not args.path:
             raise KiwiError("sources NETWORK add LINK [--ref TAG] [--name NAME], or add --path FOLDER --name NAME")
+        # a repository goes to the control node; a folder or a file:// link is of this computer alone: here
+        if not args.path and rest[0].startswith("https://") and sources_on_node(fleet, "add", rest[0].rstrip("/"), args.name, args.ref):
+            return
         if args.path:
             name = args.name or os.path.basename(os.path.abspath(os.path.expanduser(args.path))).lower()
             entry = {"name": name, "path": args.path}
@@ -2743,6 +2760,10 @@ def cmd_sources(args):
             util.say("a folder on this controller: the other controllers and the control node do not have it")
         return
     if what in ("update", "remove"):
+        here = next((x for x in listed if isinstance(x, dict) and rest and x.get("name") == rest[0]), {})
+        if rest and str(here.get("url") or "https://").startswith("https://") and not here.get("path") \
+                and sources_on_node(fleet, what, name=rest[0], ref=args.ref if what == "update" else ""):
+            return
         if not rest or rest[0] not in names:
             raise KiwiError("which module source: %s" % (", ".join(names) or "there are none"))
         name = rest[0]

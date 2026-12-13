@@ -22,6 +22,9 @@
 - **`onion` on a computer changes the onion service on the control node** when the network has one (backlog 5, step 2):
   the change as the options say it goes to the new POST /api/onion, which works it out from what the node has; the
   copy here follows. `--show` stays here.
+- **`sources add/update/remove` on a computer change the module sources on the control node** when the network has
+  one (backlog 5, step 2): there they are Module sources (POST /api/modules), which fetches and checks the repository;
+  the copy here follows. A folder of this computer (`--path`, `file://`) stays here.
 
 ## 2.357.1 — the fleet file never on the control node's disk
 

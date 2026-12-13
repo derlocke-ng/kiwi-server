@@ -18508,6 +18508,34 @@ class TestWeb(WebBase):
                                  ({"cloud.papaya": []}, "phone", [])])
         self.assertEqual(made, [("vault.papaya", "phone")])
 
+    def test_sources_on_a_copy_with_a_control_node_are_changed_there(self):
+        """The control node's data is the truth (authority.md §1b, step 2): `sources add/update/remove` on a controller
+        whose network has a control node go to its Module sources (POST /api/modules), which fetches and checks the
+        repository there; this copy is not edited. A folder of this computer (--path) stays here."""
+        f = self.copy_with_a_control_node({"defaults": self.base_defaults(), "hosts": {"a": {}}})
+        before, sent = util.read_text(f.path), []
+        said = iter(["module source personal: hello. Its templates and scripts run as root\npinned to v0.3.0",
+                     "personal now at v0.4.0", "module source personal removed"])
+        with mock.patch.object(controlsync, "sources_api", lambda d, body, key=None: sent.append(body) or next(said)), \
+                mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: 0):
+            rc, out, err = self.run_cli("sources", f.path, "add", "https://example.org/me/personal.git/", "--ref", "v0.3.0")
+            self.assertEqual(rc, 0, err)
+            self.assertIn("on the control node: module source personal: hello", out + err)
+            self.assertIn("pinned to v0.3.0", out + err)
+            self.assertEqual(self.run_cli("sources", f.path, "update", "personal", "--ref", "v0.4.0")[0], 0)
+            self.assertEqual(self.run_cli("sources", f.path, "remove", "personal")[0], 0)
+            self.assertEqual(util.read_text(f.path), before)
+            folder = os.path.join(self.tmp, "mine")
+            self.assertEqual(self.run_cli("sources", "new", folder)[0], 0)
+            rc, out, err = self.run_cli("sources", f.path, "add", "--path", folder, "--name", "mine")
+            self.assertEqual(rc, 0, err)
+            rc, out, err = self.run_cli("sources", f.path, "update", "mine")
+            self.assertIn("a folder on this controller", err)
+        self.assertEqual(sent, [{"op": "add", "url": "https://example.org/me/personal.git", "name": "", "ref": "v0.3.0"},
+                                {"op": "update", "url": "", "name": "personal", "ref": "v0.4.0"},
+                                {"op": "remove", "url": "", "name": "personal", "ref": ""}])
+        self.assertEqual([x["name"] for x in config.Fleet.load(f.path).module_sources], ["mine"])     # the folder: here
+
     def test_a_phone_sends_its_own_public_key(self):
         """docs/design/phone-vpn.md: the Kiwi app makes the phone's WireGuard key and sends the public half with the
         device's name. The masters take it (enroll --public-key); the config that comes back has an empty PrivateKey

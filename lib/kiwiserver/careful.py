@@ -85,21 +85,35 @@ def ring_ports(host):
     return [str(p) for p in rings.values()] if isinstance(rings, dict) else []
 
 
+GUARDS_SCRIPT = ("[ -x %(key)s ] && echo key-only; "
+                 "if [ -x %(rings)s ]; then %(rings)s >/dev/null 2>&1 || echo rings-silent; fi; echo asked")
+
+
 def kept_from_restart(host, tgt=None, run=remote.run):
     """Why an update must not restart this machine now, or "": its disk opens only when someone unlocks it, it waits
     at boot for a Tang server forwarded to it, or the Tang servers that open it do not answer now. Its own maintenance
     window does not restart it then either (unlock's key-only and rings-answer guards); the update restarted it past
     them (kiwi2, 13 Dec 2026: Update network rebooted crumble-b, which waited at boot for its LUKS password)."""
     from . import unlock
-    if unlock.forwarded(host):
+    person = "its disk opens only when someone unlocks it"
+    # (forwarded() counts rings against the threshold, so a machine without any ring "waits for one": only where it has
+    # rings. 2.347.1 asked it of every machine, and no machine without a Tang server was rebooted, unencrypted ones too)
+    if unlock.wanted(host) and unlock.forwarded(host):
         return "it waits at boot for a Tang server forwarded to it"
     if unlock._way(host).startswith("by a person"):
-        return "its disk opens only when someone unlocks it"
-    if tgt is not None and unlock.wanted(host):
-        try:
-            run(tgt, "[ ! -x {0} ] || {0} >/dev/null 2>&1".format(unlock.RINGS_ANSWER_PATH))
-        except KiwiError:
-            return "the Tang servers that open its disk do not answer now"
+        return person
+    if tgt is None:
+        return ""
+    # and the machine itself: the guards its own maintenance window obeys (unlock.INSTALL_KEY_ONLY: a disk with its
+    # LUKS password only, also a CoreOS one the fleet file cannot tell; INSTALL_RINGS_ANSWER: its Tang servers answer)
+    try:
+        said = run(tgt, GUARDS_SCRIPT % {"key": unlock.KEY_ONLY_PATH, "rings": unlock.RINGS_ANSWER_PATH}).decode(errors="replace").split()
+    except (KiwiError, OSError):
+        return "it did not say whether it can unlock by itself"
+    if "key-only" in said:
+        return person
+    if "rings-silent" in said:
+        return "the Tang servers that open its disk do not answer now"
     return ""
 
 

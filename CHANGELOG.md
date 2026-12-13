@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **An update reboots the machines that can come back, and only those** (found by the research of 13 Dec 2026): since
+  2.347.1 no machine without a Tang server was rebooted by Update network, unencrypted ones too, with "waits for a
+  forwarded Tang server" as the reason (the check counted Tang servers against the threshold, true for none). The
+  machine is asked for the guards its own maintenance window obeys instead (its disk opens with its LUKS password
+  only; its Tang servers answer), which also tells a Fedora CoreOS machine with a LUKS password apart.
+
 ## 2.348.0 — the control node updates itself first
 
 - **Update network brings the control node its newer release first** (the owner, 13 Dec 2026: the update stopped at

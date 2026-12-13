@@ -2321,6 +2321,8 @@ class Control:
                 refuse = ("network data was pushed to this control node and it could not take it yet (busy for %d minutes): "
                           "nothing was done; start it again" % (self.PUSHED_WAIT // 60))
         mine = self._machines_of(meta)
+        if meta["id"] in self._stopped:         # stopped while it waited for another job: not begun at all
+            refuse = "stopped by %s before it began" % self._stopped[meta["id"]]
         free = meta["action"] in self.FREE and bool(meta.get("hosts"))
         with (contextlib.nullcontext() if free else self.lock if mine is EVERY else self.lock.machines(mine)), \
                 self._working_on(meta):
@@ -2330,8 +2332,8 @@ class Control:
             env = self._env()
             with open(os.open(log, os.O_WRONLY | os.O_CREAT, 0o600), "w") as fh:
                 try:
-                    if refuse:
-                        fh.write(refuse + "\n")
+                    if refuse or meta["id"] in self._stopped:      # (also stopped in the moment it got its turn)
+                        fh.write((refuse or "stopped by %s before it began" % self._stopped[meta["id"]]) + "\n")
                         rc = 1
                     else:
                         # its own process group: Stop ends it and whatever it started (ssh, age), not this node
@@ -3626,6 +3628,12 @@ class Control:
         watch, and only a console ended it): its whole process group, gently, then for good after STOP_WAIT seconds.
         What it changed until then stays; its machines say it at their next look. True when it was running."""
         proc = self._procs.get(jid)
+        meta = self.job(jid) or {}
+        if proc is None and meta.get("state") == "waiting":
+            # not begun: it never will (Kiwi offers Stop while a job waits too); _run sees it before it starts anything
+            self._stopped[jid] = user
+            self.audit(user, "stopped a job", job=jid, hosts=list(meta.get("hosts") or []), part=meta.get("action") or "")
+            return True
         if proc is None or proc.poll() is not None:
             return False
         self._stopped[jid] = user

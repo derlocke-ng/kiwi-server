@@ -23174,7 +23174,16 @@ class TestFirstRunPage(StoreBase):
         line = [e for e in self.c.audit_tail(10) if e["what"] == "stopped a job"][-1]
         self.assertEqual((line["user"], line["job"]), ("anna", jid))
         self.assertFalse(self.c.stop(jid))                                 # not running any more
+        third = self.c.start("status", [a], user="anna")                   # waits behind `after`
+        self.assertEqual(self.c.job(third)["state"], "waiting")
+        self.assertTrue(self.c.stop(third, user="anna"))                   # stopped while it waits: never begins
         self.c.stop(after)
+        for _ in range(400):
+            if self.c.job(third)["state"] in ("ok", "failed", "stopped"):
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.c.job(third)["state"], "stopped")
+        self.assertIn("before it began", self.c.log(third, 0)[0])
         for _ in range(400):
             if self.c.job(after)["state"] in ("ok", "failed", "stopped"):
                 break

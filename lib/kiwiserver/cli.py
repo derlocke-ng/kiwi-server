@@ -2660,6 +2660,20 @@ def cmd_modules(args):
                 print("               %-24s %-7s default=%r%s" % (s.key, s.type, s.default, req))
 
 
+def sources_on_node(fleet, op, url="", name="", ref=""):
+    """A module source added, moved on or removed on the control node (POST /api/modules, as its Module sources area),
+    when the network has one and this is not it: fetched and checked there, the copy here follows (step 2 of the
+    control node's data as the truth). False: here (no control node, or this is it)."""
+    from . import controlsync
+    if os.environ.get("KIWI_CONTROL_HOST") or os.environ.get("KIWI_NO_FORWARD") or not controlsync.remote_of(fleet.dir):
+        return False
+    said = controlsync.sources_api(fleet.dir, {"op": op, "url": url, "name": name or "", "ref": ref or ""})
+    controlsync.pull_api(fleet.dir, os.path.basename(fleet.path))
+    for i, line in enumerate(x for x in said.splitlines() if x.strip()):
+        util.say(("on the control node: " if i == 0 else "") + line)
+    return True
+
+
 def cmd_sources(args):
     """Module sources (sources.py): list them, add one by its link (pinned to the commit it is now),
     move one's pin to what it is now, remove one, or make a new one's folder to start from."""
@@ -2716,6 +2730,9 @@ def cmd_sources(args):
     if what == "add":
         if not rest and not args.path:
             raise KiwiError("sources NETWORK add LINK [--ref TAG] [--name NAME], or add --path FOLDER --name NAME")
+        # a repository goes to the control node; a folder or a file:// link is of this computer alone: here
+        if not args.path and rest[0].startswith("https://") and sources_on_node(fleet, "add", rest[0].rstrip("/"), args.name, args.ref):
+            return
         if args.path:
             name = args.name or os.path.basename(os.path.abspath(os.path.expanduser(args.path))).lower()
             entry = {"name": name, "path": args.path}
@@ -2743,6 +2760,10 @@ def cmd_sources(args):
             util.say("a folder on this controller: the other controllers and the control node do not have it")
         return
     if what in ("update", "remove"):
+        here = next((x for x in listed if isinstance(x, dict) and rest and x.get("name") == rest[0]), {})
+        if rest and str(here.get("url") or "https://").startswith("https://") and not here.get("path") \
+                and sources_on_node(fleet, what, name=rest[0], ref=args.ref if what == "update" else ""):
+            return
         if not rest or rest[0] not in names:
             raise KiwiError("which module source: %s" % (", ".join(names) or "there are none"))
         name = rest[0]
@@ -7403,6 +7424,40 @@ def _hidden(fleet, roles, ms):
     return out
 
 
+def onion_on_node(fleet, args, host, service):
+    """An onion service made, limited, taken away or given a new address on the control node (POST /api/onion), when
+    the network has one and this is not it: the node's data changes, the copy here follows (step 2 of the control
+    node's data as the truth). The change as the options say it; its authorized clients are the node's. False: here."""
+    from . import controlsync
+    if os.environ.get("KIWI_CONTROL_HOST") or os.environ.get("KIWI_NO_FORWARD") or not controlsync.remote_of(fleet.dir) \
+            or (args.new_address and (args.remove or args.client)):        # (said here)
+        return False
+    what = "%s.%s" % (service, host.name)
+    body = dict({"what": what}, **({"client": args.client} if args.client else {}),
+                **{k: True for k in ("remove", "anyway", "new_address") if getattr(args, k)})
+    out = controlsync.onion_api(fleet.dir, body)
+    controlsync.pull_api(fleet.dir, os.path.basename(fleet.path))
+    clients = list(out.get("clients") or [])
+    if args.new_address:
+        said = ("%s has a new onion address: http://%s. The old one (%s) stops answering with the next apply; whoever had "
+                "it needs the new one" % (what, out.get("address"), out.get("old")))
+    elif args.remove and args.client:
+        said = "%s can no longer open %s%s" % (args.client, what, ": no authorized client is left, so anyone with the onion "
+                                               "address gets in. --remove without --client takes the onion service away"
+                                               if not clients else "")
+    elif args.remove:
+        said = "%s is no onion service any more" % what
+    else:
+        said = "%s is an onion service: http://%s" % (what, out.get("address"))
+    util.say(said + " (saved on the control node; Apply there brings it to %s)" % host.name)
+    if args.client and not args.remove:
+        util.say("authorized clients: %s. What %s types when Tor Browser asks for the client authorization key:\n  %s"
+                 % (", ".join(clients), args.client, onionmod.browser_line(fleet.seed(), host.name, service, args.client)))
+    elif not args.remove and not clients:
+        util.say("anyone with the onion address gets in, and meets the service's own login")
+    return True
+
+
 def cmd_onion(args):
     """Hidden services (docs/design/onion.md): sites of a machine that anyone opens with Tor
     Browser, or only named people. Listed, made, limited to names, taken away."""
@@ -7452,6 +7507,8 @@ def cmd_onion(args):
                   "it uses Tor" % host.name)
     have = onionmod.services(host) if "onion" in host.modules else {}
     rounds = onionmod.rounds(host) if "onion" in host.modules else {}
+    if not args.show and onion_on_node(fleet, args, host, service):
+        return
     if args.new_address:
         if args.remove or args.client:
             raise KiwiError("--new-address changes the address only: without --remove or --client")
@@ -7985,6 +8042,18 @@ def _alias_certs(signer, owner, seen, signer_name):
         util.say("%s: no certificate of their own yet; after their first apply, link again for theirs" % ", ".join(later))
 
 
+def link_on_node(fleet, card_path, them):
+    """Another network's link file taken on the control node (POST /api/federation/accept, as Link network on its
+    page), when the network has one and this is not it: the node's data changes, the copy here follows (step 2 of the
+    control node's data as the truth). The name it is linked under there; None: here."""
+    from . import controlsync
+    if os.environ.get("KIWI_CONTROL_HOST") or os.environ.get("KIWI_NO_FORWARD") or not controlsync.remote_of(fleet.dir):
+        return None
+    out = controlsync.link_accept_api(fleet.dir, util.read_text(card_path))
+    controlsync.pull_api(fleet.dir, os.path.basename(fleet.path))
+    return str(out.get("network") or "") or them
+
+
 def cmd_federate(args):
     """Link two networks this computer holds both fleets of: each master's link key, address,
     mesh and DNS into the other's federation.yaml. What each shares stays empty until written.
@@ -8008,12 +8077,20 @@ def cmd_federate(args):
             if them == name:
                 raise KiwiError("%s: the link file is of a network called %s, as this one: one of them renames its folder" % (args.accept, them))
             requests = theirs.pop("requests", None) or {}
-            seen = _seen_as(fleet, entry, them, theirs)
-            them = fedmod.write(fleet.dir, them, dict(theirs, seen_as=seen))
-            _say_seen(them, seen)
-            fedmod.partners(fleet.dir)
-            util.say("%s is a linked network of %s now; nothing is shared yet: share and from in %s, then apply the master"
-                     % (them, name, os.path.join(fleet.dir, fedmod.FILE)))
+            linked = link_on_node(fleet, args.accept, them)
+            if linked:              # the control node linked it; the copy here has it now
+                them = linked
+                seen = (fedmod.partners(fleet.dir).get(them) or {}).get("seen_as")
+                _say_seen(them, seen)
+                util.say("%s is a linked network of %s now, on the control node; nothing is shared yet: kiwi-server access %s %s WHAT"
+                         % (them, name, typed_path(fleet.path), them))
+            else:
+                seen = _seen_as(fleet, entry, them, theirs)
+                them = fedmod.write(fleet.dir, them, dict(theirs, seen_as=seen))
+                _say_seen(them, seen)
+                fedmod.partners(fleet.dir)
+                util.say("%s is a linked network of %s now; nothing is shared yet: share and from in %s, then apply the master"
+                         % (them, name, os.path.join(fleet.dir, fedmod.FILE)))
             if requests and (seen or {}).get("domain"):
                 _sign_requests(fleet, name, them, seen["domain"], requests, os.path.dirname(os.path.abspath(args.accept)))
         out = args.invite or os.path.join(os.path.dirname(os.path.abspath(args.accept)), "%s.card.yaml" % name)

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`onion` on a computer changes the onion service on the control node** when the network has one (backlog 5, step 2):
+  the change as the options say it goes to the new POST /api/onion, which works it out from what the node has; the
+  copy here follows. `--show` stays here.
+- **`sources add/update/remove` on a computer change the module sources on the control node** when the network has
+  one (backlog 5, step 2): there they are Module sources (POST /api/modules), which fetches and checks the repository;
+  the copy here follows. A folder of this computer (`--path`, `file://`) stays here.
+- **`link --accept` of a link file on a computer links on the control node** when the network has one (backlog 5,
+  step 2): it is Link network there (POST /api/federation/accept); the copy here follows. `--invite`, the certificates
+  a linked network sends back and linking two networks of this computer stay here.
 - **`add` on a computer goes to the control node** when the network has one (backlog 5, step 2): it is the page's Add
   machine there (POST /api/machines/add): a node with `--home` (install media), a board with `--board` (its disk
   image), `--take-over` (adopted as it runs; its password once, from stdin), a master with `--address`, a standby.

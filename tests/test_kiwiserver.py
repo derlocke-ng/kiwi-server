@@ -11402,6 +11402,15 @@ class TestManage(Base):
             self.assertEqual(cli.main(["client", "remove", f.path, "desk"]), 0)
         self.assertEqual(sent, [("remove", "desk"), ("pull", os.path.basename(f.path))])
         self.assertEqual(util.read_text(f.path), before)
+        # client add likewise: POST /api/add as Add on the page, its options as the page's choices
+        added = []
+        with mock.patch.object(controlsync, "add_api", lambda d, kind, name, **kw: added.append((kind, name, kw)) or {"join_code": "c/ABCDE"}), \
+                mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: 0):
+            self.assertEqual(cli.main(["client", "add", f.path, "lab-pc", "--vpn", "--group", "staff", "--managed"]), 0)
+            self.assertEqual(cli.main(["client", "add", f.path, "home-pc"]), 0)
+        self.assertEqual(added, [("managed", "lab-pc", {"group": "staff", "traffic": "network", "vpn": True}),
+                                 ("desktop", "home-pc", {"group": "", "traffic": None, "vpn": False})])
+        self.assertEqual(util.read_text(f.path), before)
 
     def test_a_host_is_taken_out_as_text_and_the_comments_of_the_others_stay(self):
         path = os.path.join(self.tmp, "f.yaml")

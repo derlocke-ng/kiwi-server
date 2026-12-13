@@ -9,6 +9,9 @@
   with what changed). Without a control node, or on it, nothing changes.
 - **`mtu --write` on a computer is measured and written on the control node** when the network has one (backlog 5,
   step 2), as the page's button does; `--master` or `--ssh` keep it on this computer.
+- **`client add` (desktop add) on a computer goes to the control node** when the network has one (backlog 5, step 2):
+  there it is Add on the page (POST /api/add: desktop or managed, its group, its traffic, with or without its VPN), and
+  the join code for Kiwi Agent comes back; the copy here follows by a pull.
 
 ## 2.357.1 — the fleet file never on the control node's disk
 

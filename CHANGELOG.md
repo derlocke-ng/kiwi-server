@@ -23,6 +23,20 @@
   file did not write them (their default is on), which would have cut a group off the Internet at its next change; a
   moved part's pins never make a plain secrets folder in a closed store; `device seen` on a master that has no stack
   yet says not seen instead of no answer.
+- **`client add`, `client remove`, `add` and `access` send this copy to the control node first**, as a job does, so
+  the node works from what this computer has (a group made here with `--new` is known there then). What the node made
+  is said before the copy here follows; a pull that fails then is a warning. `KIWI_NO_FORWARD` keeps `client add` and
+  `client remove` here too. A join code is printed also with `--quiet`.
+- **`add --take-over` sent to the control node waits for the adoption job** and ends as it did: its log here, its job id
+  said. Kiwi Server's Debian form goes by that. Done here, a failed adoption now fails the command too.
+- **`add` stays here when the control node's form cannot say it**, with a note: no apps (`--modules ""`), `--os coreos`,
+  `--accept-plain-disk` for install media, another router than the network's, a second master.
+- **`remove` sent to the control node still deletes the machine's files on this computer** (its install media, its
+  rendered files). With `--master`, `--ssh` or `--api` it runs here.
+- **Access rules change a group by what was added and taken away**, not by the whole list again: an entry naming a
+  machine no longer on the VPN no longer makes the control node refuse the change.
+- **Kiwi Server shows one join code per new desktop**: the one `client add` made (`--porcelain`: as JSON), not a second
+  one asked for.
 
 ## 2.357.1 — the fleet file never on the control node's disk
 

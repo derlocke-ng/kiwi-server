@@ -2815,10 +2815,11 @@ class Control:
                     raise KiwiError("%s: %s" % (name, (r.stderr.strip().splitlines() or ["not saved"])[-1].replace("error: ", "")))
             if todo:
                 self.save_fleet()
+        names = list(dict.fromkeys(n for n, _a in todo))       # (one group can take two: what goes, then what comes)
         if todo:
-            self.audit(user, "access rules changed", who=[n for n, _a in todo])
+            self.audit(user, "access rules changed", who=names)
             self.fleet_info(fresh=True)
-        return [n for n, _a in todo]
+        return names
 
     # ---- hidden services ---------------------------------------------------------------
     # ---- a part to another machine, and its standby (partmove.py, partstandby.py) ------

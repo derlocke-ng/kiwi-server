@@ -5383,6 +5383,7 @@ class TestSetup(Base):
         before = util.read_text(f.path)
         sent = []
         with mock.patch.object(controlsync, "machine_add_api", lambda d, body, key=None: sent.append(body) or {"name": body.get("name") or "fig", "job": None}), \
+                mock.patch.object(controlsync, "push_api", lambda d, n, **kw: 0), \
                 mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: 0), \
                 mock.patch.object(sys, "stdin", io.StringIO("geheim\n")):
             cli.main(["add", f.path, "node", "fig", "--home", "--preset", "cloud", "--modules", "cloud,vault", "--address", "192.168.1.40",
@@ -10933,6 +10934,7 @@ class TestManage(Base):
         write(os.path.join(f.dir, "control", "remote"), json.dumps({"url": "https://control.x"}))
         before, sent = util.read_text(f.path), []
         with mock.patch.object(controlsync, "access_api", lambda d, body, key=None: sent.append(body) or {"saved": list(body["who"])}), \
+                mock.patch.object(controlsync, "push_api", lambda d, n, **kw: 0), \
                 mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: 0):
             rc, out, err = self.run_cli("access", f.path, "family", "all", "--peers", "yes")
             self.assertEqual(rc, 0, err)
@@ -11445,13 +11447,15 @@ class TestManage(Base):
         write(os.path.join(f.dir, "control", "remote"), json.dumps({"url": "https://control.x"}))
         before, sent = util.read_text(f.path), []
         with mock.patch.object(controlsync, "desktop_remove_api", lambda d, name, key=None: sent.append(("remove", name))), \
+                mock.patch.object(controlsync, "push_api", lambda d, n, **kw: sent.append(("push", n)) or 0), \
                 mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: sent.append(("pull", n)) or 0):
             self.assertEqual(cli.main(["client", "remove", f.path, "desk"]), 0)
-        self.assertEqual(sent, [("remove", "desk"), ("pull", os.path.basename(f.path))])
+        self.assertEqual(sent, [("push", os.path.basename(f.path)), ("remove", "desk"), ("pull", os.path.basename(f.path))])
         self.assertEqual(util.read_text(f.path), before)
         # client add likewise: POST /api/add as Add on the page, its options as the page's choices
         added = []
         with mock.patch.object(controlsync, "add_api", lambda d, kind, name, **kw: added.append((kind, name, kw)) or {"join_code": "c/ABCDE"}), \
+                mock.patch.object(controlsync, "push_api", lambda d, n, **kw: 0), \
                 mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: 0):
             self.assertEqual(cli.main(["client", "add", f.path, "lab-pc", "--vpn", "--group", "staff", "--managed"]), 0)
             self.assertEqual(cli.main(["client", "add", f.path, "home-pc"]), 0)
@@ -18429,6 +18433,204 @@ class TestWeb(WebBase):
                 self.assertEqual(ask("/api/devices/annas-phone/seen")[0], 401)
                 self.assertEqual(ask("/api/devices/annas-phone/seen", "tok"), (200, answer))
                 self.assertEqual(ask("/api/devices/nobody/seen", "tok")[0], 404)
+
+    def copy_with_control_node(self, data, where="pc"):
+        """A controller's copy of a network that has a control node (control/remote): its fleet file's path."""
+        path = os.path.join(self.tmp, where, "fleet.yaml")
+        write(path, yaml.safe_dump(data, sort_keys=False))
+        write(os.path.join(self.tmp, where, "secrets", "wg.conf"), "[Interface]\nPrivateKey=x\n")
+        write(os.path.join(self.tmp, where, "control", "remote"), json.dumps({"url": "https://control.x"}))
+        return path
+
+    def test_client_add_and_remove_send_this_copy_first_and_keep_what_the_node_said(self):
+        """Review of 13 Dec 2026: `client add` and `client remove` sent to the control node send this copy there first (as
+        a job does), say what the node made before this copy follows (the join code is shown once: also with --quiet, and
+        as JSON with --porcelain), and a pull that fails then is a warning, not a failure. KIWI_NO_FORWARD keeps them here."""
+        path = self.copy_with_control_node({"defaults": self.base_defaults(), "hosts": {"a": {}}})
+        steps = []
+
+        def pull(d, n, **kw):
+            steps.append(("pull", sys.stdout.getvalue()))
+            raise KiwiError("the control node does not answer")
+        with mock.patch.object(controlsync, "push_api", lambda d, n, **kw: steps.append(("push", n)) or 0), \
+                mock.patch.object(controlsync, "add_api", lambda d, kind, name, **kw: steps.append(("add", name)) or
+                                  {"name": name, "join_code": "c/ABCDE"}), \
+                mock.patch.object(controlsync, "desktop_remove_api", lambda d, name, key=None: steps.append(("remove", name)) or {}), \
+                mock.patch.object(controlsync, "pull_api", pull):
+            rc, out, err = self.run_cli("client", "add", path, "lab-pc", "--quiet")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual([s[0] for s in steps], ["push", "add", "pull"])
+            self.assertEqual(steps[-1][1], "c/ABCDE\n")                 # out before the pull, also with --quiet
+            self.assertIn("did not come back here yet", err)
+            steps.clear()
+            rc, out, err = self.run_cli("client", "add", path, "home-pc", "--porcelain")
+            self.assertEqual((rc, json.loads(out.splitlines()[0])), (0, {"name": "home-pc", "join_code": "c/ABCDE"}))
+            steps.clear()
+            with mock.patch.dict(os.environ, {"KIWI_NO_FORWARD": "1"}):
+                rc, out, err = self.run_cli("client", "add", path, "desk", "--porcelain")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual((steps, json.loads(out.splitlines()[-1])), ([], {"name": "desk", "join_code": None}))
+            self.assertIn("desk", yaml.safe_load(util.read_text(path))["clients"])
+            rc, out, err = self.run_cli("client", "remove", path, "desk")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual([s[0] for s in steps], ["push", "remove", "pull"])
+            self.assertIn("unenrolled on the control node", steps[-1][1])
+            steps.clear()
+            with mock.patch.dict(os.environ, {"KIWI_NO_FORWARD": "1"}):
+                self.assertEqual(self.run_cli("client", "remove", path, "desk")[0], 0)
+            self.assertEqual(steps, [])
+        self.assertNotIn("clients", util.read_text(path))
+
+    def test_add_take_over_on_a_copy_with_a_control_node_waits_for_its_job(self):
+        """Review of 13 Dec 2026: `add --take-over` sent to the control node follows the adoption job there to its end and
+        ends as it did (Kiwi Server's Debian form goes by the exit status). The password goes into the request only."""
+        path = self.copy_with_control_node({"defaults": self.base_defaults(), "hosts": {"a": {}}})
+        sent = []
+
+        class Page:
+            def __init__(self, end):
+                self.answers = [(200, {"text": "adopting deb\n", "offset": 13, "state": "running"}),
+                                (200, {"text": "", "offset": 13, "state": end})]
+
+            def call(self, method, where, body=None):
+                return self.answers.pop(0)
+        for end, wanted in (("ok", 0), ("failed", 1)):
+            page = Page(end)
+            with mock.patch.object(controlsync, "push_api", lambda d, n, **kw: 0), \
+                    mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: 0), \
+                    mock.patch.object(controlsync, "machine_add_api", lambda d, body, key=None: sent.append(body) or
+                                      {"name": "deb", "machine": "deb", "job": "j%d" % len(sent), "next": None}), \
+                    mock.patch.object(controlsync, "api_for", lambda d, key=None, timeout=None: (page, "key")), \
+                    mock.patch.object(controlsync.time, "sleep", lambda s: None), \
+                    mock.patch.object(sys, "stdin", io.StringIO("geheim\n")):
+                rc, out, err = self.run_cli("add", path, "node", "deb", "--take-over", "root@192.168.1.41", "--password-stdin")
+            self.assertEqual(rc, wanted, err)
+            self.assertIn("as job j%d" % len(sent), out)
+            self.assertIn("adopting deb", out)
+            self.assertEqual(page.answers, [])                          # to its end
+            self.assertNotIn("geheim", out + err)
+        self.assertIn("failed on the control node (job j2", err)
+        self.assertEqual([b["password"] for b in sent], ["geheim", "geheim"])
+
+    def test_add_on_a_copy_with_a_control_node_keeps_here_what_its_form_cannot_say(self):
+        """Review of 13 Dec 2026: what the control node's Add machine cannot say is added in this copy, as before, with a
+        note: no apps at all (--modules ""), an operating system or a plain disk its form does not offer, another router
+        than the one the network names (its form asks for none then: the same one is left out), a second master. A
+        master goes there while the network has none."""
+        router = {"dhcp": False, "address": "192.168.1.30/24", "gateway": "192.168.1.1"}
+        path = self.copy_with_control_node({"defaults": self.base_defaults(), "hosts": {
+            "gate": {"role": "master", "master": self.master()}, "a": {"role": "node", "network": router}}})
+        sent = []
+        with mock.patch.object(controlsync, "push_api", lambda d, n, **kw: 0), \
+                mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: 0), \
+                mock.patch.object(controlsync, "machine_add_api", lambda d, body, key=None: sent.append(body) or
+                                  {"name": body.get("name") or "x", "job": None}):
+            rc, out, err = self.run_cli("add", path, "node", "fig", "--home", "--address", "192.168.1.40", "--gateway", "192.168.1.1")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(sent, [{"kind": "home", "way": "media", "address": "192.168.1.40", "name": "fig", "preset": "minimal"}])
+            for argv in (["node", "plum", "--home", "--address", "192.168.5.40", "--gateway", "192.168.5.1"],
+                         ["node", "kiwi", "--home", "--modules", ""], ["node", "lime", "--home", "--os", "coreos"],
+                         ["node", "pear", "--home", "--accept-plain-disk"], ["master", "trifle", "--address", "203.0.113.9"]):
+                rc, out, err = self.run_cli("add", path, *argv)
+                self.assertEqual(rc, 0, err)
+                self.assertIn("added in this copy, not on the control node", err)
+                self.assertIn(argv[1], yaml.safe_load(util.read_text(path))["hosts"])
+            self.assertEqual(len(sent), 1)
+            self.assertEqual(yaml.safe_load(util.read_text(path))["hosts"]["kiwi"]["node"]["modules"], ["vpn-client"])
+            alone = self.copy_with_control_node({"defaults": self.base_defaults(), "hosts": {"a": {"role": "node", "network": router}}},
+                                                where="pc2")
+            rc, out, err = self.run_cli("add", alone, "master", "--address", "203.0.113.7")
+            self.assertEqual(rc, 0, err)
+        self.assertEqual(sent[1:], [{"kind": "rented", "way": "elsewhere", "address": "203.0.113.7"}])
+
+    def test_a_removal_sent_to_the_control_node_cleans_up_this_computer(self):
+        """Review of 13 Dec 2026: `remove` sent to the control node still takes the machine's files off this computer (its
+        install media, its rendered files in the store's tmpfs), as a removal here does. With --master, --ssh or --api
+        (this computer's ways to the master) it is done here."""
+        path = self.copy_with_control_node({"defaults": self.base_defaults(), "hosts": {"a": {}, "b": {}}})
+        media, tmpfs = os.path.join(os.path.dirname(path), "output"), os.path.join(self.tmp, "pc-run", "output")
+        sent = []
+        with mock.patch.object(controlsync, "run_api", lambda d, n, action, hosts, key, **kw: sent.append((action, hosts)) or True), \
+                mock.patch.object(cli, "out_dir_for", lambda args, fleet: tmpfs):
+            for d in (media, tmpfs):
+                os.makedirs(os.path.join(d, "b"))
+            rc, out, err = self.run_cli("remove", path, "b", "--yes")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(sent, [("remove", ["b"])])
+            self.assertEqual([os.path.exists(os.path.join(d, "b")) for d in (media, tmpfs)], [False, False])
+            self.assertIn("b", yaml.safe_load(util.read_text(path))["hosts"])     # (the node's copy comes by the job's pull)
+            rc, out, err = self.run_cli("remove", path, "b", "--yes", "--ssh", "admin@192.0.2.1")
+            self.assertEqual(rc, 0, err)
+        self.assertEqual(len(sent), 1)
+        self.assertNotIn("b", yaml.safe_load(util.read_text(path))["hosts"])
+
+    def test_access_on_the_control_node_changes_what_changed(self):
+        """Review of 13 Dec 2026: the control node turns a group's new state into `access` commands (access.change_argv)
+        that add and take away what changed, not the whole list again: an entry it keeps that names a machine no longer
+        on the VPN is refused when named again. The whole list where that cannot be said so. A group made here with
+        --new is known there once this copy went there first."""
+        rules = {"master": "gate", "machines": TestAccess.FOUND, "who": [
+            {"kind": "group", "name": "guests", "reach": ["cloud.papaya", "grape"], "peers": False, "internet": True,
+             "admin": False, "exit": ""}]}
+
+        def argv(reach, **flags):
+            return accessmod.change_argv(rules, {"guests": dict({"reach": reach, "peers": False, "internet": True, "admin": False},
+                                                                **flags)})
+        self.assertEqual(argv(["cloud.papaya", "grape", "lychee"]), [("guests", ["guests", "--add", "lychee"])])
+        self.assertEqual(argv(["grape"]), [("guests", ["guests", "--remove", "cloud.papaya"])])
+        self.assertEqual(argv(["cloud.papaya"]), [("guests", ["guests", "cloud.papaya"])])         # the stale one goes
+        self.assertEqual(argv(["grape", "lychee"], peers=True), [("guests", ["guests", "--remove", "cloud.papaya"]),
+                                                                 ("guests", ["guests", "--add", "lychee", "--peers", "yes"])])
+        self.assertEqual((argv(["all"]), argv([])), ([("guests", ["guests", "all"])], [("guests", ["guests", "nothing"])]))
+        # from a computer: this copy goes there first, and the node runs what changed
+        groups = {"guests": {"subnet": "10.8.1.0/24", "reach": ["cloud.papaya", "grape"], "peers": False}}
+        path = self.copy_with_control_node({"defaults": self.base_defaults(domain="home"), "hosts": {
+            "gate": {"role": "master", "target": "debian", "master": self.master(**{"vpn-server": {
+                "wg_host": "vpn.example.org", "wg_password": "w", "groups": groups}})},
+            "papaya": {"role": "node", "node": self.node_cloud(preset="cloud")}}})
+        steps, ran = [], []
+
+        def node(d, body, key=None):
+            # the control node: its rules as they are (this copy, pushed a moment ago), and the commands its Access rules
+            # run for the new state, each as `kiwi-server access` there
+            steps.append("access")
+            said = io.StringIO()
+            with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "papaya"}):
+                with contextlib.redirect_stdout(said):
+                    cli.main(["access", path, "--porcelain"])
+                todo = accessmod.change_argv(json.loads(said.getvalue()), body["who"])
+                for _n, a in todo:
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        ran.append((a, cli.main(["access", path] + a)))
+            return {"saved": list(body["who"])}
+        with mock.patch.object(controlsync, "push_api", lambda d, n, **kw: steps.append("push") or 0), \
+                mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: steps.append("pull") or 0), \
+                mock.patch.object(controlsync, "access_api", node):
+            rc, out, err = self.run_cli("access", path, "guests", "--add", "vault.papaya")
+            self.assertEqual(rc, 0, err)
+            rc, out, err = self.run_cli("access", path, "fam", "--new", "apps")             # a new group: made here
+            self.assertEqual(rc, 0, err)
+            rc, out, err = self.run_cli("access", path, "fam", "--add", "papaya")
+            self.assertEqual(rc, 0, err)
+        self.assertEqual(steps, ["push", "access", "pull", "push", "access", "pull"])
+        self.assertEqual(ran, [(["guests", "--add", "vault.papaya"], 0), (["fam", "--add", "papaya"], 0)])
+        got = config.Fleet.load(path).hosts["gate"].cfg["master"]["vpn-server"]["groups"]
+        self.assertEqual((got["guests"]["reach"], got["fam"]["reach"]), (["cloud.papaya", "grape", "vault.papaya"], ["apps", "papaya"]))
+
+    def test_kiwi_server_shows_the_join_code_client_add_made(self):
+        """Review of 13 Dec 2026: Kiwi Server made two live join codes per desktop, the one `client add` made and another
+        its dialog asked for. It runs `client add --porcelain` and gives the dialog the code printed there."""
+        import ast
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
+            src = fh.read()
+        node = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "join_code_of")
+        ns = {"json": json}
+        exec(compile(ast.Module([node], []), "kiwi-server-gui", "exec"), ns)
+        self.assertEqual(ns["join_code_of"](':: pulled\n{"name": "lab-pc", "join_code": "c/ABCDE"}\n:: done\n'), "c/ABCDE")
+        self.assertIsNone(ns["join_code_of"](':: a desktop of fleet.yaml\n{"name": "lab-pc", "join_code": null}\n'))
+        self.assertIsNone(ns["join_code_of"](""))
+        self.assertIn('["client", "add", path, name, "--porcelain"]', src)
+        self.assertIn("ComputerJoinDialog(win, name, code=code)", src)
 
     def test_a_phone_sends_its_own_public_key(self):
         """docs/design/phone-vpn.md: the Kiwi app makes the phone's WireGuard key and sends the public half with the

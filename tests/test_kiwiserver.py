@@ -12884,7 +12884,7 @@ class TestVps(Base):
         self.assertEqual(rc, 0, err)
         self.assertTrue(self.api.rescue)
         self.assertEqual([b.get("state") for m, p, b in self.api.calls if m == "PATCH"][-2:], ["OFF", "ON"])   # it restarts into it
-        kept = os.path.join(self.tmp, "secrets", "rescue", "crumble.password")
+        kept = os.path.join(self.tmp, "secrets", "rescue", "x.password")      # under the machine's name: its page shows it
         self.assertEqual(util.read_text(kept), "rescue-pw-of-the-test\n")
         self.assertEqual(oct(os.stat(kept).st_mode & 0o777), "0o600")
         self.assertNotIn("rescue-pw-of-the-test", out + err)                        # where it is, not what it is
@@ -15726,6 +15726,12 @@ class TestControl(StoreBase):
                          [c.fleet_path, "a", "--accept-boot-key", "SHA256:" + "x" * 43])
         with self.assertRaises(KiwiError):
             c.argv("boot-key-accept", ["a"], at="SHA256:x; rm")
+        self.assertEqual(c.argv("vps-revert", ["a"], at="kiwi-20261213-1400")[-7:],
+                         ["vps", "revert", c.fleet_path, "a", "--name", "kiwi-20261213-1400", "--yes"])
+        self.assertEqual(c.argv("vps-rescue", ["a"], at="on")[-7:], ["vps", "rescue", c.fleet_path, "a", "--name", "on", "--yes"])
+        for bad in (("vps-rescue", "maybe"), ("vps-revert", "x; rm -rf /"), ("vps-revert", "")):
+            with self.assertRaises(KiwiError):
+                c.argv(bad[0], ["a"], at=bad[1])
         with self.assertRaises(KiwiError):
             c.argv("vps-restart", [])
         with self.assertRaises(KiwiError):
@@ -23378,6 +23384,36 @@ class TestFirstRunPage(StoreBase):
             self.assertEqual(self.c.job(jid)["state"], "ok")
         self.assertIn("prune", self.c.SIDE_BY_SIDE)            # a prune holds only its backup servers
         self.assertIn("/run/kiwi-server/reboot-since", __import__("kiwiserver.facts", fromlist=["PROBE"]).PROBE)
+
+    def test_a_rented_machines_server_page(self):
+        """The owner, 13 Dec 2026 ("where picture"): a rented machine's server snapshots and rescue system on a page of
+        their own, under its ⋮: Take, Go back… (asked), the rescue system on and off, its root password on asking."""
+        cookie, _csrf = self.made()
+        a = sorted(self.data()["hosts"])[0]
+        snaps = {"snapshots": [{"name": "kiwi-20261213-1400", "creationTime": "2026-12-13T14:00:00Z", "description": "before"}],
+                 "rescue_password": True}
+        with mock.patch.object(self.c, "vps_server", return_value=snaps), \
+                mock.patch.object(self.c, "rescue_password", return_value="hunter-rescue"):
+            body = self.ask("/hosts/%s/server" % a, cookie=cookie)[1]
+            self.assertIn('name="action" value="vps-revert"', body)
+            self.assertIn('name="at" value="kiwi-20261213-1400"', body)
+            self.assertIn("What it wrote since is gone.", body)
+            self.assertIn('name="at" value="off"', body)                  # in the rescue system now: Leave
+            self.assertNotIn("hunter-rescue", body)                       # its password only on asking
+            body = self.ask("/hosts/%s/server?show=rescue" % a, cookie=cookie)[1]
+            self.assertIn("hunter-rescue", body)
+            # a place, as Kiwi reads them (Kiwi's session, 13 Dec 2026): its rows' acts, the password behind the group's secret
+            got = json.loads(self.ask("/hosts/%s/server?format=json" % a, cookie=cookie)[1])
+            self.assertEqual(got["place"]["key"], "server")
+            back = got["acts"]["vps-revert:kiwi-20261213-1400:%s" % a]
+            self.assertEqual((back["fields"]["at"], back["fields"]["action"]), ("kiwi-20261213-1400", "vps-revert"))
+            self.assertIn("What it wrote since is gone", back["confirm"])
+            self.assertEqual(got["acts"]["vps-rescue:off:%s" % a]["fields"]["at"], "off")
+            self.assertIn("/api/hosts/%s/rescue-password" % a, json.dumps(got["place"]))
+            self.assertNotIn("hunter-rescue", json.dumps(got))
+            self.assertEqual(json.loads(self.ask("/api/hosts/%s/rescue-password" % a, cookie=cookie)[1])["shown_once"][0]["code"],
+                             "hunter-rescue")
+        self.assertEqual([e for e in self.c.audit_tail(5) if e["what"] == "rescue password shown"][-1]["hosts"], [a])
 
     def test_a_running_job_can_be_stopped(self):
         """The research of 13 Dec 2026: a job has no time limit, and one that hung held every other job, the look and the

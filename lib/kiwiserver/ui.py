@@ -554,7 +554,7 @@ def machine_place(net, name, tab="overview"):
              "menu": [dict({"label": label, "line": line, "do": "machine:%s:%s" % (key, name), "section": sec},
                            **(netboot_entry(m) if key == "netboot" else {}))
                       for key, label, line, sec in areas.MACHINE_MENU
-                      if (key != "mtu" or m["role"] == "node") and (key not in ("vps-restart", "vps-snapshot") or m.get("provider"))
+                      if (key != "mtu" or m["role"] == "node") and (key not in ("vps-restart", "vps-server") or m.get("provider"))
                       and (key != "luks" or m.get("luks_kept"))],
              "hero": hero, "tab": tab,
              "tabs": [{"key": k, "title": t, "icon": i, "to": "/hosts/%s?tab=%s" % (name, k)} for k, t, i in TABS],
@@ -1373,6 +1373,32 @@ def boot_key_place(name, seen):
     return {"key": "boot-key", "title": "Boot key", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
             "parts": parts}
 
+
+
+def server_place(name, server, shown=None):
+    """A rented machine at its hosting provider (its ⋮, Server snapshots…): its server snapshots, Take, Go back… per
+    snapshot (asked first), its provider's rescue system on and off, its root password shown once on asking. `server`:
+    control.vps_server; `shown`: the rescue password, the page's after its Show (Kiwi asks the group's `secret`)."""
+    parts = []
+    if server.get("error"):
+        parts.append({"kind": "banner", "title": server["error"], "level": "bad"})
+    rows = [row("New server snapshot", "A copy of its disk now, while it runs", buttons=[button("Take", "run:vps-snapshot:%s" % name)])]
+    for s in server.get("snapshots") or []:
+        when = str(s.get("creationTime") or "")[:16].replace("T", " ")
+        rows.append(row(str(s.get("name") or ""), " · ".join(x for x in (when, str(s.get("description") or "")) if x),
+                        buttons=[button("Go back…", "vps-revert:%s:%s" % (s.get("name"), name))]))
+    parts.append(group("", rows))
+    on = bool(server.get("rescue_password"))
+    rescue = [row("On" if on else "Off", "It runs its provider's rescue system; its disk is untouched" if on else
+                  "Its provider's system instead of its own, for a machine that no longer starts",
+                  buttons=[button("Leave" if on else "Start…", "vps-rescue:%s:%s" % ("off" if on else "on", name))])]
+    parts.append(group("Rescue system", rescue))
+    if on:      # (a group of its own: a group with a secret gives Kiwi only that address)
+        parts.append(group("Root password", [row(shown, "Each time in the audit log", copy=True, lines=0) if shown else
+                                             row("Show", "Each time in the audit log", buttons=[button("Show", "rescue:%s" % name)])],
+                           secret="/api/hosts/%s/rescue-password" % name))
+    return {"key": "server", "title": "Server snapshots", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
+            "parts": parts}
 
 def nbde(machines, said, error="", waiting=()):
     """NBDE as Kiwi Server has it (`unlock --porcelain`, unlock.picture): what a power cut does, said once on top; then

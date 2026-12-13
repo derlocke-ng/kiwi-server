@@ -3108,7 +3108,9 @@ def vps_rescue(args, fleet, client, server, label):
         raise KiwiError("kiwi-server vps rescue <network> <machine> --name on|off")
     sid = server["id"]
     address = next((a["ip"] for a in server.get("ipv4Addresses") or []), "<its address>")
-    path = fleet.resolve_path("secrets/rescue/%s.password" % re.sub(r"[^A-Za-z0-9_.-]", "-", str(label)))
+    # under the machine's name where it is one of the network's (its page shows it from there), else the server's
+    path = fleet.resolve_path("secrets/rescue/%s.password" % re.sub(r"[^A-Za-z0-9_.-]", "-", str(
+        args.target if args.target in fleet.hosts else label)))
     if what == "on":
         if not args.yes:
             raise KiwiError("this reboots %s into netcup's rescue system: its services are away until it is off again. Add --yes" % label)
@@ -3122,10 +3124,14 @@ def vps_rescue(args, fleet, client, server, label):
         if password:
             os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
             util.write_text(path, password + "\n", 0o600)
-        util.say("%s: in the rescue system in a minute or two: ssh root@%s (a host key of its own: ssh asks once); "
-                 "its root password is in %s. The disk is untouched; an encrypted one unlocks with "
-                 "cryptsetup open and its LUKS password in secrets/luks/. Afterwards: kiwi-server vps rescue %s %s --name off"
-                 % (label, address, typed_path(path) if password else "netcup's panel", typed_path(fleet.path), args.target))
+        if util.from_an_app():
+            util.say("%s: in the rescue system in a minute or two: root@%s, its root password %s. The disk is untouched. "
+                     "Afterwards: Leave, on its Server snapshots" % (label, address, "under Show there" if password else "in netcup's panel"))
+        else:
+            util.say("%s: in the rescue system in a minute or two: ssh root@%s (a host key of its own: ssh asks once); "
+                     "its root password is in %s. The disk is untouched; an encrypted one unlocks with "
+                     "cryptsetup open and its LUKS password in secrets/luks/. Afterwards: kiwi-server vps rescue %s %s --name off"
+                     % (label, address, typed_path(path) if password else "netcup's panel", typed_path(fleet.path), args.target))
         return
     util.say("%s: powering it off, then on into its own system" % label)
     if client.state(sid) != "SHUTOFF":

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **The Audit log says a failed task as failed, once** (kiwi2, 13 Dec 2026: one failed Update network showed as two
+  entries reading "Updated", "--careful" and "--reboot" among its machines; the owner read it as no update at all):
+  a task's start and result are one entry, a failure reads as one ("Update failed") with its reason, options are not
+  listed as machines. The page, Kiwi Server and Kiwi show the same.
+
 ## 2.347.1 — updates that leave locked machines alone
 
 - **An update does not reboot a machine that cannot unlock by itself** (kiwi2, 13 Dec 2026: Update network rebooted

@@ -28,6 +28,14 @@ VERBS = {"status": "Checked", "plan": "Previewed", "apply": "Applied", "check": 
          "ring-on": "Turned automated unlocking on:", "ring-window": "Opened an unlock window:",
          "erase": "Erased a person everywhere", "netboot": "Started a reinstall over the network",
          "netboot-cancel": "Cancelled a reinstall over the network"}
+# what failed, as one word for the thing (kiwi2, 13 Dec 2026: a failed update read "Updated", and the owner read it as
+# nothing happened); others keep their word and the mark that says it did not work
+FAILED = {"update": "Update failed", "apply": "Apply failed", "backup": "Backup of the network failed", "save": "Backup failed",
+          "restore": "Restore failed", "setup": "Setup failed", "move": "Move failed", "move-gone": "Move failed",
+          "switch": "Switchover failed", "rotate": "SSH key rotation failed", "rotate-seed": "Secret rotation failed",
+          "rotate-ring": "Tang key rotation failed", "unlock": "Unlock failed", "reboot": "Reboot failed",
+          "build": "Install media failed", "desk-build": "Install media failed", "firmware": "Firmware update failed",
+          "firmware-now": "Firmware update failed", "netboot": "Reinstall failed"}
 # while it runs or waits (the control page's words since 2.200)
 DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "check": "Checking the names",
         "backup": "Backing up the network", "watch": "Checking for rebooted masters", "save": "Backing up",
@@ -104,8 +112,32 @@ def _logged(e):
     if a == "erase" and e.get("name"):      # whom: the account's name, nothing more of the person
         what += " · %s" % e["name"]
     return {"time": e.get("time") or "", "ts": _ts(e.get("time")), "what": what, "who": who, "part": e.get("part") or "",
-            "kind": KIND_OF.get(a, "task"), "state": e.get("result") or "", "detail": "", "job": "", "source": "control",
-            "action": a, "hosts": list(e.get("hosts") or [])}
+            "kind": KIND_OF.get(a, "task"), "state": e.get("result") or "", "detail": str(e.get("error") or "")[:200],
+            "job": str(e.get("job") or ""), "source": "control", "action": a, "hosts": _machines(e.get("hosts"))}
+
+
+def _machines(hosts):
+    """The machines of a task, without its options ("--careful", "--reboot" were listed as machines, 13 Dec 2026)."""
+    return [str(h) for h in hosts or [] if not str(h).startswith("-")]
+
+
+def _one_per_job(log):
+    """The control node logs a task twice, when it starts and with its result: one entry, at its start, with the
+    result's state and error (13 Dec 2026: one failed update was two entries that both read "Updated")."""
+    out, seen = [], {}
+    for e in log or []:
+        item = _logged(e)
+        first = seen.get(item["job"]) if item["job"] else None
+        if first is None:
+            if item["job"]:
+                seen[item["job"]] = item
+            out.append(item)
+            continue
+        if item["state"]:
+            first["state"] = item["state"]
+        if item["detail"]:
+            first["detail"] = item["detail"]
+    return out
 
 
 def _job(j):
@@ -116,16 +148,17 @@ def _job(j):
     doing = (j.get("state") or "") in ("running", "waiting")
     return {"time": when, "ts": _ts(when), "what": (DOING if doing else VERBS).get(a, a), "who": j.get("user") or "",
             "kind": KIND_OF.get(a, "task"), "state": j.get("state") or "", "detail": "", "job": j.get("id") or "",
-            "source": "control", "action": a, "hosts": list(j.get("hosts") or [])}
+            "source": "control", "action": a, "hosts": _machines(j.get("hosts"))}
 
 
 def merge(own=None, jobs=(), log=()):
     """One list, newest first: a task and its log line are one entry, and so are the control node's
     apply and the machine's own record of it (who from the one, what exactly from the other)."""
-    items = [_logged(e) for e in log or []]
+    items = _one_per_job(log)
     for j in (_job(x) for x in jobs or []):
-        twin = next((i for i in items if i.get("action") == j["action"] and not i["job"] and i["hosts"] == j["hosts"]
-                     and abs(i["ts"] - j["ts"]) <= SAME), None)
+        twin = next((i for i in items if i.get("job") == j["job"] and j["job"]), None) or \
+            next((i for i in items if i.get("action") == j["action"] and not i["job"] and i["hosts"] == j["hosts"]
+                  and abs(i["ts"] - j["ts"]) <= SAME), None)
         if twin:
             twin["job"] = j["job"]
             if not twin["state"] or twin["state"] in ("waiting", "running"):
@@ -147,6 +180,8 @@ def merge(own=None, jobs=(), log=()):
         i.pop("merged", None)
         if i["state"] in ("running", "waiting") and i.get("action"):       # still going: said as going
             i["what"] = DOING.get(i["action"], i["what"]) + (" · %s" % i["part"] if i.get("part") else "")
+        elif i["state"] == "failed" and i.get("action") in FAILED:          # failed: said as failed
+            i["what"] = FAILED[i["action"]] + (" · %s" % i["part"] if i.get("part") else "")
     return items
 
 

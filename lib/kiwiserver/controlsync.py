@@ -449,6 +449,18 @@ def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=Non
     return out
 
 
+def desktop_remove_api(fleet_dir, name, key=None):
+    """A desktop out of the network on the control node (DELETE /api/desktops/NAME), as its Remove… on the page:
+    the node's data changes, not a copy that is pushed later (authority.md §1b, step 2)."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("DELETE", "/api/desktops/" + urllib.parse.quote(name, safe=""))
+    if status == 405:
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or remove it on its control page")
+    if status != 200:
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return out
+
+
 def parse_invite(link):
     """(the control node's URL, the code) of an invite link: https://control.<host>/#join=<code>."""
     link = (link or "").strip()

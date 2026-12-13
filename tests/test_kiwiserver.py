@@ -11392,6 +11392,16 @@ class TestManage(Base):
         self.assertEqual(self.run_cli("client", "remove", f.path, "desk")[0], 0)      # the last one: the block goes
         self.assertNotIn("clients", util.read_text(f.path))
         self.assertEqual(util.read_text(f.path), before.replace("clients:\n  desk: {}\n", ""))
+        # a network with a control node: the desktop goes there (DELETE /api/desktops/NAME), and the copy follows
+        # (authority.md §1b, step 2); this copy is not edited
+        self.assertEqual(self.run_cli("client", "add", f.path, "desk")[0], 0)
+        write(os.path.join(f.dir, "control", "remote"), json.dumps({"url": "https://control.x"}))
+        before, sent = util.read_text(f.path), []
+        with mock.patch.object(controlsync, "desktop_remove_api", lambda d, name, key=None: sent.append(("remove", name))), \
+                mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: sent.append(("pull", n)) or 0):
+            self.assertEqual(cli.main(["client", "remove", f.path, "desk"]), 0)
+        self.assertEqual(sent, [("remove", "desk"), ("pull", os.path.basename(f.path))])
+        self.assertEqual(util.read_text(f.path), before)
 
     def test_a_host_is_taken_out_as_text_and_the_comments_of_the_others_stay(self):
         path = os.path.join(self.tmp, "f.yaml")

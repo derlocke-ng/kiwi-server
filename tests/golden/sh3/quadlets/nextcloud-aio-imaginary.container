@@ -4,7 +4,7 @@ Description=kiwi stack: nextcloud-aio-imaginary
 StartLimitIntervalSec=0
 
 [Container]
-Image=ghcr.io/nextcloud-releases/aio-imaginary:latest
+Image=ghcr.io/nextcloud-releases/aio-imaginary:20261202_125732
 ContainerName=nextcloud-aio-imaginary
 Network=knet-node.network
 AutoUpdate=registry

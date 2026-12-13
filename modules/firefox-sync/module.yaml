@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: firefox-sync
   title: Firefox Sync
-  version: 1.1.0
+  version: 1.2.0
   description: "Your own Firefox Sync server: bookmarks, tabs, passwords and history of your Firefox browsers are kept on this machine, not at Mozilla. Mozilla's own server (syncstorage-rs) with a PostgreSQL database. The login still goes through a Mozilla account; what is synced is stored here, encrypted by the browser"
   category: productivity
   node_types: [master, node]
@@ -77,8 +77,8 @@ settings:
   - key: image
     group: Advanced
     label: Image
-    help: "Mozilla's own build with PostgreSQL. It exists for x86-64 only: not for the small boards."
-    default: ghcr.io/mozilla-services/syncstorage-rs/syncserver-postgres:latest
+    help: "Mozilla's own build with PostgreSQL. It exists for x86-64 only: not for the small boards. The default is pinned and moves with each kiwi-modules release: Update network brings it."
+    default: ghcr.io/mozilla-services/syncstorage-rs/syncserver-postgres:0.25.2
   - key: postgres_image
     group: Advanced
     label: Image of the database

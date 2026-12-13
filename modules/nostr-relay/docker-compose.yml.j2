@@ -9,6 +9,13 @@ services:
       {{ network_name }}:
         ipv4_address: {{ container_ip }}
     restart: unless-stopped
+    # strfry answers on its port (the image Kiwi builds has python3; another image without it: no check)
+    healthcheck:
+      test: ["CMD-SHELL", "command -v python3 >/dev/null || exit 0; python3 -c \"import socket; socket.create_connection(('127.0.0.1', 7777), 5)\""]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     logging:
       driver: json-file
       options:

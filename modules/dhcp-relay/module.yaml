@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: dhcp-relay
   title: DHCP relay
-  version: 1.1.0
+  version: 1.2.0
   description: "Relays the LAN's DHCP broadcasts to the Pi-hole container, so Pi-hole can be the LAN's DHCP server although it sits in a bridge network"
   category: network
   node_types: [node]
@@ -33,8 +33,8 @@ storage:
 settings:
   - key: image
     group: Advanced
-    help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one. The default, latest, follows each new release."
-    default: docker.io/homeall/dhcphelper:latest
+    help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one. The default is pinned and moves with each kiwi-modules release: Update network brings it."
+    default: docker.io/homeall/dhcphelper:2026.12.02
   - key: follow
     group: Advanced
     label: Follow the virtual IP

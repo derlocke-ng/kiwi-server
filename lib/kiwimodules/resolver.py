@@ -84,6 +84,19 @@ def _mesh_address_from_wireguard(host, module_files, where):
                              "VPN traffic for this machine arrives at %s" % (where, vpn_ip, addr, addr))
 
 
+def _no_daily_restart_on_own_master(host, raw, module_files):
+    """The daily VPN client restart gave a fresh exit address with a provider (the v1 cron). A node whose
+    tunnel goes to the network's own master (the config the master issued) gets nothing from it but a few
+    seconds without the master every morning: its default is empty there (the research of 13 Dec 2026, the
+    owner's yes). A time set in the machine's own block still counts."""
+    if "daily_vpn_restart" in raw or "daily_vpn_restart" not in (host.role_settings or {}):
+        return
+    if "vpn-server" in (host.modules or []):
+        return      # a master's client is another network's or a provider's: an exit, kept as it is
+    if module_files.get("vpn-client/wireguard_config") or module_files.get("mesh/config_a"):
+        host.role_settings["daily_vpn_restart"] = ""
+
+
 def _warn(host, msg):
     if msg not in host.warnings:    # settings are resolved more than once per command
         host.warnings.append(msg)
@@ -190,6 +203,7 @@ def resolve_settings(role, host, modset=None):
                 vals["container_ip"] = str(block["container_ip"])
             host.module_settings[name] = vals
         _mesh_address_from_wireguard(host, module_files, where)
+        _no_daily_restart_on_own_master(host, raw, module_files)
         if no_vpn:
             _home_address_as_mesh(host, where)
         allowed = role_keys | {"modules"} | set(ordered)

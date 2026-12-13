@@ -104,7 +104,7 @@ settings:
   - key: daily_vpn_restart
     group: Maintenance
     label: Daily VPN client restart (HH:MM)
-    help: "The v1 cron restarted the VPN client every morning for a fresh exit address. Empty: never."
+    help: "The VPN client restarted every day at this time, for a fresh exit address with a VPN provider. Empty: never. A node whose tunnel goes to the network's own master has none unless set here."
     default: "07:00"
   - key: weekly_update
     group: Maintenance

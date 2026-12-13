@@ -4,7 +4,7 @@ Description=kiwi stack: nextcloud-aio-collabora
 StartLimitIntervalSec=0
 
 [Container]
-Image=ghcr.io/nextcloud-releases/aio-collabora:latest
+Image=ghcr.io/nextcloud-releases/aio-collabora:20261202_125732
 ContainerName=nextcloud-aio-collabora
 Network=knet-node.network
 AutoUpdate=registry

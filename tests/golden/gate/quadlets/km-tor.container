@@ -6,7 +6,7 @@ After=km-vpn-server.service
 StartLimitIntervalSec=0
 
 [Container]
-Image=docker.io/dockurr/tor
+Image=docker.io/dockurr/tor:0.4.9.18
 ContainerName=km-tor
 Network=container:km-vpn-server
 AutoUpdate=registry

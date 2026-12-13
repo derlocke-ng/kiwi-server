@@ -87,6 +87,7 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
+    x-kiwi-health-on-failure: kill
     logging:
       driver: json-file
       options:
@@ -101,7 +102,7 @@ services:
     - 172.64.0.3
     - 1.1.1.1
   km-pihole:
-    image: docker.io/pihole/pihole:latest
+    image: docker.io/pihole/pihole:2026.11.0
     container_name: km-pihole
     environment:
     - TZ=Europe/Berlin
@@ -126,6 +127,7 @@ services:
       timeout: 10s
       retries: 3
       start_period: 60s
+    x-kiwi-health-on-failure: kill
     logging:
       driver: json-file
       options:
@@ -136,7 +138,7 @@ services:
     - /home/user/docker/km-pihole/mullvad-socks:/etc/mullvad-socks:ro,z
     - /home/user/docker/km-pihole/names:/etc/kiwi-names:ro,z
   km-tor:
-    image: docker.io/dockurr/tor
+    image: docker.io/dockurr/tor:0.4.9.18
     container_name: km-tor
     network_mode: service:km-vpn-server
     restart: unless-stopped
@@ -164,6 +166,7 @@ services:
       timeout: 10s
       retries: 3
       start_period: 20s
+    x-kiwi-health-on-failure: kill
     logging:
       driver: json-file
       options:

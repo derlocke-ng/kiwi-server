@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **One judge of what waits to be applied: the control node** (the owner, 13 Dec 2026: the page said crumble-b
+  waits, Kiwi said all is well, Kiwi Server on this computer named another machine). Home's *Not applied yet* is a
+  group of the shared place now (the page drew it in a slot of its own, so Kiwi never had it), a row per machine
+  with its Apply. On a computer joined to a control node `list` (and Kiwi Server's foot bar) takes what waits from
+  the control node (`/api/machines` says it as Home does) instead of this computer's memory of its own applies,
+  and that Apply runs there; this computer judges only while the node does not answer.
+- **On a phone, a row's buttons go under its text** (the owner, 13 Dec 2026: the page on a phone): a row with a line
+  and buttons (Home's problems, services down) keeps the text at full width; *Mute* is a button that looks like one.
+
 ## 2.346.0 — logins by person, incident reports, updates that survive Docker Hub
 
 - **Updates go on when Docker Hub is away** (the owner, 13 Dec 2026, after crumble-b's update failed on a minute of

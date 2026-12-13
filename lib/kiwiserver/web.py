@@ -6020,6 +6020,10 @@ def make_app(control: Control):
             out["module_sources"] = [{k: v for k, v in x.items() if k != "path"} for x in out["module_sources"] or []]
         # a network restored from a network backup that has not reached the machines yet: {at}, as Home's banner says
         out["restored"] = control.restored()
+        # what waits, as Home says it (without the machines that keep themselves current): the one judge a
+        # computer that manages the network shows too (`list` there, Kiwi Server's foot)
+        ms = machines()[0]
+        out["waiting"] = {"changed": to_apply(ms, info), "newer_release": to_update(ms, info)}
         return out
 
     @app.post("/api/act")
@@ -7472,7 +7476,8 @@ def make_app(control: Control):
         common = dict(machines=ms, tok=tok, gone=control.gone(), leftover=control.leftover_places(), silent=silent, now=time.time(),
                       emergencies=[], changed=changed, looking=control.looking, looked=st.get("time"), alone=alone(),
                       restored=control.restored())
-        slots = {"notices": lambda _p: markupsafe.Markup(env.get_template("notices.html").render(**common)),
+        # (changes not applied yet: Home's own group now, for Kiwi too; not twice)
+        slots = {"notices": lambda _p: markupsafe.Markup(env.get_template("notices.html").render(**dict(common, changed=[]))),
                  "next": lambda _p: markupsafe.Markup(env.get_template("steps.html").render(**common)),
                  "picture": lambda p: slot_group(p, '<div class="card pic"><div class="wide">%s</div><div class="narrow">%s</div></div>'
                                                  % (wide, narrow)) if wide else ""}

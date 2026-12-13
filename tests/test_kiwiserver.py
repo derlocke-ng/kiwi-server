@@ -4427,6 +4427,34 @@ class TestSetup(Base):
             self.assertEqual(hosts["trifle"]["errors"], [])                 # the others are listed as they are
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
+    def test_list_takes_what_waits_from_the_control_node(self):
+        """13 Dec 2026: the page said crumble-b waits, Kiwi Server on another computer said all is applied: each judged
+        by its own memory of applies, and only the control node applies there. A copy joined to a control node lists
+        what that node says waits; this computer judges only while the node does not answer."""
+        from kiwiserver import controlsync
+        answers = os.path.join(self.tmp, "answers.json")
+        write(answers, json.dumps(self.ANSWERS))
+        dest = os.path.join(self.tmp, "fleet.yaml")
+        self.assertEqual(self.run_cli("init", dest, "--answers", answers)[0], 0)
+        joined = {"url": "https://control.kiwi", "name": "desk", "store": "x"}
+        with mock.patch.object(controlsync, "remote_of", lambda d: joined), \
+                mock.patch.object(controlsync, "waiting_api", lambda d: {"changed": ["trifle"], "newer_release": []}), \
+                mock.patch.object(cli, "since_apply", side_effect=AssertionError("judged here")):
+            rc, out, err = self.run_cli("list", dest, "--porcelain")
+        self.assertEqual(rc, 0, err)
+        got = json.loads(out)
+        self.assertEqual((got["changed"], got["judged"]), (["trifle"], "control"))
+
+        def away(d):
+            raise KiwiError("the control node does not answer")
+        with mock.patch.object(controlsync, "remote_of", lambda d: joined), mock.patch.object(controlsync, "waiting_api", away):
+            rc, out, err = self.run_cli("list", dest, "--porcelain")
+        self.assertEqual((rc, json.loads(out)["judged"]), (0, "here"), err)
+        self.assertIn("as this computer judges it instead", err)
+        rc, out, err = self.run_cli("list", dest, "--porcelain")          # not joined: as before
+        self.assertEqual(json.loads(out)["judged"], "here")
+
+    @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_answers_make_a_fleet_that_waits_only_for_its_master(self):
         answers = os.path.join(self.tmp, "answers.json")
         write(answers, json.dumps(self.ANSWERS))

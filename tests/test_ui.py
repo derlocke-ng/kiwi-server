@@ -273,6 +273,21 @@ def places():
 
 
 class PlacesTest(unittest.TestCase):
+    def test_home_says_what_waits_for_kiwi_too(self):
+        """Owner, 13 Dec 2026: the page said crumble-b waits, Kiwi said all is well: the page drew it in a slot of its
+        own. Now a group of Home (page and Kiwi); Kiwi Server says it in its foot bar."""
+        net = made_up_net(checked=1)
+        for x in net["machines"]:
+            x["pending"] = ""
+        self.assertFalse(any(p.get("key") == "waiting" for p in ui.home(net)["parts"]))
+        m = net["machines"][0]
+        m["pending"] = "Changes not applied yet"
+        place = ui.home(net)
+        g = next(p for p in place["parts"] if p.get("key") == "waiting")
+        self.assertEqual([(r["title"], [b["do"] for b in r["buttons"]]) for r in g["rows"]], [(m["name"], ["apply:%s" % m["name"]])])
+        self.assertTrue(any(p.get("key") == "waiting" for p in ui.for_side(place["parts"], "page")))
+        self.assertFalse(any(p.get("key") == "waiting" for p in ui.for_side(place["parts"], "app")))
+
     def test_home_says_what_kiwi_server_says(self):
         place = ui.home(made_up_net(checked=1))
         self.assertEqual(place["parts"][0]["rows"][0]["title"], "1 of 9 machines critical or unreachable")    # the banner
@@ -289,7 +304,8 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(ui.sidebar(net)["counts"]["machines"], ("n", sum(side.values())))
         self.assertEqual(tiles[2]["value"], str(side.get("warnings", 0) + side.get("critical", 0)))
         groups = [p.get("title") for p in place["parts"] if p["kind"] == "group"]
-        self.assertEqual(groups, ["", "This controller is not on your VPN yet", "Incident", "Problems", "Network", "Shortcuts"])
+        self.assertEqual(groups, ["", "This controller is not on your VPN yet", "Not applied yet", "Incident", "Problems", "Network",
+                                  "Shortcuts"])
         # the devices on the VPN a tile, the services that do not answer a group (the page's notices said them)
         more = ui.home(made_up_net(checked=1, device_count=3, silent=[{"host": "papaya", "site": "cloud.papaya.example",
                                                                          "label": "Nextcloud", "since": 0}]))

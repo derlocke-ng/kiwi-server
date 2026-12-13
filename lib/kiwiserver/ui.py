@@ -308,7 +308,7 @@ def problem_actions(host, p):
         elif a.get("page") or a.get("app"):
             buttons.append(button(a["label"], a.get("page") or "/" + a["app"]))
     if p.get("level") == "warn" and p.get("key") in QUIETABLE:
-        buttons.append(button("Mute", "mute:%s:%s" % (host, p["key"]), "flat"))
+        buttons.append(button("Mute", "mute:%s:%s" % (host, p["key"])))      # (a button that looks like one: on a phone too)
     return buttons
 
 
@@ -416,6 +416,13 @@ def home(net):
                  "Apply again on the machine's page sets it up again; its Logs are under Details there."))
     # what waits on the control node (a machine gone, changes to apply, a newer release): its own list
     parts.append({"kind": "slot", "name": "notices", "where": "page"})
+    # changes not applied yet, as the control node judges them: a group of the place, so that Kiwi shows what the page
+    # shows (owner, 13 Dec 2026: the page said crumble-b waits, Kiwi said all is well). Kiwi Server has its foot bar.
+    waits = [m for m in net.get("machines") or [] if m.get("pending") == "Changes not applied yet"]
+    if waits:
+        parts.append(group("Not applied yet", [row(m["name"], "Changed since its last apply", dot="warn", go="/hosts/%s" % m["name"],
+                                                    buttons=[button("Apply", "apply:%s" % m["name"], "suggested")])
+                                                for m in waits], key="waiting", where="page"))
     if net.get("emergencies"):
         parts.append(group("Incident", [incident_row(e) for e in net["emergencies"]],
                            desc="Sent on every channel, every 15 minutes until acknowledged"))

@@ -23433,6 +23433,33 @@ class TestFirstRunPage(StoreBase):
                              "hunter-rescue")
         self.assertEqual([e for e in self.c.audit_tail(5) if e["what"] == "rescue password shown"][-1]["hosts"], [a])
 
+    def test_the_control_node_knows_a_newer_release_and_updates_by_itself_only_where_set(self):
+        """The owner, 13 Dec 2026: "a system that checks for updates", "more dynamic and automated". The control node
+        asks for the newest release; Home says it is out with Update network; with updates.release on it starts the
+        network's update itself in its own maintenance window, once per release."""
+        from kiwiserver import pieces
+        cookie, _csrf = self.made()
+        self.c.newest_release = lambda: "9.0.0"
+        started = []
+        with mock.patch.object(self.c, "start", side_effect=lambda action, hosts=(), **kw: started.append((action, list(hosts), kw.get("user"))) or "j1"):
+            self.assertIsNone(self.c.release_tick(now=1000))                  # said only: release off by default
+            self.assertEqual(self.c.release_state()["newest"], "9.0.0")
+            self.assertTrue(self.c.release_state()["newer"])
+            body = self.ask("/?look=shared", cookie=cookie)[1]
+            self.assertIn("kiwi-server 9.0.0 is out", body)
+            path = self.c.fleet_path
+            util.write_text(path, fleettext.put(util.read_text(path), ["defaults", "updates", "release"], True), 0o600)
+            with mock.patch.object(pieces, "window_open", return_value=False):
+                self.assertIsNone(self.c.release_tick(now=2000))              # not in its window
+            with mock.patch.object(pieces, "window_open", return_value=True):
+                self.assertEqual(self.c.release_tick(now=3000), "j1")
+                self.assertIsNone(self.c.release_tick(now=4000))              # once per release
+        self.assertEqual(started, [("update", [], "control")])
+        self.c.newest_release = lambda: VERSION
+        self.c._release = None
+        self.c.release_tick(now=10 ** 9)
+        self.assertFalse(self.c.release_state()["newer"])
+
     def test_a_running_job_can_be_stopped(self):
         """The research of 13 Dec 2026: a job has no time limit, and one that hung held every other job, the look and the
         RAM masters' watch; only a console ended it. Stop ends its whole process group, and the next job goes on."""

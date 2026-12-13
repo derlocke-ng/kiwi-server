@@ -1641,7 +1641,7 @@ def cmd_list(args):
                      "wg_host": str(((h.role_settings_raw or {}).get("vpn-server") or {}).get("wg_host") or "")
                      if "vpn-server" in (h.modules or []) else "",
                      "keep_ready": partstandby.kept(h),     # {part: the machine that keeps it ready}
-                     "phase": nxt[0], "next": nxt[1], "here": starter_host(fleet) == h.name, "provider": (h.cfg.get("vps") or {}).get("provider") or "",
+                     "phase": nxt[0], "next": nxt[1], "here": starter_host(fleet) == h.name, "provider": h.provider(),
                      "on_done": (h.cfg.get("install") or {}).get("on_done", "poweroff"), "admin_user": h.admin["user"],
                      "applied": (fleet_state(fleet).get("applied") or {}).get(h.name),
                      "modules": list(h.modules), "disk": h.cfg.get("disk"),

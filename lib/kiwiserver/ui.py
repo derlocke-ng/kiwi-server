@@ -426,6 +426,11 @@ def home(net):
         parts.append(group("Not applied yet", [row(m["name"], "Changed since its last apply", dot="warn", go="/hosts/%s" % m["name"],
                                                     buttons=[button("Apply", "apply:%s" % m["name"], "suggested")])
                                                 for m in waits], key="waiting", where="page"))
+    rel = net.get("release") or {}
+    if rel.get("newer"):            # a newer kiwi-server release is out (control.release_tick): said, with its button
+        parts.append(group("Update", [row("kiwi-server %s is out" % rel["newest"], "This network runs %s" % rel["running"],
+                                          dot="warn", buttons=[button("Update network", "update-all", "suggested")])],
+                           key="release"))
     if net.get("emergencies"):
         parts.append(group("Incident", [incident_row(e) for e in net["emergencies"]],
                            desc="Sent on every channel, every 15 minutes until acknowledged"))

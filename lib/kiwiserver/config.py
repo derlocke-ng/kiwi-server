@@ -91,6 +91,9 @@ DEFAULTS = {
         "days": ["Sun"],
         "time": "03:30",
         "length_minutes": 90,
+        # a new kiwi-server release: the control node updates itself and the network by itself, in its own
+        # maintenance window (control.release_tick). Off: it says the release is out, and a person presses Update
+        "release": False,
     },
     "install": {
         # What the install media do when the install is finished. poweroff: the
@@ -523,6 +526,12 @@ class Host:
             "gateway": n.get("gateway"),
             "dns": list(n.get("dns") or []),
         }
+
+    def provider(self):
+        """The hoster of a rented machine: vps.provider, or netcup where vps.server names one there (`kiwi-server vps`
+        speaks netcup's API; kiwi2, 13 Dec 2026: crumble had only vps.server, and its ⋮ offered no Restart at provider)."""
+        v = self.cfg.get("vps") or {}
+        return str(v.get("provider") or ("netcup" if v.get("server") else ""))
 
     def updates(self):
         u = dict(self.cfg["updates"])

@@ -56,6 +56,7 @@ ACTIONS = {
     "ring-window": ("unlock", False),   # ...running for a while
     "wake": ("wake", True),             # a machine at home that is off: another of its LAN sends the magic packet
     "tell-test": ("notify", False), "mtu": ("mtu", True),
+    "mtu-write": ("mtu", True),         # ...measured again, and the MTU found written for the node and its master
     "start-new": ("backups", True),     # a rebuilt machine whose backups wait: a new history instead
     "prune": ("prune", True),           # old snapshots off a backup machine, by its keep_* settings
     "self-update": ("apply", True),     # this node alone to the newest release, before the network's update (selfupdate.py)
@@ -83,7 +84,7 @@ ORDERED = {"move", "move-gone", "switch", "keep-ready"}
 CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "restore", "unlock", "window",
            "ring-off", "ring-on", "ring-window", "remove",
            "start-new", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
-           "netboot"}
+           "netboot", "mtu-write"}
 MODULE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?$")      # a snapshot's time, as `backups --porcelain` gives it     # these change machines or the fleet: the audit log says who
 
@@ -2233,6 +2234,10 @@ class Control:
             if not module or not MODULE.match(module):
                 raise KiwiError("which Tang server?")
             return list(self.kiwi) + ["ring", self.fleet_path, module, action[len("ring-"):]]
+        if action == "mtu-write":           # the MTU found, written for the node and its master (mtu --write)
+            if len(hosts) != 1:
+                raise KiwiError("which machine?")
+            return list(self.kiwi) + ["mtu", self.fleet_path, hosts[0], "--write"]
         if action == "window":              # auto-unlock off, but it opens by itself for a while (watchdog)
             if len(hosts) != 1:
                 raise KiwiError("which machine?")

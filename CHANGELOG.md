@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Write it** on the MTU measurement's page (the job `mtu-write`): the MTU found is set for the node and its master
+  with one button, where the job ended "or run this again with --write"; and **CA certificate, Download** on Devices,
+  for a phone or PC that has only the VPN (it was offered only while a CA rotation ran). The research of 13 Dec 2026.
 - **Kiwi Server names its buttons**: what it says when it syncs with the control node ("Sync now", "Open it first",
   "Update network on its page") instead of `kiwi-server control push`, `secrets open` or an `apply … --update` line; a
   terminal keeps the commands (the research of 13 Dec 2026).

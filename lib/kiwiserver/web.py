@@ -1296,6 +1296,7 @@ while, and when it is OK again. What everyone on your network sees without a log
 <form class="inline" method="post" action="{{ many }}">{{ tok }}<input type="hidden" name="action" value="{{ job.action }}">{% for h in again %}<input type="hidden" name="host" value="{{ h }}">{% endfor %}<button class="primary">Retry</button></form>
 {% if sm.left %}{% set bad = steps | selectattr("state", "equalto", "failed") | map(attribute="name") | list %}<form class="inline" method="post" action="{{ many }}">{{ tok }}<input type="hidden" name="action" value="{{ job.action }}">{% for h in sm.left %}<input type="hidden" name="host" value="{{ h }}">{% endfor %}<button>Skip {{ bad | join(", ") }}</button></form>{% endif %}
 </div>{% endif %}{% endif %}
+{% if write_mtu %}<div class="actions"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="mtu-write"><input type="hidden" name="host" value="{{ job.hosts[0] }}"><button class="primary">Write it</button></form></div>{% endif %}
 <p id="open" class="card" style="display:none">Open this page to go on: <a id="openlink" target="_blank" rel="noopener"></a></p>
 <details {% if (job.state == 'failed' and not steps) or job.action == 'service' %}open{% endif %}><summary>Log</summary><pre id="log"></pre>
 <p class="small"><a href="/api/jobs/{{ job.id }}/log?text=1" target="_blank" rel="noopener">Open as text</a> ·
@@ -5726,6 +5727,19 @@ def make_app(control: Control):
             say["restarted"] = "The control node restarted before this job was through. Retry goes on with the machines left."
         if j["action"] == "plan":
             say["ok"] = "Done. Nothing was changed; the lines below say what Apply would do."
+        write_mtu = None
+        if j["action"] == "mtu" and j.get("state") == "ok" and len(j["hosts"]) == 1:
+            # the MTU it found, written for the node and its master with one button (the research of 13 Dec 2026: the
+            # job ended "or run this again with --write")
+            try:
+                found = re.search(r": use (\d+): this node's path is permanent", "\n".join(control.log(jid, 0)[0].splitlines()[-40:]))
+            except (OSError, ValueError, IndexError):
+                found = None
+            if found:
+                write_mtu = int(found.group(1))
+                say["ok"] = "Done. Its best MTU is %d. Write it sets it for %s and its master; then apply both." % (write_mtu, j["hosts"][0])
+        if j["action"] == "mtu-write":
+            say["ok"] = "Done. Apply %s and its master to use it." % (j["hosts"][0] if j["hosts"] else "it")
         if j["action"] in ("build", "desk-build"):
             say["ok"] = "Done. Go back: the machine's page has the install media and says what to do with them."
         if j["action"] == "setup":
@@ -5741,7 +5755,7 @@ def make_app(control: Control):
                 else "/accounts" if j["action"] == "erase"
                 else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
                 else "/hosts/" + j["hosts"][0] if j["hosts"] else "/")
-        return page("job.html", request, "/activity", job=j, title=title.strip(), say=say, back=back, cut=cut)
+        return page("job.html", request, "/activity", job=j, title=title.strip(), say=say, back=back, cut=cut, write_mtu=write_mtu)
 
     @app.post("/jobs/{jid}/stop")
     def job_stop(request: Request, jid: str, csrf: str = Form("")):
@@ -5879,13 +5893,16 @@ def make_app(control: Control):
         return JSONResponse({"ok": True})
 
     @app.get("/api/client/ca")
-    def client_ca():
+    def client_ca(download: str = ""):
         """The network's CA certificate: public. A computer that joins by link checks it against the
-        sum in the link before it trusts anything from here."""
+        sum in the link before it trusts anything from here. `download`: as the file kiwiCA.pem (Devices' Download)."""
         ca = control.client_ca()
         if not ca:
             return JSONResponse({"error": "no CA yet"}, status_code=404)
-        return PlainTextResponse(ca.decode(), headers={"Cache-Control": "no-store"})
+        headers = {"Cache-Control": "no-store"}
+        if download:
+            headers["Content-Disposition"] = 'attachment; filename="kiwiCA.pem"'
+        return PlainTextResponse(ca.decode(), headers=headers)
 
     @app.get("/api/client/join/{code}")
     @app.get("/api/desktops/enrol/{code}")          # the word list of 8 Dec 2026; the old name stays

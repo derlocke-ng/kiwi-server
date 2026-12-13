@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **On a phone, a row's buttons go under its text** (the owner, 13 Dec 2026: the page on a phone): a row with a line
+  and buttons (Home's problems, services down) keeps the text at full width; *Mute* is a button that looks like one.
+
+## Unreleased
+
 - **A company's records kept ten years** (GoBD Rz. 107–111, §147 AO; kiwi-modules 0.167.0): the backup server's
   `keep_yearly` (default 0) and `kiwi-server prune --keep-yearly`; the documents for audits name the years; Compliance's
   archive check is met in part with 10 years (a write-once offsite copy and Paperless's archive role still to come).

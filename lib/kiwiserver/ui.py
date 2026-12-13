@@ -308,7 +308,7 @@ def problem_actions(host, p):
         elif a.get("page") or a.get("app"):
             buttons.append(button(a["label"], a.get("page") or "/" + a["app"]))
     if p.get("level") == "warn" and p.get("key") in QUIETABLE:
-        buttons.append(button("Mute", "mute:%s:%s" % (host, p["key"]), "flat"))
+        buttons.append(button("Mute", "mute:%s:%s" % (host, p["key"])))      # (a button that looks like one: on a phone too)
     return buttons
 
 

@@ -963,13 +963,17 @@ input.adw-sw:checked{background:var(--adw-accent-bg)}input.adw-sw:checked::after
 /* a machine's tabs as Kiwi Server's narrow view switcher (its icon above its name) where the page's column is narrow */
 @media (max-width:860px){.adw-shell .adw-vs{gap:0;margin:6px 0 0}.adw-shell .adw-vs a{flex:1 1 0;min-width:0;flex-direction:column;gap:2px;padding:4px 2px;
 min-height:52px;font-size:.78em}.adw-vs a span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.adw-vs .ico{width:18px;height:18px}}
-/* A phone's width: the page as Kiwi Server at its narrowest (under 760 px). The header bar alone on top, its first button
+/* A phone's width: the page as Kiwi Server at its narrowest (under 760 px). A row with a line and buttons puts its buttons
+   under its text, so that the text keeps the width (the owner, 13 Dec 2026, on his phone). The header bar alone on top, its first button
    (and the bottom bar's More) the sidebar over the page, with Find, ☰, +, the areas, the machines by state and the store;
    menus, a group's ⓘ and the Preferences as sheets from the foot, a question as a bottom sheet; at least 44 px to tap;
    tables leave out Kiwi Server's columns and give way rather than reach past the screen; Settings' sections a list that
    opens a section (back returns to it); Save at the foot only once something was changed. */
 @media (max-width:760px){
 .adw-shell .top,.adw-shell .adw-wide{display:none}.adw-shell .pop .adw-narrow{display:flex}.adw-shell .pop form.adw-narrow{display:block}
+.adw-row:has(.subtitle):has(.adw-rs .adw-btn){flex-wrap:wrap;row-gap:4px;padding-top:8px;padding-bottom:8px}
+.adw-row:has(.subtitle):has(.adw-rs .adw-btn)>.adw-rt{flex:1 1 calc(100% - 28px)}
+.adw-row:has(.subtitle):has(.adw-rs .adw-btn)>.adw-rs{margin-left:auto}
 .adw-shell>aside.adw-side{display:flex;position:fixed;top:0;bottom:0;left:0;z-index:40;width:min(340px,88vw);height:auto;transform:translateX(-100%);
 visibility:hidden;transition:transform .2s ease,visibility 0s linear .2s;box-shadow:0 0 0 1px rgb(0 0 6/7%),0 4px 24px rgb(0 0 6/24%);overscroll-behavior:contain}
 html.adw-sideopen .adw-shell>aside.adw-side{transform:none;visibility:visible;transition:transform .2s ease}

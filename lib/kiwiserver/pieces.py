@@ -23,6 +23,7 @@ from . import roles as rolesmod, util
 from .util import KiwiError
 
 KINDS = ("plain", "secret")
+NAMES = "names"         # the third kind: the network's zone (zone.py), one for every machine that answers for names
 SHORTEST = 6            # a secret shorter than this is not searched for in a file's text (it would match by chance)
 ITER = 10000            # PBKDF2 rounds from the machine's key to the cipher's; the key is random, not a password
 WANT_AGE = 900          # seconds a "want" line counts, as an order does
@@ -246,7 +247,7 @@ def check_request(key_text, name, when, sign, kind, now):
         return "no time"
     if abs(now - t) > 300:
         return "its clock and this one's are more than 5 minutes apart"
-    if kind not in KINDS:
+    if kind not in KINDS + (NAMES,):
         return "no such piece"
     if not hmac.compare_digest(request_signature(key_text, name, when, kind), str(sign or "").strip().lower()):
         return "the signature is not this machine's"
@@ -353,6 +354,58 @@ def read(folder_path, name, kind):
         return None
     try:
         with open(os.path.join(folder_path, name, kind), "rb") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+# ---- the network's zone (zone.py, docs/design/names.md): <dir>/zone.tsv and zone.json, beside the machines' folders
+# (a machine's name has no dot) ------------------------------------------------------------------------------------
+
+ZONE, ZONE_SUMS = "zone.tsv", "zone.json"
+
+
+def names_signature(key_text, name, total, at):
+    """What signs the zone a machine that answers for names is told to take: the line `names SUM AT SIGNATURE`.
+    'names' first: no other signed line passes for it."""
+    text = "names\n%s\n%s\n%s" % (name, total, at)
+    return hmac.new(key_text.encode(), text.encode(), hashlib.sha256).hexdigest()
+
+
+def keep_names(folder_path, text, takers, at):
+    """Write the zone where the control node serves it from, with its checksum and the machines that fetch it.
+    Unchanged: left alone. Its checksum."""
+    data = text.encode()
+    total = checksum(data)
+    os.makedirs(folder_path, mode=0o700, exist_ok=True)
+    path = os.path.join(folder_path, ZONE)
+    old = read_names(folder_path) or {}
+    if old.get("sum") != total or not os.path.isfile(path):
+        tmp = path + ".tmp"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
+            fh.write(data)
+        util.settle(tmp, path)
+    new = {"sum": total, "takers": sorted(takers)}
+    if {k: old.get(k) for k in new} != new:
+        util.write_text(os.path.join(folder_path, ZONE_SUMS), json.dumps(dict(new, at=int(at))) + "\n", 0o600)
+    return total
+
+
+def read_names(folder_path):
+    """{"sum", "takers", "at"} of the zone, or None."""
+    try:
+        got = json.loads(util.read_text(os.path.join(folder_path, ZONE_SUMS)))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(got, dict) or not isinstance(got.get("sum"), str) or not isinstance(got.get("takers"), list):
+        return None
+    return got
+
+
+def read_zone(folder_path):
+    """The zone as it is served, or None."""
+    try:
+        with open(os.path.join(folder_path, ZONE), "rb") as fh:
             return fh.read()
     except OSError:
         return None

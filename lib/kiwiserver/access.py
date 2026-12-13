@@ -204,9 +204,21 @@ def change_argv(rules, changes, new="", new_lan="", new_as="nothing"):
     """What `kiwi-server access` is told for changes of the Access rules ({who: {reach, peers, internet, admin, exit}},
     kiwiserver.ui.access_changes) against the rules as they are (`access --porcelain`), and a new group (its name, a
     subnet for a LAN group, its initial access: nothing, apps, all): [(name, argv)], only what differs. KiwiError for
-    a name that is none. The control node and Kiwi Server run the same commands."""
+    a name that is none. The control node and Kiwi Server run the same commands.
+
+    What it reaches changes by what was added (--add) and taken away (--remove), not the whole list again: an entry
+    it keeps that names a machine no longer on the VPN would be refused when named again. The whole list where
+    that cannot be said so: everything, nothing, or such an entry taken away."""
     now = {x["name"]: x for x in rules["who"]}
     in_use = list(rules.get("masters") or [rules.get("master")])
+    partners = [x["name"] for x in rules["who"] if x["kind"] == "network"]
+
+    def nameable(e, group):
+        try:
+            canon(e, rules.get("machines") or [], "", group, partners)
+            return True
+        except (KiwiError, ValueError):
+            return False
     todo = []
     if new:
         if not NAME.match(new) or new in now:
@@ -225,21 +237,27 @@ def change_argv(rules, changes, new="", new_lan="", new_as="nothing"):
         for e in reach:
             if not (WORD.match(e) or _address(e)) or e.startswith("-"):
                 raise KiwiError("%r is not a machine, a service like cloud.papaya or a port like papaya:22" % e)
-        argv = []
+        argvs = []
         if sorted(reach) != sorted(x["reach"]):
-            argv = [name] + (reach or ["nothing"])
+            more = [e for e in reach if e not in x["reach"]]
+            less = [e for e in x["reach"] if e not in reach]
+            if not reach or "all" in reach + list(x["reach"]) or not all(nameable(e, x["kind"] != "network") for e in less):
+                argvs = [[name] + (reach or ["nothing"])]
+            else:
+                # what comes first: a name that is none is refused before anything is taken away
+                argvs = ([[name, "--add"] + more] if more else []) + ([[name, "--remove"] + less] if less else [])
+        last = argvs.pop() if argvs else []
         if x["kind"] in ("group", "lan"):
             keys = FLAGS if x["kind"] == "group" else ("admin",)       # the home's router decides the rest
             flags = [("--%s" % k, "yes" if c.get(k) else "no") for k in keys if bool(c.get(k)) != bool(x[k])]
             if flags:
-                argv = (argv or [name, "--add"]) + [w for f in flags for w in f]
+                last = (last or [name, "--add"]) + [w for f in flags for w in f]
         way = str(c.get("exit") or "")
         if x["kind"] == "group" and way and len(in_use) > 1 and way != (x.get("exit") or in_use[0]):
             if way not in in_use:
                 raise KiwiError("%s: %s is not a master in use (there is: %s)" % (name, way, ", ".join(in_use)))
-            argv = (argv or [name, "--add"]) + ["--exit", way]
-        if argv:
-            todo.append((name, argv))
+            last = (last or [name, "--add"]) + ["--exit", way]
+        todo += [(name, argv) for argv in argvs + ([last] if last else [])]
     return todo
 
 

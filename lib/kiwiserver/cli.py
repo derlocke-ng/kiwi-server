@@ -1403,41 +1403,90 @@ def cmd_names(args):
 
 def add_on_node(args):
     """`add` on a computer whose network has a control node: there, as its page's Add machine (the control node's data
-    as the truth, step 2), and the copy here follows. False: no control node, this is it, or no form of the page fits
-    (bare, a node without --home): here, as before."""
-    from . import controlsync
+    as the truth, step 2), and the copy here follows. False: no control node, this is it, or its form cannot say what
+    was asked (bare, a node without --home, no apps, an operating system or a gateway it does not offer, a second
+    master): here, as before, with a note why."""
+    from . import addflow, controlsync
+    import yaml
     d = os.path.dirname(os.path.abspath(args.fleet))
-    if os.environ.get("KIWI_CONTROL_HOST") or os.environ.get("KIWI_NO_FORWARD") or not controlsync.remote_of(d):
+    if not to_control_node(d):
+        return False
+    fname = os.path.basename(args.fleet)
+
+    def here(why):
+        util.note("%s: added in this copy, not on the control node (%s brings it there)"
+                  % (why, util.do("Sync now", "kiwi-server control push")))
         return False
     take_over = getattr(args, "take_over", None)
-    apps = {"modules": [m for m in args.modules.split(",") if m]} if args.modules is not None else {}
-    common = {"address": args.address or "", "gateway": getattr(args, "gateway", None) or "", "name": args.name or ""}
-    if args.role == "standby":
-        body = {"kind": "rented", "way": "standby", "address": args.address or "", "name": args.name or ""}
-    elif args.role == "master":
-        body = {"kind": "rented", "way": "elsewhere", "address": args.address or "", "name": args.name or ""}
-    elif args.role == "node" and take_over:
+    home = getattr(args, "home", False)
+    board = args.target == "armbian" or bool(args.board and not args.target)
+    gateway = getattr(args, "gateway", None) or ""
+    if args.role == "bare" or (args.role == "node" and not (take_over or home)):
+        return False
+    if args.role == "node" and args.modules is not None and not [m for m in args.modules.split(",") if m]:
+        return here("no apps")              # (its form takes no app ticked as the preset's)
+    if args.role == "master" and args.target:
+        return here("--os %s" % args.target)            # (its form has no operating system)
+    if args.role == "node" and not take_over and not board and args.target and \
+            args.target not in [k for k, _t in addflow.OS_CHOICES]:
+        return here("--os %s" % args.target)
+    if args.role == "node" and not take_over and not board and args.accept_plain_disk:
+        return here("--accept-plain-disk")              # (its install media's form has no such field)
+    password = None
+    if take_over:
         if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}@[0-9.]+", take_over):
             raise KiwiError("--take-over takes its login, like root@192.168.1.40")
         password = sys.stdin.readline().rstrip("\n") if args.password_stdin else None
         if not password:
             raise KiwiError("--take-over: its login's password on stdin (--password-stdin)")
+    # what this copy has goes there first (as before a job): the forms below are the node's, for the data both have
+    controlsync.push_api(d, fname)
+    data = yaml.safe_load(util.read_text(args.fleet)) or {}
+    router = setupmod.router_on_record(data)
+    if args.role == "master" and not setupmod.alone(data):
+        return here("the network has a master")         # (a second one: the node's form adds only the first)
+    if args.role == "node" and not take_over and router and gateway:
+        # its form asks for no gateway where a machine names the router: the same one is said already, another stays here
+        try:
+            same = ipaddress.ip_address(gateway.strip()) == ipaddress.ip_address(router)
+        except ValueError:
+            same = gateway.strip() == router
+        if not same:
+            return here("--gateway %s (the network's router is %s)" % (gateway, router))
+        gateway = ""
+    apps = {"modules": [m for m in args.modules.split(",") if m]} if args.modules is not None else {}
+    common = {"address": args.address or "", "gateway": gateway, "name": args.name or ""}
+    if args.role == "standby":
+        body = {"kind": "rented", "way": "standby", "address": args.address or "", "name": args.name or ""}
+    elif args.role == "master":
+        body = {"kind": "rented", "way": "elsewhere", "address": args.address or "", "name": args.name or ""}
+    elif take_over:
         login, address = take_over.split("@", 1)
         body = dict(common, kind="board" if args.arch == "arm64" else "home", way="debian", address=address, login=login,
                     password=password, preset=args.preset or "minimal", plain=bool(args.accept_plain_disk), **apps)
-    elif args.role == "node" and getattr(args, "home", False) and (args.target == "armbian" or args.board):
+    elif board:
         body = dict(common, kind="board", way="image", board=args.board or "", preset=args.preset or "minimal",
                     plain=bool(args.accept_plain_disk), **apps)
-    elif args.role == "node" and getattr(args, "home", False):
-        body = dict(common, kind="home", way="media", preset=args.preset or "minimal", target=args.target or "", **apps)
     else:
-        return False
+        body = dict(common, kind="home", way="media", preset=args.preset or "minimal", target=args.target or "", **apps)
     body = {k: v for k, v in body.items() if v != ""}
     made = controlsync.machine_add_api(d, body)
-    controlsync.pull_api(d, os.path.basename(args.fleet))
-    util.say("%s is added on the control node%s" % (made.get("name") or made.get("machine") or body.get("name") or "it",
-                                                    "; its page shows the next step" if made.get("next") or made.get("job") is None
-                                                    else ", and its job %s runs there" % made["job"]))
+    name = made.get("name") or made.get("machine") or body.get("name") or "it"
+    jid = made.get("job")
+    if take_over and jid:
+        # its adoption runs there: followed here to its end, and this command ends as it did (Kiwi Server's form waits)
+        util.say("%s is added on the control node, and taken over there as job %s" % (name, jid))
+        state = controlsync.follow_job(d, jid)
+        controlsync.pull_after(d, fname)
+        if state is None:
+            raise KiwiError("the control page restarted while job %s ran, and the job ended with it: %s's page shows "
+                            "where it stopped" % (jid, name))
+        if state != "ok":
+            raise KiwiError("taking %s over failed on the control node (job %s, its log above)" % (name, jid))
+        return True
+    util.say("%s is added on the control node%s" % (name, "; its page shows the next step" if made.get("next") or jid is None
+                                                    else ", and its job %s runs there" % jid))
+    controlsync.pull_after(d, fname)
     return True
 
 
@@ -1475,7 +1524,10 @@ def cmd_add(args):
         if take_over:
             import io as _io
             sys.stdin = _io.StringIO(password + "\n")
-            return main(["adopt", args.fleet, name, "--as", take_over, "--password-stdin", "--new-host-key"])
+            rc = main(["adopt", args.fleet, name, "--as", take_over, "--password-stdin", "--new-host-key"])
+            if rc:                      # (Kiwi Server's form goes by the exit status)
+                raise SystemExit(rc)
+            return
         util.say("next: kiwi-server next %s %s walks it through: its VPN, its install media, its setup"
                  % (os.path.basename(args.fleet), name))
         return
@@ -1523,9 +1575,15 @@ def cmd_remove(args):
             raise KiwiError("this takes %s out of the network for good: add --yes to go ahead" % name)
         if input("%s leaves the network for good. Type its name to go ahead: " % name).strip() != name:
             raise KiwiError("not confirmed, nothing touched")
+    def files_here():           # its built files on this computer: install media, and the rendered ones in the tmpfs
+        for d in {os.path.join(out_dir_for(args, fleet), name), os.path.join(media_dir_for(args, fleet), name)}:
+            if os.path.isdir(d):
+                shutil.rmtree(d)
     # a network with a control node: it takes the machine out, and keeps what that changes (notes on the control
-    # node's data as the truth, step 2: a change goes to the node, not into a copy that is pushed later)
-    if forward_to_control(fleet, "remove", [name], ""):
+    # node's data as the truth, step 2: a change goes to the node, not into a copy that is pushed later). --master,
+    # --ssh and --api are this computer's ways to the master: then here, as before
+    if not (args.master or args.ssh or args.api) and forward_to_control(fleet, "remove", [name], ""):
+        files_here()
         return 0
     # who still counts on it: said, not changed (their settings are the owner's)
     for x in others:
@@ -1539,6 +1597,7 @@ def cmd_remove(args):
             util.warn("%s unlocks its disk with the help of %s: give it another Tang server before its next reboot" % (x.name, name))
     # its place on the VPN
     if not is_master(h):
+        master = None
         try:
             master = _master_of(fleet, roles, ms, args.master)
             vs = master.module_settings.get("vpn-server") or {}
@@ -1566,7 +1625,7 @@ def cmd_remove(args):
                         util.warn("%s: the network's record of its WireGuard state was not refreshed: %s" % (master.name, e))
         except KiwiError as e:
             util.warn("it could not be taken off the VPN (%s): %s" % (str(e).splitlines()[0], "run this again when the master answers"
-                      if wgplain.plain(master) else "do it on the admin page of the master's VPN server (wg.<master>), or run this "
+                      if master is None or wgplain.plain(master) else "do it on the admin page of the master's VPN server (wg.<master>), or run this "
                                                     "again when the master answers"))
     # what this computer keeps of it
     for rel in ("secrets/%s.conf" % h.hostname, "secrets/ram/%s" % name, "secrets/join/%s.conf" % h.hostname):
@@ -1583,9 +1642,7 @@ def cmd_remove(args):
                 subprocess.run(["ssh-keygen", "-q", "-R", n, "-f", known], capture_output=True)
         if os.path.isfile(known + ".old"):
             os.remove(known + ".old")
-    for d in {os.path.join(out_dir_for(args, fleet), name), os.path.join(media_dir_for(args, fleet), name)}:
-        if os.path.isdir(d):
-            shutil.rmtree(d)
+    files_here()
     # its kept secrets (pins: values of its services' databases and accounts): set aside, not deleted.
     # A machine added later under the same name would otherwise take them over; the machine removed
     # may still run with them (it is not wiped here), so they stay in the store under removed/
@@ -2660,6 +2717,22 @@ def cmd_modules(args):
                 print("               %-24s %-7s default=%r%s" % (s.key, s.type, s.default, req))
 
 
+def sources_on_node(fleet, op, url="", name="", ref=""):
+    """A module source added, moved on or removed on the control node (POST /api/modules, as its Module sources area),
+    when the network has one and this is not it: fetched and checked there, the copy here follows (step 2 of the
+    control node's data as the truth). False: here (no control node, or this is it)."""
+    from . import controlsync
+    if not to_control_node(fleet.dir):
+        return False
+
+    def said(text):
+        for i, line in enumerate(x for x in text.splitlines() if x.strip()):
+            util.say(("on the control node: " if i == 0 else "") + line)
+    controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.sources_api(
+        fleet.dir, {"op": op, "url": url, "name": name or "", "ref": ref or ""}), said)
+    return True
+
+
 def cmd_sources(args):
     """Module sources (sources.py): list them, add one by its link (pinned to the commit it is now),
     move one's pin to what it is now, remove one, or make a new one's folder to start from."""
@@ -2716,6 +2789,9 @@ def cmd_sources(args):
     if what == "add":
         if not rest and not args.path:
             raise KiwiError("sources NETWORK add LINK [--ref TAG] [--name NAME], or add --path FOLDER --name NAME")
+        # a repository goes to the control node; a folder or a file:// link is of this computer alone: here
+        if not args.path and rest[0].startswith("https://") and sources_on_node(fleet, "add", rest[0].rstrip("/"), args.name, args.ref):
+            return
         if args.path:
             name = args.name or os.path.basename(os.path.abspath(os.path.expanduser(args.path))).lower()
             entry = {"name": name, "path": args.path}
@@ -2743,6 +2819,10 @@ def cmd_sources(args):
             util.say("a folder on this controller: the other controllers and the control node do not have it")
         return
     if what in ("update", "remove"):
+        here = next((x for x in listed if isinstance(x, dict) and rest and x.get("name") == rest[0]), {})
+        if rest and str(here.get("url") or "https://").startswith("https://") and not here.get("path") \
+                and sources_on_node(fleet, what, name=rest[0], ref=args.ref if what == "update" else ""):
+            return
         if not rest or rest[0] not in names:
             raise KiwiError("which module source: %s" % (", ".join(names) or "there are none"))
         name = rest[0]
@@ -2885,11 +2965,13 @@ def ring_tree_files(fleet, roles, ms, h):
 
 def cmd_pieces(args):
     """What each machine should run, written as the two pieces it fetches itself (pieces.py), where the
-    control node serves them from. One line per machine: its name and the two checksums."""
-    from . import machineagent
+    control node serves them from. One line per machine: its name and the two checksums. Beside them the
+    network's zone, which the machines that answer for names fetch (zone.py)."""
+    from . import machineagent, zone as zonemod
     fleet, roles, ms = load(args)
     hosts = fleet.select(args.hosts)
     r = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet))
+    zonemod.keep(fleet, roles, ms, args.out, r)
     failed = []
     for h in hosts:
         try:
@@ -5373,6 +5455,8 @@ def cmd_accounts(args):
     what, rest = args.what, [a for a in (args.arg or [])]
     if what in ("where", "erase") and not args.jabber:
         return accounts_erase(args, fleet, roles, h, what, rest)
+    if what == "export" and not args.jabber:
+        return accounts_export(args, fleet, roles, h, rest)
     if args.jabber:
         if what not in ACCOUNT_PAGE_OPS:
             raise KiwiError("accounts --jabber: %s (the XMPP accounts themselves are in its admin page)" % ", ".join(ACCOUNT_PAGE_OPS))
@@ -5438,7 +5522,7 @@ def cmd_accounts(args):
         cmd = ("S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1); "
                "sudo sh \"$S\" %s" % " ".join(shlex.quote(x) for x in [name] + rest[:3]))
     else:
-        raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase")))
+        raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export")))
     out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
     print(out)
 
@@ -5465,6 +5549,56 @@ def accounts_erase(args, fleet, roles, acc, what, rest):
     print(json.dumps(done))
     if done["failed"]:
         raise KiwiError("not erased everywhere: %s" % ", ".join(done["failed"]))
+
+
+def accounts_export(args, fleet, roles, acc, rest):
+    """accounts export NAME --out FILE: what the parts keep of the person, as one AES-256 zip (export.py): their
+    account, their sign-up request and, on the control node, the audit lines that name them. The password is made
+    here and printed once; with --password-stdin the control node made it and gave it to who asked, and it is not
+    printed. On the control node the file goes into control/exports/. Prints what was taken as JSON, by the parts'
+    names only."""
+    from . import erase as erasemod, export as exportmod
+    if len(rest) != 1:
+        raise KiwiError("accounts export NAME --out FILE: one account's name")
+    name = rest[0].strip().lower()
+    if not erasemod.NAME.match(name):
+        raise KiwiError("an account's name is 2-32 lowercase letters, digits, - and _")
+    exportmod.pyzipper_module()             # before anything is asked
+    here = os.environ.get("KIWI_CONTROL_HOST") or ""
+    if here:                                # the control node keeps it in its own folder, until it is downloaded
+        exports = os.path.join(os.path.abspath(fleet.dir), "control", "exports")
+        os.makedirs(exports, mode=0o700, exist_ok=True)
+        out = os.path.abspath(args.out or os.path.join(exports, time.strftime("%Y%m%d-%H%M%S-") + os.urandom(3).hex() + ".zip"))
+        if os.path.dirname(os.path.realpath(out)) != os.path.realpath(exports):
+            raise KiwiError("on the control node the file goes into %s" % exports)
+    elif not args.out:
+        raise KiwiError("accounts export NAME --out FILE: where the file goes")
+    else:
+        out = os.path.abspath(args.out)
+        if not os.path.isdir(os.path.dirname(out)):
+            raise KiwiError("there is no folder %s" % os.path.dirname(out))
+    if os.path.lexists(out):
+        raise KiwiError("%s is there already: name another file" % out)
+    if args.password_stdin:
+        pw = sys.stdin.readline().strip()
+        if not exportmod.PASSWORD.match(pw):
+            raise KiwiError("--password-stdin: what came on stdin is not a password that kiwi-server makes")
+    else:
+        pw = exportmod.password()
+    hosts = [x for x in fleet.hosts.values() if x.role in roles and not x.validate(roles)]
+    machines = [erasemod.machine(x, modmod.PREFIX[roles[x.role].node_type], acc) for x in sorted(hosts, key=lambda x: x.name)]
+    accounts = next(m for m in machines if m["name"] == acc.name)
+    control = sorted(control_hosts(fleet))
+    audit = ((here, os.path.join(fleet.dir, "control", "audit.jsonl")) if here
+             else (control[0], None) if control else None)
+    only = None if args.only is None else [k.strip() for k in args.only.split(",") if k.strip()]
+    done = exportmod.export(machines, accounts, name, out, pw, only=only, audit=audit, ssh=args.ssh)
+    if not args.password_stdin:             # the one time it is shown
+        util.say("%s: the password below opens it. It is shown this once and kept nowhere: hand it over apart from the file" % out)
+        done["password"] = pw
+    print(json.dumps(done))
+    if done["failed"]:
+        raise KiwiError("not taken from every part: %s" % ", ".join(done["failed"]))
 
 
 def cmd_signup(args):
@@ -6318,14 +6452,21 @@ def cmd_client(args):
             raise KiwiError("%s is a desktop already" % name)
         if name in fleet.hosts:
             raise KiwiError("%s is a machine of the network" % name)
-        # a network with a control node: it adds the desktop (its data, not this copy; as Add on the page), the copy follows
-        if not os.environ.get("KIWI_CONTROL_HOST") and controlsync.remote_of(fleet.dir):
-            made = controlsync.add_api(fleet.dir, "managed" if args.managed else "desktop", name, group=args.group or "",
-                                       traffic=("everything" if args.full else "network") if args.vpn else None, vpn=bool(args.vpn))
-            controlsync.pull_api(fleet.dir, os.path.basename(fleet.path))
-            util.say("%s is a desktop of the network, added on the control node" % name)
-            if made.get("join_code"):
-                util.say("its join code for Kiwi Agent (shown once): %s" % made["join_code"])
+        # a network with a control node: it adds the desktop (its data, not this copy; as Add on the page), the copy
+        # follows. What this copy has goes there first, as before a job
+        if to_control_node(fleet.dir):
+            def said(made):
+                code = made.get("join_code") or None
+                if args.porcelain:      # (Kiwi Server: the code into its dialog, not a second one asked for)
+                    print(json.dumps({"name": made.get("name") or name, "join_code": code}))
+                    return
+                util.say("%s is a desktop of the network, added on the control node" % name)
+                if code:                # shown once: also with --quiet
+                    util.say("its join code for Kiwi Agent (shown once):")
+                    print(code)
+            controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.add_api(
+                fleet.dir, "managed" if args.managed else "desktop", name, group=args.group or "",
+                traffic=("everything" if args.full else "network") if args.vpn else None, vpn=bool(args.vpn)), said)
             return
         before = util.read_text(path)
         raw = yaml.safe_load(before) or {}
@@ -6344,6 +6485,8 @@ def cmd_client(args):
         util.say("Next: kiwi-server control push %s brings it to the control node; then Kiwi Agent on it, there with "
                  "kiwi-server desktop install %s %s --here, or over SSH with --ssh USER@ADDRESS"
                  % (typed_path(args.fleet), typed_path(args.fleet), name))
+        if args.porcelain:              # no control node: no join code yet
+            print(json.dumps({"name": name, "join_code": None}))
         return
     if name not in have:
         raise KiwiError("no desktop called %s (kiwi-server desktop list %s)" % (name, typed_path(args.fleet)))
@@ -6439,11 +6582,10 @@ def cmd_client(args):
             remote.run(args.ssh, clientagent.REMOVE)
             util.say("%s's kiwi-client-agent is gone from %s" % (name, args.ssh))
         # a network with a control node: it takes the desktop out (its data, not this copy), and the copy follows
-        if not os.environ.get("KIWI_CONTROL_HOST") and controlsync.remote_of(fleet.dir):
-            controlsync.desktop_remove_api(fleet.dir, name)
-            controlsync.pull_api(fleet.dir, os.path.basename(fleet.path))
-            util.say("%s is unenrolled on the control node: its reports are refused from now on, and its place on the VPN "
-                     "is gone" % name)
+        if to_control_node(fleet.dir):
+            controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.desktop_remove_api(fleet.dir, name),
+                                lambda _out: util.say("%s is unenrolled on the control node: its reports are refused from now "
+                                                      "on, and its place on the VPN is gone" % name))
             return
         before = util.read_text(path)
         raw = yaml.safe_load(before) or {}
@@ -7162,15 +7304,40 @@ def _lan_groups(fleet):
     return dict(((fleet.defaults.get("lan") or {}).get("groups") or {}))
 
 
+def access_on_node(fleet, name, g, was, in_use, partner=False):
+    """A group's or a linked network's new rules sent to the control node (its Access rules: POST /api/access), when
+    the network has one and this is not it: the node's data changes, the copy here follows (step 2 of the control
+    node's data as the truth). `g`: the whole new state, worked out here as before. False: do it here."""
+    from . import controlsync
+    if not to_control_node(fleet.dir):
+        return False
+    c = {"reach": list(g.get("reach") or [])}
+    if not partner:
+        c.update({k: bool(g.get(k, accessmod.FLAG_DEFAULT[k])) for k in accessmod.FLAGS})   # (a key not written: its default)
+        if g.get("exit") or ((was or {}).get("exit") and len(in_use) > 1):
+            c["exit"] = g.get("exit") or in_use[0]          # (the first master named: its exit goes)
+    # (this copy went there first: cmd_access, before it read the rules)
+    controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.access_api(fleet.dir, {"who": {name: c}}),
+                        lambda _out: util.say("%s may reach: %s (saved on the control node; Apply there brings it to the "
+                                              "machines)" % (name, accessmod.words(c["reach"]))), push=False)
+    return True
+
+
 def cmd_access(args):
     """Who on the VPN may reach what: the VPN's groups and the linked networks, shown or
     changed (access.py). The rules reach the machines with the next apply."""
-    fleet, master, groups, partners, found, domain, mesh, devices = _access_facts(args)
+    from . import controlsync
     yes = {"yes": True, "no": False, None: None}
     flags = {k: yes[getattr(args, k)] for k in accessmod.FLAGS}
     exit_to = getattr(args, "exit", None)
     changing = args.who and (args.what or args.new or args.add or args.remove or any(v is not None for v in flags.values())
                              or exit_to is not None)
+    fleet, master, groups, partners, found, domain, mesh, devices = _access_facts(args)
+    if changing and not (args.new or args.lan) and args.who not in _lan_groups(fleet) and to_control_node(fleet.dir):
+        # the change goes to the control node, worked out from what it has: this copy goes there first (a group made
+        # here with --new is known there then), and is read again
+        controlsync.push_api(fleet.dir, os.path.basename(fleet.path))
+        fleet, master, groups, partners, found, domain, mesh, devices = _access_facts(args)
     lan = _lan_groups(fleet)
     # the masters in use, the network's first first: with two, each group's Internet goes through one of them
     in_use = [m.name for m in fleet.masters()] or [master.name]
@@ -7228,6 +7395,8 @@ def cmd_access(args):
             if e not in have:
                 have.append(e)
         have = [e for e in have if e not in gone]
+        if access_on_node(fleet, args.who, {"reach": have}, None, in_use, partner=True):
+            return
         names = {m["name"] for m in found}
         touched = {e.split(".")[-1] for e in list(partners[args.who]["share"]) + have
                    if ":" not in e and "." in e and e.split(".")[-1] in names} | \
@@ -7239,6 +7408,8 @@ def cmd_access(args):
         new = accessmod.change(groups, args.who, found, domain, mesh, reach=None if (args.add or args.remove or only_exit) else what,
                                add=what if args.add else (), remove=what if args.remove else (), new=args.new, flags=flags,
                                partners=list(partners), exit=exit_to, masters=in_use)
+        if not args.new and access_on_node(fleet, args.who, new[args.who], groups.get(args.who) or {}, in_use):
+            return
         pages = lambda m: ["%s.%s" % (s, m["hostname"]) for s in m["admin"]]      # noqa: E731
         touched = {m["name"] for m in found if not m["master"] and
                    accessmod.node_rules(groups, m["name"], m["hostname"], pages(m))
@@ -7380,6 +7551,40 @@ def _hidden(fleet, roles, ms):
     return out
 
 
+def onion_on_node(fleet, args, host, service):
+    """An onion service made, limited, taken away or given a new address on the control node (POST /api/onion), when
+    the network has one and this is not it: the node's data changes, the copy here follows (step 2 of the control
+    node's data as the truth). The change as the options say it; its authorized clients are the node's. False: here."""
+    from . import controlsync
+    if not to_control_node(fleet.dir) or (args.new_address and (args.remove or args.client)):        # (said here)
+        return False
+    what = "%s.%s" % (service, host.name)
+    body = dict({"what": what}, **({"client": args.client} if args.client else {}),
+                **{k: True for k in ("remove", "anyway", "new_address") if getattr(args, k)})
+
+    def said(out):
+        clients = list(out.get("clients") or [])
+        if args.new_address:
+            line = ("%s has a new onion address: http://%s. The old one (%s) stops answering with the next apply; whoever "
+                    "had it needs the new one" % (what, out.get("address"), out.get("old")))
+        elif args.remove and args.client:
+            line = "%s can no longer open %s%s" % (args.client, what, ": no authorized client is left, so anyone with the "
+                                                   "onion address gets in. --remove without --client takes the onion service "
+                                                   "away" if not clients else "")
+        elif args.remove:
+            line = "%s is no onion service any more" % what
+        else:
+            line = "%s is an onion service: http://%s" % (what, out.get("address"))
+        util.say(line + " (saved on the control node; Apply there brings it to %s)" % host.name)
+        if args.client and not args.remove:
+            util.say("authorized clients: %s. What %s types when Tor Browser asks for the client authorization key:\n  %s"
+                     % (", ".join(clients), args.client, onionmod.browser_line(fleet.seed(), host.name, service, args.client)))
+        elif not args.remove and not clients:
+            util.say("anyone with the onion address gets in, and meets the service's own login")
+    controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.onion_api(fleet.dir, body), said)
+    return True
+
+
 def cmd_onion(args):
     """Hidden services (docs/design/onion.md): sites of a machine that anyone opens with Tor
     Browser, or only named people. Listed, made, limited to names, taken away."""
@@ -7429,6 +7634,8 @@ def cmd_onion(args):
                   "it uses Tor" % host.name)
     have = onionmod.services(host) if "onion" in host.modules else {}
     rounds = onionmod.rounds(host) if "onion" in host.modules else {}
+    if not args.show and onion_on_node(fleet, args, host, service):
+        return
     if args.new_address:
         if args.remove or args.client:
             raise KiwiError("--new-address changes the address only: without --remove or --client")
@@ -7962,6 +8169,20 @@ def _alias_certs(signer, owner, seen, signer_name):
         util.say("%s: no certificate of their own yet; after their first apply, link again for theirs" % ", ".join(later))
 
 
+def link_on_node(fleet, card_path, them, name):
+    """Another network's link file taken on the control node (POST /api/federation/accept, as Link network on its
+    page), when the network has one and this is not it: the node's data changes, the copy here follows (step 2 of the
+    control node's data as the truth). The name it is linked under there; None: here."""
+    from . import controlsync
+    if not to_control_node(fleet.dir):
+        return None
+    out = controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.link_accept_api(
+        fleet.dir, util.read_text(card_path)), lambda out: util.say(
+        "%s is a linked network of %s now, on the control node; nothing is shared yet: kiwi-server access %s %s WHAT"
+        % (str(out.get("network") or "") or them, name, typed_path(fleet.path), str(out.get("network") or "") or them)))
+    return str(out.get("network") or "") or them
+
+
 def cmd_federate(args):
     """Link two networks this computer holds both fleets of: each master's link key, address,
     mesh and DNS into the other's federation.yaml. What each shares stays empty until written.
@@ -7985,12 +8206,18 @@ def cmd_federate(args):
             if them == name:
                 raise KiwiError("%s: the link file is of a network called %s, as this one: one of them renames its folder" % (args.accept, them))
             requests = theirs.pop("requests", None) or {}
-            seen = _seen_as(fleet, entry, them, theirs)
-            them = fedmod.write(fleet.dir, them, dict(theirs, seen_as=seen))
-            _say_seen(them, seen)
-            fedmod.partners(fleet.dir)
-            util.say("%s is a linked network of %s now; nothing is shared yet: share and from in %s, then apply the master"
-                     % (them, name, os.path.join(fleet.dir, fedmod.FILE)))
+            linked = link_on_node(fleet, args.accept, them, name)
+            if linked:              # the control node linked it; the copy here has it now (unless its pull failed: said)
+                them = linked
+                seen = (fedmod.partners(fleet.dir).get(them) or {}).get("seen_as")
+                _say_seen(them, seen)
+            else:
+                seen = _seen_as(fleet, entry, them, theirs)
+                them = fedmod.write(fleet.dir, them, dict(theirs, seen_as=seen))
+                _say_seen(them, seen)
+                fedmod.partners(fleet.dir)
+                util.say("%s is a linked network of %s now; nothing is shared yet: share and from in %s, then apply the master"
+                         % (them, name, os.path.join(fleet.dir, fedmod.FILE)))
             if requests and (seen or {}).get("domain"):
                 _sign_requests(fleet, name, them, seen["domain"], requests, os.path.dirname(os.path.abspath(args.accept)))
         out = args.invite or os.path.join(os.path.dirname(os.path.abspath(args.accept)), "%s.card.yaml" % name)
@@ -8076,13 +8303,20 @@ def control_hosts(fleet):
     return {h.name for h in fleet.hosts.values() if "control" in (h.modules or [])}
 
 
+def to_control_node(fleet_dir):
+    """A change made here goes to the network's control node (its data as the truth, step 2): this copy belongs to
+    one, this is not it, and KIWI_NO_FORWARD does not keep it here."""
+    from . import controlsync
+    return not (os.environ.get("KIWI_CONTROL_HOST") or os.environ.get("KIWI_NO_FORWARD")) and bool(controlsync.remote_of(fleet_dir))
+
+
 def forward_to_control(fleet, action, hosts, part):
     """A move, a switchover or a machine's removal as a job on the control node, when this copy belongs to one and this is not it: the
     control node keeps what it changes, and the machines that keep themselves current follow its copy (recovery
     audit, 9 Dec 2026: done here, the next pieces took the app away from its new machine again). True when sent
     there (it exits on failure); False: do it here."""
     from . import controlsync
-    if os.environ.get("KIWI_CONTROL_HOST") or os.environ.get("KIWI_NO_FORWARD") or not controlsync.remote_of(fleet.dir):
+    if not to_control_node(fleet.dir):
         return False
     util.say("the control node does it, and keeps what it changes")
     if not controlsync.run_api(fleet.dir, os.path.basename(fleet.path), action, list(hosts), None, module=part):
@@ -9094,7 +9328,7 @@ def cmd_version(_args):
 
 
 # when a device last shook hands with a master's VPN server: its public key asked, never `wg show dump`
-SEEN_SH = """. /etc/kiwi-server/stack.env 2>/dev/null
+SEEN_SH = """[ -f /etc/kiwi-server/stack.env ] && . /etc/kiwi-server/stack.env
 rt=${STACK_RUNTIME:-podman}
 "$rt" exec "${STACK_PREFIX:-km}-vpn-server" wg show wg0 latest-handshakes 2>/dev/null | awk -v k=%s '$1 == k { print $2 }'
 """
@@ -9578,8 +9812,12 @@ def build_parser():
     s.add_argument("--days", type=int, default=14, help="invite: how long the invite code is valid (days)")
     s.add_argument("--note", default="", help="invite: a note, for whom")
     s.add_argument("--only", metavar="APP@MACHINE,…",
-                   help="erase: only these apps (as where lists them), else the ones it ticks by itself; the account always")
+                   help="erase: only these apps (as where lists them), else the ones it ticks by itself; the account always. "
+                        "export: only these, else all")
     s.add_argument("--yes", action="store_true", help="erase: it cannot be undone, so it asks for this")
+    s.add_argument("--out", metavar="FILE", help="export: the AES-256 zip to write (on the control node: into control/exports/)")
+    s.add_argument("--password-stdin", action="store_true",
+                   help="export: the file's password on stdin (the control node made it); without it one is made and printed once")
     s = sub("signup", cmd_signup); s.add_argument("what"); s.add_argument("arg", nargs="?")
     s.add_argument("--state", default="/state", metavar="DIR", help="where the invite codes and sign-up requests are kept")
     s.add_argument("--kanidm", default="", metavar="URL", help="Kanidm's address on the Compose project's network")

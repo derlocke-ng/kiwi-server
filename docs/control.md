@@ -601,6 +601,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/settings` | `{host, values: {field: value}, clear: [secret fields], apply}` gives `{saved, job}`: the same checks as the page, only what changed is written, `""` puts a field back to the defaults, a module list is a list of names; with `apply: true` the machines the change reaches are applied as a job. A wrong value gives 400 with `wrong: {field: why}` |
 | `GET /api/access` | the access rules (who may reach what), as the Access rules area shows them: `master`, `who` (each group and linked network with `kind`, `reach`, `peers`, `internet`, `admin`), `machines` |
 | `POST /api/access` | `{who: {name: {reach, peers, internet, admin}}, new, new_as}` gives `{saved}`. What a name leaves out stays as it is; `reach` lists machines, services like `cloud.papaya`, ports like `papaya:22`, `apps` or `all`; `new` makes a group that starts with `new_as` (nothing, apps, all) |
+| `POST /api/onion` | `{what, client, remove, anyway, new_address}` gives `{saved, address, clients, old}`: one onion service (`what` is `<service>.<machine>`) changed as `kiwi-server onion` changes it, from what the network has: made, or one more authorized `client`; `remove` takes it away, with `client` that client only; `new_address` gives it its next address (`old` stops answering with the next apply); `anyway` makes it although its pages were not seen to work through Tor. Its other clients stay as they are. 400 says why not |
 | `GET /api/federation` | the linked networks: per name `domain`, `mesh`, `share`, `from`, `exit`, `internet`, and its CA as *Linked networks* offers it: `ca` (the certificate, only when this network's devices may import it), `ca_mark`, `ca_why` |
 | `POST /api/federation` | `{name: {share, from, exit, internet}}`: what this network opens to a linked one, which of the linked network's addresses this network lets in (its Allowed IPs), whether this network uses it as its exit to the Internet |
 | `POST /api/federation/invite` | this network's link file, as *Download link file* under *Link a new network* gives it: `{card, qr, until}`. `card` is the text the other network's admin pastes; `qr` is it as a QR code (SVG), empty when it is too long for one, which a link file with the network's CA certificate is (about 2.4 KB); `until` is `null`: a link file holds nothing secret and does not run out. Nothing changes. 409: the network cannot be linked as it is (no master, the secret store closed) |
@@ -847,8 +848,36 @@ run on a real machine yet. Known gaps:
   for good.
 - What the person shared with others in Nextcloud is gone with them; what others
   shared with them stays with the others.
-- *Download their data* (GDPR Art. 15 and 20) is not built. Each app's own
-  download (Nextcloud, Immich, Paperless) is the way for now.
+- *Download their data* (GDPR Art. 15 and 20) takes only part of it so far, from
+  a terminal (see below). Each app's own download (Nextcloud, Immich, Paperless)
+  is the way for the apps' data for now.
+
+## Download a person's data
+
+A person may ask for the data the network keeps about them. From a terminal:
+
+```bash
+kiwi-server accounts ~/kiwi/fleet.yaml export alice --out export.zip
+```
+
+This writes one zip file, encrypted with AES-256, and prints its password once.
+The password is not kept anywhere, so hand it to the person apart from the file.
+It opens in 7-Zip, WinRAR, Keka and The Unarchiver, but not in the tools built
+into Windows and macOS. Inside is one folder, `kiwi-export-<date>`, with a folder
+for each app (`accounts`, `signup`, `audit`) and a `README.txt`. The README says
+whose data it is, which machine each folder came from, and what is not in the file
+and why. A zip encrypts the content of its files, not their names. So the names
+contain neither the account's name nor a machine's name: anyone without the
+password sees only the app folders and the date.
+
+So far it takes their account and its groups, their request at the sign-up page,
+and, when it runs on the control node, the lines of the audit log that name them.
+On the control node the file goes into `control/exports/`. The apps' own data
+(Nextcloud, Immich, Paperless and the others) is not in it yet. The audit log
+notes who made the file and for which account, never its content.
+
+Status: to try out. The tests run it against stand-ins of the apps. The control
+node's image has the zip tool (pyzipper) from the next release on.
 
 ## What the control node did
 

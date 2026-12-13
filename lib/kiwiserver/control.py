@@ -5386,6 +5386,26 @@ class Control:
         self.audit(user, "added the device %s%s" % (name, " with the WireGuard key made on it" if public_key else ""))
         return self.device_config(name)
 
+    SEEN_FOR = 10       # seconds an answer of `device seen` is kept: a page that waits for a phone asks every 5 s
+
+    def device_seen(self, name):
+        """{name, seen, masters}: when a device last shook hands with each master's VPN server (kiwi-server device
+        seen), for the live row on the last step of Add smartphone (backlog 83). None: no such device, or no answer."""
+        if self.locked() or not HOST.match(name or "") or name not in self.devices():
+            return None
+        kept = getattr(self, "_seen", {}).get(name)
+        if kept and self.clock() - kept[0] < self.SEEN_FOR:
+            return kept[1]
+        try:
+            r = subprocess.run(list(self.kiwi) + ["device", "seen", self.fleet_path, name, "--porcelain"], capture_output=True,
+                               text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=60)
+            got = json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else None
+        except (subprocess.TimeoutExpired, ValueError, IndexError):
+            got = None
+        if got is not None:
+            self._seen = dict(getattr(self, "_seen", {}), **{name: (self.clock(), got)})
+        return got
+
     def device_info(self, name):
         """{name, config, split, sum} of a device, or None: what the Kiwi app carries as the phone's VPN and
         looks at again to follow a change (`sum`)."""

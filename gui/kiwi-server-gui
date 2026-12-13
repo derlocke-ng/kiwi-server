@@ -6834,6 +6834,7 @@ class DeviceDialog(Area):
         box.append(Gtk.Label(label=addone.WITHOUT_KIWI, wrap=True, xalign=0))
         if not computer:
             box.append(Gtk.Label(label=addone.ANDROID_VPN, wrap=True, xalign=0, css_classes=["dim-label", "caption"]))
+        box.append(self.vpn_wait(name))
         try:
             with open(conf, encoding="utf-8") as fh:
                 whole = "0.0.0.0/0" in fh.read()
@@ -6864,6 +6865,37 @@ class DeviceDialog(Area):
         if invite:                              # it may manage the network: its invite for Kiwi Server, from the control node
             self.win.invite()
         return False
+
+    def vpn_wait(self, name):
+        """A row that waits for the device on the VPN, as the control page's last step (backlog 83): its first
+        handshake with a master's VPN server (kiwi-server device seen), asked every 5 s for 20 minutes."""
+        row = Gtk.Box(spacing=8)
+        spin = Adw.Spinner()
+        said = Gtk.Label(label="Waiting for %s on the VPN…" % name, wrap=True, xalign=0)
+        row.append(spin)
+        row.append(said)
+        end = time.time() + 20 * 60
+
+        def look():
+            if not row.get_root():          # the page was left: no more asking
+                return
+
+            def got(rc, out, _err):
+                try:
+                    seen = json.loads(out.strip().splitlines()[-1]).get("seen") if rc == 0 and out.strip() else 0
+                except (ValueError, IndexError, AttributeError):
+                    seen = 0
+                if seen:
+                    spin.set_visible(False)
+                    said.set_label("%s is on the VPN." % name)
+                elif time.time() < end:
+                    GLib.timeout_add_seconds(5, lambda: (look(), False)[1])
+                else:
+                    spin.set_visible(False)
+                    said.set_label("%s is not on the VPN yet. Its QR code still works." % name)
+            run_cli_then(self.win.cli, ["device", "seen", self.win.doc.path, name, "--porcelain"], got, timeout=60)
+        GLib.timeout_add_seconds(3, lambda: (look(), False)[1])
+        return row
 
     def finish(self):
         """Done: back to the devices (as a page), or the dialog closed."""

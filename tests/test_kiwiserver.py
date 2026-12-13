@@ -18662,6 +18662,14 @@ if args[0] == "enroll":
             self.assertEqual(code, 400)
             self.assertIn("updates.length_minutes", out["wrong"])
             self.assertEqual(api("POST", "/api/settings", "tok", ["a"])[0], 400)
+            # a JSON list for a list, a JSON object for a map: their items (kiwi2, 13 Dec 2026: ["away"] was kept as
+            # one ring called "['away']"); the wrong kind is refused
+            code, out = api("POST", "/api/settings", "tok", {"host": "a", "values": {"unlock.rings": ["away", "home"]}})
+            self.assertEqual(code, 200, out)
+            rings = yaml.safe_load(util.read_text(self.c.fleet_path))["hosts"]["a"]["unlock"]["rings"]
+            self.assertEqual(rings, ["away", "home"])
+            code, out = api("POST", "/api/settings", "tok", {"host": "a", "values": {"unlock.rings": {"x": 1}}})
+            self.assertEqual((code, list(out["wrong"])), (400, ["unlock.rings"]))
             code, out = api("GET", "/api/settings", "tok")                         # the defaults
             self.assertEqual((code, out["host"]), (200, None))
 

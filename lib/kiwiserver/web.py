@@ -5529,6 +5529,15 @@ def make_app(control: Control):
                     secrets[k] = str(v)
             elif isinstance(v, bool):
                 typed[k] = "yes" if v else "no"
+            elif isinstance(v, list) and f["type"] in ("list", "lines"):
+                # a JSON list for a list: its items, as the form's text would hold them (a list was kept as one item,
+                # "['away']": kiwi2, 13 Dec 2026)
+                typed[k] = ("\n" if f["type"] == "lines" else " ").join(str(x) for x in v)
+            elif isinstance(v, dict) and f["type"] == "map":
+                typed[k] = "\n".join("%s=%s" % (a, b) for a, b in v.items())
+            elif isinstance(v, (list, dict)):
+                return JSONResponse({"error": "%s: %s, not a %s" % (k, f["type"], type(v).__name__), "wrong": {k: "of another kind"}},
+                                    status_code=400)
             else:
                 typed[k] = "" if v is None else str(v)
         for k in body.get("clear") or []:

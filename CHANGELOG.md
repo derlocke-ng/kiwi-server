@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **The settings API takes a JSON list for a list and an object for a map** (kiwi2, 13 Dec 2026: `["away"]` for
+  `unlock.rings` was kept as one Tang server called `['away']`); a value of the wrong kind is refused, not kept as text.
 - **An update of a machine's apps that did not finish is said** (the research of 13 Dec 2026): kiwi-stack 0.9.54
   vendored, which tries a postponed update again in six hours (not a week) and marks the images a full disk's
   one-by-one update missed; the machine's report carries both, and it shows the warning "apps not updated: …" (it

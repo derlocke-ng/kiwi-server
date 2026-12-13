@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.357.1 — the fleet file never on the control node's disk
 
 - **A move or switch on the control node no longer leaves the fleet file on its disk in plain text** (found 13 Dec
   2026): `move` and `switch` wrote the fleet file beside its link into RAM and put it in the link's place, so the

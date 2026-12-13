@@ -63,7 +63,11 @@ if [[ ${1:-} == address ]]; then
         for d in "$@"; do printf 'DNS=%s\n' "$d"; done
     } > "$file.new"
     chmod 0644 "$file.new"
-    ks_replace "$file.new" "$file"
+    # (on the disk first, then in place, as the library does. lib.sh is not loaded for this verb: it called
+    # the library's replace and failed since 0.9.9, the research of 13 Dec 2026)
+    sync -- "$file.new" 2>/dev/null || true
+    mv -f -- "$file.new" "$file"
+    sync -- "${file%/*}" 2>/dev/null || true
     networkctl reload
     networkctl reconfigure "$ifc"
     # it works when the card has the address and the router is there (seen on the wire: some do not answer pings)

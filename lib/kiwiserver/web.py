@@ -27,7 +27,7 @@ from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, ui as uimod, uihtml
 from . import VERSION, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
-from . import store as storemod, titles as titlesmod
+from . import facts, store as storemod, titles as titlesmod
 from .control import ACTIONS, HOST, MODULE, Control
 
 controlmod_job = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")      # a job's id, as Control.start makes it
@@ -2506,7 +2506,7 @@ def stats(machines, devices):
                         "level": "bad", "href": "/backups"})
         else:
             out.append({"label": "Last backup", "pic": "box", "value": age(worst), "caption": "ago at the oldest: %s" % who,
-                        "level": "bad" if worst > 3 * 86400 else "warn" if worst > 36 * 3600 else "ok", "href": "/backups"})
+                        "level": "bad" if worst > facts.BACKUP_BAD else "warn" if worst > facts.BACKUP_LATE else "ok", "href": "/backups"})
     else:
         out.append({"label": "Last backup", "pic": "box", "value": "none", "caption": "no machine is backed up", "level": "warn",
                     "href": "/backups"})

@@ -52,6 +52,12 @@ if [ ! -b "$dev" ]; then echo "kiwi-scratch: no $dev: the container images stay 
 if lsblk -nro MOUNTPOINTS "$dev" | grep -q . || [ "$(lsblk -ndo TYPE "$dev")" != disk ] || [ "$(lsblk -ndo RO "$dev")" = 1 ]; then
     echo "kiwi-scratch: $dev is in use, read-only or no disk: left alone, the container images stay in RAM"; exit 0
 fi
+# what an earlier install left on it (crumble, 13 Dec 2026: a Debian's LVM, switched on at boot, held the disk): off
+for vg in $(pvs --noheadings -o vg_name 2>/dev/null | sort -u); do
+    if pvs --noheadings -o pv_name,vg_name 2>/dev/null | awk -v vg="$vg" '$2==vg {print $1}' | grep -q "^$dev"; then
+        vgchange -an "$vg" >/dev/null 2>&1 || true
+    fi
+done
 cryptsetup open --type plain --cipher aes-xts-plain64 --key-size 512 --key-file /dev/urandom "$dev" kiwi-scratch
 mkfs.xfs -q -f /dev/mapper/kiwi-scratch
 mkdir -p /run/kiwi-scratch

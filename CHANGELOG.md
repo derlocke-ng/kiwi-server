@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Update network brings the control node its newer release first** (the owner, 13 Dec 2026: the update stopped at
+  crumble on a check that 2.347.2 fixed, because it ran on the control node's 2.347.0 and moves the control node last):
+  with a newer release out, the control node updates itself first (*Updating the control node first*), and the control
+  node back on the newer release starts the network's update by itself, in the same person's name. No restart within
+  ten minutes: the update runs on the release it has. No answer from GitHub: as before. `selfupdate.py`.
+
 ## 2.347.2 — a careful update gets past a master
 
 - **The Audit log says a failed task as failed, once** (kiwi2, 13 Dec 2026: one failed Update network showed as two

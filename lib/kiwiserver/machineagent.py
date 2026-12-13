@@ -35,6 +35,10 @@ SCRIPT = r'''#!/bin/bash
 d=${KIWI_AGENT_DIR:-/etc/kiwi-server/agent}
 . "$d/conf" || exit 0
 st=${KIWI_AGENT_STATE:-/var/lib/kiwi-server/agent}; mkdir -p -m 0700 "$st" 2>/dev/null
+# a second way to the control node: its LAN address (LAN_AT=NAME:443:ADDRESS, where this machine shares its LAN),
+# taken when its name gives no connection, and kept while it works (lan_at in machineagent.py)
+lan_opt=()
+[ -n "${LAN_AT:-}" ] && [ -f "$st/via-lan" ] && lan_opt=(--resolve "$LAN_AT")
 body=$(mktemp) || exit 0; head=$(mktemp) || exit 0; resp=$(mktemp) || exit 0; trap 'rm -f "$body" "$head" "$resp"' EXIT
 sig() { openssl dgst -sha256 -hmac "$(cat "$d/key")" -r 2>/dev/null | cut -d' ' -f1; }
 orders() {      # the control node's answer: lines "order ID WHAT TARGET AT SIGNATURE"
@@ -78,7 +82,7 @@ fetch() {       # KIND CHECKSUM FILE: one piece from the control node, signed fo
     local kind=$1 sum=$2 out=$3 when s code told have
     when=$(date +%s)
     s=$(printf 'pieces\n%s\n%s\n%s' "$NAME" "$when" "$kind" | sig)
-    code=$(curl -sS --max-time 300 --cacert "$d/ca.pem" -o "$out.got" -D "$out.head" -w '%{http_code}' \
+    code=$(curl -sS "${lan_opt[@]}" --max-time 300 --cacert "$d/ca.pem" -o "$out.got" -D "$out.head" -w '%{http_code}' \
         -H "X-Kiwi-Host: $NAME" -H "X-Kiwi-Time: $when" -H "X-Kiwi-Sign: $s" "$URL/api/pieces/$kind" 2>/dev/null)
     if [ "$code" != 200 ]; then engine_said="the control node did not give the $kind piece ($code): $(head -c 160 "$out.got" 2>/dev/null | tr '\n' ' ')"; return 1; fi
     told=$(tr -d '\r' < "$out.head" | sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' | tail -n 1)
@@ -313,7 +317,7 @@ netboot() {     # the control node's answer: the line "netboot AT SIGNATURE MAC=
             if [ "$up" = no ]; then logger -t kiwi-agent "netboot: the netboot app does not answer: $mac with the next report"; continue; fi
             tmp=$(mktemp -p "${KIWI_AGENT_RUN:-/run}" kiwi-netboot.XXXXXX) || continue
             when=$(date +%s); s=$(printf 'netboot-fetch\n%s\n%s\n%s' "$NAME" "$when" "$mac" | sig)
-            code=$(curl -sS --max-time 120 --cacert "$d/ca.pem" -o "$tmp.got" -D "$tmp.head" -w '%{http_code}' \
+            code=$(curl -sS "${lan_opt[@]}" --max-time 120 --cacert "$d/ca.pem" -o "$tmp.got" -D "$tmp.head" -w '%{http_code}' \
                 -H "X-Kiwi-Host: $NAME" -H "X-Kiwi-Time: $when" -H "X-Kiwi-Sign: $s" "$URL/api/netboot/$mac" 2>/dev/null)
             told=$(tr -d '\r' < "$tmp.head" 2>/dev/null | sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' | tail -n 1)
             why=""
@@ -483,10 +487,20 @@ fi
 now=$(date +%s); boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 sum=$(sha256sum "$body" | cut -d' ' -f1)
 sign=$(printf '%s\n%s\n%s\n%s' "$NAME" "$now" "$boot" "$sum" | openssl dgst -sha256 -hmac "$(cat "$d/key")" -r 2>/dev/null | cut -d' ' -f1)
+send() {
+    curl -sS "${lan_opt[@]}" --max-time "$wait" --cacert "$d/ca.pem" -o "$resp" -D "$head" -w '%{http_code}' -X POST \
+        -H "Content-Type: text/plain" -H "X-Kiwi-Host: $NAME" -H "X-Kiwi-Time: $now" -H "X-Kiwi-Boot: $boot" \
+        -H "X-Kiwi-Sign: $sign" -H "X-Kiwi-Orders: 1" -H "X-Kiwi-Engine: 1" --data-binary @"$body" "$URL/api/report" 2>&1 | tail -1
+}
 if [ -z "$sign" ]; then out="no signature (is openssl there?)"; else
-out=$(curl -sS --max-time "$wait" --cacert "$d/ca.pem" -o "$resp" -D "$head" -w '%{http_code}' -X POST \
-    -H "Content-Type: text/plain" -H "X-Kiwi-Host: $NAME" -H "X-Kiwi-Time: $now" -H "X-Kiwi-Boot: $boot" \
-    -H "X-Kiwi-Sign: $sign" -H "X-Kiwi-Orders: 1" -H "X-Kiwi-Engine: 1" --data-binary @"$body" "$URL/api/report" 2>&1 | tail -1)
+out=$(send)
+case $out in
+    [1-5][0-9][0-9]) ;;             # an answer: the way it took works
+    *)  if [ -n "${LAN_AT:-}" ]; then           # no answer: the other way, now, and kept while it works
+            if [ -f "$st/via-lan" ]; then rm -f "$st/via-lan"; lan_opt=(); else : > "$st/via-lan"; lan_opt=(--resolve "$LAN_AT"); fi
+            out=$(send)
+        fi ;;
+esac
 fi
 [ "${1:-}" = last ] && { logger -t kiwi-agent "last report to $URL ($(cut -d' ' -f2- "$body")): $out"; exit 0; }
 if [ "$out" = 200 ]; then
@@ -530,6 +544,7 @@ printf '%%s' "$key" | kiwi_put %(dir)s/key
 kiwi_put %(dir)s/conf <<'KIWI_EOF'
 URL=%(url)s
 NAME=%(name)s
+LAN_AT=%(lan)s
 KIWI_EOF
 kiwi_put %(dir)s/ca.pem <<'KIWI_EOF'
 %(ca)sKIWI_EOF
@@ -669,6 +684,33 @@ def fresh_report_at(folder, name, now=None):
         return None
 
 
+def lan_at(fleet, host, where):
+    """A second way to the control node for this machine's agent: "NAME:443:ADDRESS", the control node's static LAN
+    address, where the machine stands on that LAN (its own static address in the same network, or the same site
+    without one); "" else. The owner, 13 Dec 2026: crumble-b, the standby master, never reported: its VPN route leads
+    into its own idle VPN server. The report and the pieces are signed: the control node takes them from any address."""
+    import ipaddress
+    c = control_host(fleet)
+    if c is None or c.name == host.name or not where:
+        return ""
+
+    def lan(h):
+        net = h.cfg.get("network") or {}
+        if net.get("dhcp", True) or not net.get("address"):
+            return None
+        try:
+            return ipaddress.ip_interface(str(net["address"]))
+        except ValueError:
+            return None
+    theirs, mine = lan(c), lan(host)
+    if theirs is None:
+        return ""
+    site = lambda h: str((h.cfg.get("network") or {}).get("site") or "home")     # noqa: E731
+    if (mine.ip in theirs.network) if mine is not None else site(host) == site(c):
+        return "%s:443:%s" % (where.split("://", 1)[-1].split("/", 1)[0], theirs.ip)
+    return ""
+
+
 def install_text(fleet, host, ms):
     """What puts the agent on a machine (a script for root, the agent's key on its input), or None for a
     network without a control node: nobody to report to, nothing is asked of the machine."""
@@ -678,6 +720,7 @@ def install_text(fleet, host, ms):
     ca = util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))
     from . import clientagent
     return INSTALL % {"dir": DIR, "url": where, "name": host.name, "ca": ca if ca.endswith("\n") else ca + "\n",
+                      "lan": lan_at(fleet, host, where),
                       "salt": clientagent.salt(fleet),
                       "facts": facts.SCRIPT, "path": SCRIPT_PATH, "script": SCRIPT, "unit": UNIT,
                       "service": SERVICE, "timer": TIMER, "last": LAST_SERVICE}

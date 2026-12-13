@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **A machine's agent reaches the control node over the LAN too** (kiwi2, 13 Dec 2026: crumble-b, the standby
+  master, never reported: its route to the VPN led into its own idle VPN server). An agent on the control node's LAN
+  knows its LAN address and takes it when the name gives no connection, as long as it works; a home machine whose
+  tunnel is down keeps reporting the same way. Reports and pieces are signed, and the control node took them from any
+  address already.
+
 ## 2.353.0 — server snapshots, boot key, recovery key on the page
 
 - **kiwi-stack 0.9.59**: each machine runs the weekly app update at its own fixed time within two hours of the set one,

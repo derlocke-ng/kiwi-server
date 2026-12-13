@@ -13864,6 +13864,34 @@ peers=4 3
     def test_a_healthcheck_that_is_starting_is_not_a_failed_unit(self):
         self.assertEqual(facts.parse(self.SAMPLE)["failed_units"], ["kiwi-backup.service"])
 
+    def test_a_health_check_left_failed_by_a_restart_is_not_a_failed_unit(self):
+        """Backlog 93: after an apply that restarts a container, podman's transient unit of its health check was left
+        failed for a while (damson, crumble-b, at every rollout 13-14 Dec). Every podman's name for it, and its
+        description in `systemctl --failed`, leave it out: the container is judged by its own health."""
+        cid = "5afe4af56406fe2dff72f4a4353b408a9a430b6a0c92be98c3b6fd88bf6c1c1d"
+        listed = [("%s-7ee2adc215a743d0.service" % cid, "[systemd-run] /usr/bin/podman healthcheck run %s" % cid),     # podman 5
+                  ("%s.service" % cid, "[systemd-run] /usr/bin/podman healthcheck run %s" % cid),                     # before 4.6
+                  ("%s-startup-1a2b3c4d5e6f7a8b.service" % cid, "[systemd-run] /usr/bin/podman healthcheck run %s" % cid),
+                  ("libpod-healthcheck-%s-442174c65566b9b1.service" % cid,                                            # podman 6
+                   "[systemd-run] /usr/bin/podman --root /var/lib/containers/storage --log-level warning healthcheck run "
+                   "--ignore-result %s" % cid),
+                  ("kiwi-backup.service", "Kiwi backup"), ("kn-cloud.service", "kn-cloud")]
+        out = "".join("%s loaded failed failed %s\n" % x for x in listed)        # systemctl --failed --no-legend --plain
+        bin_dir = os.path.join(self.tmp, "bin")
+        write(os.path.join(bin_dir, "systemctl"), "#!/bin/sh\ncat <<'EOF'\n%sEOF\n" % out)
+        os.chmod(os.path.join(bin_dir, "systemctl"), 0o755)
+        line = next(x for x in facts.SCRIPT.splitlines() if x.startswith("kv failed "))
+        r = subprocess.run(["bash", "-c", "kv() { printf '%s=%s\\n' \"$1\" \"$2\"; }\n" + line], capture_output=True, text=True,
+                           env=dict(os.environ, PATH=bin_dir + os.pathsep + os.environ["PATH"]))
+        self.assertEqual(r.stdout, "failed=kiwi-backup.service kn-cloud.service \n", r.stderr)
+        # by their names too: an agent's script from before sends them all
+        f = facts.parse("now=1000\nfailed=%s\n" % " ".join(n for n, _d in listed), local_now=1000)
+        self.assertEqual(f["failed_units"], ["kiwi-backup.service", "kn-cloud.service"])
+        _state, problems, _notes = facts.assess(f)
+        self.assertEqual([p["text"] for p in problems if p["key"] == "failed-units"],
+                         ["failed units: kiwi-backup.service, kn-cloud.service"])
+        self.assertEqual(facts.parse("now=1000\nfailed=libpod-%s.scope\n" % cid)["failed_units"], ["libpod-%s.scope" % cid])   # the container itself
+
     def test_kiwis_own_units_are_listed_and_can_be_run_again(self):
         """The owner, 23 Nov 2026: the update unit failed, and nothing showed it as a service to
         restart or its log."""

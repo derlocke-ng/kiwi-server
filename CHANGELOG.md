@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.346.1 — one judge of what waits
 
 - **One judge of what waits to be applied: the control node** (the owner, 13 Dec 2026: the page said crumble-b
   waits, Kiwi said all is well, Kiwi Server on this computer named another machine). Home's *Not applied yet* is a

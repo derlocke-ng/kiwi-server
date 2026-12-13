@@ -7260,13 +7260,20 @@ class TestNoLockout(Base):
     """A machine does not restart for updates while its unlock rings do not answer, and one
     that hangs is reset by its hardware watchdog. Both seen for real in one night."""
 
-    def answer(self, slots, up, luks=True):
+    def answer(self, slots, up, luks=True, opens=None):
         """The exit code and words of the check, with `slots` as clevis lists them and the
-        rings in `up` answering."""
+        rings in `up` answering. `opens`: clevis-luks-pass is there, and it gives the key for these slots."""
         d = os.path.join(self.tmp, "bin")
+        if os.path.isdir(d):
+            shutil.rmtree(d)
         os.makedirs(d, exist_ok=True)
         write(os.path.join(d, "lsblk"), "#!/bin/sh\n%s\n" % ("echo 'sda1 ext4'; echo 'sda2 crypto_LUKS'" if luks else "echo 'sda1 ext4'"))
-        write(os.path.join(d, "clevis"), "#!/bin/sh\ncat <<'X'\n%s\nX\n" % "\n".join(slots))
+        write(os.path.join(d, "clevis"), "#!/bin/sh\nif [ \"$1 $2\" = 'luks pass' ]; then\n"
+                                          "  for a; do s=$a; done; case ' %s ' in *\" $s \"*) echo thekey; exit 0 ;; esac; exit 1\nfi\n"
+                                          "cat <<'X'\n%s\nX\n" % (" ".join(opens or []), "\n".join(slots)))
+        if opens is not None:
+            write(os.path.join(d, "clevis-luks-pass"), "#!/bin/sh\nexit 0\n")
+            os.chmod(os.path.join(d, "clevis-luks-pass"), 0o755)
         write(os.path.join(d, "curl"), "#!/bin/sh\nfor a; do u=$a; done\ncase \" %s \" in *\" $u \"*) exit 0 ;; esac\nexit 7\n"
               % " ".join(x + "/adv" for x in up))
         for f in ("lsblk", "clevis", "curl"):
@@ -7283,7 +7290,12 @@ class TestNoLockout(Base):
         self.assertEqual(self.answer(one, ["http://192.168.2.30:7500"])[0], 0)
         rc, said = self.answer(one, [])
         self.assertEqual(rc, 1)                                              # lychee, the night papaya was installed anew
-        self.assertIn("do not answer: no restart now", said)
+        self.assertIn("cannot open it now: no restart now", said)
+        # where clevis can, the key itself is asked (thrown away): a Tang server that answers with new keys opens nothing
+        self.assertEqual(self.answer(one, ["http://192.168.2.30:7500"], opens=["1"])[0], 0)
+        rc, said = self.answer(one, ["http://192.168.2.30:7500"], opens=[])
+        self.assertEqual(rc, 1)                                              # it answers, and cannot open the disk
+        self.assertNotIn("thekey", said)                                     # (the key never shows)
         self.assertEqual(self.answer(two, ["http://192.168.2.64:7500"])[0], 0)    # one of two is enough
         self.assertEqual(self.answer(two, [])[0], 1)
         self.assertEqual(self.answer(both, ["http://192.168.2.64:7500"])[0], 1)   # both are needed
@@ -9946,7 +9958,7 @@ class TestUnlock(Base):
         self.assertFalse([c for c in calls if "kiwi-reboot-if-required" in c[1]])
         # but it asks its rings before it restarts in that window
         self.assertEqual(self.guard[0], "core@lychee")
-        self.assertIn(b"do the unlock rings of this machine's disk answer", self.guard[1])
+        self.assertIn(b"can the unlock rings of this machine's disks open them", self.guard[1])
 
     def test_the_initramfs_brings_up_its_loopback(self):
         self.assertIn("ip link set lo up", unlock.LOOPBACK_HOOK)

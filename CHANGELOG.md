@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **kiwi-modules 0.168.0**: backup 1.3.1, a backup server that does not answer is not "nothing stored" (a rebuilt
+  machine no longer marks itself restored without restoring, and backs up its empty state on top), and the GHCR
+  copies of Docker Hub's images cover a master and the usual parts.
 - **Stop for a running job** (the research of 13 Dec 2026: a job has no time limit, and one that hung held every other
   job, the look and the RAM masters' watch until someone went to a console): the job page has *Stop*, controllers
   `POST /api/jobs/ID/stop`. Its whole process group ends (an ssh it started too), gently, then for good after 10

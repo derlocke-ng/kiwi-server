@@ -283,6 +283,9 @@ RINGS_ANSWER = r'''#!/bin/sh
 # Proved where clevis can: its rings give the disk's key now (clevis luks pass, the key thrown away at once). A Tang
 # server that only answers proved nothing: one that made new keys after a power cut answers and opens nothing (the
 # research of 13 Dec 2026). Without clevis-luks-pass: as before, enough of them answer.
+# An argument: for that many seconds it keeps asking, every 30 s, before it says no. The update window's restart asks
+# so: a Tang server whose own machine restarts in the same window is back in minutes, and the restart waited a week.
+check() {
 for name in $(lsblk -rno NAME,FSTYPE | awk '$2 == "crypto_LUKS" { print $1 }'); do
     list=$(clevis luks list -d "/dev/$name" 2>/dev/null | grep tang) || continue
     fine=0
@@ -300,8 +303,16 @@ for name in $(lsblk -rno NAME,FSTYPE | awk '$2 == "crypto_LUKS" { print $1 }'); 
         fi
     done
     [ "$fine" = 1 ] && continue
-    echo "kiwi-server: the unlock rings of /dev/$name cannot open it now: no restart now, it would wait locked"
-    exit 1
+    said="kiwi-server: the unlock rings of /dev/$name cannot open it now: no restart now, it would wait locked"
+    return 1
+done
+return 0
+}
+deadline=$(( $(date +%s) + ${1:-0} ))
+said=""
+until check; do
+    if [ "$(date +%s)" -ge "$deadline" ]; then echo "$said"; exit 1; fi
+    sleep 30
 done
 exit 0
 '''
@@ -311,7 +322,8 @@ cat > %(path)s.new
 chmod 0755 %(path)s.new
 mv %(path)s.new %(path)s
 for unit in kiwi-staged-reboot kiwi-reboot-if-required; do
-    printf '[Service]\n# no restart for updates while the disk could not be opened again\nExecCondition=%(path)s\n' | kiwi_unit $unit.service.d/rings.conf
+    # (asked for up to 30 minutes: its Tang servers' machine may restart in the same window)
+    printf '[Service]\n# no restart for updates while the disk could not be opened again\nExecCondition=%(path)s 1800\n' | kiwi_unit $unit.service.d/rings.conf
 done
 kiwi_reload
 ''') % {"path": RINGS_ANSWER_PATH}

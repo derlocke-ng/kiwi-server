@@ -7304,9 +7304,36 @@ class TestNoLockout(Base):
         self.assertEqual(self.answer(['1: tang \'{"url":"http://127.0.0.1:7500"}\''], [])[0], 1)     # a forwarded ring: never by itself
         self.assertEqual(self.answer(['0: tpm2 \'{}\''], [])[0], 0)             # no ring opens it: not ours to hold
         self.assertEqual(self.answer(one, [], luks=False)[0], 0)                 # no encrypted disk
-        self.assertIn("ExecCondition=%s" % unlock.RINGS_ANSWER_PATH, unlock.INSTALL_RINGS_ANSWER)
+        self.assertIn("ExecCondition=%s 1800" % unlock.RINGS_ANSWER_PATH, unlock.INSTALL_RINGS_ANSWER)
         for unit in ("kiwi-staged-reboot", "kiwi-reboot-if-required"):
             self.assertIn(unit, unlock.INSTALL_RINGS_ANSWER)
+
+    def test_the_window_waits_for_tang_servers_that_restart_in_the_same_window(self):
+        """Backlog 75 (the owner's yes, 13 Dec 2026): a machine whose Tang servers' machine restarts in the same
+        window found them silent and waited a week. With seconds to wait, the check asks again until they answer."""
+        d = os.path.join(self.tmp, "bin-wait")
+        os.makedirs(d, exist_ok=True)
+
+        def write(path, text):
+            with open(path, "w") as f:
+                f.write(text)
+            os.chmod(path, 0o755)
+        count = os.path.join(self.tmp, "asked")
+        write(os.path.join(d, "lsblk"), "#!/bin/sh\necho 'sda2 crypto_LUKS'\n")
+        write(os.path.join(d, "clevis"), "#!/bin/sh\ncat <<'X'\n1: tang '{\"url\":\"http://192.168.2.30:7500\"}'\nX\n")
+        # silent twice (its machine restarts), then it answers
+        write(os.path.join(d, "curl"), "#!/bin/sh\necho x >> %s\n[ $(wc -l < %s) -ge 3 ]\n" % (count, count))
+        write(os.path.join(d, "sleep"), "#!/bin/sh\nexit 0\n")
+        script = os.path.join(self.tmp, "rings-answer-wait")
+        write(script, unlock.RINGS_ANSWER)
+        env = dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"])
+        r = subprocess.run(["sh", script], capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 1)                       # no time given: at once, as before
+        os.remove(count)
+        r = subprocess.run(["sh", script, "600"], capture_output=True, text=True, env=env)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))      # asked again until it answered
+        with open(count) as f:
+            self.assertEqual(len(f.read().split()), 3)
 
     def test_the_initramfs_ssh_step_waits_for_an_update_check_that_is_at_work(self):
         """Seen on a machine that was just installed: rpm-ostree was busy staging an update,

@@ -762,10 +762,15 @@ ks_local_cache() {
        && (( ${#KS_ROLE_REGISTRY_MIRRORS[@]} )); then
         install -d -m 0755 /etc/containers/registries.conf.d
         {
-            echo "# kiwi-server: the cache on this LAN first, the registry itself when it does not answer"
+            # (several mirrors of one registry, space-separated, asked in that order: the LAN's cache, then the network's
+            # copy of the image elsewhere; the registry itself last)
+            echo "# kiwi-server: the cache on this LAN first, then a copy elsewhere, the registry itself when none answers"
+            local m
             while IFS= read -r reg; do
-                printf '\n[[registry]]\nprefix = "%s"\nlocation = "%s"\n\n[[registry.mirror]]\nlocation = "%s"\n' \
-                    "$reg" "$reg" "${KS_ROLE_REGISTRY_MIRRORS[$reg]}"
+                printf '\n[[registry]]\nprefix = "%s"\nlocation = "%s"\n' "$reg" "$reg"
+                for m in ${KS_ROLE_REGISTRY_MIRRORS[$reg]}; do
+                    printf '\n[[registry.mirror]]\nlocation = "%s"\n' "$m"
+                done
             done < <(printf '%s\n' "${!KS_ROLE_REGISTRY_MIRRORS[@]}" | sort)
         } | ks_write "$conf" 0644
         # A signed image (the system's own, checked at every update) is checked where it is
@@ -776,12 +781,12 @@ ks_local_cache() {
             echo "docker:"
             while IFS= read -r reg; do
                 printf '  %s:\n    use-sigstore-attachments: true\n' "$reg"
-            done < <(for reg in "${KS_ROLE_REGISTRY_MIRRORS[@]}"; do printf '%s\n' "${reg%%/*}"; done | sort -u)
+            done < <(for reg in "${KS_ROLE_REGISTRY_MIRRORS[@]}"; do for m in $reg; do printf '%s\n' "${m%%/*}"; done; done | sort -u)
         } | ks_write "$sigs" 0644
         if systemctl is-failed --quiet rpm-ostreed-automatic.service 2>/dev/null; then
             systemctl reset-failed rpm-ostreed-automatic.service     # it failed on the cache; the timer asks again
         fi
-        ks_say "images come through the LAN's cache first (${!KS_ROLE_REGISTRY_MIRRORS[*]})"
+        ks_say "images come from a mirror first (${!KS_ROLE_REGISTRY_MIRRORS[*]})"
     else
         rm -f "$conf" "$sigs"
     fi

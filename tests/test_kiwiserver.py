@@ -15383,7 +15383,7 @@ class TestControl(StoreBase):
         with self.assertRaisesRegex(KiwiError, "which Tang server"):
             c.argv("rotate-ring", [], module="house; rm -rf /")
         self.assertEqual(c.argv("rotate")[-3:], ["rotate", self.f.path, "ssh"])
-        with mock.patch.object(c, "fleet_info", lambda **_k: {"hosts": [{"name": "a"}]}):
+        with mock.patch.object(c, "fleet_info", lambda **_k: {"hosts": [{"name": "a", "phase": "applied"}]}):
             self.assertEqual(c.argv("update")[-6:], ["apply", self.f.path, "--update", "--careful", "--reboot", "a"])    # newer images into use, in steps
 
     def test_settings_are_saved_only_when_the_check_says_so(self):

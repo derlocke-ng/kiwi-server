@@ -23238,6 +23238,33 @@ class TestFirstRunPage(StoreBase):
             time.sleep(0.05)
         self.assertIn(self.c.job(after)["state"], ("ok", "failed", "stopped"))     # the next one ran
 
+    def test_a_job_that_says_nothing_for_an_hour_is_stopped_by_the_control_node(self):
+        """The research of 13 Dec 2026 (A9): a hung job held everything until someone found it. One that says nothing for
+        QUIET_LIMIT is stopped as Stop stops it; one that keeps talking runs on, however long."""
+        self.made()
+        a = sorted(self.data()["hosts"])[0]
+        self.c.QUIET_LIMIT, self.c.QUIET_TICK = 1, 0.1
+        self.c.kiwi = [sys.executable, "-c", "import sys, time\n"
+                       "if '--porcelain' in sys.argv: sys.exit(0)\n"
+                       "if sys.argv[1] == 'status': time.sleep(600)\n"                     # hangs without a word
+                       "for i in range(8): print('step', i, flush=True); time.sleep(0.4)\n"]  # talks: 3 s, past the limit
+        hung = self.c.start("status", [a], user="anna")
+        for _ in range(300):
+            if self.c.job(hung)["state"] not in ("waiting", "running"):
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.c.job(hung)["state"], "stopped")
+        self.assertIn("stopped by control (it said nothing for 1 minute)", self.c.log(hung, 0)[0])
+        line = [e for e in self.c.audit_tail(10) if e["what"] == "stopped a job"][-1]
+        self.assertEqual((line["user"], line["job"], line["why"]), ("control", hung, "it said nothing for 1 minute"))
+        talks = self.c.start("apply", [a], user="anna")
+        for _ in range(300):
+            if self.c.job(talks)["state"] not in ("waiting", "running"):
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.c.job(talks)["state"], "ok")
+        self.assertIn("step 7", self.c.log(talks, 0)[0])
+
     def test_jobs_on_different_machines_run_side_by_side(self):
         cookie, _csrf = self.made()
         a, b = sorted(self.data()["hosts"])[:2]

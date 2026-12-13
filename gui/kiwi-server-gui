@@ -12150,6 +12150,8 @@ class Window(Adw.ApplicationWindow):
                 if self.value_of(name, "role", "bare") == "node" else False,
                 "apply": lambda: self.confirm_apply(name),
                 "vps-restart": (lambda: self.vps_restart_ask(name)) if (self.status.get(name) or {}).get("provider") else False,
+                "vps-snapshot": (lambda: self.spawn(["vps", "snapshot", self.doc.path, name], "Taking a server snapshot of %s…" % name))
+                if (self.status.get(name) or {}).get("provider") else False,
                 "rebuild": lambda: RebuildDialog(self, name).present(self),
                 "remove": self.remove_host_dialog}
         reinstall = uimod.netboot_entry(self.ui_machine(name))

@@ -53,6 +53,8 @@ MACHINE_MENU = (("reboot", "Reboot…", "Gone for a few minutes, then back by it
                 ("vps-restart", "Restart at provider…", "Off and on at its hosting provider", 1),
                 ("apply", "Apply again…", "Sets it up again the way the settings say", 2),
                 ("mtu", "Measure the MTU", "Packet size through its tunnel. Changes nothing", 2),
+                # a copy of a rented server's disk at its provider, while it runs (the research of 13 Dec 2026, D5)
+                ("vps-snapshot", "Server snapshot", "A copy of its disk at its hosting provider, now", 2),
                 ("netboot", "Reinstall over the network…", "Its disk is wiped at its next network boot", 4),
                 ("rebuild", "Rebuild…", "For a machine that is lost or was replaced", 4),
                 ("remove", "Remove…", "It leaves the network for good", 4))

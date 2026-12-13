@@ -7846,6 +7846,59 @@ class TestFederation(Base):
         self.assertNotEqual(rc, 0)
         self.assertIn("not a link file", err)
 
+    def test_a_network_is_named_by_its_links_not_by_the_control_nodes_folder(self):
+        """Backlog 90: a control node keeps the network at /fleet/fleet.yaml, and its link file said `name: fleet`.
+        Not linked yet, a network is named after its folder, or with a control node after its domain's first label,
+        on the node and on its computers alike. Once linked the name stays (each link keeps it: our_name): a linked
+        network of its domain sees it as <name>.<domain> and signs its machines' names under it."""
+        a, b, other = self.two_fleets()
+        node = os.path.join(self.tmp, "fleet")                         # a control node's folder
+        shutil.copytree(self.tmp, node, ignore=lambda d, names: [n for n in names if n not in (os.path.basename(a), "secrets")]
+                        if d == self.tmp else [])
+        path = os.path.join(node, os.path.basename(a))
+        data = yaml.safe_load(util.read_text(path))
+        data["defaults"]["domain"] = "kiwi2.home"
+        write(path, yaml.safe_dump(data))
+        self.assertEqual(fedmod.network_name(node, "kiwi2.home"), "fleet")      # its folder, on a computer without one
+        card, theirs = os.path.join(self.tmp, "mine.card.yaml"), os.path.join(self.tmp, "theirs.card.yaml")
+        self.assertEqual(TestManage.run_cli(self, "federate", b, "--invite", theirs)[0], 0)
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "gate"}):
+            rc, out, err = TestManage.run_cli(self, "federate", path, "--invite", card)
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(yaml.safe_load(util.read_text(card))["name"], "kiwi2")         # its domain's, not "fleet"
+            rc, out, err = TestManage.run_cli(self, "federate", path, "--accept", theirs)
+            self.assertEqual(rc, 0, err)
+            self.assertIn("other is a linked network of kiwi2 now", out + err)
+            self.assertEqual(yaml.safe_load(util.read_text(os.path.join(node, "federation.yaml")))["other"]["our_name"], "kiwi2")
+            # the domain changes: the name the link was made with stays
+            data["defaults"]["domain"] = "lab.home"
+            write(path, yaml.safe_dump(data))
+            self.assertEqual(TestManage.run_cli(self, "federate", path, "--invite", card)[0], 0)
+            self.assertEqual(yaml.safe_load(util.read_text(card))["name"], "kiwi2")
+        # a computer of that network (control/remote) names it as its control node does
+        mine = os.path.join(self.tmp, "computer")
+        os.makedirs(os.path.join(mine, "control"))
+        write(os.path.join(mine, "control", "remote"), "{}")
+        self.assertEqual(fedmod.network_name(mine, "kiwi2.home"), "kiwi2")
+        # a partner of its domain sees it under that name: its nodes answer it
+        links = yaml.safe_load(util.read_text(os.path.join(node, "federation.yaml")))
+        links["other"]["domain"] = "lab.home"
+        write(os.path.join(node, "federation.yaml"), yaml.safe_dump(links))
+        raw = {"defaults": {"domain": "lab.home"}, "hosts": {"papaya": {"role": "node"}}}
+        fedmod.inject(node, raw)
+        self.assertEqual(raw["hosts"]["papaya"]["node"]["reverse-proxy"]["federation"]["alias"], {"domain": "lab.home", "as": "kiwi2.lab.home"})
+        # linked before names were kept: the folder's, as then; the next link keeps it in every one
+        del links["other"]["our_name"]
+        write(os.path.join(node, "federation.yaml"), yaml.safe_dump(links))
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "gate"}):
+            self.assertEqual(fedmod.network_name(node, "lab.home"), "fleet")
+            third = dict(links["other"], mesh="10.11.0.0/16", endpoint="192.0.2.4")
+            self.assertEqual(fedmod.write(node, "third", third, our_name=fedmod.network_name(node, "lab.home")), "third")
+        kept = yaml.safe_load(util.read_text(os.path.join(node, "federation.yaml")))
+        self.assertEqual({n: x["our_name"] for n, x in kept.items()}, {"other": "fleet", "third": "fleet"})
+        fedmod.write(node, "third", dict(third, endpoint="192.0.2.5"), our_name="kiwi2")         # a link's own stays
+        self.assertEqual(yaml.safe_load(util.read_text(os.path.join(node, "federation.yaml")))["third"]["our_name"], "fleet")
+
 
     def test_a_card_is_taken_only_when_each_field_is_what_its_name_says(self):
         """2 Dec 2026: a card comes from someone else, and what it says goes into the master's VPN
@@ -18903,8 +18956,8 @@ class TestWeb(WebBase):
         """The control node's data is the truth (authority.md §1b, step 2): `link --accept` of another network's link
         file on a controller whose network has a control node is Link network there (POST /api/federation/accept, taken
         again when linked already, as here); this copy is not edited. What changes nothing stays here: --invite (this
-        network's link file, under the name it has here), and the certificates a linked network sends back are taken
-        here, for the names it was given here."""
+        network's link file), and the certificates a linked network sends back are taken here, for the names it was
+        given. Its name is the one the control node gives it too (backlog 90: its domain's, not the folder's)."""
         f = self.copy_with_a_control_node({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.9.0.0/16"}),
                                            "hosts": {"gate": {"role": "master", "target": "debian", "master": self.master()}}})
         before, sent = util.read_text(f.path), []
@@ -18918,14 +18971,14 @@ class TestWeb(WebBase):
                 mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: synced.append("pull") or 0):
             rc, out, err = self.run_cli("link", f.path, "--accept", card)
             self.assertEqual(rc, 0, err)
-            self.assertIn("kiwi2 is a linked network of copy now, on the control node", out + err)
-            self.assertTrue(os.path.isfile(os.path.join(self.tmp, "copy.card.yaml")))           # this network's, for them
+            self.assertIn("kiwi2 is a linked network of kiwi now, on the control node", out + err)
+            self.assertTrue(os.path.isfile(os.path.join(self.tmp, "kiwi.card.yaml")))           # this network's, for them
             mine = os.path.join(self.tmp, "mine.card.yaml")
             self.assertEqual(self.run_cli("link", f.path, "--invite", mine)[0], 0)
-            self.assertEqual(yaml.safe_load(util.read_text(mine))["name"], "copy")
-            write(os.path.join(self.tmp, "signed.yaml"), yaml.safe_dump({"federation-signed": 1, "by": "kiwi2", "for": "copy", "certs": {}}))
+            self.assertEqual(yaml.safe_load(util.read_text(mine))["name"], "kiwi")              # the domain's, as on the node
+            write(os.path.join(self.tmp, "signed.yaml"), yaml.safe_dump({"federation-signed": 1, "by": "kiwi2", "for": "kiwi", "certs": {}}))
             rc, out, err = self.run_cli("link", f.path, "--accept", os.path.join(self.tmp, "signed.yaml"))
-            self.assertIn("not a linked network of copy", err)                                 # (the copy here has none)
+            self.assertIn("not a linked network of kiwi", err)                                 # (the copy here has none)
         self.assertEqual((sent, synced), ([util.read_text(card)], ["push", "pull"]))
         self.assertEqual(util.read_text(f.path), before)
         self.assertFalse(os.path.exists(os.path.join(f.dir, fedmod.FILE)))

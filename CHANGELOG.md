@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **A control node's link file names the network after its domain, not "fleet"** (its folder, /fleet): `kiwi2.home`
+  gives kiwi2, on the node and on its computers alike. A network without a control node keeps its folder's name. Once
+  linked, the name stays: `federation.yaml` keeps it with each link (`our_name`); links made before keep the name they
+  were made with.
+
 ## 2.358.0 — changes go to the control node; a person's data as one file
 
 - **`client add`, `client remove`, `add`, `access`, `onion`, `sources` and `link --accept` send this copy to the

@@ -15,7 +15,6 @@ import shutil
 import subprocess
 import sys
 import threading
-import time
 import types
 import unittest
 import urllib.error
@@ -25,7 +24,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from test_kiwiserver import StoreBase, WebBase, _have_web, have  # noqa: E402
+from test_kiwiserver import StoreBase, WebBase, _have_web, have, serve_app  # noqa: E402
 from kiwiserver import cli, config, control as controlmod, controlsync, remote, store, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
@@ -576,7 +575,6 @@ class TestMoveThroughTheNode(Moves, StoreBase):
 
     def setUp(self):
         super().setUp()
-        import uvicorn
         from kiwiserver import web
         self.needs_pq()
         self.recovery = self.init()                         # "desktop": the computer, its key in the keyring
@@ -593,16 +591,8 @@ class TestMoveThroughTheNode(Moves, StoreBase):
         os.remove(self.f.path)                              # a node keeps its fleet file encrypted
         st.lock()
         self.c = self.control()
-        port = remote.free_port()
-        self.server = uvicorn.Server(uvicorn.Config(web.make_app(self.c), host="127.0.0.1", port=port, log_level="critical"))
-        t = threading.Thread(target=self.server.run, daemon=True)
-        t.start()
-        self.addCleanup(lambda: (setattr(self.server, "should_exit", True), t.join(5)))
+        self.server, port = serve_app(self, web.make_app(self.c), log_level="critical")
         self.url = "http://127.0.0.1:%d" % port
-        for _ in range(600):
-            if self.server.started:
-                break
-            time.sleep(0.05)
         self.assertTrue(self.server.started)
         self.assertTrue(self.c.login(PW))
         util.write_text(os.path.join(self.pc, controlsync.REMOTE), json.dumps(

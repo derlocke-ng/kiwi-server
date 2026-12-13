@@ -27,7 +27,7 @@ import madeup                                                # noqa: E402
 
 def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8741
-    t.remote.free_port = lambda: port
+    t.WebBase.PORT = port                                    # the page on this port, not on any free one
     case = t.TestWeb("test_the_page_changes_its_password_and_replaces_the_keys")
     case.setUp()
     listed, status = madeup.answers()

@@ -170,26 +170,15 @@ class TestJabberSignup(unittest.TestCase):
         """Two separate Jabber services (xmpp: separate): the internal page says the internal name,
         not the public one (seen on medlar, 17 Nov 2026)."""
         try:
-            import uvicorn
+            import uvicorn  # noqa: F401
         except ImportError:
             self.skipTest("uvicorn not installed")
-        import threading
-        import time
         import urllib.request
-        from kiwiserver import remote
+        from test_kiwiserver import serve_app
         pages = {"jabber.medlar.home": dict(self.s.ejabberd["jabber.medlar.home"], brand="jabber.medlar.home"),
                  "xmpp.example.org": dict(self.s.ejabberd["xmpp.example.org"], brand="xmpp.example.org")}
         s = signupmod.Signup(tempfile.mkdtemp(), opener=self.e, ejabberd=pages)
-        port = remote.free_port()
-        server = uvicorn.Server(uvicorn.Config(signupmod.make_app(s, brand="xmpp.example.org"), host="127.0.0.1", port=port,
-                                               log_level="error"))
-        t = threading.Thread(target=server.run, daemon=True)
-        t.start()
-        self.addCleanup(lambda: (setattr(server, "should_exit", True), t.join(5)))
-        for _ in range(600):
-            if server.started:
-                break
-            time.sleep(0.05)
+        _server, port = serve_app(self, signupmod.make_app(s, brand="xmpp.example.org"), log_level="error")
         for host in ("jabber.medlar.home", "xmpp.example.org"):
             req = urllib.request.Request("http://127.0.0.1:%d/" % port, headers={"Host": host})
             with urllib.request.urlopen(req) as r:

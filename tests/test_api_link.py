@@ -7,8 +7,6 @@ import base64
 import json
 import os
 import sys
-import threading
-import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -19,8 +17,8 @@ import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from test_kiwiserver import ROOT, StoreBase, _have_web, have  # noqa: E402
-from kiwiserver import control as controlmod, federation as fedmod, fleettext, remote, util  # noqa: E402
+from test_kiwiserver import ROOT, StoreBase, _have_web, have, serve_app  # noqa: E402
+from kiwiserver import control as controlmod, federation as fedmod, fleettext, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 PW = "a long enough password"
@@ -51,22 +49,13 @@ def their_card(name="kiwi2", **change):
 class TestLinkApi(StoreBase):
     def setUp(self):
         super().setUp()
-        import uvicorn
         from kiwiserver import web
         self.dir = os.path.join(self.tmp, "node")
         os.makedirs(self.dir)
         self.c = controlmod.Control(os.path.join(self.dir, "fleet.yaml"), run_dir=os.path.join(self.tmp, "ram"),
                                     kiwi_cmd=[sys.executable, "-c", KIWI])
-        port = remote.free_port()
-        self.server = uvicorn.Server(uvicorn.Config(web.make_app(self.c), host="127.0.0.1", port=port, log_level="error"))
-        t = threading.Thread(target=self.server.run, daemon=True)
-        t.start()
-        self.addCleanup(lambda: (setattr(self.server, "should_exit", True), t.join(5)))
+        self.server, port = serve_app(self, web.make_app(self.c), log_level="error")
         self.url = "http://127.0.0.1:%d" % port
-        for _ in range(600):
-            if self.server.started:
-                break
-            time.sleep(0.05)
         self.enterContext(mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None))
         self.cookie = ""
 

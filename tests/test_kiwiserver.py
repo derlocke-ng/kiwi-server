@@ -1072,21 +1072,13 @@ print("\n".join(d.get("sigs", [])))
         crosses the home network unencrypted: plain HTTP only sends the browser on."""
         try:
             from kiwiserver import web
-            import uvicorn
+            import uvicorn  # noqa: F401
         except ImportError:
             self.skipTest("fastapi or uvicorn not installed")
         key, cert, fp = web.self_signed(os.path.join(self.tmp, "tls"))
         self.assertRegex(fp, r"^[0-9A-F]{2}(:[0-9A-F]{2}){31}$")
         self.assertEqual(oct(os.stat(key).st_mode & 0o777), "0o600")
-        port = remote.free_port()
-        server = uvicorn.Server(uvicorn.Config(web.redirect_app(8743), host="127.0.0.1", port=port, log_level="error"))
-        t = threading.Thread(target=server.run, daemon=True)
-        t.start()
-        self.addCleanup(lambda: (setattr(server, "should_exit", True), t.join(5)))
-        for _ in range(600):
-            if server.started:
-                break
-            time.sleep(0.05)
+        _server, port = serve_app(self, web.redirect_app(8743), log_level="error")
         import http.client
         for host, want in (("kiwi.local", "https://kiwi.local/setup"), ("192.168.1.57:8740", "https://192.168.1.57:8743/setup")):
             for method in ("GET", "POST"):
@@ -10364,6 +10356,15 @@ class TestRemote(Base):
             remote.run("core@a.kiwi", "true", runner=missing)
 
     def test_tunnel_with_a_fake_ssh(self):
+        # Tunnel's local port is held by this test from the start (bound, not listening, SO_REUSEPORT) and the fake
+        # ssh binds it beside that socket: a port picked, let go and bound later could be taken meanwhile by a test
+        # beside this one (run-parallel.py's shards). Until the fake ssh listens, the port refuses as a free one does
+        socket_mod = __import__("socket")
+        held = socket_mod.socket()
+        self.addCleanup(held.close)
+        held.setsockopt(socket_mod.SOL_SOCKET, socket_mod.SO_REUSEPORT, 1)
+        held.bind(("127.0.0.1", 0))
+        local = held.getsockname()[1]
         fakebin = os.path.join(self.tmp, "bin")
         ssh = os.path.join(fakebin, "ssh")
         write(ssh, "#!/usr/bin/env python3\n"
@@ -10371,15 +10372,15 @@ class TestRemote(Base):
                    "if 'denied@x' in sys.argv:\n"
                    "    sys.stderr.write('core@x: Permission denied (publickey).\\n'); sys.exit(255)\n"
                    "spec = sys.argv[sys.argv.index('-L') + 1]\n"
-                   "s = socket.socket(); s.bind(('127.0.0.1', int(spec.split(':')[0]))); s.listen(1)\n"
+                   "s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)\n"
+                   "s.bind(('127.0.0.1', int(spec.split(':')[0]))); s.listen(1)\n"
                    "time.sleep(60)\n")
         os.chmod(ssh, 0o755)
-        with mock.patch.dict(os.environ, {"PATH": fakebin + os.pathsep + os.environ.get("PATH", "")}):
+        with mock.patch.dict(os.environ, {"PATH": fakebin + os.pathsep + os.environ.get("PATH", "")}), \
+                mock.patch.object(remote, "free_port", lambda: local):
             with remote.Tunnel("core@x", 51821) as url:
-                self.assertRegex(url, r"^http://127\.0\.0\.1:\d+$")
-                port = int(url.rsplit(":", 1)[1])
-                socket_mod = __import__("socket")
-                c = socket_mod.create_connection(("127.0.0.1", port), timeout=2)
+                self.assertEqual(url, "http://127.0.0.1:%d" % local)
+                c = socket_mod.create_connection(("127.0.0.1", local), timeout=2)
                 c.close()
             with self.assertRaisesRegex(KiwiError, "tunnel to port 51821 failed: .*Permission denied"):
                 with remote.Tunnel("denied@x", 51821):
@@ -16319,6 +16320,30 @@ def _have_web():
             return False
 
 
+def serve_app(test, app, port=0, **config):
+    """`app` served by uvicorn in a thread of its own until `test` ends: (the server, its port). The socket it
+    serves on is bound here and handed over, so the port is held from the start: a port picked, let go and bound
+    again later can be taken meanwhile by a test beside it (run-parallel.py's shards). `port` only for a person's
+    preview (tests/drills/page-preview.py); 0, the default, is any free one."""
+    import socket
+    import uvicorn
+    sock = socket.socket()
+    if port:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)          # as uvicorn binds a port it is given
+    sock.bind(("127.0.0.1", port))
+    port = sock.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, **config))
+    t = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    t.start()
+    test.addCleanup(sock.close)
+    test.addCleanup(lambda: (setattr(server, "should_exit", True), t.join(5)))
+    for _ in range(600):
+        if server.started:
+            break
+        time.sleep(0.05)
+    return server, port
+
+
 class TestHealth(Base):
     """What is wrong, kept over time (health.py), and the messages about it (notify.py)."""
 
@@ -16714,26 +16739,18 @@ class WebBase(StoreBase):
     """The pages over a real socket, asked the way a browser asks: a form posted under the
     proxy's no-referrer policy carries `Origin: null`."""
     PW = "a long enough password"
+    PORT = 0                    # any free one; tests/drills/page-preview.py sets the one a person opens
 
     def setUp(self):
         super().setUp()
-        import uvicorn
         from kiwiserver import web
         self.init()
         fake = [sys.executable, "-c", "import sys; print('ran', *sys.argv[1:])"]
         self.c = controlmod.Control(self.f.path, kiwi_cmd=fake, run_dir=os.path.join(self.tmp, "ram"))
         self.c.set_password(self.PW)
         store.Store.for_fleet(self.f.path).lock()                # as on a node that just started
-        port = remote.free_port()
-        self.server = uvicorn.Server(uvicorn.Config(web.make_app(self.c), host="127.0.0.1", port=port, log_level="error"))
-        t = threading.Thread(target=self.server.run, daemon=True)
-        t.start()
-        self.addCleanup(lambda: (setattr(self.server, "should_exit", True), t.join(5)))
+        self.server, port = serve_app(self, web.make_app(self.c), port=self.PORT, log_level="error")
         self.url = "http://127.0.0.1:%d" % port
-        for _ in range(600):
-            if self.server.started:
-                break
-            time.sleep(0.05)
         self.cookie = ""
 
     def ask(self, path, form=None, origin="null"):
@@ -19340,7 +19357,6 @@ class TestControllers(StoreBase):
 
     def setUp(self):
         super().setUp()
-        import uvicorn
         from kiwiserver import web
         write(os.path.join(self.secrets, "ca", "kiwiCA.pem"), "-----BEGIN CERTIFICATE-----\nthe fleet's\n-----END CERTIFICATE-----\n")
         self.init()
@@ -19354,15 +19370,7 @@ class TestControllers(StoreBase):
         store.Store.for_fleet(self.f.path).lock()                # the operator's computer steps aside
         self.n = controlmod.Control(os.path.join(node, "fleet.yaml"), kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, "ram"))
         self.assertTrue(self.n.login(self.PW))
-        port = remote.free_port()
-        server = uvicorn.Server(uvicorn.Config(web.make_app(self.n), host="127.0.0.1", port=port, log_level="error"))
-        t = threading.Thread(target=server.run, daemon=True)
-        t.start()
-        self.addCleanup(lambda: (setattr(server, "should_exit", True), t.join(5)))
-        for _ in range(600):
-            if server.started:
-                break
-            time.sleep(0.05)
+        _server, port = serve_app(self, web.make_app(self.n), log_level="error")
         self.url = "http://127.0.0.1:%d" % port
         self.laptop = os.path.join(self.tmp, "laptop", "fleet.yaml")
         self.env = dict(os.environ, XDG_RUNTIME_DIR=os.path.join(self.tmp, "laptop-run"),
@@ -20727,8 +20735,6 @@ class TestPublicPages(unittest.TestCase):
     fleet and no key; the public routes answer, nothing else does."""
 
     def setUp(self):
-        import threading
-        import uvicorn
         from kiwiserver import health as healthmod, publicpages, web
         self.folder = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.folder, True)
@@ -20747,16 +20753,8 @@ class TestPublicPages(unittest.TestCase):
         self.assertNotIn("machines", cut)
         write(os.path.join(self.folder, "health.json"), json.dumps(cut))
         write(os.path.join(self.folder, "info.json"), json.dumps({"domain": "home"}))
-        port = remote.free_port()
-        self.server = uvicorn.Server(uvicorn.Config(web.make_app(publicpages.PublicControl(self.folder)), host="127.0.0.1",
-                                                    port=port, log_level="error"))
-        threading.Thread(target=self.server.run, daemon=True).start()
-        self.addCleanup(setattr, self.server, "should_exit", True)
+        self.server, port = serve_app(self, web.make_app(publicpages.PublicControl(self.folder)), log_level="error")
         self.url = "http://127.0.0.1:%d" % port
-        for _ in range(600):
-            if self.server.started:
-                break
-            time.sleep(0.05)
 
     def at(self, path, method="GET"):
         req = urllib.request.Request(self.url + path, headers={"Host": "status.example.org"}, method=method)
@@ -20825,22 +20823,13 @@ class TestFirstRunPage(StoreBase):
 
     def setUp(self):
         super().setUp()
-        import uvicorn
         from kiwiserver import web
         self.dir = os.path.join(self.tmp, "node")
         os.makedirs(self.dir)
         self.c = controlmod.Control(os.path.join(self.dir, "fleet.yaml"), run_dir=os.path.join(self.tmp, "ram"),
                                     kiwi_cmd=[sys.executable, "-c", "print('ran')"])
-        port = remote.free_port()
-        self.server = uvicorn.Server(uvicorn.Config(web.make_app(self.c), host="127.0.0.1", port=port, log_level="error"))
-        t = threading.Thread(target=self.server.run, daemon=True)
-        t.start()
-        self.addCleanup(lambda: (setattr(self.server, "should_exit", True), t.join(5)))
+        self.server, port = serve_app(self, web.make_app(self.c), log_level="error")
         self.url = "http://127.0.0.1:%d" % port
-        for _ in range(600):
-            if self.server.started:
-                break
-            time.sleep(0.05)
 
     def ask(self, path, form=None, cookie=""):
         """(status, body or Location, the session cookie it set)."""
@@ -22050,21 +22039,12 @@ class TestFirstRunPage(StoreBase):
 
     def another_machine(self):
         """A second machine with nothing on it, and its page: (its Control, its folder, its address)."""
-        import uvicorn
         from kiwiserver import web
         folder = os.path.join(self.tmp, "node2")
         os.makedirs(folder)
         c = controlmod.Control(os.path.join(folder, "fleet.yaml"), run_dir=os.path.join(self.tmp, "ram2"),
                                kiwi_cmd=[sys.executable, "-c", "print('ran')"])
-        port = remote.free_port()
-        server = uvicorn.Server(uvicorn.Config(web.make_app(c), host="127.0.0.1", port=port, log_level="error"))
-        t = threading.Thread(target=server.run, daemon=True)
-        t.start()
-        self.addCleanup(lambda: (setattr(server, "should_exit", True), t.join(5)))
-        for _ in range(600):
-            if server.started:
-                break
-            time.sleep(0.05)
+        _server, port = serve_app(self, web.make_app(c), log_level="error")
         return c, folder, "http://127.0.0.1:%d" % port
 
     def disk_of(self, folder):
@@ -22171,7 +22151,7 @@ class TestFirstRunPage(StoreBase):
         env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
         env["PYTHONPATH"] = os.path.join(ROOT, "lib")
         p = subprocess.Popen([sys.executable, "-m", "kiwiserver", "serve", os.path.join(folder, "fleet.yaml"), "--wait",
-                              "--listen", "127.0.0.1:%d" % remote.free_port()], stdout=subprocess.PIPE,
+                              "--listen", "127.0.0.1:0"], stdout=subprocess.PIPE,                # any free port: bound by itself
                              stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=env)
         try:
             said = b""

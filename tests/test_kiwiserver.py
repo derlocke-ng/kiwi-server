@@ -16344,6 +16344,17 @@ def serve_app(test, app, port=0, **config):
     return server, port
 
 
+def eventually(get, until=bool, seconds=60):
+    """`get()` again every 50 ms until `until` holds for what it gives, for up to `seconds`: what it gave last. A
+    minute: a job or a thread that ends at once alone takes many seconds when several suites run at once."""
+    end = time.monotonic() + seconds
+    while True:
+        got = get()
+        if until(got) or time.monotonic() > end:
+            return got
+        time.sleep(0.05)
+
+
 class TestHealth(Base):
     """What is wrong, kept over time (health.py), and the messages about it (notify.py)."""
 
@@ -21111,11 +21122,8 @@ class TestFirstRunPage(StoreBase):
         with mock.patch.dict(os.environ, {"KIWI_NETCUP_API": api.url}):
             st, out = post({"provider": "netcup", "csrf": csrf})
             self.assertEqual(st, 200, out)
-            for _ in range(200):
-                s = json.loads(self.ask("/machines/hoster/" + out["handle"], cookie=cookie)[1])
-                if s["state"] in ("listed", "failed"):
-                    break
-                time.sleep(0.1)
+            s = eventually(lambda: json.loads(self.ask("/machines/hoster/" + out["handle"], cookie=cookie)[1]),
+                           lambda s: s["state"] in ("listed", "failed"))
         self.assertEqual(s["state"], "listed", s)
         status, where, _c = self.ask("/machines/add-master", {"hoster": out["handle"], "provider_server": "7", "name": "trifle",
                                                                "csrf": csrf}, cookie=cookie)
@@ -21158,11 +21166,7 @@ class TestFirstRunPage(StoreBase):
             st, out = post({"provider": "netcup", "code": self.c.setup_code()})
             self.assertEqual(st, 200, out)
             handle = out["handle"]
-            for _ in range(200):
-                s = json.loads(self.ask("/setup/hoster/" + handle)[1])
-                if s["state"] in ("listed", "failed"):
-                    break
-                time.sleep(0.1)
+            s = eventually(lambda: json.loads(self.ask("/setup/hoster/" + handle)[1]), lambda s: s["state"] in ("listed", "failed"))
         self.assertEqual((s["state"], s["url"], s["error"]), ("listed", "https://login.example/x", ""), s)
         self.assertEqual(s["rows"], [{"id": 7, "name": "crumble", "address": "203.0.113.9", "label": "crumble · v2202 · 203.0.113.9"}])
         self.assertNotIn("token", s)                                            # the login stays on the machine
@@ -22215,11 +22219,8 @@ class TestFirstRunPage(StoreBase):
         self.c.kiwi = [sys.executable, "-c", script]
         t = threading.Thread(target=self.c.refresh_status)
         t.start()
-        for _ in range(100):                        # the first answer is on the page while the second is awaited
-            st = self.c.status()
-            if any(h["host"] == names[1] and h["state"] == "down" for h in st["hosts"]):
-                break
-            time.sleep(0.05)
+        # the first answer is on the page while the second is awaited
+        st = eventually(self.c.status, lambda st: any(h["host"] == names[1] and h["state"] == "down" for h in st["hosts"]))
         self.assertEqual({h["host"]: h["state"] for h in st["hosts"]}, {names[0]: "ok", "left": "ok", names[1]: "down"})
         self.assertTrue(self.c.looking)
         write(mark, "")
@@ -22303,10 +22304,7 @@ class TestFirstRunPage(StoreBase):
         status, where, _ = self.ask("/hosts/%s/move" % a, {"part": part, "to": b, "csrf": csrf}, cookie=cookie)
         self.assertEqual(status, 303)
         jid = where.rsplit("/", 1)[1]
-        for _ in range(200):
-            if self.c.job(jid)["state"] in ("ok", "failed"):
-                break
-            time.sleep(0.05)
+        eventually(lambda: self.c.job(jid)["state"] in ("ok", "failed"))
         said = util.read_text(argv_log)
         self.assertIn("move %s %s %s %s --yes" % (self.c.fleet_path, part, a, b), said)
         self.assertEqual((self.c.job(jid)["action"], self.c.job(jid)["hosts"]), ("move", [a, b]))
@@ -22314,11 +22312,8 @@ class TestFirstRunPage(StoreBase):
         # the switch: `switch PART FROM --yes`, which applies the machines itself (the source answers, or nothing is switched)
         status, where, _ = self.ask("/hosts/%s/switch" % a, {"part": part, "csrf": csrf}, cookie=cookie)
         self.assertEqual(status, 303)
-        for _ in range(400):
-            if ("switch %s" % self.c.fleet_path) in util.read_text(argv_log) and all(
-                    j["state"] in ("ok", "failed") for j in self.c.jobs()):
-                break
-            time.sleep(0.05)
+        eventually(lambda: ("switch %s" % self.c.fleet_path) in util.read_text(argv_log) and all(
+            j["state"] in ("ok", "failed") for j in self.c.jobs()))
         said = util.read_text(argv_log)
         self.assertIn("switch %s %s %s --yes" % (self.c.fleet_path, part, a), said)
         self.assertEqual([j for j in self.c.jobs() if j["user"] == "control"], [])
@@ -22384,10 +22379,7 @@ class TestFirstRunPage(StoreBase):
             return code, json.loads(raw or "{}")
 
         def done(jid):
-            for _ in range(200):
-                if self.c.job(jid)["state"] in ("ok", "failed"):
-                    break
-                time.sleep(0.05)
+            eventually(lambda: self.c.job(jid)["state"] in ("ok", "failed"))
             return self.c.job(jid)
         move = "/api/hosts/%s/move" % a
         self.assertEqual(api("GET", move, token=None)[0], 401)
@@ -23190,10 +23182,7 @@ class TestFirstRunPage(StoreBase):
         status, where, _c = self.ask("/desktops/pentest-1/media", {"csrf": csrf}, cookie=cookie)
         self.assertEqual(status, 303)
         self.assertTrue(where.startswith("/jobs/"), where)
-        for _ in range(50):
-            if made:
-                break
-            time.sleep(0.05)
+        eventually(lambda: made)
         argv, secret = made[0]
         self.assertEqual(argv[argv.index("client"):argv.index("client") + 2], ["client", "iso"])
         self.assertIn("--join-stdin", argv)
@@ -23347,10 +23336,7 @@ class TestFirstRunPage(StoreBase):
             self.assertIsNone(self.c.handed_tick(now=time.time()))            # it waits for the restart
             with mock.patch.object(controlmod, "VERSION", later):            # back on the newer release
                 nxt = self.c.handed_tick(now=time.time())
-            for _ in range(600):
-                if self.c.job(nxt)["state"] in ("ok", "failed"):
-                    break
-                time.sleep(0.05)
+            eventually(lambda: self.c.job(nxt)["state"] in ("ok", "failed"))
             self.assertEqual((self.c.job(nxt)["action"], self.c.job(nxt)["user"]), ("update", "anna"))
             self.assertIn("--careful", util.read_text(seen))
             self.assertIsNone(selfupdate.read(self.c.dir))                    # its update ended: taken
@@ -23362,10 +23348,7 @@ class TestFirstRunPage(StoreBase):
             selfupdate.ended(self.c.dir, time.time() - selfupdate.FALLBACK - 1)
             last = self.c.handed_tick(now=time.time())
             self.assertEqual(self.c.job(last)["action"], "update")
-            for _ in range(600):
-                if self.c.job(last)["state"] in ("ok", "failed"):
-                    break
-                time.sleep(0.05)
+            eventually(lambda: self.c.job(last)["state"] in ("ok", "failed"))
         from kiwiserver import timeline
         self.assertEqual(timeline.VERBS["self-update"], "Updated the control node")
 
@@ -23405,23 +23388,15 @@ class TestFirstRunPage(StoreBase):
         a = sorted(self.data()["hosts"])[0]
         self.assertTrue(self.c.lock.acquire(timeout=5))             # an update of the network holds everything
         try:
-            done = threading.Event()
             jid = self.c.start("unlock", [a], user="anna")
-            for _ in range(200):
-                if self.c.job(jid)["state"] in ("ok", "failed"):
-                    done.set()
-                    break
-                time.sleep(0.05)
-            self.assertTrue(done.is_set(), self.c.job(jid))
+            done = eventually(lambda: self.c.job(jid)["state"] in ("ok", "failed"))
+            self.assertTrue(done, self.c.job(jid))
             waits = self.c.start("status", [a], user="anna")        # another job: after the update, as before
             time.sleep(0.3)
             self.assertEqual(self.c.job(waits)["state"], "waiting")
         finally:
             self.c.lock.release()
-        for _ in range(400):
-            if self.c.job(waits)["state"] in ("ok", "failed"):
-                break
-            time.sleep(0.05)
+        eventually(lambda: self.c.job(waits)["state"] in ("ok", "failed"))
 
     def test_a_job_cut_by_the_nodes_restart_says_so(self):
         """The research of 13 Dec 2026: a job the control node's restart cut kept the summary from its start, read
@@ -23509,10 +23484,7 @@ class TestFirstRunPage(StoreBase):
             return real(path, *args, **kw)
         with mock.patch.object(controlmod.os, "open", full):
             jid = self.c.start("status", [a], user="anna")
-            for _ in range(200):
-                if self.c.job(jid)["state"] not in ("waiting", "running"):
-                    break
-                time.sleep(0.05)
+            eventually(lambda: self.c.job(jid)["state"] not in ("waiting", "running"))
         self.assertEqual(self.c.job(jid)["state"], "failed")
         self.assertIn("No space left on device", self.c.job(jid)["error"])
         for i in range(12):                                     # older jobs, ended
@@ -23521,10 +23493,7 @@ class TestFirstRunPage(StoreBase):
             util.write_text(os.path.join(self.c.jobs_dir, "20000101-0000%02d-aaaaaa.log" % i), "x\n", 0o600)
         self.c.KEEP_JOBS = 5
         done = self.c.start("status", [a], user="anna")
-        for _ in range(200):
-            if self.c.job(done)["state"] not in ("waiting", "running"):
-                break
-            time.sleep(0.05)
+        eventually(lambda: self.c.job(done)["state"] not in ("waiting", "running"))
         left = sorted(f for f in os.listdir(self.c.jobs_dir) if f.endswith(".json"))
         self.assertEqual(len(left), 5)
         self.assertIn(done + ".json", left)                     # the newest stay
@@ -23539,10 +23508,7 @@ class TestFirstRunPage(StoreBase):
                        "if '--porcelain' in sys.argv: sys.exit(0)\n"
                        "print(sys.argv[3] + ': use 1380: this node\\'s path is permanent, so wg_mtu has to be 1380 on it and on the master')"]
         jid = self.c.start("mtu", [a], user="anna")
-        for _ in range(200):
-            if self.c.job(jid)["state"] not in ("waiting", "running"):
-                break
-            time.sleep(0.05)
+        eventually(lambda: self.c.job(jid)["state"] not in ("waiting", "running"))
         body = self.ask("/jobs/" + jid, cookie=cookie)[1]
         self.assertIn("Its best MTU is 1380. Write it sets it for %s and its master" % a, body)
         self.assertIn('<input type="hidden" name="action" value="mtu-write"><input type="hidden" name="host" value="%s"><button class="primary">Write it</button>' % a, body)
@@ -23563,10 +23529,7 @@ class TestFirstRunPage(StoreBase):
             return real(path, *args, **kw)
         with mock.patch.object(controlmod.util, "write_text", full):
             jid = self.c.start("status", [a], user="anna")
-            for _ in range(200):
-                if (self.c.job(jid) or {}).get("state") not in ("waiting", "running", None):
-                    break
-                time.sleep(0.05)
+            eventually(lambda: (self.c.job(jid) or {}).get("state") not in ("waiting", "running", None))
             self.assertEqual(self.c.job(jid)["state"], "ok")
         self.assertIn("prune", self.c.SIDE_BY_SIDE)            # a prune holds only its backup servers
         self.assertIn("/run/kiwi-server/reboot-since", __import__("kiwiserver.facts", fromlist=["PROBE"]).PROBE)
@@ -23640,18 +23603,12 @@ class TestFirstRunPage(StoreBase):
                        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])\n"
                        "open(%r, 'w').write(str(p.pid)); time.sleep(600)" % child]
         jid = self.c.start("status", [a], user="anna")
-        for _ in range(200):
-            if os.path.exists(child) and self.c.job(jid)["state"] == "running":
-                break
-            time.sleep(0.05)
+        eventually(lambda: os.path.exists(child) and self.c.job(jid)["state"] == "running")
         pid = int(util.read_text(child))                                   # (before the next job writes its own)
         after = self.c.start("status", [a], user="anna")                  # waits behind it
         self.assertEqual(self.c.job(after)["state"], "waiting")
         self.assertTrue(self.c.stop(jid, user="anna"))
-        for _ in range(400):
-            if self.c.job(jid)["state"] == "stopped":
-                break
-            time.sleep(0.05)
+        eventually(lambda: self.c.job(jid)["state"] == "stopped")
         self.assertEqual(self.c.job(jid)["state"], "stopped")
 
         def gone():         # (or a zombie nobody reaps: its parent went with it)
@@ -23660,10 +23617,7 @@ class TestFirstRunPage(StoreBase):
                     return fh.read().rsplit(")", 1)[1].split()[0] == "Z"
             except OSError:
                 return True
-        for _ in range(300):                                               # its child went with it
-            if gone():
-                break
-            time.sleep(0.05)
+        eventually(gone)                                                   # its child went with it
         self.assertTrue(gone())
         self.assertIn("stopped by anna", self.c.log(jid, 0)[0])
         line = [e for e in self.c.audit_tail(10) if e["what"] == "stopped a job"][-1]
@@ -23673,16 +23627,10 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(self.c.job(third)["state"], "waiting")
         self.assertTrue(self.c.stop(third, user="anna"))                   # stopped while it waits: never begins
         self.c.stop(after)
-        for _ in range(400):
-            if self.c.job(third)["state"] in ("ok", "failed", "stopped"):
-                break
-            time.sleep(0.05)
+        eventually(lambda: self.c.job(third)["state"] in ("ok", "failed", "stopped"))
         self.assertEqual(self.c.job(third)["state"], "stopped")
         self.assertIn("before it began", self.c.log(third, 0)[0])
-        for _ in range(400):
-            if self.c.job(after)["state"] in ("ok", "failed", "stopped"):
-                break
-            time.sleep(0.05)
+        eventually(lambda: self.c.job(after)["state"] in ("ok", "failed", "stopped"))
         self.assertIn(self.c.job(after)["state"], ("ok", "failed", "stopped"))     # the next one ran
 
     def test_a_job_that_says_nothing_for_an_hour_is_stopped_by_the_control_node(self):
@@ -23696,19 +23644,13 @@ class TestFirstRunPage(StoreBase):
                        "if sys.argv[1] == 'status': time.sleep(600)\n"                     # hangs without a word
                        "for i in range(8): print('step', i, flush=True); time.sleep(0.4)\n"]  # talks: 3 s, past the limit
         hung = self.c.start("status", [a], user="anna")
-        for _ in range(300):
-            if self.c.job(hung)["state"] not in ("waiting", "running"):
-                break
-            time.sleep(0.05)
+        eventually(lambda: self.c.job(hung)["state"] not in ("waiting", "running"))
         self.assertEqual(self.c.job(hung)["state"], "stopped")
         self.assertIn("stopped by control (it said nothing for 1 minute)", self.c.log(hung, 0)[0])
         line = [e for e in self.c.audit_tail(10) if e["what"] == "stopped a job"][-1]
         self.assertEqual((line["user"], line["job"], line["why"]), ("control", hung, "it said nothing for 1 minute"))
         talks = self.c.start("apply", [a], user="anna")
-        for _ in range(300):
-            if self.c.job(talks)["state"] not in ("waiting", "running"):
-                break
-            time.sleep(0.05)
+        eventually(lambda: self.c.job(talks)["state"] not in ("waiting", "running"))
         self.assertEqual(self.c.job(talks)["state"], "ok")
         self.assertIn("step 7", self.c.log(talks, 0)[0])
 
@@ -23727,10 +23669,7 @@ class TestFirstRunPage(StoreBase):
         starts = lambda: util.read_text(book).split("\n")[:-1]
 
         def until(n):
-            for _ in range(600):
-                if len(starts()) >= n:
-                    return
-                time.sleep(0.05)
+            eventually(lambda: len(starts()) >= n)
         self.c.start("apply", [a], user="admin")
         self.c.start("apply", [b], user="admin")
         until(2)
@@ -23748,10 +23687,7 @@ class TestFirstRunPage(StoreBase):
             time.sleep(0.05)
         self.assertEqual([j["state"] for j in self.c.jobs()].count("ok") >= 3, True)
         self.assertEqual(len(starts()), 4)
-        for _ in range(200):                # a job's state is written a moment before it lets go of its machines
-            if self.c._busy is None:
-                break
-            time.sleep(0.05)
+        eventually(lambda: self.c._busy is None)        # a job's state is written a moment before it lets go of its machines
         self.assertIsNone(self.c._busy)
         self.assertEqual(self.c.job(every)["state"] in ("ok", "failed"), True)
         # a job on the machine this page runs on has the node to itself: its apply restarts the page
@@ -23774,10 +23710,7 @@ class TestFirstRunPage(StoreBase):
         h1, h2 = threading.Event(), threading.Event()
         t1 = threading.Thread(target=job, args=(["a"], h1)); t1.start()
         t2 = threading.Thread(target=job, args=(["b"], h2)); t2.start()
-        for _ in range(100):
-            if len(seen) == 2:
-                break
-            time.sleep(0.01)
+        eventually(lambda: len(seen) == 2)
         self.assertEqual(sorted(seen), [("in", ("a",)), ("in", ("b",))])     # side by side
         self.assertTrue(g.locked())
         self.assertFalse(g.acquire(blocking=False))                           # not alone while they work
@@ -23935,7 +23868,7 @@ class TestFirstRunPage(StoreBase):
             self.c._busy = {a}
             t = threading.Thread(target=self.c.refresh_status)
             t.start()
-            t.join(10)
+            t.join(60)
             self.assertFalse(t.is_alive())          # the look did not wait for the job
             self.assertEqual(states(), {a: "ok", b: "warn"})    # b was asked; a keeps what was known
             self.c._busy = controlmod.EVERY         # a job on every machine: the look waits for it, as before
@@ -23944,7 +23877,7 @@ class TestFirstRunPage(StoreBase):
             time.sleep(0.4)
             self.assertTrue(t.is_alive())
             self.c._busy = None
-        t.join(10)
+        t.join(60)
         self.assertFalse(t.is_alive())
         self.assertEqual(states(), {a: "warn", b: "warn"})
         # a job that begins while the look is under way: its machine keeps what was known
@@ -23952,13 +23885,10 @@ class TestFirstRunPage(StoreBase):
         util.write_text(path, json.dumps({"time": 1, "hosts": [row(a, "ok"), row(b, "ok")]}))
         t = threading.Thread(target=self.c.refresh_status)
         t.start()
-        for _ in range(100):
-            if states()[a] == "warn":
-                break
-            time.sleep(0.05)
+        eventually(lambda: states()[a] == "warn")
         self.c._busy = {b}
         write(mark, "")
-        t.join(10)
+        t.join(60)
         self.c._busy = None
         self.assertEqual(states(), {a: "warn", b: "ok"})
 

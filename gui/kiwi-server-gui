@@ -8036,7 +8036,10 @@ class Window(Adw.ApplicationWindow):
                  "Their settings changed, or something elsewhere reaches them: a new name the DNS must know, "
                  "a public name the master hands on.",
                  [("Apply it" if len(changed) == 1 else "Apply both" if len(changed) == 2 else "Apply all %d" % len(changed),
-                   lambda: self.spawn(["apply", self.doc.path, "--changed"], "Applying %s…" % names), "suggested-action")])
+                   # (the control node said it: it applies them, as its page's Apply; else this computer, as it judged)
+                   (lambda: self.spawn(["control", "run", self.doc.path, "apply"] + list(changed), "Applying %s…" % names))
+                   if self.fleet_info.get("judged") == "control" else
+                   (lambda: self.spawn(["apply", self.doc.path, "--changed"], "Applying %s…" % names)), "suggested-action")])
         self.changes.set_visible(self.changes.get_first_child() is not None)
 
     def discard_changes(self):
@@ -12036,6 +12039,7 @@ class Window(Adw.ApplicationWindow):
             if isinstance(devices, DeviceDialog):
                 devices.set_groups()        # the listing came after the page was made
             self.fleet_info["changed"] = listing.get("changed") or []    # changes not applied yet
+            self.fleet_info["judged"] = listing.get("judged") or "here"  # "control": as the control node says
             self.fleet_info["newer_release"] = listing.get("newer_release") or []    # a newer release's steps only
             self.fleet_info["linked"] = listing.get("linked") or []      # networks linked to this one: in the picture
             self.fleet_info["masters"] = listing.get("masters") or []    # two masters in use: each with its range

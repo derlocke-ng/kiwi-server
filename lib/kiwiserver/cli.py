@@ -1696,8 +1696,18 @@ def cmd_list(args):
             c = (h.module_settings or {}).get("control") or {}
             if "control" in (h.modules or []) and c.get("play_page") and not play:
                 play = {"host": h.name, "site": c.get("play_hostname") or "play." + h.hostname, "group": c.get("play_group") or "games"}
-        changed, newer = since_apply(fleet, roles, r)
-        print(json.dumps({"fleet": fleet.path, "output_dir": out_dir, "domain": domain, "mesh": mesh,
+        changed, newer, judged = None, None, "here"
+        from . import controlsync
+        if not os.environ.get("KIWI_CONTROL_HOST") and controlsync.remote_of(fleet.dir):
+            try:                # (a network with a control node: it applies, so it says what waits)
+                got = controlsync.waiting_api(fleet.dir)
+                changed, newer, judged = got["changed"], got["newer_release"], "control"
+            except KiwiError as e:
+                util.warn("what waits, as the control node says: %s; as this computer judges it instead"
+                          % str(e).splitlines()[-1][:160])
+        if changed is None:
+            changed, newer = since_apply(fleet, roles, r)
+        print(json.dumps({"fleet": fleet.path, "judged": judged, "output_dir": out_dir, "domain": domain, "mesh": mesh,
                           "default_group": default_group, "play": play,
                           # machines with changes not applied yet (what the network says for them is another now),
                           # and the ones this release has only newer steps for (Update everything brings them)

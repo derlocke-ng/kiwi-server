@@ -326,8 +326,9 @@ def remote_of(fleet_dir):
     return json.loads(util.read_text(p)) if os.path.isfile(p) else None
 
 
-def api_for(fleet_dir, key=None):
-    """(api logged in as this computer, its key) for the control node this copy belongs to."""
+def api_for(fleet_dir, key=None, timeout=None):
+    """(api logged in as this computer, its key) for the control node this copy belongs to. `timeout`: seconds
+    for each call (default 60)."""
     r = remote_of(fleet_dir)
     if not r:
         raise util.NamedError("not-joined", "this fleet file's folder is joined to no control node: kiwi-server control join")
@@ -336,6 +337,7 @@ def api_for(fleet_dir, key=None):
         raise KiwiError("the controller key is not in this controller's keyring: --identity FILE")
     ca = os.path.join(fleet_dir, CA)
     api = Api(r["url"], ca if os.path.isfile(ca) else None, r.get("address"))
+    api.timeout = timeout or api.timeout
     try:
         api.login(r["name"], key, os.path.join(fleet_dir, "control"))
     except KiwiError as e:
@@ -346,6 +348,7 @@ def api_for(fleet_dir, key=None):
         if not home:
             raise
         api = Api(r["url"], ca if os.path.isfile(ca) else None, home)
+        api.timeout = timeout or api.timeout
         api.login(r["name"], key, os.path.join(fleet_dir, "control"))
         util.note("the control node answers at its address at home (%s): this controller is not on the VPN" % home)
     return api, key
@@ -1003,6 +1006,20 @@ def clients_api(fleet_dir, key=None):
     if status != 200 or not isinstance(out, dict):
         raise KiwiError("the control node did not say (%s)" % _said(status, out))
     return out.get("clients") or []
+
+
+def waiting_api(fleet_dir, key=None):
+    """What the control node says waits ({changed, newer_release}): the machines whose changes are not applied
+    yet, and the ones a newer release has steps for, without those that keep themselves current (they fetch
+    it by themselves). The one judge of a network with a control node: it applies, so it knows what it
+    applied; a computer's own copy knows only what it applied itself (owner, 13 Dec 2026: the page said
+    crumble-b waits, Kiwi Server on this computer said all is applied)."""
+    api, _key = api_for(fleet_dir, key, timeout=15)
+    status, out = api.call("GET", "/api/machines")
+    if status != 200 or not isinstance(out, dict):
+        raise KiwiError("the control node refused (%s)" % _said(status, out))
+    said = out.get("waiting") or {k: out.get(k) or [] for k in ("changed", "newer_release")}    # (an older node: as listed)
+    return {k: list(said.get(k) or []) for k in ("changed", "newer_release")}
 
 
 def activity_api(fleet_dir, key=None):

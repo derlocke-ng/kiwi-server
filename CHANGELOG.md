@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **The scratch disk switches off an earlier install's LVM first** (crumble's disk still held a Debian's volume group,
+  switched on at boot, which kept the disk busy): a volume group on the named disk is deactivated before it is erased.
+
 ## 2.347.0 — Defaults, a scratch disk for RAM masters
 
 - **A RAM master's scratch disk** (the owner, 13 Dec 2026: "no space left on crumble", a newer Tor image did not fit

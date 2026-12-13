@@ -88,6 +88,7 @@ class TestRam(Base):
         self.assertEqual(files[ram.SCRATCH_SCRIPT_PATH]["mode"], 0o755)
         self.assertIn("dev=/dev/vda\n", script)
         self.assertIn("--key-file /dev/urandom", script)
+        self.assertLess(script.index("vgchange -an"), script.index("cryptsetup open"))      # an old install's LVM off first
         self.assertIn("mount --bind /run/kiwi-scratch/containers /var/lib/containers", script)
         self.assertNotIn("/home/user/docker", script)                      # the stack's files and secrets stay in RAM
         unit = next(u for u in bu["systemd"]["units"] if u["name"] == ram.SCRATCH_UNIT)

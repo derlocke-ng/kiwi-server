@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 2.346.0 — logins by person, incident reports, updates that survive Docker Hub
+
+- **Updates go on when Docker Hub is away** (the owner, 13 Dec 2026, after crumble-b's update failed on a minute of
+  Docker Hub away): every machine, masters too, asks the network's own copy of Docker Hub's core images first
+  (`ghcr.io/derlocke-ng/mirror`, copied daily by kiwi-modules), after the LAN's cache where there is one, and Docker
+  Hub last. kiwi-stack 0.9.52/0.9.53 vendored: a registry that does not answer is asked again and the update is
+  postponed to the next window instead of failing; a registry may have several mirrors.
 
 - **On a phone, a row's buttons go under its text** (the owner, 13 Dec 2026: the page on a phone): a row with a line
   and buttons (Home's problems, services down) keeps the text at full width; *Mute* is a button that looks like one.

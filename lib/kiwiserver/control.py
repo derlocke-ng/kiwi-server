@@ -4256,7 +4256,8 @@ class Control:
     def names_line(self, name):
         """The line that tells a machine that answers for names (a master, a site's gateway) which zone to take,
         `names SUM AT SIGNATURE`, signed with its key as the want line is (zone.py, docs/design/names.md). None
-        for every other machine and while there is no zone. No agent takes it yet: it skips a line it does not know."""
+        for every other machine and while there is no zone. Its agent takes it (machineagent.SCRIPT's zone_take); an
+        older one skips a line it does not know."""
         from . import pieces
         zone = pieces.read_names(self.pieces_dir)
         if not zone or name not in zone["takers"]:

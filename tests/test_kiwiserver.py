@@ -23197,7 +23197,8 @@ class TestFirstRunPage(StoreBase):
         os.chmod(agent, 0o755)
         stack = os.path.join(m, "kiwi-stack")                   # stands in: notes the folder it is given, ends as told
         pending = os.path.join(m, "restart-pending")            # (and, told to hold, what it would have restarted)
-        write(stack, '#!/bin/sh\ncase $1 in\nheld) rm -f %(p)s; echo now >> %(m)s/heldnow; exit 0 ;;\napply) ;;\n*) exit 9 ;;\nesac\n'
+        write(stack, '#!/bin/sh\ncase $1 in\nheld) rm -f %(p)s; echo now >> %(m)s/heldnow; exit 0 ;;\napply) ;;\n'
+                     'names) echo "$2" >> %(m)s/views; exit 0 ;;\n*) exit 9 ;;\nesac\n'
                      'echo "$2" >> %(m)s/applied\necho "${KS_HOLD_RESTARTS:-0}" >> %(m)s/hold\n'
                      '[ "${KS_HOLD_RESTARTS:-0}" = 1 ] && printf "km-pihole\\nkm-unknown\\n" > %(p)s\n'
                      '[ -f "$2/stack.sh" ] && [ -f "$2/docker-compose.yml" ] || exit 8\nexit "$(cat %(m)s/rc 2>/dev/null || echo 0)"\n'
@@ -23249,7 +23250,8 @@ class TestFirstRunPage(StoreBase):
         # its first pieces: the whole role, and the agent put in place with its key
         self.assertEqual(whole(), [os.path.join(eng, "%s-%s.new" % (first["plain"], first["secret"]))])
         self.assertEqual(util.read_text(os.path.join(m, "agent-key")), key)
-        self.assertEqual(reported()["agent"], 4)       # (2: the whole role; 3: what a rotation waits for; 4: it binds its Tang servers)
+        self.assertEqual(reported()["agent"], 5)       # (2: the whole role; 3: what a rotation waits for; 4: it binds its Tang
+        #                                               servers; 5: it takes the network's names)
         self.assertGreaterEqual(reported()["agent"], pieces.WHOLE_AGENT)
         # and the network remembers what it has: an apply of that role script would have given it the same
         from kiwiserver import fleetstate
@@ -23260,8 +23262,19 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(util.read_text(os.path.join(eng, "current")).split(), [first["plain"], first["secret"]])
         self.assertTrue(os.path.isfile(os.path.join(eng, "%s-%s" % (first["plain"], first["secret"]), "docker-compose.yml")))
         self.assertEqual(reported()["runs"], (first["plain"], first["secret"]))    # and said so at once
+        # a master answers for names: it took the network's zone (zone.py), kept it for root, had kiwi-stack write its
+        # view (which does nothing until its pieces say so), and says which zone it holds
+        zone = pieces.read_names(self.c.pieces_dir)
+        took = os.path.join(eng, "names", "zone.tsv")
+        self.assertIn(name, zone["takers"])
+        with open(took, "rb") as fh:
+            self.assertEqual(fh.read(), pieces.read_zone(self.c.pieces_dir))
+        self.assertEqual(os.stat(os.path.dirname(took)).st_mode & 0o777, 0o700)
+        self.assertEqual(util.read_text(os.path.join(m, "views")).split(), [took])
         tick()
         self.assertEqual(len(applied()), 1)                     # it runs them: nothing to do
+        self.assertEqual(reported()["names"], zone["sum"])
+        self.assertEqual(util.read_text(os.path.join(m, "views")).split(), [took])     # the same zone: not again
 
         # the network changes: other pieces, and the machine follows with its next report
         path = os.path.realpath(self.c.fleet_path)
@@ -23277,7 +23290,8 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(fleetstate.read(self.c.fleet_dir)["rendered"][name], second["print"])
         self.assertNotIn(name, self.c.fleet_info(fresh=True).get("changed") or [])      # nothing left to apply there
         kept = sorted(x for x in os.listdir(eng) if os.path.isdir(os.path.join(eng, x)))
-        self.assertEqual(kept, sorted(["%s-%s" % (x["plain"], x["secret"]) for x in (first, second)]))   # the one before stays
+        self.assertEqual(kept, sorted(["%s-%s" % (x["plain"], x["secret"]) for x in (first, second)] + ["names"]))   # the one before
+        #                                                                                       stays, and the zone
         self.assertEqual(util.read_text(os.path.join(m, "hold")).split(), ["0", "0"])   # its first pieces, and a change a person made to it
 
         # an effect of a change elsewhere (here a default of the network): what restarts for it is held for
@@ -23404,8 +23418,12 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(e.exception.code, 403)
         e.exception.close()
 
+        # the zone it took is still there (the network's as it is now): other pieces since, and their folders that went
+        with open(took, "rb") as fh:
+            self.assertEqual(pieces.checksum(fh.read()), pieces.read_names(self.c.pieces_dir)["sum"])
+        self.assertIsNotNone(reported()["names"])
         # the network's zone (zone.py, docs/design/names.md): a master answers for names, so its answer names the zone
-        # too, signed with its key. The agent above passed over that line every time
+        # too, signed with its key
         def answer(who):
             when, body = int(time.time()), b"facts\n"
             k = agentmod.key(fleet, fleet.hosts[who])

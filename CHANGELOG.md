@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **The agents of the masters and of each site's gateway take the network's zone** (backlog 4, engine step 3): they
+  check the signed `names` line, fetch the zone, check its checksum and keep it beside the one before
+  (`/var/lib/kiwi-server/engine/names`, root's alone; no secret in it). Their reports say which zone they hold (agent
+  5). Then they ask kiwi-stack for their view of it (`kiwi-stack names`), which does nothing until a machine's pieces
+  say so. Nothing uses the zone on a machine yet: every name answers as before.
+
 ## 2.358.0 — changes go to the control node; a person's data as one file
 
 - **`client add`, `client remove`, `add`, `access`, `onion`, `sources` and `link --accept` send this copy to the

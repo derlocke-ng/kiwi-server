@@ -19,6 +19,10 @@
 - **`access` on a computer changes the rules on the control node** when the network has one (backlog 5, step 2): a
   group's or a linked network's new rules, worked out here as before, go to Access rules there (POST /api/access); the
   copy here follows. A new group and LAN groups are still made here.
+- Review of the day's changes: `access` sent to the control node a group's Internet and peers as off where the fleet
+  file did not write them (their default is on), which would have cut a group off the Internet at its next change; a
+  moved part's pins never make a plain secrets folder in a closed store; `device seen` on a master that has no stack
+  yet says not seen instead of no answer.
 
 ## 2.357.1 — the fleet file never on the control node's disk
 

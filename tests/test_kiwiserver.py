@@ -10936,7 +10936,8 @@ class TestManage(Base):
                 mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: 0):
             rc, out, err = self.run_cli("access", f.path, "family", "all", "--peers", "yes")
             self.assertEqual(rc, 0, err)
-        self.assertEqual(sent, [{"who": {"family": {"reach": ["all"], "peers": True, "internet": False, "admin": False}}}])
+        # (internet not written for family: its default, on; sending "off" cut every device of it off the Internet)
+        self.assertEqual(sent, [{"who": {"family": {"reach": ["all"], "peers": True, "internet": True, "admin": False}}}])
         self.assertIn("saved on the control node", out + err)
         self.assertEqual(util.read_text(f.path), before)
 

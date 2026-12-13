@@ -13632,6 +13632,22 @@ peers=4 3
         self.assertIn("/run/kiwi-stack/update-not-done", facts.PROBE)
         self.assertIn("update-missed", facts.QUIETABLE)
 
+    def test_an_update_that_waits_weeks_for_a_reboot_is_a_warning(self):
+        """The research of 13 Dec 2026: "an update is waiting for a reboot" stayed a note for months on a machine whose
+        window never took it (a guard, a lock). After two weeks it is a warning, with Reboot, and can be left out."""
+        base = self.SAMPLE.replace("reboot=yes", "")
+        f = facts.parse(base + "\nreboot=yes\nreboot_age=%d" % (3 * 86400), local_now=1000)
+        _st, problems, notes = facts.assess(f)
+        self.assertIn("an update is waiting for a reboot", notes)
+        self.assertFalse([p for p in problems if p["key"] == "reboot-waits"])
+        f = facts.parse(base + "\nreboot=yes\nreboot_age=%d" % (20 * 86400), local_now=1000)
+        p = next(p for p in facts.assess(f)[1] if p["key"] == "reboot-waits")
+        self.assertEqual((p["level"], p["text"]), ("warn", "an update has waited 20 days for a reboot"))
+        self.assertEqual([a["label"] for a in p["actions"]], ["Reboot…"])
+        self.assertIn("reboot-waits", facts.QUIETABLE)
+        self.assertFalse([p for p in facts.assess(f, quiet=["reboot-waits"])[1] if p["key"] == "reboot-waits"])
+        self.assertIn("kv reboot_age", facts.PROBE)
+
     def test_what_is_wrong_is_said(self):
         f = facts.parse(self.SAMPLE, local_now=1000)
         state, problems, notes = facts.assess(f)

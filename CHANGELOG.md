@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.347.2 — a careful update gets past a master
 
 - **The Audit log says a failed task as failed, once** (kiwi2, 13 Dec 2026: one failed Update network showed as two
   entries reading "Updated", "--careful" and "--reboot" among its machines; the owner read it as no update at all):

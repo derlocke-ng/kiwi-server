@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A new recovery key on the page** (the research of 13 Dec 2026, D2; the owner's yes): Controllers, This controller,
+  Recovery key, New…: shown once, typed back with the control page password, then in place; the old one opens only
+  the network backups made before. Before, only Kiwi Server could, and a network started with a phone had none.
 - **Boot key… for a machine that waits with a boot key not on record** (the research of 13 Dec 2026, the owner's yes):
   its banner's button shows the fingerprint of the key its boot system shows; "It is my machine" puts that key on
   record (only while it is still the one shown), and Unlock disk sends it its disk's key again. On the page, in Kiwi

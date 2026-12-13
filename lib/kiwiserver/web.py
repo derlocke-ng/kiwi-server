@@ -1800,6 +1800,21 @@ anything new. It still knows what it saw before; if that controller was lost or 
 {% if plan.can %}<form method="post" action="/controllers/move-key">{{ tok }}<button class="primary">Show the new recovery key</button></form>
 {% else %}<p class="banner bad">{{ plan.why }}</p>{% endif %}</div>{% endif %}{% endblock %}""",
 
+    "recovery-new.html": """{% extends "base.html" %}{% set bar = {"title": "New recovery key", "back": "/controllers", "to": "Controllers"} %}{% block main %}
+{% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
+{% if done %}<p class="banner ok">The secret store opens with the new recovery key. The old one opens only the network backups made before.</p>
+{% elif key %}<div class="card"><p><strong>Your new recovery key. Write it down now</strong>, on paper or in a password manager.</p>
+<pre style="white-space:pre-wrap;word-break:break-all">{{ key }}</pre>
+<p class="muted small">Nothing changes until you press the button below.</p>
+<form method="post" action="/controllers/recovery" autocomplete="off">{{ tok }}
+<label for="rc-typed">Its last 8 characters</label><input id="rc-typed" name="typed" required minlength="8" maxlength="8" autocomplete="off">
+<label for="rc-pw">Control page password</label><input id="rc-pw" type="password" name="password" autocomplete="current-password" required>
+<button class="primary">Use it</button></form></div>
+{% else %}<div class="card"><p>The recovery key opens the network's secret store when every controller is lost. A new one replaces
+it: for one that is lost, or seen by someone.</p>
+<form method="post" action="/controllers/recovery-key">{{ tok }}<button class="primary">Show the new recovery key</button></form></div>{% endif %}
+{% endblock %}""",
+
     "activity.html": """{% extends "base.html" %}{% block main %}
 <p class="muted">What was done here, by whom, newest first. A machine's own audit log is on its page.</p>
 <nav class="tabs small">{% for k, label in show_filters %}<a href="?show={{ k }}"{% if k == show %} class="on"{% endif %}>{{ label }}</a>{% endfor %}</nav>
@@ -2907,10 +2922,14 @@ def make_app(control: Control):
         collect(drawn)
         act = page_act(page_net()[0], where) if dos else None
         answer = {"place": drawn, "said": re.sub(r"\s+", " ", said), "here": where,
-                  "acts": {d: act(d) for d in sorted(dos)} if act else {}}
+                  "acts": {d: (None if d in PAGE_ONLY else act(d)) for d in sorted(dos)} if act else {}}
         if once:
             answer["shown_once"] = once
         return JSONResponse(answer, headers={"Cache-Control": "no-store"})
+
+    # pages a controller cannot draw (classic, a secret shown and typed back): null in its acts, so Kiwi leaves the row
+    # out (Kiwi's session, 13 Dec 2026: a secret shown once is never a place)
+    PAGE_ONLY = {"/controllers/recovery"}
 
     def kw_once(kw):
         """What a page shows once, from what it was given (an enrolment code, a controller invite, a device's
@@ -7789,6 +7808,17 @@ def make_app(control: Control):
         x = next(y for y in net["machines"] if y["name"] == m["name"])
         return place, x
 
+    @app.get("/controllers/recovery")
+    def recovery_get(request: Request):
+        if not user(request):
+            return login_page()
+        return recovery_page(request)
+
+    def recovery_page(request, **kw):
+        resp = page("recovery-new.html", request, "/controllers", **kw)
+        resp.headers["Cache-Control"] = "no-store"          # it shows a recovery key: kept by no cache
+        return resp
+
     def keys_move_page(request, **kw):
         kw.setdefault("plan", control.keys_move_plan())
         resp = page("keysmove.html", request, "/controllers", **kw)
@@ -7944,6 +7974,13 @@ def make_app(control: Control):
         u = posted(request, csrf)
         if not u:
             return login_page()
+        if what in ("recovery-key", "recovery"):      # a new recovery key: shown, typed back, then in place (D2)
+            try:
+                if what == "recovery-key":
+                    return recovery_page(request, key=control.recovery_key())
+                return recovery_page(request, done=control.recovery_set(password, u, address(request), typed=typed))
+            except KiwiError as e:          # the key shown is still the one until it is used
+                return recovery_page(request, error=str(e), key=control.recovery_pending())
         if what in ("move-key", "move"):
             try:
                 if what == "move-key":

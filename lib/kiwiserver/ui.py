@@ -2506,7 +2506,10 @@ def controllers(net):
                                                   "differs, and who changed it."))
     if side_page:
         parts.append(group("This controller", [row("This page", "logged in with the control page password",
-                                                    buttons=[button("Log out", "logout")])],
+                                                    buttons=[button("Log out", "logout")]),
+                                                # a new one on the page too (the research of 13 Dec 2026, D2: Kiwi Server only)
+                                                go_row("Recovery key", "Opens the secret store when every controller is lost",
+                                                       "New…", "/controllers/recovery")],
                            info="The control page has no controller key of its own: its password opens the control node's "
                                 "secret store, which closes when nobody uses the page."))
     else:

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.347.1 — updates that leave locked machines alone
 
 - **An update does not reboot a machine that cannot unlock by itself** (kiwi2, 13 Dec 2026: Update network rebooted
   crumble-b, whose disk opens only with its LUKS password over SSH, and it waited at boot until morning): with

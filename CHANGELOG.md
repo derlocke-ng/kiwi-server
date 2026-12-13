@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Updates do what they say** (the research of 13 Dec 2026, notes/research-2026-12-13/3-updates-jobs.md):
+  - *Update* for the ticked machines, and a failed update's *Retry* and *Skip*, update the machines they name (the page
+    ran the whole network for each; Kiwi Server ran the ticked ones from the computer, now through the control node).
+  - An update in steps that stopped stays stopped: the control node no longer applies the "not touched" machines a
+    minute later (kiwi2: damson, after every stop at crumble). Only a machine that was away or asleep waits, and for
+    its update.
+  - *Update network* takes the machines that are set up (one not installed yet stopped it before it began), and a
+    machine that sleeps as it should is skipped without failing it.
+  - The control node's own machine, last in the update, is not asked for its services and not rebooted by the job
+    while it applies itself (a reboot there cut its own apply and image update); its OS reboot is its own window's.
+  - The hand-over after the control node's self-update stays until its update has ended: started again on the newer
+    release when the restart came late and cut it, tried again when its start failed, and said in the Audit log when
+    the node was not ready in time. Fallback after 20 minutes without a restart (was 10, from the job's end).
+  - A job the control node's restart cut says so ("cut by a restart", with how far it came), on its page and in the
+    Audit log, and offers *Retry* for the machines left.
+  - Kiwi Server's *Update network* runs in steps and through the control node, as the page's.
 - **An update reboots the machines that can come back, and only those** (found by the research of 13 Dec 2026): since
   2.347.1 no machine without a Tang server was rebooted by Update network, unencrypted ones too, with "waits for a
   forwarded Tang server" as the reason (the check counted Tang servers against the threshold, true for none). The

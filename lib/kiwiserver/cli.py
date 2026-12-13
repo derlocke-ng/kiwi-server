@@ -4711,6 +4711,12 @@ def cmd_apply(args):
             try:                        # a machine that does not answer is left out: nothing changes there
                 remote.run(remote.reach(h), "true")
             except KiwiError as e:
+                if asleepmod.now_asleep(h) or h.cfg.get("on_demand"):
+                    # off as it should be (its sleep window, or it runs on demand): no failure of the update (research,
+                    # 13 Dec 2026: one such machine made every update end "failed"); the control node brings it its
+                    # update when it is back
+                    util.say("%s is asleep: skipped, nothing changed there (it gets its update when it is back)" % h.name)
+                    continue
                 away.append(h.name)
                 util.warn("%s is unreachable: skipped, nothing changed there (%s)" % (h.name, str(e).splitlines()[-1][:120]))
                 continue
@@ -4724,6 +4730,13 @@ def cmd_apply(args):
             one(h, "")
             if h.name in failed:
                 raise KiwiError("%s failed: stopped here. Not touched: %s" % (h.name, left))
+            if h.name == os.environ.get("KIWI_CONTROL_HOST"):
+                # the control node's own machine applies itself, detached, and restarts the page this job runs in: asked
+                # now, its services are the ones from before, and a reboot from here would cut its own apply and image
+                # update (research, 13 Dec 2026). A reboot its OS update needs comes in its own maintenance window
+                util.say("%s: it has no service to ask now: it applies itself and restarts the control page; a reboot its OS "
+                         "update needs comes in its maintenance window" % h.name)
+                continue
             bad = carefulmod.answers(h, remote.reach(h), names)
             through = ""
             if not bad and master:

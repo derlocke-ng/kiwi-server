@@ -1291,10 +1291,11 @@ while, and when it is OK again. What everyone on your network sees without a log
 {% set sm = job.summary or {} %}{% set steps = sm.steps or [] %}
 {% if steps %}<div class="list" id="steps">{% for x in steps %}<div class="row"><span class="dot {{ {'ok': 'ok', 'failed': 'bad', 'skipped': 'warn', 'running': 'busy'}.get(x.state, '') }}"></span>
 <span class="rt"><b>{{ x.name }}</b><small>{{ {'ok': 'done', 'failed': 'failed', 'skipped': 'skipped', 'left': 'not reached', 'running': x.step or 'working', 'waiting': 'waiting'}.get(x.state, x.state) }}{% if x.error %}: {{ x.error }}{% endif %}</small></span></div>{% endfor %}</div>
-{% set again = steps | selectattr("state", "in", ["failed", "left"]) | map(attribute="name") | list %}
-{% if job.state == "failed" and again %}<div class="actions">
-<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="{{ job.action }}">{% for h in again %}<input type="hidden" name="host" value="{{ h }}">{% endfor %}<button class="primary">Retry</button></form>
-{% if sm.left %}{% set bad = steps | selectattr("state", "equalto", "failed") | map(attribute="name") | list %}<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="{{ job.action }}">{% for h in sm.left %}<input type="hidden" name="host" value="{{ h }}">{% endfor %}<button>Skip {{ bad | join(", ") }}</button></form>{% endif %}
+{% set again = steps | selectattr("state", "in", ["failed", "left", "waiting", "running"] if job.state == "restarted" else ["failed", "left"]) | map(attribute="name") | list %}
+{% set many = "/run-many" if job.action in ("apply", "update") else "/run" %}
+{% if job.state in ("failed", "restarted") and again and (job.action in ("apply", "update") or again|length == 1) %}<div class="actions">
+<form class="inline" method="post" action="{{ many }}">{{ tok }}<input type="hidden" name="action" value="{{ job.action }}">{% for h in again %}<input type="hidden" name="host" value="{{ h }}">{% endfor %}<button class="primary">Retry</button></form>
+{% if sm.left %}{% set bad = steps | selectattr("state", "equalto", "failed") | map(attribute="name") | list %}<form class="inline" method="post" action="{{ many }}">{{ tok }}<input type="hidden" name="action" value="{{ job.action }}">{% for h in sm.left %}<input type="hidden" name="host" value="{{ h }}">{% endfor %}<button>Skip {{ bad | join(", ") }}</button></form>{% endif %}
 </div>{% endif %}{% endif %}
 <p id="open" class="card" style="display:none">Open this page to go on: <a id="openlink" target="_blank" rel="noopener"></a></p>
 <details {% if (job.state == 'failed' and not steps) or job.action == 'service' %}open{% endif %}><summary>Log</summary><pre id="log"></pre>
@@ -1314,7 +1315,7 @@ async function poll(){let r;try{r=await fetch("/api/jobs/{{ job.id }}/log?offset
 if(!r.ok){if(r.status==401||r.status==404){if(since){location.reload();return}}return away()}
 let d;try{d=await r.json()}catch(e){return away()}
 log.textContent+=d.text;off=d.offset;el.textContent=say[d.state]||d.state;
-el.className="banner "+(d.state=="ok"||d.state=="restarted"?"ok":d.state=="failed"?"bad":"warn");
+el.className="banner "+(d.state=="ok"||(d.state=="restarted"&&!{{ "true" if cut else "false" }})?"ok":d.state=="failed"?"bad":"warn");
 if(d.state!="{{ job.state }}"&&(d.state=="ok"||d.state=="failed"))return location.reload();
 const u=log.textContent.match(/https:\\/\\/[^\\s"']+/g),o=document.getElementById("open");
 if(u&&d.state=="running"){const a=document.getElementById("openlink");a.href=a.textContent=u[u.length-1];o.style.display=""}else o.style.display="none";
@@ -5687,6 +5688,13 @@ def make_app(control: Control):
         say = {"waiting": "Waiting for another job to finish…", "running": "Working… this can take a few minutes.",
                "ok": "Done.", "failed": "That did not work. Each machine below says why.",
                "restarted": "The control node restarted during this job: its own update. It is back."}
+        # cut before its end (research, 13 Dec 2026: it read, in green, as its own update done)
+        cut = j["action"] != "self-update" and j.get("state") == "restarted" and any(
+            s.get("state") in ("waiting", "left", "running") for s in (j.get("summary") or {}).get("steps") or [])
+        if j["action"] == "self-update":
+            say["ok"] = say["restarted"] = "The control node updated itself. The network's update starts by itself when it is back."
+        elif cut:
+            say["restarted"] = "The control node restarted before this job was through. Retry goes on with the machines left."
         if j["action"] == "plan":
             say["ok"] = "Done. Nothing was changed; the lines below say what Apply would do."
         if j["action"] in ("build", "desk-build"):
@@ -5704,7 +5712,7 @@ def make_app(control: Control):
                 else "/accounts" if j["action"] == "erase"
                 else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
                 else "/hosts/" + j["hosts"][0] if j["hosts"] else "/")
-        return page("job.html", request, "/activity", job=j, title=title.strip(), say=say, back=back)
+        return page("job.html", request, "/activity", job=j, title=title.strip(), say=say, back=back, cut=cut)
 
     @app.post("/api/jobs")
     async def api_jobs(request: Request):

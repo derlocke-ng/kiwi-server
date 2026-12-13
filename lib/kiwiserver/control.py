@@ -1471,11 +1471,19 @@ class Control:
         got = selfupdate.due(self.dir, VERSION, now if now is not None else time.time())
         if not got:
             return None
-        selfupdate.done(self.dir)
+        who = got.get("user") or "admin"
+        if got.get("expired"):          # said, never dropped silently (a store that stayed closed after the restart)
+            selfupdate.done(self.dir)
+            self.audit(who, "update", hosts=[], result="failed",
+                       error="not started: the control node was not ready within %d minutes of its own update. "
+                             "Update network starts it again" % (selfupdate.VALID // 60))
+            return None
         if not got["moved"]:
             util.warn("control: the update to %s brought this node no restart: the network's update runs on %s"
                       % (got.get("to") or "?", VERSION))
-        return self.start("update", user=got.get("user") or "admin", self_first=False)
+        jid = self.start("update", user=who, self_first=False)        # (a start that fails leaves it for the next tick)
+        selfupdate.started(self.dir, jid, VERSION)
+        return jid
 
     def rotation_tick(self, now=None):
         """The steps of a rotation the control node takes by itself (rotation_steps), as jobs of the user "control": a
@@ -1980,9 +1988,15 @@ class Control:
         if action not in ACTIONS:
             raise KiwiError("unknown action %r" % action)
         if action == "update":              # every machine, one after the other: the maintenance button
-            names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
-            if not names:
+            listed = (self.fleet_info() or {}).get("hosts") or []
+            if not listed:
                 raise KiwiError("there are no machines yet")
+            if hosts:       # the machines named: Update for the ticked ones, a failed update's Retry and Skip (they
+                names = [h["name"] for h in listed if h["name"] in set(hosts)]       # ran the whole network, 13 Dec 2026)
+            else:           # the machines that are set up: one not installed yet stopped every update before it began
+                names = [h["name"] for h in listed if h.get("phase") == "applied"]
+            if not names:
+                raise KiwiError("no machine is set up yet: there is nothing to update")
             me = os.environ.get("KIWI_CONTROL_HOST")    # this node last: its own apply may restart this page
             names = [n for n in names if n != me] + [n for n in names if n == me]
             # in steps (the owner, 7 Dec 2026): the least important first, each one's sites and services asked,
@@ -2220,8 +2234,8 @@ class Control:
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
         argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why)
-        if action == "update" and not hosts:    # every machine: each one's History says so, and how it went for it
-            hosts = argv[argv.index("--update") + 1:]
+        if action == "update":                  # its machines, in its order: each one's History says so, and how it went
+            hosts = [a for a in argv[argv.index("--update") + 1:] if not a.startswith("-")]    # (not its options)
         jid = time.strftime("%Y%m%d-%H%M%S-") + pysecrets.token_hex(3)
         meta = {"id": jid, "action": action, "hosts": list(hosts), "user": user,
                 "state": "waiting", "started": None, "ended": None, "rc": None}
@@ -2335,6 +2349,10 @@ class Control:
                 if meta["action"] == "self-update":     # the network's update follows: after the restart, or later
                     with contextlib.suppress(OSError, ValueError):
                         selfupdate.ended(self.dir, time.time())
+                if meta["action"] == "update":          # the update a self-update handed over has ended: taken
+                    with contextlib.suppress(OSError, ValueError):
+                        if (selfupdate.read(self.dir) or {}).get("job") == meta["id"]:
+                            selfupdate.done(self.dir)
         kept = {}
         with contextlib.suppress(OSError, ValueError):  # (the job's result and why, beyond a restart of this node)
             kept = self._keep(meta)
@@ -3489,13 +3507,32 @@ class Control:
     def _restarted_jobs(self):
         """At start: a job kept as running ended with this node's restart (its own apply, an update): it says so."""
         d = os.path.join(self.dir, "jobs")
+        cut = self._cut = []        # (said in the audit log once the node can write it: _say_cut)
         for f in (sorted(os.listdir(d))[-20:] if os.path.isdir(d) else []):
             p = os.path.join(d, f)
             with contextlib.suppress(OSError, ValueError):
                 meta = json.loads(util.read_text(p))
                 if meta.get("state") in ("waiting", "running"):
                     meta.update(state="restarted", ended=time.time())
+                    # how far it came, while its log is still in RAM (a restart of the container, not of the machine):
+                    # the summary kept before was the one from its start (research, 13 Dec 2026)
+                    with contextlib.suppress(OSError, ValueError, KeyError):
+                        if meta.get("action") in self.SUMMED and os.path.isfile(os.path.join(self.jobs_dir, meta["id"] + ".log")):
+                            meta["summary"] = self.summary(meta)
                     util.write_text(p, json.dumps(meta), 0o600)
+                    cut.append(meta)
+
+    def _say_cut(self):
+        """The jobs this node's restart cut, in the audit log (the log that outlives it): "restarted", with the machines
+        it had not reached. Without it a cut update read as done (research, 13 Dec 2026)."""
+        cut, self._cut = getattr(self, "_cut", []), []
+        for meta in cut:
+            if meta.get("action") not in CHANGES:
+                continue
+            left = [s["name"] for s in (meta.get("summary") or {}).get("steps") or [] if s.get("state") in ("waiting", "left")]
+            with contextlib.suppress(OSError, ValueError):
+                self.audit(meta.get("user") or "admin", meta["action"], hosts=list(meta.get("hosts") or []), job=meta["id"],
+                           result="restarted", **({"left": left} if left else {}))
 
     def summary(self, meta):
         from . import jobsummary
@@ -3605,13 +3642,19 @@ class Control:
         node's own machine applies itself detached (cli.cmd_apply): it has its role then, and says
         so instead of "applied" (8 Dec 2026: each Apply of it from the page started three more)."""
         with open(os.path.join(self.jobs_dir, meta["id"] + ".log"), errors="replace") as fh:
-            done = set(re.findall(r"^:: (\S+): (?:applied\s*$|applying itself, detached\b|it is applying itself already\b)",
-                                  fh.read(), re.M))
+            said = fh.read()
+        done = set(re.findall(r"^:: (\S+): (?:applied\s*$|applying itself, detached\b|it is applying itself already\b)", said, re.M))
+        away = set(re.findall(r"^(?:warning: |:: )(\S+) is (?:unreachable|asleep): skipped", said, re.M))
         names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
         wanted = [h for h in (meta.get("hosts") or names) if h in names]
         data = self.waiting()
         before = json.dumps(data, sort_keys=True)
         own = meta.get("user") == "control"
+        if meta["action"] == "update" and not own:
+            # an update in steps that stopped stays stopped: the machines after the stop are "not touched", and no
+            # apply comes for them a minute later (kiwi2, 13 Dec 2026: damson was applied after every stop at
+            # crumble). Only who was away or asleep waits, for its update
+            wanted = [h for h in wanted if h in away]
         for h in list(data):
             if h in done or h not in names:
                 del data[h]
@@ -3620,7 +3663,8 @@ class Control:
                 continue
             if own and h not in data:       # a try of this node's own for a machine that is out of the book
                 continue                    # meanwhile (applied by a person, or given up): it stays out
-            e = data.get(h) or {"since": int(self.clock()), "tries": 0, "user": meta.get("user") or ""}
+            e = data.get(h) or {"since": int(self.clock()), "tries": 0, "user": meta.get("user") or "",
+                                "action": "update" if meta["action"] == "update" else "apply"}
             if own:
                 e["tries"] = int(e.get("tries") or 0) + 1
             if e["tries"] >= self.RETRIES:
@@ -3646,13 +3690,17 @@ class Control:
             if not back:
                 return None
             self._retrying |= set(back)
-        try:
-            jid = self.start("apply", back, user="control")
-        except KiwiError as e:
-            with self._book:
-                self._retrying -= set(back)
-            util.warn("control: the waiting applies were not started: %s" % e)
-            return None
+        jid = None
+        for action in ("apply", "update"):      # what waited: its apply, or its part of an update (in steps, as that was)
+            mine = [h for h in back if ((data.get(h) or {}).get("action") or "apply") == action]
+            if not mine:
+                continue
+            try:
+                jid = self.start(action, mine, user="control", self_first=False)
+            except KiwiError as e:
+                with self._book:
+                    self._retrying -= set(mine)
+                util.warn("control: the waiting %s was not started: %s" % ("applies" if action == "apply" else "update", e))
         return jid
 
     # ---- the machines' own reports (machineagent.py) -----------------------------------------
@@ -5368,6 +5416,7 @@ class Control:
                     self.rotation_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the rotations under way: %s" % e)
+                self._say_cut()                 # what this node's restart cut, said once
                 try:                            # the network's update a self-update handed over
                     self.handed_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

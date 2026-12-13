@@ -47,5 +47,15 @@ class SummaryTest(unittest.TestCase):
         self.assertIn(KIWI2[1], jobsummary.shown(KIWI2, "changes"))
 
 
+    def test_a_machine_that_sleeps_is_skipped_and_says_so(self):
+        """13 Dec 2026: off as it should be (its sleep window, on demand) is no failure of an update."""
+        out = jobsummary.summarize(["lime", "papaya"], [
+            ":: lime is asleep: skipped, nothing changed there (it gets its update when it is back)",
+            ":: papaya: sending the role script to core@papaya",
+            ":: papaya: its 2 services answer, no container reports unhealthy"], "ok")
+        self.assertEqual([(s["name"], s["state"], s["error"]) for s in out["steps"]],
+                         [("lime", "skipped", "asleep: it gets its update when it is back"), ("papaya", "ok", "")])
+
+
 if __name__ == "__main__":
     unittest.main()

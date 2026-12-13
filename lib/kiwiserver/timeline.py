@@ -128,6 +128,8 @@ def _one_per_job(log):
     out, seen = [], {}
     for e in log or []:
         item = _logged(e)
+        if item["state"] == "restarted" and not e.get("left"):      # its own restart at its last step: done
+            item["state"] = "ok"
         first = seen.get(item["job"]) if item["job"] else None
         if first is None:
             if item["job"]:
@@ -216,7 +218,8 @@ def clock(i):
     return datetime.fromtimestamp(i["ts"]).strftime("%H:%M") if i["ts"] else ""
 
 
-STATE_WORDS = {"failed": "did not work", "running": "running", "waiting": "waiting"}
+STATE_WORDS = {"failed": "did not work", "running": "running", "waiting": "waiting",
+               "restarted": "cut by a restart"}     # (of the control node, before the job's end: see its `left`)
 
 
 def badge(i):

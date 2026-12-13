@@ -7,6 +7,10 @@ is out, Update network first updates the control node alone ("self-update"), han
 over in a file, and the control node that comes back on the newer release takes it and runs it, in the
 same person's name. When no restart comes (the update brought the same release, or failed), the update
 runs on this release after FALLBACK seconds, as it did before.
+
+The hand-over stays until its update has ended (research, 13 Dec 2026): an update started as the fallback
+that the late restart then cut is started again on the newer release, a start that failed is tried at
+the next tick, and one that was never started in time is said in the audit log, not dropped.
 """
 import json
 import os
@@ -18,8 +22,10 @@ from . import util
 # the newest release (the org move, later: here)
 RELEASES = "https://api.github.com/repos/derlocke-ng/kiwi-server/releases/latest"
 HANDED = "handed-over.json"     # in the control node's folder: outlives its restart
-VALID = 1800                    # seconds a hand-over waits for the restart that takes it
-FALLBACK = 600                  # after the self-update ended without a restart: the update runs on this release
+VALID = 3600                    # seconds a hand-over waits for the restart that takes it
+FALLBACK = 1200                 # after the self-update's job ended without a restart: the update runs on this release
+# (the job ends when the node's detached apply has started, seconds in: the apply itself pulls the newer image and
+# restarts the control page minutes later, so the fallback gives it twenty)
 
 
 def version(s):
@@ -75,17 +81,31 @@ def ended(d, now):
         util.write_text(_path(d), json.dumps(got), 0o600)
 
 
+def started(d, job, this):
+    """Its update runs as this job, on this release: taken when that job has ended (control._run)."""
+    got = read(d)
+    if got is not None:
+        got.update(job=job, ran_on=this)
+        util.write_text(_path(d), json.dumps(got), 0o600)
+
+
 def due(d, this, now):
     """The hand-over to take now, or None: the control node runs a later release than the one that handed it
     over (`moved` True), or its self-update ended FALLBACK seconds ago without a restart (`moved` False). One
-    older than VALID + FALLBACK goes unused (a restart long after, for another reason, starts nothing)."""
+    whose update was started already is due again only on a later release than that one ran on: the restart
+    came late and cut it. One never started within VALID + FALLBACK comes back as `expired` (a restart long
+    after, for another reason, starts nothing; the caller says so and removes it)."""
     got = read(d)
     if got is None:
         return None
-    at = float(got.get("at") or 0)
-    if now - at > VALID + FALLBACK:
-        done(d)
+    if got.get("job"):
+        if newer(got.get("ran_on"), this):
+            return dict(got, moved=True)
+        if now - float(got.get("at") or 0) > VALID + FALLBACK:
+            done(d)             # its update ran (or was cut on the release it should run on): nothing more to do
         return None
+    if now - float(got.get("at") or 0) > VALID + FALLBACK:
+        return dict(got, expired=True, moved=False)
     if newer(got.get("from"), this):
         return dict(got, moved=True)
     if got.get("ended") and now - float(got["ended"]) >= FALLBACK:

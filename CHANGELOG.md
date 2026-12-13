@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Check names** on Services and **Unlock window** on NBDE for a machine whose automated unlocking is off (the
+  research of 13 Dec 2026: both jobs were there, with no button), on the page and in Kiwi Server.
+
 ## 2.350.0 — hung jobs stop, the control node prunes, buttons not commands
 
 - **Stop takes a job that is just starting**: a Stop in the instant between "running" and its process was ignored,

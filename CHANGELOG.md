@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`onion` on a computer changes the onion service on the control node** when the network has one (backlog 5, step 2):
+  the change as the options say it goes to the new POST /api/onion, which works it out from what the node has; the
+  copy here follows. `--show` stays here.
+- **`sources add/update/remove` on a computer change the module sources on the control node** when the network has
+  one (backlog 5, step 2): there they are Module sources (POST /api/modules), which fetches and checks the repository;
+  the copy here follows. A folder of this computer (`--path`, `file://`) stays here.
+- **`link --accept` of a link file on a computer links on the control node** when the network has one (backlog 5,
+  step 2): it is Link network there (POST /api/federation/accept); the copy here follows. `--invite`, the certificates
+  a linked network sends back and linking two networks of this computer stay here.
 - **`add` on a computer goes to the control node** when the network has one (backlog 5, step 2): it is the page's Add
   machine there (POST /api/machines/add): a node with `--home` (install media), a board with `--board` (its disk
   image), `--take-over` (adopted as it runs; its password once, from stdin), a master with `--address`, a standby.
@@ -19,6 +28,10 @@
 - **`access` on a computer changes the rules on the control node** when the network has one (backlog 5, step 2): a
   group's or a linked network's new rules, worked out here as before, go to Access rules there (POST /api/access); the
   copy here follows. A new group and LAN groups are still made here.
+- Review of the day's changes: `access` sent to the control node a group's Internet and peers as off where the fleet
+  file did not write them (their default is on), which would have cut a group off the Internet at its next change; a
+  moved part's pins never make a plain secrets folder in a closed store; `device seen` on a master that has no stack
+  yet says not seen instead of no answer.
 - **A person's data as one encrypted file** (backlog 40, step 1): `accounts NETWORK export NAME --out FILE` puts their
   account, their sign-up request and (on the control node) the audit lines naming them into one AES-256 zip; its
   password is printed once. The control node's job `export` keeps it in control/exports/. No page yet.

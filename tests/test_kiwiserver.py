@@ -10936,7 +10936,8 @@ class TestManage(Base):
                 mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: 0):
             rc, out, err = self.run_cli("access", f.path, "family", "all", "--peers", "yes")
             self.assertEqual(rc, 0, err)
-        self.assertEqual(sent, [{"who": {"family": {"reach": ["all"], "peers": True, "internet": False, "admin": False}}}])
+        # (internet not written for family: its default, on; sending "off" cut every device of it off the Internet)
+        self.assertEqual(sent, [{"who": {"family": {"reach": ["all"], "peers": True, "internet": True, "admin": False}}}])
         self.assertIn("saved on the control node", out + err)
         self.assertEqual(util.read_text(f.path), before)
 
@@ -18558,6 +18559,142 @@ class TestWeb(WebBase):
                 self.assertEqual(ask("/api/devices/annas-phone/seen")[0], 401)
                 self.assertEqual(ask("/api/devices/annas-phone/seen", "tok"), (200, answer))
                 self.assertEqual(ask("/api/devices/nobody/seen", "tok")[0], 404)
+
+    def json_api(self, method, path, token=None, body=None):
+        """(status, the answer's JSON) of the control node's API, as a controller asks it with its token."""
+        headers = {"Authorization": "Bearer " + token} if token else {}
+        data = None
+        if body is not None:
+            data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
+        req = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read() or b"{}")
+
+    def copy_with_a_control_node(self, data):
+        """A controller's copy of a network that has a control node, in a folder of its own (control/remote)."""
+        d = os.path.join(self.tmp, "copy")
+        write(os.path.join(d, "secrets", "seed"), "T" * 32)
+        write(os.path.join(d, "secrets", "wg.conf"), "[Interface]\nPrivateKey=x\n")
+        write(os.path.join(d, "control", "remote"), json.dumps({"url": "https://control.x"}))
+        write(os.path.join(d, "fleet.yaml"), yaml.safe_dump(data, sort_keys=False))
+        return config.Fleet.load(os.path.join(d, "fleet.yaml"))
+
+    def test_onion_on_a_copy_with_a_control_node_is_changed_there(self):
+        """The control node's data is the truth (authority.md §1b, step 2): `onion` on a controller whose network has a
+        control node sends the change as its options say it (POST /api/onion); the node works it out from what it has,
+        with the same functions as its page (save_onion, onion_new), and this copy is not edited. --show stays here."""
+        f = self.copy_with_a_control_node({"defaults": self.base_defaults(domain="home"), "hosts": {
+            "gate": {"role": "master", "target": "debian", "master": self.master()},
+            "papaya": {"role": "node", "node": self.node_cloud(preset="cloud")}}})
+        before, sent = util.read_text(f.path), []
+        answers = iter([{"saved": ["vault.papaya"], "address": "new.onion", "clients": ["ben", "anna"]},
+                        {"saved": ["vault.papaya"], "address": "new.onion", "clients": []},
+                        {"saved": ["vault.papaya"], "address": "", "clients": []}])
+        with mock.patch.object(controlsync, "onion_api", lambda d, body, key=None: sent.append(body) or next(answers)), \
+                mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: 0):
+            rc, out, err = self.run_cli("onion", f.path, "vault.papaya", "--client", "anna", "--anyway")
+            self.assertEqual(rc, 0, err)
+            self.assertIn("vault.papaya is an onion service: http://new.onion (saved on the control node", out + err)
+            self.assertIn("authorized clients: ben, anna", out + err)
+            self.assertIn(onionmod.browser_line(b"T" * 32, "papaya", "vault", "anna"), out + err)
+            rc, out, err = self.run_cli("onion", f.path, "vault.papaya", "--remove", "--client", "ben")
+            self.assertIn("no authorized client is left", out + err)
+            self.assertEqual(self.run_cli("onion", f.path, "vault.papaya", "--remove")[0], 0)     # (not one here: the node's)
+            rc, out, err = self.run_cli("onion", f.path, "vault.papaya", "--new-address", "--remove")
+            self.assertNotEqual(rc, 0)
+            self.assertIn("--new-address changes the address only", err)
+        self.assertEqual(sent, [{"what": "vault.papaya", "client": "anna", "anyway": True},
+                                {"what": "vault.papaya", "client": "ben", "remove": True},
+                                {"what": "vault.papaya", "remove": True}])
+        self.assertEqual(util.read_text(f.path), before)
+        # the node's side: the change worked out from what it has, by the page's functions, under the controller
+        now = {"vault.papaya": {"address": "old.onion", "clients": ["ben"], "site": "vault.papaya.home"}}
+        saved, made = [], []
+        self.assertEqual(self.json_api("POST", "/api/onion", body={"what": "vault.papaya"})[0], 401)
+        with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None), \
+                mock.patch.object(self.c, "onion", lambda: now), \
+                mock.patch.object(self.c, "save_onion", lambda w, user="admin", anyway=(): saved.append((w, user, list(anyway))) or list(w)), \
+                mock.patch.object(self.c, "onion_new", lambda what, user="admin": made.append((what, user)) or "next.onion"):
+            st, got = self.json_api("POST", "/api/onion", "tok", {"what": "vault.papaya", "client": "anna", "anyway": True})
+            self.assertEqual((st, got["saved"], got["address"]), (200, ["vault.papaya"], "old.onion"), got)
+            self.json_api("POST", "/api/onion", "tok", {"what": "vault.papaya", "client": "ben", "remove": True})
+            self.json_api("POST", "/api/onion", "tok", {"what": "vault.papaya", "remove": True})
+            self.json_api("POST", "/api/onion", "tok", {"what": "cloud.papaya"})
+            st, got = self.json_api("POST", "/api/onion", "tok", {"what": "vault.papaya", "new_address": True})
+            self.assertEqual((st, got["address"], got["old"]), (200, "next.onion", "old.onion"))
+            for bad, why in (({"what": "cloud.papaya", "remove": True}, "no onion service"),
+                             ({"what": "vault.papaya", "client": "carl", "remove": True}, "not an authorized client"),
+                             ({"what": "cloud.papaya", "new_address": True}, "no onion address to change"),
+                             ({"what": "vault.papaya", "client": "anna", "new_address": True}, "the address only"),
+                             ({"client": "anna"}, "a JSON object")):
+                st, got = self.json_api("POST", "/api/onion", "tok", bad)
+                self.assertEqual(st, 400, bad)
+                self.assertIn(why, got["error"])
+        self.assertEqual(saved, [({"vault.papaya": ["ben", "anna"]}, "phone", ["vault.papaya"]),
+                                 ({"vault.papaya": []}, "phone", []), ({"vault.papaya": None}, "phone", []),
+                                 ({"cloud.papaya": []}, "phone", [])])
+        self.assertEqual(made, [("vault.papaya", "phone")])
+
+    def test_sources_on_a_copy_with_a_control_node_are_changed_there(self):
+        """The control node's data is the truth (authority.md §1b, step 2): `sources add/update/remove` on a controller
+        whose network has a control node go to its Module sources (POST /api/modules), which fetches and checks the
+        repository there; this copy is not edited. A folder of this computer (--path) stays here."""
+        f = self.copy_with_a_control_node({"defaults": self.base_defaults(), "hosts": {"a": {}}})
+        before, sent = util.read_text(f.path), []
+        said = iter(["module source personal: hello. Its templates and scripts run as root\npinned to v0.3.0",
+                     "personal now at v0.4.0", "module source personal removed"])
+        with mock.patch.object(controlsync, "sources_api", lambda d, body, key=None: sent.append(body) or next(said)), \
+                mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: 0):
+            rc, out, err = self.run_cli("sources", f.path, "add", "https://example.org/me/personal.git/", "--ref", "v0.3.0")
+            self.assertEqual(rc, 0, err)
+            self.assertIn("on the control node: module source personal: hello", out + err)
+            self.assertIn("pinned to v0.3.0", out + err)
+            self.assertEqual(self.run_cli("sources", f.path, "update", "personal", "--ref", "v0.4.0")[0], 0)
+            self.assertEqual(self.run_cli("sources", f.path, "remove", "personal")[0], 0)
+            self.assertEqual(util.read_text(f.path), before)
+            folder = os.path.join(self.tmp, "mine")
+            self.assertEqual(self.run_cli("sources", "new", folder)[0], 0)
+            rc, out, err = self.run_cli("sources", f.path, "add", "--path", folder, "--name", "mine")
+            self.assertEqual(rc, 0, err)
+            rc, out, err = self.run_cli("sources", f.path, "update", "mine")
+            self.assertIn("a folder on this controller", err)
+        self.assertEqual(sent, [{"op": "add", "url": "https://example.org/me/personal.git", "name": "", "ref": "v0.3.0"},
+                                {"op": "update", "url": "", "name": "personal", "ref": "v0.4.0"},
+                                {"op": "remove", "url": "", "name": "personal", "ref": ""}])
+        self.assertEqual([x["name"] for x in config.Fleet.load(f.path).module_sources], ["mine"])     # the folder: here
+
+    def test_a_link_file_taken_on_a_copy_with_a_control_node_is_taken_there(self):
+        """The control node's data is the truth (authority.md §1b, step 2): `link --accept` of another network's link
+        file on a controller whose network has a control node is Link network there (POST /api/federation/accept, taken
+        again when linked already, as here); this copy is not edited. What changes nothing stays here: --invite (this
+        network's link file, under the name it has here), and the certificates a linked network sends back are taken
+        here, for the names it was given here."""
+        f = self.copy_with_a_control_node({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.9.0.0/16"}),
+                                           "hosts": {"gate": {"role": "master", "target": "debian", "master": self.master()}}})
+        before, sent = util.read_text(f.path), []
+        card = os.path.join(self.tmp, "kiwi2.card.yaml")
+        write(card, fedmod.card_text("kiwi2", {"endpoint": "198.51.100.9", "public_key": base64.b64encode(b"\7" * 32).decode(),
+                                               "mesh": "10.77.0.0/16", "domain": "internal", "dns": "10.77.0.1",
+                                               "groups": {"devices": "10.77.3.0/24"}}))
+        with mock.patch.object(controlsync, "link_accept_api", lambda d, text, key=None: sent.append(text) or {"network": "kiwi2"}), \
+                mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: 0):
+            rc, out, err = self.run_cli("link", f.path, "--accept", card)
+            self.assertEqual(rc, 0, err)
+            self.assertIn("kiwi2 is a linked network of copy now, on the control node", out + err)
+            self.assertTrue(os.path.isfile(os.path.join(self.tmp, "copy.card.yaml")))           # this network's, for them
+            mine = os.path.join(self.tmp, "mine.card.yaml")
+            self.assertEqual(self.run_cli("link", f.path, "--invite", mine)[0], 0)
+            self.assertEqual(yaml.safe_load(util.read_text(mine))["name"], "copy")
+            write(os.path.join(self.tmp, "signed.yaml"), yaml.safe_dump({"federation-signed": 1, "by": "kiwi2", "for": "copy", "certs": {}}))
+            rc, out, err = self.run_cli("link", f.path, "--accept", os.path.join(self.tmp, "signed.yaml"))
+            self.assertIn("not a linked network of copy", err)                                 # (the copy here has none)
+        self.assertEqual(sent, [util.read_text(card)])
+        self.assertEqual(util.read_text(f.path), before)
+        self.assertFalse(os.path.exists(os.path.join(f.dir, fedmod.FILE)))
 
     def test_a_phone_sends_its_own_public_key(self):
         """docs/design/phone-vpn.md: the Kiwi app makes the phone's WireGuard key and sends the public half with the

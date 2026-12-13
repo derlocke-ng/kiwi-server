@@ -7087,6 +7087,44 @@ def make_app(control: Control):
             return access_page(request, error=str(e))
         return RedirectResponse("/access?tor=" + urllib.parse.quote(", ".join(done)) + "#tor" if done else "/access#tor", status_code=303)
 
+    @app.post("/api/onion")
+    async def api_onion_do(request: Request):
+        """{what, client, remove, anyway, new_address} -> {saved, address, clients, old}: one onion service
+        (`what`: <service>.<machine>) changed as `kiwi-server onion` changes it, from what this network has: made, or
+        one more authorized `client`; `remove` takes it away, or with `client` that client only; `new_address` gives it
+        its next address (`old` stops answering with the next apply); `anyway` makes it although its pages were not
+        seen to work through Tor. Its other clients stay as they are."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None or not isinstance(body.get("what"), str) or not isinstance(body.get("client") or "", str):
+            return JSONResponse({"error": "a JSON object: {what, client, remove, anyway, new_address}"}, status_code=400)
+        what, client = body["what"].strip(), (body.get("client") or "").strip()
+        try:
+            has = control.onion().get(what)
+            clients = list((has or {}).get("clients") or [])
+            if body.get("new_address") is True:
+                if body.get("remove") or client:
+                    raise KiwiError("new_address changes the address only: without remove or client")
+                if not has:
+                    raise KiwiError("%s is no onion service: it has no onion address to change" % what)
+                address = await run_in_threadpool(control.onion_new, what, who)
+                return {"saved": [what], "address": address, "clients": clients, "old": has.get("address", "")}
+            if body.get("remove") is True:
+                if not has:
+                    raise KiwiError("%s is no onion service" % what)
+                if client and client not in clients:
+                    raise KiwiError("%s is not an authorized client of %s" % (client, what))
+                wanted = [c for c in clients if c != client] if client else None
+            else:
+                wanted = clients + ([client] if client and client not in clients else [])
+            done = await run_in_threadpool(control.save_onion, {what: wanted}, who, [what] if body.get("anyway") is True else [])
+            now = control.onion().get(what) or {}
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {"saved": done, "address": now.get("address", ""), "clients": now.get("clients") or [], "old": ""}
+
     @app.get("/access")
     def access(request: Request):
         if not user(request):

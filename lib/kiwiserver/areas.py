@@ -48,6 +48,9 @@ ADD_APP = "To which machine?"           # the App entry's own list: the machines
 # own; the UX review of 8 Dec 2026); Kiwi Server's Install media and Inspect come before the last one.
 MACHINE_MENU = (("reboot", "Reboot…", "Gone for a few minutes, then back by itself", 1),
                 ("poweroff", "Power off…", "It stays off until someone powers it on", 1),
+                # a rented server that hangs: off and on at its hosting provider (the research of 13 Dec 2026: Help said
+                # "reboot it in its hosting provider's panel"). Only for a machine with a provider (vps.provider)
+                ("vps-restart", "Restart at provider…", "Off and on at its hosting provider", 1),
                 ("apply", "Apply again…", "Sets it up again the way the settings say", 2),
                 ("mtu", "Measure the MTU", "Packet size through its tunnel. Changes nothing", 2),
                 ("netboot", "Reinstall over the network…", "Its disk is wiped at its next network boot", 4),

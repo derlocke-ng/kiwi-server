@@ -273,6 +273,18 @@ def places():
 
 
 class PlacesTest(unittest.TestCase):
+    def test_a_rented_server_restarts_at_its_provider(self):
+        """The research of 13 Dec 2026: a rented server that hangs had no button; Help said "your provider's panel"."""
+        net = made_up_net(checked=1)
+        m = net["machines"][0]
+        m["provider"] = ""
+        self.assertNotIn("machine:vps-restart:%s" % m["name"], [e["do"] for e in ui.machine_place(net, m["name"])["menu"]])
+        m["provider"] = "netcup"
+        self.assertIn("machine:vps-restart:%s" % m["name"], [e["do"] for e in ui.machine_place(net, m["name"])["menu"]])
+        down = dict(m, answered=True, ok=False, state="down", locked=False, problems=[], last_seen=0)
+        self.assertEqual(ui.machine_banner(down)["button"]["do"], "machine:vps-restart:%s" % m["name"])
+        self.assertEqual(ui.machine_banner(dict(down, provider=""))["button"]["do"], "check:%s" % m["name"])
+
     def test_a_machines_luks_password_is_shown_on_asking(self):
         """The research of 13 Dec 2026: no surface showed a machine's LUKS password, the one thing that opens its disk at
         its screen. A group with Show where one is on record; the password itself is in no place (Kiwi asks the API)."""

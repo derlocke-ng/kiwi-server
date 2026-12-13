@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Restart at provider**: a rented server that hangs is switched off and on at its hosting provider from its ⋮ (and
+  the Unreachable banner of one that does not answer), on the page, in Kiwi and in Kiwi Server; before, Help said
+  "reboot it in its hosting provider's panel" (the research of 13 Dec 2026). A job of its own, beside any other.
 - **kiwi-modules 0.168.0**: backup 1.3.1, a backup server that does not answer is not "nothing stored" (a rebuilt
   machine no longer marks itself restored without restoring, and backs up its empty state on top), and the GHCR
   copies of Docker Hub's images cover a master and the usual parts.

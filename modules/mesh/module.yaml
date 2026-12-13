@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: mesh
   title: WireGuard interfaces
-  version: 0.2.0
+  version: 0.3.0
   description: "The machine's VPN peer on each master in use, by the kernel's WireGuard (systemd-networkd): an interface per master, with its VPN address and the route of its VPN subnet. For a network with two masters in use (docs/design/two-masters.md)."
   category: network
   node_types: [node]

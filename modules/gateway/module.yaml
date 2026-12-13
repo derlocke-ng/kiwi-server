@@ -3,16 +3,20 @@ schema_version: "1.0"
 module:
   name: gateway
   title: Gateway (policy routing)
-  version: 1.1.0
-  description: "Policy routing on the machine: LAN hosts that use this machine as their default gateway leave through the VPN client; they can reach the VPN but not the container network"
+  version: 1.2.0
+  description: "Policy routing on the machine: LAN hosts that use this machine as their default gateway leave through the VPN client, or with the mesh app through the machine's own WireGuard to each master; they can reach the VPN but not the container network"
   category: network
   node_types: [node]
 
 dependencies:
-  required: [vpn-client]
-  # what it sends out leaves through the VPN client: never dropped by vpn: false
-  exit: true
-  optional: [dns, dhcp-relay]
+  # what the LAN sends leaves through vpn-client (one master, or a VPN provider's tunnel) or through mesh
+  # (the machine's own WireGuard to each master in use): one of them, the validate rule below
+  required: []
+  optional: [vpn-client, mesh, dns, dhcp-relay]
+
+validate:
+  - when: "'vpn-client' not in modules and 'mesh' not in modules"
+    error: "the gateway sends what its LAN sends out through the VPN: add vpn-client (one master, or with vpn: false a VPN provider's tunnel) or mesh (the machine's own WireGuard to each master) to its modules"
 
 network:
   needs_vpn_dnat: false

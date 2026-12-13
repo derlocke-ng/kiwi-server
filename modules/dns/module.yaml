@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: dns
   title: DNS server (Pi-hole)
-  version: 1.3.0
+  version: 1.4.0
   description: "Pi-hole v6 — the DNS server for the VPN or the LAN, which blocks ads, forwarding to the VPN client's DNS-over-TLS; serves the network's own names and, optionally, the Mullvad SOCKS5 proxies'"
   category: core
 
@@ -17,8 +17,9 @@ derived:
   shares_proxy_namespace: "{{ 'yes' if network_mode and module_config.get('reverse-proxy', {}).get('network_mode') == network_mode else '' }}"
   web_port_effective: "{{ web_port or (8081 if (network_mode and module_config.get('reverse-proxy', {}).get('network_mode') == network_mode) else 80) }}"
   federation_ask: "{{ 'yes' if node_type == 'master' and (module_config.get('vpn-server') or {}).get('federation') else '' }}"
-  # a node's way to the names of the Internet: the master's Pi-hole while it answers, the fallbacks
-  # (over TLS) while it does not, switched by a small resolver in front of Pi-hole (Corefile.j2).
+  # a node's way to the names of the Internet: the masters' Pi-holes in order while one answers (master_ips:
+  # the second master's too with the mesh app), the fallbacks (over TLS) while none does, switched by a small
+  # resolver in front of Pi-hole (Corefile.j2).
   # Pi-hole's own order switched only when a client asked a second time: while the master was down
   # a lookup took five seconds, or got no answer (the master-down drill, 20 Nov 2026)
   dns_up: "{{ 'yes' if node_type != 'master' and master_ip and fallback_dns and not upstream_dns and not legacy_env else '' }}"
@@ -142,11 +143,11 @@ settings:
     help: "Empty: generated from the network's seed."
   - key: upstream_dns
     label: Upstream resolvers
-    help: "Semicolon separated, overrides the chain. Empty: on a node the master's Pi-hole (stack setting master_ip), so the whole network shares one blocklist and leaves through the master's exit; on a master the VPN client's DNS-over-TLS resolver; in a network without a master (vpn: false) the fallback resolvers below, asked unencrypted from your home line: set your own here (your router's, say) if you would rather. Names under the network's domain always go to the master and never leave it."
+    help: "Semicolon separated, overrides the chain. Empty: on a node the masters' Pi-holes in order (the stack setting master_ip, then the second master's with the mesh app), so the whole network shares one blocklist and leaves through the master's exit; on a master the VPN client's DNS-over-TLS resolver; in a network without a master (vpn: false) the fallback resolvers below, asked unencrypted from your home line: set your own here (your router's, say) if you would rather. Names under the network's domain always go to the masters and never leave them."
     default: ""
   - key: fallback_dns
     label: Fallback resolvers
-    help: "Semicolon separated. On a node: asked while the master does not answer, from the node's own line (the master's tunnel is down then), by the resolver in front of Pi-hole. On the master: tried in order after its VPN client's resolver; the master's traffic all leaves through its exit, so these help only when that resolver fails, not when the exit is down. Empty: none."
+    help: "Semicolon separated. On a node: asked while no master answers, from the node's own line (the tunnels are down then), by the resolver in front of Pi-hole. On the master: tried in order after its VPN client's resolver; the master's traffic all leaves through its exit, so these help only when that resolver fails, not when the exit is down. Empty: none."
     default: 1.1.1.1;1.0.0.1
   - key: fallback_tls_name
     label: Fallback resolvers over TLS
@@ -155,7 +156,7 @@ settings:
   - key: up_image
     group: Advanced
     label: Image of the resolver in front of Pi-hole
-    help: "On a node: CoreDNS, which asks the master while it answers and the fallbacks while it does not."
+    help: "On a node: CoreDNS, which asks the masters while one answers and the fallbacks while none does."
     default: docker.io/coredns/coredns:1.12.4
   - key: network_mode
     group: Advanced

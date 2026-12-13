@@ -4,6 +4,7 @@
 
 - **A ⋮ menu on the page no longer cuts long lines** (backlog 25): a line that did not fit ran out past the menu's
   edge ("Update…" on a machine: "…a reboot where one waits"). Lines wrap now, and the menu keeps its width.
+- Docs: engine.md, clients.md and disks.md say what is built (backlog 54).
 
 ## 2.355.0 — Kiwi over the LAN, power on and apply over IP for Kiwi
 

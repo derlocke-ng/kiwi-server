@@ -1,7 +1,8 @@
 # Data disks: picked, not typed
 
-Status: decided by the owner on 12 Dec 2026, not built yet. It replaces the data-partition
-proposal of 17 Nov.
+Status: decided by the owner on 12 Dec 2026. Built: a machine reports its disks (2.343.0) and
+its Overview shows them (2.344.0). Not built yet: **Use for data…** and what follows from it. It
+replaces the data-partition proposal of 17 Nov.
 
 ## Why
 

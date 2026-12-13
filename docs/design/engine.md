@@ -5,9 +5,11 @@ way kiwi-server has worked so far: one finished script per machine, made on the 
 and pushed over SSH. Built in 2.335.0: step 1, and of step 2 the bundles, the machine agent
 that fetches and applies them, restarts that wait for the maintenance window, and the control
 page's view of each machine. Built in 2.336.0: the machine's own OS settings (users, firewall,
-update policy) through the bundles, with kiwi-stack and the machine agent itself. Not built
-yet: the three steps that needed SSH and a machine's first contact from its install media. The
-steps at the end say the order.
+update policy) through the bundles, with kiwi-stack and the machine agent itself. Built in
+2.341.0: the three steps that needed SSH (the machine binds its disk to its Tang servers itself,
+its SSH host certificate travels in its bundle, the backup servers learn their clients from it).
+Built in 2.342.0: a machine's first contact from its install media. The steps at the end say the
+order.
 
 The owner, 7 December: the network is static in many places and needs steps by hand all the
 time, and a machine's role script is a wall of long lines with its secrets in them.

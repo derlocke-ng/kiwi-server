@@ -2,9 +2,9 @@
 
 Partly built: the machine agent on desktops reports (2.329.0; the machine agent is the background
 service that reports and runs jobs, on a desktop as on a machine); the Devices area shows each
-desktop with the machine whose hardware it runs on; the profile (CA, VPN, DNS mode), the two jobs
-and the one-time enrolment code (next release). The Clevis policy per desktop is designed, not
-built. What the owner asked for at the move (28 Nov): see which desktops run, and push what they
+desktop with the machine whose hardware it runs on; the profile (CA, VPN, DNS mode) and the two
+jobs (2.330.0), the one-time code on the install stick (2.332.0) and the join code (2.336.0). The
+Clevis policy per desktop is built (2.331.0). What the owner asked for at the move (28 Nov): see which desktops run, and push what they
 need. It builds on the machine agent of the machines, the Access rules, the NBDE design
 ([unlock.md](unlock.md), "Desktops"), and [ui.md](ui.md) ("Desktops": managed through the control
 node's API, not by a second tool).
@@ -119,7 +119,7 @@ agent as a NixOS module.
 4. This PC, Bluefin-DX on the workstation, one pentest SSD, the laptops.
 5. ~~The Clevis policy per desktop~~ (2.331.0), proven on the Debian VM.
 6. The install media for Silverblue, Bluefin and Bluefin-DX.
-7. Managed desktops: ~~the accounts (kanidm-unixd), the apps and who installs~~ (next release,
+7. Managed desktops: ~~the accounts (kanidm-unixd), the apps and who installs~~ (2.332.0,
    tested against stand-ins), then on a Bluefin VM; then GNOME's settings and locks, a person's
    own installs (malcontent), the browser's policy.
 8. The machine agent's script into kiwi-agent; the control page's switch for a desktop's automated

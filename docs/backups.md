@@ -533,12 +533,14 @@ What to know:
 A machine can add to its backups but not delete them, so an attacker who
 controls one cannot destroy them.
 
-- `kiwi-server prune <fleet>` removes old snapshots from your controller,
-  which is where the secret store is. It keeps what the backup server's
-  retention policy (`keep_daily`, `keep_weekly` and `keep_monthly`) says: seven
-  days, four weeks and six months unless set.
-- `kiwi-server prune <fleet> --every week` sets up a timer on that controller
-  that does it.
+- The control node prunes each backup server once a week by itself. It keeps
+  what the server's retention policy (`keep_daily`, `keep_weekly`,
+  `keep_monthly` and `keep_yearly`) says: seven days, four weeks and six months
+  unless set. The backup server's setting `prune_every` makes that `day`, or
+  `off`.
+- `kiwi-server prune <fleet>` does the same from your controller, where the
+  secret store is. Without a control node, `kiwi-server prune <fleet> --every
+  week` sets up a timer on that controller that does it.
 - "Prune now" does the same for one backup server: on its machine page in Kiwi
   Server, and under Backups on the control page.
 - `kiwi-server status` says on each backup server when it was last pruned and

@@ -10894,6 +10894,23 @@ class TestManage(Base):
         self.assertIn("PrivateKey = %s\n" % carl["privateKey"], util.read_text(os.path.join(d, "carls-phone.conf")))
         self.assertIn("PrivateKey = \n", util.read_text(os.path.join(d, "bens-phone.conf")))
 
+    def test_access_on_a_copy_with_a_control_node_is_changed_there(self):
+        """The control node's data is the truth (authority.md §1b, step 2): `access` on a controller whose network has
+        a control node sends the group's whole new state to its Access rules (POST /api/access), worked out here as
+        before; this copy is not edited. A new group stays here for now."""
+        groups = {"family": {"subnet": "10.8.5.0/24", "reach": ["apps"]}}
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16", "vpn-server": {"groups": groups}}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()}}})
+        write(os.path.join(f.dir, "control", "remote"), json.dumps({"url": "https://control.x"}))
+        before, sent = util.read_text(f.path), []
+        with mock.patch.object(controlsync, "access_api", lambda d, body, key=None: sent.append(body) or {"saved": list(body["who"])}), \
+                mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: 0):
+            rc, out, err = self.run_cli("access", f.path, "family", "all", "--peers", "yes")
+            self.assertEqual(rc, 0, err)
+        self.assertEqual(sent, [{"who": {"family": {"reach": ["all"], "peers": True, "internet": False, "admin": False}}}])
+        self.assertIn("saved on the control node", out + err)
+        self.assertEqual(util.read_text(f.path), before)
+
     def test_two_masters_a_group_leaves_through_its_exit(self):
         """docs/design/two-masters.md, the exit per group: a phone of a group whose exit is the second master has that
         master's peer first in its one config (its address there first: what leaves for the Internet leaves from it);

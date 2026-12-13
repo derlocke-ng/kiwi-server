@@ -5449,6 +5449,15 @@ class TestSetup(Base):
         # the fleet file is written whole, with its first comment kept; the new fleet is in order
         partmove.write_fleet(fleet, p["data"])
         self.assertTrue(util.read_text(dest).startswith("# the test's fleet\n"))
+        # on a control node the fleet file is a link into RAM: written through the link, nothing on the disk beside it
+        ram = os.path.join(self.tmp, "ram")
+        os.makedirs(ram, exist_ok=True)
+        os.replace(dest, os.path.join(ram, "fleet.yaml"))
+        os.symlink(os.path.join(ram, "fleet.yaml"), dest)
+        partmove.write_fleet(fleet, p["data"])
+        self.assertTrue(os.path.islink(dest))
+        self.assertFalse([f for f in os.listdir(os.path.dirname(dest)) if f.startswith(os.path.basename(dest) + ".")])
+        self.assertTrue(util.read_text(os.path.join(ram, "fleet.yaml")).startswith("# the test's fleet\n"))
         moved = config.Fleet.load(dest)
         ms2 = cli.modset(moved)
         self.assertEqual(moved.hosts["fig"].validate(roles), [])

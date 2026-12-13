@@ -265,10 +265,7 @@ def _pins(fleet):
 def _write_pins(fleet, pins):
     path = fleet.resolve_path(PINS)
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    tmp = path + ".new"
-    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
-        fh.write(json.dumps(pins, indent=1, sort_keys=True) + "\n")
-    util.settle(tmp, path)
+    util.write_text(path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)      # (refused in a closed store)
 
 
 def pin_secrets(fleet, part, src, dst, keys):
@@ -347,7 +344,6 @@ def write_fleet(fleet, data):
                     head += line
     except OSError:
         pass
-    tmp = fleet.path + ".new"
-    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
-        fh.write(head + text)
-    util.settle(tmp, fleet.path)
+    # through util: on a control node the fleet file is a link into RAM, and a file put in the link's place (or a
+    # .new beside it) would rest on its disk in plain text (found 13 Dec 2026)
+    util.write_text(fleet.path, head + text, 0o600)

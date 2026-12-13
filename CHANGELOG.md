@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.347.0 — Defaults, a scratch disk for RAM masters
 
 - **A RAM master's scratch disk** (the owner, 13 Dec 2026: "no space left on crumble", a newer Tor image did not fit
   its 2 GB of RAM): `ram.scratch_disk` (e.g. `/dev/vda`, Settings, RAM) names the server's disk, which is erased at

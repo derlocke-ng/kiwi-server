@@ -47,7 +47,7 @@ page from the control node's state): see `machine()` for a machine's fields.
 import time
 import urllib.parse
 
-from . import areas, health, machtable
+from . import areas, facts, health, machtable
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended"}
@@ -348,7 +348,7 @@ def numbers(ms):
             backup = ("never", "%s was not saved yet" % never[0], "bad")
         else:
             age, who = max(saved)
-            backup = (short(age), "oldest backup: %s" % who, "bad" if age > 3 * 86400 else "warn" if age > 36 * 3600 else None)
+            backup = (short(age), "oldest backup: %s" % who, "bad" if age > facts.BACKUP_BAD else "warn" if age > facts.BACKUP_LATE else None)
     return {"hosts": len(awake), "asleep": len(hosts) - len(awake), "answers": len(answers), "online": len(good),
             "running": sum(m["facts"].get("running") or 0 for m in good),
             "expected": sum(m["facts"].get("expected") or 0 for m in good),

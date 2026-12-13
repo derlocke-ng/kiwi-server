@@ -257,7 +257,8 @@ _HEALTHCHECK_UNIT = re.compile(r"^[0-9a-f]{64}-[0-9a-f]+\.(service|timer)$")
 RUNNING = ("active", "running")
 BOOTING = 300     # seconds after boot in which a stack that is not up yet is only late
 BACKUP_LATE = 36 * 3600      # a nightly backup that missed a night
-BACKUP_BAD = 7 * 86400
+BACKUP_BAD = 3 * 86400       # three nights missed: as Home says it (one judge for every place: the research of 13 Dec 2026,
+                             # Home said bad after 3 days and the machine after 7)
 CLOCK_MARGIN = 600                 # seconds a set-back clock is still named after the time has caught up
 FRAGMENT_SHOWN = 3600              # seconds for which packets cut into pieces are named
 BACKUP_FULL_SOON = 30              # days of free space left on a backup node before it is a problem

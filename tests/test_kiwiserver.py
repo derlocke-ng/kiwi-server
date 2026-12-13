@@ -13739,6 +13739,16 @@ peers=4 3
         self.assertEqual(state, "bad")
         self.assertIn("8 days old", problems[0]["text"])
 
+    def test_three_nights_without_a_backup_are_bad_as_home_says(self):
+        """One judge (the research of 13 Dec 2026): Home said bad after 3 days, the machine after 7."""
+        _f, (state, problems, _n) = self.assessed("backup=%d" % (2000000000 - 4 * 86400))
+        self.assertEqual((state, problems[0]["text"]), ("bad", "the last backup is 4 days old"))
+        self.assertEqual((facts.BACKUP_LATE, facts.BACKUP_BAD), (36 * 3600, 3 * 86400))
+        import inspect
+        from kiwiserver import ui, web
+        self.assertIn("facts.BACKUP_BAD", inspect.getsource(ui.numbers))           # Home's tile and its sum
+        self.assertIn("facts.BACKUP_BAD", inspect.getsource(web.stats))
+
     def test_a_backup_that_never_ran_warns_once_the_machine_has_been_up(self):
         self.assertEqual(self.assessed("backup=0")[1][0], "warn")
         state, _p, notes = self.assessed("backup=0", uptime=60)[1]

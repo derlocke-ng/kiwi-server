@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **One judge of a backup's age** (the research of 13 Dec 2026): a machine whose last backup is three days old is
+  "bad" on the machine too, as Home and its tile said (the machine said so after seven); one pair of thresholds in
+  `facts` for every place.
+
 ## 2.349.0 — unlock from every app, updates that do what they say
 
 - **Restart at provider**: a rented server that hangs is switched off and on at its hosting provider from its ⋮ (and

@@ -993,6 +993,34 @@ class TestStoreMovePage(Moves, WebBase):
         self.assertEqual(st.old_files(), [])
         self.assertNotIn("Secret store before the rekey", self.ask("/controllers")[1])
 
+    def test_a_new_recovery_key_on_the_page(self):
+        """The research of 13 Dec 2026 (D2), the owner's yes: a new recovery key only in Kiwi Server; a network started
+        with a phone had none. Shown, typed back with the page password, then in place; the old one opens the old
+        backups only."""
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        st = self.c.store
+        old = dict(st.ways())["recovery"]
+        body = self.ask("/controllers?look=shared")[1]
+        self.assertIn('href="/controllers/recovery"', body)
+        tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', body).group(1)
+        self.assertIn("Show the new recovery key", self.ask("/controllers/recovery")[1])
+        body = self.ask("/controllers/recovery-key", {"csrf": tok})[1]
+        key = re.search(r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+", body).group(0)
+        self.assertEqual(dict(st.ways())["recovery"], old)                     # shown: nothing changed yet
+        for form, why in (({"typed": "AAAAAAAA", "password": self.PW}, "not the last 8 characters"),
+                          ({"typed": key[-8:], "password": "wrong wrong wrong"}, "the password is not right")):
+            body = self.ask("/controllers/recovery", dict(form, csrf=tok))[1]
+            self.assertIn(why, body)
+            self.assertIn(key, body)                                            # the same key, still to be kept
+            self.assertEqual(dict(st.ways())["recovery"], old)
+        body = self.ask("/controllers/recovery", {"csrf": tok, "typed": key[-8:].lower(), "password": self.PW})[1]
+        self.assertIn("opens with the new recovery key", body)
+        self.assertNotIn(key, body)
+        self.assertEqual(dict(st.ways())["recovery"], store.public_of(key))
+        self.assertEqual(store.decrypt_file(key, st.file), store.snapshot(st._tree()))
+        self.assertIn("a new recovery key", util.read_text(os.path.join(self.c.dir, "audit.jsonl")))
+        self.assertIsNone(self.c.recovery_pending())
+
     def test_the_key_page_is_kept_by_no_cache_and_the_key_not_kept_past_its_time(self):
         self.needs_pq()
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)

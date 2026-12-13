@@ -1111,6 +1111,48 @@ class Control:
             return None
         return p["secret"] if p else None
 
+    def recovery_key(self):
+        """A new recovery key, of the store's kind: shown on the page, kept here in RAM for a quarter of an hour, put in
+        place only once it is typed back (recovery_set). The research of 13 Dec 2026 (D2): only Kiwi Server had this."""
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        pending = {"secret": storemod.keygen(self.store.pq())[0], "expires": self.clock() + self.MOVE_KEY_MINUTES * 60}
+        self._recovery_key = pending
+        return pending["secret"]
+
+    def recovery_pending(self):
+        p = getattr(self, "_recovery_key", None)
+        if p and p["expires"] < self.clock():
+            self._recovery_key = None
+            return None
+        return p["secret"] if p else None
+
+    def recovery_set(self, password, user="admin", address="?", typed=""):
+        """The recovery key shown by recovery_key in place of the old one, once its last 8 characters are typed back and
+        the control page password is right. The old one opens only the network backups made before."""
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        secret = self.recovery_pending()
+        if not secret:
+            raise KiwiError("the new recovery key was shown more than %d minutes ago, or not at all: start again"
+                            % self.MOVE_KEY_MINUTES)
+        if "".join(str(typed).split()).upper() != secret[-8:].upper():
+            raise KiwiError("those are not the last 8 characters of the new recovery key: nothing changed")
+        now = self.clock()
+        recent = [t for t in self.failures.get(address, []) if now - t < 600]
+        self.failures[address] = recent
+        if len(recent) >= 5:
+            raise KiwiError("five wrong passwords in ten minutes: wait a while")
+        if storemod.public_of(self._password_key(password)) != self._control_key():
+            recent.append(now)
+            self.audit(user, "a new recovery key refused: the password is not right", address=address)
+            raise KiwiError("the password is not right: nothing changed")
+        with self.lock:
+            self.store.new_recovery(secret=secret)
+        self._recovery_key = None
+        self.audit(user, "a new recovery key", address=address)
+        return True
+
     MOVES_KEPT = "moves.json"   # in control/: the ids given up for good (no secret), across restarts
 
     def _move_state(self, move_id, **state):

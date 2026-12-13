@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A new recovery key on the page** (the research of 13 Dec 2026, D2; the owner's yes): Controllers, This controller,
+  Recovery key, New…: shown once, typed back with the control page password, then in place; the old one opens only
+  the network backups made before. Before, only Kiwi Server could, and a network started with a phone had none.
 - **A machine's LUKS password is under its ⋮, not in its Overview** (the owner, 13 Dec 2026): "LUKS password…" shows
   it on its page, each time in the audit log; Kiwi Server's ⋮ the same.
 

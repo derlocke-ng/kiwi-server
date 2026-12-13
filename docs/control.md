@@ -905,6 +905,15 @@ also updates the page itself: the control node pulls the newest release of its c
 when it updates its own machine (its own machine comes last, and the page is away for a
 moment). `/healthz` on the control page says which release it runs.
 
+When a newer kiwi-server release is out, **Update network** first updates the control node
+alone, because the network's update runs with the control node's own kiwi-server: a fix to the
+update itself then helps the same update. The Audit log shows *Updating the control node
+first*; the page is away for a moment, and the control node that comes back on the newer
+release starts the network's update by itself, in the name of whoever pressed the button. If
+the control node does not restart (the newer release did not arrive), the network's update
+starts ten minutes later on the release it has. The control node asks GitHub for the newest
+release; when GitHub does not answer, the update runs as before.
+
 ### Many machines
 
 - **Jobs on different machines run side by side.** Two applies, status checks, previews or

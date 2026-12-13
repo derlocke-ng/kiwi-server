@@ -22953,6 +22953,52 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(self.c.went_silent(), [])
         self.assertIsNone(heard[-1])            # the answer tells the agent nothing to do (22 Nov 2026: no holds)
 
+    def test_update_network_brings_the_control_node_its_newer_release_first(self):
+        """The owner, 13 Dec 2026: Update network stopped at crumble on a check that 2.347.2 fixed, because it ran on the
+        control node's 2.347.0 and moves the control node last. With a newer release out, the control node updates
+        itself first, hands the network's update over, and the node back on the newer release runs it in her name."""
+        from kiwiserver import VERSION, selfupdate
+        self.made()
+        a = sorted(self.data()["hosts"])[0]
+        seen = os.path.join(self.tmp, "argv")
+        write(seen, "")
+        self.c.kiwi = [sys.executable, "-c", "import sys; open(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')" % seen]
+        major, minor, patch = selfupdate.version(VERSION)
+        later = "%d.%d.%d" % (major, minor, patch + 1)
+        self.c.newest_release = lambda: later
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": a}):
+            jid = self.c.start("update", user="anna", wait=True)
+            job = self.c.job(jid)
+            self.assertEqual((job["action"], job["hosts"], job["state"]), ("self-update", [a], "ok"))
+            self.assertIn("apply %s --update %s" % (self.c.fleet_path, a), util.read_text(seen))
+            self.assertNotIn("--careful", util.read_text(seen))             # the network's update has not begun
+            handed = selfupdate.read(self.c.dir)
+            self.assertEqual((handed["user"], handed["from"], handed["to"]), ("anna", VERSION, later))
+            self.assertTrue(handed["ended"])
+            self.assertIsNone(self.c.handed_tick(now=time.time()))            # it waits for the restart
+            with mock.patch.object(controlmod, "VERSION", later):            # back on the newer release
+                nxt = self.c.handed_tick(now=time.time())
+            for _ in range(600):
+                if self.c.job(nxt)["state"] in ("ok", "failed"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual((self.c.job(nxt)["action"], self.c.job(nxt)["user"]), ("update", "anna"))
+            self.assertIn("--careful", util.read_text(seen))
+            self.assertIsNone(selfupdate.read(self.c.dir))                    # taken once
+            self.c.newest_release = lambda: VERSION                          # nothing newer: the update itself
+            self.assertEqual(self.c.job(self.c.start("update", user="anna", wait=True))["action"], "update")
+            # a self-update that brought no restart: the network's update after FALLBACK, on this release
+            selfupdate.hand_over(self.c.dir, "anna", VERSION, later, time.time())
+            selfupdate.ended(self.c.dir, time.time() - selfupdate.FALLBACK - 1)
+            last = self.c.handed_tick(now=time.time())
+            self.assertEqual(self.c.job(last)["action"], "update")
+            for _ in range(600):
+                if self.c.job(last)["state"] in ("ok", "failed"):
+                    break
+                time.sleep(0.05)
+        from kiwiserver import timeline
+        self.assertEqual(timeline.VERBS["self-update"], "Updated the control node")
+
     def test_jobs_on_different_machines_run_side_by_side(self):
         cookie, _csrf = self.made()
         a, b = sorted(self.data()["hosts"])[:2]

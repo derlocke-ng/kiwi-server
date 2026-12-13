@@ -30,7 +30,7 @@ import threading
 import time
 import yaml
 
-from . import VERSION, store as storemod, util
+from . import VERSION, selfupdate, store as storemod, util
 from .util import KiwiError
 
 HOST = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -58,6 +58,7 @@ ACTIONS = {
     "tell-test": ("notify", False), "mtu": ("mtu", True),
     "start-new": ("backups", True),     # a rebuilt machine whose backups wait: a new history instead
     "prune": ("prune", True),           # old snapshots off a backup machine, by its keep_* settings
+    "self-update": ("apply", True),     # this node alone to the newest release, before the network's update (selfupdate.py)
     "doctor": ("doctor", False),        # are this node's own tools here (install media, checks)
     "adopt": ("adopt", True),           # a waiting starter, taken in (take_in)
     "adopt-debian": ("adopt", True),    # a machine that runs Debian already, with its login's password once (adopt_debian)
@@ -77,7 +78,7 @@ ACTIONS = {
 # actions whose machines are in an order that means something (from, to): never rearranged (the lab, 9 Dec 2026: a
 # move off the control node's own machine went the other way round)
 ORDERED = {"move", "move-gone", "switch", "keep-ready"}
-CHANGES = {"apply", "backup", "update", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "restore", "unlock", "window",
+CHANGES = {"apply", "backup", "update", "self-update", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "restore", "unlock", "window",
            "ring-off", "ring-on", "ring-window", "remove",
            "start-new", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
            "netboot"}
@@ -303,6 +304,7 @@ class Control:
         self._restarted_jobs()
         self.store = storemod.Store(self.fleet_dir)
         self.kiwi = kiwi_cmd or [sys.executable, "-m", "kiwiserver"]
+        self.newest_release = selfupdate.newest       # the latest kiwi-server release: Update network brings it here first
         self.status_minutes = status_minutes
         self.watch_seconds = watch_seconds
         self._riseup_at = 0         # when Riseup certificates were last looked at (loop)
@@ -1463,6 +1465,18 @@ class Control:
         self.audit("control", "the daily network backup")
         return jid
 
+    def handed_tick(self, now=None):
+        """The network's update its self-update handed over (selfupdate.py): started once this node runs the newer
+        release, or FALLBACK seconds after a self-update that brought no restart. The job's id, or None."""
+        got = selfupdate.due(self.dir, VERSION, now if now is not None else time.time())
+        if not got:
+            return None
+        selfupdate.done(self.dir)
+        if not got["moved"]:
+            util.warn("control: the update to %s brought this node no restart: the network's update runs on %s"
+                      % (got.get("to") or "?", VERSION))
+        return self.start("update", user=got.get("user") or "admin", self_first=False)
+
     def rotation_tick(self, now=None):
         """The steps of a rotation the control node takes by itself (rotation_steps), as jobs of the user "control": a
         master's new WireGuard key switched in its maintenance window, a rotation finished when its time came. Each at
@@ -1975,6 +1989,8 @@ class Control:
             # restarted where its system waits for it and back with its disk open and its rings answering before
             # the next; the first that is not well stops it (careful.py)
             return list(self.kiwi) + ["apply", self.fleet_path, "--update", "--careful", "--reboot"] + names
+        if action == "self-update":         # this node's machine alone, to the newest release: the network's update follows
+            return list(self.kiwi) + ["apply", self.fleet_path, "--update"] + list(hosts)
         if action == "backup":              # the network's own copy: where the fleet file says, else every machine that is set up
             argv = list(self.kiwi) + ["backup", self.fleet_path]
             if self._backup_hosts():
@@ -2180,10 +2196,13 @@ class Control:
             argv.append("--once")
         return argv
 
-    def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None, why=""):
+    def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None, why="",
+              self_first=True):
         """A job in a thread; its id. The jobs wait for each other. `secret`: given to the command on
         its stdin and kept nowhere (a machine's login password for adopt). `why`: a step of a rotation
-        the control node takes by itself (rotation_tick)."""
+        the control node takes by itself (rotation_tick). Update network with a newer release out: this node
+        updates itself first and the network's update follows after its restart (selfupdate.py; `self_first`
+        False: the update itself, as handed over)."""
         # a copy pushed over SSH a moment ago is the one this job works with, not the one still open
         # here (lab, 8 Dec 2026: an apply right after a push rendered the machine without its new part)
         self.reload_if_pushed(wait=False)
@@ -2193,6 +2212,11 @@ class Control:
             if not HOST.match(h):
                 raise KiwiError("not a machine's name: %r" % h)
         me = os.environ.get("KIWI_CONTROL_HOST")    # this node last: its own apply may restart this page
+        if action == "update" and not hosts and self_first and me:
+            to = self.newest_release()
+            if to and selfupdate.newer(VERSION, to):
+                selfupdate.hand_over(self.dir, user, VERSION, to, time.time())
+                return self.start("self-update", [me], user=user, wait=wait, at=to)
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
         argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why)
@@ -2212,6 +2236,8 @@ class Control:
                 more = {"part": "%s: %s" % (module.strip(), at.strip())}
             if action in ("move", "move-gone", "switch"):
                 more = {"part": module.strip()}
+            if action == "self-update":     # from which release to which
+                more = {"part": "%s to %s" % (VERSION, at.strip())}
             if action == "erase":           # the account's name and the parts chosen: nothing more of the person
                 more = {"name": at.strip(), "chosen": [k for k in module.strip().split(",") if k]}
             self.audit(user, action, hosts=list(hosts), job=jid, **more)
@@ -2306,6 +2332,9 @@ class Control:
                 self._gen += 1          # whatever a job did: nothing that was read before it is kept
                 meta.update(state="ok" if rc == 0 else "failed", ended=self.clock(), rc=rc)
                 self._write(meta)
+                if meta["action"] == "self-update":     # the network's update follows: after the restart, or later
+                    with contextlib.suppress(OSError, ValueError):
+                        selfupdate.ended(self.dir, time.time())
         kept = {}
         with contextlib.suppress(OSError, ValueError):  # (the job's result and why, beyond a restart of this node)
             kept = self._keep(meta)
@@ -3441,7 +3470,7 @@ class Control:
         os.makedirs(self.jobs_dir, mode=0o700, exist_ok=True)
         util.write_text(os.path.join(self.jobs_dir, meta["id"] + ".json"), json.dumps(meta), 0o600)
 
-    SUMMED = ("apply", "update", "setup", "remove")      # the jobs whose log says how each machine went
+    SUMMED = ("apply", "update", "self-update", "setup", "remove")      # the jobs whose log says how each machine went
 
     def job(self, jid):
         """A job, with `summary` (jobsummary.py) for an apply or an update: from its log while it is in RAM, else the
@@ -5339,6 +5368,10 @@ class Control:
                     self.rotation_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the rotations under way: %s" % e)
+                try:                            # the network's update a self-update handed over
+                    self.handed_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the network's update after this node's own: %s" % e)
                 try:                            # the network backup it makes itself, once a day
                     self.copy_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

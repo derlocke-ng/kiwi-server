@@ -23317,9 +23317,11 @@ class TestFirstRunPage(StoreBase):
         from kiwiserver import VERSION, selfupdate
         self.made()
         a = sorted(self.data()["hosts"])[0]
-        seen = os.path.join(self.tmp, "argv")
+        seen, go = os.path.join(self.tmp, "argv"), os.path.join(self.tmp, "go")
         write(seen, "")
-        self.c.kiwi = [sys.executable, "-c", "import sys; open(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')" % seen]
+        # the network's update (--careful) ends once `go` is there: the hand-over names its job a moment after it starts
+        self.c.kiwi = [sys.executable, "-c", "import os, sys, time; open(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                       "while '--careful' in sys.argv and not os.path.exists(%r): time.sleep(0.05)" % (seen, go)]
         util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": [{"name": a, "phase": "applied"}]}))   # set up
         major, minor, patch = selfupdate.version(VERSION)
         later = "%d.%d.%d" % (major, minor, patch + 1)
@@ -23336,9 +23338,11 @@ class TestFirstRunPage(StoreBase):
             self.assertIsNone(self.c.handed_tick(now=time.time()))            # it waits for the restart
             with mock.patch.object(controlmod, "VERSION", later):            # back on the newer release
                 nxt = self.c.handed_tick(now=time.time())
+            write(go, "")
             eventually(lambda: self.c.job(nxt)["state"] in ("ok", "failed"))
             self.assertEqual((self.c.job(nxt)["action"], self.c.job(nxt)["user"]), ("update", "anna"))
             self.assertIn("--careful", util.read_text(seen))
+            eventually(lambda: selfupdate.read(self.c.dir), lambda x: x is None)     # (taken just after its end is written)
             self.assertIsNone(selfupdate.read(self.c.dir))                    # its update ended: taken
             self.assertIsNone(self.c.handed_tick(now=time.time()))            # once
             self.c.newest_release = lambda: VERSION                          # nothing newer: the update itself
@@ -23603,7 +23607,8 @@ class TestFirstRunPage(StoreBase):
                        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])\n"
                        "open(%r, 'w').write(str(p.pid)); time.sleep(600)" % child]
         jid = self.c.start("status", [a], user="anna")
-        eventually(lambda: os.path.exists(child) and self.c.job(jid)["state"] == "running")
+        # (the file is there a moment before its number: open() makes it, write() fills it)
+        eventually(lambda: os.path.exists(child) and util.read_text(child).strip() and self.c.job(jid)["state"] == "running")
         pid = int(util.read_text(child))                                   # (before the next job writes its own)
         after = self.c.start("status", [a], user="anna")                  # waits behind it
         self.assertEqual(self.c.job(after)["state"], "waiting")

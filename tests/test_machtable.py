@@ -287,10 +287,12 @@ class TestMachineTable(unittest.TestCase):
     def test_many_machines_stay_fast(self):
         import time
         ms = [m("node%03d" % i, "ok", "site%d" % (i % 5), modules=["dns"]) for i in range(1000)]
-        t0 = time.time()
+        # this thread's own CPU time (2 ms here): neither a busy computer nor another thread's turn with the GIL counts,
+        # as wall time did (0.52 s with several suites at once)
+        t0 = time.thread_time()
         t = mt.table(ms, "part:dns site:site3")
         self.assertEqual(t["shown"], 200)
-        self.assertLess(time.time() - t0, 0.5)
+        self.assertLess(time.thread_time() - t0, 0.5)
 
 
 class TestParts(unittest.TestCase):

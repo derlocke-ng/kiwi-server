@@ -84,7 +84,12 @@ if [ -n "$bt" ] && mkdir -p /run/kiwi-server 2>/dev/null && [ -w /run/kiwi-serve
     echo "$bt" > /run/kiwi-server/btime
     if read -r at by < /run/kiwi-server/clock-back 2>/dev/null; then kv clock_back "$(( $(cut -d. -f1 /proc/uptime) - at )) $by"; fi
 fi
-if [ -e /run/reboot-required ] || [ -e /run/ostree/staged-deployment ]; then kv reboot yes; fi
+if [ -e /run/reboot-required ] || [ -e /run/ostree/staged-deployment ]; then
+    kv reboot yes
+    # since when, by its own clock against itself (an age, not a time): the oldest of the two marks
+    since=$(stat -c %Y /run/reboot-required /run/ostree/staged-deployment 2>/dev/null | sort -n | head -n 1)
+    [ -n "$since" ] && kv reboot_age "$(( $(date +%s) - since ))"
+fi
 # its last update of the apps did not finish (kiwi-stack 0.9.54): postponed (a registry away), or images a full disk missed
 [ -e /run/kiwi-stack/update-postponed ] && kv update_postponed "$(cat /run/kiwi-stack/update-postponed 2>/dev/null)"
 [ -s /run/kiwi-stack/update-not-done ] && kv update_missed "$(tr '\n' ' ' < /run/kiwi-stack/update-not-done 2>/dev/null)"
@@ -495,6 +500,7 @@ def parse(data, local_now=None):
         "fragmented": _pair(raw.get("fragmented"), "count", local_now if local_now is not None else time.time()),
         "skew": remote_now - int(local_now if local_now is not None else time.time()) if remote_now else 0,
         "reboot": raw.get("reboot") == "yes",
+        "reboot_age": int(raw["reboot_age"]) if str(raw.get("reboot_age") or "").isdigit() else None,
         # its apps' last update did not finish: when it was postponed (a registry away), the images it missed
         "update_postponed": raw.get("update_postponed") or "",
         "update_missed": (raw.get("update_missed") or "").split(),
@@ -595,6 +601,7 @@ HINTS = {
                      "board, 23 Nov 2026): in its setup, Secure Boot, Key Management, Restore Factory Keys after a "
                      "BIOS update, or append the certificate to db from a USB stick.",
     "restart-held": "It reboots in its next maintenance window, or sooner with Reboot once the firmware update is written.",
+    "reboot-waits": "Its maintenance window did not reboot it. Reboot it when it suits; its Details say what held it.",
     "failed-units": "Their log and a restart are with the machine's systemd units.",
     "update-missed": "Its containers keep running on the images they have. The machine tries again by itself; "
                      "Update network does it now.",
@@ -643,6 +650,7 @@ ACTIONS = {
     "unhealthy": [{"label": "Restart", "do": "container:restart:{target}:{host}"}, {"label": "Log", "do": "container:logs:{target}:{host}"}],
     "crash-loop": [_CONTAINERS], "failed-units": [_CONTAINERS], "update-missed": [],
     "restart-held": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
+    "reboot-waits": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "locked": [_UNLOCK, _RINGS, _BREAKS],
     "boot-key": [_BREAKS],
     "rebuilt": [_UNLOCK, _RINGS, _BREAKS],
@@ -663,11 +671,14 @@ def actions(key):
 
 
 # the warnings a machine may leave out (its setting `quiet`): never one that says something is broken
+REBOOT_WAITS = 14 * 86400      # an update that has waited this long for a reboot is a warning, not a note
+
 QUIETABLE = {"disk-plain": "The disk is not encrypted", "data-disk-plain": "A data disk is not encrypted",
              "swap-plain": "Swap in the clear",
              "clock": "The clock", "memory": "Little free memory", "failed-units": "Failed systemd units",
              "update-missed": "Apps not updated", "crash-loop": "A container that does not stay up",
-             "unhealthy": "A container reports unhealthy", "not-applied": "No role applied yet"}
+             "unhealthy": "A container reports unhealthy", "not-applied": "No role applied yet",
+             "reboot-waits": "An update waits for a reboot"}
 
 
 CRASH_LOOP = 3       # restarts in ten minutes that make a crash loop
@@ -763,7 +774,10 @@ def assess(f, quiet=(), now=None):
     if held and f.get("reboot"):        # never silent: who held its window's restart back, while the update still waits
         problems.append(warn("its reboot in the maintenance window was held back until the window's end by %s: the update "
                              "waits for the next window" % (held.get("who") or "a lock"), "restart-held"))
-    if f.get("reboot"):
+    if f.get("reboot") and (f.get("reboot_age") or 0) >= REBOOT_WAITS:
+        # weeks: its window did not take it (a guard, a lock, no window); the research of 13 Dec 2026: only a note
+        problems.append(warn("an update has waited %d days for a reboot" % (f["reboot_age"] // 86400), "reboot-waits"))
+    elif f.get("reboot"):
         notes.append("an update is waiting for a reboot")
     if f.get("firmware"):
         notes.append("fwupd offers %s: %s" % (util.count(len(f["firmware"]), "firmware update"), firmware.listed(f["firmware"])))

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **An update that has waited two weeks for a reboot is a warning** (the research of 13 Dec 2026): it stayed a note for
+  as long as a machine's window never took it (a guard, a lock, no window). The machine says how long ("an update has
+  waited 20 days for a reboot"), with Reboot…; it can be left out as other warnings.
 - **Server snapshot** in a rented machine's ⋮ (the page, Kiwi Server): a copy of its disk at its hosting provider,
   taken while it runs (`vps snapshot`; the research of 13 Dec 2026). Going back to one and the rescue system stay in
   the command line for now.

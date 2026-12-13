@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.349.1 — apps not updated are said
 
 - **kiwi-stack 0.9.55 and 0.9.56**: `kiwi-stack address` works again (broken since 0.9.9), and the home's group
   rules, podman's DNS port, systemd-resolved's drop-in and `chrony.conf` are written so that a power cut leaves the old

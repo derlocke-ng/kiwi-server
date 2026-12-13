@@ -15682,6 +15682,7 @@ class TestControl(StoreBase):
         self.assertEqual(c.argv("update", ["b"])[-4:], ["--update", "--careful", "--reboot", "b"])
         self.assertEqual(c.argv("update", ["new", "nobody"])[-1:], ["new"])
         self.assertEqual(c.argv("vps-restart", ["a"])[-4:], ["vps", "restart", c.fleet_path, "a"])     # at its provider
+        self.assertEqual(c.argv("vps-snapshot", ["a"])[-4:], ["vps", "snapshot", c.fleet_path, "a"])
         with self.assertRaises(KiwiError):
             c.argv("vps-restart", [])
         with self.assertRaises(KiwiError):

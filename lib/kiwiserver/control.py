@@ -61,6 +61,7 @@ ACTIONS = {
     "self-update": ("apply", True),     # this node alone to the newest release, before the network's update (selfupdate.py)
     "boot-keys": ("unlock", False),     # the boot systems' SSH keys, after a controller phone's key came or went (unlock kit)
     "vps-restart": ("vps", True),       # a rented server off and on at its hosting provider (its API token in the store)
+    "vps-snapshot": ("vps", True),      # a server snapshot at its hosting provider, while it runs
     "doctor": ("doctor", False),        # are this node's own tools here (install media, checks)
     "adopt": ("adopt", True),           # a waiting starter, taken in (take_in)
     "adopt-debian": ("adopt", True),    # a machine that runs Debian already, with its login's password once (adopt_debian)
@@ -80,7 +81,7 @@ ACTIONS = {
 # actions whose machines are in an order that means something (from, to): never rearranged (the lab, 9 Dec 2026: a
 # move off the control node's own machine went the other way round)
 ORDERED = {"move", "move-gone", "switch", "keep-ready"}
-CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "restore", "unlock", "window",
+CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "restore", "unlock", "window",
            "ring-off", "ring-on", "ring-window", "remove",
            "start-new", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
            "netboot"}
@@ -2050,10 +2051,10 @@ class Control:
             # restarted where its system waits for it and back with its disk open and its rings answering before
             # the next; the first that is not well stops it (careful.py)
             return list(self.kiwi) + ["apply", self.fleet_path, "--update", "--careful", "--reboot"] + names
-        if action == "vps-restart":
+        if action in ("vps-restart", "vps-snapshot"):
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
-            return list(self.kiwi) + ["vps", "restart", self.fleet_path, hosts[0]]
+            return list(self.kiwi) + ["vps", action[len("vps-"):], self.fleet_path, hosts[0]]
         if action == "boot-keys":
             return list(self.kiwi) + ["unlock", self.fleet_path, "--boot-keys"]
         if action == "self-update":         # this node's machine alone, to the newest release: the network's update follows
@@ -2336,7 +2337,8 @@ class Control:
             self._busy = union()
 
     # the jobs that work on the machines they name and on nothing the others share: they run side by side
-    SIDE_BY_SIDE = ("apply", "status", "plan", "reboot", "poweroff", "firmware", "firmware-now", "service", "desk-build")
+    SIDE_BY_SIDE = ("apply", "status", "plan", "reboot", "poweroff", "firmware", "firmware-now", "service", "desk-build",
+                    "vps-snapshot")
 
     def _machines_of(self, meta):
         """The machines a job works on, or EVERY: a job without names, or one that changes more

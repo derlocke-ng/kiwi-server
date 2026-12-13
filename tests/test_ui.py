@@ -279,8 +279,10 @@ class PlacesTest(unittest.TestCase):
         m = net["machines"][0]
         m["provider"] = ""
         self.assertNotIn("machine:vps-restart:%s" % m["name"], [e["do"] for e in ui.machine_place(net, m["name"])["menu"]])
+        self.assertNotIn("machine:vps-snapshot:%s" % m["name"], [e["do"] for e in ui.machine_place(net, m["name"])["menu"]])
         m["provider"] = "netcup"
         self.assertIn("machine:vps-restart:%s" % m["name"], [e["do"] for e in ui.machine_place(net, m["name"])["menu"]])
+        self.assertIn("machine:vps-snapshot:%s" % m["name"], [e["do"] for e in ui.machine_place(net, m["name"])["menu"]])
         down = dict(m, answered=True, ok=False, state="down", locked=False, problems=[], last_seen=0)
         self.assertEqual(ui.machine_banner(down)["button"]["do"], "machine:vps-restart:%s" % m["name"])
         self.assertEqual(ui.machine_banner(dict(down, provider=""))["button"]["do"], "check:%s" % m["name"])

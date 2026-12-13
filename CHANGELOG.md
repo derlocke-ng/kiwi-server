@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Server snapshot** in a rented machine's ⋮ (the page, Kiwi Server): a copy of its disk at its hosting provider,
+  taken while it runs (`vps snapshot`; the research of 13 Dec 2026). Going back to one and the rescue system stay in
+  the command line for now.
+
 ## 2.350.0 — hung jobs stop, the control node prunes, buttons not commands
 
 - **Stop takes a job that is just starting**: a Stop in the instant between "running" and its process was ignored,

@@ -4,10 +4,13 @@ a script of its own, which writes what the part keeps of the account's name to i
 nothing to the machine's disk. Here, in memory, the answers become one zip encrypted with AES-256
 (WinZip AES, pyzipper):
 
-    <name>-<date>/README.txt
-    <name>-<date>/<part>@<machine>/<file>
+    kiwi-export-<date>/README.txt
+    kiwi-export-<date>/<part>/<file>        accounts/account.json; a part from a second machine: accounts-2/
 
-The zip encrypts what is in its files, not their names. The password is five groups of four
+The zip encrypts what is in its files, not their names, so the names carry nothing of the person
+and nothing of the network: the part's name, a number, and file names the code fixes (never an
+app's own file names). Whose data it is and which machine each folder came from is said in the
+README, which is encrypted. The password is five groups of four
 characters that are on the same keys on German and US keyboards, made with `secrets`, given once
 to whoever asked for the file and kept nowhere.
 
@@ -204,25 +207,37 @@ def collect(machines, accounts, name, only=None, audit=None, run=None, reach=Non
     return {"name": name, "parts": parts, "later": later}
 
 
-def folder(name, when):
-    """The archive's one top folder: <name>-<date>."""
-    return "%s-%s" % (name, time.strftime("%Y-%m-%d", time.gmtime(when)))
+def folder(when):
+    """The archive's one top folder: kiwi-export-<date>, nothing of the person (the names are not encrypted)."""
+    return "kiwi-export-%s" % time.strftime("%Y-%m-%d", time.gmtime(when))
+
+
+def folders(parts):
+    """{key: its folder in the archive} of the parts with files: the part's name, numbered from its second machine
+    on (accounts, accounts-2), never a machine's name."""
+    out, seen = {}, {}
+    for p in parts:
+        if p["files"]:
+            seen[p["part"]] = seen.get(p["part"], 0) + 1
+            out[p["key"]] = p["part"] if seen[p["part"]] == 1 else "%s-%d" % (p["part"], seen[p["part"]])
+    return out
 
 
 def readme(got, when):
-    """README.txt: what is in the file, what is not and why, and how to open it."""
-    name = got["name"]
+    """README.txt: whose data, what is in the file and from which machine, what is not and why, how to open it."""
+    name, where = got["name"], folders(got["parts"])
     text = ["The data of the account %s, taken %s (kiwi-server %s)." % (
                 name, time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(when)), VERSION), "",
-            "In it, a folder for each app and the machine it runs on:"]
-    text += ["- %s: %s: %s" % (p["key"], p["label"], WHAT[p["part"]]) for p in got["parts"] if p["files"]]
+            "In it, a folder for each app:"]
+    text += ["- %s/: %s on %s: %s" % (where[p["key"]], p["label"], p["machine"], WHAT[p["part"]])
+             for p in got["parts"] if p["files"]]
     text += ["", "Not in it:",
              "- Passwords and passkeys: the accounts app keeps them so that nobody can read them, and never hands them out."]
     for p in got["parts"]:
         if p["files"]:
             continue
         why = p["left"] or ("not taken: %s" % p["error"] if p["error"] else "it keeps nothing of %s" % name)
-        text.append("- %s (%s): %s." % (p["key"], p["label"], why))
+        text.append("- %s on %s: %s." % (p["label"], p["machine"], why))
     later = {}
     for x in got["later"]:
         later.setdefault(x["machine"], []).append(x["label"])
@@ -234,15 +249,15 @@ def readme(got, when):
 
 
 def write(path, got, password_, when=None):
-    """The zip at `path`, mode 0600: README.txt and each part's files under <name>-<date>/<part>@<machine>/, every one
-    AES-256. A file at `path` already is never replaced; a half-written one never stays."""
+    """The zip at `path`, mode 0600: README.txt and each part's files under kiwi-export-<date>/<part>/ (folders), every
+    one AES-256. A file at `path` already is never replaced; a half-written one never stays."""
     pyzipper = pyzipper_module()
     if not PASSWORD.match(password_ or ""):
         raise KiwiError("not a password that kiwi-server makes")
     when = time.time() if when is None else when
-    top, stamp = folder(got["name"], when), time.gmtime(when)[:6]
+    top, stamp, where = folder(when), time.gmtime(when)[:6], folders(got["parts"])
     files = [("README.txt", readme(got, when).encode())] + [
-        ("%s/%s" % (p["key"], f), data) for p in got["parts"] for f, data in p["files"]]
+        ("%s/%s" % (where[p["key"]], f), data) for p in got["parts"] for f, data in p["files"]]
     if os.path.lexists(path):
         raise KiwiError("%s is there already" % path)
     tmp = util.tmp_name(path)

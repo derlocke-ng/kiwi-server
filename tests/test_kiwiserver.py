@@ -12740,7 +12740,10 @@ class TestExportCommand(Base):
         self.assertEqual(len(self.sent), 2)
         with pyzipper.AESZipFile(out) as z:
             z.setpassword(pw.encode())
-            self.assertIn("audit@lychee (Audit log of the control node): it is on the control node lychee",
+            self.assertRegex(" ".join(z.namelist()), r"^kiwi-export-\d{4}-\d\d-\d\d/README.txt kiwi-export-\d{4}-\d\d-\d\d/accounts/"
+                                                     r"account.json .*/accounts/groups.json .*/signup/requests.json$")
+            self.assertFalse([n for n in z.namelist() if "dora" in n or "lychee" in n])     # names are not encrypted
+            self.assertIn("Audit log of the control node on lychee: it is on the control node lychee",
                           z.read(z.namelist()[0]).decode())
             self.assertEqual(json.loads(z.read([n for n in z.namelist() if n.endswith("requests.json")][0]))[0]["why"],
                              "made-up words")
@@ -15881,13 +15884,13 @@ class TestControl(StoreBase):
         with mock.patch.dict(os.environ, {"PYTHONPATH": os.path.join(ROOT, "lib")}):
             answer = c.export_person("dora", ["accounts@lychee", "signup@lychee"], user="account:ada")
             self.assertRegex(answer["password"], r"^([a-km-np-x2-9]{4}-){4}[a-km-np-x2-9]{4}$")
-            for _ in range(200):
-                if c.job(answer["job"])["state"] not in ("waiting", "running"):
+            for _ in range(1200):         # until its end is in the audit log (written a moment after its state)
+                lines = [e for e in c.audit_tail(5) if e.get("job") == answer["job"]]
+                if len(lines) == 2:
                     break
                 time.sleep(0.05)
         self.assertEqual(c.job(answer["job"])["state"], "ok")
         self.assertEqual(util.read_text(got), "True")                   # the password came on its input
-        lines = [e for e in c.audit_tail(5) if e.get("job") == answer["job"]]
         start, end = lines[1], lines[0]
         self.assertEqual((start["user"], start["what"], start["name"], start["chosen"]),
                          ("account:ada", "export", "dora", ["accounts@lychee", "signup@lychee"]))

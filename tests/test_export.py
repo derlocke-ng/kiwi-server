@@ -219,7 +219,7 @@ class TestCollect(ExportBase):
         self.assertEqual((audit["files"], audit["left"]),
                          ([], "it is on the control node kiwi2; this file was made on another computer"))
         self.assertIn("Audit log of the control node on kiwi2: not here, it is on the control node", said)
-        self.assertIn("- audit@kiwi2 (Audit log of the control node): it is on the control node kiwi2; this file was made "
+        self.assertIn("- Audit log of the control node on kiwi2: it is on the control node kiwi2; this file was made "
                       "on another computer.", exportmod.readme(got, WHEN))
 
     def test_the_scripts_write_nothing_on_the_machine(self):
@@ -237,16 +237,31 @@ class TestCollect(ExportBase):
         self.save()
         text = exportmod.readme(self.collect(), WHEN)
         self.assertTrue(text.startswith("The data of the account dora, taken 2026-12-14 12:20 UTC (kiwi-server "))
-        self.assertIn("- accounts@lychee: Accounts (Kanidm): their account (account.json) and its groups (groups.json)\n", text)
-        self.assertIn("- audit@kiwi2: Audit log of the control node: each line that names them (audit.jsonl)\n", text)
-        self.assertIn("- signup@lychee (Sign-up page): not taken: Sign-up page does not run there.\n", text)
+        self.assertIn("In it, a folder for each app:\n- accounts/: Accounts (Kanidm) on lychee: their account (account.json) "
+                      "and its groups (groups.json)\n", text)
+        self.assertIn("- audit/: Audit log of the control node on kiwi2: each line that names them (audit.jsonl)\n", text)
+        self.assertIn("- Sign-up page on lychee: not taken: Sign-up page does not run there.\n", text)
         self.assertIn("- Passwords and passkeys: the accounts app keeps them so that nobody can read them", text)
         self.assertIn("- Files (Nextcloud), Photos (Immich), XMPP (ejabberd) on lychee: this export does not take them yet.\n", text)
         self.assertIn("- Documents (Paperless) on quince: this export does not take them yet.\n", text)
         self.assertIn("7-Zip, WinRAR, Keka and The Unarchiver", text)
         self.assertIn("The tools built into Windows and macOS cannot.", text)
         self.assertLess(len(text.splitlines()), 20)
-        self.assertEqual(exportmod.folder("dora", WHEN), "dora-2026-12-14")
+        self.assertEqual(exportmod.folder(WHEN), "kiwi-export-2026-12-14")
+
+    def test_a_part_from_a_second_machine_is_numbered_and_the_readme_says_where_each_came_from(self):
+        got = self.collect()
+        second = dict(got["parts"][0], key="accounts@quince", machine="quince")
+        got["parts"].insert(1, second)
+        self.assertEqual(exportmod.folders(got["parts"]),
+                         {"accounts@lychee": "accounts", "accounts@quince": "accounts-2", "signup@lychee": "signup",
+                          "audit@kiwi2": "audit"})
+        text = exportmod.readme(got, WHEN)
+        self.assertIn("- accounts/: Accounts (Kanidm) on lychee: ", text)
+        self.assertIn("- accounts-2/: Accounts (Kanidm) on quince: ", text)
+        # a part with nothing to put in takes no number
+        got["parts"][0] = dict(got["parts"][0], files=[])
+        self.assertEqual(exportmod.folders(got["parts"])["accounts@quince"], "accounts")
 
     def test_without_pyzipper_it_says_so_before_any_machine_is_asked(self):
         ms, acc = self.machines()
@@ -285,13 +300,15 @@ class TestArchive(ExportBase):
         self.assertEqual(os.listdir(scratch), [])                              # nothing in the temporary folder
         self.assertEqual(self.machine_files(), machine)                        # nothing on the machine
         self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
-        top = "dora-2026-12-14/"
-        names = ["README.txt", "accounts@lychee/account.json", "accounts@lychee/groups.json", "signup@lychee/requests.json",
-                 "audit@kiwi2/audit.jsonl"]
+        top = "kiwi-export-2026-12-14/"
+        names = ["README.txt", "accounts/account.json", "accounts/groups.json", "signup/requests.json", "audit/audit.jsonl"]
         with zipfile.ZipFile(out) as z:                                        # the standard library sees how it is made
             infos = z.infolist()
             self.assertEqual([i.filename for i in infos], [top + n for n in names])
             for i in infos:
+                # the names are not encrypted: nothing of the person, nothing of the network in them
+                for word in ("dora", "Dora", "lychee", "quince", "kiwi2", "@"):
+                    self.assertNotIn(word, i.filename)
                 self.assertTrue(i.flag_bits & 0x1, i.filename)                 # encrypted
                 self.assertEqual(i.compress_type, 99)                          # WinZip AES
                 at = i.extra.find(b"\x01\x99")
@@ -307,8 +324,8 @@ class TestArchive(ExportBase):
         with pyzipper.AESZipFile(out) as z:
             z.setpassword(pw.encode())
             self.assertIn("The data of the account dora", z.read(top + "README.txt").decode())
-            self.assertEqual(json.loads(z.read(top + "accounts@lychee/account.json")), self.people[0])
-            self.assertIn(WORDS, z.read(top + "signup@lychee/requests.json").decode())
+            self.assertEqual(json.loads(z.read(top + "accounts/account.json")), self.people[0])
+            self.assertIn(WORDS, z.read(top + "signup/requests.json").decode())
         with pyzipper.AESZipFile(out) as z:
             z.setpassword(exportmod.password().encode())
             with self.assertRaises(RuntimeError):
@@ -334,11 +351,12 @@ class TestArchive(ExportBase):
         self.assertEqual((done["exported"], done["failed"], done["left"]), (["accounts@lychee"], ["signup@lychee"], ["audit@kiwi2"]))
         with pyzipper.AESZipFile(out) as z:
             z.setpassword(pw.encode())
-            self.assertEqual(z.namelist(), ["dora-2026-12-14/README.txt", "dora-2026-12-14/accounts@lychee/account.json",
-                                            "dora-2026-12-14/accounts@lychee/groups.json"])
-            text = z.read("dora-2026-12-14/README.txt").decode()
-        self.assertIn("- signup@lychee (Sign-up page): not taken: Sign-up page does not run there.", text)
-        self.assertIn("- audit@kiwi2 (Audit log of the control node): not chosen.", text)
+            self.assertEqual(z.namelist(), ["kiwi-export-2026-12-14/README.txt", "kiwi-export-2026-12-14/accounts/account.json",
+                                            "kiwi-export-2026-12-14/accounts/groups.json"])
+            text = z.read("kiwi-export-2026-12-14/README.txt").decode()
+        self.assertIn("- accounts/: Accounts (Kanidm) on lychee: their account", text)
+        self.assertIn("- Sign-up page on lychee: not taken: Sign-up page does not run there.", text)
+        self.assertIn("- Audit log of the control node on kiwi2: not chosen.", text)
 
 
 if __name__ == "__main__":

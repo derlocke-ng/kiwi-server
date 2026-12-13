@@ -857,15 +857,18 @@ run on a real machine yet. Known gaps:
 A person may ask for the data the network keeps about them. From a terminal:
 
 ```bash
-kiwi-server accounts ~/kiwi/fleet.yaml export alice --out alice.zip
+kiwi-server accounts ~/kiwi/fleet.yaml export alice --out export.zip
 ```
 
 This writes one zip file, encrypted with AES-256, and prints its password once.
 The password is not kept anywhere, so hand it to the person apart from the file.
-The zip has one folder for each app, and a `README.txt` that says what is in it
-and what is not. It opens in 7-Zip, WinRAR, Keka and The Unarchiver, but not in
-the tools built into Windows and macOS. The zip encrypts the files, not their
-names, so the file names (with the account's name) can be read without the password.
+It opens in 7-Zip, WinRAR, Keka and The Unarchiver, but not in the tools built
+into Windows and macOS. Inside is one folder, `kiwi-export-<date>`, with a folder
+for each app (`accounts`, `signup`, `audit`) and a `README.txt`. The README says
+whose data it is, which machine each folder came from, and what is not in the file
+and why. A zip encrypts the content of its files, not their names. So the names
+contain neither the account's name nor a machine's name: anyone without the
+password sees only the app folders and the date.
 
 So far it takes their account and its groups, their request at the sign-up page,
 and, when it runs on the control node, the lines of the audit log that name them.

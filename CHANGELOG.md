@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.357.0 — a phone shows when it is on the VPN; the window waits for Tang servers
 
 - **A machine waits within its window for Tang servers that restart in the same window** (backlog 75, the owner's yes
   of 13 Dec 2026): its restart in the update window asked its Tang servers once, found them silent while their own

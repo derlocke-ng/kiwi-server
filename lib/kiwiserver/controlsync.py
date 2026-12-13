@@ -461,6 +461,18 @@ def desktop_remove_api(fleet_dir, name, key=None):
     return out
 
 
+def machine_add_api(fleet_dir, body, key=None):
+    """A machine added on the control node as its page's Add machine does (POST /api/machines/add: {kind, way, its
+    form's fields}): {kind, name, machine, job, next}. The node's data changes, not a copy (authority.md §1b, step 2)."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("POST", "/api/machines/add", body)
+    if status in (404, 405):
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or add it on its control page")
+    if status != 200:
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return out
+
+
 def parse_invite(link):
     """(the control node's URL, the code) of an invite link: https://control.<host>/#join=<code>."""
     link = (link or "").strip()

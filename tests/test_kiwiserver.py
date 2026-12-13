@@ -13570,6 +13570,21 @@ peers=4 3
         f = facts.parse(sample.replace("secureboot_ca=missing", "secureboot_ca="), local_now=1000)
         self.assertEqual(f["failed_units"], ["bootloader-update.service"])
 
+    def test_an_update_of_the_apps_that_did_not_finish_is_said(self):
+        """The research of 13 Dec 2026: a postponed update (a registry away) was told to nobody, and a full disk's
+        one-by-one update missed images without a word (kiwi-stack 0.9.54 marks both, and tries again in 6 h)."""
+        def problem(extra):
+            f = facts.parse(self.SAMPLE + "\n" + extra, local_now=1000)
+            return next((p for p in facts.assess(f)[1] if p["key"] == "update-missed"), None)
+        self.assertIsNone(problem(""))
+        p = problem("update_postponed=2026-12-13T00:10:00Z")
+        self.assertEqual((p["level"], p["text"]), ("warn", "apps not updated: a registry did not answer (tried again in 6 h)"))
+        p = problem("update_missed=docker.io/dockurr/tor docker.io/pihole/pihole")
+        self.assertEqual(p["text"], "apps not updated: tor, pihole (a full disk; tried again in 6 h)")
+        self.assertIn("tries again by itself", p["hint"])
+        self.assertIn("/run/kiwi-stack/update-not-done", facts.PROBE)
+        self.assertIn("update-missed", facts.QUIETABLE)
+
     def test_what_is_wrong_is_said(self):
         f = facts.parse(self.SAMPLE, local_now=1000)
         state, problems, notes = facts.assess(f)

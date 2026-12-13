@@ -85,6 +85,9 @@ if [ -n "$bt" ] && mkdir -p /run/kiwi-server 2>/dev/null && [ -w /run/kiwi-serve
     if read -r at by < /run/kiwi-server/clock-back 2>/dev/null; then kv clock_back "$(( $(cut -d. -f1 /proc/uptime) - at )) $by"; fi
 fi
 if [ -e /run/reboot-required ] || [ -e /run/ostree/staged-deployment ]; then kv reboot yes; fi
+# its last update of the apps did not finish (kiwi-stack 0.9.54): postponed (a registry away), or images a full disk missed
+[ -e /run/kiwi-stack/update-postponed ] && kv update_postponed "$(cat /run/kiwi-stack/update-postponed 2>/dev/null)"
+[ -s /run/kiwi-stack/update-not-done ] && kv update_missed "$(tr '\n' ' ' < /run/kiwi-stack/update-not-done 2>/dev/null)"
 # its update window's restart was held back to the window's end by fwupd's lock: when, and whose (targets.HELD_FILE)
 if [ -f /run/kiwi-server/restart-held ]; then kv restart_held "$(head -c 200 /run/kiwi-server/restart-held | tr '\n' ' ')"; fi
 kv failed "$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | tr '\n' ' ')"
@@ -491,6 +494,9 @@ def parse(data, local_now=None):
         "fragmented": _pair(raw.get("fragmented"), "count", local_now if local_now is not None else time.time()),
         "skew": remote_now - int(local_now if local_now is not None else time.time()) if remote_now else 0,
         "reboot": raw.get("reboot") == "yes",
+        # its apps' last update did not finish: when it was postponed (a registry away), the images it missed
+        "update_postponed": raw.get("update_postponed") or "",
+        "update_missed": (raw.get("update_missed") or "").split(),
         # a game server asleep whose stop ended with an error code of its own is no failure (Zandronum)
         "failed_units": [u for u in raw.get("failed", "").split() if not _HEALTHCHECK_UNIT.match(u)
                          and u[:-len(".service")] not in {s["name"] for s in services if s["asleep"]}
@@ -589,6 +595,8 @@ HINTS = {
                      "BIOS update, or append the certificate to db from a USB stick.",
     "restart-held": "It reboots in its next maintenance window, or sooner with Reboot once the firmware update is written.",
     "failed-units": "Their log and a restart are with the machine's systemd units.",
+    "update-missed": "Its containers keep running on the images they have. The machine tries again by itself; "
+                     "Update network does it now.",
     "crash-loop": "Its log says why it stops: a setting, a full disk or its data.",
     "disk-full": "Remove what is not needed there, or give the machine a bigger disk.",
     "backup-store-full": "Prune removes old snapshots; or give the backup server more space.",
@@ -632,7 +640,7 @@ ACTIONS = {
     "unreachable": [_BREAKS],
     "service": [{"label": "Restart", "do": "container:restart:{target}:{host}"}, {"label": "Log", "do": "container:logs:{target}:{host}"}],
     "unhealthy": [{"label": "Restart", "do": "container:restart:{target}:{host}"}, {"label": "Log", "do": "container:logs:{target}:{host}"}],
-    "crash-loop": [_CONTAINERS], "failed-units": [_CONTAINERS],
+    "crash-loop": [_CONTAINERS], "failed-units": [_CONTAINERS], "update-missed": [],
     "restart-held": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "locked": [_UNLOCK, _RINGS, _BREAKS],
     "boot-key": [_BREAKS],
@@ -656,7 +664,8 @@ def actions(key):
 # the warnings a machine may leave out (its setting `quiet`): never one that says something is broken
 QUIETABLE = {"disk-plain": "The disk is not encrypted", "data-disk-plain": "A data disk is not encrypted",
              "swap-plain": "Swap in the clear",
-             "clock": "The clock", "memory": "Little free memory", "failed-units": "Failed systemd units", "crash-loop": "A container that does not stay up",
+             "clock": "The clock", "memory": "Little free memory", "failed-units": "Failed systemd units",
+             "update-missed": "Apps not updated", "crash-loop": "A container that does not stay up",
              "unhealthy": "A container reports unhealthy", "not-applied": "No role applied yet"}
 
 
@@ -696,6 +705,12 @@ def assess(f, quiet=(), now=None):
             problems.append(bad("the VPN client %s does not forward: the machines and devices behind it have no internet" % t["container"], "tunnel"))
     if f.get("failed_units"):
         problems.append(warn("failed units: %s" % ", ".join(f["failed_units"]), "failed-units"))
+    # an update of its apps that did not finish (the research of 13 Dec 2026: a postponed one was told to nobody)
+    if f.get("update_missed"):
+        problems.append(warn("apps not updated: %s (a full disk; tried again in 6 h)"
+                             % ", ".join(i.rsplit("/", 1)[-1] for i in f["update_missed"]), "update-missed"))
+    elif f.get("update_postponed"):
+        problems.append(warn("apps not updated: a registry did not answer (tried again in 6 h)", "update-missed"))
     if f.get("secureboot_ca_missing"):
         problems.append(warn("Secure Boot: the firmware lacks Microsoft's 2023 UEFI certificate, so the bootloader is "
                              "not updated (it still starts)", "secureboot-ca"))

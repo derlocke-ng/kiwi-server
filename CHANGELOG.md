@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **An update of a machine's apps that did not finish is said** (the research of 13 Dec 2026): kiwi-stack 0.9.54
+  vendored, which tries a postponed update again in six hours (not a week) and marks the images a full disk's
+  one-by-one update missed; the machine's report carries both, and it shows the warning "apps not updated: …" (it
+  can be quieted, as other warnings).
 - **kiwi-modules 0.168.0**: backup 1.3.1, a backup server that does not answer is not "nothing stored" (a rebuilt
   machine no longer marks itself restored without restoring, and backs up its empty state on top), and the GHCR
   copies of Docker Hub's images cover a master and the usual parts.

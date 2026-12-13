@@ -18536,6 +18536,35 @@ class TestWeb(WebBase):
                                 {"op": "remove", "url": "", "name": "personal", "ref": ""}])
         self.assertEqual([x["name"] for x in config.Fleet.load(f.path).module_sources], ["mine"])     # the folder: here
 
+    def test_a_link_file_taken_on_a_copy_with_a_control_node_is_taken_there(self):
+        """The control node's data is the truth (authority.md §1b, step 2): `link --accept` of another network's link
+        file on a controller whose network has a control node is Link network there (POST /api/federation/accept, taken
+        again when linked already, as here); this copy is not edited. What changes nothing stays here: --invite (this
+        network's link file, under the name it has here), and the certificates a linked network sends back are taken
+        here, for the names it was given here."""
+        f = self.copy_with_a_control_node({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.9.0.0/16"}),
+                                           "hosts": {"gate": {"role": "master", "target": "debian", "master": self.master()}}})
+        before, sent = util.read_text(f.path), []
+        card = os.path.join(self.tmp, "kiwi2.card.yaml")
+        write(card, fedmod.card_text("kiwi2", {"endpoint": "198.51.100.9", "public_key": base64.b64encode(b"\7" * 32).decode(),
+                                               "mesh": "10.77.0.0/16", "domain": "internal", "dns": "10.77.0.1",
+                                               "groups": {"devices": "10.77.3.0/24"}}))
+        with mock.patch.object(controlsync, "link_accept_api", lambda d, text, key=None: sent.append(text) or {"network": "kiwi2"}), \
+                mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: 0):
+            rc, out, err = self.run_cli("link", f.path, "--accept", card)
+            self.assertEqual(rc, 0, err)
+            self.assertIn("kiwi2 is a linked network of copy now, on the control node", out + err)
+            self.assertTrue(os.path.isfile(os.path.join(self.tmp, "copy.card.yaml")))           # this network's, for them
+            mine = os.path.join(self.tmp, "mine.card.yaml")
+            self.assertEqual(self.run_cli("link", f.path, "--invite", mine)[0], 0)
+            self.assertEqual(yaml.safe_load(util.read_text(mine))["name"], "copy")
+            write(os.path.join(self.tmp, "signed.yaml"), yaml.safe_dump({"federation-signed": 1, "by": "kiwi2", "for": "copy", "certs": {}}))
+            rc, out, err = self.run_cli("link", f.path, "--accept", os.path.join(self.tmp, "signed.yaml"))
+            self.assertIn("not a linked network of copy", err)                                 # (the copy here has none)
+        self.assertEqual(sent, [util.read_text(card)])
+        self.assertEqual(util.read_text(f.path), before)
+        self.assertFalse(os.path.exists(os.path.join(f.dir, fedmod.FILE)))
+
     def test_a_phone_sends_its_own_public_key(self):
         """docs/design/phone-vpn.md: the Kiwi app makes the phone's WireGuard key and sends the public half with the
         device's name. The masters take it (enroll --public-key); the config that comes back has an empty PrivateKey

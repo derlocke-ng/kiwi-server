@@ -8042,6 +8042,18 @@ def _alias_certs(signer, owner, seen, signer_name):
         util.say("%s: no certificate of their own yet; after their first apply, link again for theirs" % ", ".join(later))
 
 
+def link_on_node(fleet, card_path, them):
+    """Another network's link file taken on the control node (POST /api/federation/accept, as Link network on its
+    page), when the network has one and this is not it: the node's data changes, the copy here follows (step 2 of the
+    control node's data as the truth). The name it is linked under there; None: here."""
+    from . import controlsync
+    if os.environ.get("KIWI_CONTROL_HOST") or os.environ.get("KIWI_NO_FORWARD") or not controlsync.remote_of(fleet.dir):
+        return None
+    out = controlsync.link_accept_api(fleet.dir, util.read_text(card_path))
+    controlsync.pull_api(fleet.dir, os.path.basename(fleet.path))
+    return str(out.get("network") or "") or them
+
+
 def cmd_federate(args):
     """Link two networks this computer holds both fleets of: each master's link key, address,
     mesh and DNS into the other's federation.yaml. What each shares stays empty until written.
@@ -8065,12 +8077,20 @@ def cmd_federate(args):
             if them == name:
                 raise KiwiError("%s: the link file is of a network called %s, as this one: one of them renames its folder" % (args.accept, them))
             requests = theirs.pop("requests", None) or {}
-            seen = _seen_as(fleet, entry, them, theirs)
-            them = fedmod.write(fleet.dir, them, dict(theirs, seen_as=seen))
-            _say_seen(them, seen)
-            fedmod.partners(fleet.dir)
-            util.say("%s is a linked network of %s now; nothing is shared yet: share and from in %s, then apply the master"
-                     % (them, name, os.path.join(fleet.dir, fedmod.FILE)))
+            linked = link_on_node(fleet, args.accept, them)
+            if linked:              # the control node linked it; the copy here has it now
+                them = linked
+                seen = (fedmod.partners(fleet.dir).get(them) or {}).get("seen_as")
+                _say_seen(them, seen)
+                util.say("%s is a linked network of %s now, on the control node; nothing is shared yet: kiwi-server access %s %s WHAT"
+                         % (them, name, typed_path(fleet.path), them))
+            else:
+                seen = _seen_as(fleet, entry, them, theirs)
+                them = fedmod.write(fleet.dir, them, dict(theirs, seen_as=seen))
+                _say_seen(them, seen)
+                fedmod.partners(fleet.dir)
+                util.say("%s is a linked network of %s now; nothing is shared yet: share and from in %s, then apply the master"
+                         % (them, name, os.path.join(fleet.dir, fedmod.FILE)))
             if requests and (seen or {}).get("domain"):
                 _sign_requests(fleet, name, them, seen["domain"], requests, os.path.dirname(os.path.abspath(args.accept)))
         out = args.invite or os.path.join(os.path.dirname(os.path.abspath(args.accept)), "%s.card.yaml" % name)

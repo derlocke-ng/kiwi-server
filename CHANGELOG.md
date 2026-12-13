@@ -25,6 +25,9 @@
 - **`sources add/update/remove` on a computer change the module sources on the control node** when the network has
   one (backlog 5, step 2): there they are Module sources (POST /api/modules), which fetches and checks the repository;
   the copy here follows. A folder of this computer (`--path`, `file://`) stays here.
+- **`link --accept` of a link file on a computer links on the control node** when the network has one (backlog 5,
+  step 2): it is Link network there (POST /api/federation/accept); the copy here follows. `--invite`, the certificates
+  a linked network sends back and linking two networks of this computer stay here.
 
 ## 2.357.1 — the fleet file never on the control node's disk
 

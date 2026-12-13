@@ -358,6 +358,20 @@ def sources_api(fleet_dir, body, key=None):
     return str(out.get("said") or "")
 
 
+def link_accept_api(fleet_dir, card, key=None):
+    """Another network's link file taken on the control node as its Link network does (POST /api/federation/accept:
+    {card, again}; taken again when it is linked already, as `link --accept` does): the node's data changes, not a
+    copy (authority.md §1b, step 2). Its row with `network`, the name it is linked under there."""
+    api, _key = api_for(fleet_dir, key, timeout=180)
+    status, out = api.call("POST", "/api/federation/accept", {"card": card, "again": True})
+    if status in (404, 405):
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or link it on its control page "
+                        "(Linked networks)")
+    if status != 200:
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return out
+
+
 def api_for(fleet_dir, key=None, timeout=None):
     """(api logged in as this computer, its key) for the control node this copy belongs to. `timeout`: seconds
     for each call (default 60)."""

@@ -7171,7 +7171,7 @@ def access_on_node(fleet, name, g, was, in_use, partner=False):
         return False
     c = {"reach": list(g.get("reach") or [])}
     if not partner:
-        c.update({k: bool(g.get(k)) for k in accessmod.FLAGS})
+        c.update({k: bool(g.get(k, accessmod.FLAG_DEFAULT[k])) for k in accessmod.FLAGS})   # (a key not written: its default)
         if g.get("exit") or ((was or {}).get("exit") and len(in_use) > 1):
             c["exit"] = g.get("exit") or in_use[0]          # (the first master named: its exit goes)
     controlsync.access_api(fleet.dir, {"who": {name: c}})
@@ -9117,7 +9117,7 @@ def cmd_version(_args):
 
 
 # when a device last shook hands with a master's VPN server: its public key asked, never `wg show dump`
-SEEN_SH = """. /etc/kiwi-server/stack.env 2>/dev/null
+SEEN_SH = """[ -f /etc/kiwi-server/stack.env ] && . /etc/kiwi-server/stack.env
 rt=${STACK_RUNTIME:-podman}
 "$rt" exec "${STACK_PREFIX:-km}-vpn-server" wg show wg0 latest-handshakes 2>/dev/null | awk -v k=%s '$1 == k { print $2 }'
 """

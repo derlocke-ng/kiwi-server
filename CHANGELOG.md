@@ -1,14 +1,12 @@
 # Changelog
 
-## Unreleased
+## 2.346.0 — logins by person, incident reports, updates that survive Docker Hub
 
 - **Updates go on when Docker Hub is away** (the owner, 13 Dec 2026, after crumble-b's update failed on a minute of
   Docker Hub away): every machine, masters too, asks the network's own copy of Docker Hub's core images first
   (`ghcr.io/derlocke-ng/mirror`, copied daily by kiwi-modules), after the LAN's cache where there is one, and Docker
   Hub last. kiwi-stack 0.9.52/0.9.53 vendored: a registry that does not answer is asked again and the update is
   postponed to the next window instead of failing; a registry may have several mirrors.
-
-## Unreleased
 
 - **A company's records kept ten years** (GoBD Rz. 107–111, §147 AO; kiwi-modules 0.167.0): the backup server's
   `keep_yearly` (default 0) and `kiwi-server prune --keep-yearly`; the documents for audits name the years; Compliance's

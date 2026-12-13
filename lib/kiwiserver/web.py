@@ -7490,6 +7490,7 @@ def make_app(control: Control):
             out.append(x)
         net = {"machines": out, "info": info or {}, "locked": locked, "checked": st.get("time") or 0, "polling": control.looking,
                "store": {"kind": "age", "open": not locked}, "here": {}, "emergencies": control.emergencies() or [],
+               "release": control.release_state(),
                "device_count": len(control.devices())}
         up = {m["name"] for m in ms if m["state"] in ("ok", "warn", "bad")}
         net["silent"] = [x for x in control.health().get("services") or [] if not x["ok"] and x["host"] in up]
@@ -7556,7 +7557,9 @@ def make_app(control: Control):
                 ask = {"reboot": power_ask(dict(m, name=host), "restart"), "poweroff": power_ask(dict(m, name=host), "off"),
                        "vps-restart": "Restart %s at its hosting provider? It is switched off and on: what it was doing "
                                       "stops, as with a power cut." % host,
-                       "apply": "Apply %s again? Apps that changed restart for a moment." % host}.get(key)
+                       "apply": "Apply %s again? Apps that changed restart for a moment." % host,
+                       "update": "Update %s? Its OS and apps to the newest; apps restart for a moment, and it reboots "
+                                 "where an update needs it." % host}.get(key)
                 return dict(run(key), confirm=ask) if ask else run(key)
             if verb == "boot-key-accept":   # boot-key-accept:SHA256:…:MACHINE, asked first
                 fp = rest.rsplit(":", 1)[0]

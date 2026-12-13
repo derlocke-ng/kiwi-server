@@ -111,6 +111,9 @@ BASE_GROUPS = [
              help="Mon Tue … Sun, space separated; empty = any day. Updates install continuously, this is when a reboot may happen"),
         dict(path=("updates", "time"), type="string", label="Maintenance window start", default="03:30", help="HH:MM local time"),
         dict(path=("updates", "length_minutes"), type="int", label="Maintenance window length (minutes)", default=90, help="How long after its start a reboot may still begin"),
+        dict(path=("updates", "release"), type="bool", label="New kiwi-server releases by themselves", default=False, scope="defaults",
+             help="On: when a new release is out, the control node updates itself and the network in its maintenance window. "
+                  "Off: Home says it is out, and Update network brings it"),
         dict(path=("watchdog",), type="bool", label="Hardware watchdog", default=True,
              help="On: a machine that hangs is reset by its hardware watchdog after a minute, one that hangs in a "
                   "restart after ten. Nothing is set where the machine has none"),

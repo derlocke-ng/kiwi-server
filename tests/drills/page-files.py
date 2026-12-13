@@ -27,6 +27,12 @@ import madeup
 what = sys.argv[1] if len(sys.argv) > 1 else ""
 if what == "access" and "--porcelain" in sys.argv:
     print(json.dumps(madeup.access(json.loads(%(listed)r))))
+elif what in ("roles", "targets") and "--porcelain" in sys.argv:
+    # what the program itself knows (roles, modules, their settings): the real CLI's answer, no network, no fleet,
+    # so Add machine shows its presets and apps (a preview without them showed an empty Preset, 12 Dec 2026)
+    sys.path.insert(0, %(lib)r)
+    from kiwiserver import cli
+    sys.exit(cli.main(sys.argv[1:]))
 elif what == "vps" and sys.argv[2:3] == ["snapshots"]:      # a rented machine's server snapshots, made up
     print(json.dumps([{"name": "kiwi-20261206-0300", "creationTime": "2026-12-06T03:00:12Z", "online": True, "description": "before the update"},
                       {"name": "kiwi-20261213-1400", "creationTime": "2026-12-13T14:00:40Z", "online": True, "description": ""}]))
@@ -43,7 +49,8 @@ def main():
     listed, status = madeup.answers()
     stand_in = os.path.join(case.tmp, "stand-in.py")
     with open(stand_in, "w") as fh:
-        fh.write(STAND_IN % {"here": HERE, "listed": json.dumps(listed), "status": json.dumps(status)})
+        fh.write(STAND_IN % {"here": HERE, "listed": json.dumps(listed), "status": json.dumps(status),
+                             "lib": os.path.join(HERE, "..", "..", "lib")})
     case.c.kiwi = [sys.executable, stand_in]
     case.ask("/login", {"password": case.PW})
     case.c.refresh_status()

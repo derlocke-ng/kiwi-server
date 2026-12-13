@@ -12680,6 +12680,93 @@ class TestEraseCommand(Base):
             self.assertNotEqual(self.run_cli("accounts", f.path, "where", "Dora!")[0], 0)
 
 
+class TestExportCommand(Base):
+    """`kiwi-server accounts FLEET export NAME --out FILE`: their account and sign-up request as one AES-256 zip
+    (export.py), the password printed once; on the control node into control/exports/, the password on stdin and
+    never printed, and the audit lines that name them. The machines are stand-ins; the person is made up."""
+
+    def setUp(self):
+        super().setUp()
+        net = {"dhcp": False, "gateway": "192.168.1.1", "address": "192.168.1.30/24"}
+        self.f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "lychee": {"role": "node", "network": net, "node": {"modules": ["reverse-proxy", "accounts", "control", "cloud"],
+                                                                "vpn": False, "cloud": {"admin_password": "a"}}}}})
+        self.sent = []
+
+    def machine(self, tgt, script, *a, **kw):
+        """remote.run: the accounts machine's answers."""
+        self.sent.append(script)
+        if "KIWI-LIST" in script:
+            return b'KIWI-LIST [{"name": ["dora"], "memberof": ["admins@id.lychee.kiwi"]}]\nKIWI-END\n'
+        return b'KIWI-REQUESTS [{"name": "dora", "why": "made-up words", "state": "accepted"}]\n'
+
+    def run_cli(self, *args, stdin=""):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(remote, "run", self.machine), mock.patch.object(remote, "reach", lambda h, o=None: "core@" + h.name), \
+                mock.patch.object(sys, "stdin", io.StringIO(stdin)), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(["accounts", self.f.path, "export"] + list(args))
+        return rc or 0, out.getvalue(), err.getvalue()
+
+    def test_what_it_refuses(self):
+        from kiwiserver import export as exportmod
+        with mock.patch.object(exportmod, "pyzipper_module", lambda: None), mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": ""}):
+            for args, said in ((["dora"], "where the file goes"), (["Dora!", "--out", "x.zip"], "lowercase"),
+                               (["dora", "--out", os.path.join(self.tmp, "no", "x.zip")], "there is no folder"),
+                               (["dora", "--out", self.f.path], "is there already"),
+                               (["dora", "--out", os.path.join(self.tmp, "x.zip"), "--password-stdin"], "not a password")):
+                rc, out, err = self.run_cli(*args, stdin="hunter2\n")
+                self.assertNotEqual(rc, 0, args)
+                self.assertIn(said, err, args)
+            with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "lychee"}):
+                rc, out, err = self.run_cli("dora", "--out", os.path.join(self.tmp, "x.zip"), "--password-stdin",
+                                            stdin=exportmod.password() + "\n")
+                self.assertIn("on the control node the file goes into %s" % os.path.join(self.tmp, "control", "exports"), err)
+        self.assertEqual(self.sent, [])                                     # no machine was asked
+
+    @unittest.skipUnless(__import__("importlib").util.find_spec("pyzipper"), "pyzipper is not here")
+    def test_on_a_computer_the_password_is_printed_once(self):
+        import pyzipper
+        out = os.path.join(self.tmp, "dora.zip")
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": ""}):
+            rc, said, err = self.run_cli("dora", "--out", out)
+        self.assertEqual(rc, 0, err)
+        done = json.loads(said.strip().splitlines()[-1])
+        pw = done.pop("password")
+        self.assertRegex(pw, r"^([a-km-np-x2-9]{4}-){4}[a-km-np-x2-9]{4}$")
+        self.assertEqual(said.count(pw), 1)
+        self.assertEqual(done, {"export": "dora", "exported": ["accounts@lychee", "signup@lychee"], "empty": [], "failed": [],
+                                "left": ["audit@lychee"], "file": out})          # the audit log is on the control node
+        self.assertEqual(len(self.sent), 2)
+        with pyzipper.AESZipFile(out) as z:
+            z.setpassword(pw.encode())
+            self.assertIn("audit@lychee (Audit log of the control node): it is on the control node lychee",
+                          z.read(z.namelist()[0]).decode())
+            self.assertEqual(json.loads(z.read([n for n in z.namelist() if n.endswith("requests.json")][0]))[0]["why"],
+                             "made-up words")
+
+    @unittest.skipUnless(__import__("importlib").util.find_spec("pyzipper"), "pyzipper is not here")
+    def test_on_the_control_node_the_password_comes_on_stdin_and_is_never_printed(self):
+        import pyzipper
+        from kiwiserver import export as exportmod
+        write(os.path.join(self.tmp, "control", "audit.jsonl"),
+              json.dumps({"time": "2026-12-13T10:00:00+0000", "user": "admin", "what": "accounts: create", "name": "dora"}) + "\n" +
+              json.dumps({"time": "2026-12-13T10:05:00+0000", "user": "admin", "what": "login", "address": "10.0.0.2"}) + "\n")
+        pw, exports = exportmod.password(), os.path.join(self.tmp, "control", "exports")
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "lychee"}):
+            rc, said, err = self.run_cli("dora", "--password-stdin", "--out", os.path.join(exports, "20261213-100000-abcdef.zip"),
+                                         stdin=pw + "\n")
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn(pw, said + err)
+        done = json.loads(said.strip().splitlines()[-1])
+        self.assertEqual((done["exported"], "password" in done), (["accounts@lychee", "signup@lychee", "audit@lychee"], False))
+        self.assertEqual(os.listdir(exports), ["20261213-100000-abcdef.zip"])
+        self.assertEqual(stat.S_IMODE(os.stat(exports).st_mode), 0o700)
+        with pyzipper.AESZipFile(os.path.join(exports, "20261213-100000-abcdef.zip")) as z:
+            z.setpassword(pw.encode())
+            lines = z.read([n for n in z.namelist() if n.endswith("audit.jsonl")][0]).decode().splitlines()
+        self.assertEqual([json.loads(x)["what"] for x in lines], ["accounts: create"])
+
+
 class TestMasterRoutes(Base):
     def test_a_master_that_keeps_data_is_told_where_it_could_run(self):
         """The master routes, the nodes keep the data: a data service on the master is allowed, and said."""
@@ -15771,6 +15858,49 @@ class TestControl(StoreBase):
         self.assertEqual(c._accounts_kept, {})                          # the Accounts page asks anew
         from kiwiserver import timeline
         self.assertEqual(timeline._logged(start)["what"], "Erased a person everywhere · dora")
+
+    def test_an_export_is_a_job_its_password_goes_on_its_input_and_the_audit_log_names_the_account_only(self):
+        self.init()
+        c = self.control()
+        argv = c.argv("export", at="dora", module="accounts@lychee,signup@lychee", job="20261213-100000-abcdef")
+        self.assertEqual(argv[-9:], ["accounts", c.fleet_path, "export", "dora", "--password-stdin", "--out",
+                                     os.path.join(c.dir, "exports", "20261213-100000-abcdef.zip"),
+                                     "--only", "accounts@lychee,signup@lychee"])
+        self.assertEqual(c.argv("export", at="dora", job="j")[-2:], ["--out", os.path.join(c.dir, "exports", "j.zip")])   # all
+        for at, module in (("Dora", ""), ("dora;id", ""), ("", ""), ("dora", "cloud"), ("dora", "accounts@lychee,x y@z")):
+            with self.assertRaises(KiwiError):
+                c.argv("export", at=at, module=module)
+        # the job: what it got on its input, and its last words as `accounts export` says them
+        said = {"export": "dora", "exported": ["accounts@lychee", "signup@lychee"], "empty": [], "failed": [], "left": [],
+                "file": "/fleet/control/exports/x.zip"}
+        got = os.path.join(self.tmp, "stdin-was-a-password")
+        c.kiwi = [sys.executable, "-c", "import re, sys; from kiwiserver import export as e; "
+                  "open(%r, 'w').write(str(bool(e.PASSWORD.match(sys.stdin.readline().strip())))); "
+                  "print('Accounts (Kanidm) on lychee: their account, 1 group'); print(%r)" % (got, json.dumps(said))]
+        with mock.patch.dict(os.environ, {"PYTHONPATH": os.path.join(ROOT, "lib")}):
+            answer = c.export_person("dora", ["accounts@lychee", "signup@lychee"], user="account:ada")
+            self.assertRegex(answer["password"], r"^([a-km-np-x2-9]{4}-){4}[a-km-np-x2-9]{4}$")
+            for _ in range(200):
+                if c.job(answer["job"])["state"] not in ("waiting", "running"):
+                    break
+                time.sleep(0.05)
+        self.assertEqual(c.job(answer["job"])["state"], "ok")
+        self.assertEqual(util.read_text(got), "True")                   # the password came on its input
+        lines = [e for e in c.audit_tail(5) if e.get("job") == answer["job"]]
+        start, end = lines[1], lines[0]
+        self.assertEqual((start["user"], start["what"], start["name"], start["chosen"]),
+                         ("account:ada", "export", "dora", ["accounts@lychee", "signup@lychee"]))
+        self.assertEqual((end["result"], end["name"], end["exported"], end["failed"]),
+                         ("ok", "dora", ["accounts@lychee", "signup@lychee"], []))
+        self.assertNotIn("x.zip", json.dumps(lines))                     # never the file's name
+        self.assertNotIn("1 group", json.dumps(lines))                   # nor what was taken
+        for d in (c.dir, c.run, self.f.dir):                             # the password: on no disk, in no log
+            for root, _dirs, files in os.walk(d):
+                for n in files:
+                    with open(os.path.join(root, n), "rb") as fh:
+                        self.assertNotIn(answer["password"].encode(), fh.read(), os.path.join(root, n))
+        from kiwiserver import timeline
+        self.assertEqual(timeline._logged(start)["what"], "Exported a person's data · dora")
 
     def test_jobs(self):
         self.init()

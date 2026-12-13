@@ -1,0 +1,345 @@
+"""A person's data as one encrypted file (export.py): the password, the parts found for a made-up
+person on stand-in machines (test_erase's stand-ins for the container tool and accounts.sh, the
+scripts run for real with `sh`), the README, and the AES-256 zip itself. The zip's tests need
+pyzipper: the control image has it from this change on, and until that image is published they
+skip there; everything before the zip runs without it."""
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import types
+import unittest
+import zipfile
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "lib"))
+sys.path.insert(0, HERE)
+from kiwiserver import export as exportmod          # noqa: E402
+from kiwiserver.util import KiwiError               # noqa: E402
+from test_erase import ACCOUNTS_SH, FAKE_RT         # noqa: E402
+
+try:
+    import pyzipper
+except ImportError:
+    pyzipper = None
+
+WHEN = 1797250800.0         # 2026-12-14 12:20 UTC
+WORDS = "made-up words of a made-up person"
+
+
+class ExportBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kiwi-export-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.state = os.path.join(self.tmp, "machine")
+        os.makedirs(os.path.join(self.state, "bin"))
+        self.rt, self.sh = os.path.join(self.state, "rt"), os.path.join(self.state, "accounts.sh")
+        for path, text in ((self.rt, FAKE_RT), (self.sh, ACCOUNTS_SH)):
+            with open(path, "w") as fh:
+                fh.write(text.replace("@PY@", sys.executable))
+            os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+        self.parts = {"running": ["kn-signup"], "cloud": {}, "paperless": {}, "immich": {}, "git": {}, "xmpp": {}}
+        self.people = [{"name": ["dora"], "displayname": ["Dora"], "mail": ["dora@id.lychee.kiwi"],
+                        "memberof": ["admins@id.lychee.kiwi", "idm_all_persons@id.lychee.kiwi", "admins@id.lychee.kiwi"]},
+                       {"name": ["emil"], "displayname": ["Emil"], "memberof": ["games@id.lychee.kiwi"]}]
+        self.signup = {"kn-signup": [
+            {"digest": "d" * 64, "hint": "q7k2", "name": "dora", "why": WORDS, "at": WHEN - 86400, "state": "accepted",
+             "link": "https://id.lychee.kiwi/ui/reset?token=SECRETTOKEN", "link_until": WHEN, "page": "", "answered": WHEN - 3600},
+            {"digest": "e" * 64, "hint": "x9m3", "name": "emil", "why": "someone else entirely", "at": WHEN, "state": "waiting",
+             "link": "", "link_until": 0, "page": ""}]}
+        self.audit = os.path.join(self.tmp, "control", "audit.jsonl")
+        os.makedirs(os.path.dirname(self.audit))
+        lines = [{"time": "2026-12-01T10:00:00+0000", "user": "admin", "what": "login", "address": "10.0.0.2"},
+                 {"time": "2026-12-01T10:01:00+0000", "user": "admin", "what": "accounts: create", "name": "dora"},
+                 {"time": "2026-12-01T10:02:00+0000", "user": "admin", "what": "accounts: member", "name": "admins dora on"},
+                 {"time": "2026-12-02T08:00:00+0000", "user": "account:dora", "what": "login", "address": "10.0.0.7"},
+                 {"time": "2026-12-02T09:00:00+0000", "user": "admin", "what": "accounts: create", "name": "dorabelle"},
+                 {"time": "2026-12-02T09:01:00+0000", "user": "account:emil", "what": "login", "address": "10.0.0.9"},
+                 {"time": "2026-12-03T09:00:00+0000", "user": "admin", "what": "erase", "name": "emil", "chosen": []}]
+        with open(self.audit, "w") as fh:
+            for n, line in enumerate(lines):
+                fh.write(json.dumps(dict(line, prev="%064x" % n, mac="%064x" % (n + 100))) + "\n")
+            fh.write('{"time": "2026-12-04T00:00:00+0000", "user": "acc')          # cut off by a power cut
+        self.scripts = []
+        self.save()
+
+    def save(self):
+        for name, data in (("parts.json", self.parts), ("people.json", self.people)):
+            with open(os.path.join(self.state, name), "w") as fh:
+                json.dump(data, fh)
+        for c, reqs in self.signup.items():
+            with open(os.path.join(self.state, c + "-signup.json"), "w") as fh:
+                json.dump({"invites": [], "requests": reqs, "asked": {}}, fh)
+
+    def run_here(self, tgt, script, data=None, timeout=None):
+        """remote.run, but here: the script as the machine would run it, accounts.sh where the stand-in is."""
+        self.scripts.append((tgt, script))
+        script = script.replace("/home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh", self.sh)
+        r = subprocess.run(["sh", "-c", script], input=data, capture_output=True, env=dict(os.environ, FAKE_STATE=self.state))
+        if r.returncode:
+            raise KiwiError("%s: %s" % (tgt, (r.stderr.decode().strip().splitlines() or ["failed"])[-1]))
+        return r.stdout
+
+    def machines(self):
+        def host(name, modules):
+            return types.SimpleNamespace(name=name, hostname="%s.kiwi" % name, modules=modules,
+                                         module_settings={"accounts": {}}, role_settings={"runtime": self.rt})
+        from kiwiserver import erase as erasemod
+        acc = host("lychee", ["accounts", "cloud", "immich", "xmpp"])
+        ms = [erasemod.machine(h, "kn", acc) for h in (acc, host("quince", ["backup-server", "paperless"]))]
+        return ms, ms[0]
+
+    def collect(self, name="dora", audit=True, **kw):
+        ms, acc = self.machines()
+        said = kw.pop("said", [])
+        return exportmod.collect(ms, acc, name, audit=("kiwi2", self.audit if audit else None), run=self.run_here,
+                                 reach=lambda h, o=None: "core@" + h.name, say=said.append, **kw)
+
+    def machine_files(self):
+        """Every file of the stand-in machine but the stand-in's own call log."""
+        return sorted(os.path.relpath(os.path.join(d, f), self.state) for d, _s, fs in os.walk(self.state) for f in fs
+                      if f != "calls.log")
+
+
+class TestPassword(unittest.TestCase):
+    def test_five_groups_of_four_that_every_keyboard_types_alike(self):
+        seen = {exportmod.password() for _ in range(300)}
+        self.assertEqual(len(seen), 300)                    # never twice
+        for pw in seen:
+            self.assertRegex(pw, exportmod.PASSWORD)
+            self.assertEqual([len(g) for g in pw.split("-")], [4] * 5)
+        used = set("".join(seen).replace("-", ""))
+        self.assertLessEqual(used, set(exportmod.ALPHABET))
+        self.assertGreater(len(used), 20)                   # the whole alphabet comes up
+        for c in "0O1lIiYyZzo":                             # mistaken for another, or swapped on German keyboards
+            self.assertNotIn(c, exportmod.ALPHABET)
+        self.assertTrue(exportmod.ALPHABET.isalnum() and exportmod.ALPHABET == exportmod.ALPHABET.lower())
+        self.assertGreater(20 * __import__("math").log2(len(exportmod.ALPHABET)), 96)       # bits
+
+    def test_it_is_made_with_secrets(self):
+        with mock.patch.object(exportmod.secrets, "choice", side_effect=lambda s: s[0]) as choice:
+            self.assertEqual(exportmod.password(), "aaaa-aaaa-aaaa-aaaa-aaaa")
+        self.assertEqual(choice.call_count, 20)
+        for bad in ("aaaa-aaaa-aaaa-aaaa", "aaaa-aaaa-aaaa-aaaa-aaa0", "AAAA-aaaa-aaaa-aaaa-aaaa", "aaaa aaaa aaaa aaaa aaaa",
+                    "aaaa-aaaa-aaaa-aaaa-aaaa\n"):
+            self.assertIsNone(exportmod.PASSWORD.match(bad), bad)
+
+
+class TestCollect(ExportBase):
+    def test_the_parts_found_for_a_person(self):
+        said = []
+        got = self.collect(said=said)
+        rows = {p["key"]: p for p in got["parts"]}
+        self.assertEqual(list(rows), ["accounts@lychee", "signup@lychee", "audit@kiwi2"])
+        self.assertTrue(all(p["found"] and not p["error"] and not p["left"] for p in got["parts"]))
+        files = {k: dict(p["files"]) for k, p in rows.items()}
+        self.assertEqual(json.loads(files["accounts@lychee"]["account.json"]), self.people[0])      # theirs, nobody else's
+        self.assertEqual(json.loads(files["accounts@lychee"]["groups.json"]),
+                         ["admins@id.lychee.kiwi", "idm_all_persons@id.lychee.kiwi"])
+        asked = json.loads(files["signup@lychee"]["requests.json"])
+        self.assertEqual(asked, [{"name": "dora", "why": WORDS, "state": "accepted", "at": "2026-12-13 12:20 UTC",
+                                  "answered": "2026-12-14 11:20 UTC"}])
+        # the link that sets their password and the digest of their code stay on the page
+        self.assertNotIn("SECRETTOKEN", files["signup@lychee"]["requests.json"].decode())
+        self.assertNotIn("d" * 64, files["signup@lychee"]["requests.json"].decode())
+        lines = [json.loads(x) for x in files["audit@kiwi2"]["audit.jsonl"].decode().splitlines()]
+        self.assertEqual([(x["user"], x["what"], x.get("name")) for x in lines],
+                         [("admin", "accounts: create", "dora"), ("admin", "accounts: member", "admins dora on"),
+                          ("account:dora", "login", None)])
+        self.assertFalse([x for x in lines if "prev" in x or "mac" in x])          # the chain is the log's, not theirs
+        self.assertEqual(got["later"], [{"part": "cloud", "label": "Files (Nextcloud)", "machine": "lychee"},
+                                        {"part": "immich", "label": "Photos (Immich)", "machine": "lychee"},
+                                        {"part": "xmpp", "label": "XMPP (ejabberd)", "machine": "lychee"},
+                                        {"part": "paperless", "label": "Documents (Paperless)", "machine": "quince"}])
+        self.assertEqual([t for t, _s in self.scripts], ["core@lychee", "core@lychee"])       # one look per part
+        self.assertIn("Accounts (Kanidm) on lychee: their account, 2 groups", said)
+        self.assertIn("Sign-up page on lychee: 1 request", said)
+        self.assertIn("Audit log of the control node on kiwi2: 3 lines", said)
+        self.assertNotIn(WORDS, " ".join(said))                                     # what they keep is not said
+
+    def test_kanidms_entries_with_their_attributes_apart(self):
+        self.people = [{"attrs": p} for p in self.people]
+        self.save()
+        got = {p["key"]: p for p in self.collect()["parts"]}["accounts@lychee"]
+        self.assertEqual(json.loads(dict(got["files"])["account.json"])["displayname"], ["Dora"])
+
+    def test_someone_the_parts_do_not_know(self):
+        got = self.collect(name="zora")
+        self.assertEqual([(p["key"], p["found"], p["files"], p["error"]) for p in got["parts"]],
+                         [("accounts@lychee", False, [], ""), ("signup@lychee", False, [], ""), ("audit@kiwi2", False, [], "")])
+        with mock.patch.object(exportmod, "pyzipper_module", lambda: None):
+            out = os.path.join(self.tmp, "zora.zip")
+            ms, acc = self.machines()
+            with self.assertRaisesRegex(KiwiError, "nothing here keeps anything of zora: no file was made"):
+                exportmod.export(ms, acc, "zora", out, exportmod.password(), audit=("kiwi2", self.audit),
+                                 run=self.run_here, reach=lambda h, o=None: h.name, say=lambda s: None)
+            self.assertFalse(os.path.exists(out))
+
+    def test_a_part_that_fails_is_said_and_the_rest_taken(self):
+        self.parts["running"], self.parts["stopped"] = [], ["kn-signup"]
+        self.save()
+        said = []
+        rows = {p["key"]: p for p in self.collect(said=said)["parts"]}
+        self.assertEqual(rows["signup@lychee"]["error"], "Sign-up page does not run there")
+        self.assertTrue(rows["accounts@lychee"]["found"])
+        self.assertIn("Sign-up page on lychee: not taken: Sign-up page does not run there", said)
+        # no sign-up page at all: nothing there, not a failure
+        self.parts["stopped"] = []
+        self.save()
+        rows = {p["key"]: p for p in self.collect()["parts"]}
+        self.assertEqual((rows["signup@lychee"]["found"], rows["signup@lychee"]["error"]), (False, ""))
+        # the accounts app answers with nobody: not known, so a failure, never "no account"
+        self.people = []
+        self.save()
+        rows = {p["key"]: p for p in self.collect()["parts"]}
+        self.assertIn("listed nobody", rows["accounts@lychee"]["error"])
+
+    def test_only_the_parts_chosen_are_asked(self):
+        got = self.collect(only=["signup@lychee"])
+        rows = {p["key"]: p for p in got["parts"]}
+        self.assertEqual((rows["accounts@lychee"]["left"], rows["audit@kiwi2"]["left"]), ("not chosen", "not chosen"))
+        self.assertEqual(len(self.scripts), 1)
+        self.assertIn("' show || exit 1", self.scripts[0][1])
+        for only, why in ((["cloud@lychee"], "none of what this export takes"), (["cloud"], "not an app on a machine")):
+            with self.assertRaisesRegex(KiwiError, why):
+                self.collect(only=only)
+        with self.assertRaisesRegex(KiwiError, "lowercase"):
+            self.collect(name="Dora;id")
+
+    def test_away_from_the_control_node_its_audit_log_is_said_not_taken(self):
+        said = []
+        got = self.collect(audit=False, said=said)
+        audit = {p["key"]: p for p in got["parts"]}["audit@kiwi2"]
+        self.assertEqual((audit["files"], audit["left"]),
+                         ([], "it is on the control node kiwi2; this file was made on another computer"))
+        self.assertIn("Audit log of the control node on kiwi2: not here, it is on the control node", said)
+        self.assertIn("- audit@kiwi2 (Audit log of the control node): it is on the control node kiwi2; this file was made "
+                      "on another computer.", exportmod.readme(got, WHEN))
+
+    def test_the_scripts_write_nothing_on_the_machine(self):
+        before = self.machine_files()
+        self.collect()
+        self.assertEqual(self.machine_files(), before)
+        for _t, script in self.scripts:
+            script = script.replace(self.rt, "podman")
+            self.assertNotIn("mktemp", script)
+            self.assertNotIn(">", re.sub(r"[12]?>(/dev/null|&[12])", "", script))      # no output into a file
+            self.assertNotIn("/tmp", script)
+
+    def test_the_readme_says_what_is_in_it_what_is_not_and_how_to_open_it(self):
+        self.parts["running"], self.parts["stopped"] = [], ["kn-signup"]
+        self.save()
+        text = exportmod.readme(self.collect(), WHEN)
+        self.assertTrue(text.startswith("The data of the account dora, taken 2026-12-14 12:20 UTC (kiwi-server "))
+        self.assertIn("- accounts@lychee: Accounts (Kanidm): their account (account.json) and its groups (groups.json)\n", text)
+        self.assertIn("- audit@kiwi2: Audit log of the control node: each line that names them (audit.jsonl)\n", text)
+        self.assertIn("- signup@lychee (Sign-up page): not taken: Sign-up page does not run there.\n", text)
+        self.assertIn("- Passwords and passkeys: the accounts app keeps them so that nobody can read them", text)
+        self.assertIn("- Files (Nextcloud), Photos (Immich), XMPP (ejabberd) on lychee: this export does not take them yet.\n", text)
+        self.assertIn("- Documents (Paperless) on quince: this export does not take them yet.\n", text)
+        self.assertIn("7-Zip, WinRAR, Keka and The Unarchiver", text)
+        self.assertIn("The tools built into Windows and macOS cannot.", text)
+        self.assertLess(len(text.splitlines()), 20)
+        self.assertEqual(exportmod.folder("dora", WHEN), "dora-2026-12-14")
+
+    def test_without_pyzipper_it_says_so_before_any_machine_is_asked(self):
+        ms, acc = self.machines()
+        with mock.patch.dict(sys.modules, {"pyzipper": None}):
+            for env, said in (({"KIWI_CONTROL_HOST": "kiwi2"}, "this kiwi-server lacks pyzipper: update the control node's image"),
+                              ({}, "this kiwi-server lacks pyzipper, which makes the encrypted file")):
+                with mock.patch.dict(os.environ, env):
+                    if not env:
+                        os.environ.pop("KIWI_CONTROL_HOST", None)
+                    with self.assertRaisesRegex(KiwiError, said):
+                        exportmod.export(ms, acc, "dora", os.path.join(self.tmp, "x.zip"), exportmod.password(),
+                                         run=self.run_here, reach=lambda h, o=None: h.name)
+        self.assertEqual(self.scripts, [])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "x.zip")))
+
+
+@unittest.skipUnless(pyzipper, "pyzipper is not here (the control image has it from the release after 2.357.1 on)")
+class TestArchive(ExportBase):
+    def export(self, out, pw, **kw):
+        ms, acc = self.machines()
+        return exportmod.export(ms, acc, "dora", out, pw, audit=("kiwi2", self.audit), run=self.run_here,
+                                reach=lambda h, o=None: h.name, say=lambda s: None, when=WHEN, **kw)
+
+    def test_one_aes_256_zip_and_nothing_else_on_the_disk(self):
+        pw = exportmod.password()
+        outdir, scratch = os.path.join(self.tmp, "out"), os.path.join(self.tmp, "scratch")
+        os.makedirs(outdir)
+        os.makedirs(scratch)
+        out = os.path.join(outdir, "dora.zip")
+        machine = self.machine_files()
+        with mock.patch.dict(os.environ, {"TMPDIR": scratch}), mock.patch.object(tempfile, "tempdir", None):
+            done = self.export(out, pw)
+        self.assertEqual(done, {"export": "dora", "exported": ["accounts@lychee", "signup@lychee", "audit@kiwi2"],
+                                "empty": [], "failed": [], "left": [], "file": out})
+        self.assertEqual(os.listdir(outdir), ["dora.zip"])                     # the zip alone: no half-written one beside it
+        self.assertEqual(os.listdir(scratch), [])                              # nothing in the temporary folder
+        self.assertEqual(self.machine_files(), machine)                        # nothing on the machine
+        self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
+        top = "dora-2026-12-14/"
+        names = ["README.txt", "accounts@lychee/account.json", "accounts@lychee/groups.json", "signup@lychee/requests.json",
+                 "audit@kiwi2/audit.jsonl"]
+        with zipfile.ZipFile(out) as z:                                        # the standard library sees how it is made
+            infos = z.infolist()
+            self.assertEqual([i.filename for i in infos], [top + n for n in names])
+            for i in infos:
+                self.assertTrue(i.flag_bits & 0x1, i.filename)                 # encrypted
+                self.assertEqual(i.compress_type, 99)                          # WinZip AES
+                at = i.extra.find(b"\x01\x99")
+                self.assertGreaterEqual(at, 0)
+                self.assertEqual(i.extra[at + 8], 3, i.filename)               # strength 3: AES-256
+                self.assertEqual(i.date_time, (2026, 12, 14, 12, 20, 0))
+            with self.assertRaises((RuntimeError, NotImplementedError)):
+                z.read(infos[0])                                               # not without the password
+        with open(out, "rb") as fh:
+            raw = fh.read()
+        for plain in (WORDS, "Dora", "10.0.0.7", "idm_all_persons", pw):
+            self.assertNotIn(plain.encode(), raw)                              # their data and the password: not readable
+        with pyzipper.AESZipFile(out) as z:
+            z.setpassword(pw.encode())
+            self.assertIn("The data of the account dora", z.read(top + "README.txt").decode())
+            self.assertEqual(json.loads(z.read(top + "accounts@lychee/account.json")), self.people[0])
+            self.assertIn(WORDS, z.read(top + "signup@lychee/requests.json").decode())
+        with pyzipper.AESZipFile(out) as z:
+            z.setpassword(exportmod.password().encode())
+            with self.assertRaises(RuntimeError):
+                z.read(top + "README.txt")
+
+    def test_a_file_there_is_never_replaced(self):
+        out = os.path.join(self.tmp, "dora.zip")
+        with open(out, "w") as fh:
+            fh.write("mine")
+        with self.assertRaisesRegex(KiwiError, "is there already"):
+            self.export(out, exportmod.password())
+        with open(out) as fh:
+            self.assertEqual(fh.read(), "mine")
+        with self.assertRaisesRegex(KiwiError, "not a password"):
+            self.export(os.path.join(self.tmp, "other.zip"), "hunter2")
+        self.assertEqual(sorted(os.listdir(self.tmp)), ["control", "dora.zip", "machine"])
+
+    def test_a_part_that_failed_is_named_in_the_file(self):
+        self.parts["running"], self.parts["stopped"] = [], ["kn-signup"]
+        self.save()
+        out, pw = os.path.join(self.tmp, "dora.zip"), exportmod.password()
+        done = self.export(out, pw, only=["accounts@lychee", "signup@lychee"])
+        self.assertEqual((done["exported"], done["failed"], done["left"]), (["accounts@lychee"], ["signup@lychee"], ["audit@kiwi2"]))
+        with pyzipper.AESZipFile(out) as z:
+            z.setpassword(pw.encode())
+            self.assertEqual(z.namelist(), ["dora-2026-12-14/README.txt", "dora-2026-12-14/accounts@lychee/account.json",
+                                            "dora-2026-12-14/accounts@lychee/groups.json"])
+            text = z.read("dora-2026-12-14/README.txt").decode()
+        self.assertIn("- signup@lychee (Sign-up page): not taken: Sign-up page does not run there.", text)
+        self.assertIn("- audit@kiwi2 (Audit log of the control node): not chosen.", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3,11 +3,17 @@
 # Built for amd64 and arm64 by .github/workflows/control-image.yml.
 FROM registry.fedoraproject.org/fedora:44
 
+# pyzipper (a person's data as an AES-256 zip, export.py) is not in Fedora: from PyPI, pinned by its hash, without
+# its dependency, which Fedora has (pycryptodomex). pip only for that, and gone again
 RUN dnf -y install --setopt=install_weak_deps=False \
         python3 python3-pyyaml python3-jinja2 python3-fastapi python3-uvicorn python3-python-multipart python3-pillow \
+        python3-pycryptodomex python3-pip \
         openssh-clients age openssl curl qrencode clevis jose git-core \
         butane coreos-installer xorriso cpio gzip xz e2fsprogs util-linux nss-tools \
-    && dnf clean all
+    && printf 'pyzipper==0.4.0 --hash=sha256:aa7b8a0fe741d67aac36ead85f6e735af107b72f84e0775f2ed565fc0d3a2f02\n' > /tmp/pins.txt \
+    && python3 -m pip install --no-cache-dir --no-deps --require-hashes --root-user-action=ignore -r /tmp/pins.txt \
+    && python3 -c "import pyzipper; pyzipper.AESZipFile" \
+    && rm /tmp/pins.txt && dnf -y remove python3-pip && dnf clean all
 
 COPY bin /opt/kiwi-server/bin
 COPY lib /opt/kiwi-server/lib

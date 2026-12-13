@@ -39,15 +39,22 @@ WHY = {"retention": "retention duty", "own": "a user of its own with the same na
        "orgs": "owns organisations alone: hand them over in Forgejo, or tick it to purge them too"}
 
 # the sign-up pages (kiwi-server signup) keep each request with its name and the person's words:
-# found, and with "forget" taken out. The page reads its file at every step, so it keeps no old copy
+# found, and with "forget" taken out. The page reads its file at every step, so it keeps no old copy.
+# "show": the requests as JSON for their data (export.py), without the link that sets their password
+# and the digest of their code
 SIGNUP_PY = r'''
-import json, os, sys
+import json, os, sys, time
 p, name = "/state/signup.json", os.environ["KIWI_NAME"]
 try:
     st = json.load(open(p))
 except (OSError, ValueError):
     st = {}
 mine = [r for r in st.get("requests") or [] if r.get("name") == name]
+if sys.argv[1:] == ["show"]:
+    shown = [dict({k: r[k] for k in ("name", "why", "state", "page") if r.get(k) not in (None, "")},
+                  **{k: time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(r[k])) for k in ("at", "answered")
+                     if isinstance(r.get(k), (int, float)) and r[k]}) for r in mine]
+    print("KIWI-REQUESTS " + json.dumps(shown))
 if mine and sys.argv[1:] == ["forget"]:
     st["requests"] = [r for r in st["requests"] if r.get("name") != name]
     tmp = p + ".new"

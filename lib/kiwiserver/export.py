@@ -1,0 +1,284 @@
+"""A person's data from the parts that keep it, as one encrypted file (GDPR Art. 15 and 20;
+docs/design/compliance.md, backlog 40). It mirrors erase.py: each part on its machine is asked by
+a script of its own, which writes what the part keeps of the account's name to its output and
+nothing to the machine's disk. Here, in memory, the answers become one zip encrypted with AES-256
+(WinZip AES, pyzipper):
+
+    <name>-<date>/README.txt
+    <name>-<date>/<part>@<machine>/<file>
+
+The zip encrypts what is in its files, not their names. The password is five groups of four
+characters that are on the same keys on German and US keyboards, made with `secrets`, given once
+to whoever asked for the file and kept nowhere.
+
+Step 1 takes the account (Kanidm) with its groups, the sign-up page's request, and the control
+node's audit lines that name them. The apps' own data (Nextcloud, Immich, ...) come in the next
+steps; until then the README names them as not in it."""
+import contextlib
+import json
+import os
+import re
+import secrets
+import shlex
+import time
+
+from . import VERSION, erase as erasemod, remote, util
+from .util import KiwiError
+
+# lowercase letters and digits on the same key on German and US keyboards, none taken for
+# another: no y and z (swapped there), no 0/o, no 1/l/i
+ALPHABET = "abcdefghjkmnpqrstuvwx23456789"
+GROUPS, GROUP = 5, 4
+PASSWORD = re.compile(r"^[%s]{%d}(-[%s]{%d}){%d}\Z" % (ALPHABET, GROUP, ALPHABET, GROUP, GROUPS - 1))
+
+ASKED = ("accounts", "signup")          # asked on the machine with the accounts app
+AUDIT = "audit"                         # the control node's own log, read where it is
+LATER = ("cloud", "immich", "paperless", "git", "xmpp", "vault")    # their own data: the next steps
+WHAT = {"accounts": "their account (account.json) and its groups (groups.json)",
+        "signup": "their request for an account, with the words they gave (requests.json)",
+        "audit": "each line that names them (audit.jsonl)"}
+
+
+def password():
+    """A new password for one file: five groups of four characters (like 7kq2-...)."""
+    return "-".join("".join(secrets.choice(ALPHABET) for _ in range(GROUP)) for _ in range(GROUPS))
+
+
+def label(part):
+    return "Audit log of the control node" if part == AUDIT else erasemod.label(part)
+
+
+def pyzipper_module():
+    """pyzipper, which writes the AES-256 zip; a KiwiError where it is missing, before any machine is asked."""
+    try:
+        import pyzipper
+    except ImportError:
+        if os.environ.get("KIWI_CONTROL_HOST"):
+            raise KiwiError("this kiwi-server lacks pyzipper: update the control node's image")
+        raise KiwiError("this kiwi-server lacks pyzipper, which makes the encrypted file: install it here "
+                        "(the Python package pyzipper), or make the file on the control node")
+    return pyzipper
+
+
+# ---- each part: the script that asks it, the files its answer makes --------------------------------
+def export_script(part, m, name):
+    """The script that writes what `part` keeps of `name` to its output."""
+    if part == "accounts":
+        # the accounts as the accounts app lists them, asked as where() asks; their entry is picked here, in memory
+        return erasemod.find_script("accounts", m, name)
+    if part == "signup":
+        # a sign-up page that is stopped keeps its requests: said, not taken for "none"
+        return erasemod._head(m, name) + (
+            'c="%s"\n'
+            'if up "$c"; then $rt exec -e KIWI_NAME="$name" "$c" python3 -c %s show || exit 1\n'
+            'elif $rt container inspect "$c" >/dev/null 2>&1; then echo KIWI-DOWN\n'
+            'else echo KIWI-NONE; fi\n' % (erasemod.SIGNUP_OF[part], shlex.quote(erasemod.SIGNUP_PY)))
+    raise KiwiError("%s is not exported here" % part)
+
+
+def _json(data):
+    return (json.dumps(data, indent=1, sort_keys=True, ensure_ascii=False) + "\n").encode()
+
+
+def _attrs(entry):
+    """An entry of the accounts' list as its attributes ({name: [..], memberof: [..]}), with or without Kanidm's "attrs"."""
+    if isinstance(entry, dict) and isinstance(entry.get("attrs"), dict):
+        return entry["attrs"]
+    return entry if isinstance(entry, dict) else {}
+
+
+def _values(v):
+    return [v] if isinstance(v, str) else [str(x) for x in v or []]
+
+
+def read_part(part, out, name):
+    """What a part's answer to export_script holds: {found, files: [(file, bytes)], what}."""
+    lines = out.splitlines()
+    if "KIWI-DOWN" in lines:
+        raise KiwiError("%s does not run there" % label(part))
+    if part == "accounts":
+        line = next((x[len("KIWI-LIST "):] for x in lines if x.startswith("KIWI-LIST ")), None)
+        if line is None or "KIWI-END" not in lines:
+            raise KiwiError("the accounts app did not answer")
+        try:
+            people = json.loads(line or "[]")
+        except ValueError:
+            raise KiwiError("the accounts' answer could not be read")
+        if not people:
+            raise KiwiError("the accounts listed nobody, so whether the account is there is not known")
+        entry = next((a for a in map(_attrs, people) if name in _values(a.get("name"))), None)
+        if entry is None:
+            return {"found": False, "files": [], "what": ""}
+        groups = sorted(set(_values(entry.get("memberof"))))
+        return {"found": True, "files": [("account.json", _json(entry)), ("groups.json", _json(groups))],
+                "what": "their account, %s" % erasemod._plural(len(groups), "group")}
+    if part == "signup":
+        if "KIWI-NONE" in lines:
+            return {"found": False, "files": [], "what": ""}
+        line = next((x[len("KIWI-REQUESTS "):] for x in lines if x.startswith("KIWI-REQUESTS ")), None)
+        if line is None:
+            raise KiwiError("the sign-up page did not answer")
+        try:
+            asked = json.loads(line)
+        except ValueError:
+            raise KiwiError("the sign-up page's answer could not be read")
+        if not asked:
+            return {"found": False, "files": [], "what": ""}
+        return {"found": True, "files": [("requests.json", _json(asked))], "what": erasemod._plural(len(asked), "request")}
+    raise KiwiError("%s is not exported here" % part)
+
+
+def _names(entry, name):
+    """Does an audit line name the account: theirs (account:<name> logged in, started a job), or one about them (an
+    account made, a group, an erase, an export)?"""
+    if str(entry.get("user") or "") == "account:" + name:
+        return True
+    return name in re.split(r"[\s,:@/]+", str(entry.get("name") or ""))
+
+
+def audit_lines(path, name):
+    """The audit log's lines that name the account, without the chain's fields (prev, mac: they are about the log)."""
+    try:
+        fh = open(path, errors="replace")
+    except FileNotFoundError:
+        return []
+    out = []
+    with fh:
+        for x in fh:
+            try:
+                e = json.loads(x)
+            except ValueError:
+                continue                # a line cut off by a power cut
+            if isinstance(e, dict) and _names(e, name):
+                out.append({k: v for k, v in e.items() if k not in ("prev", "mac")})
+    return out
+
+
+# ---- the network -------------------------------------------------------------------------------------
+def collect(machines, accounts, name, only=None, audit=None, run=None, reach=None, ssh=None, say=util.say):
+    """What the parts keep of the person with this account name, in memory. `machines`, `accounts`: erase.machine() of
+    each, and the one with the accounts app (None: none). `audit`: (the control node's name, the path of its audit log,
+    or None where this is not the control node), None in a network without one. `only`: the keys to take
+    (accounts@lychee), None: all. {name, parts: [{key, part, label, machine, found, files, what, error, left}],
+    later: [{part, label, machine}]}"""
+    if not erasemod.NAME.match(name or ""):
+        raise KiwiError("an account's name is 2-32 lowercase letters, digits, - and _")
+    run, reach = run or remote.run, reach or remote.reach
+    todo = [(p, accounts) for p in ASKED] if accounts is not None else []
+    if audit is not None:
+        todo.append((AUDIT, {"name": audit[0]}))
+    keys = ["%s@%s" % (p, m["name"]) for p, m in todo]
+    for k in only or ():
+        if not erasemod.KEY.match(k):
+            raise KiwiError("not an app on a machine: %r (like accounts@lychee)" % k)
+        if k not in keys:
+            raise KiwiError("%s is none of what this export takes: %s" % (k, ", ".join(keys)))
+    parts = []
+    for (part, m), key in zip(todo, keys):
+        row = {"key": key, "part": part, "label": label(part), "machine": m["name"], "found": False, "files": [],
+               "what": "", "error": "", "left": ""}
+        parts.append(row)
+        where = "%s on %s" % (row["label"], m["name"])
+        if only is not None and key not in only:
+            row["left"] = "not chosen"
+            continue
+        if part == AUDIT:
+            if audit[1] is None:
+                row["left"] = "it is on the control node %s; this file was made on another computer" % m["name"]
+                say("%s: not here, it is on the control node" % where)
+                continue
+            lines = audit_lines(audit[1], name)
+            row.update(found=bool(lines), what=erasemod._plural(len(lines), "line"),
+                       files=[("audit.jsonl", "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines).encode())] if lines else [])
+        else:
+            try:
+                out = run(reach(m["host"], ssh), export_script(part, m, name), timeout=240).decode(errors="replace")
+                row.update(read_part(part, out, name))
+            except KiwiError as e:
+                row["error"] = str(e)[:300]
+                say("%s: not taken: %s" % (where, row["error"]))
+                continue
+        say("%s: %s" % (where, row["what"] if row["found"] else "nothing of %s" % name))
+    later = [{"part": p, "label": label(p), "machine": m["name"]} for m in machines for p in LATER
+             if p in (m["host"].modules or [])]
+    return {"name": name, "parts": parts, "later": later}
+
+
+def folder(name, when):
+    """The archive's one top folder: <name>-<date>."""
+    return "%s-%s" % (name, time.strftime("%Y-%m-%d", time.gmtime(when)))
+
+
+def readme(got, when):
+    """README.txt: what is in the file, what is not and why, and how to open it."""
+    name = got["name"]
+    text = ["The data of the account %s, taken %s (kiwi-server %s)." % (
+                name, time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(when)), VERSION), "",
+            "In it, a folder for each app and the machine it runs on:"]
+    text += ["- %s: %s: %s" % (p["key"], p["label"], WHAT[p["part"]]) for p in got["parts"] if p["files"]]
+    text += ["", "Not in it:",
+             "- Passwords and passkeys: the accounts app keeps them so that nobody can read them, and never hands them out."]
+    for p in got["parts"]:
+        if p["files"]:
+            continue
+        why = p["left"] or ("not taken: %s" % p["error"] if p["error"] else "it keeps nothing of %s" % name)
+        text.append("- %s (%s): %s." % (p["key"], p["label"], why))
+    later = {}
+    for x in got["later"]:
+        later.setdefault(x["machine"], []).append(x["label"])
+    for machine, labels in sorted(later.items()):
+        text.append("- %s on %s: this export does not take them yet." % (", ".join(labels), machine))
+    text += ["", "How to open it: the file is a zip encrypted with AES-256. 7-Zip, WinRAR, Keka and The Unarchiver",
+             "open it with the password that came with it. The tools built into Windows and macOS cannot.", ""]
+    return "\n".join(text)
+
+
+def write(path, got, password_, when=None):
+    """The zip at `path`, mode 0600: README.txt and each part's files under <name>-<date>/<part>@<machine>/, every one
+    AES-256. A file at `path` already is never replaced; a half-written one never stays."""
+    pyzipper = pyzipper_module()
+    if not PASSWORD.match(password_ or ""):
+        raise KiwiError("not a password that kiwi-server makes")
+    when = time.time() if when is None else when
+    top, stamp = folder(got["name"], when), time.gmtime(when)[:6]
+    files = [("README.txt", readme(got, when).encode())] + [
+        ("%s/%s" % (p["key"], f), data) for p in got["parts"] for f, data in p["files"]]
+    if os.path.lexists(path):
+        raise KiwiError("%s is there already" % path)
+    tmp = util.tmp_name(path)
+    fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w+b") as fh:
+            with pyzipper.AESZipFile(fh, "w", compression=pyzipper.ZIP_DEFLATED, encryption=pyzipper.WZ_AES) as z:
+                z.setpassword(password_.encode())
+                z.setencryption(pyzipper.WZ_AES, nbits=256)
+                for arc, data in files:
+                    info = z.zipinfo_cls("%s/%s" % (top, arc), date_time=stamp)
+                    info.compress_type, info.external_attr = pyzipper.ZIP_DEFLATED, 0o600 << 16
+                    z.writestr(info, data)
+        if os.path.lexists(path):
+            raise KiwiError("%s is there already" % path)
+        util.settle(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+
+
+def export(machines, accounts, name, path, password_, only=None, audit=None, run=None, reach=None, ssh=None,
+           say=util.say, when=None):
+    """The person's data from every part this export takes, into one AES-256 zip at `path` (collect, write).
+    {export, exported, empty, failed, left, file}: the parts' keys, nothing of the person."""
+    pyzipper_module()
+    if not PASSWORD.match(password_ or ""):
+        raise KiwiError("not a password that kiwi-server makes")
+    got = collect(machines, accounts, name, only=only, audit=audit, run=run, reach=reach, ssh=ssh, say=say)
+    done = {"export": name, "exported": [p["key"] for p in got["parts"] if p["files"]],
+            "empty": [p["key"] for p in got["parts"] if not p["files"] and not p["error"] and not p["left"]],
+            "failed": [p["key"] for p in got["parts"] if p["error"]],
+            "left": [p["key"] for p in got["parts"] if p["left"]], "file": path}
+    if not done["exported"]:
+        raise KiwiError("not taken from %s: nothing was made" % ", ".join(done["failed"]) if done["failed"]
+                        else "nothing here keeps anything of %s: no file was made" % name)
+    write(path, got, password_, when)
+    return done

@@ -19,6 +19,9 @@
 - **`access` on a computer changes the rules on the control node** when the network has one (backlog 5, step 2): a
   group's or a linked network's new rules, worked out here as before, go to Access rules there (POST /api/access); the
   copy here follows. A new group and LAN groups are still made here.
+- **A person's data as one encrypted file** (backlog 40, step 1): `accounts NETWORK export NAME --out FILE` puts their
+  account, their sign-up request and (on the control node) the audit lines naming them into one AES-256 zip; its
+  password is printed once. The control node's job `export` keeps it in control/exports/. No page yet.
 
 ## 2.357.1 — the fleet file never on the control node's disk
 

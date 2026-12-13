@@ -214,8 +214,10 @@ def put_back(host, tgt, runner=subprocess.run):
     if not os.path.isfile(path):
         return False
     d = shlex.quote(stack_dir(host))
-    script = ('[ -e %s/%s ] && { echo present; exit 0; }\nmkdir -p %s && cd %s && tar -xf - && echo restored'
-              % (d, KEPT[0], d, d))
+    # any of KEPT there: the master did not boot empty, and its live copy wins (the research of 13 Dec 2026: only the
+    # first was asked, so a master without public names had its Tang keys unpacked over the live ones at every apply)
+    script = ('cd %s 2>/dev/null && for p in %s; do [ -e "$p" ] && { echo present; exit 0; }; done\n'
+              'mkdir -p %s && cd %s && tar -xf - && echo restored' % (d, " ".join(KEPT), d, d))
     out = remote.run(tgt, script, util.read_bytes(path), runner=runner)
     return b"restored" in out
 

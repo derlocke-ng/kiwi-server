@@ -1002,6 +1002,8 @@ class TestStoreMovePage(Moves, WebBase):
         old = dict(st.ways())["recovery"]
         body = self.ask("/controllers?look=shared")[1]
         self.assertIn('href="/controllers/recovery"', body)
+        got = json.loads(self.ask("/controllers?format=json")[1])                # Kiwi leaves the row out
+        self.assertIsNone(got["acts"].get("/controllers/recovery", "missing"))
         tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', body).group(1)
         self.assertIn("Show the new recovery key", self.ask("/controllers/recovery")[1])
         body = self.ask("/controllers/recovery-key", {"csrf": tok})[1]

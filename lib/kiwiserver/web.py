@@ -2922,10 +2922,14 @@ def make_app(control: Control):
         collect(drawn)
         act = page_act(page_net()[0], where) if dos else None
         answer = {"place": drawn, "said": re.sub(r"\s+", " ", said), "here": where,
-                  "acts": {d: act(d) for d in sorted(dos)} if act else {}}
+                  "acts": {d: (None if d in PAGE_ONLY else act(d)) for d in sorted(dos)} if act else {}}
         if once:
             answer["shown_once"] = once
         return JSONResponse(answer, headers={"Cache-Control": "no-store"})
+
+    # pages a controller cannot draw (classic, a secret shown and typed back): null in its acts, so Kiwi leaves the row
+    # out (Kiwi's session, 13 Dec 2026: a secret shown once is never a place)
+    PAGE_ONLY = {"/controllers/recovery"}
 
     def kw_once(kw):
         """What a page shows once, from what it was given (an enrolment code, a controller invite, a device's

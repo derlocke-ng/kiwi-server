@@ -1,9 +1,17 @@
+{% set gateway = 'gateway' in modules %}
 #!/bin/bash
 # kiwi-server: this machine's place on each master in use (docs/design/two-masters.md), by the kernel's
 # WireGuard: one interface per master (kiwi-mesh-a, kiwi-mesh-b), written as systemd-networkd files from
 # the configs the masters issued. Its routes only cover each master's range, each from the machine's
 # address in that range (a master drops what comes from the other's). The machine's own Internet stays
 # as it is. Run before the stack (kn-mesh.service) and again with every apply.
+{% if gateway %}
+# This machine is a LAN gateway (the gateway app): what its LAN sends leaves through the masters, so each
+# peer takes the Internet as well (AllowedIPs 0.0.0.0/0; WireGuard drops what a peer may not carry, and
+# kn-gateway moves the LAN's Internet to the second master while the first does not answer). No route
+# comes of AllowedIPs (RouteTable=off): the routes for the LAN go into the gateway's table 128 (gw.sh),
+# never into the machine's own, whose Internet stays on its own line.
+{% endif %}
 set -euo pipefail
 if [ "${1:-}" = watch ]; then
     # kn-mesh-watch.service: a packet to each master every 10 s. WireGuard shakes hands anew when what it
@@ -40,6 +48,12 @@ one() {     # LETTER RANGE
     key=$(field Interface PrivateKey "$c"); addr=$(field Interface Address "$c"); addr=${addr%%/*}; addr=${addr%%,*}
     pub=$(field Peer PublicKey "$c"); psk=$(field Peer PresharedKey "$c"); ep=$(field Peer Endpoint "$c")
     [ -n "$key" ] && [ -n "$addr" ] && [ -n "$pub" ] && [ -n "$ep" ] || { echo "mesh: $c is not a WireGuard client config" >&2; return 1; }
+{% if gateway %}
+    # the LAN's routes in the gateway's table: the master's range, and on the exit (the first master) the Internet
+    local lan
+    lan=$(printf '[Route]\nDestination=%s\nTable=128' "$range")
+    if [ "$1" = a ]; then lan+=$'\n[Route]\nDestination=0.0.0.0/0\nTable=128\nMetric=100'; fi
+{% endif %}
     printf '%s' "$key" | put "$net/$ifc.key" 0640 systemd-network
     if [ -n "$psk" ]; then printf '%s' "$psk" | put "$net/$ifc.psk" 0640 systemd-network; else rm -f "$net/$ifc.psk"; fi
     put "$net/50-$ifc.netdev" 0640 systemd-network <<N
@@ -48,11 +62,14 @@ Name=$ifc
 Kind=wireguard
 [WireGuard]
 PrivateKeyFile=$net/$ifc.key
+{% if gateway %}
+RouteTable=off
+{% endif %}
 [WireGuardPeer]
 PublicKey=$pub
 $( [ -n "$psk" ] && echo "PresharedKeyFile=$net/$ifc.psk" )
 Endpoint=$ep
-AllowedIPs=$range
+AllowedIPs=$range{{ ',0.0.0.0/0' if gateway else '' }}
 PersistentKeepalive=25
 N
     put "$net/50-$ifc.network" 0644 root <<N
@@ -63,6 +80,9 @@ Address=$addr/32
 [Route]
 Destination=$range
 PreferredSource=$addr
+{% if gateway %}
+$lan
+{% endif %}
 N
 }
 mkdir -p "$net"

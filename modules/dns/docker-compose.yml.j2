@@ -1,17 +1,18 @@
 # dns (Pi-hole) — resolver for the mesh (master) or the LAN (gateway node)
 {#
-  Upstreams, in strict order: a node asks the master's Pi-hole first, so the whole
-  network shares one blocklist and leaves through the master's exit; the master asks
-  the VPN client's DNS-over-TLS resolver. The fallback is reached directly and only
-  answers while the master is unreachable (the tunnel is down in the same moment).
-  Names under the fleet's domain go to the master and never leave it.
+  Upstreams, in strict order: a node asks the masters' Pi-holes first (the network's first
+  master, then the second one it reaches: master_ips), so the whole network shares one
+  blocklist and leaves through a master's exit; the master asks the VPN client's
+  DNS-over-TLS resolver. The fallback is reached directly and only answers while no master
+  does (the tunnel is down in the same moment). Names under the fleet's domain go to the
+  masters and never leave them.
 #}
 {% set chain = [] %}
 {% if upstream_dns %}
 {% set _ = chain.append(upstream_dns) %}
 {% else %}
 {% if node_type != 'master' and master_ip %}
-{% set _ = chain.append(master_ip) %}
+{% set _ = chain.append(master_ips | join(';')) %}
 {% elif vpn_client_ip %}
 {% set _ = chain.append(vpn_client_ip) %}
 {% endif %}
@@ -28,16 +29,25 @@
 {% set upstreams = '127.0.0.1#5335' %}
 {% endif %}
 {# no-hosts: podman copies the host's /etc/hosts into the container, where the node's
-   own names point at 127.0.0.1 — dnsmasq would serve that to every client #}
-{% set lines = ['strict-order', 'no-hosts'] %}
+   own names point at 127.0.0.1 — dnsmasq would serve that to every client.
+   local-ttl: the network's names (and DHCP's) are kept 30 s by those who asked, not asked
+   again for every connection. A stale cache needs no line: Pi-hole writes use-stale-cache
+   itself (dns.cache.optimizer, 3600 s), and a second one stops its DNS (illegal repeated keyword) #}
+{% set lines = ['strict-order', 'no-hosts', 'local-ttl=30'] %}
 {% if domain %}
 {% if node_type != 'master' and master_ip %}
-{% set _ = lines.append('server=/' ~ domain ~ '/' ~ master_ip) %}
-{# a linked network's names: from the master, which asks the partner; the wildcard gets past
+{% for m in master_ips %}
+{% set _ = lines.append('server=/' ~ domain ~ '/' ~ m) %}
+{% endfor %}
+{# a linked network's names: from the masters, which ask the partner; the wildcard gets past
    Pi-hole 6's own local=/internal/ and local=/home.arpa/ #}
 {% for d in partner_domains or [] if d and d != domain %}
-{% set _ = lines.append('server=/' ~ d ~ '/' ~ master_ip) %}
-{% set _ = lines.append('server=/*.' ~ d ~ '/' ~ master_ip) %}
+{% for m in master_ips %}
+{% set _ = lines.append('server=/' ~ d ~ '/' ~ m) %}
+{% endfor %}
+{% for m in master_ips %}
+{% set _ = lines.append('server=/*.' ~ d ~ '/' ~ m) %}
+{% endfor %}
 {% endfor %}
 {% else %}
 {% set _ = lines.append('local=/' ~ domain ~ '/') %}
@@ -218,7 +228,7 @@ services:
       - {{ docker_dir }}/{{ container_prefix }}-pihole/moving:/etc/kiwi-moving:ro,z
 {% endif %}
 {% if dns_up %}
-  # in front of Pi-hole, in its network: the master's Pi-hole while it answers, the fallbacks while it does not
+  # in front of Pi-hole, in its network: the masters' Pi-holes while one answers, the fallbacks while none does
   {{ container_prefix }}-dns-up:
     image: {{ up_image }}
     container_name: {{ container_prefix }}-dns-up

@@ -108,7 +108,7 @@ services:
     - TZ=Europe/Berlin
     - FTLCONF_webserver_api_password=golden-pihole-master
     - FTLCONF_dns_upstreams=172.64.0.2;1.1.1.1;1.0.0.1
-    - FTLCONF_misc_dnsmasq_lines=strict-order;no-hosts;local=/home/;hostsdir=/etc/kiwi-names;hostsdir=/etc/mullvad-socks
+    - FTLCONF_misc_dnsmasq_lines=strict-order;no-hosts;local-ttl=30;local=/home/;hostsdir=/etc/kiwi-names;hostsdir=/etc/mullvad-socks
     - FTLCONF_dns_listeningMode=all
     - FTLCONF_ntp_sync_active=false
     - FTLCONF_webserver_domain=pihole.gate.home

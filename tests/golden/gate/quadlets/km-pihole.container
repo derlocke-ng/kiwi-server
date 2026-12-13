@@ -15,7 +15,7 @@ AddCapability=SYS_NICE
 PodmanArgs=--oom-score-adj=-500
 Environment=TZ=Europe/Berlin
 Environment=FTLCONF_dns_upstreams=172.64.0.2;1.1.1.1;1.0.0.1
-Environment=FTLCONF_misc_dnsmasq_lines=strict-order;no-hosts;local=/home/;hostsdir=/etc/kiwi-names;hostsdir=/etc/mullvad-socks
+Environment=FTLCONF_misc_dnsmasq_lines=strict-order;no-hosts;local-ttl=30;local=/home/;hostsdir=/etc/kiwi-names;hostsdir=/etc/mullvad-socks
 Environment=FTLCONF_dns_listeningMode=all
 Environment=FTLCONF_ntp_sync_active=false
 Environment=FTLCONF_webserver_domain=pihole.gate.home

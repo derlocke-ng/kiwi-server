@@ -159,6 +159,27 @@ def _expression(env, text):
     return e
 
 
+def master_ips(spec, ordered):
+    """The VPN addresses of the masters this machine reaches, the network's first master first: master_ip, and with
+    the mesh app the second master's (docs/design/two-masters.md). kiwi-server puts a second master's VPN server at
+    the place in its own VPN subnet (mesh_b) that the first master's has in the first one's (mesh_a)."""
+    first = str(spec.master_ip or "").strip()
+    out = [first] if first else []
+    mesh = spec.module_config.get("mesh") or {}
+    if not first or "mesh" not in ordered or not mesh.get("mesh_b"):
+        return out
+    try:
+        a = ipaddress.IPv4Address(first)
+        frm = ipaddress.IPv4Network(str(mesh.get("mesh_a") or spec.mesh_subnet), strict=False)
+        to = ipaddress.IPv4Network(str(mesh["mesh_b"]), strict=False)
+    except ValueError:
+        return out
+    second = to.network_address + (int(a) - int(frm.network_address)) if a in frm else to.network_address + 1
+    if second in to and str(second) != first:
+        out.append(str(second))
+    return out
+
+
 def wg_key(secret):
     """A WireGuard private key from a generated secret: SHA-256 of it, base64 (wg clamps the
     bits). kiwi-server computes the public key from the same bytes for the partner."""
@@ -657,6 +678,8 @@ class Renderer:
             "lan_addresses": dict(spec.lan_addresses), "mesh_only": sorted(spec.mesh_only),
             "moving_names": list(spec.moving),
             "master_ip": spec.master_ip, "mesh_subnet": spec.mesh_subnet, "domain": spec.domain,
+            # every master's address this machine reaches, the first master's first: the DNS part asks them in order
+            "master_ips": master_ips(spec, ordered),
             "runtime": spec.runtime,
             # the mesh is behind the WireGuard server on a master, behind the VPN client on a node;
             # a machine off the mesh (vpn: false) has none, even with a commercial VPN as its exit

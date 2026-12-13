@@ -131,8 +131,9 @@ def _legacy_mtu(host, raw, where, block):
 def _implied_module_defaults(name, ordered):
     """Defaults one module takes from another being enabled — below the
     role's and the host's, which still decide."""
-    if name == "vpn-client" and "gateway" in ordered:
+    if name == "vpn-client" and "gateway" in ordered and "mesh" not in ordered:
         # LAN clients routed through the node advertise MSS 1460, more than the tunnel carries
+        # (with the mesh app they leave through the machine's own WireGuard, and gw.sh clamps there)
         return {"mss_clamp": True}
     return {}
 

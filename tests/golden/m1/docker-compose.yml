@@ -48,7 +48,7 @@ services:
     - TZ=Europe/Berlin
     - FTLCONF_webserver_api_password=golden-pihole-m1
     - FTLCONF_dns_upstreams=127.0.0.1#5335
-    - FTLCONF_misc_dnsmasq_lines=strict-order;no-hosts;server=/home/10.8.0.1;hostsdir=/etc/kiwi-names
+    - FTLCONF_misc_dnsmasq_lines=strict-order;no-hosts;local-ttl=30;server=/home/10.8.0.1;hostsdir=/etc/kiwi-names
     - FTLCONF_dns_listeningMode=all
     - FTLCONF_ntp_sync_active=false
     - FTLCONF_webserver_domain=pihole.m1.home

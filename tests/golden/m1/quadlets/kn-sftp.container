@@ -4,7 +4,7 @@ Description=kiwi stack: kn-sftp
 StartLimitIntervalSec=0
 
 [Container]
-Image=docker.io/jmcombs/sftp
+Image=docker.io/jmcombs/sftp:latest@sha256:60ce8b086d4da83e5599d019bc5da7dfb557ec95cb7b4d3ac44a0274d8166475
 ContainerName=kn-sftp
 Network=knet-node.network
 IP=172.128.0.251

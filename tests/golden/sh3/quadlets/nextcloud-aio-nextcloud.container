@@ -10,7 +10,7 @@ Wants=nextcloud-aio-imaginary.service
 StartLimitIntervalSec=0
 
 [Container]
-Image=ghcr.io/nextcloud-releases/aio-nextcloud:latest
+Image=ghcr.io/nextcloud-releases/aio-nextcloud:20261202_125732
 ContainerName=nextcloud-aio-nextcloud
 Network=knet-node.network
 AutoUpdate=registry

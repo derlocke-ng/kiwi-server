@@ -4,7 +4,7 @@ Description=kiwi stack: kn-dhcphelper
 StartLimitIntervalSec=0
 
 [Container]
-Image=docker.io/homeall/dhcphelper:latest
+Image=docker.io/homeall/dhcphelper:2026.12.02
 ContainerName=kn-dhcphelper
 Network=host
 AutoUpdate=registry

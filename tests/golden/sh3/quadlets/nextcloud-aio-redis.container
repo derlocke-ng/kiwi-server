@@ -4,7 +4,7 @@ Description=kiwi stack: nextcloud-aio-redis
 StartLimitIntervalSec=0
 
 [Container]
-Image=ghcr.io/nextcloud-releases/aio-redis:latest
+Image=ghcr.io/nextcloud-releases/aio-redis:20261202_125732
 ContainerName=nextcloud-aio-redis
 Network=knet-node.network
 AutoUpdate=registry

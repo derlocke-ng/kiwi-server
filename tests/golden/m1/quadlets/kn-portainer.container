@@ -4,7 +4,7 @@ Description=kiwi stack: kn-portainer
 StartLimitIntervalSec=0
 
 [Container]
-Image=docker.io/portainer/portainer-ce:lts
+Image=docker.io/portainer/portainer-ce:2.45.5
 ContainerName=kn-portainer
 Network=knet-node.network
 IP=172.128.0.250

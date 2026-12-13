@@ -1590,6 +1590,12 @@ ks_stack_make_room() { # WANT...   — on a nearly full disk, room for images th
     return 0
 }
 
+ks_or_missing() { # MESSAGE   — a step failed: with an image that could not be pulled that is expected, and the apply
+    # goes on to start the rest (it fails at its end, naming the image); without one it ends here as always
+    if [[ -n ${KS_PULL_MISSING[*]:-} ]]; then ks_warn "$1 (missing: ${KS_PULL_MISSING[*]})"; return 0; fi
+    ks_die "$1"
+}
+
 ks_stack_pull() {
     # Every image before the first start, one after the other with retries and a
     # visible name: a target that starts a dozen cold pulls at once on a home
@@ -1599,6 +1605,7 @@ ks_stack_pull() {
     # a setting does not wait for every registry (the owner, 18 Nov 2026: 31 images on papaya at
     # every apply). With auto_update off the apply is how images change: then every one is asked.
     local img n ok want=()
+    KS_PULL_MISSING=()
     [[ ${#KS_STACK_IMAGES[@]} -gt 0 ]] || return 0
     for img in "${KS_STACK_IMAGES[@]}"; do
         if [[ ${KS_STACK_AUTO_UPDATE:-registry} == registry ]] && ks_image_here "$img"; then
@@ -1633,7 +1640,11 @@ ks_stack_pull() {
                 ks_warn "cannot pull $img: going on with the copy this machine has"
                 continue
             fi
-            ks_die "cannot pull $img, and this machine has no copy — is the Internet reachable from this host?"
+            # one image that cannot be pulled does not stop the rest (a RAM master has no copy of anything at
+            # every boot: the research of 13 Dec 2026, C1). What needs it waits; the apply still fails at its end
+            ks_warn "cannot pull $img, and this machine has no copy: what needs it waits, the rest starts"
+            KS_PULL_MISSING+=("$img")
+            continue
         fi
         ks_say "  $img"
     done
@@ -1770,6 +1781,11 @@ Persistent=false
 WantedBy=timers.target
 UNIT
         ks_enable --now kiwi-stack-vpn-restart.timer
+    elif [[ -f ${KS_SYSTEMD_DIR:-/etc/systemd/system}/kiwi-stack-vpn-restart.timer ]]; then
+        # the setting emptied (a node whose VPN client goes to the network's own master): the timer goes too
+        ks_disable --now kiwi-stack-vpn-restart.timer
+        rm -f "${KS_SYSTEMD_DIR:-/etc/systemd/system}"/kiwi-stack-vpn-restart.{timer,service}
+        KS_RELOAD_DUE=1
     fi
     # the master by name: kiwi-stack resolves it before the VPN client starts (kiwi-stack start), and looks
     # every minute whether the name answers with another address (kiwi-stack endpoint)
@@ -1865,7 +1881,7 @@ ks_stack_apply() {
         mapfile -t changed < <(ks_stack_restart_due)
         ks_stack_names_now; changed+=("${KS_NAMES_FAILED[@]}")
         ks_say "the stack is running: restarting what changed (${changed[*]:-nothing}), starting what is new"
-        KS_RELOADED=1 /usr/local/bin/kiwi-stack up || ks_die "the stack did not start — journalctl -u kiwi-stack"
+        KS_RELOADED=1 /usr/local/bin/kiwi-stack up || ks_or_missing "the stack did not start — journalctl -u kiwi-stack"
         local failed=0
         if ks_stack_hold "${changed[@]}"; then failed=1; fi      # (held: the list of what waits stays)
         (( failed )) || for svc in "${changed[@]}"; do
@@ -1880,13 +1896,13 @@ ks_stack_apply() {
         (( failed )) || rm -f "$KS_PENDING"
     else
         # the first apply, a stopped stack or a recreated network: everything from the start
-        systemctl restart kiwi-stack.service || ks_die "kiwi-stack.service did not start — journalctl -u kiwi-stack"
+        systemctl restart kiwi-stack.service || ks_or_missing "kiwi-stack.service did not start — journalctl -u kiwi-stack"
         rm -f "$KS_PENDING" "$(ks_pending_names)" "$(ks_pending_reloads)"
         restarted=1
     fi
     ks_took "up, and the restarts of what changed"
     ks_say "checking that every container is running"
-    /usr/local/bin/kiwi-stack verify || ks_die "the stack is not up — the containers above are not running (kiwi-stack logs <name>)"
+    /usr/local/bin/kiwi-stack verify || ks_or_missing "the stack is not up — the containers above are not running (kiwi-stack logs <name>)"
     ks_took "kiwi-stack verify"
     for step in ks_stack_ready ks_stack_leased ks_stack_prune; do "$step"; ks_took "$step"; done
     # (held restarts: a part's own script waits with its container; `kiwi-stack held` runs them after it)
@@ -1894,6 +1910,9 @@ ks_stack_apply() {
     # what was just written, forced to the disk: after a power cut in the next minute the
     # stack's files would otherwise come back empty, and nothing would start
     sync -f "$KS_STACK_DIR" 2>/dev/null || sync
+    if [[ -n ${KS_PULL_MISSING[*]:-} ]]; then
+        ks_die "cannot pull ${KS_PULL_MISSING[*]}, and this machine has no copy: the rest of the stack runs, what needs it waits for the next apply — is the registry reachable from this host?"
+    fi
     ks_say "stack is up in $KS_STACK_DIR — manage it with: sudo kiwi-stack start|stop|update|status|verify|logs"
     for url in "${KS_STACK_URLS[@]}"; do ks_say "  $url"; done
 }
@@ -1914,7 +1933,7 @@ ks_stack_parts() {
         mapfile -t changed < <(ks_stack_restart_due)
         ks_stack_names_now; changed+=("${KS_NAMES_FAILED[@]}")
         ks_say "restarting what changed (${changed[*]:-nothing}), starting what is new"
-        KS_RELOADED=1 /usr/local/bin/kiwi-stack up || ks_die "the stack did not start — journalctl -u kiwi-stack"
+        KS_RELOADED=1 /usr/local/bin/kiwi-stack up || ks_or_missing "the stack did not start — journalctl -u kiwi-stack"
         if ks_stack_hold "${changed[@]}"; then failed=1; fi      # (held: the list of what waits stays)
         (( failed )) || for svc in "${changed[@]}"; do
             if [[ " ${KS_STACK_LEASED[*]:-} " == *" $svc "* ]]; then
@@ -1927,12 +1946,12 @@ ks_stack_parts() {
         ks_stack_tls_reload "${changed[@]}" || failed=1      # new certificates: at once, held restarts or not
         (( failed )) || rm -f "$KS_PENDING"
     else
-        systemctl restart kiwi-stack.service || ks_die "kiwi-stack.service did not start — journalctl -u kiwi-stack"
+        systemctl restart kiwi-stack.service || ks_or_missing "kiwi-stack.service did not start — journalctl -u kiwi-stack"
         rm -f "$KS_PENDING" "$(ks_pending_names)" "$(ks_pending_reloads)"
         restarted=1
     fi
     ks_say "checking that every container is running"
-    /usr/local/bin/kiwi-stack verify || ks_die "the stack is not up — the containers above are not running (kiwi-stack logs <name>)"
+    /usr/local/bin/kiwi-stack verify || ks_or_missing "the stack is not up — the containers above are not running (kiwi-stack logs <name>)"
     ks_stack_ready
     ks_stack_leased
     # a part's own script on the machine (its sign-in set-up, its shared folders, a gateway's routes)

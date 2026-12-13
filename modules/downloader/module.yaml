@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: downloader
   title: Downloads (Transmission, JDownloader)
-  version: 1.2.0
+  version: 1.3.0
   description: "Transmission and JDownloader inside the VPN client's network namespace — no tunnel, no traffic — with their admin pages behind the reverse proxy"
   category: storage
   node_types: [node]
@@ -157,9 +157,9 @@ settings:
     default: {}
   - key: transmission_image
     group: Advanced
-    help: "The container image of Transmission, pinned by tag. Change it to try another version or to pin a newer one. The default, latest, follows each new release."
-    default: lscr.io/linuxserver/transmission:latest
+    help: "The container image of Transmission, pinned by tag. Change it to try another version or to pin a newer one. The default is pinned and moves with each kiwi-modules release: Update network brings it."
+    default: lscr.io/linuxserver/transmission:4.1.5-r0-ls374
   - key: jdownloader_image
     group: Advanced
-    help: "The container image of JDownloader, pinned by tag. Change it to try another version or to pin a newer one. The default, latest, follows each new release."
-    default: docker.io/jlesage/jdownloader-2:latest
+    help: "The container image of JDownloader, pinned by tag. Change it to try another version or to pin a newer one. The default is pinned and moves with each kiwi-modules release: Update network brings it."
+    default: docker.io/jlesage/jdownloader-2:v26.12.1

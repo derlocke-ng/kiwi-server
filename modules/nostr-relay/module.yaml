@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: nostr-relay
   title: Nostr relay (strfry)
-  version: 1.1.0
+  version: 1.2.0
   description: "strfry, a nostr relay, behind the reverse proxy at relay.<hostname>: the relay a hub built on kiwi-framework keeps its events on. Reachable through the VPN (TLS from the network's CA); public when the machine publishes 443 under a public name with a certificate for it"
   category: network
   node_types: [master, node]

@@ -61,6 +61,7 @@ services:
       timeout: 10s
       retries: 3
       start_period: 20s
+    x-kiwi-health-on-failure: kill
     logging:
       driver: json-file
       options:
@@ -75,7 +76,7 @@ services:
     - vault.sh3.home:172.128.0.5
     - portainer.sh3.home:172.128.0.5
   nextcloud-aio-apache:
-    image: ghcr.io/nextcloud-releases/aio-apache:latest
+    image: ghcr.io/nextcloud-releases/aio-apache:20261202_125732
     container_name: nextcloud-aio-apache
     init: true
     restart: unless-stopped
@@ -131,7 +132,7 @@ services:
     - vault.sh3.home:172.128.0.5
     - portainer.sh3.home:172.128.0.5
   nextcloud-aio-database:
-    image: ghcr.io/nextcloud-releases/aio-postgresql:latest
+    image: ghcr.io/nextcloud-releases/aio-postgresql:20261202_125732
     container_name: nextcloud-aio-database
     init: true
     entrypoint:
@@ -176,7 +177,7 @@ services:
     - vault.sh3.home:172.128.0.5
     - portainer.sh3.home:172.128.0.5
   nextcloud-aio-nextcloud:
-    image: ghcr.io/nextcloud-releases/aio-nextcloud:latest
+    image: ghcr.io/nextcloud-releases/aio-nextcloud:20261202_125732
     container_name: nextcloud-aio-nextcloud
     init: true
     restart: unless-stopped
@@ -273,7 +274,7 @@ services:
     - vault.sh3.home:172.128.0.5
     - portainer.sh3.home:172.128.0.5
   nextcloud-aio-notify-push:
-    image: ghcr.io/nextcloud-releases/aio-notify-push:latest
+    image: ghcr.io/nextcloud-releases/aio-notify-push:20261202_125732
     container_name: nextcloud-aio-notify-push
     init: true
     restart: unless-stopped
@@ -307,7 +308,7 @@ services:
     - vault.sh3.home:172.128.0.5
     - portainer.sh3.home:172.128.0.5
   nextcloud-aio-redis:
-    image: ghcr.io/nextcloud-releases/aio-redis:latest
+    image: ghcr.io/nextcloud-releases/aio-redis:20261202_125732
     container_name: nextcloud-aio-redis
     init: true
     restart: unless-stopped
@@ -339,7 +340,7 @@ services:
     - vault.sh3.home:172.128.0.5
     - portainer.sh3.home:172.128.0.5
   nextcloud-aio-collabora:
-    image: ghcr.io/nextcloud-releases/aio-collabora:latest
+    image: ghcr.io/nextcloud-releases/aio-collabora:20261202_125732
     container_name: nextcloud-aio-collabora
     init: true
     restart: unless-stopped
@@ -383,7 +384,7 @@ services:
     - vault.sh3.home:172.128.0.5
     - portainer.sh3.home:172.128.0.5
   nextcloud-aio-talk:
-    image: ghcr.io/nextcloud-releases/aio-talk:latest
+    image: ghcr.io/nextcloud-releases/aio-talk:20261202_125732
     container_name: nextcloud-aio-talk
     init: true
     restart: unless-stopped
@@ -426,7 +427,7 @@ services:
     - vault.sh3.home:172.128.0.5
     - portainer.sh3.home:172.128.0.5
   nextcloud-aio-imaginary:
-    image: ghcr.io/nextcloud-releases/aio-imaginary:latest
+    image: ghcr.io/nextcloud-releases/aio-imaginary:20261202_125732
     container_name: nextcloud-aio-imaginary
     init: true
     restart: unless-stopped
@@ -493,7 +494,7 @@ services:
     - vault.sh3.home:172.128.0.5
     - portainer.sh3.home:172.128.0.5
   kn-portainer:
-    image: docker.io/portainer/portainer-ce:lts
+    image: docker.io/portainer/portainer-ce:2.45.5
     container_name: kn-portainer
     command: --admin-password-file /run/kiwi/portainer-admin
     ports:

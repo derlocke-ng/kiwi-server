@@ -12,7 +12,7 @@ Wants=nextcloud-aio-talk.service
 StartLimitIntervalSec=0
 
 [Container]
-Image=ghcr.io/nextcloud-releases/aio-apache:latest
+Image=ghcr.io/nextcloud-releases/aio-apache:20261202_125732
 ContainerName=nextcloud-aio-apache
 Network=knet-node.network
 IP=172.128.0.6

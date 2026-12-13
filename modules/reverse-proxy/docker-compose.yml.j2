@@ -23,6 +23,9 @@ services:
       timeout: 10s
       retries: 3
       start_period: 20s
+    # it stays unwell (three looks, a minute apart): killed, and systemd starts it anew (the research of 13 Dec
+    # 2026; the owner's yes): the network's spine never hangs until someone finds it
+    x-kiwi-health-on-failure: kill
     logging:
       driver: json-file
       options:

@@ -1284,14 +1284,15 @@ while, and when it is OK again. What everyone on your network sees without a log
 {% endblock %}""",
 
     "job.html": """{% extends "base.html" %}{% set bar = {"title": title, "back": back, "to": place_name(back)} %}{% block main %}
-<p id="say" class="banner {{ 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state == 'failed' else 'warn' }}">{{ say[job.state] }}</p>
+<p id="say" class="banner {{ 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
+{% if job.state == "running" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? What it changed until now stays; the machine it works on may be half done, and the next Apply finishes it.')">{{ tok }}<button>Stop</button></form>{% endif %}
 {#- each machine: how it went, why one failed, who is left (jobsummary.py); the full log behind it -#}
 {% set sm = job.summary or {} %}{% set steps = sm.steps or [] %}
 {% if steps %}<div class="list" id="steps">{% for x in steps %}<div class="row"><span class="dot {{ {'ok': 'ok', 'failed': 'bad', 'skipped': 'warn', 'running': 'busy'}.get(x.state, '') }}"></span>
 <span class="rt"><b>{{ x.name }}</b><small>{{ {'ok': 'done', 'failed': 'failed', 'skipped': 'skipped', 'left': 'not reached', 'running': x.step or 'working', 'waiting': 'waiting'}.get(x.state, x.state) }}{% if x.error %}: {{ x.error }}{% endif %}</small></span></div>{% endfor %}</div>
-{% set again = steps | selectattr("state", "in", ["failed", "left", "waiting", "running"] if job.state == "restarted" else ["failed", "left"]) | map(attribute="name") | list %}
+{% set again = steps | selectattr("state", "in", ["failed", "left", "waiting", "running"] if job.state in ("restarted", "stopped") else ["failed", "left"]) | map(attribute="name") | list %}
 {% set many = "/run-many" if job.action in ("apply", "update") else "/run" %}
-{% if job.state in ("failed", "restarted") and again and (job.action in ("apply", "update") or again|length == 1) %}<div class="actions">
+{% if job.state in ("failed", "restarted", "stopped") and again and (job.action in ("apply", "update") or again|length == 1) %}<div class="actions">
 <form class="inline" method="post" action="{{ many }}">{{ tok }}<input type="hidden" name="action" value="{{ job.action }}">{% for h in again %}<input type="hidden" name="host" value="{{ h }}">{% endfor %}<button class="primary">Retry</button></form>
 {% if sm.left %}{% set bad = steps | selectattr("state", "equalto", "failed") | map(attribute="name") | list %}<form class="inline" method="post" action="{{ many }}">{{ tok }}<input type="hidden" name="action" value="{{ job.action }}">{% for h in sm.left %}<input type="hidden" name="host" value="{{ h }}">{% endfor %}<button>Skip {{ bad | join(", ") }}</button></form>{% endif %}
 </div>{% endif %}{% endif %}
@@ -1314,7 +1315,7 @@ if(!r.ok){if(r.status==401||r.status==404){if(since){location.reload();return}}r
 let d;try{d=await r.json()}catch(e){return away()}
 log.textContent+=d.text;off=d.offset;el.textContent=say[d.state]||d.state;
 el.className="banner "+(d.state=="ok"||(d.state=="restarted"&&!{{ "true" if cut else "false" }})?"ok":d.state=="failed"?"bad":"warn");
-if(d.state!="{{ job.state }}"&&(d.state=="ok"||d.state=="failed"))return location.reload();
+if(d.state!="{{ job.state }}"&&(d.state=="ok"||d.state=="failed"||d.state=="stopped"))return location.reload();
 const u=log.textContent.match(/https:\\/\\/[^\\s"']+/g),o=document.getElementById("open");
 if(u&&d.state=="running"){const a=document.getElementById("openlink");a.href=a.textContent=u[u.length-1];o.style.display=""}else o.style.display="none";
 if(d.state=="waiting"||d.state=="running")setTimeout(poll,1500)}
@@ -2349,7 +2350,7 @@ KIND = machtable.KIND
 # a device's row for a controller (GET /api/devices): what control.device_rows() reads, never its key or config
 DEVICE_FIELDS = ("name", "address", "group", "master", "site", "split", "places", "internet", "own_key")
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable", "unknown": "Pending"}
-JOBWORD = {"waiting": "waiting", "running": "running", "ok": "done", "failed": "failed"}
+JOBWORD = {"waiting": "waiting", "running": "running", "ok": "done", "failed": "failed", "stopped": "stopped"}
 FRESH = ("enroll", "build", "install", "invalid", "bare")      # a machine's phases before it is set up
 VERB = timeline.DOING        # what a task does, while it runs (timeline: also what it did)
 HINTS = (
@@ -5703,7 +5704,8 @@ def make_app(control: Control):
         title = "%s %s" % (VERB.get(said, said), what if j["action"] in ("status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "start-new", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "netboot") else "")
         say = {"waiting": "Waiting for another job to finish…", "running": "Working… this can take a few minutes.",
                "ok": "Done.", "failed": "That did not work. Each machine below says why.",
-               "restarted": "The control node restarted during this job: its own update. It is back."}
+               "restarted": "The control node restarted during this job: its own update. It is back.",
+               "stopped": "Stopped. What it changed until then stays; Retry goes on with the machines left."}
         # cut before its end (research, 13 Dec 2026: it read, in green, as its own update done)
         cut = j["action"] != "self-update" and j.get("state") == "restarted" and any(
             s.get("state") in ("waiting", "left", "running") for s in (j.get("summary") or {}).get("steps") or [])
@@ -5729,6 +5731,23 @@ def make_app(control: Control):
                 else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
                 else "/hosts/" + j["hosts"][0] if j["hosts"] else "/")
         return page("job.html", request, "/activity", job=j, title=title.strip(), say=say, back=back, cut=cut)
+
+    @app.post("/jobs/{jid}/stop")
+    def job_stop(request: Request, jid: str, csrf: str = Form("")):
+        """The job page's Stop (the research of 13 Dec 2026: a hung job could only be ended at a console)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        control.stop(jid, user=u)
+        return RedirectResponse("/jobs/%s" % jid, status_code=303)
+
+    @app.post("/api/jobs/{jid}/stop")
+    def api_job_stop(request: Request, jid: str):
+        """Stop a running job, for a controller (Kiwi, Kiwi Server): {stopped}."""
+        who = user(request) or bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return {"stopped": control.stop(jid, user=who)}
 
     @app.post("/api/jobs")
     async def api_jobs(request: Request):

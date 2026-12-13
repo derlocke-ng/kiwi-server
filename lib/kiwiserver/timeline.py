@@ -221,7 +221,7 @@ def clock(i):
 
 
 STATE_WORDS = {"failed": "did not work", "running": "running", "waiting": "waiting",
-               "restarted": "cut by a restart"}     # (of the control node, before the job's end: see its `left`)
+               "restarted": "cut by a restart", "stopped": "stopped"}     # (of the control node, before the job's end: see its `left`)
 
 
 def badge(i):

@@ -5,6 +5,10 @@
 - **Restart at provider**: a rented server that hangs is switched off and on at its hosting provider from its ⋮ (and
   the Unreachable banner of one that does not answer), on the page, in Kiwi and in Kiwi Server; before, Help said
   "reboot it in its hosting provider's panel" (the research of 13 Dec 2026). A job of its own, beside any other.
+- **Stop for a running job** (the research of 13 Dec 2026: a job has no time limit, and one that hung held every other
+  job, the look and the RAM masters' watch until someone went to a console): the job page has *Stop*, controllers
+  `POST /api/jobs/ID/stop`. Its whole process group ends (an ssh it started too), gently, then for good after 10
+  seconds; the job reads "stopped" and offers *Retry* for the machines left. Each stop is in the audit log.
 - **The unlock kit says which boot systems Kiwi can talk to**: an apply records the dropbear version of each Debian
   or Armbian boot system, and the kit says per machine `dropbear` and `pq` (a hybrid post-quantum key exchange:
   sntrup761x25519 since 2022.83, mlkem768x25519 since 2025.88; Kiwi's SSH takes no other). `GET /api/unlock` lists

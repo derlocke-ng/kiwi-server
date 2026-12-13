@@ -9575,6 +9575,21 @@ class Window(Adw.ApplicationWindow):
         if names and self.ensure_saved():
             self.spawn(["plan", self.doc.path] + names, "Looking at what Apply would change on %s…" % ", ".join(names))
 
+    def update_ticked(self):
+        """Update network for the ticked machines only (OS and apps, one after the other, a reboot where needed)."""
+        names = sorted(self.ticked)
+        if not names or not self.ensure_saved():
+            return
+        dlg = Adw.AlertDialog(heading="Update %s?" % (names[0] if len(names) == 1 else "%d machines" % len(names)),
+                              body="OS and apps, one after the other; a reboot where an update needs it.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("update", "Update")
+        dlg.set_response_appearance("update", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: r == "update" and self.spawn(
+            ["apply", self.doc.path, "--update", "--careful", "--reboot"] + names, "Updating %s…" % ", ".join(names)))
+        dlg.present(self)
+
     def apply_ticked(self):
         names = sorted(self.ticked)
         if not names or not self.ensure_saved():
@@ -10473,6 +10488,7 @@ class Window(Adw.ApplicationWindow):
             "start-new": lambda: self.spawn(["backups", path, host, "--new"], "Backing up %s…" % host),
             "prune": lambda: self.spawn(["prune", path, host], "Pruning %s…" % host),
             "ticked": lambda: {"status": self.poll, "plan": self.preview_ticked, "apply": self.apply_ticked,
+                               "update": self.update_ticked,
                                "desk-update": lambda: self.desk_order(sorted(self.ticked_desks), "update"),
                                "desk-profile": lambda: self.desk_order(sorted(self.ticked_desks), "profile")}[rest]()}
         return table.get(verb)

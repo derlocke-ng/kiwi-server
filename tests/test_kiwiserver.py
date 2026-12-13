@@ -15438,6 +15438,31 @@ class TestControl(StoreBase):
         jid = c.start("apply", ["a", "b"], wait=True)
         ends = [e for e in c.audit_tail(5) if e.get("job") == jid and e.get("result")]
         self.assertEqual(sorted((e["hosts"][0], e["result"]) for e in ends), [("a", "ok"), ("b", "failed")])
+        # a careful update that stopped: each machine, why, who is left; kept on disk; the audit says why (kiwi2, 13 Dec 2026)
+        said = ("print(':: one after the other, each asked before the next: b, a'); print(':: b: sending the role script to core@b'); "
+                "import sys; print('error: b is applied, and of its services these do not answer: wg.b.home. Stopped here. "
+                "Not touched: a', file=sys.stderr); raise SystemExit(1)")
+        c.kiwi = [sys.executable, "-c", said]
+        jid = c.start("apply", ["a", "b"], wait=True)
+        sm = c.job(jid)["summary"]
+        self.assertEqual([(x["name"], x["state"]) for x in sm["steps"]], [("b", "failed"), ("a", "left")])
+        self.assertEqual(sm["steps"][0]["error"], "of its services these do not answer: wg.b.home")
+        self.assertEqual(json.load(open(os.path.join(c.dir, "jobs", jid + ".json")))["summary"], sm)   # (beyond a restart)
+        end = [e for e in c.audit_tail(5) if e.get("job") == jid and e.get("result")][0]
+        self.assertEqual((end["result"], end["error"], end["left"]), ("failed", "b failed: stopped there", ["a"]))
+        os.remove(os.path.join(c.jobs_dir, jid + ".json"))         # (the RAM gone with a restart: the kept one answers)
+        self.assertEqual(c.job(jid)["summary"], sm)
+        # a job that applies this node's own machine: kept when it starts, "restarted" after this node starts again
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "a"}):
+            c.kiwi = [sys.executable, "-c", "print('ran')"]
+            jid = c.start("apply", ["a"], wait=True)
+        kept = os.path.join(c.dir, "jobs", jid + ".json")
+        meta = json.load(open(kept))
+        self.assertTrue(meta["restarts_control"])
+        meta["state"] = "running"                                   # (as if this node restarted while it ran)
+        util.write_text(kept, json.dumps(meta), 0o600)
+        os.remove(os.path.join(c.jobs_dir, jid + ".json"))
+        self.assertEqual(self.control().job(jid)["state"], "restarted")
         c.kiwi = [sys.executable, "-c", "import sys; print('ran', *sys.argv[1:]); sys.exit(3 if 'bad' in sys.argv else 0)"]
         self.assertIn("--once", c.argv("watch"))
         self.assertEqual(c.argv("save", ["papaya"])[-4:], ["backups", c.fleet_path, "papaya", "--now"])

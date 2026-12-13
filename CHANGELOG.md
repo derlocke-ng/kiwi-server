@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **A failed update says why, and what is left** (kiwi2, 13 Dec 2026): an apply's or an update's job shows each machine
+  first (done, failed with the reason in a line, skipped, not reached) with **Retry** and **Skip <machine>**; the log
+  sits behind it, also as *Errors only* and *Changes* (`/api/jobs/ID/log?text=1&show=errors|changes`). The result and
+  its reason are kept on disk (control/jobs, the last 200, no log), so they outlive the control node's restart; the
+  audit log names the reason and the machines left. `GET /api/jobs/ID` carries `summary` {steps, stopped, left}.
+- **Updating the control node itself:** its job is kept when it starts and says *restarted* afterwards; the page counts
+  while the control node is away and reloads when it answers again (`/healthz`).
+- **Update for the ticked machines** on Machines, on the page and in Kiwi Server: Update network for just these.
+
+## Unreleased
+
 - **Compliance** (the owner, 12 Dec 2026: "a huge selling point in germany … all what is necessary"): a new area under
   Safety, on the page, in Kiwi Server and in Kiwi. Per rule family (DSGVO, GoBD, NIS2, BSI, TR-02102, CRA) how many
   measures hold; each measure checked against the network (encrypted disks and secrets, backups and a copy elsewhere,

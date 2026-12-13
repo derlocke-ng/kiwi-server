@@ -300,6 +300,7 @@ class Control:
         self.run = run_dir or os.path.join(base, "kiwi-control-%s" % hashlib.sha256(self.fleet_path.encode()).hexdigest()[:12])
         self.jobs_dir = os.path.join(self.run, "jobs")
         os.makedirs(self.jobs_dir, mode=0o700, exist_ok=True)
+        self._restarted_jobs()
         self.store = storemod.Store(self.fleet_dir)
         self.kiwi = kiwi_cmd or [sys.executable, "-m", "kiwiserver"]
         self.status_minutes = status_minutes
@@ -2200,6 +2201,12 @@ class Control:
             if action == "erase":           # the account's name and the parts chosen: nothing more of the person
                 more = {"name": at.strip(), "chosen": [k for k in module.strip().split(",") if k]}
             self.audit(user, action, hosts=list(hosts), job=jid, **more)
+        if meta["action"] in self.SUMMED and os.environ.get("KIWI_CONTROL_HOST") in meta["hosts"]:
+            # it applies this node's own machine: the job ends with this node's restart. Kept on disk now, so that
+            # afterwards it says "restarted" (with why), not "no such job" (kiwi2, 13 Dec 2026)
+            meta["restarts_control"] = True
+            with contextlib.suppress(OSError, ValueError):
+                self._keep(meta)
         t = threading.Thread(target=self._run, args=(meta, argv, secret), daemon=True)
         t.start()
         if wait:
@@ -2285,6 +2292,11 @@ class Control:
                 self._gen += 1          # whatever a job did: nothing that was read before it is kept
                 meta.update(state="ok" if rc == 0 else "failed", ended=self.clock(), rc=rc)
                 self._write(meta)
+        kept = {}
+        with contextlib.suppress(OSError, ValueError):  # (the job's result and why, beyond a restart of this node)
+            kept = self._keep(meta)
+        said = kept.get("summary") or {}
+        why = {k: v for k, v in (("error", said.get("stopped")), ("left", said.get("left"))) if v}
         if meta["action"] in CHANGES:           # how it ended, in the log that outlives a restart (a machine's History)
             failed = self._failed_hosts(meta) if len(meta["hosts"]) > 1 and meta["state"] == "failed" else None
             if failed:                          # several at once: each machine's own result
@@ -2294,6 +2306,7 @@ class Control:
                         self.audit(meta["user"], meta["action"], hosts=names, job=meta["id"], result=res)
             else:
                 self.audit(meta["user"], meta["action"], hosts=meta["hosts"], job=meta["id"], result=meta["state"],
+                           **(why if meta["state"] == "failed" else {}),
                            **(self._erase_said(meta) if meta["action"] == "erase" else {}),
                            **({"netboot": meta["module"]} if meta["action"] == "netboot" and meta.get("module") else {}))
         try:
@@ -3385,11 +3398,53 @@ class Control:
         os.makedirs(self.jobs_dir, mode=0o700, exist_ok=True)
         util.write_text(os.path.join(self.jobs_dir, meta["id"] + ".json"), json.dumps(meta), 0o600)
 
+    SUMMED = ("apply", "update", "setup", "remove")      # the jobs whose log says how each machine went
+
     def job(self, jid):
+        """A job, with `summary` (jobsummary.py) for an apply or an update: from its log while it is in RAM, else the
+        one kept on disk when it ended (the control node restarted in between: its own apply, an update)."""
         if not jid.replace("-", "").isalnum():
             return None
         path = os.path.join(self.jobs_dir, jid + ".json")
-        return json.loads(util.read_text(path)) if os.path.isfile(path) else None
+        if os.path.isfile(path):
+            meta = json.loads(util.read_text(path))
+            if meta.get("action") in self.SUMMED:
+                meta["summary"] = self.summary(meta)
+            return meta
+        kept = os.path.join(self.dir, "jobs", jid + ".json")
+        return json.loads(util.read_text(kept)) if os.path.isfile(kept) else None
+
+    def _restarted_jobs(self):
+        """At start: a job kept as running ended with this node's restart (its own apply, an update): it says so."""
+        d = os.path.join(self.dir, "jobs")
+        for f in (sorted(os.listdir(d))[-20:] if os.path.isdir(d) else []):
+            p = os.path.join(d, f)
+            with contextlib.suppress(OSError, ValueError):
+                meta = json.loads(util.read_text(p))
+                if meta.get("state") in ("waiting", "running"):
+                    meta.update(state="restarted", ended=time.time())
+                    util.write_text(p, json.dumps(meta), 0o600)
+
+    def summary(self, meta):
+        from . import jobsummary
+        try:
+            with open(os.path.join(self.jobs_dir, meta["id"] + ".log"), errors="replace") as fh:
+                lines = fh.read().splitlines()
+        except OSError:
+            lines = []
+        return jobsummary.summarize(meta.get("hosts") or [], lines,
+                                    meta.get("state") if meta.get("state") in ("ok", "failed") else "running")
+
+    def _keep(self, meta):
+        """An ended job's meta and summary on disk (no log: it can hold what a machine printed), the last 200."""
+        d = os.path.join(self.dir, "jobs")
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        kept = dict(meta, summary=self.summary(meta)) if meta.get("action") in self.SUMMED else dict(meta)
+        util.write_text(os.path.join(d, meta["id"] + ".json"), json.dumps(kept), 0o600)
+        for old in sorted(f for f in os.listdir(d) if f.endswith(".json"))[:-200]:
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(d, old))
+        return kept
 
     def log(self, jid, offset=0):
         path = os.path.join(self.jobs_dir, jid + ".log")

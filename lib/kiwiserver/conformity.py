@@ -29,7 +29,7 @@ def _names(xs, most=3):
     return ", ".join(xs[:most]) + (" +%d" % (len(xs) - most) if len(xs) > most else "")
 
 
-def checks(facts, hosts, fleet, pq=None, audit=None):
+def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
     """The measures, checked. `facts`: compliance.gather(); `hosts`: its resolved machines {name: host};
     `pq`: whether the secret store has hybrid keys (None: unknown); `audit`: auditchain.verify() of the control node's
     audit log (None: not on this machine)."""
@@ -96,9 +96,11 @@ def checks(facts, hosts, fleet, pq=None, audit=None):
     add("2fa", "Second factor", "ok" if acc and acc.get("second_factor") else "open",
         "For the accounts" if acc and acc.get("second_factor") else "Not required" if acc else "No accounts app",
         [("NIS2", "§30 (10)"), ("DSGVO", "Art. 32")], "accounts.second_factor: a passkey or TOTP for every login.", "/accounts")
-    add("people", "Logins by person", "open", "The control page has one password",
+    add("people", "Logins by person", ("ok" if acc and acc.get("second_factor") else "partly") if people else "open",
+        "Admins by their account" if people else "The control page has one password",
         [("NIS2", "§30 (10)"), ("GoBD", "Rz. 111")],
-        "Planned: each person logs in with their account and a second factor; the audit log names them.")
+        "Accounts, Single sign-on, Control page (admins): each admin logs in with their account, the audit log names them.",
+        "/accounts")
     days = privacy.days(fleet.defaults, "audit_days")
     kept = "%d days" % days if days else "for good"
     if audit is None:
@@ -140,8 +142,9 @@ def checks(facts, hosts, fleet, pq=None, audit=None):
     add("updates", "Updates in a window", "partly" if manual else "ok",
         "Off: %s" % _names(manual) if manual else "Every machine, by itself",
         [("NIS2", "§30 (5)"), ("BSI", "OPS.1.1.3"), ("CRA", "")], go="/settings")
-    add("incident", "Incident report", "open", "Planned: one file for 24 h and 72 h",
-        [("NIS2", "§32"), ("DSGVO", "Art. 33")], "Planned: what happened, from the audit log and the machines' reports.")
+    add("incident", "Incident report", "ok", "From the audit log, any period",
+        [("NIS2", "§32"), ("DSGVO", "Art. 33")], "Compliance, ⋮, Incident report: a draft with the deadlines and the fields "
+        "the reports ask for.", "/compliance/incident")
     add("security", "Vulnerability handling", "ok", "SECURITY.md, SBOM, image scans",
         [("CRA", "Art. 14"), ("NIS2", "§30 (5)")], "Of the project: reporting address, a bill of materials per release.")
     return out

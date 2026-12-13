@@ -495,7 +495,8 @@ TEMPLATES = {
 {% if auto and auto.disk %}<p class="muted">Locked by hand, or its key is an older password's.</p>{% elif auto %}<p class="muted">Waiting for the Tang server on {{ auto.server }}.</p>{% endif %}{% endif %}
 <label for="pw">Password</label><input id="pw" type="password" name="password" autocomplete="current-password" autofocus>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<div class="actions"><button class="primary">{{ "Open and log in" if locked else "Log in" }}</button></div></form>
+<div class="actions"><button class="primary">{{ "Open and log in" if locked else "Log in" }}</button>
+{% if account_login %}<a class="btn" href="/login/account">Log in with your account</a>{% endif %}</div></form>
 <details><summary>I forgot the password</summary><p><a href="/recover">Set a new one with your recovery key</a>,
 the one you wrote down when the network was made.</p><p class="muted">Or in the Kiwi Server app on the controller the
 network was set up with: <em>The control node</em>, with a new password. The old password cannot be read anywhere.</p></details>{% endblock %}""",
@@ -3816,7 +3817,8 @@ def make_app(control: Control):
     def login_form():
         if control.fresh():
             return RedirectResponse("/setup", status_code=303)
-        return page("login.html", locked=control.locked(), auto=control.auto_state(), damaged=control.damaged())
+        return page("login.html", locked=control.locked(), auto=control.auto_state(), damaged=control.damaged(),
+                    account_login=bool(control.admin_client() and control.admin_back()))
 
     @app.post("/login")
     def login(request: Request, password: str = Form("")):
@@ -3831,6 +3833,47 @@ def make_app(control: Control):
         r = RedirectResponse("/", status_code=303)
         secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
         r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
+        return r
+
+    ACCOUNT_STATE = "kiwi_login_state"
+
+    @app.get("/login/account")
+    def login_account(request: Request):
+        """An admin logs in with their own account at the network's accounts (and its second factor there): the audit
+        log names them (docs/design/compliance.md, proposal 2). Only with the store open: it opens with the password."""
+        c, back = control.admin_client(), control.admin_back()
+        if not c or not back:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            where, state = playmod.begin(control._session_key, c["client"], control.play_conf(c["issuer"]), back)
+        except KiwiError as e:
+            return page("login.html", locked=control.locked(), auto=control.auto_state(), error=str(e))
+        r = RedirectResponse(where, status_code=303)
+        r.set_cookie(ACCOUNT_STATE, state, httponly=True, samesite="lax", secure=True, max_age=600)
+        return r
+
+    @app.get("/login/back")
+    def login_account_back(request: Request, code: str = "", state: str = "", error: str = ""):
+        c, back = control.admin_client(), control.admin_back()
+        if not c or not back:
+            return RedirectResponse("/login", status_code=303)
+        verifier = playmod.verifier_of(control._session_key, request.cookies.get(ACCOUNT_STATE), state)
+        fail = None
+        if error or not code or not verifier:
+            fail = "The sign-in did not finish%s." % (" (%s)" % error[:80] if error else "")
+        else:
+            try:
+                person = playmod.finish(control.play_conf(c["issuer"]), c["client"], c["secret"], code, verifier, back,
+                                        control.play_ca(), str(c.get("group") or "admins"))
+            except KiwiError as e:
+                fail = str(e)
+        token = None if fail else control.login_person(person, address(request))
+        if not token:
+            return page("login.html", locked=control.locked(), auto=control.auto_state(),
+                        account_login=True, error=fail or "That account may not manage the network.")
+        r = RedirectResponse("/", status_code=303)
+        r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=True, max_age=12 * 3600)
+        r.delete_cookie(ACCOUNT_STATE)
         return r
 
     @app.get("/recover")
@@ -6242,9 +6285,11 @@ def make_app(control: Control):
         id_host = uimod.accounts_host(info.get("hosts"))
         now = time.time()
         # each named by its module's title, as Kiwi Server names them; the control node's is its game page
-        connectable = [{"host": h["name"], "module": m, "label": "Game page (play)" if m == "control" else titlesmod.title(m),
+        connectable = [{"host": h["name"], "module": m, "label": {"control": "Game page (play)", "control-page": "Control page (admins)"}.get(
+                            m) or titlesmod.title(m),
                         "connected": os.path.isfile(os.path.join(control.fleet_dir, "secrets", "accounts", "%s-%s.json" % (h["name"], m)))}
-                       for h in info.get("hosts") or [] for m in uimod.SSO_MODULES if m in (h.get("modules") or [])]
+                       for h in info.get("hosts") or [] for m in uimod.SSO_MODULES
+                       if uimod.SSO_MODULE.get(m, m) in (h.get("modules") or [])]
         if not classic(request):        # Accounts from kiwiserver.ui, as Kiwi Server draws it
             place = uimod.accounts(dict(v, id_host=id_host, play=bool(PLAY_HOST), connectable=connectable, error=error,
                                         shown=kw.get("shown")), now)
@@ -7122,6 +7167,27 @@ def make_app(control: Control):
             return shared_place(request, "/recovery", uimod.recovery(rep, error or ""))
         return page("breaks.html", request, "/recovery", rep=rep, error=error)
 
+    @app.get("/compliance/incident")
+    def incident_page(request: Request):
+        if not user(request):
+            return login_page()
+        return shared_place(request, "/compliance", uimod.incident_place())
+
+    @app.get("/compliance/incident.md")
+    def incident_file(request: Request, since: str = "", until: str = "", lang: str = "de"):
+        """The incident report as a file (incident.py): from `since` until `until` (empty: now)."""
+        from . import incident
+        who = user(request) or bearer(request)
+        if not who:
+            return JSONResponse({"error": "log in"}, status_code=401)
+        start, end = incident.parse_time(since), incident.parse_time(until) if until.strip() else time.time()
+        if start is None or end is None or start > end:
+            return shared_place(request, "/compliance", uimod.incident_place(),
+                                said=markupsafe.Markup('<p class="banner bad">From and until: like 2026-12-12 20:00.</p>'))
+        name, text = control.incident_report(start, end, lang if lang in ("de", "en") else "de", user=who)
+        return PlainTextResponse(text, media_type="text/markdown; charset=utf-8",
+                                 headers={"Content-Disposition": 'attachment; filename="%s"' % name, "Cache-Control": "no-store"})
+
     @app.get("/compliance")
     def compliance_page(request: Request):
         """Compliance at a glance (conformity.py): each measure the rules ask for, checked against the network."""
@@ -7370,7 +7436,8 @@ def make_app(control: Control):
                 "account-group": dict({"post": "/accounts/" + rest.split(":")[0], "fields": {"name": host, "note": rest.split(":")[1] if ":" in rest else ""}},
                                       **({"confirm": "Make %s an admin? An admin of Forgejo, Nextcloud and Immich from the next login there." % host}
                                          if rest.startswith("admins:on:") else {})),
-                "sso": {"post": "/accounts/connect", "fields": {"name": host, "note": rest.split(":")[0]}}}
+                "sso": {"post": "/accounts/connect", "fields": {"name": host, "note": rest.split(":")[0]}},
+                "incident-make": {"get": "/compliance/incident.md"}}
             return table.get(verb)
         return act
 

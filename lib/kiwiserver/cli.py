@@ -5223,11 +5223,16 @@ CONNECTABLE = {"git": ("Forgejo", lambda s, h: s.get("git_hostname") or "git." +
                "immich": ("Immich", lambda s, h: s.get("immich_domain") or "immich." + h.hostname,
                           ("/auth/login", "/user-settings", "/api/oauth/mobile-redirect")),
                # the game page of the control node: only its group's members (play_group) get in
-               "control": ("Game page", lambda s, h: s.get("play_hostname") or "play." + h.hostname, "/back")}
+               "control": ("Game page", lambda s, h: s.get("play_hostname") or "play." + h.hostname, "/back"),
+               # the control page itself, for the admins by their own account and its second factor (docs/design/compliance.md,
+               # proposal 2; the owner, 12 Dec 2026: "all what is necessary"): the audit log names the person
+               "control-page": ("Control page", lambda s, h: "control." + h.hostname, "/login/back")}
 # the services that send a PKCE challenge themselves: Kanidm keeps checking it for them
-PKCE = {"immich", "control"}
+PKCE = {"immich", "control", "control-page"}
 # the services only one group of the accounts may use: the setting that names it, and its default
-GROUPED = {"control": ("play_group", "games")}
+GROUPED = {"control": ("play_group", "games"), "control-page": ("admin_group", "admins")}
+# a single sign-on that is not a module of its own: the module it belongs to
+SSO_MODULE = {"control-page": "control"}
 
 
 def accounts_file(fleet, host, module):
@@ -5278,15 +5283,16 @@ def cmd_accounts(args):
             raise KiwiError("accounts connect: a machine of the network and one of %s" % ", ".join(
                 list(CONNECTABLE) + sorted(m.name for m in ms.modules.values() if getattr(m, "accounts", None))))
         rolesmod.resolve_settings(roles[target.role], target, ms)
-        if module not in target.modules:
-            raise KiwiError("%s does not run %s" % (target.name, module))
+        real = SSO_MODULE.get(module, module)
+        if real not in target.modules:
+            raise KiwiError("%s does not run %s" % (target.name, real))
         if module in CONNECTABLE:
             label, site, callbacks = CONNECTABLE[module]
-            name = site(target.module_settings.get(module) or {}, target)
+            name = site(target.module_settings.get(real) or {}, target)
             pkce, group = module in PKCE, None
             if module in GROUPED:
                 key, default = GROUPED[module]
-                group = str((target.module_settings.get(module) or {}).get(key) or default)
+                group = str((target.module_settings.get(real) or {}).get(key) or default)
         else:
             # a module that says how it signs people in (module.yaml `accounts:`), built in or from a source
             import jinja2

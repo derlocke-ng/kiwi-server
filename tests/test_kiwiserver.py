@@ -15568,9 +15568,18 @@ class TestControl(StoreBase):
         with self.assertRaisesRegex(KiwiError, "no machines"):
             c.argv("update")
         util.write_text(os.path.join(c.run, "fleet.json"), json.dumps({"hosts": [{"name": "a"}, {"name": "b"}]}))
+        with self.assertRaisesRegex(KiwiError, "no machine is set up yet"):
+            c.argv("update")                                                  # none has its role yet
+        util.write_text(os.path.join(c.run, "fleet.json"), json.dumps({"hosts": [
+            {"name": "a", "phase": "applied"}, {"name": "b", "phase": "applied"}, {"name": "new", "phase": "install"}]}))
+        # the machines that are set up (one not installed yet stopped every update before it began, 13 Dec 2026)
         self.assertEqual(c.argv("update")[-7:], ["apply", c.fleet_path, "--update", "--careful", "--reboot", "a", "b"])
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "a"}):
             self.assertEqual(c.argv("update")[-2:], ["b", "a"])               # the control node itself comes last
+        # the machines named, and only those: Update for the ticked ones, a failed update's Retry and Skip (they ran the
+        # whole network, 13 Dec 2026)
+        self.assertEqual(c.argv("update", ["b"])[-4:], ["--update", "--careful", "--reboot", "b"])
+        self.assertEqual(c.argv("update", ["new", "nobody"])[-1:], ["new"])
         with self.assertRaises(KiwiError):
             c.start("apply", ["fig; rm -rf /"])
         with self.assertRaises(KiwiError):
@@ -22963,6 +22972,7 @@ class TestFirstRunPage(StoreBase):
         seen = os.path.join(self.tmp, "argv")
         write(seen, "")
         self.c.kiwi = [sys.executable, "-c", "import sys; open(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')" % seen]
+        util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": [{"name": a, "phase": "applied"}]}))   # set up
         major, minor, patch = selfupdate.version(VERSION)
         later = "%d.%d.%d" % (major, minor, patch + 1)
         self.c.newest_release = lambda: later
@@ -22984,7 +22994,8 @@ class TestFirstRunPage(StoreBase):
                 time.sleep(0.05)
             self.assertEqual((self.c.job(nxt)["action"], self.c.job(nxt)["user"]), ("update", "anna"))
             self.assertIn("--careful", util.read_text(seen))
-            self.assertIsNone(selfupdate.read(self.c.dir))                    # taken once
+            self.assertIsNone(selfupdate.read(self.c.dir))                    # its update ended: taken
+            self.assertIsNone(self.c.handed_tick(now=time.time()))            # once
             self.c.newest_release = lambda: VERSION                          # nothing newer: the update itself
             self.assertEqual(self.c.job(self.c.start("update", user="anna", wait=True))["action"], "update")
             # a self-update that brought no restart: the network's update after FALLBACK, on this release
@@ -22998,6 +23009,66 @@ class TestFirstRunPage(StoreBase):
                 time.sleep(0.05)
         from kiwiserver import timeline
         self.assertEqual(timeline.VERBS["self-update"], "Updated the control node")
+
+    def test_a_stopped_update_stays_stopped_and_who_was_away_gets_its_update(self):
+        """kiwi2, 13 Dec 2026: an update in steps stopped at crumble, "Not touched: damson", and a minute later the control
+        node applied damson by itself (every machine of the job that was not applied went into the waiting book). Only who
+        was away or asleep waits now, and for its update, not a plain apply."""
+        self.made()
+        a, b = sorted(self.data()["hosts"])[:2]
+        util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": [{"name": a, "phase": "applied"},
+                                                                                    {"name": b, "phase": "applied"}]}))
+
+        def ended(jid, action, log, user="anna"):
+            write(os.path.join(self.c.jobs_dir, jid + ".log"), log)
+            self.c._note_applied({"id": jid, "action": action, "hosts": [a, b], "user": user})
+        ended("j1", "update", ":: %s: applied\nerror: %s is applied, and of its services these do not answer: x:000. "
+                              "Stopped here. Not touched: %s\n" % (a, a, b))
+        self.assertEqual(self.c.waiting(), {})                                  # stopped: nobody applies the rest
+        ended("j2", "update", "warning: %s is unreachable: skipped, nothing changed there (no route)\n:: %s: applied\n" % (b, a))
+        self.assertEqual({h: e["action"] for h, e in self.c.waiting().items()}, {b: "update"})
+        started = []
+        with mock.patch.object(self.c, "start", lambda action, hosts, **kw: started.append((action, list(hosts), kw.get("user"),
+                                                                                              kw.get("self_first"))) or "jid"):
+            self.c._apply_who_is_back({b: {"state": "ok"}})
+        self.assertEqual(started, [("update", [b], "control", False)])           # its update, when it is back
+        self.c._retrying.clear()
+        self.c.forget_waiting(b)
+        ended("j3", "update", ":: %s is asleep: skipped, nothing changed there (it gets its update when it is back)\n:: %s: applied\n" % (b, a))
+        self.assertEqual(list(self.c.waiting()), [b])                           # asleep: waits too
+        self.c.forget_waiting(b)
+        ended("j4", "apply", ":: %s: applied\nerror: %s: the role script exited with 1\n" % (a, b))
+        self.assertEqual({h: e["action"] for h, e in self.c.waiting().items()}, {b: "apply"})     # an apply: as before
+
+    def test_a_job_cut_by_the_nodes_restart_says_so(self):
+        """The research of 13 Dec 2026: a job the control node's restart cut kept the summary from its start, read
+        "Updated" in the audit log and, in green, "its own update. It is back." on its page."""
+        self.made()
+        a, b = sorted(self.data()["hosts"])[:2]
+        kept = os.path.join(self.c.dir, "jobs")
+        os.makedirs(kept, exist_ok=True)
+        meta = {"id": "20261213-000000-aaaaaa", "action": "update", "hosts": [a, b], "user": "anna", "state": "running",
+                "started": time.time(), "ended": None, "rc": None}
+        write(os.path.join(kept, meta["id"] + ".json"), json.dumps(meta))
+        write(os.path.join(self.c.jobs_dir, meta["id"] + ".log"),
+              ":: one after the other, each asked before the next: %s, %s\n:: %s: sending the role script to x\n"
+              ":: %s: its 2 services answer, no container reports unhealthy\n" % (a, b, a, a))
+        again = controlmod.Control(self.c.fleet_path, run_dir=self.c.run, kiwi_cmd=self.c.kiwi)
+        got = json.loads(util.read_text(os.path.join(kept, meta["id"] + ".json")))
+        self.assertEqual(got["state"], "restarted")
+        self.assertEqual({s["name"]: s["state"] for s in got["summary"]["steps"]}, {a: "ok", b: "waiting"})    # how far it came
+        again.store = self.c.store
+        again._say_cut()
+        line = again.audit_tail(1)[0]
+        self.assertEqual((line["what"], line["result"], line["left"], line["job"]), ("update", "restarted", [b], meta["id"]))
+        again._say_cut()
+        self.assertEqual(len([e for e in again.audit_tail(20) if e.get("result") == "restarted"]), 1)      # said once
+        from kiwiserver import timeline
+        item = timeline.merge(log=again.audit_tail(5))[0]
+        self.assertEqual((item["state"], timeline.badge(item)), ("restarted", "cut by a restart"))
+        own = timeline.merge(log=[{"time": "2026-12-13T05:00:00+0000", "user": "anna", "what": "apply", "hosts": [a], "job": "j9",
+                                   "result": "restarted"}])[0]
+        self.assertEqual(own["state"], "ok")                                    # its own restart at its last step: done
 
     def test_jobs_on_different_machines_run_side_by_side(self):
         cookie, _csrf = self.made()
@@ -23024,7 +23095,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(sorted(starts()), ["start " + a, "start " + b])      # both run, neither has ended
         self.assertEqual(self.c._busy, {a, b})                                # the look leaves both alone
         third = self.c.start("apply", [a], user="admin")                      # the same machine: after the first
-        every = self.c.start("update", user="admin")                          # the whole network: after all of them
+        every = self.c.start("update", [a, b], user="admin")                  # an update of both: after all of them
         time.sleep(0.5)
         self.assertEqual(len(starts()), 2)
         self.assertEqual(self.c.job(third)["state"], "waiting")

@@ -6381,6 +6381,13 @@ def cmd_client(args):
         if args.ssh:
             remote.run(args.ssh, clientagent.REMOVE)
             util.say("%s's kiwi-client-agent is gone from %s" % (name, args.ssh))
+        # a network with a control node: it takes the desktop out (its data, not this copy), and the copy follows
+        if not os.environ.get("KIWI_CONTROL_HOST") and controlsync.remote_of(fleet.dir):
+            controlsync.desktop_remove_api(fleet.dir, name)
+            controlsync.pull_api(fleet.dir, os.path.basename(fleet.path))
+            util.say("%s is unenrolled on the control node: its reports are refused from now on, and its place on the VPN "
+                     "is gone" % name)
+            return
         before = util.read_text(path)
         raw = yaml.safe_load(before) or {}
         rest = {k: v for k, v in (raw.get("clients") or {}).items() if k != name}

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **kiwi-modules 0.172.0 and kiwi-stack 0.9.58** (the review of 13 Dec 2026): the Tang gate gathers its addresses
+  before it flushes; a postponed update is tried again every 6 hours until it goes through, and an update that went
+  through clears both marks.
 - **Fixes from a review of 13 Dec 2026's changes**: the masters' watch skips a round while a long job holds the network
   instead of holding the looks, the runbook and the notifications (a weekly prune could take hours); a prune holds
   only its backup servers; a job whose state cannot be written (a full RAM disk) still ends, kept in memory; Stop

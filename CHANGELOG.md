@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **No reboot unless the Tang servers can really open the disk** (the research of 13 Dec 2026): the guard of a
+  machine's own reboots and of Update network asked only whether its Tang servers answer; one that made new keys after
+  a power cut answers and opens nothing, and the machine would wait at boot. It now asks for the disk's key itself
+  (`clevis luks pass`, the key thrown away at once); where clevis cannot, as before.
+
 ## 2.349.1 — apps not updated are said
 
 - **kiwi-stack 0.9.55 and 0.9.56**: `kiwi-stack address` works again (broken since 0.9.9), and the home's group

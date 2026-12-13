@@ -17,7 +17,7 @@ networks and one Save for the access rules and the onion services together.
 | Who lacks it | What | Where it is |
 |---|---|---|
 | The page | Linking a network from its fleet file on this computer | Kiwi Server (the page takes a pasted link file) |
-| The page | A desktop's page from the model | still the page's own template (`/desktops/NAME`) |
+| ~~The page~~ | ~~A desktop's page from the model~~ | done: `ui.desktop_place`, drawn by both (2.340.0) |
 
 ## Header bar (8 December 2026, branch app-bar)
 
@@ -39,7 +39,7 @@ entries in the same order and words on the page and in the app. Device and deskt
 | The page | *Install media* and *Inspect* under a machine's ⋮ (the page has *The role script* and the install media on the machine's page) | the app |
 | ~~The page~~ | ~~Apply over an IP address~~ | done: the card on a machine's page whose name does not resolve |
 
-## State on 1 December 2026 (after 2.332.0; the app's restructure, built on branches, not released)
+## State on 1 December 2026 (after 2.332.0; the app's restructure, built on branches, released in 2.333.0)
 
 The review of 1 December 2026 found the app's window with places for machines only. The app takes the page's structure, step by step, each step
 shown as pictures first (pull requests 448 to 453, drafts):
@@ -54,11 +54,11 @@ shown as pictures first (pull requests 448 to 453, drafts):
 
 | Who lacks it | What | Where it is |
 |---|---|---|
-| The app | *Let log in* per account | the page's Accounts |
-| The app | Take in a board that runs Debian (`adopt`) | the page's Machines; the command |
-| The app | The chip *set here* on a setting (the app says "Every machine: …" where a machine sets nothing, and has *Only what it sets itself* since 2 Dec) | the page's settings |
-| The app | Devices as a table with filters | the page |
-| The page | Find over everything | the app |
+| ~~The app~~ | ~~*Let log in* per account~~ | done: *Desktop login*, a switch per account in Accounts, from `ui.py` on both (2.340.0) |
+| ~~The app~~ | ~~Take in a board that runs Debian (`adopt`)~~ | done: the Board kind's *Armbian or Debian* (adopted as it runs) on both, from `addflow.py` (2.335.0) |
+| ~~The app~~ | ~~The chip *set here* on a setting (the app says "Every machine: …" where a machine sets nothing, and has *Only what it sets itself* since 2 Dec)~~ | done: *set here* on a machine's settings in Kiwi Server (2.340.0) |
+| ~~The app~~ | ~~Devices as a table with filters~~ | done: `ui.devices`, drawn by both, with a filter and a count per group (2.340.0) |
+| ~~The page~~ | ~~Find over everything~~ | done: Find (Ctrl+K) on the page, `/find` on the same index (2.340.0) |
 | The page | Restoring a copy saved with a passphrase; a synced folder | the app (as on 20 November) |
 
 ## State on 20 November 2026 (2.267.0 and 2.268.0)

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **kiwi-modules 0.171.0**: a home's dynamic DNS name opens the Tang gate on the master (vpn-server `relay_names`):
+  after a power cut that gave the home a new address, its machines wait at boot without the VPN and could not open it
+  (the research of 13 Dec 2026); netboot says why a machine waits no more before its files go.
 - **kiwi-modules 0.170.0 and kiwi-stack 0.9.57**: the VPN, DNS and proxy are the last the kernel stops when memory
   runs out; nginx's log files are cut to their last lines past 50 MB, hourly; the role log keeps its last 5,000 lines.
 - **A RAM master's own keys win over the network's copy** (the research of 13 Dec 2026): the copy kept of a running

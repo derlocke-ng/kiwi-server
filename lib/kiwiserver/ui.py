@@ -554,7 +554,7 @@ def machine_place(net, name, tab="overview"):
              "menu": [dict({"label": label, "line": line, "do": "machine:%s:%s" % (key, name), "section": sec},
                            **(netboot_entry(m) if key == "netboot" else {}))
                       for key, label, line, sec in areas.MACHINE_MENU
-                      if (key != "mtu" or m["role"] == "node") and (key not in ("vps-restart", "vps-snapshot") or m.get("provider"))
+                      if (key != "mtu" or m["role"] == "node") and (key not in ("vps-restart", "vps-server") or m.get("provider"))
                       and (key != "luks" or m.get("luks_kept"))],
              "hero": hero, "tab": tab,
              "tabs": [{"key": k, "title": t, "icon": i, "to": "/hosts/%s?tab=%s" % (name, k)} for k, t, i in TABS],
@@ -578,7 +578,7 @@ def machine_banner(m, now=None):
                 "button": button("Restart at provider", "machine:vps-restart:%s" % name, "suggested")}
     if any(p.get("key") == "boot-key" for p in m.get("problems") or []):     # (unlock would not send it the disk's key)
         return {"kind": "banner", "title": "Waits for unlock: boot key not on record", "level": "bad",
-                "button": button("Check now", "check:%s" % name, "suggested")}
+                "button": button("Boot key…", "machine:boot-key:%s" % name, "suggested")}
     if m["answered"] and not m["ok"] and m["state"] not in ("asleep", "new"):
         seen = " · last report %s ago" % short(now - m["last_seen"]) if m["last_seen"] else ""
         if m["wol"]:            # (Wake: another machine of its LAN wakes it)
@@ -1352,6 +1352,53 @@ def recovery(rep, error="", now=None):
 NBDE_INFO = ("Network-Bound Disk Encryption: Clevis on each machine unlocks its LUKS disk at boot while its Tang servers "
              "answer. The switch is for a machine with a Tang server of its own (its settings, NBDE): it runs or stops at once.")
 
+
+def boot_key_place(name, seen):
+    """A boot system that shows an SSH key not on record (installed anew, or another machine there): its fingerprint,
+    and "It is my machine" to put it on record (the research of 13 Dec 2026). A wrong yes sends its disk's key to
+    whoever answers there: the question says so."""
+    parts = []
+    if seen.get("error"):
+        parts.append({"kind": "banner", "title": seen["error"], "level": "bad"})
+    elif not seen.get("fingerprint"):
+        parts.append({"kind": "status", "icon": "emblem-ok-symbolic", "title": "Nothing to accept",
+                      "desc": "Its boot system shows no key that is not on record now."})
+    else:
+        parts.append(group("", [row("Address", "%s, port %s" % (seen["address"], seen["port"])),
+                                row(seen["fingerprint"], "The key it shows", copy=True, lines=0),
+                                row("It is my machine", "Installed anew by you: its key goes on record",
+                                    buttons=[button("Accept…", "boot-key-accept:%s:%s" % (seen["fingerprint"], name), "suggested")])],
+                           info="Accept only a machine you installed anew. Unlock disk then sends its disk's key to whoever "
+                                "answers there with this key."))
+    return {"key": "boot-key", "title": "Boot key", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
+            "parts": parts}
+
+
+
+def server_place(name, server, shown=None):
+    """A rented machine at its hosting provider (its ⋮, Server snapshots…): its server snapshots, Take, Go back… per
+    snapshot (asked first), its provider's rescue system on and off, its root password shown once on asking. `server`:
+    control.vps_server; `shown`: the rescue password, the page's after its Show (Kiwi asks the group's `secret`)."""
+    parts = []
+    if server.get("error"):
+        parts.append({"kind": "banner", "title": server["error"], "level": "bad"})
+    rows = [row("New server snapshot", "A copy of its disk now, while it runs", buttons=[button("Take", "run:vps-snapshot:%s" % name)])]
+    for s in server.get("snapshots") or []:
+        when = str(s.get("creationTime") or "")[:16].replace("T", " ")
+        rows.append(row(str(s.get("name") or ""), " · ".join(x for x in (when, str(s.get("description") or "")) if x),
+                        buttons=[button("Go back…", "vps-revert:%s:%s" % (s.get("name"), name))]))
+    parts.append(group("", rows))
+    on = bool(server.get("rescue_password"))
+    rescue = [row("On" if on else "Off", "It runs its provider's rescue system; its disk is untouched" if on else
+                  "Its provider's system instead of its own, for a machine that no longer starts",
+                  buttons=[button("Leave" if on else "Start…", "vps-rescue:%s:%s" % ("off" if on else "on", name))])]
+    parts.append(group("Rescue system", rescue))
+    if on:      # (a group of its own: a group with a secret gives Kiwi only that address)
+        parts.append(group("Root password", [row(shown, "Each time in the audit log", copy=True, lines=0) if shown else
+                                             row("Show", "Each time in the audit log", buttons=[button("Show", "rescue:%s" % name)])],
+                           secret="/api/hosts/%s/rescue-password" % name))
+    return {"key": "server", "title": "Server snapshots", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
+            "parts": parts}
 
 def nbde(machines, said, error="", waiting=()):
     """NBDE as Kiwi Server has it (`unlock --porcelain`, unlock.picture): what a power cut does, said once on top; then

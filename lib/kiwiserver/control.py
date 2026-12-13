@@ -61,7 +61,10 @@ ACTIONS = {
     "prune": ("prune", True),           # old snapshots off a backup machine, by its keep_* settings
     "self-update": ("apply", True),     # this node alone to the newest release, before the network's update (selfupdate.py)
     "boot-keys": ("unlock", False),     # the boot systems' SSH keys, after a controller phone's key came or went (unlock kit)
+    "boot-key-accept": ("unlock", True),    # a boot system's new key on record, as the person saw it (at: its fingerprint)
     "vps-restart": ("vps", True),       # a rented server off and on at its hosting provider (its API token in the store)
+    "vps-revert": ("vps", True),        # ...its disk back to one of its server snapshots (at: the snapshot's name)
+    "vps-rescue": ("vps", True),        # ...into its provider's rescue system and out again (at: on or off)
     "vps-snapshot": ("vps", True),      # a server snapshot at its hosting provider, while it runs
     "doctor": ("doctor", False),        # are this node's own tools here (install media, checks)
     "adopt": ("adopt", True),           # a waiting starter, taken in (take_in)
@@ -82,7 +85,7 @@ ACTIONS = {
 # actions whose machines are in an order that means something (from, to): never rearranged (the lab, 9 Dec 2026: a
 # move off the control node's own machine went the other way round)
 ORDERED = {"move", "move-gone", "switch", "keep-ready"}
-CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "restore", "unlock", "window",
+CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "restore", "unlock", "window",
            "ring-off", "ring-on", "ring-window", "remove",
            "start-new", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
            "netboot", "mtu-write"}
@@ -2099,6 +2102,20 @@ class Control:
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
             return list(self.kiwi) + ["vps", action[len("vps-"):], self.fleet_path, hosts[0]]
+        if action == "boot-key-accept":
+            if len(hosts) != 1:
+                raise KiwiError("which machine?")
+            if not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", at or ""):
+                raise KiwiError("which key? (its SHA256 fingerprint)")
+            return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--accept-boot-key", at]
+        if action in ("vps-revert", "vps-rescue"):     # asked on the page first: --yes here
+            if len(hosts) != 1:
+                raise KiwiError("which machine?")
+            if action == "vps-rescue" and at not in ("on", "off"):
+                raise KiwiError("rescue system: on or off")
+            if action == "vps-revert" and not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", at or ""):
+                raise KiwiError("which server snapshot?")
+            return list(self.kiwi) + ["vps", action[len("vps-"):], self.fleet_path, hosts[0], "--name", at, "--yes"]
         if action == "boot-keys":
             return list(self.kiwi) + ["unlock", self.fleet_path, "--boot-keys"]
         if action == "self-update":         # this node's machine alone, to the newest release: the network's update follows
@@ -3292,6 +3309,44 @@ class Control:
         from . import clientagent, config, machtable
         fleet = config.Fleet.load(self.fleet_path)
         return machtable.install_of(clientagent.names(fleet).get(name) or {}, str(fleet.defaults.get("timezone") or ""))
+
+    def boot_key(self, name):
+        """The key a machine's boot system shows when it is not on record: {address, port, key, fingerprint}, {} when
+        there is none, or {error}. Asked live (ssh-keyscan; nothing is logged into)."""
+        if self.locked():
+            return {"error": "the secret store is closed: log in"}
+        r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, name, "--boot-key", "--porcelain"], capture_output=True,
+                           text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=60)
+        if r.returncode != 0:
+            return {"error": ((r.stderr or r.stdout).strip().splitlines() or ["it did not answer"])[-1]}
+        try:
+            return json.loads(r.stdout or "{}") or {}
+        except ValueError:
+            return {}
+    def vps_server(self, name):
+        """A rented machine at its provider, for its Server page: {snapshots: [{name, creationTime, online,
+        description}], rescue_password: bool} — or {error}. Asked live (netcup's API, the token in the store)."""
+        from . import config
+        if self.locked():
+            return {"error": "the secret store is closed: log in"}
+        r = subprocess.run(list(self.kiwi) + ["vps", "snapshots", self.fleet_path, name, "--porcelain"], capture_output=True,
+                           text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=60)
+        if r.returncode != 0:
+            return {"error": ((r.stderr or r.stdout).strip().splitlines() or ["its provider did not answer"])[-1]}
+        try:
+            rows = json.loads(r.stdout or "[]")
+        except ValueError:
+            rows = []
+        fleet = config.Fleet.load(self.fleet_path)
+        kept = fleet.resolve_path("secrets/rescue/%s.password" % re.sub(r"[^A-Za-z0-9_.-]", "-", name))
+        return {"snapshots": [x for x in rows if isinstance(x, dict)][::-1], "rescue_password": os.path.isfile(kept)}
+
+    def rescue_password(self, name):
+        """The root password of a rented machine's rescue system while it is on (kept by `vps rescue … on`), or None."""
+        from . import config
+        fleet = config.Fleet.load(self.fleet_path)
+        kept = fleet.resolve_path("secrets/rescue/%s.password" % re.sub(r"[^A-Za-z0-9_.-]", "-", name))
+        return util.read_text(kept).strip() if os.path.isfile(kept) else None
 
     def machine_password(self, name):
         """A machine's LUKS password, when the network keeps one and its disk is encrypted; None else."""

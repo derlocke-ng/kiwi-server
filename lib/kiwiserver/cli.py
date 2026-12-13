@@ -3108,7 +3108,9 @@ def vps_rescue(args, fleet, client, server, label):
         raise KiwiError("kiwi-server vps rescue <network> <machine> --name on|off")
     sid = server["id"]
     address = next((a["ip"] for a in server.get("ipv4Addresses") or []), "<its address>")
-    path = fleet.resolve_path("secrets/rescue/%s.password" % re.sub(r"[^A-Za-z0-9_.-]", "-", str(label)))
+    # under the machine's name where it is one of the network's (its page shows it from there), else the server's
+    path = fleet.resolve_path("secrets/rescue/%s.password" % re.sub(r"[^A-Za-z0-9_.-]", "-", str(
+        args.target if args.target in fleet.hosts else label)))
     if what == "on":
         if not args.yes:
             raise KiwiError("this reboots %s into netcup's rescue system: its services are away until it is off again. Add --yes" % label)
@@ -3122,10 +3124,14 @@ def vps_rescue(args, fleet, client, server, label):
         if password:
             os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
             util.write_text(path, password + "\n", 0o600)
-        util.say("%s: in the rescue system in a minute or two: ssh root@%s (a host key of its own: ssh asks once); "
-                 "its root password is in %s. The disk is untouched; an encrypted one unlocks with "
-                 "cryptsetup open and its LUKS password in secrets/luks/. Afterwards: kiwi-server vps rescue %s %s --name off"
-                 % (label, address, typed_path(path) if password else "netcup's panel", typed_path(fleet.path), args.target))
+        if util.from_an_app():
+            util.say("%s: in the rescue system in a minute or two: root@%s, its root password %s. The disk is untouched. "
+                     "Afterwards: Leave, on its Server snapshots" % (label, address, "under Show there" if password else "in netcup's panel"))
+        else:
+            util.say("%s: in the rescue system in a minute or two: ssh root@%s (a host key of its own: ssh asks once); "
+                     "its root password is in %s. The disk is untouched; an encrypted one unlocks with "
+                     "cryptsetup open and its LUKS password in secrets/luks/. Afterwards: kiwi-server vps rescue %s %s --name off"
+                     % (label, address, typed_path(path) if password else "netcup's panel", typed_path(fleet.path), args.target))
         return
     util.say("%s: powering it off, then on into its own system" % label)
     if client.state(sid) != "SHUTOFF":
@@ -8662,6 +8668,24 @@ def cmd_firmware(args):
 def cmd_unlock(args):
     """A machine waiting at boot for a ring it cannot reach by itself: forward the ring in."""
     fleet, roles, ms = load(args)
+    if getattr(args, "boot_key", False) or getattr(args, "accept_boot_key", None):
+        # a boot system that shows a key not on record (installed anew): its fingerprint, and on the person's yes
+        # that key on record (the research of 13 Dec 2026: "boot key not on record" had no button)
+        if not args.host or args.host not in fleet.hosts:
+            raise KiwiError("which machine?")
+        h = fleet.hosts[args.host]
+        if args.accept_boot_key:
+            seen = unlock.accept_boot_key(h, args.accept_boot_key)
+            util.say("%s: its boot key %s is on record now; Unlock disk sends it its disk's key" % (h.name, seen["fingerprint"]))
+            return 0
+        seen = unlock.boot_key_seen(h)
+        if args.porcelain:
+            print(json.dumps(seen or {}))
+        elif seen:
+            print("%s's boot system at %s:%d shows %s" % (h.name, seen["address"], seen["port"], seen["fingerprint"]))
+        else:
+            print("%s shows no boot key that is not on record" % h.name)
+        return 0
     if getattr(args, "boot_keys", False):
         # the boot systems' SSH keys as the network has them now (a controller phone's key came or went:
         # docs/design/unlock-kit.md): written and the boot system rebuilt, nothing else of the machine touched
@@ -9706,6 +9730,10 @@ def build_parser():
                         "(the runbook types its LUKS password)")
     s.add_argument("--ring", metavar="NAME", help="which Tang server, when unlock.via forwards more than one")
     s.add_argument("--manual", action="store_true", help="remote unlock: type its LUKS password instead of forwarding a Tang server")
+    s.add_argument("--boot-key", action="store_true",
+                   help="the fingerprint of the SSH key the machine's boot system shows, when it is not on record (installed anew)")
+    s.add_argument("--accept-boot-key", metavar="SHA256:…",
+                   help="that key on record, when it still has this fingerprint: Unlock disk sends it its disk's key again")
     s.add_argument("--boot-keys", action="store_true",
                    help="write the boot systems' SSH keys as the network has them now (every machine that takes its LUKS "
                         "password over SSH, or the one named): after a controller phone's key came or went")

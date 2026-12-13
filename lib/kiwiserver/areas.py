@@ -54,7 +54,8 @@ MACHINE_MENU = (("reboot", "Reboot…", "Gone for a few minutes, then back by it
                 ("apply", "Apply again…", "Sets it up again the way the settings say", 2),
                 ("mtu", "Measure the MTU", "Packet size through its tunnel. Changes nothing", 2),
                 # a copy of a rented server's disk at its provider, while it runs (the research of 13 Dec 2026, D5)
-                ("vps-snapshot", "Server snapshot", "A copy of its disk at its hosting provider, now", 2),
+                # its server snapshots (take one, go back to one) and its provider's rescue system: a page of their own
+                ("vps-server", "Server snapshots…", "At its hosting provider; its rescue system", 2),
                 # its LUKS password, for its screen: rare, so under ⋮, not in its Overview (the owner, 13 Dec 2026)
                 ("luks", "LUKS password…", "For its screen; each time in the audit log", 3),
                 ("netboot", "Reinstall over the network…", "Its disk is wiped at its next network boot", 4),

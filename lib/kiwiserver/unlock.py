@@ -9,6 +9,7 @@ have to trust whatever answered at that address. Design: docs/design/control-pla
 Unlock.
 """
 import atexit
+import base64
 import hashlib
 import ipaddress
 import json
@@ -1379,6 +1380,45 @@ def boot_key_unknown(host, runner=subprocess.run):
                 and remote.speaks_ssh(a, port):
             return a
     return None
+
+
+def ssh_fingerprint(key):
+    """An SSH public key's SHA256 fingerprint, as ssh-keygen -l prints it."""
+    blob = base64.b64decode(str(key).split()[1])
+    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+
+
+def boot_key_seen(host, runner=subprocess.run):
+    """The boot system that answers with an SSH key not on record (boot_key_unknown): {address, port, key,
+    fingerprint}, or None. For the person who installed it anew to compare and accept (the research of 13 Dec 2026)."""
+    at = boot_key_unknown(host, runner)
+    if not at:
+        return None
+    port = ssh_port(host)
+    r = runner(["ssh-keyscan", "-T", "4", "-t", "ed25519", "-p", str(port), at], capture_output=True)
+    for ln in (r.stdout or b"").decode(errors="replace").splitlines():
+        f = ln.split()
+        if len(f) >= 3 and f[1] == "ssh-ed25519":
+            key = "%s %s" % (f[1], f[2])
+            return {"address": at, "port": port, "key": key, "fingerprint": ssh_fingerprint(key)}
+    return None
+
+
+def accept_boot_key(host, fingerprint, runner=subprocess.run):
+    """The boot system's key on record, when it is the one with that fingerprint (the one the person saw): Unlock then
+    sends this machine its disk's key again. Nothing is accepted when the key there is another one by now."""
+    seen = boot_key_seen(host, runner)
+    if not seen:
+        raise KiwiError("%s shows no boot key that is not on record now: nothing accepted" % host.name)
+    if seen["fingerprint"] != fingerprint:
+        raise KiwiError("%s's boot system now shows %s, not the key shown before: nothing accepted" % (host.name, seen["fingerprint"]))
+    path = _known_hosts(host)
+    lines = util.read_bytes(path).decode().splitlines() if os.path.isfile(path) else []
+    for address in dict.fromkeys(list(remote.addresses(host)) + [seen["address"]]):
+        name = "[%s]:%d" % (address, seen["port"])
+        lines = [ln for ln in lines if not ln.startswith(name + " ")] + ["%s %s" % (name, seen["key"])]
+    util.write_bytes(path, ("\n".join(lines) + "\n").encode(), 0o600)
+    return seen
 
 
 def _key_not_on_record(r):

@@ -279,10 +279,10 @@ class PlacesTest(unittest.TestCase):
         m = net["machines"][0]
         m["provider"] = ""
         self.assertNotIn("machine:vps-restart:%s" % m["name"], [e["do"] for e in ui.machine_place(net, m["name"])["menu"]])
-        self.assertNotIn("machine:vps-snapshot:%s" % m["name"], [e["do"] for e in ui.machine_place(net, m["name"])["menu"]])
+        self.assertNotIn("machine:vps-server:%s" % m["name"], [e["do"] for e in ui.machine_place(net, m["name"])["menu"]])
         m["provider"] = "netcup"
         self.assertIn("machine:vps-restart:%s" % m["name"], [e["do"] for e in ui.machine_place(net, m["name"])["menu"]])
-        self.assertIn("machine:vps-snapshot:%s" % m["name"], [e["do"] for e in ui.machine_place(net, m["name"])["menu"]])
+        self.assertIn("machine:vps-server:%s" % m["name"], [e["do"] for e in ui.machine_place(net, m["name"])["menu"]])
         down = dict(m, answered=True, ok=False, state="down", locked=False, problems=[], last_seen=0)
         self.assertEqual(ui.machine_banner(down)["button"]["do"], "machine:vps-restart:%s" % m["name"])
         self.assertEqual(ui.machine_banner(dict(down, provider=""))["button"]["do"], "check:%s" % m["name"])
@@ -305,7 +305,12 @@ class PlacesTest(unittest.TestCase):
         m = {"name": "crumble-b", "locked": False, "answered": True, "ok": False, "state": "down", "wol": False, "last_seen": 0,
              "problems": [{"key": "boot-key", "level": "bad", "text": "waiting for unlock at 192.168.2.70, with a boot key not on record"}]}
         b = ui.machine_banner(m)
-        self.assertEqual((b["title"], b["button"]["do"]), ("Waits for unlock: boot key not on record", "check:crumble-b"))
+        self.assertEqual((b["title"], b["button"]["do"]), ("Waits for unlock: boot key not on record", "machine:boot-key:crumble-b"))
+        place = ui.boot_key_place("crumble-b", {"address": "192.168.2.70", "port": 2222, "fingerprint": "SHA256:" + "x" * 43})
+        rows = place["parts"][0]["rows"]
+        self.assertEqual(rows[1]["title"], "SHA256:" + "x" * 43)
+        self.assertEqual(rows[2]["buttons"][0]["do"], "boot-key-accept:SHA256:%s:crumble-b" % ("x" * 43))
+        self.assertEqual(ui.boot_key_place("crumble-b", {})["parts"][0]["kind"], "status")     # nothing to accept
         self.assertEqual(ui.machine_banner(dict(m, problems=[]))["title"], "Unreachable")
 
     def test_home_says_what_waits_for_kiwi_too(self):

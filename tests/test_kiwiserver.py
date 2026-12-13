@@ -9726,6 +9726,29 @@ class TestUnlock(Base):
         self.assertIn("boot-key", facts.HINTS)
         self.assertEqual([a["label"] for a in facts.actions("boot-key")], ["Recovery"])     # no Unlock: it would not help
 
+    def test_a_boot_key_not_on_record_is_accepted_as_it_was_shown(self):
+        """The research of 13 Dec 2026 (B4), the owner's yes: "boot key not on record" had no button. Its fingerprint is
+        shown; accepted, the key goes on record for the machine's addresses, but only while it is still the one shown."""
+        f, h = self.tunnel_host()
+        d = tempfile.mkdtemp(dir=self.tmp)
+        if subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(d, "k")], capture_output=True).returncode:
+            self.skipTest("no ssh-keygen here")
+        key = " ".join(util.read_text(os.path.join(d, "k.pub")).split()[:2])
+        fp = subprocess.run(["ssh-keygen", "-l", "-f", os.path.join(d, "k.pub")], capture_output=True, text=True).stdout.split()[1]
+        self.assertEqual(unlock.ssh_fingerprint(key), fp)                       # as ssh-keygen says it
+        scan = lambda argv, capture_output=True: subprocess.CompletedProcess(argv, 0, ("192.168.2.61 %s\n" % key).encode(), b"")  # noqa: E731
+        with mock.patch.object(unlock, "boot_key_unknown", lambda host, runner=None: "192.168.2.61"):
+            seen = unlock.boot_key_seen(h, runner=scan)
+            self.assertEqual((seen["address"], seen["fingerprint"], seen["key"]), ("192.168.2.61", fp, key))
+            with self.assertRaisesRegex(KiwiError, "not the key shown before"):
+                unlock.accept_boot_key(h, "SHA256:" + "A" * 43, runner=scan)
+            unlock.accept_boot_key(h, fp, runner=scan)
+        on_record = util.read_text(f.resolve_path("secrets/known_hosts.initramfs"))
+        self.assertIn("[192.168.2.61]:%d %s" % (unlock.ssh_port(h), key), on_record)
+        with mock.patch.object(unlock, "boot_key_unknown", lambda host, runner=None: None):
+            with self.assertRaisesRegex(KiwiError, "nothing accepted"):
+                unlock.accept_boot_key(h, fp, runner=scan)
+
     def test_the_boot_key_of_a_machine_without_rings_goes_on_record_too(self):
         """kiwi2, 13 Dec 2026: crumble-b (Debian, encrypted, no ring, its password over SSH at boot) had its boot key on
         record from before its reinstall: the apply recorded it only for machines with rings."""
@@ -12861,7 +12884,7 @@ class TestVps(Base):
         self.assertEqual(rc, 0, err)
         self.assertTrue(self.api.rescue)
         self.assertEqual([b.get("state") for m, p, b in self.api.calls if m == "PATCH"][-2:], ["OFF", "ON"])   # it restarts into it
-        kept = os.path.join(self.tmp, "secrets", "rescue", "crumble.password")
+        kept = os.path.join(self.tmp, "secrets", "rescue", "x.password")      # under the machine's name: its page shows it
         self.assertEqual(util.read_text(kept), "rescue-pw-of-the-test\n")
         self.assertEqual(oct(os.stat(kept).st_mode & 0o777), "0o600")
         self.assertNotIn("rescue-pw-of-the-test", out + err)                        # where it is, not what it is
@@ -15699,6 +15722,16 @@ class TestControl(StoreBase):
         self.assertEqual(c.argv("update", ["new", "nobody"])[-1:], ["new"])
         self.assertEqual(c.argv("vps-restart", ["a"])[-4:], ["vps", "restart", c.fleet_path, "a"])     # at its provider
         self.assertEqual(c.argv("vps-snapshot", ["a"])[-4:], ["vps", "snapshot", c.fleet_path, "a"])
+        self.assertEqual(c.argv("boot-key-accept", ["a"], at="SHA256:" + "x" * 43)[-4:],
+                         [c.fleet_path, "a", "--accept-boot-key", "SHA256:" + "x" * 43])
+        with self.assertRaises(KiwiError):
+            c.argv("boot-key-accept", ["a"], at="SHA256:x; rm")
+        self.assertEqual(c.argv("vps-revert", ["a"], at="kiwi-20261213-1400")[-7:],
+                         ["vps", "revert", c.fleet_path, "a", "--name", "kiwi-20261213-1400", "--yes"])
+        self.assertEqual(c.argv("vps-rescue", ["a"], at="on")[-7:], ["vps", "rescue", c.fleet_path, "a", "--name", "on", "--yes"])
+        for bad in (("vps-rescue", "maybe"), ("vps-revert", "x; rm -rf /"), ("vps-revert", "")):
+            with self.assertRaises(KiwiError):
+                c.argv(bad[0], ["a"], at=bad[1])
         with self.assertRaises(KiwiError):
             c.argv("vps-restart", [])
         with self.assertRaises(KiwiError):
@@ -23351,6 +23384,36 @@ class TestFirstRunPage(StoreBase):
             self.assertEqual(self.c.job(jid)["state"], "ok")
         self.assertIn("prune", self.c.SIDE_BY_SIDE)            # a prune holds only its backup servers
         self.assertIn("/run/kiwi-server/reboot-since", __import__("kiwiserver.facts", fromlist=["PROBE"]).PROBE)
+
+    def test_a_rented_machines_server_page(self):
+        """The owner, 13 Dec 2026 ("where picture"): a rented machine's server snapshots and rescue system on a page of
+        their own, under its ⋮: Take, Go back… (asked), the rescue system on and off, its root password on asking."""
+        cookie, _csrf = self.made()
+        a = sorted(self.data()["hosts"])[0]
+        snaps = {"snapshots": [{"name": "kiwi-20261213-1400", "creationTime": "2026-12-13T14:00:00Z", "description": "before"}],
+                 "rescue_password": True}
+        with mock.patch.object(self.c, "vps_server", return_value=snaps), \
+                mock.patch.object(self.c, "rescue_password", return_value="hunter-rescue"):
+            body = self.ask("/hosts/%s/server" % a, cookie=cookie)[1]
+            self.assertIn('name="action" value="vps-revert"', body)
+            self.assertIn('name="at" value="kiwi-20261213-1400"', body)
+            self.assertIn("What it wrote since is gone.", body)
+            self.assertIn('name="at" value="off"', body)                  # in the rescue system now: Leave
+            self.assertNotIn("hunter-rescue", body)                       # its password only on asking
+            body = self.ask("/hosts/%s/server?show=rescue" % a, cookie=cookie)[1]
+            self.assertIn("hunter-rescue", body)
+            # a place, as Kiwi reads them (Kiwi's session, 13 Dec 2026): its rows' acts, the password behind the group's secret
+            got = json.loads(self.ask("/hosts/%s/server?format=json" % a, cookie=cookie)[1])
+            self.assertEqual(got["place"]["key"], "server")
+            back = got["acts"]["vps-revert:kiwi-20261213-1400:%s" % a]
+            self.assertEqual((back["fields"]["at"], back["fields"]["action"]), ("kiwi-20261213-1400", "vps-revert"))
+            self.assertIn("What it wrote since is gone", back["confirm"])
+            self.assertEqual(got["acts"]["vps-rescue:off:%s" % a]["fields"]["at"], "off")
+            self.assertIn("/api/hosts/%s/rescue-password" % a, json.dumps(got["place"]))
+            self.assertNotIn("hunter-rescue", json.dumps(got))
+            self.assertEqual(json.loads(self.ask("/api/hosts/%s/rescue-password" % a, cookie=cookie)[1])["shown_once"][0]["code"],
+                             "hunter-rescue")
+        self.assertEqual([e for e in self.c.audit_tail(5) if e["what"] == "rescue password shown"][-1]["hosts"], [a])
 
     def test_a_running_job_can_be_stopped(self):
         """The research of 13 Dec 2026: a job has no time limit, and one that hung held every other job, the look and the

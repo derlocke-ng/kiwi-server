@@ -10424,6 +10424,10 @@ class Window(Adw.ApplicationWindow):
             self.spawn(["sshca", path] + args, msg)
         if verb == "run":
             run = rest.split(":")[0]
+            if run == "window":         # the job's name on the control node; here the command it runs
+                return lambda: self.spawn(["unlock", path, host, "--window"], "%s: %s…" % (host, label))
+            if not host:                # the whole network (Check names)
+                return lambda: self.spawn([run, path], "%s…" % label)
             return lambda: self.spawn([run, path, host], "%s: %s…" % (host, label))
         if verb == "machine":
             key = rest.split(":")[0]

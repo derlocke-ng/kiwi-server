@@ -9726,6 +9726,29 @@ class TestUnlock(Base):
         self.assertIn("boot-key", facts.HINTS)
         self.assertEqual([a["label"] for a in facts.actions("boot-key")], ["Recovery"])     # no Unlock: it would not help
 
+    def test_a_boot_key_not_on_record_is_accepted_as_it_was_shown(self):
+        """The research of 13 Dec 2026 (B4), the owner's yes: "boot key not on record" had no button. Its fingerprint is
+        shown; accepted, the key goes on record for the machine's addresses, but only while it is still the one shown."""
+        f, h = self.tunnel_host()
+        d = tempfile.mkdtemp(dir=self.tmp)
+        if subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(d, "k")], capture_output=True).returncode:
+            self.skipTest("no ssh-keygen here")
+        key = " ".join(util.read_text(os.path.join(d, "k.pub")).split()[:2])
+        fp = subprocess.run(["ssh-keygen", "-l", "-f", os.path.join(d, "k.pub")], capture_output=True, text=True).stdout.split()[1]
+        self.assertEqual(unlock.ssh_fingerprint(key), fp)                       # as ssh-keygen says it
+        scan = lambda argv, capture_output=True: subprocess.CompletedProcess(argv, 0, ("192.168.2.61 %s\n" % key).encode(), b"")  # noqa: E731
+        with mock.patch.object(unlock, "boot_key_unknown", lambda host, runner=None: "192.168.2.61"):
+            seen = unlock.boot_key_seen(h, runner=scan)
+            self.assertEqual((seen["address"], seen["fingerprint"], seen["key"]), ("192.168.2.61", fp, key))
+            with self.assertRaisesRegex(KiwiError, "not the key shown before"):
+                unlock.accept_boot_key(h, "SHA256:" + "A" * 43, runner=scan)
+            unlock.accept_boot_key(h, fp, runner=scan)
+        on_record = util.read_text(f.resolve_path("secrets/known_hosts.initramfs"))
+        self.assertIn("[192.168.2.61]:%d %s" % (unlock.ssh_port(h), key), on_record)
+        with mock.patch.object(unlock, "boot_key_unknown", lambda host, runner=None: None):
+            with self.assertRaisesRegex(KiwiError, "nothing accepted"):
+                unlock.accept_boot_key(h, fp, runner=scan)
+
     def test_the_boot_key_of_a_machine_without_rings_goes_on_record_too(self):
         """kiwi2, 13 Dec 2026: crumble-b (Debian, encrypted, no ring, its password over SSH at boot) had its boot key on
         record from before its reinstall: the apply recorded it only for machines with rings."""
@@ -15699,6 +15722,10 @@ class TestControl(StoreBase):
         self.assertEqual(c.argv("update", ["new", "nobody"])[-1:], ["new"])
         self.assertEqual(c.argv("vps-restart", ["a"])[-4:], ["vps", "restart", c.fleet_path, "a"])     # at its provider
         self.assertEqual(c.argv("vps-snapshot", ["a"])[-4:], ["vps", "snapshot", c.fleet_path, "a"])
+        self.assertEqual(c.argv("boot-key-accept", ["a"], at="SHA256:" + "x" * 43)[-4:],
+                         [c.fleet_path, "a", "--accept-boot-key", "SHA256:" + "x" * 43])
+        with self.assertRaises(KiwiError):
+            c.argv("boot-key-accept", ["a"], at="SHA256:x; rm")
         with self.assertRaises(KiwiError):
             c.argv("vps-restart", [])
         with self.assertRaises(KiwiError):

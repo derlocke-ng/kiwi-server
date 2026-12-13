@@ -10431,6 +10431,8 @@ class Window(Adw.ApplicationWindow):
             return lambda: self.spawn([run, path, host], "%s: %s…" % (host, label))
         if verb == "machine":
             key = rest.split(":")[0]
+            if key == "boot-key":           # a boot key not on record: its fingerprint, Accept… (the banner's)
+                return lambda: self.boot_key_ask(host)
             return dict((e[1], e[3]) for e in self.machine_menu() if e).get(
                 next((lb for k, lb, _l, _s in areasmod.MACHINE_MENU if k == key), ""))
         table = {
@@ -12914,6 +12916,35 @@ class Window(Adw.ApplicationWindow):
         self.messages = []
         save_messages(self.messages)
         self.fill_bell()
+
+    def boot_key_ask(self, name):
+        """A boot system that shows an SSH key not on record: its fingerprint, and on "It is my machine" that key on
+        record (unlock --accept-boot-key), as the control page's Boot key place."""
+        def got(rc, out, err):
+            try:
+                seen = json.loads(out) if rc == 0 else None
+            except ValueError:
+                seen = None
+            if not seen:
+                self.toast((err.strip().splitlines() or ["Its boot system shows no key that is not on record"])[-1])
+                return False
+            dlg = Adw.AlertDialog(heading="Accept the boot key of %s?" % name,
+                                  body="%s, port %s shows\n%s\n\nAccept only a machine you installed anew. Unlock disk then "
+                                       "sends its disk's key to whoever answers there with this key."
+                                       % (seen["address"], seen["port"], seen["fingerprint"]))
+            dlg.add_response("cancel", "Cancel")
+            dlg.add_response("go", "It is my machine")
+            dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+            dlg.set_close_response("cancel")
+            dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
+                ["unlock", self.doc.path, name, "--accept-boot-key", seen["fingerprint"]], "Accepting the boot key of %s…" % name))
+            dlg.present(self)
+            return False
+
+        def ask():
+            rc, out, err = run_cli(self.cli, ["unlock", self.doc.path, name, "--boot-key", "--porcelain"], timeout=60)
+            GLib.idle_add(got, rc, out, err)
+        threading.Thread(target=ask, daemon=True).start()
 
     def vps_restart_ask(self, name):
         """A rented server that hangs: off and on at its hosting provider, as the control page's ⋮ does."""

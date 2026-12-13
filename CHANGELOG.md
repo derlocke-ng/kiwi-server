@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Boot key… for a machine that waits with a boot key not on record** (the research of 13 Dec 2026, the owner's yes):
+  its banner's button shows the fingerprint of the key its boot system shows; "It is my machine" puts that key on
+  record (only while it is still the one shown), and Unlock disk sends it its disk's key again. On the page, in Kiwi
+  (a place) and in Kiwi Server; `kiwi-server unlock NETWORK NAME --boot-key` / `--accept-boot-key SHA256:…`.
 - **A machine's LUKS password is under its ⋮, not in its Overview** (the owner, 13 Dec 2026): "LUKS password…" shows
   it on its page, each time in the audit log; Kiwi Server's ⋮ the same.
 

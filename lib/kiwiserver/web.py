@@ -5643,7 +5643,7 @@ def make_app(control: Control):
         try:
             jid = control.start(action, [host] if host else [], user=u,
                                 at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "apply", "rotate-ca",
-                                                    "rotate-wireguard") else "",
+                                                    "rotate-wireguard", "boot-key-accept") else "",
                                 module=module if action in ("restore", "service", "rotate-ring", "rotate-ca", "rotate-wireguard", "switch",
                                                             "ring-on", "ring-off", "ring-window") else "",
                                 only=bool(only) and action == "setup")
@@ -6869,6 +6869,19 @@ def make_app(control: Control):
         ms, _st, _info = machines()
         return page("backups.html", request, "/backups", live=True, machines=ms)
 
+    @app.get("/hosts/{name}/boot-key")
+    def boot_key_page(request: Request, name: str):
+        """A boot system that shows a key not on record (kiwiserver.ui.boot_key_place): its fingerprint, Accept…"""
+        if not user(request):
+            return login_page()
+        if not HOST.fullmatch(name):
+            return RedirectResponse("/machines", status_code=303)
+        try:
+            seen = control.boot_key(name)
+        except (KiwiError, OSError, subprocess.TimeoutExpired) as e:
+            seen = {"error": "It took too long to answer." if isinstance(e, subprocess.TimeoutExpired) else str(e)}
+        return shared_place(request, "/machines", uimod.boot_key_place(name, seen))
+
     @app.get("/backups/{name}")
     def snapshots(request: Request, name: str):
         if not user(request):
@@ -7476,6 +7489,8 @@ def make_app(control: Control):
                 key = rest.split(":")[0]
                 if key in ("rebuild", "remove"):
                     return {"href": "/hosts/%s#%s" % (host, key)}
+                if key == "boot-key":       # a boot key not on record: its fingerprint, Accept… (a place of its own)
+                    return {"href": "/hosts/%s/boot-key" % host}
                 if key == "luks":           # shown on its page once, in the audit log
                     return {"href": "/hosts/%s?show=luks" % host}
                 if key == "netboot":        # (the model's question, with its switch: restart=1)
@@ -7486,6 +7501,11 @@ def make_app(control: Control):
                                       "stops, as with a power cut." % host,
                        "apply": "Apply %s again? Apps that changed restart for a moment." % host}.get(key)
                 return dict(run(key), confirm=ask) if ask else run(key)
+            if verb == "boot-key-accept":   # boot-key-accept:SHA256:…:MACHINE, asked first
+                fp = rest.rsplit(":", 1)[0]
+                return {"post": "/run", "fields": {"action": "boot-key-accept", "host": host, "at": fp},
+                        "confirm": "Accept this key for %s? Unlock disk then sends its disk's key to whoever answers there "
+                                   "with it." % host}
             if verb == "luks" and HOST.fullmatch(rest or ""):      # a machine's LUKS password: shown on its page, logged
                 return {"href": "/hosts/%s?show=luks" % rest}
             if verb == "accounts":          # Accounts' pages of their own: New account, an invite code, erase someone

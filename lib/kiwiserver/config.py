@@ -934,6 +934,19 @@ class Fleet:
             return None         # (vpn: false: its vpn-client is an exit only, it has no place on a master)
         return every[0], every[1:]
 
+    def gateway_on_one(self, host):
+        """Two masters in use and a gateway whose LAN leaves through vpn-client: that reaches the network's first
+        master only, while the mesh app reaches each (kiwi-modules' gateway with mesh). From its parts as resolved, as
+        control_on_one: the first master, or None. vpn: false (a VPN provider's tunnel, no master): None."""
+        every = self.masters()
+        mods = getattr(host, "modules", None) or []
+        if len(every) < 2 or "gateway" not in mods or "mesh" in mods or "vpn-client" not in mods:
+            return None
+        vpn = ((host.role_settings_raw or {}).get("vpn"), (getattr(host, "role_settings", None) or {}).get("vpn"))
+        if host.role == "master" or host.standby_of or any(v is False for v in vpn):
+            return None
+        return every[0]
+
     def _exits_problems(self):
         """A VPN group's exit names a master in use."""
         every = self.masters()

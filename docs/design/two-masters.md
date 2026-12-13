@@ -202,6 +202,24 @@ fetch a corrected profile).
 
 Not built yet: Kiwi's tunnel (another session).
 
+### A LAN gateway (14 December 2026)
+
+A gateway node sends what its LAN sends into the VPN. With `vpn-client` it reaches the network's first
+master only. With the `mesh` app (kiwi-modules 0.176.0) it sends each master's VPN subnet through that
+master's interface, and its LAN's Internet through the second master while the first does not answer.
+
+- The groups of the home network ([lans.md](lans.md)) are given at each machine's address on both
+  masters, so a group reaches the same machines through either master. A master is given at its own
+  address.
+- `validate` warns about a gateway with `vpn-client` while two masters are in use, and Kiwi Server
+  shows the warning on the machine's Settings. Nothing is refused.
+- The moving address of a gateway pair ([basics-twice.md](basics-twice.md)) checks that a master answers
+  through the gateway. kiwi-server gives each master's address when the vip app takes a list of
+  them. The vip app of kiwi-modules 0.176.0 takes one address, so the check still names the first
+  master only: while it is down, the check fails on both gateways (known gap).
+
+Not tried on machines yet.
+
 ## Decided
 
 - The owner, 7 December 2026: the node's VPN connection in the machine's own kernel WireGuard

@@ -25142,6 +25142,25 @@ class TestTimeline(unittest.TestCase):
         now = timeline._ts("2026-11-24T10:00:00+01:00")
         self.assertEqual([d for d, _ in timeline.by_day(items, now=now)], ["Yesterday"])
 
+    def test_a_failed_update_is_one_entry_that_says_it_failed(self):
+        """kiwi2, 13 Dec 2026: one failed Update network showed as two entries reading "Updated", with "--careful" and
+        "--reboot" among the machines; the owner read it as no update at all."""
+        from kiwiserver import timeline
+        hosts = ["--careful", "--reboot", "crumble", "crumble-b", "damson"]
+        log = [{"time": "2026-12-13T04:15:20+0000", "user": "pixel-10a", "what": "update", "hosts": hosts, "job": "j1"},
+               {"time": "2026-12-13T04:18:05+0000", "user": "pixel-10a", "what": "update", "hosts": hosts, "job": "j1",
+                "result": "failed", "error": "crumble failed: stopped here. Not touched: damson"},
+               {"time": "2026-12-13T04:18:09+0000", "user": "control", "what": "apply", "hosts": ["damson"], "job": "j2"},
+               {"time": "2026-12-13T04:18:11+0000", "user": "control", "what": "apply", "hosts": ["damson"], "job": "j2",
+                "result": "ok"}]
+        jobs = [{"id": "j1", "action": "update", "hosts": hosts, "state": "failed", "started": "2026-12-13T04:15:20+00:00",
+                 "user": "pixel-10a"}]
+        items = timeline.merge(jobs=jobs, log=log)
+        self.assertEqual([(i["what"], i["state"], i["hosts"]) for i in items],
+                         [("Applied", "ok", ["damson"]), ("Update failed", "failed", ["crumble", "crumble-b", "damson"])])
+        self.assertEqual(items[1]["detail"], "crumble failed: stopped here. Not touched: damson")
+        self.assertEqual((items[1]["job"], items[1]["ts"]), ("j1", timeline._ts("2026-12-13T04:15:20+0000")))   # at its start
+
     def test_an_apply_from_a_terminal_alone_keeps_the_machines_words(self):
         from kiwiserver import timeline
         items = timeline.merge(own=[{"time": "2026-11-23T04:51:01+01:00", "what": "applied: kiwi-server 2.306.1, from desk",

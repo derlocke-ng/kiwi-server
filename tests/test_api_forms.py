@@ -145,7 +145,7 @@ class TestApiForms(WebBase):
             self.assertEqual({k for i in items for k in i},
                              {"what", "detail", "job", "state", "badge", "clock", "who", "hosts", "time"})
             failed = next(i for i in items if i["state"] == "failed")
-            self.assertEqual((failed["what"], failed["badge"], failed["who"]), ("Applied", "did not work", "admin"))
+            self.assertEqual((failed["what"], failed["badge"], failed["who"]), ("Apply failed", "did not work", "admin"))
             self.assertRegex(failed["clock"], r"^\d\d:\d\d$")
             saved = next(i for i in items if i["job"] == "20261208-000001-aaaa")
             self.assertEqual((saved["what"], saved["who"], saved["badge"]), ("Backed up", "phone", ""))
@@ -173,7 +173,7 @@ class TestApiForms(WebBase):
         self.assertEqual((out["show"], out["filters"]), ("all", [list(f) for f in timeline.FILTERS]))
         self.assertNotIn("own_answered", out)                       # no machine is asked
         items = [i for d in out["days"] for i in d["items"]]
-        self.assertEqual(sorted(i["hosts"][0] for i in items if i["what"] == "Applied"), ["papaya", "sorbet"])
+        self.assertEqual(sorted(i["hosts"][0] for i in items if i["what"] in ("Applied", "Apply failed")), ["papaya", "sorbet"])
         page = self.ask("/activity")[1]
         for i in items:
             self.assertIn(i["what"], page)

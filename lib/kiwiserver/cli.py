@@ -4757,7 +4757,9 @@ def cmd_apply(args):
                     ports = carefulmod.ring_ports(h)
                     bad = carefulmod.answers(h, remote.reach(h), names) + (
                         carefulmod.answers(h, remote.reach(h), [], script="PORTS=%s\n%s" % (" ".join(ports), carefulmod.RINGS_SCRIPT))
-                        if ports else [])
+                        if ports else []) + (
+                        carefulmod.answers(h, remote.reach(h), [n for n in every if n not in silent], script=carefulmod.MESH_SCRIPT)
+                        if master else [])       # (a master: the network's sites, its own among them, through its Pi-hole)
                     if bad:
                         raise KiwiError("%s is back from its reboot, and not well: %s. Stopped here. Not touched: %s"
                                         % (h.name, ", ".join(dict.fromkeys(bad)), left))

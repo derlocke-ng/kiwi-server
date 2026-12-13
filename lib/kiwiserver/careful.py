@@ -136,7 +136,14 @@ def to_ask(renderer, roles, host):
     containers' health counts (kiwi2, 13 Dec 2026: an update stopped at crumble-b on crumble's pihole and wg sites)."""
     if getattr(host, "standby_of", None):
         return [], False
-    return names_of(renderer, host), host.role in roles and roles[host.role].node_type == "master"
+    master = host.role in roles and roles[host.role].node_type == "master"
+    if master:
+        # a master's own sites are among the network's, asked through its Pi-hole (MESH_SCRIPT): on its own system
+        # its names lead to 127.0.0.1, where its reverse proxy is not (it lives in the VPN server's network), so
+        # they never answered there and every careful update stopped at the master (kiwi2, 13 Dec 2026: crumble,
+        # "pihole.crumble.internal:000, wg.crumble.internal:000" while both answered through its Pi-hole)
+        return [], True
+    return names_of(renderer, host), False
 
 
 def holds(host, address, run=remote.run, reach=remote.reach):

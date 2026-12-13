@@ -7624,6 +7624,12 @@ def make_app(control: Control):
             if verb == "firmware":
                 fw = (by.get(host) or {}).get("firmware")
                 return dict(run("firmware", at=fw["only"]), confirm=fw.get("ask") or "") if fw else None
+            if verb == "firmware-now":      # the same, and it reboots at once (D7: a shared row, Kiwi's too)
+                fw = (by.get(host) or {}).get("firmware")
+                return dict(run("firmware-now", at=fw["only"]), confirm=fw.get("ask_now") or "") if fw else None
+            if verb == "apply-at":          # over the IP address its form gives (field `at`)
+                return dict(run("apply"), confirm="Apply %s over this IP address now? Apps that changed restart for a "
+                                                  "moment." % host)
             table = {
                 "check": ({"post": "/run", "fields": {"action": "status", "host": host}} if host
                           else {"post": "/refresh", "fields": {"back": here}}),

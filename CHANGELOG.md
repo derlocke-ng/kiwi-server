@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A machine's agent reaches the control node over the LAN too** (kiwi2, 13 Dec 2026: crumble-b, the standby
+  master, never reported: its route to the VPN led into its own idle VPN server). An agent on the control node's LAN
+  knows its LAN address and takes it when the name gives no connection, as long as it works; a home machine whose
+  tunnel is down keeps reporting the same way. Reports and pieces are signed, and the control node took them from any
+  address already.
 - **The control node asks for the newest kiwi-server release** (every 6 hours) and Home says "kiwi-server X is out"
   with Update network; with the new setting "New kiwi-server releases by themselves" (`updates.release`, off unless
   set) it starts the network's update itself in its own maintenance window, once per release (the owner, 13 Dec 2026).

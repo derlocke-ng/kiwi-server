@@ -22284,6 +22284,24 @@ class TestFirstRunPage(StoreBase):
             self.assertNotIn(plant, raw)
             self.assertNotIn("password", raw)
 
+    def test_an_agent_on_the_control_nodes_lan_has_a_second_way(self):
+        """kiwi2, 13 Dec 2026: crumble-b, the standby master, never reported: its route to the VPN led into its own idle
+        VPN server. An agent on the control node's LAN gets its LAN address too (LAN_AT), taken when the name gives no
+        connection; one elsewhere does not."""
+        from kiwiserver import machineagent as agent
+        H = lambda name, **net: type("H", (), {"name": name, "cfg": {"network": dict({"dhcp": False}, **net)}})()  # noqa: E731
+        control = H("damson", address="192.168.2.71/24")
+        with mock.patch.object(agent, "control_host", lambda fleet: control):
+            where = "https://control.damson.internal"
+            self.assertEqual(agent.lan_at(None, H("crumble-b", address="192.168.2.70/24"), where),
+                             "control.damson.internal:443:192.168.2.71")
+            self.assertEqual(agent.lan_at(None, H("far", address="10.20.0.5/24"), where), "")       # another LAN
+            self.assertEqual(agent.lan_at(None, H("dhcp", dhcp=True), where), "control.damson.internal:443:192.168.2.71")  # same site
+            self.assertEqual(agent.lan_at(None, H("away", dhcp=True, site="hoster"), where), "")
+            self.assertEqual(agent.lan_at(None, control, where), "")                               # itself
+        self.assertIn('lan_opt=(--resolve "$LAN_AT")', agent.SCRIPT)
+        self.assertIn("LAN_AT=%(lan)s", agent.INSTALL)
+
     def test_an_order_reaches_a_machines_agent_with_its_reports_answer(self):
         """Orders (docs/design/scale.md): a person asks, the machine's agent gets the order, signed
         with its own key, in the answer to its next report, and says what came of it in the one
